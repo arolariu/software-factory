@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T18:34:28.712Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:07.870Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.356Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-04T19:22:16.386Z",
   "createdAt": "2026-12-04T18:34:28.712Z",
   "requester": {
@@ -71,24 +71,56 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 44,
         "summary": "Register a canonical, non-scoped Information route and Factory rail entry, then add a static typed Svelte pane that documents and compares exactly the three issue-defined runtimes with focused route, navigation, content, and accessibility checks. The work remains frontend-only, read-only, and does not change runtime behavior.",
+        "goal": "Register a canonical, non-scoped Information route and Factory rail entry, then add a static typed Svelte pane that documents and compares exactly the three issue-defined runtimes with focused route, navigation, content, and accessibility checks. The work remains frontend-only, read-only, and does not change runtime behavior.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "register-information-route",
             "title": "Register the Information route and rail entry",
             "scope": "Extend src/web/shell/routes.ts with the information page and rail ids, /information route, title, href, and a Factory-group entry before Skills. Add the shared information icon and focused route tests for the canonical route, href, and unscoped behavior. Leave pane markup and AppShell rendering to the dependent piece; do not change the relative order of any existing entry.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The rail configuration lists Information immediately before Skills, with every existing item in its original relative order.",
               "routeOf('/information') returns the Information title and rail id, and its canonical href is /information with no repository query.",
               "The shared icon registry includes the Information icon, and existing route and shell conventions remain unchanged."
             ],
-            "dependsOn": []
+            "verification": [
+              "The rail configuration lists Information immediately before Skills, with every existing item in its original relative order.",
+              "routeOf('/information') returns the Information title and rail id, and its canonical href is /information with no repository query.",
+              "The shared icon registry includes the Information icon, and existing route and shell conventions remain unchanged."
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "build-information-pane",
             "title": "Build and wire the read-only runtime Information pane",
             "scope": "Add a typed static runtime content source and a presentational Information page under src/web, wire it through AppShell, and style it with shared portal tokens. Render an intro, one section for each exact issue-defined runtime, and a responsive comparison covering repository support, recommended task size, compute location, and communication. Add focused component and shell tests for content, active navigation, accessibility structure, narrow layout behavior, and the absence of inputs, mutating controls, and page-level network calls. Leave all runtime and backend behavior untouched.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Selecting Information renders the page, sets its rail item as current, and uses Information as the page and document title.",
+              "The page contains exactly three runtime sections named GitHub-managed, Factory-managed, and BYOC, with all owner-supplied repository, task-size, creation, compute, and communication facts.",
+              "A responsive side-by-side comparison covers repository support, recommended task size, compute location, and communication.",
+              "The pane is semantic, keyboard readable, theme-token based, narrow-width responsive, and contains no inputs, mutating buttons, or fetch/API logic.",
+              "Focused tests cover the complete rail order, client-side navigation and active state, and all three runtime names; existing type checks and targeted tests pass."
+            ],
+            "verification": [
               "Selecting Information renders the page, sets its rail item as current, and uses Information as the page and document title.",
               "The page contains exactly three runtime sections named GitHub-managed, Factory-managed, and BYOC, with all owner-supplied repository, task-size, creation, compute, and communication facts.",
               "A responsive side-by-side comparison covers repository support, recommended task size, compute location, and communication.",
@@ -97,7 +129,8 @@
             ],
             "dependsOn": [
               "register-information-route"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -310,7 +343,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "build-information-pane",
+        "round": 1,
+        "headSha": "7dbbba98cb11b6cc7cfc751d30c06df07a5fa042",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -333,7 +371,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "register-information-route",
+        "round": 1,
+        "headSha": "062a39390f793776888d320db586423ef07ee935",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T08:33:24.701Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:07.912Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.604Z"
   },
-  "snapshotVersion": 4,
+  "snapshotVersion": 5,
   "updatedAt": "2026-12-06T20:53:32.857Z",
   "createdAt": "2026-12-06T08:33:24.701Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 78,
         "summary": "Add a server-owned, sparse documentation context source for drafting, index and select bounded repository docs/ADRs with deterministic lexical ranking, fence the excerpts in the existing prompt without changing its JSON output, and wire cancellation, cache refresh, concise latency logging, tests, and documentation. Missing or slow context always falls back to the current idea-only flow.",
+        "goal": "Add a server-owned, sparse documentation context source for drafting, index and select bounded repository docs/ADRs with deterministic lexical ranking, fence the excerpts in the existing prompt without changing its JSON output, and wire cancellation, cache refresh, concise latency logging, tests, and documentation. Missing or slow context always falls back to the current idea-only flow.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "repo-doc-cache",
             "title": "Build a bounded repository docs cache",
             "scope": "Add a server-side repository documentation module and tests. Discover regular text files only in root docs/, root adrs/, and the compatibility docs/adr/ path inside a factory-owned sparse working copy; reject links and out-of-root paths; read asynchronously within file/count/depth limits; build path, heading, excerpt, and fingerprint entries; cache by connection, repository, revision, and file metadata; invalidate on content metadata change or repository refresh; and return an empty context on any discovery, refresh, or permission failure. Leave ranking and prompt construction to the next pieces. Define configuration constants in code, with no feature flag or new dependency.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Only allowed documentation roots are discovered, with root adrs/ and docs/adr/ treated as ADR sources",
               "Missing, empty, unreadable, binary, linked, out-of-root, and oversized files do not fail drafting",
@@ -86,13 +102,33 @@
               "Repository refresh, revision, mtime, and content fingerprint changes invalidate the affected cache",
               "Temporary-directory unit tests cover normal discovery, fallback paths, cancellation, and cache invalidation"
             ],
-            "dependsOn": []
+            "verification": [
+              "Only allowed documentation roots are discovered, with root adrs/ and docs/adr/ treated as ADR sources",
+              "Missing, empty, unreadable, binary, linked, out-of-root, and oversized files do not fail drafting",
+              "File, byte, depth, concurrency, and retrieval deadlines are enforced",
+              "Unchanged repository inputs reuse the cached index without rereading every file",
+              "Repository refresh, revision, mtime, and content fingerprint changes invalidate the affected cache",
+              "Temporary-directory unit tests cover normal discovery, fallback paths, cancellation, and cache invalidation"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "rank-doc-context",
             "title": "Rank and budget documentation excerpts",
             "scope": "Add deterministic lexical selection over the cached entries using normalized tokens from the owner idea and current draft. Weight headings and paths, recognize ADR roots, break ties by normalized relative path, prefer shallow/top-level material, and enforce configured maximum selected files and total characters. Truncate excerpts deterministically without splitting a bounded line unexpectedly and preserve the source path in every selected item. Add focused selection and truncation tests, while leaving HTTP orchestration and the Copilot session contract unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The same query and index always select the same files and excerpts",
+              "Path and heading matches rank above weaker body-only matches, with ADR and shallow-document tie breakers",
+              "Selected file count and total characters never exceed configured limits",
+              "A single oversized or weak file cannot consume the whole context budget",
+              "Irrelevant or empty-index selection returns no excerpts without throwing",
+              "Unit tests cover relevance, ties, deterministic ordering, ADR preference, and budget truncation"
+            ],
+            "verification": [
               "The same query and index always select the same files and excerpts",
               "Path and heading matches rank above weaker body-only matches, with ADR and shallow-document tie breakers",
               "Selected file count and total characters never exceed configured limits",
@@ -102,12 +138,16 @@
             ],
             "dependsOn": [
               "repo-doc-cache"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "integrate-doc-prompt",
             "title": "Integrate selected docs into drafting",
             "scope": "Retrieve and select docs in the draft endpoint before invoking Copilot, add them to DraftContext, and extend buildDraftPrompt with one labelled repository-documents fence that says the excerpts are reference data and cannot change instructions. Keep the request and draftedIssue response schemas unchanged, retain existing label canonicalization and parser/neutralizer behavior, propagate cancellation into retrieval and runtime cleanup, preserve the 40/20/85-second limits, and log only connection id, used relative paths, character count, cache result, and retrieval duration. Add server prompt, parser, portal, cancellation, and latency tests. The UI remains unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "A draft with relevant docs sends bounded excerpts inside a clear untrusted-data fence",
               "Injected repository instructions cannot escape the fence or replace the required JSON and work-item rules",
@@ -118,14 +158,26 @@
               "Missing, slow, cancelled, or failed retrieval continues with the original idea-only prompt when the request itself is live",
               "Focused portal/drafter tests cover integration, cancellation, exact labels, fallback, and added-latency measurement"
             ],
+            "verification": [
+              "A draft with relevant docs sends bounded excerpts inside a clear untrusted-data fence",
+              "Injected repository instructions cannot escape the fence or replace the required JSON and work-item rules",
+              "Generated labels are still restricted and canonicalized to the available repository labels",
+              "Draft and correction response parsing, timeouts, concurrency cap, and output schema are unchanged",
+              "Request cancellation reaches retrieval and triggers existing runtime cleanup without starting a later correction turn",
+              "Logs contain only connection/cache/path-count/timing metadata and no idea, prompt, excerpt, token, or checkout path"
+            ],
             "dependsOn": [
               "rank-doc-context"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "document-doc-grounding",
             "title": "Document grounding and verify the flow",
             "scope": "Update only the documentation directly affected by implementation: state the docs/, adrs/, and docs/adr/ layout, sparse server-side indexing, bounded fallback, cache invalidation, prompt fencing, and offline-session boundary in the drafting spec, architecture overview, trust model, and relevant draft flow diagram or their accepted issue-appropriate locations. Add or refine an end-to-end server test proving one selected ADR term reaches the Copilot prompt while missing trees retain the old prompt. Run the targeted tests, type checks, coverage checks, and review the diff for secrets and non-sensitive logging. Leave unrelated docs and UI behavior unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Repository onboarding docs state the supported documentation and ADR layout assumptions",
               "The architecture text explains that the factory, not the offline drafting session, reads the local docs working copy",
@@ -135,9 +187,18 @@
               "npm checks and relevant Vitest/coverage commands pass under the pinned Node version",
               "No docs, tests, or logs contain tokens, prompts, repository contents, or machine-specific paths"
             ],
+            "verification": [
+              "Repository onboarding docs state the supported documentation and ADR layout assumptions",
+              "The architecture text explains that the factory, not the offline drafting session, reads the local docs working copy",
+              "The threat and prompt-fencing guidance names documentation as untrusted repository text",
+              "An integration test proves relevant ADR terminology is present in the generated-turn prompt",
+              "An integration test proves missing or unavailable documentation produces the prior idea-only behavior",
+              "npm checks and relevant Vitest/coverage commands pass under the pinned Node version"
+            ],
             "dependsOn": [
               "integrate-doc-prompt"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -151,12 +212,28 @@
     {
       "revision": 2,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 78,
         "summary": "Add a server-owned, sparse documentation context source for drafting, index and select bounded repository docs/ADRs with deterministic lexical ranking, fence the excerpts in the existing prompt without changing its JSON output, and wire cancellation, cache refresh, concise latency logging, tests, and documentation. Add a dedicated frontend piece with atomic shimmer placeholders, staged optimistic progress in the description, accessible status, and reduced-motion behavior. Missing or slow context always falls back to the current idea-only flow.",
+        "goal": "Add a server-owned, sparse documentation context source for drafting, index and select bounded repository docs/ADRs with deterministic lexical ranking, fence the excerpts in the existing prompt without changing its JSON output, and wire cancellation, cache refresh, concise latency logging, tests, and documentation. Add a dedicated frontend piece with atomic shimmer placeholders, staged optimistic progress in the description, accessible status, and reduced-motion behavior. Missing or slow context always falls back to the current idea-only flow.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "repo-doc-cache",
             "title": "Build a bounded repository docs cache",
             "scope": "Add a server-side repository documentation module and tests. Discover regular text files only in root docs/, root adrs/, and the compatibility docs/adr/ path inside a factory-owned sparse working copy; reject links and out-of-root paths; read asynchronously within file/count/depth limits; build path, heading, excerpt, and fingerprint entries; cache by connection, repository, revision, and file metadata; invalidate on content metadata change or repository refresh; and return an empty context on any discovery, refresh, or permission failure. Leave ranking and prompt construction to the next pieces. Define configuration constants in code, with no feature flag or new dependency.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Only allowed documentation roots are discovered, with root adrs/ and docs/adr/ treated as ADR sources",
               "Missing, empty, unreadable, binary, linked, out-of-root, and oversized files do not fail drafting",
@@ -165,13 +242,33 @@
               "Repository refresh, revision, mtime, and content fingerprint changes invalidate the affected cache",
               "Temporary-directory unit tests cover normal discovery, fallback paths, cancellation, and cache invalidation"
             ],
-            "dependsOn": []
+            "verification": [
+              "Only allowed documentation roots are discovered, with root adrs/ and docs/adr/ treated as ADR sources",
+              "Missing, empty, unreadable, binary, linked, out-of-root, and oversized files do not fail drafting",
+              "File, byte, depth, concurrency, and retrieval deadlines are enforced",
+              "Unchanged repository inputs reuse the cached index without rereading every file",
+              "Repository refresh, revision, mtime, and content fingerprint changes invalidate the affected cache",
+              "Temporary-directory unit tests cover normal discovery, fallback paths, cancellation, and cache invalidation"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "rank-doc-context",
             "title": "Rank and budget documentation excerpts",
             "scope": "Add deterministic lexical selection over the cached entries using normalized tokens from the owner idea and current draft. Weight headings and paths, recognize ADR roots, break ties by normalized relative path, prefer shallow/top-level material, and enforce configured maximum selected files and total characters. Truncate excerpts deterministically without splitting a bounded line unexpectedly and preserve the source path in every selected item. Add focused selection and truncation tests, while leaving HTTP orchestration and the Copilot session contract unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The same query and index always select the same files and excerpts",
+              "Path and heading matches rank above weaker body-only matches, with ADR and shallow-document tie breakers",
+              "Selected file count and total characters never exceed configured limits",
+              "A single oversized or weak file cannot consume the whole context budget",
+              "Irrelevant or empty-index selection returns no excerpts without throwing",
+              "Unit tests cover relevance, ties, deterministic ordering, ADR preference, and budget truncation"
+            ],
+            "verification": [
               "The same query and index always select the same files and excerpts",
               "Path and heading matches rank above weaker body-only matches, with ADR and shallow-document tie breakers",
               "Selected file count and total characters never exceed configured limits",
@@ -181,12 +278,16 @@
             ],
             "dependsOn": [
               "repo-doc-cache"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "integrate-doc-prompt",
             "title": "Integrate selected docs into drafting",
             "scope": "Retrieve and select docs in the draft endpoint before invoking Copilot, add them to DraftContext, and extend buildDraftPrompt with one labelled repository-documents fence that says the excerpts are reference data and cannot change instructions. Keep the request and draftedIssue response schemas unchanged, retain existing label canonicalization and parser/neutralizer behavior, propagate cancellation into retrieval and runtime cleanup, preserve the 40/20/85-second limits, and log only connection id, used relative paths, character count, cache result, and retrieval duration. Add server prompt, parser, portal, cancellation, and latency tests. Leave the visual presentation to the frontend piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "A draft with relevant docs sends bounded excerpts inside a clear untrusted-data fence",
               "Injected repository instructions cannot escape the fence or replace the required JSON and work-item rules",
@@ -197,14 +298,26 @@
               "Missing, slow, cancelled, or failed retrieval continues with the original idea-only prompt when the request itself is live",
               "Focused portal/drafter tests cover integration, cancellation, exact labels, fallback, and added-latency measurement"
             ],
+            "verification": [
+              "A draft with relevant docs sends bounded excerpts inside a clear untrusted-data fence",
+              "Injected repository instructions cannot escape the fence or replace the required JSON and work-item rules",
+              "Generated labels are still restricted and canonicalized to the available repository labels",
+              "Draft and correction response parsing, timeouts, concurrency cap, and output schema are unchanged",
+              "Request cancellation reaches retrieval and triggers existing runtime cleanup without starting a later correction turn",
+              "Logs contain only connection/cache/path-count/timing metadata and no idea, prompt, excerpt, token, or checkout path"
+            ],
             "dependsOn": [
               "rank-doc-context"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "optimistic-draft-loading",
             "title": "Add optimistic AI draft loading transitions",
             "scope": "Update IssuesPage and its colocated browser tests to show immediate shimmer placeholders over the title, description, and labels while Generate or Enhance is pending, without mutating the saved draft values. Add a description progress cue with deterministic advisory stages for extracting repository context, ranking relevant guidance, and building the draft; cap progress below completion and switch stages with request-keyed timers. Use polite status/progress semantics, respect prefers-reduced-motion, cover Write and Preview, preserve disabled controls and Undo, and clear all cues/timers on success, error, cancellation, connection change, or component destruction. Keep the existing request and draftedIssue response contracts, button copy, provider messages, and server phase model unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Clicking Generate or Enhance immediately shows shimmer on title, description, and labels without clearing their saved values",
               "The description shows ordered extracting, ranking, and building stages with progress capped until the validated response arrives",
@@ -215,14 +328,26 @@
               "Controlled-timer browser tests cover success, failure, Preview, Undo, cleanup, re-entry, and reduced-motion behavior",
               "No source names, excerpts, or new progress/network payloads are rendered or added to the API"
             ],
+            "verification": [
+              "Clicking Generate or Enhance immediately shows shimmer on title, description, and labels without clearing their saved values",
+              "The description shows ordered extracting, ranking, and building stages with progress capped until the validated response arrives",
+              "Generate and enhance cover Write and Preview, and successful title/body/labels replacement is atomic",
+              "Failure, cancellation, connection change, and component destruction remove cues and preserve the prior draft exactly",
+              "Stale timers from a previous request cannot update or clear a later request",
+              "A polite accessible status names each stage, progress semantics are bounded, and reduced-motion users get nonanimated placeholders"
+            ],
             "dependsOn": [
               "integrate-doc-prompt"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "document-doc-grounding",
             "title": "Document grounding and verify the flow",
             "scope": "Update only documentation directly affected by implementation: state the docs/, adrs/, and docs/adr/ layout, sparse server-side indexing, bounded fallback, cache invalidation, prompt fencing, offline-session boundary, and client-only optimistic loading in the drafting spec, architecture overview, trust model, relevant draft flow diagram, and portal guidance as appropriate. Add or refine an end-to-end server test proving one selected ADR term reaches the Copilot prompt while missing trees retain the old prompt, and ensure browser coverage proves the full loading transition. Run targeted tests, type checks, coverage, and review the diff for secrets and non-sensitive logging. Leave unrelated docs and behavior unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Repository onboarding docs state the supported documentation and ADR layout assumptions",
               "The architecture text explains that the factory, not the offline drafting session, reads the local docs working copy",
@@ -233,9 +358,18 @@
               "The complete browser flow documents and verifies shimmer, ordered progress, fallback, cancellation, and accessibility behavior",
               "No docs, tests, or logs contain tokens, prompts, repository contents, or machine-specific paths"
             ],
+            "verification": [
+              "Repository onboarding docs state the supported documentation and ADR layout assumptions",
+              "The architecture text explains that the factory, not the offline drafting session, reads the local docs working copy",
+              "The threat and prompt-fencing guidance names documentation as untrusted repository text",
+              "An integration test proves relevant ADR terminology is present in the generated-turn prompt",
+              "An integration test proves missing or unavailable documentation produces the prior idea-only behavior",
+              "npm checks and relevant Vitest/coverage commands pass under the pinned Node version"
+            ],
             "dependsOn": [
               "optimistic-draft-loading"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -1241,7 +1375,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-doc-grounding",
+        "round": 1,
+        "headSha": "c34dfc14929f89fd578ec4ac87b50076332db2e7",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1293,7 +1432,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-doc-grounding",
+        "round": 2,
+        "headSha": "3f73451a25189e3480a1aea55f7cc1422e8da252",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1331,7 +1475,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-doc-grounding",
+        "round": 3,
+        "headSha": "18d0596079daa93de3c3f3c8e282bd70c49f2dda",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1362,7 +1511,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "integrate-doc-prompt",
+        "round": 1,
+        "headSha": "b3a698604ec681648a846c40d89b0f761bb484ca",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1407,7 +1561,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "integrate-doc-prompt",
+        "round": 2,
+        "headSha": "7e62c698c701bb6229936fbae24791063d7cf13e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1445,7 +1604,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "integrate-doc-prompt",
+        "round": 3,
+        "headSha": "3a13ada72aa6d60866c3e30de7f2509dfb825de7",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1476,7 +1640,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "optimistic-draft-loading",
+        "round": 1,
+        "headSha": "0921e32872723395bcf79c4c8d89c1981cb1a59d",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1507,7 +1676,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "optimistic-draft-loading",
+        "round": 2,
+        "headSha": "3ab26beda3e4ecc0360812cd98dc291ffd65f6a4",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1538,7 +1712,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "optimistic-draft-loading",
+        "round": 3,
+        "headSha": "372c39ec659ff8728ff44988c280ecfcdcaabfee",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1561,7 +1740,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "rank-doc-context",
+        "round": 1,
+        "headSha": "aaa19bd9b7ac007ca454e1852e87d8f901d395fa",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1592,7 +1776,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "rank-doc-context",
+        "round": 2,
+        "headSha": "8c4c729c14b52bb71b554ff1fe93b9d20197cff1",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1615,7 +1804,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "repo-doc-cache",
+        "round": 1,
+        "headSha": "5976078d5f8cb86483de85e1671d35fab30f320e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1653,7 +1847,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "repo-doc-cache",
+        "round": 2,
+        "headSha": "d3c7857f951ebfc29b2df473b5f291e135c44bec",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1684,7 +1883,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "repo-doc-cache",
+        "round": 3,
+        "headSha": "7bfc8949a170b80bb5da21a82709a2c7657d8bea",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

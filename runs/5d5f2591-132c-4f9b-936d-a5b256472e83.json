@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T18:34:40.594Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.166Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.371Z"
   },
-  "snapshotVersion": 3,
+  "snapshotVersion": 4,
   "updatedAt": "2026-12-06T09:08:45.848Z",
   "createdAt": "2026-12-04T18:34:40.594Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 42,
         "summary": "Add a tested, capability-aware GitHub issue triage command first, including label-based active status, native close reasons, duplicate validation, and recoverable effects. Then expose it through the authenticated API and add an accessible row-level Svelte control with confirmation, pending, rollback, and refresh behavior. Azure DevOps remains capability-unavailable for these GitHub-specific actions.",
+        "goal": "Add a tested, capability-aware GitHub issue triage command first, including label-based active status, native close reasons, duplicate validation, and recoverable effects. Then expose it through the authenticated API and add an accessible row-level Svelte control with confirmation, pending, rollback, and refresh behavior. Azure DevOps remains capability-unavailable for these GitHub-specific actions.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "issue-action-contract",
             "title": "Define the issue action contract and mappings",
             "scope": "Extend the shared issue wire model with a derived workflow status and action capability. Add one typed mapping/validation module for the seven choices, reserved status labels, close reasons, and positive duplicate reference syntax. Update adjacent schema and unit tests; do not yet call GitHub or render controls.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The contract exposes backlog, todo, in-review, completed, not_planned, duplicate, and duplicate-of without leaking provider request shapes into the UI",
               "Unit tests prove the three status labels are mutually exclusive and each close choice maps to the exact GitHub close reason",
               "Duplicate input rejects empty, non-numeric, zero, negative, unsafe-integer, and self references",
               "Issue rows distinguish a current status, an invalid/conflicting reserved-label set, and no selected status"
             ],
-            "dependsOn": []
+            "verification": [
+              "The contract exposes backlog, todo, in-review, completed, not_planned, duplicate, and duplicate-of without leaking provider request shapes into the UI",
+              "Unit tests prove the three status labels are mutually exclusive and each close choice maps to the exact GitHub close reason",
+              "Duplicate input rejects empty, non-numeric, zero, negative, unsafe-integer, and self references",
+              "Issue rows distinguish a current status, an invalid/conflicting reserved-label set, and no selected status"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "github-issue-effects",
             "title": "Implement recoverable GitHub issue effects",
             "scope": "In the repositories module, add the durable action-effect seam and GitHub provider operations for effective issue-write capability, label creation/preservation/replacement, close reasons, same-repository duplicate lookup, neutralized duplicate comment creation, and reconciliation. Keep GitHub-specific behavior behind provider capabilities; update the data model only for the repository-owned effect record. Add provider, persistence, and mapping integration tests.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A status action preserves unrelated labels, removes the other two reserved labels, keeps the issue open, and is idempotent by request id",
+              "Close actions send completed, not_planned, and duplicate exactly; a duplicate-of action also creates exactly one `Duplicate of #N` comment",
+              "The server rejects a missing target, pull-request target, cross-repository reference, self-reference, missing write permission, or stale revision",
+              "Rate limit, timeout, and 403/404/422 responses become safe errors; uncertain outcomes are reconciled without blind replay",
+              "The effect owner and migration are documented in docs/architecture/data-model.md"
+            ],
+            "verification": [
               "A status action preserves unrelated labels, removes the other two reserved labels, keeps the issue open, and is idempotent by request id",
               "Close actions send completed, not_planned, and duplicate exactly; a duplicate-of action also creates exactly one `Duplicate of #N` comment",
               "The server rejects a missing target, pull-request target, cross-repository reference, self-reference, missing write permission, or stale revision",
@@ -99,13 +132,23 @@
             ],
             "dependsOn": [
               "issue-action-contract"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "issue-action-api",
             "title": "Expose authenticated issue action API",
             "scope": "Connect the repository effect service to a typed, CSRF-protected route and portal module, including owner/session/connection checks, effective capability checks, request-id idempotency, expected revision validation, and safe problem mapping. Patch or invalidate the affected snapshot after confirmation, leaving unrelated sync and task routes unchanged. Add route and portal integration tests.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A signed-in owner can submit each of the seven actions only through the authenticated CSRF-protected endpoint",
+              "The endpoint refuses an unauthorized, unverified, removed, non-GitHub, read-only, or stale connection/action without calling GitHub",
+              "A confirmed status response contains the updated row; a confirmed close response can be used to remove it from the open snapshot",
+              "Route tests cover validation, permission denial, provider errors, rate limits, and idempotent repeated requests"
+            ],
+            "verification": [
               "A signed-in owner can submit each of the seven actions only through the authenticated CSRF-protected endpoint",
               "The endpoint refuses an unauthorized, unverified, removed, non-GitHub, read-only, or stale connection/action without calling GitHub",
               "A confirmed status response contains the updated row; a confirmed close response can be used to remove it from the open snapshot",
@@ -113,13 +156,25 @@
             ],
             "dependsOn": [
               "github-issue-effects"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "issue-action-ui",
             "title": "Add accessible row issue triage controls",
             "scope": "Add an action control to each actionable open row in IssuesPage, with Status and Close groups, current status indication, effective-capability explanation, close confirmation, duplicate-of dialog, client validation, pending disablement, optimistic update/rollback, success/error feedback, and row removal. Keep the control off unsupported providers/capabilities and add focused Vitest browser tests plus only directly related UI styling and behavior documentation.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Every open GitHub row with write capability exposes all seven choices in the required Status and Close groups",
+              "Status success updates the row in place; close success removes it; failure restores the prior row and announces a clear error",
+              "Duplicate-of supports keyboard focus, labels, invalid/self/missing input errors, cancellation, and confirmation without double submission",
+              "Close choices require confirmation and all row actions are disabled while one request for that row is pending",
+              "Rows without effective write access and Azure DevOps rows cannot trigger an action and show an explanation",
+              "Vitest browser tests and the existing issue-page tests pass, with 95% coverage maintained"
+            ],
+            "verification": [
               "Every open GitHub row with write capability exposes all seven choices in the required Status and Close groups",
               "Status success updates the row in place; close success removes it; failure restores the prior row and announces a clear error",
               "Duplicate-of supports keyboard focus, labels, invalid/self/missing input errors, cancellation, and confirmation without double submission",
@@ -129,7 +184,8 @@
             ],
             "dependsOn": [
               "issue-action-api"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -919,7 +975,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "github-issue-effects",
+        "round": 1,
+        "headSha": "88c906768dc37271f31f75d58c550b5819b2b3a7",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -964,7 +1025,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "github-issue-effects",
+        "round": 2,
+        "headSha": "219785660e41e12765d39e55407535e4cce7574b",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -987,7 +1053,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-action-api",
+        "round": 1,
+        "headSha": "c06b4dddf2c888f93c01c73e312dda6d4c6b55af",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1085,7 +1156,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-action-contract",
+        "round": 1,
+        "headSha": "2182a4c5d966fbd4b6d545ce272421fe531b5b8c",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1116,7 +1192,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-action-contract",
+        "round": 2,
+        "headSha": "7df643ca30e13297894785908a40f691c9b11434",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1147,7 +1228,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-action-contract",
+        "round": 3,
+        "headSha": "94b5f90c45489dae74f14c8eccb54cc262eb0f48",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1170,7 +1256,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-action-ui",
+        "round": 1,
+        "headSha": "7402342f082ee91f7cfdf3cb9fcfd8680f9e6d0e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1228,7 +1319,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-action-ui",
+        "round": 3,
+        "headSha": "59093deb5e5be1e66ea5897a305231d4867ec7c8",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

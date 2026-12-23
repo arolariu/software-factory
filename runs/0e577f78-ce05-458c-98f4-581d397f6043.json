@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T08:33:37.074Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:01.879Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.572Z"
   },
-  "snapshotVersion": 2,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-06T20:58:11.365Z",
   "createdAt": "2026-12-06T08:33:37.074Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 77,
         "summary": "Centralize frontend classification and before/after screenshot parsing, add the section to Generate with AI and manual work-item validation, then revalidate live issue and pull-request evidence at readiness while instructing agents to capture and attach real screenshots. Drafts may use two labeled capture placeholders; completion requires actual before and after images.",
+        "goal": "Centralize frontend classification and before/after screenshot parsing, add the section to Generate with AI and manual work-item validation, then revalidate live issue and pull-request evidence at readiness while instructing agents to capture and attach real screenshots. Drafts may use two labeled capture placeholders; completion requires actual before and after images.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "visual-evidence-policy",
             "title": "Add the centralized frontend visual-evidence policy",
             "scope": "Add one pure work-item policy for frontend-related classification, exact section extraction, Markdown/HTML image counting, before/after labels, descriptive alt text or captions, and draft-placeholder versus completion validation. Classify normalized frontend, ui, ux, and accessibility labels or an explicit UI/UX behavior signal. Leave prompt, API, and run integration to later pieces, but add focused colocated tests and exported structured errors.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "All four frontend labels classify case-insensitively, while non-frontend labels do not",
               "The parser accepts Markdown and HTML images only inside the named section and rejects 0 or 1 images",
               "Validation distinguishes missing before, missing after, and missing caption or alt text",
               "Draft mode accepts two explicit labeled placeholders and completion mode rejects them for real image references"
             ],
-            "dependsOn": []
+            "verification": [
+              "All four frontend labels classify case-insensitively, while non-frontend labels do not",
+              "The parser accepts Markdown and HTML images only inside the named section and rejects 0 or 1 images",
+              "Validation distinguishes missing before, missing after, and missing caption or alt text",
+              "Draft mode accepts two explicit labeled placeholders and completion mode rejects them for real image references"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "draft-and-create",
             "title": "Require visual evidence in generated and created work items",
             "scope": "Integrate the policy with the existing work-item drafting prompt and response correction, including Generate with AI and Enhance. Validate owner-edited create requests before the existing GitHub write, reusing live labels and keeping non-frontend requests unchanged. Show a concise portal error that retains the draft, and update the work-item format/drafting documentation and its tests. Do not add run or pull-request readiness validation here.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A generated frontend work item contains the Before and after section with two labeled capture placeholders",
+              "A frontend draft or manual create request with 0 or 1 entries receives the precise visual-evidence error and is not published",
+              "A non-frontend create request passes without the section",
+              "The Issues page retains editable form content after visual validation fails",
+              "Drafting and format documentation defines placeholders for new UI, including an absent previous state"
+            ],
+            "verification": [
               "A generated frontend work item contains the Before and after section with two labeled capture placeholders",
               "A frontend draft or manual create request with 0 or 1 entries receives the precise visual-evidence error and is not published",
               "A non-frontend create request passes without the section",
@@ -99,13 +132,24 @@
             ],
             "dependsOn": [
               "visual-evidence-policy"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "agent-and-pr-evidence",
             "title": "Enforce screenshots in agent runs and pull requests",
             "scope": "Feed the shared policy fresh issue labels, pull-request descriptions, and existing changed-file evidence. Add frontend capture and attachment guidance to planner, implementer, piece issue, and reviewer prompts; validate frontend pull-request completion evidence before the existing ready/merge boundary and reclassify after label changes. Surface an actionable run failure without adding a state. Do not redesign screenshot tooling or change backend-only readiness.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Agent guidance requires capturing an explicit before state, attaching after evidence, replacing placeholders, and labeling both images",
+              "A frontend pull request with missing, placeholder-only, or one-sided evidence cannot become ready",
+              "A PR containing at least one real before and one real after image continues through existing readiness",
+              "Adding or removing a qualifying live issue label or UI behavior change re-evaluates the rule",
+              "Non-frontend pull requests retain their existing readiness behavior"
+            ],
+            "verification": [
               "Agent guidance requires capturing an explicit before state, attaching after evidence, replacing placeholders, and labeling both images",
               "A frontend pull request with missing, placeholder-only, or one-sided evidence cannot become ready",
               "A PR containing at least one real before and one real after image continues through existing readiness",
@@ -114,13 +158,24 @@
             ],
             "dependsOn": [
               "draft-and-create"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "verify-and-document",
             "title": "Complete edge-case verification and cross-reference documentation",
             "scope": "Add integration-level coverage across drafting, work-item creation, run prompts, live labels, UI-file classification, PR readiness, 0/1/2+ screenshots, and non-frontend behavior. Update the related factory-managed drafting/run specs, work-item format guidance, architecture overview, and ADR references to describe draft placeholders and completion evidence. Keep existing coverage thresholds and do not add persistence, tooling, or unrelated UI.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Tests demonstrate 0, 1, 2, and more than 2 screenshots in frontend and non-frontend cases",
+              "Integration tests prove a changed label and a changed UI/UX file each re-evaluate completion validation",
+              "Generate, Enhance, manual create, planner, implementer, reviewer, and ready/merge paths all use the same policy",
+              "Type checks, targeted suites, coverage, and documentation agree on placeholder and real-image behavior",
+              "No screenshot bytes, prompts, transcripts, tokens, or personal data enter run events or persistence"
+            ],
+            "verification": [
               "Tests demonstrate 0, 1, 2, and more than 2 screenshots in frontend and non-frontend cases",
               "Integration tests prove a changed label and a changed UI/UX file each re-evaluate completion validation",
               "Generate, Enhance, manual create, planner, implementer, reviewer, and ready/merge paths all use the same policy",
@@ -129,7 +184,8 @@
             ],
             "dependsOn": [
               "agent-and-pr-evidence"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -990,7 +1046,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "agent-and-pr-evidence",
+        "round": 1,
+        "headSha": "e1ea3562bd2a2c91cf9df3d3e234c799c4ec5e26",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1049,7 +1110,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "agent-and-pr-evidence",
+        "round": 2,
+        "headSha": "2dc34db4670bbd5f49490423ace6349abb434093",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1148,7 +1214,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-and-create",
+        "round": 1,
+        "headSha": "3ed192f63886b74171fc2945691cf207dff5de2b",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1186,7 +1257,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-and-create",
+        "round": 2,
+        "headSha": "07f2cb240a9605415298bfb71c894bc3b7cd0356",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1217,7 +1293,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-and-create",
+        "round": 3,
+        "headSha": "5927aa4d09527e9eaa254578ab05022162d5592e",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1240,7 +1321,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "verify-and-document",
+        "round": 1,
+        "headSha": "fcd45bbbbd3aeacd9c88fadd9a05e3cbca3eb44f",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1306,7 +1392,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "verify-and-document",
+        "round": 2,
+        "headSha": "2a569bed7d5507c2b23b4ee861657a9209abec9e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1372,7 +1463,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "verify-and-document",
+        "round": 3,
+        "headSha": "500266ed204759ad9c2e701e0da46750e3ab1579",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1431,7 +1527,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "visual-evidence-policy",
+        "round": 1,
+        "headSha": "119a366500323342beb7744fe54726d3eed3a6bd",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1476,7 +1577,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "visual-evidence-policy",
+        "round": 2,
+        "headSha": "cd5697da89dcf935681dfd3011df769c4f41a45e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1507,7 +1613,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "visual-evidence-policy",
+        "round": 3,
+        "headSha": "fcae5814cba51e0e58d329b25a8e18d8c97d6b8d",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

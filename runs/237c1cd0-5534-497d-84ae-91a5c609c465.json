@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T18:51:34.447Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:01.918Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.424Z"
   },
-  "snapshotVersion": 2,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-06T15:07:29.225Z",
   "createdAt": "2026-12-04T18:51:34.447Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 55,
         "summary": "Add a synchronous, owner-only Copilot generation command for the create-skill flow. A fresh tool-less local session returns unpersisted SKILL.md text only after the existing parser validates it. The create editor then supports accessible loading/cancel/error states, regeneration, editing, and exact undo to the pre-generation draft, while manual creation and the existing explicit Save path remain unchanged.",
+        "goal": "Add a synchronous, owner-only Copilot generation command for the create-skill flow. A fresh tool-less local session returns unpersisted SKILL.md text only after the existing parser validates it. The create editor then supports accessible loading/cancel/error states, regeneration, editing, and exact undo to the pre-generation draft, while manual creation and the existing explicit Save path remain unchanged.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "generation-service",
             "title": "Add the validated skill generation service and API",
             "scope": "Add shared request/response schemas, a testable prompt builder, optional-fence response cleanup, and an owner-scoped generation route backed by the existing pinned Copilot SDK runtime. Resolve the owner's default connected Copilot account, use a fresh tool-less temporary session, propagate cancellation and a server deadline, validate the proposal with parseSkill, and normalize provider errors. Add mocked unit and route tests. Do not persist prompts, responses, sessions, or skills, and do not add UI.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The route rejects empty or oversized descriptions and requires the existing owner, Origin, and CSRF checks",
               "The prompt builder fences the description and asks for one complete SKILL.md with required name and description frontmatter plus instructions",
@@ -86,12 +102,24 @@
               "Cancellation and every failure force-stop or otherwise clean up the temporary runtime",
               "Mocked tests cover prompt construction, success, validation failure, provider failure, timeout, and cancellation"
             ],
-            "dependsOn": []
+            "verification": [
+              "The route rejects empty or oversized descriptions and requires the existing owner, Origin, and CSRF checks",
+              "The prompt builder fences the description and asks for one complete SKILL.md with required name and description frontmatter plus instructions",
+              "Valid model output is fence-stripped, parsed by the authoritative skill parser, and returned without touching the skill store",
+              "Empty, malformed, or parser-invalid model output returns actionable fields; auth, quota, timeout, and provider failures are friendly and redact raw details",
+              "Cancellation and every failure force-stop or otherwise clean up the temporary runtime",
+              "Mocked tests cover prompt construction, success, validation failure, provider failure, timeout, and cancellation"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "create-editor-ai",
             "title": "Add Generate with AI to the create-skill editor",
             "scope": "Expose Generate with AI alongside the existing manual New skill path, with a labelled bounded description field and submit disabled while empty or busy. Call the new endpoint with an AbortController; render accessible loading, error, and cancellation states; block duplicate submits; apply only a successful validated proposal; preserve the complete pre-generation draft for Undo; support regeneration and free editing. Keep uploads, preview, note, Cancel, Save, conflict handling, and the manual template flow unchanged. Add component tests for these states with mocked fetches.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Manual New skill creation still opens the existing editable template and Save behavior is unchanged",
               "Empty descriptions cannot be submitted, and in-flight generation has a status announcement and disabled duplicate submission",
@@ -101,15 +129,35 @@
               "Validation, provider, auth, timeout, empty-response, and malformed-response failures show an accessible actionable message without data loss",
               "Component tests mock all model requests and cover success, cancel, failure, validation failure, regeneration, Undo, keyboard labels, and the explicit no-save boundary"
             ],
+            "verification": [
+              "Manual New skill creation still opens the existing editable template and Save behavior is unchanged",
+              "Empty descriptions cannot be submitted, and in-flight generation has a status announcement and disabled duplicate submission",
+              "Cancel aborts the request and retains the description and exact current draft",
+              "A valid proposal populates the editable SKILL.md field and can be changed or saved through the existing create request",
+              "Undo restores SKILL.md, note, and other files exactly as they were immediately before the latest successful replacement",
+              "Validation, provider, auth, timeout, empty-response, and malformed-response failures show an accessible actionable message without data loss"
+            ],
             "dependsOn": [
               "generation-service"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "integration-regression",
             "title": "Complete cross-layer regression coverage and skill authoring docs",
             "scope": "Connect any final shared API wiring exposed by the two implementation pieces, add cross-layer tests for the create page and capability route, and update the existing skill-store design text to describe manual or AI-assisted authoring and the no-persistence-before-Save boundary. Confirm existing upload, conflict, version, preview, accessibility, and save paths remain intact, then run the repository checks and coverage. Do not alter storage, other tabs, existing skills, or unrelated architecture.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A mocked end-to-end browser flow generates, edits, and explicitly saves a skill while observing that generation itself makes no create-skill request",
+              "Existing create, upload, conflict, list, detail, preview, and save component tests still pass",
+              "Server and browser tests cover the new branches and preserve the repository's 95 percent coverage thresholds",
+              "npm run check and npm run build pass with no TypeScript or Svelte diagnostics",
+              "The related skill authoring documentation states that AI output is a validated editable proposal and is persisted only by Save",
+              "The final diff is limited to the generation contract/service, route, editor/client, tests, and directly related documentation"
+            ],
+            "verification": [
               "A mocked end-to-end browser flow generates, edits, and explicitly saves a skill while observing that generation itself makes no create-skill request",
               "Existing create, upload, conflict, list, detail, preview, and save component tests still pass",
               "Server and browser tests cover the new branches and preserve the repository's 95 percent coverage thresholds",
@@ -119,7 +167,8 @@
             ],
             "dependsOn": [
               "create-editor-ai"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -704,7 +753,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "create-editor-ai",
+        "round": 1,
+        "headSha": "219892b297cdbfe98f44b4ac1a9470e6e96baafa",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -727,7 +781,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "generation-service",
+        "round": 1,
+        "headSha": "f5cd429c1c2f5e76eb7556e1f765c46baddaf838",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -812,7 +871,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "generation-service",
+        "round": 4,
+        "headSha": "ff9251ead03996e9124297cc82742b259b91760a",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -843,7 +907,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "generation-service",
+        "round": 5,
+        "headSha": "b193f81cea1aa95222c0fbc3f5f95115c4620c73",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -866,7 +935,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "integration-regression",
+        "round": 1,
+        "headSha": "7db31e830dbc2c086abce1ffa645e4940525ad39",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -904,7 +978,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "integration-regression",
+        "round": 2,
+        "headSha": "b1abca9bdd382cfe5dba1bdc2450bf6eb7600c60",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -935,7 +1014,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "integration-regression",
+        "round": 3,
+        "headSha": "74a9df81c86bc50f2a315bb7a4f6341a158ca050",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

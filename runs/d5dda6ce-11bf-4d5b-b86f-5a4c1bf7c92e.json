@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T08:33:42.502Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:07.854Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.594Z"
   },
-  "snapshotVersion": 3,
+  "snapshotVersion": 4,
   "updatedAt": "2026-12-06T15:06:57.920Z",
   "createdAt": "2026-12-06T08:33:42.502Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 76,
         "summary": "Make failed GitHub-managed conflict resolution explicitly recoverable: persist every resolver attempt and owner guidance, add an idempotent phase-only retry command, build one safe resolver prompt from fenced guidance and the configured resolver model, and expose a matching failure-state UX without changing earlier run phases.",
+        "goal": "Make failed GitHub-managed conflict resolution explicitly recoverable: persist every resolver attempt and owner guidance, add an idempotent phase-only retry command, build one safe resolver prompt from fenced guidance and the configured resolver model, and expose a matching failure-state UX without changing earlier run phases.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "persist-conflict-relaunch",
             "title": "Persist conflict attempts and admit an idempotent re-launch action",
             "scope": "Add the forward-only run-owned conflict-attempt history migration and store/DTO projection. Extend the existing run-action schema and command with retry_conflicts plus optional bounded guidance, transaction-time state/PR/resolver guards, request receipts, attempt ordering, and focused store/schema/command/read tests. Do not post a resolver request or change the portal in this piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Duplicate request ids create exactly one attempt, and a unique accepted retry creates an immutable attempt record",
               "Each attempt records normalized guidance, trigger, resolver model policy, expected heads, state, and safe outcome",
               "The action is rejected while resolving or stopping and for stopped, closed, terminal, or PR-less runs",
               "Run detail exposes repeated attempts without exposing an unbounded payload"
             ],
-            "dependsOn": []
+            "verification": [
+              "Duplicate request ids create exactly one attempt, and a unique accepted retry creates an immutable attempt record",
+              "Each attempt records normalized guidance, trigger, resolver model policy, expected heads, state, and safe outcome",
+              "The action is rejected while resolving or stopping and for stopped, closed, terminal, or PR-less runs",
+              "Run detail exposes repeated attempts without exposing an unbounded payload"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "run-guided-conflicts",
             "title": "Run a fresh resolver attempt from guided history",
             "scope": "Connect retry_conflicts to the existing conflict-stage orchestrator. Read live PR/base state, retire the failed resolver, start a distinct fresh request and ledger subject, reset transient validation state, consume the persisted guidance in conflictResolutionMention after fixed rules, and use the selected conflict resolver model policy. Require a clean retry workspace at the bound live head, preserve published commits, surface precise safe failures, and add prompt/orchestrator tests. Do not alter earlier phases or the final merge.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A retry restarts only conflict resolution on the same run, branch, and PR",
+              "Guidance is present once in an inert, delimited owner-guidance section after non-overridable rules",
+              "A retry uses a fresh resolver session and the configured conflict model without fallback to another role",
+              "Missing PR/base, active resolver, and stale target cases fail safely without a duplicate external write",
+              "A prior uncommitted partial workspace is not reused, published heads remain intact, and another failure reopens retry"
+            ],
+            "verification": [
               "A retry restarts only conflict resolution on the same run, branch, and PR",
               "Guidance is present once in an inert, delimited owner-guidance section after non-overridable rules",
               "A retry uses a fresh resolver session and the configured conflict model without fallback to another role",
@@ -99,13 +132,24 @@
             ],
             "dependsOn": [
               "persist-conflict-relaunch"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "show-conflict-relaunch",
             "title": "Expose guided conflict re-launch and attempt history in the portal",
             "scope": "Reuse the existing inline retry-guidance interaction and action API pattern in the detailed run page and compact RunView. Show a clear conflict failure note and Re-launch with instructions form, submit retry_conflicts, disable it while busy/running/stopping, render repeated attempt history, and retain existing Recheck/navigation only where still valid. Add focused Svelte browser tests and leave planner/reviewer behavior unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A failed or unresolved conflict card has a working Re-launch with instructions action",
+              "Submitting guidance posts only retry_conflicts and leaves earlier phases untouched",
+              "Cancel, optional guidance, busy/running disablement, repeated failure, and stopped/missing-PR states render safely",
+              "The UI shows each attempt and its guidance while activity contains no raw prompt, token, transcript, or provider body",
+              "Existing planning and review retry tests continue to pass unchanged"
+            ],
+            "verification": [
               "A failed or unresolved conflict card has a working Re-launch with instructions action",
               "Submitting guidance posts only retry_conflicts and leaves earlier phases untouched",
               "Cancel, optional guidance, busy/running disablement, repeated failure, and stopped/missing-PR states render safely",
@@ -114,13 +158,24 @@
             ],
             "dependsOn": [
               "persist-conflict-relaunch"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "document-conflict-relaunch",
             "title": "Document guided conflict retry and verify the lifecycle",
             "scope": "Update the run engine/runtime specs, runtime capability matrix, data model, M1 and S5 diagrams, architecture overview, glossary/ADR references, and plan-to-implementation cross-links affected by the owner re-launch. Record the PR #47 root-cause analysis and actual fixes in the pull-request description; run focused suites plus check and coverage, and inspect the final diff for unrelated changes. No production behavior belongs in this piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The run lifecycle docs show failed conflict resolution, owner-guided re-launch, fresh attempt, and return to success or retryable failure",
+              "Persistence docs distinguish the mutable conflict stage from append-only attempt history",
+              "The PR description identifies the two PR #47 conflicting files, the baseline test failure, and the fixes made",
+              "Documentation names the existing ADRs and does not contradict owner-controlled merge or effect-ledger rules",
+              "Pinned-Node checks and focused/full verification pass with no unrelated documentation or architecture drift"
+            ],
+            "verification": [
               "The run lifecycle docs show failed conflict resolution, owner-guided re-launch, fresh attempt, and return to success or retryable failure",
               "Persistence docs distinguish the mutable conflict stage from append-only attempt history",
               "The PR description identifies the two PR #47 conflicting files, the baseline test failure, and the fixes made",
@@ -130,7 +185,8 @@
             "dependsOn": [
               "run-guided-conflicts",
               "show-conflict-relaunch"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -144,25 +200,58 @@
     {
       "revision": 2,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 76,
         "summary": "Make failed GitHub-managed conflict resolution explicitly recoverable on top of the merged merger-model control: persist every attempt and owner guidance, add an idempotent phase-only retry command, reserve each fresh resolver with the run's pinned merger and build a fenced prompt, then expose a matching failure-state UX without changing earlier phases.",
+        "goal": "Make failed GitHub-managed conflict resolution explicitly recoverable on top of the merged merger-model control: persist every attempt and owner guidance, add an idempotent phase-only retry command, reserve each fresh resolver with the run's pinned merger and build a fenced prompt, then expose a matching failure-state UX without changing earlier phases.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "persist-conflict-relaunch",
             "title": "Persist conflict attempts and admit an idempotent re-launch action",
             "scope": "Add the forward-only run-owned conflict-attempt history migration and store/DTO projection. Record the run's pinned merger separately from an optional provider-observed model. Extend the existing run-action schema and command with retry_conflicts plus optional bounded guidance, transaction-time state/PR/resolver guards, request receipts, attempt ordering, and focused store/schema/command/read tests. Do not post a resolver request or change the portal in this piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Duplicate request ids create exactly one attempt, and a unique accepted retry creates an immutable attempt record",
               "Each attempt records normalized guidance, trigger, the run's pinned merger, optional observed provider model, expected heads, state, and safe outcome",
               "The action is rejected while resolving or stopping and for stopped, closed, terminal, or PR-less runs",
               "Run detail exposes repeated attempts without exposing an unbounded payload"
             ],
-            "dependsOn": []
+            "verification": [
+              "Duplicate request ids create exactly one attempt, and a unique accepted retry creates an immutable attempt record",
+              "Each attempt records normalized guidance, trigger, the run's pinned merger, optional observed provider model, expected heads, state, and safe outcome",
+              "The action is rejected while resolving or stopping and for stopped, closed, terminal, or PR-less runs",
+              "Run detail exposes repeated attempts without exposing an unbounded payload"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "run-guided-conflicts",
             "title": "Run a fresh resolver attempt from guided history",
             "scope": "Connect retry_conflicts to the existing conflict-stage orchestrator. Read live PR/base state, retire the failed resolver, start a distinct fresh request and ledger subject, reset transient validation state, consume the persisted guidance in conflictResolutionMention after fixed rules, and reserve through the existing resolver-to-run.merger mapping. Preserve later provider-reported attribution separately from the configured pin. Require a clean retry workspace at the bound live head, preserve published commits, surface precise safe failures, and add prompt/orchestrator tests. Do not alter earlier phases or the final merge.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A retry restarts only conflict resolution on the same run, branch, and PR",
+              "Guidance is present once in an inert, delimited owner-guidance section after non-overridable rules",
+              "A retry uses a fresh resolver session and the run's pinned merger, including its existing historical implementer fallback, without rereading Settings",
+              "Missing PR/base, active resolver, and stale target cases fail safely without a duplicate external write",
+              "A prior uncommitted partial workspace is not reused, published heads remain intact, and another failure reopens retry"
+            ],
+            "verification": [
               "A retry restarts only conflict resolution on the same run, branch, and PR",
               "Guidance is present once in an inert, delimited owner-guidance section after non-overridable rules",
               "A retry uses a fresh resolver session and the run's pinned merger, including its existing historical implementer fallback, without rereading Settings",
@@ -171,13 +260,24 @@
             ],
             "dependsOn": [
               "persist-conflict-relaunch"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "show-conflict-relaunch",
             "title": "Expose guided conflict re-launch and attempt history in the portal",
             "scope": "Reuse the existing inline retry-guidance interaction and action API pattern in the detailed run page and compact RunView. Show a clear conflict failure note and Re-launch with instructions form, submit retry_conflicts, disable it while busy/running/stopping, render repeated attempt history, and retain existing Recheck/navigation only where still valid. Add focused Svelte browser tests and leave planner/reviewer behavior unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A failed or unresolved conflict card has a working Re-launch with instructions action",
+              "Submitting guidance posts only retry_conflicts and leaves earlier phases untouched",
+              "Cancel, optional guidance, busy/running disablement, repeated failure, and stopped/missing-PR states render safely",
+              "The UI shows each attempt and its guidance while activity contains no raw prompt, token, transcript, or provider body",
+              "Existing planning and review retry tests continue to pass unchanged"
+            ],
+            "verification": [
               "A failed or unresolved conflict card has a working Re-launch with instructions action",
               "Submitting guidance posts only retry_conflicts and leaves earlier phases untouched",
               "Cancel, optional guidance, busy/running disablement, repeated failure, and stopped/missing-PR states render safely",
@@ -186,13 +286,24 @@
             ],
             "dependsOn": [
               "persist-conflict-relaunch"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "document-conflict-relaunch",
             "title": "Document guided conflict retry and verify the lifecycle",
             "scope": "Update the run engine/runtime specs, runtime capability matrix, data model, M1 and S5 diagrams, architecture overview, glossary/ADR references, and plan-to-implementation cross-links affected by the owner re-launch. Record the PR #47 root-cause analysis and actual fixes in the pull-request description; run focused suites plus check and coverage, and inspect the final diff for unrelated changes. No production behavior belongs in this piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The run lifecycle docs show failed conflict resolution, owner-guided re-launch, fresh attempt, and return to success or retryable failure",
+              "Persistence docs distinguish the mutable conflict stage from append-only attempt history",
+              "The PR description identifies the two PR #47 conflicting files, the baseline test failure, and the fixes made",
+              "Documentation names the existing ADRs and does not contradict owner-controlled merge or effect-ledger rules",
+              "Pinned-Node checks and focused/full verification pass with no unrelated documentation or architecture drift"
+            ],
+            "verification": [
               "The run lifecycle docs show failed conflict resolution, owner-guided re-launch, fresh attempt, and return to success or retryable failure",
               "Persistence docs distinguish the mutable conflict stage from append-only attempt history",
               "The PR description identifies the two PR #47 conflicting files, the baseline test failure, and the fixes made",
@@ -202,7 +313,8 @@
             "dependsOn": [
               "run-guided-conflicts",
               "show-conflict-relaunch"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -868,7 +980,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-conflict-relaunch",
+        "round": 1,
+        "headSha": "e7c9132d278b832c8985fb076519ece4cf7990d4",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -919,7 +1036,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-conflict-relaunch",
+        "round": 2,
+        "headSha": "76ea0dad8e8185301a634b45d6fb95f2e1a039ec",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -963,7 +1085,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-conflict-relaunch",
+        "round": 3,
+        "headSha": "78ed756b9b89bc3f3c68af4e09e331ddac0c8e8d",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1007,7 +1134,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "persist-conflict-relaunch",
+        "round": 1,
+        "headSha": "4cdff533927412602f140ea8239c96bfd4ea4112",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1038,7 +1170,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "run-guided-conflicts",
+        "round": 1,
+        "headSha": "6f8ef9337bc97c296f5e8c95551682044c213177",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1061,7 +1198,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "show-conflict-relaunch",
+        "round": 1,
+        "headSha": "8b87c2b43057067b3ca79cea87bd1a0ff98fe37c",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1099,7 +1241,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "show-conflict-relaunch",
+        "round": 2,
+        "headSha": "a6aefe4222ecb6c03dccfd84683bd26250e2764d",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1137,7 +1284,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "show-conflict-relaunch",
+        "round": 3,
+        "headSha": "b11c34cadbb6fa58b08e4afdbf71d2f55d9cf757",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

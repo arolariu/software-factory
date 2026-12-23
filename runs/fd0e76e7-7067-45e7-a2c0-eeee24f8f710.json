@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T19:02:31.089Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:07.944Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.487Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-05T19:45:51.290Z",
   "createdAt": "2026-12-04T19:02:31.089Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 59,
         "summary": "Verified that GitHub documents 1 AI credit as $0.01 USD. Add a pure, defensive USD estimate formatter first, then attach its estimate to the existing weekly credits link with one accessible, dependency-free tooltip while preserving the current label and data flow.",
+        "goal": "Verified that GitHub documents 1 AI credit as $0.01 USD. Add a pure, defensive USD estimate formatter first, then attach its estimate to the existing weekly credits link with one accessible, dependency-free tooltip while preserving the current label and data flow.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "format-credit-estimate",
             "title": "Add weekly credit USD estimate formatting",
             "scope": "Add a small pure frontend helper and focused unit tests beside the existing usage-formatting code. The helper owns the single USD_PER_AI_CREDIT constant (0.01), accepts missing or invalid values defensively, and formats zero, fractional, normal, and sub-cent estimates for later UI use. Do not change APIs, credit fetching, persistence, or the existing compact credit label.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "There is exactly one named USD-per-AI-credit constant and its value is 0.01 as confirmed by the cited GitHub documentation",
               "The helper formats 0 as $0.00, ordinary values to exactly two USD decimals, and a positive result below $0.01 as < $0.01",
               "Unit tests include zero, fractional credit values, a sub-cent result, and missing or invalid input",
               "Missing or invalid input returns no display value and never produces NaN or undefined text"
             ],
-            "dependsOn": []
+            "verification": [
+              "There is exactly one named USD-per-AI-credit constant and its value is 0.01 as confirmed by the cited GitHub documentation",
+              "The helper formats 0 as $0.00, ordinary values to exactly two USD decimals, and a positive result below $0.01 as < $0.01",
+              "Unit tests include zero, fractional credit values, a sub-cent result, and missing or invalid input",
+              "Missing or invalid input returns no display value and never produces NaN or undefined text"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "add-credit-tooltip",
             "title": "Expose the estimate in an accessible weekly credits tooltip",
             "scope": "Use the formatter in AppShell.svelte on the existing weekly credits link. Show the estimate on both hover and keyboard focus, expose it through aria-describedby and role=tooltip, state that it is an estimate and the conversion rate, use existing portal styles, and show no tooltip for unavailable measured credit data. Extend AppShell browser tests for visible/focused content and neutral missing-data behavior without changing navigation or weekly credit fetching.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Hovering or focusing the unchanged credits-this-week link shows text in the form ≈ $X.XX USD (1 credit = $0.01)",
+              "The tooltip is associated with the link through aria-describedby and has role=tooltip for assistive technology",
+              "The weekly link still navigates to Insights and keeps its existing visible credit label",
+              "No tooltip value containing NaN or undefined appears when credits are missing or loading",
+              "Focused AppShell and formatter tests pass along with npm run check and the existing coverage thresholds"
+            ],
+            "verification": [
               "Hovering or focusing the unchanged credits-this-week link shows text in the form ≈ $X.XX USD (1 credit = $0.01)",
               "The tooltip is associated with the link through aria-describedby and has role=tooltip for assistive technology",
               "The weekly link still navigates to Insights and keeps its existing visible credit label",
@@ -99,7 +132,8 @@
             ],
             "dependsOn": [
               "format-credit-estimate"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -535,7 +569,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "add-credit-tooltip",
+        "round": 4,
+        "headSha": "97eb8d7c08dc4a3e19e3d7e65bafad41f8f5ec8c",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -566,7 +605,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "add-credit-tooltip",
+        "round": 5,
+        "headSha": "bb60f03abcf26a8c0255a658b397172ac27be307",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -597,7 +641,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "format-credit-estimate",
+        "round": 1,
+        "headSha": "0da1ea608470684fa2749b77d61d2d9fe1115c02",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -628,7 +677,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "format-credit-estimate",
+        "round": 2,
+        "headSha": "6324bea0fbb70056d5229658fcbcdc36c3351d76",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

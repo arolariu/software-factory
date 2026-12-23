@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T18:34:46.822Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.006Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.362Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-05T22:09:11.986Z",
   "createdAt": "2026-12-04T18:34:46.822Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 41,
         "summary": "Add one reusable shell-owned toast, wire it to the three save forms on the Settings page after their real persistence results, and cover accessibility, replacement, dismissal and duplicate-save behavior without changing persistence or adding dependencies.",
+        "goal": "Add one reusable shell-owned toast, wire it to the three save forms on the Settings page after their real persistence results, and cover accessibility, replacement, dismissal and duplicate-save behavior without changing persistence or adding dependencies.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "toast-host",
             "title": "Add a reusable shell-owned toast",
             "scope": "Add a small Svelte toast UI and state port owned by AppShell. It must render at most one bottom-left viewport notification, expose success as role=status and error as role=alert, support manual dismissal, clear stale timers when replaced, and use roughly five seconds for success. Add the port to the existing shell context with standalone defaults and no new dependency or OS notification API.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The shell has at most one active toast and a new result replaces the old one without stacking",
               "Success and error notifications use role=status and role=alert respectively and have a manual dismiss button",
               "A success toast auto-dismisses in approximately five seconds and replacing it cancels its stale timer",
               "The toast container is fixed at the viewport bottom-left and uses responsive, existing portal styles"
             ],
-            "dependsOn": []
+            "verification": [
+              "The shell has at most one active toast and a new result replaces the old one without stacking",
+              "Success and error notifications use role=status and role=alert respectively and have a manual dismiss button",
+              "A success toast auto-dismisses in approximately five seconds and replacing it cancels its stale timer",
+              "The toast container is fixed at the viewport bottom-left and uses responsive, existing portal styles"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "wire-settings-saves",
             "title": "Report Settings save outcomes with toasts",
             "scope": "Use the toast port for successful and failed run-default, default-loadout and team-runs persistence calls on /settings. Report only the actual PUT result, retain concise existing inline validation, log caught persistence errors, and do not let a follow-up preview read turn a confirmed save into a save failure. Keep each existing busy guard so rapid clicks cannot start duplicate concurrent saves, and leave separate Skills/MCP Servers routes and non-Save controls unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Each of the three Settings save forms shows Settings saved only after its PUT succeeds",
+              "A thrown, rejected or non-OK save shows an error toast and never a success toast, with a concise mapped reason where available",
+              "Caught save errors are logged to console or the existing logger",
+              "A pending save disables or ignores repeat activation of that form's Save control",
+              "A confirmed default-loadout write remains a success if only its later preview refresh fails"
+            ],
+            "verification": [
               "Each of the three Settings save forms shows Settings saved only after its PUT succeeds",
               "A thrown, rejected or non-OK save shows an error toast and never a success toast, with a concise mapped reason where available",
               "Caught save errors are logged to console or the existing logger",
@@ -99,13 +132,23 @@
             ],
             "dependsOn": [
               "toast-host"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "verify-toast-behavior",
             "title": "Test and verify Settings toast behavior",
             "scope": "Extend the existing Vitest browser-mode Settings and shell tests for toast placement, ARIA roles, success and failure, manual and timed dismissal, replacement of stale notifications, error logging, and duplicate-click protection across run defaults, default loadouts and team runs. Run focused tests, npm run check, the full test command and npm run build; fix only issues caused by these pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Automated tests cover resolved, rejected and error-response save paths and assert no success toast on failure",
+              "Tests assert the correct role, bottom-left fixed positioning, manual dismissal and automatic timeout",
+              "Tests assert that replacement leaves one toast and a stale timer cannot dismiss the newer toast",
+              "Focused UI tests, npm run check, npm test and npm run build pass without adding dependencies"
+            ],
+            "verification": [
               "Automated tests cover resolved, rejected and error-response save paths and assert no success toast on failure",
               "Tests assert the correct role, bottom-left fixed positioning, manual dismissal and automatic timeout",
               "Tests assert that replacement leaves one toast and a stale timer cannot dismiss the newer toast",
@@ -113,7 +156,8 @@
             ],
             "dependsOn": [
               "wire-settings-saves"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -548,7 +592,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "toast-host",
+        "round": 1,
+        "headSha": "b3cceff21fc7b0f573bb7f8360447ea763caff2d",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -571,7 +620,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "verify-toast-behavior",
+        "round": 1,
+        "headSha": "70bb34d31f29f13d2e3c562c3be3f4797de9e10d",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -609,7 +663,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "verify-toast-behavior",
+        "round": 2,
+        "headSha": "3ba826bdcf9721dbd98e0fc6f4eaa62f53c26b1b",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -632,7 +691,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "wire-settings-saves",
+        "round": 1,
+        "headSha": "ac88af80074e67bb8566a07ece4ead724de70cac",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

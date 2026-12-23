@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T18:36:09.603Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.237Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.383Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-05T20:14:54.540Z",
   "createdAt": "2026-12-04T18:36:09.603Z",
   "requester": {
@@ -72,25 +72,59 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 52,
         "summary": "Add a shell-owned, accessible toast queue and host, then publish one clickable toast from the shared confirmed issue-run start flow. Keep failures and existing settings notices unchanged, preserve the returned run identifier in each toast, and verify activation, navigation, dismissal, rapid starts and failure behavior.",
+        "goal": "Add a shell-owned, accessible toast queue and host, then publish one clickable toast from the shared confirmed issue-run start flow. Keep failures and existing settings notices unchanged, preserve the returned run identifier in each toast, and verify activation, navigation, dismissal, rapid starts and failure behavior.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "toast-host",
             "title": "Add the shared accessible shell toast host",
             "scope": "Create a reusable shell-level toast queue/helper and bottom-right host. Support independent messages and timers, auto-dismiss, optional activation, explicit dismissal, native keyboard activation, status/live-region semantics, and navigation-safe lifetime outside keyed pages. Keep existing inline notices unchanged and add focused unit/component coverage for multiple toasts and dismissal without changing API or run-start behavior.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The toast host is bottom-right, uses role status or aria-live, and each toast has a visible keyboard focus state.",
               "Each toast auto-dismisses independently on the shared duration, and explicit dismissal does not activate navigation.",
               "Optional activation runs at most once and the destination remains usable after an unrelated page navigation.",
               "Existing settings status and alert text remains unchanged."
             ],
-            "dependsOn": []
+            "verification": [
+              "The toast host is bottom-right, uses role status or aria-live, and each toast has a visible keyboard focus state.",
+              "Each toast auto-dismisses independently on the shared duration, and explicit dismissal does not activate navigation.",
+              "Optional activation runs at most once and the destination remains usable after an unrelated page navigation.",
+              "Existing settings status and alert text remains unchanged."
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "run-start-toast",
             "title": "Show a toast for each confirmed issue-run start",
             "scope": "Use the shared toast helper at the confirmed-success boundary in RunLaunch, which serves the Issues page and repository workbench. Include the issue reference/title when available, route to /runs/<returned-runId> through the portal navigation service, preserve the page's existing post-start callback when an id is safe, and publish a non-activating success toast if a planning response has no safe route. Do not emit on pending, rejected, stale or otherwise unconfirmed requests, and leave the legacy single-task launcher and create-work-item behavior alone.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A successful start from either current UI entry point displays a success toast with the issue context.",
+              "No toast is added while the request is pending or after a failed or unconfirmed start.",
+              "Click, Enter and Space on the toast dismiss it and navigate once to the exact returned run identifier.",
+              "Two rapid starts create two separate toasts with different correct routes.",
+              "A confirmed response without a safe run identifier still shows a non-navigating toast without throwing.",
+              "Focused RunLaunch and shell tests pass, then npm run check and the existing component tests remain clean."
+            ],
+            "verification": [
               "A successful start from either current UI entry point displays a success toast with the issue context.",
               "No toast is added while the request is pending or after a failed or unconfirmed start.",
               "Click, Enter and Space on the toast dismiss it and navigate once to the exact returned run identifier.",
@@ -100,7 +134,8 @@
             ],
             "dependsOn": [
               "toast-host"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -363,7 +398,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "run-start-toast",
+        "round": 1,
+        "headSha": "27c9cb779cff563298020c51ce0ecb202d5f29c5",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -386,7 +426,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "toast-host",
+        "round": 1,
+        "headSha": "a228d91775d9159b19704cf7adad7019774d60f8",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T19:17:38.292Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:07.883Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.471Z"
   },
-  "snapshotVersion": 3,
+  "snapshotVersion": 4,
   "updatedAt": "2026-12-06T08:41:04.461Z",
   "createdAt": "2026-12-04T19:17:38.292Z",
   "requester": {
@@ -72,25 +72,57 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 61,
         "summary": "The checkout has no create-work-item enhance path, so none of the reported safeguards or error classification exist. Add a narrow stateless enhancement service using a strict proposal contract, bounded retry and timeout; expose stable classified errors; then wire the create form to apply results atomically, preserve the draft on failure, and support retry.",
+        "goal": "The checkout has no create-work-item enhance path, so none of the reported safeguards or error classification exist. Add a narrow stateless enhancement service using a strict proposal contract, bounded retry and timeout; expose stable classified errors; then wire the create form to apply results atomically, preserve the draft on failure, and support retry.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "enhance-contract",
             "title": "Define and test the enhancement result contract",
             "scope": "Add the narrow shared wire types, strict AI proposal parser, safe field/vocabulary validation, pure error classifier, message mapping, and retry policy helpers. Include unit tests for empty, malformed, invalid, auth, quota, timeout, network, cancellation and unknown errors. Leave the SDK call, route and UI to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Malformed, empty, extra-field and vocabulary-invalid proposals are rejected with no partial value",
               "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
               "Tests prove only malformed output and transient network/provider failures are retry candidates",
               "The contract permits at most three attempts within a single absolute deadline"
             ],
-            "dependsOn": []
+            "verification": [
+              "Malformed, empty, extra-field and vocabulary-invalid proposals are rejected with no partial value",
+              "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
+              "Tests prove only malformed output and transient network/provider failures are retry candidates",
+              "The contract permits at most three attempts within a single absolute deadline"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "enhance-service",
             "title": "Run resilient tool-less draft enhancement",
             "scope": "Implement the server enhancement service with the existing Copilot SDK/runtime infrastructure. Build a fenced prompt for the current editable fields, deny tools, enforce a timeout, parse and validate the complete proposal, perform bounded backoff retries, and emit sanitized diagnostics with category, raw error message class and bounded response context. Leave HTTP transport and form wiring to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Mocked AI tests cover success, malformed-output repair, exhausted retry, timeout and non-retryable failures",
+              "No failed or partial response is returned as a proposal and prompts/tokens/full drafts never appear in logs",
+              "The session has no tools and existing owner text is passed only in a fence",
+              "One enhancement call has one timeout and never exceeds the configured attempt cap"
+            ],
+            "verification": [
               "Mocked AI tests cover success, malformed-output repair, exhausted retry, timeout and non-retryable failures",
               "No failed or partial response is returned as a proposal and prompts/tokens/full drafts never appear in logs",
               "The session has no tools and existing owner text is passed only in a fence",
@@ -98,13 +130,23 @@
             ],
             "dependsOn": [
               "enhance-contract"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "enhance-route",
             "title": "Expose classified enhancement problems",
             "scope": "Add the authenticated, origin-checked and CSRF-protected API request for the current create form. Validate the shared input, call the enhancement service, return a complete proposal on success, and map classified failures to stable problem codes and safe fields. Do not persist a draft or publish a work item; leave the portal interaction to the next piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Route tests prove successful output matches the shared schema and invalid input is rejected",
+              "Each classified service failure becomes a stable problem status/code without leaking raw response text",
+              "Enhancement never writes a platform work item and does not change existing create behavior",
+              "Server tests verify the route is authorized and unsafe-request protections remain in force"
+            ],
+            "verification": [
               "Route tests prove successful output matches the shared schema and invalid input is rejected",
               "Each classified service failure becomes a stable problem status/code without leaking raw response text",
               "Enhancement never writes a platform work item and does not change existing create behavior",
@@ -112,13 +154,23 @@
             ],
             "dependsOn": [
               "enhance-service"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "enhance-form",
             "title": "Make create-form enhancement recoverable",
             "scope": "Add Generate with AI and retry UI behavior to the existing Issues create form. Prevent duplicate requests, preserve all editable values until one complete result arrives, show category-specific trimmed messages, clear loading in finally, support cancellation, and keep the action enabled after failure. Add browser-mode tests and adjust no other create or Generate with AI flows.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A failed enhancement leaves title, description and labels byte-for-byte unchanged and resets loading",
+              "Double activation starts only one request and the owner can immediately try again after a failure",
+              "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
+              "A successful complete proposal is the only point at which fields are replaced"
+            ],
+            "verification": [
               "A failed enhancement leaves title, description and labels byte-for-byte unchanged and resets loading",
               "Double activation starts only one request and the owner can immediately try again after a failure",
               "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
@@ -126,7 +178,8 @@
             ],
             "dependsOn": [
               "enhance-route"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -140,25 +193,57 @@
     {
       "revision": 2,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 61,
         "summary": "Target the Issues → New work item flow (`/issues?new=1`) and its inline Create work item composer. The reported enhance path is absent from this checkout, so add a narrow stateless enhancement service with strict validation, bounded retry and timeout; expose stable classified errors; then add Generate with AI to that composer with atomic updates, draft preservation and retry.",
+        "goal": "Target the Issues → New work item flow (`/issues?new=1`) and its inline Create work item composer. The reported enhance path is absent from this checkout, so add a narrow stateless enhancement service with strict validation, bounded retry and timeout; expose stable classified errors; then add Generate with AI to that composer with atomic updates, draft preservation and retry.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "enhance-contract",
             "title": "Define and test the enhancement result contract",
             "scope": "Add the narrow shared wire types for the New work item composer fields, strict AI proposal parser, safe field/vocabulary validation, pure error classifier, message mapping, and retry policy helpers. Include unit tests for empty, malformed, invalid, auth, quota, timeout, network, cancellation and unknown errors. Leave the SDK call, route and Issues composer UI to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Malformed, empty, extra-field and vocabulary-invalid proposals are rejected with no partial value",
               "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
               "Tests prove only malformed output and transient network/provider failures are retry candidates",
               "The contract permits at most three attempts within a single absolute deadline"
             ],
-            "dependsOn": []
+            "verification": [
+              "Malformed, empty, extra-field and vocabulary-invalid proposals are rejected with no partial value",
+              "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
+              "Tests prove only malformed output and transient network/provider failures are retry candidates",
+              "The contract permits at most three attempts within a single absolute deadline"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "enhance-service",
             "title": "Run resilient tool-less draft enhancement",
             "scope": "Implement the server enhancement service for the New work item composer with the existing Copilot SDK/runtime infrastructure. Build a fenced prompt from its current title, description and label vocabulary, deny tools, enforce a timeout, validate the complete proposal, perform bounded backoff retries, and emit sanitized diagnostics. Leave HTTP transport and Issues composer wiring to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Mocked AI tests cover success, malformed-output repair, exhausted retry, timeout and non-retryable failures",
+              "No failed or partial response is returned as a proposal and prompts/tokens/full drafts never appear in logs",
+              "The session has no tools and existing owner text is passed only in a fence",
+              "One enhancement call has one timeout and never exceeds the configured attempt cap"
+            ],
+            "verification": [
               "Mocked AI tests cover success, malformed-output repair, exhausted retry, timeout and non-retryable failures",
               "No failed or partial response is returned as a proposal and prompts/tokens/full drafts never appear in logs",
               "The session has no tools and existing owner text is passed only in a fence",
@@ -166,13 +251,23 @@
             ],
             "dependsOn": [
               "enhance-contract"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "enhance-route",
             "title": "Expose classified enhancement problems",
             "scope": "Add the authenticated, origin-checked and CSRF-protected enhancement API for the `/issues?new=1` New work item composer. Validate its shared input, call the enhancement service, return a complete proposal on success, and map classified failures to stable problem codes. Do not persist a draft or publish a work item; leave the `IssuesPage.svelte` interaction to the next piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Route tests prove successful output matches the shared schema and invalid input is rejected",
+              "Each classified service failure becomes a stable problem status/code without leaking raw response text",
+              "Enhancement never writes a platform work item and does not change existing create behavior",
+              "Server tests verify the route is authorized and unsafe-request protections remain in force"
+            ],
+            "verification": [
               "Route tests prove successful output matches the shared schema and invalid input is rejected",
               "Each classified service failure becomes a stable problem status/code without leaking raw response text",
               "Enhancement never writes a platform work item and does not change existing create behavior",
@@ -180,13 +275,23 @@
             ],
             "dependsOn": [
               "enhance-service"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "enhance-form",
             "title": "Make create-form enhancement recoverable",
             "scope": "Add Generate with AI and retry UI behavior to the existing `/issues?new=1` inline composer in `IssuesPage.svelte`, beside its Create work item action. Prevent duplicate requests, preserve title/description/labels until one complete result arrives, show category-specific trimmed messages, clear loading in finally, support cancellation, and keep the action enabled after failure. Add browser-mode coverage for this exact route and leave Skills and other flows unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A failed enhancement leaves title, description and labels byte-for-byte unchanged and resets loading",
+              "Double activation starts only one request and the owner can immediately try again after a failure",
+              "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
+              "A successful complete proposal is the only point at which fields are replaced"
+            ],
+            "verification": [
               "A failed enhancement leaves title, description and labels byte-for-byte unchanged and resets loading",
               "Double activation starts only one request and the owner can immediately try again after a failure",
               "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
@@ -194,7 +299,8 @@
             ],
             "dependsOn": [
               "enhance-route"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -208,25 +314,57 @@
     {
       "revision": 3,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 61,
         "summary": "Harden the Generate/Enhance with AI flow introduced by PR #54 in Issues → New work item (`/issues?new=1`). Keep the existing inline composer, route and tool-less session, but stop collapsing parser, timeout, network, auth, quota and cancellation failures; add strict response validation, bounded retry, sanitized diagnostics and category-specific UI recovery while preserving the draft atomically.",
+        "goal": "Harden the Generate/Enhance with AI flow introduced by PR #54 in Issues → New work item (`/issues?new=1`). Keep the existing inline composer, route and tool-less session, but stop collapsing parser, timeout, network, auth, quota and cancellation failures; add strict response validation, bounded retry, sanitized diagnostics and category-specific UI recovery while preserving the draft atomically.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "draft-failures",
             "title": "Classify draft responses and failures",
             "scope": "Extend the existing `draftIssue` contract without changing its successful title/body/labels shape. Add strict proposal parsing that rejects extra, empty, malformed, out-of-bounds and disallowed-label output, plus small helpers for stable failure categories, retry eligibility and user-message mapping. Leave Copilot execution, API problem emission and component wiring to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Malformed, empty, extra-field and vocabulary-invalid proposals fail with a precise validation reason and no partial value",
               "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
               "Tests prove only malformed output and transient network/provider failures are retry candidates",
               "The existing success payload remains compatible and the policy permits no retries for auth, quota, cancellation or input errors"
             ],
-            "dependsOn": []
+            "verification": [
+              "Malformed, empty, extra-field and vocabulary-invalid proposals fail with a precise validation reason and no partial value",
+              "Every error category has one trimmed actionable message ending with the unchanged-draft sentence",
+              "Tests prove only malformed output and transient network/provider failures are retry candidates",
+              "The existing success payload remains compatible and the policy permits no retries for auth, quota, cancellation or input errors"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "draft-resilience",
             "title": "Harden the tool-less draft session",
             "scope": "Update `work-item-draft.ts` around the existing offline session. Preserve prompt fencing, no-tools permissions, neutralization and the malformed-output correction turn; add classification for SDK/start/send/timeout failures, bounded retry for transient network/provider failures, one absolute deadline and clean force-stop/disconnect. Authentication, quota/rate, cancellation and invalid input remain non-retryable. Leave problem transport and portal mapping to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Mocked AI tests cover success, correction, transient retry, exhausted retry, timeout and every non-retryable category",
+              "No failed or partial response is returned and all attempts stay inside one deadline and attempt cap",
+              "The session has no tools and existing owner text is passed only in a fence",
+              "A disconnected, timed-out or aborted session is force-stopped and cannot mutate caller state"
+            ],
+            "verification": [
               "Mocked AI tests cover success, correction, transient retry, exhausted retry, timeout and every non-retryable category",
               "No failed or partial response is returned and all attempts stay inside one deadline and attempt cap",
               "The session has no tools and existing owner text is passed only in a fence",
@@ -234,13 +372,23 @@
             ],
             "dependsOn": [
               "draft-failures"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "draft-diagnostics",
             "title": "Expose and log classified draft failures",
             "scope": "Keep the existing `POST /api/connections/:id/issues/draft` and its auth/CSRF checks, but map classified service failures to draft-specific stable problem codes and safe fields. Record category, sanitized source message/class, phase, attempt count and bounded redacted response excerpt at the server boundary. Do not log prompts, tokens, authorization values, full drafts or full model responses, and do not expose diagnostics in the API. Leave `IssuesPage.svelte` mapping to the next piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Route tests prove the successful payload stays compatible and every classified failure becomes a stable draft problem code",
+              "Diagnostic tests prove secrets and full draft/model text are omitted while useful category and attempt context remains",
+              "Enhancement never writes a platform work item and does not change existing create behavior",
+              "Server tests verify existing authorization and unsafe-request protections remain in force"
+            ],
+            "verification": [
               "Route tests prove the successful payload stays compatible and every classified failure becomes a stable draft problem code",
               "Diagnostic tests prove secrets and full draft/model text are omitted while useful category and attempt context remains",
               "Enhancement never writes a platform work item and does not change existing create behavior",
@@ -248,13 +396,23 @@
             ],
             "dependsOn": [
               "draft-resilience"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "draft-form-recovery",
             "title": "Make New work item AI recovery actionable",
             "scope": "Update only the existing Generate/Enhance controls in `IssuesPage.svelte`. Reuse the stable problem codes and pure message mapping so invalid response, timeout, network, auth/authorization, quota/rate, cancellation and unknown failures have distinct trimmed guidance ending with the unchanged-draft sentence. Preserve the in-flight guard, loading reset and atomic draft/Undo behavior; add request-scoped cancellation and stale-response protection. Leave Skills and every other flow unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Every failure category leaves the idea, title, description and labels unchanged and resets loading",
+              "Double activation starts only one request and the owner can immediately try again after a failure",
+              "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
+              "A complete valid proposal is the only point at which fields and the Undo snapshot are replaced, and stale/cancelled responses do nothing"
+            ],
+            "verification": [
               "Every failure category leaves the idea, title, description and labels unchanged and resets loading",
               "Double activation starts only one request and the owner can immediately try again after a failure",
               "Distinct visible messages cover invalid output, timeout, network, auth, rate/quota and unknown failures with no stray newlines",
@@ -262,7 +420,8 @@
             ],
             "dependsOn": [
               "draft-diagnostics"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -971,7 +1130,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-diagnostics",
+        "round": 1,
+        "headSha": "1578998c0e588abe56820414a2dfbbad5f1af378",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1002,7 +1166,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-diagnostics",
+        "round": 2,
+        "headSha": "813b08e6988013eda2841e24c094b641a91233a8",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1025,7 +1194,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-failures",
+        "round": 1,
+        "headSha": "0bec0c87f19e2499b55193c92b7cf64f33ce51fd",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1056,7 +1230,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-failures",
+        "round": 2,
+        "headSha": "29aa38533bf4768df68737f3e26ce90b8cc0455b",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1087,7 +1266,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-failures",
+        "round": 3,
+        "headSha": "130108b985c346390c77807542fb50704c156b57",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1118,7 +1302,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-form-recovery",
+        "round": 1,
+        "headSha": "52644000079316fd2e0e39a9556d0e5548c6b865",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1141,7 +1330,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-resilience",
+        "round": 1,
+        "headSha": "635200786a45550c129b5edd0d28aa5eb28b0f0a",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1172,7 +1366,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-resilience",
+        "round": 2,
+        "headSha": "58d678091621981dc8a0f15a9b5fe54f786ebb23",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1203,7 +1402,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "draft-resilience",
+        "round": 3,
+        "headSha": "f4f498a507a2adf66073c5d88ac8cd3fd1f35c3a",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T18:34:22.142Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.285Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.350Z"
   },
-  "snapshotVersion": 2,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-08T09:43:26.991Z",
   "createdAt": "2026-12-04T18:34:22.142Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 45,
         "summary": "Carry the canonical description in the issue-created API response, then associate that response with the newly created Issues row so the existing description panel renders immediately without changing synced issue rows.",
+        "goal": "Carry the canonical description in the issue-created API response, then associate that response with the newly created Issues row so the existing description panel renders immediately without changing synced issue rows.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "return-created-description",
             "title": "Return the created description from the issue service",
             "scope": "Change the issueCreated wire response to include a bodyText description, populate it in the GitHub create service from the provider response with a neutralized submitted-body fallback, and add focused server/schema tests. Leave issueRow and repository snapshot/list shapes unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The create route returns the created issue row and a markdown description containing the provider's created body",
               "Creating without a body returns an empty description rather than an invalid or missing response",
               "Provider text still passes through the existing server neutralizer before the GitHub write",
               "Existing issue list and normal issue-detail response shapes are unchanged"
             ],
-            "dependsOn": []
+            "verification": [
+              "The create route returns the created issue row and a markdown description containing the provider's created body",
+              "Creating without a body returns an empty description rather than an invalid or missing response",
+              "Provider text still passes through the existing server neutralizer before the GitHub write",
+              "Existing issue list and normal issue-detail response shapes are unchanged"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "render-created-description",
             "title": "Render a created issue description immediately",
             "scope": "Update the Issues page to store each created row with the description detail returned by the create service, seed the expanded panel from that keyed state, and add focused browser tests. Preserve the existing detail request and render path for items loaded through repository/sync data.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A newly created item shows multiline Markdown from its own description as soon as its row appears",
+              "A newly created item with no non-whitespace body shows No description provided.",
+              "Successive creations retain and display their own descriptions when selected",
+              "After a refresh or sync, normal issue-detail loading still shows the same platform description",
+              "Existing provider-loaded text, Markdown and HTML detail behavior remains unchanged"
+            ],
+            "verification": [
               "A newly created item shows multiline Markdown from its own description as soon as its row appears",
               "A newly created item with no non-whitespace body shows No description provided.",
               "Successive creations retain and display their own descriptions when selected",
@@ -99,7 +132,8 @@
             ],
             "dependsOn": [
               "return-created-description"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -434,7 +468,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "render-created-description",
+        "round": 1,
+        "headSha": "6ceededfcbf698c96ffa1b455aa730d90b1f4f1a",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -457,7 +496,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "return-created-description",
+        "round": 1,
+        "headSha": "090bd3e731f25739458492dcd06b5c5855dfc433",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

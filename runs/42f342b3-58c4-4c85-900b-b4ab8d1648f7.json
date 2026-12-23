@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T19:17:46.880Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.075Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.446Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-05T19:46:57.967Z",
   "createdAt": "2026-12-04T19:17:46.880Z",
   "requester": {
@@ -72,37 +72,80 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 46,
         "summary": "Reuse the existing selected-account catalog operation to add a validated AI-credit balance DTO, then add a compact accessible rail indicator driven by a pure state helper. Preserve request quota as a separate concept, treat an unreported balance as unavailable, and load only on mount or selected-account changes with stale-response protection.",
+        "goal": "Reuse the existing selected-account catalog operation to add a validated AI-credit balance DTO, then add a compact accessible rail indicator driven by a pure state helper. Preserve request quota as a separate concept, treat an unreported balance as unavailable, and load only on mount or selected-account changes with stale-response protection.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "copilot-balance-contract",
             "title": "Expose a validated Copilot AI credits balance",
             "scope": "Extend the shared copilotCatalog response and the existing Copilot SDK catalog inspection with a nullable AI-credit balance sourced only from an explicit SDK account balance/quota field. Preserve the existing model and request-quota fields, account-scoped token checks, in-flight coalescing and concurrency limits. Verify the pinned SDK declaration and map zero, missing, unlimited and over-limit values without inventing credits from request quota or token prices. Add server/schema tests for valid and malformed responses. Leave browser state and rail rendering to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The existing account catalog operation returns an explicitly typed credits balance without exposing raw SDK or token data",
               "Existing request quota is not relabeled or converted into AI credits",
               "Tests cover finite, zero, unlimited, missing, malformed, and over-limit balance values",
               "The existing catalog model and request-quota behavior remains compatible"
             ],
-            "dependsOn": []
+            "verification": [
+              "The existing account catalog operation returns an explicitly typed credits balance without exposing raw SDK or token data",
+              "Existing request quota is not relabeled or converted into AI credits",
+              "Tests cover finite, zero, unlimited, missing, malformed, and over-limit balance values",
+              "The existing catalog model and request-quota behavior remains compatible"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "rail-credits-display",
             "title": "Build the accessible rail credits display",
             "scope": "Add a small pure TypeScript helper for the rail's credits display state and a compact Svelte section that belongs immediately below the existing rail footer summary. Render a stable loading placeholder, muted unavailable/no-account fallback, unlimited text, or a true-value label beside a native or ARIA progressbar. Clamp only the visual percentage to 0-100, use existing rail theme tokens, and add colocated unit/component tests. Do not fetch data or select an account in this piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The helper is pure and unit tested for percentage calculation, clamping, zero/missing limit, unlimited, and unavailable states",
               "Finite usage exposes role progressbar with a label and correct min, current, and max semantics",
               "Over-limit usage shows the true text values while the visual bar stops at 100 percent",
               "Loading and fallback states reserve space, fit the 208px rail, and use existing theme styles"
             ],
-            "dependsOn": []
+            "verification": [
+              "The helper is pure and unit tested for percentage calculation, clamping, zero/missing limit, unlimited, and unavailable states",
+              "Finite usage exposes role progressbar with a label and correct min, current, and max semantics",
+              "Over-limit usage shows the true text values while the visual bar stops at 100 percent",
+              "Loading and fallback states reserve space, fit the 208px rail, and use existing theme styles"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "rail-credits-integration",
             "title": "Load credits for the selected Copilot account",
             "scope": "Wire the rail credits component into AppShell using the existing account list and account catalog operation. Select the default account with the existing first-account fallback, fetch on mount and selected-account changes, cancel or version stale requests, and keep loading/error/no-account states local to the rail. Notify shell state after Settings changes the default account without changing the selection UI itself. Add AppShell browser tests for initial load, switching accounts, failures, stale responses, narrow layout and unchanged footer wording, then run the repository check, test and build commands.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The credits section appears directly below the unchanged repository and Copilot-account summary",
+              "Changing the default account causes the rail to show that account's latest balance",
+              "Late responses for a previous account never replace the current account's display",
+              "No account, SDK error, and unreported balance show a muted fallback without console errors or rail breakage",
+              "Existing tests plus TypeScript, Svelte, Vitest and production build checks pass"
+            ],
+            "verification": [
               "The credits section appears directly below the unchanged repository and Copilot-account summary",
               "Changing the default account causes the rail to show that account's latest balance",
               "Late responses for a previous account never replace the current account's display",
@@ -112,7 +155,8 @@
             "dependsOn": [
               "copilot-balance-contract",
               "rail-credits-display"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -498,7 +542,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "copilot-balance-contract",
+        "round": 1,
+        "headSha": "29fbe5d4a99f6e152228f26985fcbcf9ad13db55",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -529,7 +578,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "copilot-balance-contract",
+        "round": 2,
+        "headSha": "9d856d2d90afcc3310c6ee0b6adc46b6ea57d0f2",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -552,7 +606,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "rail-credits-display",
+        "round": 1,
+        "headSha": "3339e9fa279e87046698a3b12520aaac3653d2c5",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -575,7 +634,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "rail-credits-integration",
+        "round": 1,
+        "headSha": "f86f04b4c5cb2da26522c28e130fc50c959eab5f",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

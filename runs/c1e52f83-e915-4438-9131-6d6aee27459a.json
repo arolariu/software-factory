@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T08:30:40.093Z",
-    "lastHeartbeatAt": "2026-12-21T09:25:30.975Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.336Z"
   },
-  "snapshotVersion": 16,
+  "snapshotVersion": 18,
   "updatedAt": "2026-12-13T11:19:38.641Z",
   "createdAt": "2026-12-04T08:30:40.093Z",
   "requester": {
@@ -72,24 +72,55 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 35,
         "summary": "Turn the existing Windows sidecar and Rust lifecycle crates into a minimal Tauri 2 desktop shell. Add the shell and private proxy first, connect its lifecycle second, make deterministic Windows installer resources third, prove the installed application fourth, and publish/document only the exact verified artifact last.",
+        "goal": "Turn the existing Windows sidecar and Rust lifecycle crates into a minimal Tauri 2 desktop shell. Add the shell and private proxy first, connect its lifecycle second, make deterministic Windows installer resources third, prove the installed application fourth, and publish/document only the exact verified artifact last.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "tauri-shell",
             "title": "Add the minimal Tauri 2 desktop shell",
             "scope": "Create the Windows-only Tauri workspace, binary entry point, exact dependency pins, tauri.conf.json, per-user desktop metadata, capability policy, and testable native adapter types. Reuse factory-desktop-supervisor and factory-desktop-vault-key. Do not yet change release automation or broad package staging. Expose no general shell, filesystem, or arbitrary navigation API to the WebView.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The Tauri application and both existing Rust crates build on the x86_64-pc-windows-msvc target with locked, exact pins.",
               "Capabilities grant only the commands required by the desktop adapter; no shell, filesystem, or generic HTTP plugin is enabled.",
               "Rust unit tests cover configuration and the native adapter's rejection paths."
             ],
-            "dependsOn": []
+            "verification": [
+              "The Tauri application and both existing Rust crates build on the x86_64-pc-windows-msvc target with locked, exact pins.",
+              "Capabilities grant only the commands required by the desktop adapter; no shell, filesystem, or generic HTTP plugin is enabled.",
+              "Rust unit tests cover configuration and the native adapter's rejection paths."
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "desktop-lifecycle",
             "title": "Connect the supervised window and sidecar lifecycle",
             "scope": "Use the supervisor to start the bundled Node sidecar, wait for readiness, create the single Factory window, and proxy same-loopback requests while attaching the native channel token. Handle startup diagnostics, clean close, parent/native crash cleanup, and the instance lock. Open provider authorization in the system browser. Make only narrowly justified changes to the existing TypeScript sidecar contract; leave installer staging and release CI to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The window navigates only after a valid ready frame and never receives the channel token or vault key in JavaScript, URL, command line, event, or log.",
+              "A direct request without the native proxy and an off-origin navigation are rejected; provider approval leaves the WebView for the system browser.",
+              "Native tests cover clean stop, startup failure, second launch on one data directory, and forced process cleanup without an orphaned Node child.",
+              "The existing TypeScript desktop-sidecar tests and 95% TypeScript coverage gate remain green."
+            ],
+            "verification": [
               "The window navigates only after a valid ready frame and never receives the channel token or vault key in JavaScript, URL, command line, event, or log.",
               "A direct request without the native proxy and an off-origin navigation are rejected; provider approval leaves the WebView for the system browser.",
               "Native tests cover clean stop, startup failure, second launch on one data directory, and forced process cleanup without an orphaned Node child.",
@@ -97,26 +128,45 @@
             ],
             "dependsOn": [
               "tauri-shell"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "desktop-package",
             "title": "Build deterministic Tauri Windows resources",
             "scope": "Refactor scripts/package-windows-sidecar.sh into an allowlisted resource stage consumed by the Tauri build, including pinned node.exe, built dist, production dependencies, native SQLite modules, licenses, and revision metadata. Add the per-user NSIS build and a Windows x64 packaging smoke test. Replace duplicate or obsolete staging behavior only after the new path is covered; do not add release publishing.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The resource tree fails on an unexpected or missing required file, a wrong pinned Node checksum/version, or a missing native SQLite artifact.",
+              "A Tauri build produces one per-user NSIS installer for x86_64-pc-windows-msvc without requiring system Node or a container engine at install time.",
+              "The packaged Fastify application migrates and opens its real databases, while no build credential, token, test secret, or vault key is present in the installer."
+            ],
+            "verification": [
               "The resource tree fails on an unexpected or missing required file, a wrong pinned Node checksum/version, or a missing native SQLite artifact.",
               "A Tauri build produces one per-user NSIS installer for x86_64-pc-windows-msvc without requiring system Node or a container engine at install time.",
               "The packaged Fastify application migrates and opens its real databases, while no build credential, token, test secret, or vault key is present in the installer."
             ],
             "dependsOn": [
               "desktop-lifecycle"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "desktop-smoke",
             "title": "Prove install, restart, failure, and upgrade behavior",
             "scope": "Add a native Windows smoke harness for the exact NSIS output: clean per-user install, first launch, ordinary browser rejection, repeat launch, normal close, forced exit, no orphaned process, missing-key failure, persistence, and upgrade from the immediately supported prior layout. Exercise the real WebView2 and packaged Node/better-sqlite3 path. Keep signing and promotion in the final piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A clean Windows x64 machine installs without elevation, Node, Podman, or Docker and opens the Factory portal in Tauri.",
+              "Relaunch and forced-exit recovery preserve databases and leave at most one owned Node process; a missing key for an existing vault fails closed.",
+              "An ordinary browser cannot claim the desktop instance or use the native channel, while the Tauri window completes the local trusted flow.",
+              "Upgrade from the prior supported artifact preserves the per-user data path and records the exact installer digest tested."
+            ],
+            "verification": [
               "A clean Windows x64 machine installs without elevation, Node, Podman, or Docker and opens the Factory portal in Tauri.",
               "Relaunch and forced-exit recovery preserve databases and leave at most one owned Node process; a missing key for an existing vault fails closed.",
               "An ordinary browser cannot claim the desktop instance or use the native channel, while the Tauri window completes the local trusted flow.",
@@ -124,13 +174,23 @@
             ],
             "dependsOn": [
               "desktop-package"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "desktop-release",
             "title": "Publish the verified installer and finish desktop docs",
             "scope": "Add native Windows artifact and protected release workflows that sign the installer, run the smoke contract, upload checksum/evidence, and attach the exact verified bytes to a draft GitHub Release without rebuilding. Mark the Tauri/native-proxy surfaces as built, update README and editable architecture diagrams, and remove obsolete planned or duplicate packaging text. Do not broaden supported operating systems, installer types, or auto-update.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Pull requests and forks cannot access release signing or feed credentials, and missing smoke evidence, signature, or digest mismatch blocks promotion.",
+              "A release job verifies and publishes the digest of the already-smoked signed installer rather than rebuilding it.",
+              "README, ADR 0005 status references, and the editable Windows deployment diagram match the shipped Tauri/supervisor resource layout.",
+              "npm check, all TypeScript and Svelte coverage gates, locked Windows Rust tests, package smoke, and installer smoke evidence are recorded in the pull request."
+            ],
+            "verification": [
               "Pull requests and forks cannot access release signing or feed credentials, and missing smoke evidence, signature, or digest mismatch blocks promotion.",
               "A release job verifies and publishes the digest of the already-smoked signed installer rather than rebuilding it.",
               "README, ADR 0005 status references, and the editable Windows deployment diagram match the shipped Tauri/supervisor resource layout.",
@@ -138,7 +198,8 @@
             ],
             "dependsOn": [
               "desktop-smoke"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -984,7 +1045,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "desktop-lifecycle",
+        "round": 1,
+        "headSha": "9154a23356826b9487e1ec3a5c5f32c32cbbe34c",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1015,7 +1081,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "desktop-lifecycle",
+        "round": 2,
+        "headSha": "c151938f64a05a298367e6e0ce6a570a2ecb14df",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1038,7 +1109,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "desktop-package",
+        "round": 1,
+        "headSha": "54775220642dcf3eeccf031b330e0bf64275d760",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1076,7 +1152,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "desktop-package",
+        "round": 2,
+        "headSha": "6ff0ffd6e350cf79612f4786dd260701b42a26cc",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1121,7 +1202,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "desktop-package",
+        "round": 3,
+        "headSha": "2e0da8fd39945cab420a4758001da5d955e3204e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1159,7 +1245,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "desktop-smoke",
+        "round": 1,
+        "headSha": "715e067ea5c3ad8d31457bd3d1d46a0d7bf32eb1",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1197,7 +1288,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "desktop-smoke",
+        "round": 2,
+        "headSha": "240d012c69b6a5d48011ddb3a1fe8e14873fc02c",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1220,7 +1316,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "tauri-shell",
+        "round": 1,
+        "headSha": "9b98b05ce442213c48aaa01799f99f58ca471274",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1251,7 +1352,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "tauri-shell",
+        "round": 2,
+        "headSha": "2d17a6b28cba122b857167cb63a7e7b01a118d74",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1723,9 +1829,9 @@
         "aiCredits": 1305.140074,
         "premiumRequests": null
       },
-      "observationMarker": 1797845076526,
+      "observationMarker": 1798041711901,
       "createdAt": "2026-12-07T09:11:27.455Z",
-      "updatedAt": "2026-12-21T09:24:38.237Z"
+      "updatedAt": "2026-12-23T16:01:54.239Z"
     }
   ],
   "conflictStage": {

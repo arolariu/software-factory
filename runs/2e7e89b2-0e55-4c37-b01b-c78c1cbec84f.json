@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-05T22:48:08.016Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:01.983Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.514Z"
   },
-  "snapshotVersion": 2,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-06T14:52:22.725Z",
   "createdAt": "2026-12-05T22:48:08.016Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 74,
         "summary": "Complete the existing GitHub-managed native-review remediation loop without adding a new phase or session mechanism. Extend GitHubPort to collect and filter the completed Copilot review body, inline comments and reviewer PR comments, then feed actionable feedback through the current ledger-backed @copilot fix pass on the same PR. Make review-scoped idempotency, task outcomes, usage, stop behavior and skip/success/failure activity explicit, and document the revised GitHub-managed review contract.",
+        "goal": "Complete the existing GitHub-managed native-review remediation loop without adding a new phase or session mechanism. Extend GitHubPort to collect and filter the completed Copilot review body, inline comments and reviewer PR comments, then feed actionable feedback through the current ledger-backed @​copilot fix pass on the same PR. Make review-scoped idempotency, task outcomes, usage, stop behavior and skip/success/failure activity explicit, and document the revised GitHub-managed review contract.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "collect-review-feedback",
             "title": "Collect and normalize actionable Copilot review feedback",
             "scope": "Extend the existing GitHub review adapter and typed results to fetch the completed Copilot review body, inline review comments and PR-level comments authored by the recognized reviewer. Correlate the review to the pull request and captured head, require complete pagination, expose bounded text and optional file/line locations, and exclude dismissed, resolved or detectably outdated feedback. Normalize rate limits, malformed payloads and provider errors for the existing bounded fallback. Update GitHub port and fake-port tests only; leave fix launch and round activity to the next pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The adapter returns review body, inline comments and reviewer-authored PR comments in one validated, bounded feedback result",
               "Feedback from another head, another reviewer, a dismissed review or a resolved/outdated thread is not actionable where GitHub exposes that state",
               "Incomplete pagination, malformed responses, API errors and 429 responses have deterministic typed outcomes without throwing from the worker",
               "Tests use mocked or fake GitHub responses for body, inline, PR-comment, empty, stale and provider-error cases"
             ],
-            "dependsOn": []
+            "verification": [
+              "The adapter returns review body, inline comments and reviewer-authored PR comments in one validated, bounded feedback result",
+              "Feedback from another head, another reviewer, a dismissed review or a resolved/outdated thread is not actionable where GitHub exposes that state",
+              "Incomplete pagination, malformed responses, API errors and 429 responses have deterministic typed outcomes without throwing from the worker",
+              "Tests use mocked or fake GitHub responses for body, inline, PR-comment, empty, stale and provider-error cases"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "launch-review-remediation",
             "title": "Launch one review-scoped remediation through the fix pass",
             "scope": "Integrate normalized feedback into github-managed/pieces.ts and the existing fixMention/mention path. Skip the session with a safe activity when feedback is absent; otherwise post exactly one @copilot fix request for the same PR and branch, with every applicable finding fenced as data and explicit commit, push and no-separate-PR instructions. Bind the deterministic effect and session row to review round, provider reference and head, prevent duplicate launch on retry/resume, discard stale heads and continue the next-head mention-review loop. Do not add a parallel session launcher or change review requesting.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A completed review with actionable body, inline or PR-level feedback launches the existing @copilot fix pass on the same PR branch",
+              "The remediation prompt requires addressing each applicable finding, committing and pushing to the current branch, and not opening another PR",
+              "No actionable feedback records a clear skip and posts no remediation comment",
+              "The same review cannot launch twice after retry, restart, uncertain-effect reconciliation or repeated polling",
+              "Actionable feedback never lands after the PR head that review is bound to has changed"
+            ],
+            "verification": [
               "A completed review with actionable body, inline or PR-level feedback launches the existing @copilot fix pass on the same PR branch",
               "The remediation prompt requires addressing each applicable finding, committing and pushing to the current branch, and not opening another PR",
               "No actionable feedback records a clear skip and posts no remediation comment",
@@ -99,13 +132,24 @@
             ],
             "dependsOn": [
               "collect-review-feedback"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "track-remediation-outcome",
             "title": "Expose and harden remediation session outcomes",
             "scope": "Use existing round, piece, effect and agent-task records to persist and report skipped, started, succeeded and failed remediation, adding only a narrowly scoped migration if current state is ambiguous. Reuse task observation for take-up, waiting, terminal result, cancellation/detach on stop, model and measured or unmeasured usage. Route timeout and session failure through existing review-phase failure handling; preserve fail-open behavior for review-data reads. Add focused orchestration, stop, usage and restart tests and no unrelated UI work.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Round and run activity distinguish skipped, started, succeeded and failed remediation without storing review prose or task transcripts",
+              "Remediation failure or timeout leaves a blocked/error state handled by the existing review retry path",
+              "Stopping prevents new effects and either tracks a terminal task or cleanly detaches without launching replacement work",
+              "The remediation session's provider model and measured usage are aggregated; missing usage remains unmeasured",
+              "Mocked tests cover findings, no findings, API failure, duplicate prevention, stop, failure, timeout and usage"
+            ],
+            "verification": [
               "Round and run activity distinguish skipped, started, succeeded and failed remediation without storing review prose or task transcripts",
               "Remediation failure or timeout leaves a blocked/error state handled by the existing review retry path",
               "Stopping prevents new effects and either tracks a terminal task or cleanly detaches without launching replacement work",
@@ -114,13 +158,24 @@
             ],
             "dependsOn": [
               "launch-review-remediation"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "document-remediation-loop",
             "title": "Update the GitHub-managed review contract for remediation",
             "scope": "Update only directly affected GitHub-managed architecture material: ADR 0012 and the issue ADR, runtime spec, capability matrix and relevant review sequence diagram. Describe complete review evidence, same-branch @copilot remediation, head-scoped idempotency, bounded read failure policy, session outcome/usage tracking and stop behavior. Reconcile wording that currently mentions only inline API findings; do not change unrelated run, merge or trust-boundary documentation.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Documentation distinguishes requesting the native review from launching the existing @copilot remediation session",
+              "The documented sequence matches complete evidence collection, no-feedback skip and review-scoped idempotency",
+              "The documented failure policy preserves bounded review reads, existing remediation failure handling and owner-controlled merge",
+              "Diagrams and terminology use the glossary's words and show that no separate PR or phase is created",
+              "npm run check, npm run build and coverage pass for the complete implementation"
+            ],
+            "verification": [
               "Documentation distinguishes requesting the native review from launching the existing @copilot remediation session",
               "The documented sequence matches complete evidence collection, no-feedback skip and review-scoped idempotency",
               "The documented failure policy preserves bounded review reads, existing remediation failure handling and owner-controlled merge",
@@ -129,7 +184,8 @@
             ],
             "dependsOn": [
               "track-remediation-outcome"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -892,7 +948,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "collect-review-feedback",
+        "round": 1,
+        "headSha": "fef63f1f98be9fc9ffc89e346f4e1f50d0745a6f",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -937,7 +998,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "collect-review-feedback",
+        "round": 2,
+        "headSha": "2624846cf484505fc9e3004277d9cc678f386fe3",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -960,7 +1026,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-remediation-loop",
+        "round": 1,
+        "headSha": "ef621a3e930df57fd73eef0436830c8cccdc3ba3",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -998,7 +1069,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-remediation-loop",
+        "round": 2,
+        "headSha": "e4a4d3840489e4cb5fe9370900f5ccb76c7c165a",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1029,7 +1105,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "launch-review-remediation",
+        "round": 1,
+        "headSha": "47222b65e65b9922be257404bc55c3dd6df2d64b",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1074,7 +1155,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "launch-review-remediation",
+        "round": 2,
+        "headSha": "b533eac76921a7c6b1a77c2c6597a64d009ec89d",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1112,7 +1198,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "launch-review-remediation",
+        "round": 3,
+        "headSha": "b87ae2123e392330ad7bc5492c9d6c44c40a36c2",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1143,7 +1234,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "track-remediation-outcome",
+        "round": 1,
+        "headSha": "aa86df3a60fcc9facdbdae1d3645ebe7c0af50b0",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1188,7 +1284,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "track-remediation-outcome",
+        "round": 2,
+        "headSha": "af25e0ca3c7d911976d7d22deb5ddcb08519cfbe",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1267,7 +1368,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "track-remediation-outcome",
+        "round": 4,
+        "headSha": "c6d3ccc883b87b5858919478517935643ea6af3e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

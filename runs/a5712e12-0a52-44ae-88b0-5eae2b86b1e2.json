@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T19:00:27.646Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.214Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.454Z"
   },
-  "snapshotVersion": 3,
+  "snapshotVersion": 4,
   "updatedAt": "2026-12-08T09:30:41.494Z",
   "createdAt": "2026-12-04T19:00:27.646Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 57,
         "summary": "A manual stop will require an explicit pull-request disposition, persist it with an idempotent owner request, transition the run to stopped before executing cleanup, and perform close/draft/branch operations as reconciled GitHub effects. A shared accessible dialog will power detail and bulk stops, while merged/no-PR/already-applied states become safe no-ops and cleanup failures remain non-fatal but visible.",
+        "goal": "A manual stop will require an explicit pull-request disposition, persist it with an idempotent owner request, transition the run to stopped before executing cleanup, and perform close/draft/branch operations as reconciled GitHub effects. A shared accessible dialog will power detail and bulk stops, while merged/no-PR/already-applied states become safe no-ops and cleanup failures remain non-fatal but visible.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "a-stop-contract",
             "title": "Persist the stop disposition contract",
             "scope": "Add stopRun request typing for requestId, confirmed and abandon/draft/close, allowing null only when the server verifies there is no associated PR; add a forward-only migration, run-store fields and read projection for stop disposition, recorded head branch and cleanup outcome; change the stop command to idempotent request receipt handling and persist intent before transitioning to stopping. Update the route and run-api call signature. Do not add GitHub mutations or the disposition UI in this piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "POST /api/runs/:id/stop requires confirmed=true, an explicit requestId, and one of abandon/draft/close or null for a verified no-PR run",
               "The selected disposition is durable before the run enters stopping, and a same-body replay returns the original receipt",
@@ -85,13 +101,31 @@
               "Run detail exposes the selected disposition and pending cleanup status, including the branch snapshot needed for deletion, without storing tokens or raw provider responses",
               "Migration, route, command and client unit tests and existing type checks cover the contract"
             ],
-            "dependsOn": []
+            "verification": [
+              "POST /api/runs/:id/stop requires confirmed=true, an explicit requestId, and one of abandon/draft/close or null for a verified no-PR run",
+              "The selected disposition is durable before the run enters stopping, and a same-body replay returns the original receipt",
+              "Reusing a request id with another disposition or stop body returns REQUEST_ID_REUSED",
+              "Run detail exposes the selected disposition and pending cleanup status, including the branch snapshot needed for deletion, without storing tokens or raw provider responses",
+              "Migration, route, command and client unit tests and existing type checks cover the contract"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "b-post-stop-cleanup",
             "title": "Execute cleanup after the run stops",
             "scope": "Add GitHub port operations for close pull request, convert to draft and delete branch, with corresponding ledger effects and live-state reconciliation. Add a serialized post-stop worker for stopped runs with pending cleanup: Abandon closes then deletes, draft converts only an open ready PR, and close closes only. Preserve stopped state on refusal or uncertainty, distinguish each part's outcome, tolerate merged/closed/missing states, and reconcile in-flight effects after restart. Leave portal controls to the UI piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Cleanup is never performed before the durable run state reaches stopped",
+              "Abandon closes an open PR and deletes its branch, including the case where either operation was already applied",
+              "Draft converts an open ready PR without changing the branch; close-only closes without deleting the branch",
+              "Merged PRs receive no destructive write, and no-PR or missing-branch cases complete safely",
+              "Refused and uncertain writes leave the run stopped, produce a part-specific safe error, and are never blindly retried"
+            ],
+            "verification": [
               "Cleanup is never performed before the durable run state reaches stopped",
               "Abandon closes an open PR and deletes its branch, including the case where either operation was already applied",
               "Draft converts an open ready PR without changing the branch; close-only closes without deleting the branch",
@@ -100,13 +134,24 @@
             ],
             "dependsOn": [
               "a-stop-contract"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "c-stop-dialog",
             "title": "Add the accessible stop disposition dialog",
             "scope": "Create one reusable Svelte native dialog and use it in RunDetailPage, RunView and RunsPage bulk stop. Require Abandon, Mark as draft or Close only; visually distinguish branch deletion; hide or disable merged/destructive and already-draft choices where live state is known; bypass the dialog for runs with no PR. Cancel, backdrop close and Esc make no request. Restore focus, trap focus through the modal dialog, label title/description/options, and confirm with Enter or the primary button. Reuse existing notices/toasts for cleanup success and failure.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "An open PR stop opens a labelled modal with three mutually exclusive options, Cancel and a primary confirm button",
+              "Cancel, Esc and clicking outside cancel without stopping or changing PR/branch state",
+              "No-PR stops skip the PR disposition dialog, while merged and already-draft states remove or disable unavailable choices",
+              "The request carries exactly the chosen disposition and request id for both single and bulk stop",
+              "Keyboard focus remains trapped, starts in the dialog, and returns to the Stop control after close"
+            ],
+            "verification": [
               "An open PR stop opens a labelled modal with three mutually exclusive options, Cancel and a primary confirm button",
               "Cancel, Esc and clicking outside cancel without stopping or changing PR/branch state",
               "No-PR stops skip the PR disposition dialog, while merged and already-draft states remove or disable unavailable choices",
@@ -116,13 +161,23 @@
             "dependsOn": [
               "a-stop-contract",
               "b-post-stop-cleanup"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "d-stop-cleanup-tests",
             "title": "Cover stop cleanup behavior and recovery",
             "scope": "Add focused tests beside the existing modules for stop schema/routes/commands, run-store migration, effect reconciliation, GitHub REST/GraphQL methods, terminal-run cleanup, and Svelte browser behavior. Include the three dispositions, Cancel, no PR, merged, draft, closed, missing branch, permission/provider failure, uncertain/restart recovery and request replay. Update affected stop/recovery diagrams or architecture text if implementation reveals the plan's documented behavior is incomplete.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Server tests verify each disposition's exact GitHub operations and that the run remains stopped on every cleanup failure",
+              "Ledger tests verify idempotent already-applied state and uncertain-effect reconciliation without a blind retry",
+              "Browser tests verify dialog labels, focus trap/restoration, Esc/Enter/Cancel, disabled states and posted payloads",
+              "Targeted Vitest suites, npm run check and npm run coverage pass at the repository's existing thresholds"
+            ],
+            "verification": [
               "Server tests verify each disposition's exact GitHub operations and that the run remains stopped on every cleanup failure",
               "Ledger tests verify idempotent already-applied state and uncertain-effect reconciliation without a blind retry",
               "Browser tests verify dialog labels, focus trap/restoration, Esc/Enter/Cancel, disabled states and posted payloads",
@@ -131,7 +186,8 @@
             "dependsOn": [
               "b-post-stop-cleanup",
               "c-stop-dialog"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -966,7 +1022,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "a-stop-contract",
+        "round": 1,
+        "headSha": "0bbe5b4b6dbade2e3a539d0656a0b04a8fd8b819",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1037,7 +1098,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "a-stop-contract",
+        "round": 4,
+        "headSha": "546372ad031010c57fc4cbba83d430f9ad73ff0b",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1082,7 +1148,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "a-stop-contract",
+        "round": 5,
+        "headSha": "0b1a235bdd38b403550d5e2dbd5bfa6c5f468d41",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1105,7 +1176,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "b-post-stop-cleanup",
+        "round": 1,
+        "headSha": "213ab9afa4eddff6e34810fcd671bb8c26cf1d5c",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1150,7 +1226,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "b-post-stop-cleanup",
+        "round": 2,
+        "headSha": "e452ee8dec9507e6e11459550665849e98ef06bb",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1209,7 +1290,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "b-post-stop-cleanup",
+        "round": 3,
+        "headSha": "aed06f1cb332508a277a2d8639773835c94d2f8e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1247,7 +1333,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "c-stop-dialog",
+        "round": 1,
+        "headSha": "ea3836ef483b3df19c1a491d386e2b086f2a6b13",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1278,7 +1369,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "c-stop-dialog",
+        "round": 2,
+        "headSha": "9e2dea0da092b31d8d0296d8e9dd1e5b672b2856",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1301,7 +1397,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "d-stop-cleanup-tests",
+        "round": 1,
+        "headSha": "7a08b49b8fe9b00a714d4b164180eba00bdbc8bf",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1339,7 +1440,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "d-stop-cleanup-tests",
+        "round": 2,
+        "headSha": "f0ba7a62b0c27f84f358bb8ee77d488a54f21c9f",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-05T22:16:38.741Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.104Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.526Z"
   },
-  "snapshotVersion": 2,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-06T08:51:54.722Z",
   "createdAt": "2026-12-05T22:16:38.741Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 69,
         "summary": "Make per-stage cost an owned, durable run fact instead of a value re-derived from mutable cumulative session samples. Add monotonic source-aware checkpoints, populate them from live observations and a non-blocking startup hydrator, and make run projections use those checkpoints so planning, implementation, review and resolver costs remain identical across repeated restarts while unavailable data stays unmeasured.",
+        "goal": "Make per-stage cost an owned, durable run fact instead of a value re-derived from mutable cumulative session samples. Add monotonic source-aware checkpoints, populate them from live observations and a non-blocking startup hydrator, and make run projections use those checkpoints so planning, implementation, review and resolver costs remain identical across repeated restarts while unavailable data stays unmeasured.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "durable-cost-store",
             "title": "Add durable per-stage cost checkpoints",
             "scope": "Add a forward-only timestamped runs-owned migration and run-store types/operations for source-aware per-run, per-stage cost checkpoints. Preserve normalized AI credits and premium requests, pass identity, source identity, observation ordering and unknown values; enforce deterministic idempotent upsert keys and stale-write protection. Register the migration and migration/schema tests. Leave provider capture, startup hydration and portal reads to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "A runs-owned migration stores immutable or monotonic checkpoints keyed by run, stage, pass and source without editing a merged migration.",
               "Store tests round-trip AI credits, premium requests and null measurements, and prove repeated upserts do not duplicate costs.",
               "A stale observation cannot replace a newer checkpoint from the same pass/source.",
               "A store reconstructed over the same SQLite database reads the same checkpoints."
             ],
-            "dependsOn": []
+            "verification": [
+              "A runs-owned migration stores immutable or monotonic checkpoints keyed by run, stage, pass and source without editing a merged migration.",
+              "Store tests round-trip AI credits, premium requests and null measurements, and prove repeated upserts do not duplicate costs.",
+              "A stale observation cannot replace a newer checkpoint from the same pass/source.",
+              "A store reconstructed over the same SQLite database reads the same checkpoints."
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "capture-and-hydrate-costs",
             "title": "Capture live costs and backfill them after startup",
             "scope": "Feed normalized Tasks API and Copilot SDK observations into the durable checkpoint store at planner, implementer, reviewer and resolver observation boundaries, preserving cumulative-task baselines when a provider task is reused. Add a bounded asynchronous startup hydrator that selects old or in-progress runs with missing checkpoints, re-reads available original sources through existing access/provider ports, uses the same idempotent upsert, and continues after per-run failures. Log only progress counts and stable safe codes; do not block startup. Keep unit conversion, source precedence and lifecycle transitions unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Every produced measured sample is checkpointed with planning, implementation, review or resolver attribution.",
+              "One reused cumulative task does not erase the previous stage or count the same cumulative usage twice.",
+              "Hydration is safe to rerun, tolerates unavailable access or source data, and does not block app readiness.",
+              "Tests cover partial live samples, unavailable sources, multiple restarts and a stale hydration response racing with a newer live update.",
+              "Hydration logs contain no prompts, transcripts, tokens, raw provider payloads or credential material."
+            ],
+            "verification": [
               "Every produced measured sample is checkpointed with planning, implementation, review or resolver attribution.",
               "One reused cumulative task does not erase the previous stage or count the same cumulative usage twice.",
               "Hydration is safe to rerun, tolerates unavailable access or source data, and does not block app readiness.",
@@ -99,13 +132,24 @@
             ],
             "dependsOn": [
               "durable-cost-store"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "serve-durable-costs",
             "title": "Read and display durable run costs",
             "scope": "Update run detail, list and overview projection helpers to aggregate durable checkpoints rather than reconstructing stage totals solely by deduplicating run-session task IDs. Preserve the existing API shape where possible and keep the current run data UI, while adding enough stage attribution for planning, implementation, review, resolver and no-data merge to remain explicit. Update server and UI model tests to simulate a restart by rebuilding modules and reads from SQLite only, and prove aggregate/per-stage costs are unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "After a simulated restart following implementation, run detail shows planning and implementation costs beside later review costs.",
+              "Aggregate totals and every measured stage remain identical across the restart and multiple hydration runs.",
+              "A stage with no source data is unmeasured rather than zero, and merge adds no fabricated Copilot cost.",
+              "Overview/list totals and the current cost table/cards consume the durable projection without a visual redesign.",
+              "Existing run read, control-room and portal model tests pass."
+            ],
+            "verification": [
               "After a simulated restart following implementation, run detail shows planning and implementation costs beside later review costs.",
               "Aggregate totals and every measured stage remain identical across the restart and multiple hydration runs.",
               "A stage with no source data is unmeasured rather than zero, and merge adds no fabricated Copilot cost.",
@@ -114,13 +158,24 @@
             ],
             "dependsOn": [
               "capture-and-hydrate-costs"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "document-cost-durability",
             "title": "Document cost durability and restart recovery",
             "scope": "Update the directly affected data model, GitHub/factory-managed runtime notes and run restart specification/diagram to explain the new runs-owned checkpoint table, cumulative-source attribution, non-blocking hydration, idempotency and missing-source behavior. Record that measured run usage remains with its run and that merge has no measured Copilot session cost. Do not change unrelated run or UI behavior.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Architecture docs identify who produces, owns, hydrates and reads run cost checkpoints.",
+              "The documented restart sequence matches the implementation and states that hydration failures do not block startup.",
+              "Documentation preserves the Tasks API-over-SDK rule and null-as-unmeasured semantics.",
+              "The data model lists the table owner, key, retention and source, and affected diagrams use glossary terms.",
+              "npm run check, npm test, coverage thresholds and npm run build are clean."
+            ],
+            "verification": [
               "Architecture docs identify who produces, owns, hydrates and reads run cost checkpoints.",
               "The documented restart sequence matches the implementation and states that hydration failures do not block startup.",
               "Documentation preserves the Tasks API-over-SDK rule and null-as-unmeasured semantics.",
@@ -129,7 +184,8 @@
             ],
             "dependsOn": [
               "serve-durable-costs"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -847,7 +903,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "capture-and-hydrate-costs",
+        "round": 1,
+        "headSha": "2eb29af5406132961cdff19e6ec7954b879ae000",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -885,7 +946,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "capture-and-hydrate-costs",
+        "round": 2,
+        "headSha": "c529a228675f15b9ee5dab3053acd72785829a59",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -923,7 +989,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "capture-and-hydrate-costs",
+        "round": 3,
+        "headSha": "68ffa134b341befc3fa5a3fac418ea772d06424c",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -954,7 +1025,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-cost-durability",
+        "round": 1,
+        "headSha": "1c51b9c3dd2389bcef6caca3d0fa513c0f08d4af",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -992,7 +1068,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-cost-durability",
+        "round": 2,
+        "headSha": "2cba2e15e65dad77b3a79aaeaa39810789f30ed8",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1023,7 +1104,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-cost-durability",
+        "round": 3,
+        "headSha": "b485cb06416c832750ddcb7e3377ee27d6680374",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1054,7 +1140,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "durable-cost-store",
+        "round": 1,
+        "headSha": "a56772ffc8401984b620e5199628ec2a5a10db02",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1077,7 +1168,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "serve-durable-costs",
+        "round": 1,
+        "headSha": "fb165325b81fa09d19442710b549f24a1f11ea41",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1122,7 +1218,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "serve-durable-costs",
+        "round": 2,
+        "headSha": "24339a15a5a814729dbe142e3086dde3581449d0",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1160,7 +1261,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "serve-durable-costs",
+        "round": 3,
+        "headSha": "4f81b53ae50407ca6d6e04a70c40f5e8a3ef2c52",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",

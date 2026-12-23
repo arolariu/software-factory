@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T19:48:51.261Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:07.931Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.548Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-05T18:45:40.005Z",
   "createdAt": "2026-12-04T19:48:51.261Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 66,
         "summary": "Add a bounded, durable Copilot code review fallback inside GitHub-managed piece review. A clean @copilot review schedules one API review per head; its findings use the existing fix pass and return to @copilot review, while clean or unavailable/timeout outcomes continue through existing merge readiness with explicit warning activity. The plan isolates GitHub REST and review-observation details behind GitHubPort, persists the fallback as part of review rounds, and keeps every other runtime and automatic merging unchanged.",
+        "goal": "Add a bounded, durable Copilot code review fallback inside GitHub-managed piece review. A clean @​copilot review schedules one API review per head; its findings use the existing fix pass and return to @​copilot review, while clean or unavailable/timeout outcomes continue through existing merge readiness with explicit warning activity. The plan isolates GitHub REST and review-observation details behind GitHubPort, persists the fallback as part of review rounds, and keeps every other runtime and automatic merging unchanged.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "api-review-foundation",
             "title": "Add typed GitHub API review access and durable round state",
             "scope": "Extend GitHubPort, the REST adapter, types, fake ports and a forward-only migration/store path for native Copilot code review. Normalize request, pending, completed, skipped and finding results; validate API 2026-03-10 payloads; identify Copilot reviews and inline comments by pull number and head SHA; add a deterministic request_copilot_review effect kind/subject and reconciliation support. Cover the endpoint, result mapping, persistence round trip and uncertain-request reconciliation in focused tests. Leave phase sequencing and merge gating to the next piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "GitHubPort can request and observe native Copilot code review without leaking REST response details to orchestration.",
               "The request uses POST /repos/{owner}/{repo}/pulls/{pull_number}/copilot-code-review with X-GitHub-Api-Version 2026-03-10 and no review_effort override.",
@@ -85,13 +101,32 @@
               "A timestamped migration and run store persist fallback status, provider reference, timing, reason and finding count without editing a merged migration.",
               "The ledger subject is unique per pull request and head SHA, and reconciliation plus fake-port tests cover uncertain and duplicate requests."
             ],
-            "dependsOn": []
+            "verification": [
+              "GitHubPort can request and observe native Copilot code review without leaking REST response details to orchestration.",
+              "The request uses POST /repos/{owner}/{repo}/pulls/{pull_number}/copilot-code-review with X-GitHub-Api-Version 2026-03-10 and no review_effort override.",
+              "The adapter normalizes 201, 409, 422, 429, 503 and malformed responses; review comments are schema validated and matched to the captured head SHA.",
+              "A timestamped migration and run store persist fallback status, provider reference, timing, reason and finding count without editing a merged migration.",
+              "The ledger subject is unique per pull request and head SHA, and reconciliation plus fake-port tests cover uncertain and duplicate requests."
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "integrate-api-fallback",
             "title": "Integrate the fallback into GitHub-managed review rounds",
             "scope": "Extend github-managed/pieces.ts only, as soon as an @copilot mention verdict has no findings, to schedule and poll the native API review before the piece can become ready. Feed normalized findings through the existing fix mention and re-review flow, preserve the existing checks handling, return to the mention review after a head change, reuse runLimits.maxReviewRounds, stop on a bounded timeout, and fail open with safe activity warnings for unavailable, rate-limited or failed API review. Never run it for another work mode. Add sequencing, findings, clean, checks, limit, same-SHA, stale-head, timeout and API-error tests; preserve existing mark-ready and merge behavior.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A clean mention review schedules the API fallback, while a mention verdict with findings schedules only the existing fix pass.",
+              "API findings use the same fix pass, consume the existing round budget, and cause the new head to return to the standard mention review before another fallback.",
+              "A clean API review advances through the existing piece and run readiness path; one head SHA is never scheduled twice.",
+              "Timeout, 422/429/503 or ordinary API failure records a clear warning and ends the optional fallback without hanging or automatically merging.",
+              "The API review rounds are bounded by runLimits.maxReviewRounds and out-of-round findings remain visible.",
+              "Focused tests cover sequencing, clean and findings paths, restart/idempotency, stale heads, limits, timeout and failure; existing review and merge tests pass."
+            ],
+            "verification": [
               "A clean mention review schedules the API fallback, while a mention verdict with findings schedules only the existing fix pass.",
               "API findings use the same fix pass, consume the existing round budget, and cause the new head to return to the standard mention review before another fallback.",
               "A clean API review advances through the existing piece and run readiness path; one head SHA is never scheduled twice.",
@@ -101,13 +136,24 @@
             ],
             "dependsOn": [
               "api-review-foundation"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "document-review-fallback",
             "title": "Document the fallback behavior and failure policy",
             "scope": "Update the GitHub-managed ADR/spec, runtime capability overview and affected architecture diagrams or glossary entries to describe the mention-first, API-fallback sequence, bounded timeout and rounds, head-SHA idempotency, fail-open policy and owner-controlled merge gate. Reconcile older wording that presents Copilot code review as the only review mechanism. Add only directly related documentation changes and no UI redesign or behavior change.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The GitHub-managed runtime documentation clearly distinguishes the @copilot mention review from native Copilot code review fallback.",
+              "The sequence, same-head deduplication, shared round limit and timeout/rate-limit/unavailable policy match the implemented code and tests.",
+              "Documentation states that a skipped fallback warns and continues to existing merge readiness, while merging still requires an owner action under ADR 0026.",
+              "Updated diagrams and terminology show the step without introducing a new phase or claiming it runs on another runtime.",
+              "npm run check and npm run build remain clean after the implementation and documentation changes."
+            ],
+            "verification": [
               "The GitHub-managed runtime documentation clearly distinguishes the @copilot mention review from native Copilot code review fallback.",
               "The sequence, same-head deduplication, shared round limit and timeout/rate-limit/unavailable policy match the implemented code and tests.",
               "Documentation states that a skipped fallback warns and continues to existing merge readiness, while merging still requires an owner action under ADR 0026.",
@@ -116,7 +162,8 @@
             ],
             "dependsOn": [
               "integrate-api-fallback"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -653,7 +700,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "api-review-foundation",
+        "round": 1,
+        "headSha": "e1ce030ed83a2db627abc447516c7529d346b100",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -691,7 +743,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "api-review-foundation",
+        "round": 2,
+        "headSha": "02ffa189814bca6d981ad7eb3abc29883de79d0b",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -714,7 +771,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-review-fallback",
+        "round": 1,
+        "headSha": "9441fc48d5c4a18b373c3c3add79607ffd2f10f0",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -759,7 +821,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-review-fallback",
+        "round": 2,
+        "headSha": "875fb21ed35819616b60d3801ee30642251ae6fc",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -790,7 +857,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-review-fallback",
+        "round": 3,
+        "headSha": "1a87535d40c9e6e9379746997869a0bc5eda7ee7",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -821,7 +893,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "integrate-api-fallback",
+        "round": 1,
+        "headSha": "f5ceb3a85121f53d93291ad2e0a8440aa7534976",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -852,7 +929,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "integrate-api-fallback",
+        "round": 2,
+        "headSha": "9f928d1bd69752d372493b0335889a441fdc0006",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

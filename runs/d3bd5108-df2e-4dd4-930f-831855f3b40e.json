@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T15:00:29.488Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:07.842Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.586Z"
   },
-  "snapshotVersion": 4,
+  "snapshotVersion": 5,
   "updatedAt": "2026-12-08T09:22:15.305Z",
   "createdAt": "2026-12-06T15:00:29.488Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 85,
         "summary": "Add one optional platform close reason to the existing issue row, classify the binary open/closed model into Open, Closed and Archived in one shared helper, and use that helper to index synced snapshots. Treat missing legacy reasons as Closed, preserve Open for reopened items, expose state=archived through the existing endpoint, then extend the existing Issues page segmented control and its tests. No new lifecycle state or migration is introduced; a successful Sync repopulates the derived views and moves changed issues.",
+        "goal": "Add one optional platform close reason to the existing issue row, classify the binary open/closed model into Open, Closed and Archived in one shared helper, and use that helper to index synced snapshots. Treat missing legacy reasons as Closed, preserve Open for reopened items, expose state=archived through the existing endpoint, then extend the existing Issues page segmented control and its tests. No new lifecycle state or migration is introduced; a successful Sync repopulates the derived views and moves changed issues.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "classify-close-reason",
             "title": "Normalize and classify issue close reasons",
             "scope": "Extend the existing shared issue-row schema with one optional nullable normalized close reason and add one pure helper that classifies a row as open, closed or archived. Map GitHub state_reason and Azure DevOps state categories into that field on both list and detail rows. Keep the persisted state binary; do not add routes, snapshot indexing, or UI yet. Add focused schema/helper and provider-adapter tests, including completed, not_planned, reopened and missing values.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The one normalized close-reason field supports completed, not_planned and reopened without duplicating provider fields",
               "GitHub list and detail rows preserve state_reason, while missing state_reason remains accepted",
@@ -85,13 +101,31 @@
               "Azure DevOps Completed maps to completed and Removed maps to not_planned in the same shared shape",
               "Focused tests cover every classification branch and provider normalization without introducing a migration"
             ],
-            "dependsOn": []
+            "verification": [
+              "The one normalized close-reason field supports completed, not_planned and reopened without duplicating provider fields",
+              "GitHub list and detail rows preserve state_reason, while missing state_reason remains accepted",
+              "Open state always classifies as open, closed not_planned as archived, and all other closed rows as closed",
+              "Azure DevOps Completed maps to completed and Removed maps to not_planned in the same shared shape",
+              "Focused tests cover every classification branch and provider normalization without introducing a migration"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "index-archived-snapshots",
             "title": "Index issue snapshots by the three derived views",
             "scope": "Allow archived in the existing issue query schema and use the shared classifier while saving repository rows so exactly one view_state is assigned. Preserve the existing JSON payload, cursor scopes, freshness, stale retention, paging and automatic Sync behavior. Add sync/API tests proving missing legacy reasons remain Closed, not-planned rows appear only in Archived, and a subsequent Sync moves reopened or reclassified rows. Leave rendering to the next piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "GET issues accepts open, closed and archived and returns only rows indexed for the requested view",
+              "A closed not_planned row is absent from closed and present once in archived",
+              "A closed row missing its close reason remains predictably present in closed",
+              "A later Sync can move an archived issue to open when reopened or to closed when its reason changes",
+              "Existing stale, paging, cursor and provider-failure behavior remains covered"
+            ],
+            "verification": [
               "GET issues accepts open, closed and archived and returns only rows indexed for the requested view",
               "A closed not_planned row is absent from closed and present once in archived",
               "A closed row missing its close reason remains predictably present in closed",
@@ -100,13 +134,24 @@
             ],
             "dependsOn": [
               "classify-close-reason"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "render-archived-tab",
             "title": "Add the Archived issue view to the portal",
             "scope": "Extend IssuesPage's existing state filter and segmented control with Archived, reusing the current loader, search, facets, sync, detail, empty, loading and error rendering. Request state=archived when selected, keep run launch restricted to open rows, and use native buttons plus aria-pressed and the existing group label for keyboard and screen-reader access. Update focused browser-mode tests only; do not redesign the page or add unrequested tab counts.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Open, Closed and Archived are visible together and selecting each requests its matching state query",
+              "Archived has the existing loading, error, empty, refresh, search and pagination behavior",
+              "Archived rows do not expose run launch controls and Open behavior remains unchanged",
+              "The tab control is operable by keyboard and exposes proper pressed and group labels",
+              "Portal tests cover Archived selection, its empty/error paths, and returned row display"
+            ],
+            "verification": [
               "Open, Closed and Archived are visible together and selecting each requests its matching state query",
               "Archived has the existing loading, error, empty, refresh, search and pagination behavior",
               "Archived rows do not expose run launch controls and Open behavior remains unchanged",
@@ -115,13 +160,24 @@
             ],
             "dependsOn": [
               "index-archived-snapshots"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "document-verify-archived",
             "title": "Document and verify the Archived issue view",
             "scope": "Update only architecture documentation and diagrams directly changed by the three-view issue classification, including the repository sync/data-model wording and issue-specific ADR references. Record complete targeted and full verification with npm scripts under the pinned toolchain, add before/after UI screenshots to the pull request, and leave generated visual artifacts out of the commit unless an existing repository convention requires them. Do not change unrelated architecture or behavior.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The architecture overview or affected sync diagram shows close-reason normalization and one-of-three snapshot indexing",
+              "The data model describes the optional payload metadata and that no schema migration is required",
+              "npm run check, npm test, npm run build and npm run coverage pass",
+              "The pull request includes before/after screenshots and names issue #85 and the issue ADR",
+              "Only directly related implementation, tests and documentation are present in the pull request"
+            ],
+            "verification": [
               "The architecture overview or affected sync diagram shows close-reason normalization and one-of-three snapshot indexing",
               "The data model describes the optional payload metadata and that no schema migration is required",
               "npm run check, npm test, npm run build and npm run coverage pass",
@@ -130,7 +186,8 @@
             ],
             "dependsOn": [
               "render-archived-tab"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -658,7 +715,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "classify-close-reason",
+        "round": 1,
+        "headSha": "ecf2094da4821e0775d9ebba0ba1c6600a220a5c",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -681,7 +743,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-verify-archived",
+        "round": 1,
+        "headSha": "86ea36116392cc4b8248e8dfc485a1d017b0968f",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -717,7 +784,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "index-archived-snapshots",
+        "round": 1,
+        "headSha": "42458dfad20db02367a96d14fa634ed5f052b1a0",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -740,7 +812,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "render-archived-tab",
+        "round": 1,
+        "headSha": "2b87cba5e9bf6b5f4483b40cfdb0cffc4cb62d21",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -777,7 +854,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "render-archived-tab",
+        "round": 2,
+        "headSha": "d428bb3f8dedf499ac1c898c9e26b4ce2b524874",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -814,7 +896,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "render-archived-tab",
+        "round": 3,
+        "headSha": "34d1f6955b34b90714ac013bdffd04f25c838b82",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

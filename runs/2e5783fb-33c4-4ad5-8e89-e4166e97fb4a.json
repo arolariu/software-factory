@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-05T22:19:11.866Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:01.972Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.501Z"
   },
-  "snapshotVersion": 2,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-06T08:38:05.434Z",
   "createdAt": "2026-12-05T22:19:11.866Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 71,
         "summary": "Extend the existing role-model settings pipeline with a merger default, persist and pin it with a backwards-compatible fallback to the implementer, expose a per-run override, and make the resolver phase use that pin without changing conflict or merge behavior.",
+        "goal": "Extend the existing role-model settings pipeline with a merger default, persist and pin it with a backwards-compatible fallback to the implementer, expose a per-run override, and make the resolver phase use that pin without changing conflict or merge behavior.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "model-merger-defaults",
             "title": "Persist and resolve the merger model default",
             "scope": "Extend the shared API, run types, forward-only persistence migration and run store with mergerModel/merger. Resolve an enabled saved merger in run capabilities, fall back to the resolved implementer when it is null or unavailable, validate and pin a merger per-run override ahead of other role choices, and preserve reads of historical rows with no merger value. Update schema, migration, store, capabilities and route tests; do not render new UI or change conflict orchestration in this piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Old run defaults and historical runs without merger data load without repair and resolve to the pinned implementer",
               "A saved and available merger survives persistence and is returned in run options",
@@ -85,13 +101,30 @@
               "A valid startRun merger override wins over the saved default, while an invalid or unavailable override is refused",
               "Schema, HTTP, migration, store and capability tests cover null, configured, invalid and unavailable values"
             ],
-            "dependsOn": []
+            "verification": [
+              "Old run defaults and historical runs without merger data load without repair and resolve to the pinned implementer",
+              "A saved and available merger survives persistence and is returned in run options",
+              "An absent, disabled or retired merger falls back to the implementer without changing planner or reviewer resolution",
+              "A valid startRun merger override wins over the saved default, while an invalid or unavailable override is refused",
+              "Schema, HTTP, migration, store and capability tests cover null, configured, invalid and unavailable values"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "show-merger-controls",
             "title": "Add merger controls to Settings and Configure run",
             "scope": "Add a Merger model select to Management.svelte using the existing model options and help-state behavior, include mergerModel in load/save, and extend RunLaunch/run-api so Configure run and default starts carry an independent merger choice. Preserve the existing three role controls and their behavior. Add or update only the existing Settings, run launch and client helper browser/unit tests; leave conflict-session use to the next piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Settings shows Merger beside Planner, Implementer and Reviewer with the same model options and loading/error description",
+              "Saving and reloading persists the merger selection independently of the other roles",
+              "An unavailable saved merger remains visible with the existing not-available treatment and does not hide the page",
+              "Default and configured GitHub-managed launches include the resolved merger, and changing merger does not change the other controls"
+            ],
+            "verification": [
               "Settings shows Merger beside Planner, Implementer and Reviewer with the same model options and loading/error description",
               "Saving and reloading persists the merger selection independently of the other roles",
               "An unavailable saved merger remains visible with the existing not-available treatment and does not hide the page",
@@ -99,13 +132,25 @@
             ],
             "dependsOn": [
               "model-merger-defaults"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "apply-merger-to-resolution",
             "title": "Use the merger model for conflict resolution",
             "scope": "Map the internal resolver session role to run.merger instead of the implementer/Auto role attribution, while retaining the existing mention/effect-ledger request, capability gate, head binding, attempts, timeout and validation. Permit provider-reported task model attribution to continue as today, update run-detail/usage typing if required, and add configured, unset/fallback, invalid and provider-reported model tests around capabilities and GitHub conflict sessions. Update the directly related runtime capability matrix, run engine/runtime docs and model-setting documentation to state the implementer fallback and owner-merge boundary.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The resolver session created for a conflicted PR records the run's configured merger model",
+              "A historical or unset merger starts with the implementer fallback, and an invalid stored model is resolved before conflict entry",
+              "A provider-reported actual model still updates usage/session attribution through the existing observation path",
+              "Planner, implementer and reviewer session selection remains unchanged and their existing tests pass",
+              "Conflict effect subjects, retries, timeout, evidence checks and owner merge behavior remain unchanged",
+              "Documentation names merger as the conflict-stage default and implementer as its fallback"
+            ],
+            "verification": [
               "The resolver session created for a conflicted PR records the run's configured merger model",
               "A historical or unset merger starts with the implementer fallback, and an invalid stored model is resolved before conflict entry",
               "A provider-reported actual model still updates usage/session attribution through the existing observation path",
@@ -115,7 +160,8 @@
             ],
             "dependsOn": [
               "model-merger-defaults"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -459,7 +505,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "apply-merger-to-resolution",
+        "round": 1,
+        "headSha": "ee9fbd3c97f7be0a1471fc18372fabfa294837c8",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -497,7 +548,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "model-merger-defaults",
+        "round": 1,
+        "headSha": "52c66bc65c6ab4ae6eda7f2ab0ff508e7e47ebd0",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -520,7 +576,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "show-merger-controls",
+        "round": 1,
+        "headSha": "74d7cd7d3afd3779831505db80b96f7e56ace5da",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T18:17:33.137Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:01.945Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.311Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-06T08:49:07.792Z",
   "createdAt": "2026-12-04T18:17:33.137Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 39,
         "summary": "Connect unavailable repository reports to the existing durable Sync worker. Add a narrowly scoped, enabled-by-default automatic policy with a configurable cooldown and safe background logging, expose queued/running recovery as syncing, and prove trigger, deduplication, failure, disabled and successful-recovery behavior with focused server and portal tests.",
+        "goal": "Connect unavailable repository reports to the existing durable Sync worker. Add a narrowly scoped, enabled-by-default automatic policy with a configurable cooldown and safe background logging, expose queued/running recovery as syncing, and prove trigger, deduplication, failure, disabled and successful-recovery behavior with focused server and portal tests.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "auto-sync-policy",
             "title": "Configure the automatic repository recovery policy",
             "scope": "Add validated automatic-Sync policy options at the server startup boundary and pass them to the repository service. Default recovery to enabled with a positive millisecond cooldown, support disabling it without affecting manual Sync, and add focused configuration tests. Do not add persistent retry state, a new queue, dependencies or a settings UI.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Automatic recovery is enabled by default and a positive cooldown is supplied to the repository service",
               "An operator can disable automatic recovery through documented environment configuration",
               "Invalid configuration is rejected at startup instead of producing a tight retry loop",
               "Existing manual POST /api/connections/{id}/sync behavior is unchanged"
             ],
-            "dependsOn": []
+            "verification": [
+              "Automatic recovery is enabled by default and a positive cooldown is supplied to the repository service",
+              "An operator can disable automatic recovery through documented environment configuration",
+              "Invalid configuration is rejected at startup instead of producing a tight retry loop",
+              "Existing manual POST /api/connections/{id}/sync behavior is unchanged"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "recover-unavailable",
             "title": "Queue Sync in the background for unavailable repositories",
             "scope": "Hook the unavailable snapshot path to the existing Sync queue without awaiting provider work. Track the last automatic trigger per connection for cooldown, rely on the existing transactional in-flight index for concurrent deduplication, catch trigger errors, and log triggers and failures with connection identifiers and stable reason codes. Extend src/server/repositories/sync.test.ts for trigger, non-blocking return, in-flight deduplication, cooldown, failure handling, disabled policy and recovery to current data.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The unavailable report returns before a released provider mock finishes and queues exactly one existing Sync operation",
+              "Repeated unavailable reports while queued, running or within cooldown create no additional operation",
+              "A failed automatic Sync is logged and does not reject the report or terminate the worker",
+              "A later successful Sync clears failed freshness and the next snapshot is current",
+              "No parallel Sync implementation or automatic retry of not_synced/access-denied states is added"
+            ],
+            "verification": [
               "The unavailable report returns before a released provider mock finishes and queues exactly one existing Sync operation",
               "Repeated unavailable reports while queued, running or within cooldown create no additional operation",
               "A failed automatic Sync is logged and does not reject the report or terminate the worker",
@@ -99,13 +132,23 @@
             ],
             "dependsOn": [
               "auto-sync-policy"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "show-syncing-status",
             "title": "Expose automatic Sync progress through snapshots",
             "scope": "Add syncing as a null-items snapshot freshness value when the connection has an existing queued or running Sync. Update the shared TypeBox schema, repository status tests, scope loading and portal copy so the triggering read remains unavailable while subsequent reads show Sync progress. Preserve stale/current data and the existing manual Sync operation receipt.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A subsequent read during a queued or running operation reports syncing rather than a terminal unavailable state",
+              "The first triggering read remains unavailable and does not wait for the operation",
+              "The portal treats syncing as recoverable progress and re-reads it",
+              "Shared schema and browser tests accept syncing and retain existing freshness cases"
+            ],
+            "verification": [
               "A subsequent read during a queued or running operation reports syncing rather than a terminal unavailable state",
               "The first triggering read remains unavailable and does not wait for the operation",
               "The portal treats syncing as recoverable progress and re-reads it",
@@ -113,13 +156,23 @@
             ],
             "dependsOn": [
               "recover-unavailable"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "document-auto-recovery",
             "title": "Document unavailable repository recovery",
             "scope": "Update the README repository Sync section and the relevant architecture overview/sequence diagram to describe enabled-by-default background recovery, the cooldown, disable option, single-flight behavior and status transition. Reference this issue ADR where architecture behavior is decided. Do not change unrelated glossary or design records.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "README documents both environment settings, their defaults and the fact that manual Sync is unaffected",
+              "The architecture diagram shows unavailable report, cooldown and the existing Sync worker",
+              "Documentation states that the original unavailable response is immediate and failures do not crash the process",
+              "Documentation changes stay scoped to Sync and automatic recovery"
+            ],
+            "verification": [
               "README documents both environment settings, their defaults and the fact that manual Sync is unaffected",
               "The architecture diagram shows unavailable report, cooldown and the existing Sync worker",
               "Documentation states that the original unavailable response is immediate and failures do not crash the process",
@@ -127,7 +180,8 @@
             ],
             "dependsOn": [
               "show-syncing-status"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -813,7 +867,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "auto-sync-policy",
+        "round": 1,
+        "headSha": "94b57531309bb2b7148055071c0539c08f682ac0",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -844,7 +903,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "auto-sync-policy",
+        "round": 2,
+        "headSha": "2d17ff6c1a5d2e98c6dc201b314e082929108a20",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -882,7 +946,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "auto-sync-policy",
+        "round": 3,
+        "headSha": "ed968736960ee9a23f609cfc49910106b1663176",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -905,7 +974,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-auto-recovery",
+        "round": 1,
+        "headSha": "7efd663187646841e4285b2be8b1d2ef8618c568",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -943,7 +1017,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-auto-recovery",
+        "round": 2,
+        "headSha": "c7e6c95d1f852ef264452240b094d5a1f12fad1b",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -966,7 +1045,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "recover-unavailable",
+        "round": 1,
+        "headSha": "3ffc037b6d2579be2ec32c8e7028a72b744010f4",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1049,7 +1133,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "show-syncing-status",
+        "round": 4,
+        "headSha": "e4407ba38cc6f3926ac6495bd2e3b79fd313d341",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1087,7 +1176,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "show-syncing-status",
+        "round": 5,
+        "headSha": "cb2e1a5b207a021c15eec4f36394600cdcc2d2b1",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-03T21:28:58.843Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.185Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.242Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-04T18:20:52.531Z",
   "createdAt": "2026-12-03T21:28:58.843Z",
   "requester": {
@@ -71,17 +71,38 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 32,
         "summary": "Issue #32 ('Test') has no description, so no product change can be planned. The plan has one small piece that confirms the plan-approve-implement-review flow completes without touching product code. If a real requirement exists, amend the issue and replan before approving.",
+        "goal": "Issue #32 ('Test') has no description, so no product change can be planned. The plan has one small piece that confirms the plan-approve-implement-review flow completes without touching product code. If a real requirement exists, amend the issue and replan before approving.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "confirm-run-flow",
             "title": "Confirm the run flow for issue 32",
             "scope": "Record in the pull request description that the plan, approval and implementation steps completed for issue #32. Change no server, portal, schema or runtime code, and add no flags. Leave any real feature work to a future issue with a description.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The pull request diff changes no file under src/ or any migration",
               "The pull request description says what was confirmed and includes Closes #32"
             ],
-            "dependsOn": []
+            "verification": [
+              "The pull request diff changes no file under src/ or any migration",
+              "The pull request description says what was confirmed and includes Closes #32"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -95,17 +116,38 @@
     {
       "revision": 2,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 32,
         "summary": "Issue #32 ('Test') has no description, so no product change can be planned. The plan has one small piece that confirms the plan-approve-implement-review flow completes without touching product code. If a real requirement exists, amend the issue and replan before approving.",
+        "goal": "Issue #32 ('Test') has no description, so no product change can be planned. The plan has one small piece that confirms the plan-approve-implement-review flow completes without touching product code. If a real requirement exists, amend the issue and replan before approving.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "confirm-run-flow",
             "title": "Confirm the run flow for issue 32",
             "scope": "Record in the pull request description that the plan, approval and implementation steps completed for issue #32. Change no server, portal, schema or runtime code, and add no flags. Leave any real feature work to a future issue with a description.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The pull request diff changes no file under src/ or any migration",
               "The pull request description says what was confirmed and includes Closes #32"
             ],
-            "dependsOn": []
+            "verification": [
+              "The pull request diff changes no file under src/ or any migration",
+              "The pull request description says what was confirmed and includes Closes #32"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           }
         ]
       },

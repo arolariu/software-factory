@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T18:34:34.957Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:07.876Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.392Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-05T22:07:11.619Z",
   "createdAt": "2026-12-04T18:34:34.957Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 43,
         "summary": "Preserve the current create-work-item flow and chain it to the existing idempotent run-start API. Extend the run contract to durably accept bounded custom instructions, then add an accessible custom-options dialog, shared model/default reuse, guarded create-then-start orchestration, and focused failure and retry tests.",
+        "goal": "Preserve the current create-work-item flow and chain it to the existing idempotent run-start API. Extend the run contract to durably accept bounded custom instructions, then add an accessible custom-options dialog, shared model/default reuse, guarded create-then-start orchestration, and focused failure and retry tests.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "run-start-custom-options",
             "title": "Add durable custom instructions to run start",
             "scope": "Extend the shared startRun schema with optional bounded custom instructions; admit and persist them through a forward-only run migration and run-store mapping; pass them as clearly labelled supplemental input to the existing planner instruction path without replacing Factory rules. Keep model selection, run admission, effect-ledger behavior and all existing endpoints otherwise unchanged. Add focused schema, capability, store and instruction tests and update the directly affected data-model documentation.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The start-run schema validates, trims and bounds optional custom instructions and preserves the existing request shape",
               "A started run durably retains custom instructions across the worker boundary and retries",
@@ -86,12 +102,24 @@
               "Instructions are absent from run events, activity, logs and run-detail DTOs",
               "A forward-only migration, store tests and affected schema/capability tests pass"
             ],
-            "dependsOn": []
+            "verification": [
+              "The start-run schema validates, trims and bounds optional custom instructions and preserves the existing request shape",
+              "A started run durably retains custom instructions across the worker boundary and retries",
+              "The default start sends no custom instructions and keeps current model/default behavior",
+              "Mandatory planner rules remain authoritative when supplemental owner instructions are added",
+              "Instructions are absent from run events, activity, logs and run-detail DTOs",
+              "A forward-only migration, store tests and affected schema/capability tests pass"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "create-and-start-ui",
             "title": "Add create and start actions and dialog",
             "scope": "Update IssuesPage and a focused modal component to add the default and custom create-and-start actions. Reuse the existing create request, run-options data, defaults and startRun helper; guard re-entry; retain created work-item state separately from run-start retry state; use one stable startRequestId; and show inline success/error feedback consistent with the page. Add browser tests for the default and custom flows, dialog accessibility and cancellation, validation, busy state, and create/run failure paths. Leave edit, import and run execution behavior unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The form shows Create, default start, custom start and Cancel controls with the existing Create and Cancel behavior intact",
               "All create actions share validation and invalid input makes no POST request",
@@ -102,9 +130,18 @@
               "Creation failure starts no run; run-start failure keeps the work item and retries only the run start with the same request id",
               "Focused browser tests cover success, cancel, validation, re-entry and both failure paths, and npm checks are clean"
             ],
+            "verification": [
+              "The form shows Create, default start, custom start and Cancel controls with the existing Create and Cancel behavior intact",
+              "All create actions share validation and invalid input makes no POST request",
+              "The default action creates once and starts with the existing server defaults and no custom instructions",
+              "The custom dialog uses returned models and defaults, captures optional multiline instructions, and sends the selected options on confirmation",
+              "Cancel and Escape close the custom dialog, restore focus, preserve form input and create nothing",
+              "All actions are disabled while busy and double clicks create at most one work item"
+            ],
             "dependsOn": [
               "run-start-custom-options"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -506,7 +543,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "create-and-start-ui",
+        "round": 1,
+        "headSha": "d82c28c7646111ddfeff67bc73ed0fe876300e21",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -604,7 +646,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "create-and-start-ui",
+        "round": 5,
+        "headSha": "0952afbefad6a5e68c89a1f5debf9ba2aca3d4d9",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -627,7 +674,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "run-start-custom-options",
+        "round": 1,
+        "headSha": "f9a94b7854ce9d17e3108112dc6bb4e04081fa49",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -658,7 +710,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "run-start-custom-options",
+        "round": 2,
+        "headSha": "8ef67c0e943c4da16d62fe284d635fca96a71f55",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

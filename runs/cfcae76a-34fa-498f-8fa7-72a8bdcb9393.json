@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-04T19:45:20.039Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.295Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:47.534Z"
   },
-  "snapshotVersion": 1,
+  "snapshotVersion": 2,
   "updatedAt": "2026-12-05T18:31:13.231Z",
   "createdAt": "2026-12-04T19:45:20.039Z",
   "requester": {
@@ -71,25 +71,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 64,
         "summary": "Add a durable, capability-driven resolve-conflicts stage after review and before owner-initiated merge. The stage detects GitHub conflicts separately, skips clean PRs, automatically resolves dirty PRs with a bounded agent pass, validates the new head and checks, and exposes every outcome without permitting a conflicted merge.",
+        "goal": "Add a durable, capability-driven resolve-conflicts stage after review and before owner-initiated merge. The stage detects GitHub conflicts separately, skips clean PRs, automatically resolves dirty PRs with a bounded agent pass, validates the new head and checks, and exposes every outcome without permitting a conflicted merge.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "model-conflict-stage",
             "title": "Model conflict detection and the optional pre-merge stage",
             "scope": "Add the shared resolving_conflicts state, a run-owned conflict-stage record and migration, copied limits (three attempts and a 30-minute deadline), a pure GitHub mergeability classifier, state-machine transitions, and capability-gated stage selection. Record skipped, running, resolved, and failed outcomes in run status/activity. Do not implement the resolver or alter the merge action in this piece; update state and adapter contract tests plus the affected state-model docs.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Clean and checks-only states skip the stage and reach ready_for_review without changing the PR head",
               "dirty or mergeable=false is represented distinctly from blocked, failing checks, and unknown mergeability",
               "Unknown mergeability and a missing resolution capability cannot be treated as success",
               "The forward-only migration preserves existing run/effect rows and tests the new stage record"
             ],
-            "dependsOn": []
+            "verification": [
+              "Clean and checks-only states skip the stage and reach ready_for_review without changing the PR head",
+              "dirty or mergeable=false is represented distinctly from blocked, failing checks, and unknown mergeability",
+              "Unknown mergeability and a missing resolution capability cannot be treated as success",
+              "The forward-only migration preserves existing run/effect rows and tests the new stage record"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "resolve-and-revalidate",
             "title": "Implement bounded automatic resolution and revalidation",
             "scope": "Add the GitHub-managed resolver capability and dedicated agent pass, ledger subject/effect handling, no-force/no-markers/expected-base prompt rules, head reconciliation, marker and complete-file-list validation, check revalidation, and final merge conflict guards. Enforce at most three resolution attempts and the 30-minute stage deadline, fail closed on uncertainty, and never fall back or call merge from a failed stage. Leave reporting and final documentation cross-links to the next piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A dirty main-target PR automatically receives a resolver request immediately before merge with no human trigger",
+              "A resolved new head is mergeable, marker-free, check-validated, and then reaches ready_for_review",
+              "An unresolvable conflict, timeout, incomplete marker scan, or exhausted attempts halts with an actionable conflict-resolution error",
+              "Uncertain effects reconcile without duplicate resolver comments, and stale or conflicted merge attempts never call mergePull",
+              "Mocked unit and integration tests cover no conflict, resolvable conflict, unresolvable conflict, retry, uncertainty, and timeout"
+            ],
+            "verification": [
               "A dirty main-target PR automatically receives a resolver request immediately before merge with no human trigger",
               "A resolved new head is mergeable, marker-free, check-validated, and then reaches ready_for_review",
               "An unresolvable conflict, timeout, incomplete marker scan, or exhausted attempts halts with an actionable conflict-resolution error",
@@ -98,13 +131,24 @@
             ],
             "dependsOn": [
               "model-conflict-stage"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "report-stage-outcome",
             "title": "Expose conflict-stage outcomes in the portal and pipeline docs",
             "scope": "Add stage DTO/control-room projection fields and a Resolve conflicts station between Review and Merge. Show skipped, running, resolved, and failed facts in the Run page and activity, keep merge-ready decisions absent until resolution passes, and add actionable failure copy. Update the run engine/runtime specs, capability matrix, M1 state diagram, affected architecture overview, and ADR references. Do not redesign merge or add unrelated reporting.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Run status, Control Room, and the lifecycle strip show the conflict stage and its durable outcome",
+              "A skipped stage visibly says no conflicts while a failed stage never shows a merge-ready action",
+              "Activity/log copy is safe and contains no prompt, transcript, token, conflict text, or raw provider error",
+              "Portal and model tests cover skipped, running, resolved, and failed rendering",
+              "Pipeline/state diagrams and related architecture documentation match the implemented ordering and ADR 0026 owner-merge rule"
+            ],
+            "verification": [
               "Run status, Control Room, and the lifecycle strip show the conflict stage and its durable outcome",
               "A skipped stage visibly says no conflicts while a failed stage never shows a merge-ready action",
               "Activity/log copy is safe and contains no prompt, transcript, token, conflict text, or raw provider error",
@@ -113,7 +157,8 @@
             ],
             "dependsOn": [
               "resolve-and-revalidate"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -762,7 +807,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "model-conflict-stage",
+        "round": 1,
+        "headSha": "c6d32112055565a4f63fa78e2c076264918c768f",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -800,7 +850,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "model-conflict-stage",
+        "round": 2,
+        "headSha": "8bcec914e5289dfd16ff5d3b3937cdd3e9ea9c91",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -831,7 +886,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "model-conflict-stage",
+        "round": 3,
+        "headSha": "e5073f1beffd319153e01de956f811815b603041",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -854,7 +914,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "report-stage-outcome",
+        "round": 1,
+        "headSha": "2205395fe687136e08b7229e7806be4bdb236969",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -899,7 +964,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "report-stage-outcome",
+        "round": 2,
+        "headSha": "b93e5353883402e8e782951fc7d19bf9c6ed0d24",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -937,7 +1007,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "report-stage-outcome",
+        "round": 3,
+        "headSha": "c5029263ee941af89942718dd60f94d97ebefb2e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -975,7 +1050,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "resolve-and-revalidate",
+        "round": 1,
+        "headSha": "875b56a73e6bfbef7d2e6bb95888acedab54b71c",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1020,7 +1100,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "resolve-and-revalidate",
+        "round": 2,
+        "headSha": "f7140e46a6b54981f82acf058d852e50cbb396be",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1051,7 +1136,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "resolve-and-revalidate",
+        "round": 3,
+        "headSha": "73e53aaf90e5d8aa2769d69b541a162c366b4717",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
