@@ -784,6 +784,8 @@ The proxy's port is the page's address. It has to outlive the server for the pag
 
   Add one that `PUT /__factory_desktop_storage` still answers `204` while no server is attached. Change the picker test
   from Task 3 to `attach`. `fake_server` always answers with an empty body: send a short one, and check it once.
+  The last line of `rejects_unproved_requests_and_authoritatively_forwards_proven_requests` expects the stopped proxy's
+  port to be closed. It fails in about 1 of 50 runs on Linux, when another test is given that port. Prove it another way.
 
 - [ ] **Step 2: Run, implement, run**
 
