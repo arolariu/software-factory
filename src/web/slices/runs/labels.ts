@@ -36,7 +36,6 @@ const REASONS = new Map(
     CONNECTION_REMOVED: 'The repository was disconnected. Reconnect it in Settings.',
     GENERATION_ADVANCED: 'The repository was reconnected. Refresh and check your access.',
     CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
-    CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
     MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
     MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
     INVALID_RUN_OPTIONS: 'The run options were rejected. Reload options and check the selected models.',

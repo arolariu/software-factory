@@ -580,7 +580,7 @@ it('does not report a start that finishes after the launcher closes', async () =
 it('offers planner and merger models for GitHub-managed work without implementer or reviewer controls', async () => {
   const bodies: unknown[] = [];
   const { onStarted } = launch(runOptions({
-    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    workModes: { github_managed: available, factory_managed: unavailable('GIT_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
       merger: { model: 'gpt-5-mini' },
@@ -594,7 +594,7 @@ it('offers planner and merger models for GitHub-managed work without implementer
   const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
   await expect.element(github).toBeChecked();
   await expect.element(factory).toBeDisabled();
-  await expect.element(factory).toHaveAccessibleDescription("GitHub doesn't let Software Factory start Copilot cloud sessions yet.");
+  await expect.element(factory).toHaveAccessibleDescription('Git (2.38 or newer) is not available on the factory host.');
   await expect.element(page.getByText("Copilot's work in the pull request uses GitHub's Auto model.")).toBeVisible();
   expect(page.getByLabelText('Planner effort').query()).toBeNull();
   expect(page.getByLabelText('Implementer model').query()).toBeNull();
@@ -613,7 +613,7 @@ it('offers planner and merger models for GitHub-managed work without implementer
 it('sends the implementer fallback when configuring a GitHub-managed run', async () => {
   const bodies: unknown[] = [];
   const { onStarted } = launch(runOptions({
-    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    workModes: { github_managed: available, factory_managed: unavailable('GIT_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
       reviewer: { model: 'gpt-5' }, merger: { model: 'auto' },
@@ -632,7 +632,7 @@ it('sends the implementer fallback when configuring a GitHub-managed run', async
 it('defaults to the first available work mode when defaults are absent or unavailable', async () => {
   const bodies: unknown[] = [];
   const { onStarted } = launch(runOptions({
-    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+    workModes: { github_managed: available, factory_managed: unavailable('GIT_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
       merger: { model: 'gpt-5-mini' },

@@ -12,7 +12,6 @@ it('maps every reason code', () => {
     COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
     COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
     CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
-    CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
     MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
     MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
     ISSUE_CLOSED: 'The issue is closed.',
