@@ -3007,6 +3007,32 @@ it('does not call a head hydrated when it was replaced and recorded again while 
   expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
 });
 
+it('reads a head again when the branch returns to it after a newer one was partly read', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync } = fixture;
+  const head = branches.get('conn-1')!.lastFactoryCommitSha!;
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+  const published = workItemOnBranch(github, '42');
+  const other = { ...published, workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43' };
+  const newer = pushAgain(fixture, { 42: { ...published, title: 'Discarded' }, 43: other });
+  const unreadable = `/git/blobs/${gitBlob(github.tree().get('work-items/43.json')!)}`;
+  github.hooks.onRequest = (request) =>
+    request === unreadable ? Response.json({ message: 'Not Found' }, { status: 404 }) : undefined;
+  expect(await sync.hydrateConnection(requester, 'conn-1', newer)).toHaveProperty('unreadableWorkItems');
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Discarded');
+  github.hooks.onRequest = undefined;
+
+  // The owner resets the branch and accepts the older commit.
+  branches.markReady('conn-1', { lastFactoryCommitSha: head, observedHeadSha: head });
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBeNull();
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe(published.title);
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+
+  branches.markReady('conn-1', { lastFactoryCommitSha: head, observedHeadSha: head });
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+});
 it('reports a replaced head rather than its failed or invalid content', async () => {
   const fixture = await upgradeFixture();
   const { github, branches, sync } = fixture;
