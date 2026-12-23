@@ -11,7 +11,7 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
+  import type { InsightsRunDto, InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
   import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
@@ -36,7 +36,6 @@
     hasActiveFilters,
     withoutFilter,
     type FilterDimension,
-    type InsightsRun,
     type InsightsRunPoint,
     type InsightsSummary,
     type InsightsTopRun,
@@ -69,7 +68,7 @@
   let drawerOpen = $state(false);
   let highlightRunId = $state<string | null>(null);
   let drillScope = $state<{ range: AnalyticsTimeRange; scope: string | null } | null>(null);
-  let items = $state<InsightsRun[]>([]);
+  let items = $state<InsightsRunDto[]>([]);
   let nextCursor = $state<string | null>(null);
   let drillLoading = $state(false);
   let drillError = $state('');

@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest';
 import { runsToCsv } from './export-data.js';
-import type { InsightsRun } from './model.js';
+import type { InsightsRunDto } from '../../../shared/slices/insights/schemas.js';
 
-const run: InsightsRun = {
+const run: InsightsRunDto = {
   runId: 'run-1', repoId: 'repo-1', repoName: 'demo', workItemKey: '42', title: 'Fix "size", then\nalign',
   issueUrl: 'https://github.com/example/demo/issues/42', state: 'completed', credits: 4, premiumRequests: null,
   unmeasuredSessions: 1, models: ['model-a'], stages: ['review'], updatedAt: '2026-12-01T10:00:00.000Z',

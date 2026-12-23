@@ -1,10 +1,11 @@
 <script lang="ts">
+  import type { InsightsRunDto } from '../../../../shared/slices/insights/schemas.js';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import { STAGE_DISPLAY_NAMES } from '../constants.js';
-  import { formatCredits, formatValue, type InsightsRun } from '../model.js';
+  import { formatCredits, formatValue } from '../model.js';
 
-  const { left, right, onClear }: { left: InsightsRun; right: InsightsRun; onClear: () => void } = $props();
-  type Reading = Pick<InsightsRun, 'credits' | 'unmeasuredSessions' | 'sessions'>;
+  const { left, right, onClear }: { left: InsightsRunDto; right: InsightsRunDto; onClear: () => void } = $props();
+  type Reading = Pick<InsightsRunDto, 'credits' | 'unmeasuredSessions' | 'sessions'>;
   const scopes = $derived([
     { name: 'Selected', a: left.selection, b: right.selection },
     { name: 'Range', a: left, b: right },

@@ -8,7 +8,7 @@ import {
 } from 'd3-sankey';
 import { scaleLinear } from 'd3-scale';
 import { area as d3Area, curveMonotoneX, line as d3Line } from 'd3-shape';
-import type { InsightsDto, InsightsRunsDto, InsightsRunsQueryDto } from '../../../shared/slices/insights/schemas.js';
+import type { InsightsDto, InsightsRunsQueryDto } from '../../../shared/slices/insights/schemas.js';
 import {
   modelProvider,
   type CostBucketId,
@@ -29,8 +29,6 @@ export type { CostBucketId, ModelProvider };
 
 /** Wire DTO for `GET /api/insights`. */
 export type InsightsSummary = InsightsDto;
-/** Single run item DTO inside `GET /api/insights/runs`. */
-export type InsightsRun = InsightsRunsDto['items'][number];
 /** Single timeline bucket DTO inside `InsightsSummary['timeline']`. */
 export type InsightsTimelineBucket = NonNullable<InsightsSummary['timeline']>[number];
 /** Single scatter point DTO inside `InsightsSummary['distribution']`. */

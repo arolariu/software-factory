@@ -197,7 +197,7 @@ export const InsightsRunSchema = object({
   sessions: Type.Optional(count),
   stageCredits: Type.Optional(Type.Array(insightsStageCredit)),
 });
-export type InsightsRunItemDto = Static<typeof InsightsRunSchema>;
+export type InsightsRunDto = Static<typeof InsightsRunSchema>;
 
 /** Query-string schema for `GET /api/insights`. */
 export const InsightsQuery = object({

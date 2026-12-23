@@ -1,4 +1,5 @@
-import type { InsightsRun, InsightsSummary } from './model.js';
+import type { InsightsRunDto } from '../../../shared/slices/insights/schemas.js';
+import type { InsightsSummary } from './model.js';
 
 type Cell = string | number | null | undefined;
 
@@ -47,7 +48,7 @@ export function exportCoverage(partial: boolean) {
 }
 
 /** Preserve the distinct selected contribution, reporting window and whole-run amounts. */
-export function runsToCsv(runs: readonly InsightsRun[], partial: boolean): string {
+export function runsToCsv(runs: readonly InsightsRunDto[], partial: boolean): string {
   return csv([
     ['coverage', 'run_id', 'repository', 'issue', 'title', 'state', 'runtime', 'selected_credits', 'range_credits',
       'whole_run_credits', 'selected_sessions', 'range_sessions', 'whole_run_sessions', 'selected_unmeasured_sessions',

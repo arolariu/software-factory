@@ -1,16 +1,16 @@
 import type { Requester } from '../../../shared/core/types.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { InsightsSourcePort } from '../runs/types.js';
-import { selectedUsage, summarizeInsights, type InsightsAllocation, type InsightsRun } from './attribution.js';
+import { selectedUsage, summarizeInsights, type AttributedRun, type InsightsAllocation } from './attribution.js';
 import { createInsightsReads, type InsightsReads } from './reads.js';
 
 export {
   createInsightsReads,
   selectedUsage,
   summarizeInsights,
+  type AttributedRun,
   type InsightsAllocation,
   type InsightsReads,
-  type InsightsRun,
   type InsightsSourcePort,
 };
 
