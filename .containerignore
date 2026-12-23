@@ -25,6 +25,10 @@ src/server/core/**
 !src/server/core/constants.ts
 !src/server/core/test-timers.test-helper.ts
 !src/server/core/tooling-scripts.test.ts
+!src/server/core/type-rules.baseline.test.json
+!src/server/core/type-rules.exceptions.ts
+!src/server/core/type-rules.test.ts
+!src/server/core/type-rules.ts
 !src/server/core/composition/
 src/server/core/composition/**
 !src/server/core/composition/constants.ts
