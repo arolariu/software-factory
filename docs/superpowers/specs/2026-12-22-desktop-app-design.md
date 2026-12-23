@@ -1,7 +1,8 @@
 # Standalone desktop app
 
 **Status:** Approved by the owner, 2026-12-23. Not built yet. The owner asked for one
-addition, the [message contract](#the-message-contract).
+addition, the [message contract](#the-message-contract). Planning then added two
+messages to it: `command` and `drafts`.
 
 Someone installs Software Factory and never opens a browser. The app supplies
 what the browser used to, plus what only a desktop app can: notifications, a
@@ -295,7 +296,7 @@ restarts. Only the server's port and channel token change behind it.
 
 ### The message contract
 
-TypeScript and Rust exchange messages in five places. One versioned contract covers
+TypeScript and Rust exchange messages in six places. One versioned contract covers
 all of them:
 
 | Where | From | To | Messages |
@@ -304,7 +305,8 @@ all of them:
 | Approved actions | Server (TypeScript) | App (Rust) | `settings.read`, `settings.write`, `reveal` |
 | Window requests | Page (TypeScript) | App (Rust) | `zoom`, `quit` |
 | Results | App (Rust) | Page (TypeScript) | `settings`, `zoomed`, `done` |
-| Page events | App (Rust) | Page (TypeScript) | `host`, `open`, `saved`, `saveFailed` |
+| Page events | App (Rust) | Page (TypeScript) | `host`, `open`, `saved`, `saveFailed`, `command` |
+| Answers | Page (TypeScript) | App (Rust) | `drafts` |
 
 Every message has the same outer shape, so the outside and the contents can grow
 separately:
@@ -460,10 +462,15 @@ returns `done`.
 | `open` | `href` | A tray item or notification was chosen, or a link asked for a new tab |
 | `saved` | `id` and `name` | A file finished saving |
 | `saveFailed` | `name` | A file couldn't be saved |
+| `command` | `name`: `back`, `forward`, `reload` or `find` | The macOS menu was used. Its shortcuts never reach the page. |
 
 The app sends these as browser events. Any that arrive before the portal is
 listening wait for it. Opening a page uses the portal's own navigation, so its checks
 for unsaved work apply.
+
+Before quitting, the app asks the page whether it holds unsaved work. The page answers
+with `drafts`, whose `unsaved` is true or false. If no answer comes within a second,
+the app says that changes may be unsaved, so a page that hangs can't stop you quitting.
 
 All of this lives behind one module in [the portal shell](../../../src/web/shell/).
 In a browser it reports that there is no desktop app, and nothing else in the
