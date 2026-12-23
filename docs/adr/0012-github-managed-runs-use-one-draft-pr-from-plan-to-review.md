@@ -102,13 +102,16 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
   - The approval, feedback, commits and dates do not change. Fields that v1 did not record
     get neutral values: `targetPaths` is `**`, verification repeats up to six acceptance
     checks, and the risk entry says that none were recorded. Missing criteria results stay empty.
+  - If a v1 plan would exceed the 40,000-character storage limit after conversion, verification
+    repeats only the first check of each piece. If that is not enough, the goal repeats only the
+    first 200 characters of the summary. Approved text is never cut.
   - An owned GitHub-managed run that waited only because its plan was v1 resumes. No other
     run changes state.
   - Exception: a v2 plan that lacks any field, for example because it was shortened to fit a
     large snapshot, can be viewed but never run, because approved values are missing. After a
     takeover its run stops at `PLAN_INCOMPATIBLE`.
-  - Exception: a plan or verdict that would exceed the 40,000-character storage limit after
-    conversion stays as it is. So does a stored plan that matches neither v1 nor v2.
+  - Exception: a plan or verdict that would still exceed that limit stays as it is. So does a
+    stored plan that matches neither v1 nor v2.
   - Text marked `legacy_free_text_redacted` stays out of the published snapshot.
     Classic Git history needs no conversion: it has only ever held complete v2 plans
     and verdicts.

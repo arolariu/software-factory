@@ -39,11 +39,18 @@ export type LegacyVerdict = Pick<Verdict, 'verdict' | 'findings'> & Partial<Verd
 
 const fits = (value: unknown) => JSON.stringify(value).length <= MAX_STORED_DOCUMENT_CHARS;
 
+// How much approved text the added fields repeat, longest first. A large plan has no room for every copy.
+const copyLimits = [
+  { checks: planV2Limits.maxVerificationSteps, goalChars: planV2Limits.maxGoalChars },
+  { checks: 1, goalChars: planV2Limits.maxGoalChars },
+  { checks: 1, goalChars: 200 },
+];
+
 /** Adds only the v2 fields a plan lacks, without claiming the original plan recorded them. */
-function withMissingFields(plan: PublishedPlan, issueNumber: number): Plan {
+function withMissingFields(plan: PublishedPlan, issueNumber: number, { checks, goalChars } = copyLimits[0]!): Plan {
   return {
     // Cutting an emoji in half would leave a lone surrogate.
-    goal: plan.summary.slice(0, planV2Limits.maxGoalChars).replace(/[\uD800-\uDBFF]$/, ''),
+    goal: plan.summary.slice(0, goalChars).replace(/[\uD800-\uDBFF]$/, ''),
     nonGoals: ['Anything outside the approved pieces.'],
     constraints: [],
     risks: [{
@@ -56,7 +63,7 @@ function withMissingFields(plan: PublishedPlan, issueNumber: number): Plan {
     pieces: plan.pieces.map((piece) => ({
       // A v1 plan never had paths, so any path is allowed.
       targetPaths: ['**'],
-      verification: piece.acceptanceChecks.slice(0, planV2Limits.maxVerificationSteps),
+      verification: piece.acceptanceChecks.slice(0, checks),
       visualEvidenceRequired: classifyFrontendWorkItem({
         labels: [],
         title: piece.title,
@@ -67,12 +74,12 @@ function withMissingFields(plan: PublishedPlan, issueNumber: number): Plan {
   };
 }
 
-/** Returns a strict v2 plan from a v1 or v2 plan, or `null` when the plan is neither. */
+/** Returns a strict v2 plan from a v1 or v2 plan, or `null` when the plan is neither or is too large to convert. */
 export function upgradePlan(plan: unknown, issueNumber: number): Plan | null {
   if (Value.Check(planDocumentV2Schema, plan)) return plan;
   if (!Value.Check(legacyPlanV1Schema, plan)) return null;
-  const upgraded = withMissingFields(plan, issueNumber);
-  return Value.Check(planDocumentV2Schema, upgraded) && fits(upgraded) ? upgraded : null;
+  const upgraded = copyLimits.map((limits) => withMissingFields(plan, issueNumber, limits)).find(fits);
+  return Value.Check(planDocumentV2Schema, upgraded) ? upgraded : null;
 }
 
 /**
@@ -118,8 +125,10 @@ function upgradeRun(store: RunStore, runId: string, now: () => number) {
   const issueNumber = store.run(runId)!.parentIssueNumber;
   let plans = 0;
   let verdicts = 0;
+  let planKept = false;
   for (const { revision, plan } of store.revisions(runId)) {
     const upgraded = upgradePlan(plan, issueNumber);
+    if (!upgraded && plan.schemaVersion !== 2) planKept = true;
     if (!upgraded || isDeepStrictEqual(upgraded, plan)) continue;
     store.replacePlan(runId, revision, upgraded);
     plans += 1;
@@ -134,7 +143,7 @@ function upgradeRun(store: RunStore, runId: string, now: () => number) {
   const resumed = resumeIncompatibleRun(store, runId, now);
   // Resuming already raised the version. One increase makes the startup backfill publish the upgraded snapshot.
   if (!resumed && plans + verdicts > 0) store.bumpSnapshotVersion(runId);
-  return { plans, verdicts, resumed: Number(resumed) };
+  return { plans, verdicts, resumed: Number(resumed), planKept };
 }
 
 /**
@@ -155,6 +164,7 @@ export function upgradeStoredRuns(
       recordSafeFailure(error, 'warn', { 'error.code': 'RUN_UPGRADE_FAILED', 'run.id': runId });
       continue;
     }
+    if (upgraded.planKept) logEvent('warn', 'RUN_PLAN_NOT_UPGRADED', { 'run.id': runId });
     total.plans += upgraded.plans;
     total.verdicts += upgraded.verdicts;
     total.resumed += upgraded.resumed;

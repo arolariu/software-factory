@@ -118,9 +118,10 @@ expire. Protect backups separately: pruning the database does not edit them.
   [v2 formats](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents).
   Startup [rewrites older ones](../../src/server/slices/runs/legacy-upgrade.ts)
   in one transaction per run. If a run fails, it stays unchanged, the log records
-  `RUN_UPGRADE_FAILED` with its ID, and the next start tries again. Shortened
+  `RUN_UPGRADE_FAILED` with its ID, and the next start tries again. Incomplete
   v2 plans, unreadable plans and documents that would become too large
   [stay as they are](../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md#amendments).
+  If such a plan is not v2, each start logs `RUN_PLAN_NOT_UPGRADED` with the run ID.
 - `run_requests` records command receipts. Before a start receipt exists,
   [overlapping starts](../../src/server/slices/runs/commands/start.ts) share one
   admission only if the owner, request ID and fingerprint match. A refusal

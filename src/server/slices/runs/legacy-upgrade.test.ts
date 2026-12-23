@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Value from 'typebox/value';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import * as logger from '../../core/telemetry/logger.js';
+import { MAX_STORED_DOCUMENT_CHARS } from './constants.js';
 import { seedRun } from './fake-ports.js';
 import { planDocumentV2Schema, planV2Example } from './instructions/plan-v2.js';
 import {
@@ -27,6 +28,20 @@ const v1Plan: LegacyPlan = {
     },
   ],
 };
+// Every text at the longest v1 allowed. JSON stores each quote as two characters, so quotes make it larger still.
+const largestV1Plan = ({ summary = '', check = '' } = {}): LegacyPlan => ({
+  summary: summary.padEnd(4_000, 's'),
+  pieces: Array.from({ length: 6 }, (_, i) => ({
+    id: i === 0 ? 'stream-rows' : `piece-${i}`.padEnd(32, 'x'), title: 't'.repeat(120), scope: 'o'.repeat(2_000),
+    acceptanceChecks: Array.from({ length: 8 }, (_check, j) => `${j}${check}`.padEnd(300, 'c')),
+    dependsOn: i === 0 ? [] : ['stream-rows'],
+  })),
+});
+const largeV1Plans = [
+  { size: 'the largest plain v1 plan', v1: largestV1Plan(), goalChars: 1_000 },
+  { size: 'a v1 plan that needs a shorter goal too', v1: largestV1Plan({ summary: '"'.repeat(4_000) }), goalChars: 200 },
+];
+const tooLargeV1Plan = largestV1Plan({ summary: '"'.repeat(4_000), check: '"'.repeat(70) });
 const v1Verdict: LegacyVerdict = {
   verdict: 'changes_requested',
   findings: [{ severity: 'high', path: 'src/rows.ts', line: 4, summary: 'Rows are buffered.', suggestion: 'Yield them.' }],
@@ -52,6 +67,15 @@ describe('upgradePlan', () => {
   it('uses the first 1,000 characters of a long summary as the goal', () => {
     const summary = 'Stream. '.repeat(400);
     expect(upgradePlan({ ...v1Plan, summary }, 42)?.goal).toBe(summary.slice(0, 1_000));
+  });
+
+  it.each(largeV1Plans)('shortens only the copied text to fit $size', ({ v1, goalChars }) => {
+    const plan = upgradePlan(v1, 42)!;
+    expect(plan).toMatchObject({ ...v1, goal: v1.summary.slice(0, goalChars) });
+    expect(plan.pieces.map(({ verification }) => verification)).toEqual(v1.pieces.map((piece) => [piece.acceptanceChecks[0]]));
+    expect(Value.Check(planDocumentV2Schema, plan)).toBe(true);
+    expect(JSON.stringify(plan).length).toBeLessThanOrEqual(MAX_STORED_DOCUMENT_CHARS);
+    expect(fillPlan(v1, 42)).toEqual(plan);
   });
 
   it.each([
@@ -252,6 +276,32 @@ describe('upgradeStoredRuns', () => {
     expect(held.map((id) => ({ ...store.run(id)!, snapshotVersion: null }))).toEqual(before);
     expect(store.revisions(unreadable)[1]!.plan).toEqual({ summary: '', pieces: [], extra: true });
     expect(upgrade()).toEqual({ plans: 0, verdicts: 0, resumed: 0 });
+  });
+
+  it.each(largeV1Plans)('resumes a run held for $size, and can instruct its piece', ({ v1 }) => {
+    const { store, oldRun, hold, upgrade } = fixture();
+    const id = oldRun({}, v1);
+    hold(id, 'PLAN_INCOMPATIBLE');
+    expect(upgrade()).toEqual({ plans: 2, verdicts: 1, resumed: 1 });
+    expect(store.run(id)).toMatchObject({ state: 'working', attentionCode: null });
+    const { acceptanceChecks, scope } = v1.pieces[0]!;
+    expect(pieceInstructionContext({ run: store.run(id)!, store }, store.pieces(id)[0]!)).toMatchObject({
+      piece: { scope, acceptanceChecks, verification: [acceptanceChecks[0]], targetPaths: ['**'] },
+      planContext: { summary: v1.summary },
+    });
+    expect(upgrade()).toEqual({ plans: 0, verdicts: 0, resumed: 0 });
+  });
+
+  it('warns once, with only the run ID, about a v1 plan that is too large even when shortened', () => {
+    const { store, oldRun, hold, upgrade } = fixture();
+    const id = oldRun({}, tooLargeV1Plan);
+    hold(id, 'PLAN_INCOMPATIBLE');
+    oldRun();
+    const log = vi.spyOn(logger, 'logEvent');
+    expect(upgrade()).toEqual({ plans: 2, verdicts: 2, resumed: 0 });
+    expect(log.mock.calls.filter(([level]) => level === 'warn')).toEqual([['warn', 'RUN_PLAN_NOT_UPGRADED', { 'run.id': id }]]);
+    expect(store.revisions(id).map(({ plan }) => plan)).toEqual([tooLargeV1Plan, tooLargeV1Plan]);
+    expect(store.run(id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
   });
 
   it('keeps the upgrade and reports only the lost announcement when a resumed run cannot be announced', () => {
