@@ -718,10 +718,10 @@ it('binds repoOwner/repoName from verified connection, canonicalizes or verifies
       {
         ...base.revisions[0]!,
         plan: {
-          ...base.revisions[0]!.plan,
+          ...planV2Example(42),
           pieces: [
             {
-              ...base.revisions[0]!.plan.pieces[0]!,
+              ...planV2Example(42).pieces[0]!,
               targetPaths: ['src/@copilot/plan<!--x-->.ts\0', 'docs/clean.md'],
             },
           ],

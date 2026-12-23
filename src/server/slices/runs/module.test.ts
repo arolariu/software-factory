@@ -6,7 +6,9 @@ import Value from 'typebox/value';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
 import { RunDetailResponse, type StartRunDto } from '../../../shared/slices/runs/schemas.js';
-import { parseRunBranchSnapshot, parseWorkItemBranchMetadata, RUN_SNAPSHOT_MAX_BYTES } from '../../../shared/slices/artifacts/branch-metadata.js';
+import {
+  parseRunBranchSnapshot, parseWorkItemBranchMetadata, RUN_SNAPSHOT_MAX_BYTES, type RunBranchSnapshot,
+} from '../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createFactoryInstanceStore } from '../settings/instance.js';
 import type { TeamRunSettings } from '../settings/types.js';
@@ -29,6 +31,7 @@ import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions/supervisor.js';
 import type { GitWorkspacePort } from './runtimes/factory-managed/workspace/workspace.js';
 import { marker } from './instructions/shared-instructions.js';
+import type { PublishedPlan } from './legacy-upgrade.js';
 import { createRuns } from './module.js';
 import { compactRunBranchSnapshot } from './snapshot-codec.js';
 import { RunAccessLost, type LocalRunAccessPorts, type Plan } from './types.js';
@@ -1237,8 +1240,26 @@ it('upgrades old runs before it returns, and publishes them without text hidden 
   }
 });
 
-// A GitHub-managed run from another device, taken over here after its snapshot was shortened to fit the size limit.
-function takenOverRun(stored: object) {
+// Shortens the plan as another device does when its snapshot is too large.
+function shortenToFit(full: RunBranchSnapshot): RunBranchSnapshot {
+  // Enough old sessions to put the snapshot just over its limit, so that only its plan has to be shortened.
+  const filled = (count: number) => ({
+    ...full, activity: [],
+    sessions: [...full.sessions, ...Array.from({ length: count }, (_, i) => ({
+      ...full.sessions[0]!, id: `filler-${100 + i}`, sessionUrl: `https://github.com/${'x'.repeat(1_000)}`,
+    }))],
+  });
+  const size = (count: number) => JSON.stringify(filled(count), null, 2).length;
+  const count = Math.ceil((RUN_SNAPSHOT_MAX_BYTES - size(0)) / (size(2) - size(1)));
+  const { snapshot } = compactRunBranchSnapshot(filled(count), { repositoryId: '7', runId: full.runId });
+  const published = snapshot.revisions[0]!.plan;
+  expect(published.summary.length).toBeLessThan(full.revisions[0]!.plan.summary.length);
+  expect(published.pieces[0]!.acceptanceChecks).toEqual(plan.pieces[0]!.acceptanceChecks);
+  return snapshot;
+}
+
+// A GitHub-managed run from another device, taken over here after that device published it.
+function takenOverRun(stored: object, publish = shortenToFit) {
   const world = syncFixture();
   const { db, store, ports, runs } = world;
   const pull = ports.copilot.openPull({ closes: 42, files: {
@@ -1265,21 +1286,7 @@ function takenOverRun(stored: object) {
   effects.confirm(approval.id, 'comment-1');
   origin.db.prepare('UPDATE run_plan_revisions SET plan_json=? WHERE run_id=?').run(JSON.stringify(stored), id);
 
-  const { snapshot: full } = origin.runs.serializeRunForBranch(id)!;
-  // Enough old sessions to put the snapshot just over its limit, so that only its plan has to be shortened.
-  const filled = (count: number) => ({
-    ...full, activity: [],
-    sessions: [...full.sessions, ...Array.from({ length: count }, (_, i) => ({
-      ...full.sessions[0]!, id: `filler-${100 + i}`, sessionUrl: `https://github.com/${'x'.repeat(1_000)}`,
-    }))],
-  });
-  const size = (count: number) => JSON.stringify(filled(count), null, 2).length;
-  const count = Math.ceil((RUN_SNAPSHOT_MAX_BYTES - size(0)) / (size(2) - size(1)));
-  const { snapshot } = compactRunBranchSnapshot(filled(count), { repositoryId: '7', runId: id });
-  const published = snapshot.revisions[0]!.plan;
-  expect(published.summary.length).toBeLessThan((stored as { summary: string }).summary.length);
-  expect(published.pieces[0]!.acceptanceChecks).toEqual(plan.pieces[0]!.acceptanceChecks);
-
+  const snapshot = publish(origin.runs.serializeRunForBranch(id)!.snapshot);
   expect(runs.hydrateRunSnapshot({ snapshot, blobSha: 'c'.repeat(40), connection, requesterId: 'alice' })).toBe('inserted');
   store.claimTakeover(id, {
     ownerDeviceId: 'instance-device-1', ownerDeviceName: 'Alex-Workstation', expectedEpoch: 1, ownershipEpoch: 2,
@@ -1316,6 +1323,23 @@ it('stops a taken-over run whose approved v2 plan was shortened, now and after a
     attention: { code: 'PLAN_INCOMPATIBLE' },
     plan: { revision: 1, decision: 'approve', pieces: plan.pieces.map(({ id: pieceId, title, acceptanceChecks }) => ({ id: pieceId, title, acceptanceChecks })) },
   });
+});
+
+it.each([
+  { missing: 'constraints', omit: ({ constraints: _constraints, ...rest }: PublishedPlan) => rest },
+  { missing: "one piece's verification", omit: ({ pieces: [first, second], ...rest }: PublishedPlan) => {
+    const { verification: _verification, ...piece } = second!;
+    return { ...rest, pieces: [first!, piece] };
+  } },
+])('stops a taken-over run whose published v2 plan lacks only $missing', async ({ omit }) => {
+  const { runs, store, ports, id, tasks } = takenOverRun(plan, (full) => parseRunBranchSnapshot(JSON.stringify({
+    ...full, revisions: full.revisions.map((rev) => ({ ...rev, plan: omit(rev.plan) })),
+  }), { provider: 'github', repositoryId: '7', runId: full.runId })!);
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ syncMode: 'owned', state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+  expect(store.pieces(id).map(({ state }) => state)).toEqual(['pending', 'pending']);
+  expect(ports.state.comments).toEqual([]);
+  expect(ports.state.tasks).toHaveLength(tasks);
 });
 
 it('continues a taken-over run whose v1 plan was only clipped, as it did before v1 plans were upgraded', async () => {

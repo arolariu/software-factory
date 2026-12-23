@@ -464,9 +464,10 @@ Listing a server's tools does not authorize any session to invoke them.
 | Single-session tasks, old console events and multi-PR writes | Deleted. The backup still has them. Console events were already copied to **Activity**. |
 | Artifact branches with an older manifest or run schema | Upgraded by one metadata commit once the factory next checks the idle branch, usually within a few minutes. |
 
-A plan that was shortened to fit a very large run snapshot can be viewed but
-not run. After a takeover, its run waits with **The approved plan can't be
-read**. Stop that run and start a new one to replan.
+A plan in the current format that lacks fields, usually because it was
+shortened to fit a very large run snapshot, can be viewed but not run. After a
+takeover, its run waits with **The approved plan can't be read**. Stop that run
+and start a new one to replan.
 
 **An installation on an older version** reports branch drift once another one
 has upgraded the branch, and stops writing to it. Upgrade that installation,

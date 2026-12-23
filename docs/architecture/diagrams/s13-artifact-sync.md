@@ -88,9 +88,10 @@ hydration even when the next poll reports an unchanged head.
 Snapshots can hold plans and verdicts from an older version, or ones that
 another installation shortened to fit the size limit. Hydration
 [fills the missing fields](../../../src/server/slices/runs/legacy-upgrade.ts)
-instead of rejecting the snapshot, so neither puts a branch on hold. A
-shortened v2 plan can be shown but not run: after a takeover its run stops at
-`PLAN_INCOMPATIBLE`, because the approved constraints are missing.
+instead of rejecting the snapshot, so neither puts a branch on hold. A v2 plan
+that lacks any field can be shown but not run: hydration also empties its
+`targetPaths`, so after a takeover its run stops at `PLAN_INCOMPATIBLE`. The
+owner approved values that are missing, and none may be made up.
 
 Startup upgrades stored v1 plans and older verdicts, on owned and mirrored
 runs. It leaves a stored v2 plan that was shortened as it is. The backfill then

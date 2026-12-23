@@ -7,7 +7,9 @@ import { seedRun } from './fake-ports.js';
 import { planDocumentV2Schema, planV2Example } from './instructions/plan-v2.js';
 import {
   fillPlan, upgradePlan, upgradeStoredRuns, upgradeVerdict, type LegacyPlan, type LegacyVerdict,
+  type PublishedPlan,
 } from './legacy-upgrade.js';
+import { pieceInstructionContext } from './piece-context.js';
 import { createRunStore, type NewRun } from './store/store.js';
 import type { Plan, Verdict } from './types.js';
 
@@ -81,6 +83,32 @@ describe('fillPlan', () => {
     const withChecks = fillPlan({ ...rest, pieces: [kept] }, 42);
     expect(withChecks.pieces[0]).toMatchObject({ targetPaths: [], verification: kept.acceptanceChecks });
     expect(upgradePlan(withChecks, 42)).toBeNull();
+  });
+
+  type Fields = Record<string, unknown>;
+  const without = (key: string, { [key]: _omitted, ...rest }: Fields) => rest;
+  const complete = planV2Example(42);
+  const lastPieceWithout = (key: string) =>
+    ({ ...complete, pieces: [complete.pieces[0]!, without(key, { ...complete.pieces[1]! })] });
+
+  it.each([
+    ...['schemaVersion', 'goal', 'nonGoals', 'constraints', 'risks'].map((missing) => ({ missing, plan: without(missing, { ...complete }) })),
+    ...['targetPaths', 'verification', 'visualEvidenceRequired'].map((missing) =>
+      ({ missing: `${missing} of one piece`, plan: lastPieceWithout(missing) })),
+  ])('never makes a v2 plan executable that lacks only $missing', ({ plan }) => {
+    const filled = fillPlan(plan as PublishedPlan, 42);
+    expect(filled).toMatchObject({
+      ...plan, pieces: (plan['pieces'] as Fields[]).map((piece) => ({ ...piece, targetPaths: [] })),
+    });
+    expect(Value.Check(planDocumentV2Schema, filled)).toBe(false);
+
+    const { store, oldRun } = fixture();
+    const id = oldRun({}, filled);
+    expect(pieceInstructionContext({ run: store.run(id)!, store }, store.pieces(id)[0]!)).toBeNull();
+  });
+
+  it('returns a complete v2 plan unchanged', () => {
+    expect(fillPlan(complete, 7)).toBe(complete);
   });
 
   it('keeps a shortened v1 plan executable only while it has acceptance checks', () => {
