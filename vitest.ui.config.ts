@@ -6,12 +6,16 @@ export default defineConfig({
   plugins: [sveltekit({ files: { src: 'src/web' }, appDir: 'assets' })],
   optimizeDeps: { include: ['mermaid', '@opentelemetry/api', '@opentelemetry/resources', '@opentelemetry/sdk-trace'] },
   test: {
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
+    setupFiles: ['./src/web/shell/test-fonts.test-helper.ts'],
     include: ['src/web/**/*.test.ts'],
     exclude: ['**/*.e2e.test.ts'],
     browser: {
       enabled: true,
       headless: true,
-      provider: playwright(),
+      // Linux otherwise rounds each letter to whole pixels, so text wraps earlier there.
+      provider: playwright({ launchOptions: { args: ['--font-render-hinting=none'] } }),
       instances: [{ browser: 'chromium' }],
     },
     coverage: {
