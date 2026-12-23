@@ -16,7 +16,7 @@ export interface ToastInput {
 }
 
 /** Timer state is shared with the visual countdown. */
-export interface ToastEntry extends ToastInput {
+interface ToastEntry extends ToastInput {
   readonly id: number;
   readonly tone: NonNullable<ToastInput['tone']>;
   readonly durationMs: number;

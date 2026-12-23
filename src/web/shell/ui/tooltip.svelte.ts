@@ -5,7 +5,7 @@ type Anchor = HTMLElement | SVGElement;
 type Placement = 'top' | 'bottom' | 'right';
 type Content = { text: string; detail?: string; placement?: Placement };
 /** Text only; interactive help uses PopoverCard instead. */
-export type TooltipInput = string | null | undefined | Content;
+type TooltipInput = string | null | undefined | Content;
 
 let active = $state.raw<{ anchor: Anchor; content: Content } | null>(null);
 let closing: ReturnType<typeof setTimeout>;

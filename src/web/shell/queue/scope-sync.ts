@@ -11,7 +11,7 @@ import {
 } from './constants.js';
 
 /** Summary of an in-scope repository withheld because its access has not been verified recently. */
-export type WithheldRepo = {
+type WithheldRepo = {
   id: string;
   connectionId: string;
   name: string;

@@ -39,7 +39,7 @@ export {
 };
 
 /** Metric sample recorded by browser UI instrumentation. */
-export interface BrowserMetricInput {
+interface BrowserMetricInput {
   /** Metric instrument name (for example `'ui.http.request.duration'`). */
   name: string;
   /** OpenTelemetry metric instrument kind. */
@@ -61,7 +61,7 @@ export interface BrowserMetricInput {
 }
 
 /** Structured log event recorded by browser UI instrumentation. */
-export interface BrowserLogInput {
+interface BrowserLogInput {
   /** Log severity level. */
   level: 'debug' | 'info' | 'warn' | 'error';
   /** Stable `SCREAMING_SNAKE_CASE` event identifier. */

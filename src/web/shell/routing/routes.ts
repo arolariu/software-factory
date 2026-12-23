@@ -2,7 +2,7 @@ import { OPAQUE_ID_PATTERN } from '../../../shared/core/constants.js';
 import type { IconName } from '../ui/icons.js';
 
 /** Identifier for every top-level portal page resolved by {@link routeOf}. */
-export type PageId =
+type PageId =
   | 'overview' | 'runs' | 'run-detail' | 'issues' | 'brainstorming' | 'brainstorm-detail' | 'pull-requests' | 'insights'
   | 'information' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'not-found';
 

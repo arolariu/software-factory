@@ -46,8 +46,8 @@ export function createShortcuts(storage?: Storage): { readonly mode: ShortcutMod
 export const shortcuts = createShortcuts();
 
 /** Display settings shared between the rail, record lists and file viewer. */
-export type ListDensity = 'compact' | 'comfortable';
-export interface RunFilesPrefs { diff: boolean; wrap: boolean; numbers: boolean; flat: boolean }
+type ListDensity = 'compact' | 'comfortable';
+interface RunFilesPrefs { diff: boolean; wrap: boolean; numbers: boolean; flat: boolean }
 
 function readObject(storage: Storage | undefined, key: string): Record<string, unknown> {
   const stored = read(storage, key);

@@ -8,7 +8,7 @@ export type Status = { family: Family; label: string };
 export type PieceLike = { state: string; blocker: string | null; label?: string | null };
 
 /** Held-run attention and piece summary consumed by {@link runStatus}. */
-export type Held = { attention: { code: string } | null; pieces: readonly PieceLike[] };
+type Held = { attention: { code: string } | null; pieces: readonly PieceLike[] };
 
 // Lists each family's values and their words. A Map never resolves an inherited key such as "constructor".
 function byFamily(families: Partial<Record<Family, Record<string, string>>>): ReadonlyMap<string, Status> {

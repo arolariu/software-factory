@@ -135,7 +135,7 @@ export const SPAN_STATUS_TO_WIRE: Readonly<Record<SpanStatusCode, 'ok' | 'error'
 };
 
 /** Parameter-replacement rule for normalizing dynamic `/api/*` path segments in `http.route` attributes. */
-export interface ApiRouteParamRule {
+interface ApiRouteParamRule {
   /** Placeholder token substituted for dynamic child segments (for example `':id'`). */
   readonly param: string;
   /** Literal child segment names preserved verbatim instead of parameterized. */

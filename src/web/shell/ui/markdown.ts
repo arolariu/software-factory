@@ -3,7 +3,7 @@ import { marked, type Token } from 'marked';
 import { LOCAL_IMAGE_URL_PATTERN } from '../../../shared/core/constants.js';
 
 /** Sanitized HTML chunk or extracted Mermaid diagram source emitted by {@link splitMarkdownSegments}. */
-export type MarkdownSegment =
+type MarkdownSegment =
   | { kind: 'html'; html: string }
   | { kind: 'code'; lang: string; code: string; lineCount: number }
   | { kind: 'mermaid'; source: string };

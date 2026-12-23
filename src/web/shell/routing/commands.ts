@@ -6,7 +6,7 @@ import { goTargets, singleKeyLabel } from '../ui/keys.js';
 import type { ShortcutMode } from '../ui/preferences.svelte.js';
 
 /** Discriminated action executed when an entry in the command palette is selected. */
-export type CommandAction =
+type CommandAction =
   | { kind: 'navigate'; href: string }
   | { kind: 'scope'; repoId: string | null }
   | { kind: 'check-access'; connectionId: string }
