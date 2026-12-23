@@ -6,7 +6,6 @@
   },
   "duplicate-shape": {
     "AgentFrontmatter = AgentFrontmatter": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
-    "ArtifactRepositoryAccess = RepositoryAccess": ["src/server/slices/artifacts/types.ts", "src/server/slices/repositories/types.ts"],
     "BuildDto = BuildMetadata": ["src/server/core/app.ts", "src/shared/core/schemas.ts"],
     "CreatePublishedDraftIssueInput = DraftedIssueDto": ["src/server/slices/jobs/draft-publisher.ts", "src/shared/slices/issues/schemas.ts"],
     "JobBranchSyncRecord = SetJobBranchSyncInput": ["src/server/slices/jobs/types.ts"],

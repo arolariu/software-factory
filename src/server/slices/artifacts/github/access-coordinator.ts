@@ -1,12 +1,13 @@
 import { trace, type Span } from '@opentelemetry/api';
 import type { Requester } from '../../../../shared/core/types.js';
 import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { DOMAIN_TELEMETRY_SCOPE } from '../../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
 import { isGitHubName } from '../../identity/module.js';
-import type { ArtifactBranchRecord, ArtifactRepositoryAccess } from '../types.js';
+import type { ArtifactBranchRecord } from '../types.js';
 import {
   GITHUB_ARTIFACT_HOST_PATTERN,
   MAX_VERIFIED_REPO_CACHE_ENTRIES,
@@ -125,11 +126,11 @@ export interface GitHubAccessCoordinator {
     connectionId: string,
     operation: (resolved: ResolvedGitHubAccess) => Promise<T>,
   ): Promise<T>;
-  getCachedVerifiedRepo(connection: ArtifactRepositoryAccess): VerifiedRepoInfo | null;
-  cacheVerifiedRepo(connection: ArtifactRepositoryAccess, repo: VerifiedRepoInfo): void;
-  invalidateVerifiedRepo(connection: ArtifactRepositoryAccess): void;
+  getCachedVerifiedRepo(connection: RepositoryAccess): VerifiedRepoInfo | null;
+  cacheVerifiedRepo(connection: RepositoryAccess, repo: VerifiedRepoInfo): void;
+  invalidateVerifiedRepo(connection: RepositoryAccess): void;
   client(
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
     token: string,
     requester: Requester,
     connectionId: string,
@@ -152,10 +153,10 @@ export function createGitHubAccessCoordinator(options: {
   }
 
   const verifiedRepoCache = new Map<string, VerifiedRepoCacheEntry>();
-  const verifiedRepoKey = (connection: ArtifactRepositoryAccess) =>
+  const verifiedRepoKey = (connection: RepositoryAccess) =>
     `${connection.id}:${connection.generation}:${connection.target.host}:${connection.repositoryId}`;
 
-  function getCachedVerifiedRepo(connection: ArtifactRepositoryAccess): VerifiedRepoInfo | null {
+  function getCachedVerifiedRepo(connection: RepositoryAccess): VerifiedRepoInfo | null {
     const key = verifiedRepoKey(connection);
     const entry = verifiedRepoCache.get(key);
     if (!entry) return null;
@@ -166,7 +167,7 @@ export function createGitHubAccessCoordinator(options: {
     return entry;
   }
 
-  function cacheVerifiedRepo(connection: ArtifactRepositoryAccess, repo: VerifiedRepoInfo): void {
+  function cacheVerifiedRepo(connection: RepositoryAccess, repo: VerifiedRepoInfo): void {
     const key = verifiedRepoKey(connection);
     if (!verifiedRepoCache.has(key) && verifiedRepoCache.size >= MAX_VERIFIED_REPO_CACHE_ENTRIES) {
       const oldestKey = verifiedRepoCache.keys().next().value;
@@ -178,7 +179,7 @@ export function createGitHubAccessCoordinator(options: {
     });
   }
 
-  function invalidateVerifiedRepo(connection: ArtifactRepositoryAccess): void {
+  function invalidateVerifiedRepo(connection: RepositoryAccess): void {
     verifiedRepoCache.delete(verifiedRepoKey(connection));
   }
 
@@ -199,7 +200,7 @@ export function createGitHubAccessCoordinator(options: {
     return { kind: 'github', connection: c, token, subject };
   }
 
-  function sameConnection(first: ArtifactRepositoryAccess, current: ArtifactRepositoryAccess): boolean {
+  function sameConnection(first: RepositoryAccess, current: RepositoryAccess): boolean {
     return first.id === current.id && first.repoId === current.repoId &&
       first.repositoryId === current.repositoryId && first.generation === current.generation &&
       first.grantId === current.grantId && first.provider === current.provider &&

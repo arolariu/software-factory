@@ -27,12 +27,12 @@ import {
   type JobRunYamlDocument,
   type JobYamlDocument,
 } from '../../../../shared/slices/jobs/yaml-schema.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createJobsModule } from '../../jobs/module.js';
 import { createArtifactBranchStore } from '../branch-store.js';
 import { ARTIFACT_CANDIDATE_REF, createArtifactEffectStore } from '../effect-store.js';
-import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
 import { compilePublishedSchema } from './manifest-ops.js';
 import {
   ArtifactStaleHeadError,

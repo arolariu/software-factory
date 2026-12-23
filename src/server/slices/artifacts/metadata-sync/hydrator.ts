@@ -11,6 +11,7 @@ import {
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
 } from '../../../../shared/slices/artifacts/manifest.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
@@ -19,7 +20,6 @@ import { classifyMetadataPath, compilePublishedSchema } from '../github/manifest
 import type { ArtifactGitHubService, MetadataTreeEntry } from '../github/types.js';
 import type {
   ArtifactBranchStore,
-  ArtifactRepositoryAccess,
   MetadataStore,
   WorkItemMetadataOrigin,
 } from '../types.js';
@@ -55,7 +55,7 @@ export function onlyUnreadableWorkItems(
     && !branches.ownershipHolds(connectionId).size ? new Set(unreadable.repositoryPaths) : undefined;
 }
 
-export type OwnsRun = (requester: Requester, connection: ArtifactRepositoryAccess, runId: string) => boolean;
+export type OwnsRun = (requester: Requester, connection: RepositoryAccess, runId: string) => boolean;
 
 /**
  * Callback invoked to hydrate an untrusted remote `RunBranchSnapshot` into the `runs` slice. After its last wait and in the
@@ -63,7 +63,7 @@ export type OwnsRun = (requester: Requester, connection: ArtifactRepositoryAcces
  */
 export type RunSnapshotHydrator = (
   requester: Requester,
-  connection: ArtifactRepositoryAccess,
+  connection: RepositoryAccess,
   snapshot: RunBranchSnapshot,
   blobSha: string,
   headSha: string,
@@ -104,7 +104,7 @@ export function createMetadataHydrator(deps: {
   metadata: MetadataStore;
   branches: ArtifactBranchStore;
   artifacts: ArtifactGitHubService;
-  resolveConnection(connectionId: string, requester: Requester): ArtifactRepositoryAccess | undefined;
+  resolveConnection(connectionId: string, requester: Requester): RepositoryAccess | undefined;
   ownsRun?: OwnsRun | undefined;
   runHydrator?: RunSnapshotHydrator | undefined;
   now: () => number;

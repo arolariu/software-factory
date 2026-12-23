@@ -7,6 +7,7 @@ import {
   ARTIFACT_MANIFEST_PATH,
   assertArtifactPath,
 } from '../../../../shared/slices/artifacts/manifest.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { ARTIFACT_CANDIDATE_REF, SHA256_HEX_64_PATTERN } from '../constants.js';
 import type {
@@ -16,7 +17,6 @@ import type {
   ArtifactEffectNamespace,
   ArtifactEffectStore,
   ArtifactEvidence,
-  ArtifactRepositoryAccess,
 } from '../types.js';
 import { INSPECT_MAX_BYTES } from './constants.js';
 import type { GitHubAccessCoordinator } from './access-coordinator.js';
@@ -44,7 +44,7 @@ export interface ArtifactEffectReconciler {
     id: string,
     requester: Requester,
     connectionId: string,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
   ): ArtifactEffect;
   evidence(
     repositoryPath: string | null,
@@ -69,13 +69,13 @@ export interface ArtifactEffectReconciler {
   ): Promise<ArtifactEvidence | null>;
   reconcileEffectLocked(
     effect: ArtifactEffect,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
     token: string,
     requester: Requester,
   ): Promise<ArtifactEffect>;
   reconcilePriorUnsettled(
     requester: Requester,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
     token: string,
     excludeEffectId?: string,
     targetNamespace?: ArtifactEffectNamespace,
@@ -85,7 +85,7 @@ export interface ArtifactEffectReconciler {
     requester: Requester,
     connectionId: string,
     effectId: string,
-  ): Promise<{ effect: ArtifactEffect; connection: ArtifactRepositoryAccess }>;
+  ): Promise<{ effect: ArtifactEffect; connection: RepositoryAccess }>;
   abandonEffect(requester: Requester, connectionId: string, effectId: string): Promise<void>;
   abandonAttachmentBatch(requester: Requester, connectionId: string, batchId: string): Promise<void>;
 }
@@ -103,7 +103,7 @@ export function createArtifactEffectReconciler(deps: {
     id: string,
     requester: Requester,
     connectionId: string,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
   ): ArtifactEffect {
     const effect = effects.get(id);
     if (
@@ -233,7 +233,7 @@ export function createArtifactEffectReconciler(deps: {
 
   async function reconcileEffectLocked(
     effect: ArtifactEffect,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
     token: string,
     requester: Requester,
   ): Promise<ArtifactEffect> {
@@ -342,7 +342,7 @@ export function createArtifactEffectReconciler(deps: {
 
   async function reconcilePriorUnsettled(
     requester: Requester,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
     token: string,
     excludeEffectId?: string,
     targetNamespace?: ArtifactEffectNamespace,
@@ -428,7 +428,7 @@ export function createArtifactEffectReconciler(deps: {
     requester: Requester,
     connectionId: string,
     effectId: string,
-  ): Promise<{ effect: ArtifactEffect; connection: ArtifactRepositoryAccess }> {
+  ): Promise<{ effect: ArtifactEffect; connection: RepositoryAccess }> {
     return access.withGitHubAccess(requester, connectionId, async ({ connection, token }) => {
       const current = ownedEffect(effectId, requester, connectionId, connection);
       const effect = await reconcileEffectLocked(current, connection, token, requester);

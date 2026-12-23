@@ -1,10 +1,10 @@
 import { createHash } from 'node:crypto';
 import type { Requester } from '../../../../shared/core/types.js';
 import { ATTACHMENT_MAX_BYTES } from '../../../../shared/slices/artifacts/attachments.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { createGitHubRest } from '../../../core/provider/github-rest.js';
 import { GIT_SHA_40_PATTERN } from '../constants.js';
-import type { ArtifactRepositoryAccess } from '../types.js';
 import {
   DEFAULT_COMMIT_HEADLINE,
   MAX_ETAG_LENGTH,
@@ -166,7 +166,7 @@ function parseCommitProvenance(raw: unknown): ParsedCommitProvenance | null {
 
 /** Creates a guarded Git Data REST and GraphQL client bound to `connection`. */
 export function createGitDataClient(params: {
-  connection: ArtifactRepositoryAccess;
+  connection: RepositoryAccess;
   token: string;
   requester: Requester;
   connectionId: string;
@@ -176,7 +176,7 @@ export function createGitDataClient(params: {
   fetcher: typeof fetch;
   now: () => number;
   resolveAccess: (requester: Requester, connectionId: string) => Promise<ResolvedAccess>;
-  sameConnection: (first: ArtifactRepositoryAccess, current: ArtifactRepositoryAccess) => boolean;
+  sameConnection: (first: RepositoryAccess, current: RepositoryAccess) => boolean;
 }): GitDataApiClient {
   const {
     connection,

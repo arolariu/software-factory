@@ -5,20 +5,6 @@ import type {
   ArtifactBranchState,
   ArtifactNamespace,
 } from '../../../shared/slices/artifacts/manifest.js';
-import type { IdentityProvider, RepoTarget } from '../identity/types.js';
-
-/** Repository connection access context consumed by the `artifacts` slice without importing `repositories` internals. */
-export interface ArtifactRepositoryAccess {
-  id: string;
-  repoId: string;
-  generation: number;
-  grantId: string;
-  provider: IdentityProvider;
-  repositoryId: string;
-  scope: string;
-  target: RepoTarget;
-  subject?: string;
-}
 
 /** Persisted row in `artifact_branches` tracking per-connection artifact-branch state, head SHAs, and ETag. */
 export type ArtifactBranchRecord = {

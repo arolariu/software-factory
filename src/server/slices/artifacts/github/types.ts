@@ -7,12 +7,12 @@ import type {
   ArtifactBranchDriftResponse,
   ArtifactBranchStatus,
 } from '../../../../shared/slices/artifacts/schemas.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import type {
   ArtifactBranchRecord,
   ArtifactBranchStore,
   ArtifactEffect,
   ArtifactEffectStore,
-  ArtifactRepositoryAccess,
 } from '../types.js';
 
 /** Effect-scoped `ApiFailure` problem codes emitted by `ArtifactGitHubService`. */
@@ -74,7 +74,7 @@ export interface ArtifactGitHubOptions {
   resolve(
     requester: Requester,
     connectionId: string,
-  ): Promise<{ connection: ArtifactRepositoryAccess; token: string; subject: string }>;
+  ): Promise<{ connection: RepositoryAccess; token: string; subject: string }>;
   resolveOwnerAlias(requester: Requester): Promise<{ ownerAlias: string }>;
   onFastForwardCommitted?: ((requester: Requester, connectionId: string, headSha: string) => void) | undefined;
   recheckOwnership?: (requester: Requester, connectionId: string, headSha: string) => Promise<void>;
@@ -204,12 +204,12 @@ export interface ArtifactGitHubService {
   getDriftDiff(requester: Requester, connectionId: string, options?: DriftDiffOptions): Promise<ArtifactBranchDriftResponse>;
   acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   putArtifact(requester: Requester, connectionId: string, input: PutArtifactInput):
-    Promise<{ effect: ArtifactEffect; branch: ArtifactBranchRecord; connection: ArtifactRepositoryAccess }>;
+    Promise<{ effect: ArtifactEffect; branch: ArtifactBranchRecord; connection: RepositoryAccess }>;
   commitArtifacts(requester: Requester, connectionId: string, input: CommitArtifactsInput):
     Promise<{
       effect: ArtifactEffect;
       branch: ArtifactBranchRecord;
-      connection: ArtifactRepositoryAccess;
+      connection: RepositoryAccess;
       commitSha: string;
       fileShas: Record<string, string>;
     }>;
@@ -235,14 +235,14 @@ export interface ArtifactGitHubService {
   ): Promise<FileCommitProvenance>;
   readArtifactBlob(requester: Requester, connectionId: string, effect: ArtifactEffect): Promise<Buffer>;
   recheckEffect(requester: Requester, connectionId: string, effectId: string):
-    Promise<{ effect: ArtifactEffect; connection: ArtifactRepositoryAccess }>;
+    Promise<{ effect: ArtifactEffect; connection: RepositoryAccess }>;
   abandonEffect(requester: Requester, connectionId: string, effectId: string): Promise<void>;
   abandonAttachmentBatch(requester: Requester, connectionId: string, batchId: string): Promise<void>;
 }
 
 /** Verified GitHub connection access bundle resolved inside `withGitHubAccess`. */
 export interface ResolvedGitHubAccess {
-  connection: ArtifactRepositoryAccess;
+  connection: RepositoryAccess;
   token: string;
   subject: string;
 }
@@ -250,7 +250,7 @@ export interface ResolvedGitHubAccess {
 /** Discriminated connection access result distinguishing GitHub from unsupported platforms (`azure_devops`). */
 export type ResolvedAccess =
   | ({ kind: 'github' } & ResolvedGitHubAccess)
-  | { kind: 'unsupported'; connection: ArtifactRepositoryAccess };
+  | { kind: 'unsupported'; connection: RepositoryAccess };
 
 /** Repository push/branch metadata returned by `verifyRepository`. */
 export interface VerifiedRepoInfo {

@@ -13,6 +13,7 @@ import {
   type AttachmentMimeType,
   type AttachmentUploadRequest,
 } from '../../../../shared/slices/artifacts/attachments.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createArtifactBranchStore } from '../branch-store.js';
@@ -22,7 +23,6 @@ import {
   type ArtifactEffect,
 } from '../effect-store.js';
 import { createArtifactGitHubService, type ArtifactGitHubService } from '../github/service.js';
-import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
 import { createArtifactAttachmentService } from './service.js';
 
 vi.mock('node:timers/promises', async (importOriginal) => ({
