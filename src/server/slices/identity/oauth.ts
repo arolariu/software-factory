@@ -37,7 +37,7 @@ export interface VerifiedAuthorization {
 }
 
 /** Parameters required to redeem a one-time OAuth authorization code with PKCE. */
-export interface Redemption {
+interface Redemption {
   registration: Registration;
   callback: string;
   code: string;

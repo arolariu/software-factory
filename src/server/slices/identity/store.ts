@@ -77,7 +77,7 @@ export function createIdentitySessionPort(
 }
 
 /** Configuration dependencies for {@link createIdentityStore}. */
-export interface IdentityStoreOptions {
+interface IdentityStoreOptions {
   db: SQLite.Database;
   registry: Registry;
   now: () => number;

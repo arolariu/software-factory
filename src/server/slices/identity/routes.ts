@@ -21,7 +21,7 @@ import type { SseSessionRegistry } from '../../core/http/sse-registry.js';
 import type { IdentityPort } from './types.js';
 
 /** Options configuring HTTP route registration for the `identity` vertical slice. */
-export interface IdentityRoutesOptions {
+interface IdentityRoutesOptions {
   /** Identity domain port, or `undefined` when the portal is unconfigured (`503 TEMPORARILY_UNAVAILABLE`). */
   readonly identity?: IdentityPort | undefined;
   /** Session cookie, principal, and Origin/CSRF guards bound to the portal origin. */
