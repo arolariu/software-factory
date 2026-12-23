@@ -17,7 +17,7 @@ import type { AuthorizationIdentityPort } from './types.js';
 
 export type { CustomizationAuditSink };
 export { createCustomizationAuditSink, recordAudit } from './audit-store.js';
-export { createAuthorizationService, type AuthorizationService, type AuthorizationServiceOptions } from './authorization.js';
+export { createAuthorizationService, type AuthorizationService } from './authorization.js';
 export {
   createFactoryInstanceStore,
   sanitizeDeviceLabel,
@@ -42,7 +42,6 @@ export {
   type FactoryInstanceIdentity,
   type FactoryInstanceStoreOptions,
   type ManagementSettingsOptions,
-  type SettingsIdentityAuthPort,
   type SettingsRoutesOptions,
   type TeamRunSettings,
   type VerifiedPortalAccount,
@@ -50,7 +49,7 @@ export {
 export { loadOrInitializeVaultKey } from './vault-key.js';
 
 /** Configuration dependencies for {@link createSettingsModule}. */
-export interface SettingsModuleOptions {
+interface SettingsModuleOptions {
   /** Open SQLite database backing `management_*` and `factory_instance` tables. */
   readonly db: SQLite.Database;
   /** Optional clock override (ms) shared across setup, instance, and device-flow operations. */
@@ -76,7 +75,7 @@ export interface SettingsModuleOptions {
 }
 
 /** Public cross-slice domain module surface produced by {@link createSettingsModule}. */
-export interface SettingsModule {
+interface SettingsModule {
   readonly setup: SetupStore;
   readonly instance: FactoryInstanceStore;
   readonly settings: ManagementSettings | undefined;

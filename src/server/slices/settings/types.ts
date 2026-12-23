@@ -75,7 +75,7 @@ export interface AuthorizationIdentityPort {
 }
 
 /** Narrow session/CSRF verification port consumed by `registerSettingsRoutes` when `guards` is not pre-built. */
-export interface SettingsIdentityAuthPort {
+interface SettingsIdentityAuthPort {
   resolveRequester(sessionId: string): MaybePromise<Requester | null>;
   verifyCsrf(sessionId: string, token: string): MaybePromise<boolean>;
 }
@@ -94,7 +94,7 @@ export interface DesktopSidecarOptions {
 }
 
 /** Forwarded contract for `SetupStore` defined in `./setup.ts`. */
-export interface SetupStorePort {
+interface SetupStorePort {
   status(): { state: 'unclaimed' | 'claimed' };
   hasClaim(sessionId: string): boolean;
   grantNativeClaim(sessionId: string): void;

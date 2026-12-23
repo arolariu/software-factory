@@ -51,7 +51,7 @@ type Row = {
 };
 
 /** Dependencies required to construct {@link createAuthorizationService}. */
-export interface AuthorizationServiceOptions {
+interface AuthorizationServiceOptions {
   db: SQLite.Database;
   vault: CredentialVault;
   setup: SetupStore;

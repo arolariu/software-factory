@@ -93,14 +93,9 @@
     "src/shared/slices/artifacts/branch-metadata.ts#parseBranchMetadataSchemaArtifact": ["src/shared/slices/artifacts/branch-metadata.ts"]
   },
   "unused-export": {
-    "AuthorizationServiceOptions": ["src/server/slices/settings/authorization.ts"],
     "BundleFileEntry": ["src/web/slices/skills/infographic.ts"],
     "PlaybookCallout": ["src/web/slices/skills/infographic.ts"],
     "SelectedFile": ["src/web/slices/skills/api.ts"],
-    "SettingsIdentityAuthPort": ["src/server/slices/settings/types.ts"],
-    "SettingsModule": ["src/server/slices/settings/module.ts"],
-    "SettingsModuleOptions": ["src/server/slices/settings/module.ts"],
-    "SetupStorePort": ["src/server/slices/settings/types.ts"],
     "SkillRoutesOptions": ["src/server/slices/skills/routes.ts"],
     "SkillsModule": ["src/server/slices/skills/module.ts"],
     "SkillsModuleOptions": ["src/server/slices/skills/module.ts"],
