@@ -88,5 +88,3 @@ export function createLocalGitStore(db: SQLite.Database) {
     },
   };
 }
-
-export type LocalGitStore = ReturnType<typeof createLocalGitStore>;
