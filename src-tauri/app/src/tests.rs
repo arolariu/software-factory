@@ -32,6 +32,23 @@ fn production_has_no_test_driver_dependencies() {
     assert!(!manifest.contains("tauri-plugin-wdio"));
 }
 
+#[test]
+fn development_builds_keep_their_own_data() {
+    let dev: serde_json::Value =
+        serde_json::from_str(include_str!("../tauri.dev.conf.json")).unwrap();
+    assert_eq!(
+        dev,
+        serde_json::json!({
+            "productName": "Software Factory Dev",
+            "identifier": "dev.arolariu.softwarefactory.dev"
+        })
+    );
+    assert!(
+        include_str!("../../../scripts/package-desktop-sidecar.sh")
+            .contains("--config src-tauri/app/tauri.dev.conf.json")
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn creates_owner_only_desktop_data_directories() {

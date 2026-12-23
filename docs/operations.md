@@ -90,6 +90,11 @@ build still require the pinned Rust toolchain.
 Treat the [packager's](../scripts/package-desktop-sidecar.sh) unsigned development
 artifacts as test builds.
 
+A development build (`npm run desktop:dev`) has [its own identifier](../src-tauri/app/tauri.dev.conf.json),
+so it keeps its own data folder and vault key. It can run beside the installed
+app and never opens that app's data. Its data folder starts empty, so set it up
+like a new installation.
+
 ## Repository Sync
 
 **Settings** manages repository authorization and connections. For GitHub.com,

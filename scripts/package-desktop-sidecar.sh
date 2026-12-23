@@ -328,7 +328,8 @@ if [[ $mode == dev ]]; then
   (
     cd "$repo"
     "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" dev \
-      "${tauri_args[@]}"
+      "${tauri_args[@]}" \
+      --config src-tauri/app/tauri.dev.conf.json
   )
   exit 0
 fi
