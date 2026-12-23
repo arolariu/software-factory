@@ -59,12 +59,10 @@ export function implementerInstructions(input: {
 }
 
 /** Renders the GitHub sub-issue body for a filed plan piece. */
-export function pieceIssueBody(input: {
-  piece: PieceBrief; parentNumber: number; marker: string; visualEvidence?: boolean;
-}): string {
-  const { piece, parentNumber, marker: tag, visualEvidence = true } = input;
+export function pieceIssueBody(input: { piece: PieceBrief; parentNumber: number; marker: string }): string {
+  const { piece, parentNumber, marker: tag } = input;
   return [inert(piece.scope), `### Acceptance checks\n\n${checklist(piece.acceptanceChecks)}`,
-    ...(visualEvidence ? [implementVisualEvidence] : []), `Part of #${parentNumber}`, tag]
+    implementVisualEvidence, `Part of #${parentNumber}`, tag]
     .join('\n\n');
 }
 

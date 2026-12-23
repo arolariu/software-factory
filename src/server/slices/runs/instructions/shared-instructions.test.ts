@@ -54,12 +54,6 @@ it('instructs implementers and piece issues to capture and attach frontend evide
   }
 });
 
-it('omits visual evidence from piece issues when visualEvidence is false', () => {
-  const body = pieceIssueBody({ piece, parentNumber: 42, marker: marker('run-1', 'issue:p2'), visualEvidence: false });
-  expect(body).not.toContain('## Before and after');
-  expect(body.toLowerCase()).not.toContain('screenshot');
-});
-
 it('gives implementers the piece, its limits and the fenced plan summary', () => {
   const text = implementerInstructions({ piece, issueNumber: 57, parentNumber: 42, planSummary });
   expect(text).toContain('issue #57');
