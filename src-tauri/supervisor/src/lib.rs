@@ -75,25 +75,9 @@ impl Sidecar {
         getrandom::fill(token.as_mut_slice())
             .map_err(|_| io::Error::other("Could not generate the desktop channel token."))?;
 
-        let mut command = Command::new(runtime.node());
-        command.env_clear();
-        for (name, value) in env::vars_os() {
-            if environment_is_allowed(&name) {
-                command.env(name, value);
-            }
-        }
-        command
-            .arg(runtime.sidecar())
-            .current_dir(runtime.stage())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut launch = |preflight: bool| -> io::Result<_> {
-            if preflight {
-                command.arg("--vault-key-preflight");
-            }
-            command.arg(&data_dir).args(github_client_id);
-            let mut child = OwnedChild::spawn(&mut command)
+        let launch = |preflight: bool| -> io::Result<_> {
+            let command = sidecar_command(&runtime, &data_dir, github_client_id, preflight);
+            let mut child = OwnedChild::spawn(command)
                 .map_err(|error| startup_error("sidecar launch", error))?;
             let mut input = child
                 .take_stdin()
@@ -160,6 +144,33 @@ impl Sidecar {
         self.lock.take();
         Ok(status)
     }
+}
+
+fn sidecar_command(
+    runtime: &RuntimePaths,
+    data_dir: &Path,
+    client_id: Option<&str>,
+    preflight: bool,
+) -> Command {
+    let mut command = Command::new(runtime.node());
+    command.env_clear();
+    for (name, value) in env::vars_os() {
+        if environment_is_allowed(&name) {
+            command.env(name, value);
+        }
+    }
+    command.arg(runtime.sidecar());
+    if preflight {
+        command.arg("--vault-key-preflight");
+    }
+    command
+        .arg(data_dir)
+        .args(client_id)
+        .current_dir(runtime.stage())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
 }
 
 fn wait_for_frame<T: Send + 'static>(

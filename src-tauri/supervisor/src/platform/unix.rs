@@ -2,6 +2,7 @@ use std::{
     io,
     os::unix::process::CommandExt,
     process::{Child, ChildStdin, ChildStdout, Command, ExitStatus},
+    sync::mpsc,
     thread,
     time::{Duration, Instant},
 };
@@ -13,10 +14,13 @@ pub(crate) struct OwnedChild {
     child: Child,
     pgid: libc::pid_t,
     finished: bool,
+    // Dropping this ends the owner thread. Fields drop after `Drop::drop`, so the child is
+    // reaped first.
+    _owner: mpsc::Sender<()>,
 }
 
 impl OwnedChild {
-    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn spawn(mut command: Command) -> io::Result<Self> {
         #[cfg(target_os = "linux")]
         let parent_pid = unsafe { libc::getpid() };
 
@@ -40,7 +44,19 @@ impl OwnedChild {
             });
         }
 
-        let mut child = command.spawn()?;
+        // Linux sends the parent-death signal when the thread that forked ends, not the whole app.
+        // The caller's thread may end right after start-up, so fork on one that outlives the child.
+        let (owner, released) = mpsc::channel::<()>();
+        let (report, spawned) = mpsc::sync_channel(1);
+        thread::Builder::new()
+            .name("factory-desktop-owner".into())
+            .spawn(move || {
+                let _ = report.send(command.spawn());
+                let _ = released.recv();
+            })?;
+        let mut child = spawned
+            .recv()
+            .map_err(|_| io::Error::other("The desktop sidecar owner thread ended early."))??;
         let pgid = match libc::pid_t::try_from(child.id()) {
             Ok(pid) => pid,
             Err(_) => {
@@ -55,6 +71,7 @@ impl OwnedChild {
             child,
             pgid,
             finished: false,
+            _owner: owner,
         })
     }
 

@@ -13,7 +13,7 @@ use super::{
     Sidecar, environment_is_allowed,
     platform::{InstanceLock, OwnedChild, RuntimePaths},
     readiness::{read_key_request, read_ready},
-    watch_sidecar_output,
+    sidecar_command, watch_sidecar_output,
 };
 
 #[cfg(any(unix, windows))]
@@ -265,9 +265,43 @@ fn rejects_linked_runtime_file() {
 }
 
 #[test]
+fn each_start_gets_exactly_its_own_arguments() {
+    let stage = tempfile::tempdir().unwrap();
+    let node = if cfg!(windows) {
+        "node.exe"
+    } else {
+        "bin/node"
+    };
+    for file in [node, "dist/server/slices/settings/desktop-sidecar.js"] {
+        let file = stage.path().join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, b"").unwrap();
+    }
+    let runtime = RuntimePaths::resolve(stage.path()).unwrap();
+    let script = runtime.sidecar().to_str().unwrap();
+    let arguments = |client_id, preflight| -> Vec<String> {
+        sidecar_command(&runtime, Path::new("data"), client_id, preflight)
+            .get_args()
+            .map(|argument| argument.to_str().unwrap().to_owned())
+            .collect()
+    };
+
+    assert_eq!(arguments(None, false), [script, "data"]);
+    assert_eq!(arguments(Some("client"), false), [script, "data", "client"]);
+    assert_eq!(
+        arguments(None, true),
+        [script, "--vault-key-preflight", "data"]
+    );
+    assert_eq!(
+        arguments(Some("client"), true),
+        [script, "--vault-key-preflight", "data", "client"]
+    );
+}
+
+#[test]
 fn owned_child_terminates_descendants_on_force_stop() {
-    let mut command = test_fixture("tests::parent_with_descendant_fixture");
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut owned =
+        OwnedChild::spawn(test_fixture("tests::parent_with_descendant_fixture")).unwrap();
     let mut output = BufReader::new(owned.take_stdout().unwrap());
     let ports = read_line_marker(&mut output, "ready ");
     let mut ports = ports.split_whitespace();
@@ -281,6 +315,36 @@ fn owned_child_terminates_descendants_on_force_stop() {
     listener_closes(descendant_port);
 }
 
+#[test]
+fn child_outlives_the_thread_that_started_it() {
+    let mut child = thread::spawn(|| {
+        OwnedChild::spawn(test_fixture("tests::descendant_listener_fixture")).unwrap()
+    })
+    .join()
+    .unwrap();
+    let mut output = BufReader::new(child.take_stdout().unwrap());
+    let port = read_line_marker(&mut output, "listening ")
+        .parse::<u16>()
+        .unwrap();
+    thread::sleep(Duration::from_millis(300));
+
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .expect("the server ended with the thread that started it");
+    child.force_stop_tree().unwrap();
+    listener_closes(port);
+}
+
+#[test]
+fn child_that_cannot_start_reports_why() {
+    let root = tempfile::tempdir().unwrap();
+
+    let error = OwnedChild::spawn(Command::new(root.path().join("missing")))
+        .err()
+        .unwrap();
+
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+}
+
 #[cfg(unix)]
 #[test]
 fn unix_child_restricts_file_mode_to_owner_only() {
@@ -289,7 +353,7 @@ fn unix_child_restricts_file_mode_to_owner_only() {
     let root = tempfile::tempdir().unwrap();
     let mut command = test_fixture("tests::umask_fixture");
     command.env("FACTORY_TEST_UMASK_ROOT", root.path());
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut owned = OwnedChild::spawn(command).unwrap();
     let mut output = BufReader::new(owned.take_stdout().unwrap());
     read_line_marker(&mut output, "written ");
     owned.stop_tree(Duration::from_secs(5)).unwrap();
@@ -334,7 +398,9 @@ fn listener_closes(port: u16) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while TcpStream::connect_timeout(&address.into(), Duration::from_millis(100)).is_ok() {
         assert!(Instant::now() < deadline, "owned process tree survived");
-        thread::sleep(Duration::from_millis(25));
+        // The fixtures never accept, and a full backlog of 128 connections looks like a closed
+        // listener. At this pace the deadline comes first.
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -400,6 +466,25 @@ fn forced_supervisor_exit_kills_process_group_grandchild() {
 
     listener_closes(child_port);
     listener_closes(grandchild_port);
+}
+
+// The child never reads its input, so only the parent-death signal on Linux or the job object on
+// Windows can stop it. macOS has neither.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn forced_supervisor_exit_kills_a_child_that_ignores_its_input() {
+    let mut supervisor = test_fixture("tests::ended_startup_thread_fixture")
+        .spawn()
+        .expect("could not start forced-crash supervisor fixture");
+    let port = read_marker(&mut supervisor, "ready ")
+        .parse::<u16>()
+        .unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+
+    supervisor.kill().unwrap();
+    supervisor.wait().unwrap();
+
+    listener_closes(port);
 }
 
 #[test]
@@ -482,10 +567,29 @@ fn forced_parent_crash_fixture() {
     }
     let mut command = test_fixture("tests::sigterm_group_cleanup_child_fixture");
     command.stdin(Stdio::piped());
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut owned = OwnedChild::spawn(command).unwrap();
     let mut output = BufReader::new(owned.take_stdout().unwrap());
     let ports = read_line_marker(&mut output, "ready ");
     println!("ready {ports}");
+    io::stdout().flush().unwrap();
+    thread::sleep(Duration::from_secs(30));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[ignore = "subprocess fixture for the forced supervisor exit test"]
+fn ended_startup_thread_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
+        return;
+    }
+    let mut owned = thread::spawn(|| {
+        OwnedChild::spawn(test_fixture("tests::descendant_listener_fixture")).unwrap()
+    })
+    .join()
+    .unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+    let port = read_line_marker(&mut output, "listening ");
+    println!("ready {port}");
     io::stdout().flush().unwrap();
     thread::sleep(Duration::from_secs(30));
 }

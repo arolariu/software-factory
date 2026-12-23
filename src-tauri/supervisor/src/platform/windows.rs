@@ -30,7 +30,7 @@ pub(crate) struct OwnedChild {
 }
 
 impl OwnedChild {
-    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn spawn(mut command: Command) -> io::Result<Self> {
         let job = create_job()?;
         let mut child = command.creation_flags(CREATE_NO_WINDOW).spawn()?;
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
