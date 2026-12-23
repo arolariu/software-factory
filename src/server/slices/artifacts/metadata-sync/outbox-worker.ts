@@ -17,6 +17,7 @@ import {
 import { ApiFailure } from '../../../core/http/problems.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
 import type { FactoryInstanceStore } from '../../settings/module.js';
+import { settledHead } from '../branch-store.js';
 import {
   DEFAULT_DEVICE_FALLBACK_NAME,
   METADATA_BASE_BACKOFF_MS,
@@ -76,6 +77,7 @@ export function createMetadataOutboxWorker(deps: {
   runSerializer?: ((connection: ArtifactRepositoryAccess, userId: string, runId: string) => RunBranchSnapshot | null) | undefined;
   onRunSnapshotSynced?: ((runId: string, blobSha: string, syncedVersion?: number) => void) | undefined;
   localCheckpointWriter?: LocalCheckpointWriter | undefined;
+  enqueueFormatUpgrade(connectionId: string, userId: string): boolean;
   now: () => number;
 }): MetadataOutboxWorker {
   const {
@@ -92,6 +94,18 @@ export function createMetadataOutboxWorker(deps: {
     onRunSnapshotSynced,
     now,
   } = deps;
+
+  // The last head of each branch known to be in the current format, or whose upgrade was queued. It is checked once.
+  const checkedFormatHeads = new Map<string, string>();
+
+  async function upgradeOutdatedFormat(requester: Requester, connectionId: string): Promise<void> {
+    const head = settledHead(branches, connectionId, requester.id);
+    if (!head || checkedFormatHeads.get(connectionId) === head) return;
+    const outdated = await artifacts.isFormatOutdated(requester, connectionId, head);
+    if (settledHead(branches, connectionId, requester.id) !== head) return;
+    if (outdated) deps.enqueueFormatUpgrade(connectionId, requester.id);
+    checkedFormatHeads.set(connectionId, head);
+  }
 
   function serializeWorkItem(
     connection: ArtifactRepositoryAccess,
@@ -394,6 +408,8 @@ export function createMetadataOutboxWorker(deps: {
           && !branchMetadataSchemaPaths.some((path) => path === blob.repositoryPath));
         if (metadataBlobs.length > 0) {
           metadata.recordSyncedBlobs(group.connectionId, result.commitSha, metadataBlobs);
+          // Every metadata write leaves the current manifest and schemas behind.
+          checkedFormatHeads.set(group.connectionId, result.commitSha);
         }
 
         if (hydrationHeadSha === null) {
@@ -474,6 +490,7 @@ export function createMetadataOutboxWorker(deps: {
           ) {
             await hydrator.hydrateConnection(requester, row.connection_id, branch.lastFactoryCommitSha);
           }
+          if (!signal?.aborted) await upgradeOutdatedFormat(requester, row.connection_id);
         }
       } catch {
         // Polling one connection must never abort remaining connections.

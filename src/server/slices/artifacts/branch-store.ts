@@ -58,6 +58,18 @@ export function unhydratedDriftHead(branch: ArtifactBranchRecord | undefined) {
     branch.observedHeadSha === head && branch.lastHydratedCommitSha !== head ? head : undefined;
 }
 
+/** The head of a ready branch that is fully hydrated and has no run ownership in dispute. */
+export function settledHead(
+  branches: Pick<ArtifactBranchStore, 'getForUser' | 'ownershipHolds'>,
+  connectionId: string,
+  userId: string,
+) {
+  const branch = branches.getForUser(connectionId, userId);
+  const head = branch?.lastFactoryCommitSha;
+  return head && branch.state === 'ready' && branch.lastHydratedCommitSha === head &&
+    !branches.ownershipHolds(connectionId).size ? head : undefined;
+}
+
 /** Creates the SQLite store for artifact branches and their run ownership holds. */
 export function createArtifactBranchStore(db: SQLite.Database, now: () => number = Date.now): ArtifactBranchStore {
   const byId = db.prepare<[string], Row>('SELECT * FROM artifact_branches WHERE connection_id = ?');

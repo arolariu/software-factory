@@ -26,6 +26,7 @@ import {
 } from './git-data-client.js';
 import {
   decodeVerifiedBlob,
+  isFormatOutdatedAt,
   listMetadataTreeAt,
   listNamespaceTreeAt,
 } from './manifest-ops.js';
@@ -354,6 +355,28 @@ export function createArtifactGitHubService({
           return { status: 'moved', headSha: refCheck.sha, etag: normEtag };
         } catch {
           return { status: 'unavailable' };
+        }
+      });
+    },
+
+    async isFormatOutdated(requester, connectionId, headSha) {
+      return access.withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
+        const ownerAlias = branches.getForUser(connectionId, requester.id)?.ownerAlias;
+        if (!ownerAlias) return false;
+        const api = access.client(
+          connection,
+          token,
+          requester,
+          connectionId,
+          responseLimit(INSPECT_MAX_BYTES),
+          undefined,
+          subject,
+        );
+        try {
+          await api.verifyRepository();
+          return await isFormatOutdatedAt(api, headSha, { ownerAlias, repositoryId: connection.repositoryId });
+        } catch (error) {
+          throw providerFailure(error);
         }
       });
     },

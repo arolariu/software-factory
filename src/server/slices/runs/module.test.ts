@@ -1980,6 +1980,19 @@ it('enqueueStartupBackfill recovers already-synced runs mutated before outbox en
   expect(store.run(cleanId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
 });
 
+it('finds the newest run this instance owns for a connection', () => {
+  const { runs, db, clock } = fixture();
+  const store = createRunStore(db, () => clock.now);
+  expect(runs.newestOwnedRun('conn', 'alice')).toBeUndefined();
+  const [, newest, mirrored] = [42, 43, 44].map((parentIssueNumber) => {
+    clock.now += 1;
+    return seedRun(db, store, { parentIssueNumber, workItemKey: String(parentIssueNumber) });
+  });
+  db.prepare("UPDATE runs SET sync_mode = 'mirrored' WHERE id = ?").run(mirrored!.id);
+  expect(runs.newestOwnedRun('conn', 'alice')).toEqual({ runId: newest!.id, snapshotVersion: newest!.snapshotVersion });
+  expect(runs.newestOwnedRun('conn', 'bob')).toBeUndefined();
+});
+
 it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPort validation/read/fallback branches', async () => {
   const db = openMigratedTestDb();
   databases.push(db);

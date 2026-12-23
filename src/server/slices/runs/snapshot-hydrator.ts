@@ -794,6 +794,10 @@ export interface RunBranchSyncDeps {
 export function createRunBranchSync(deps: RunBranchSyncDeps) {
   const { db, store, effects, factoryInstance, activityIngest, metadataSync, now } = deps;
 
+  const newestOwnedRunStmt = db.prepare<[string, string], { runId: string; snapshotVersion: number }>(
+    `SELECT id AS runId, snapshot_version AS snapshotVersion FROM runs
+    WHERE connection_id = ? AND requester_id = ? AND sync_mode = 'owned' ORDER BY created_at DESC, id LIMIT 1`,
+  );
   const parentWorkItemRunsStmt = db.prepare<
     [string, string],
     { id: string; state: RunState; created_at: number }
@@ -946,6 +950,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     pendingTakeoverConnections,
     listWorkItemRuns,
     ownedEpoch,
+    newestOwnedRun: (connectionId: string, requesterId: string) => newestOwnedRunStmt.get(connectionId, requesterId),
     wouldStepDownOwnedRun,
     hydrateRemoteRunSnapshot,
   };

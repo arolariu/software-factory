@@ -27,6 +27,10 @@ sequenceDiagram
       end
       Store->>DB: Clear holds and mark that head hydrated atomically
     end
+    opt First poll of a ready, hydrated head without ownership holds
+      Outbox->>Store: Check the manifest and run schema formats
+      Note over Outbox: If outdated, queue the newest owned run, else the newest work item
+    end
     opt Queued runs and a head not yet hydrated
       Outbox->>Store: Hydrate the current head before serializing
       break Ownership unverified or hydration failed
@@ -68,7 +72,7 @@ hosted metadata. Coalescing run updates retains every plan, decision and verdict
 
 The [schema verifier](../../../src/shared/slices/artifacts/branch-metadata.ts)
 checks size and UTF-8. The [compatibility check](../../../src/server/slices/artifacts/github/manifest-ops.ts)
-compares a canonical digest of the entire v53 run schema. JSON whitespace
+compares canonical digests of the entire v53 and v54 run schemas. JSON whitespace
 and object key order do not matter, but changed values, added fields and
 reordered arrays do. Only the current schema validates run records.
 The parser rejects sessions that disagree with the run's runtime. Hydration
@@ -84,6 +88,15 @@ hydration even when the next poll reports an unchanged head.
 The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
 can advance past an added `workers/<id>/meta-<revision>.json` from a previous
 release. An edit, deletion or unverified addition still causes drift.
+
+A poll also upgrades an idle branch that still has a v1 manifest or one of those
+previous run schemas. It queues one known record, and the
+[ordinary metadata write](../../../src/server/slices/artifacts/github/metadata-batch-writer.ts)
+replaces the manifest and schemas in the same commit, even if the record is
+unchanged. Each head is checked once per process, so further polls neither queue
+more work nor shorten a failed write's backoff. A drifted, held or partly
+hydrated branch is never upgraded. Neither is a branch without a known record;
+its first write uses the current format.
 
 An installation must not force-push through drift. Inspect the diff before
 acknowledging it. Adopting a higher ownership epoch can make a previously queued

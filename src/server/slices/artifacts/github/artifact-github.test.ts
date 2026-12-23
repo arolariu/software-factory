@@ -3474,6 +3474,26 @@ describe('artifact-github', { timeout: 30_000 }, () => {
     expect((await f.service.syncBranch(alice, 'conn-1')).state).toBe('drifted');
   });
 
+  it('reports an earlier format only for a verified v1 manifest or a previous run schema', async () => {
+    const f = createFixture();
+    const manifest = { [ARTIFACT_MANIFEST_PATH]: f.validManifestText() };
+    const formats: Array<[Record<string, Buffer | string>, boolean]> = [
+      [{ [ARTIFACT_MANIFEST_PATH]: sampleV1ManifestText() }, true],
+      [{ [ARTIFACT_MANIFEST_PATH]: sampleV1ManifestText('999') }, false],
+      [manifest, false],
+      [{ ...manifest, 'runs/schema.json': readRunSchema('v54') }, true],
+      [{ ...manifest, 'runs/schema.json': Buffer.from(branchMetadata.getBranchMetadataSchemaArtifacts()[1]!.bytes) }, false],
+    ];
+    await expect(f.service.isFormatOutdated(alice, 'conn-1', fakeSha('no record'))).resolves.toBe(false);
+    await f.service.ensureBranch(alice, 'conn-1');
+    for (const [files, outdated] of formats) {
+      await expect(f.service.isFormatOutdated(alice, 'conn-1', f.seedBranch('format', files))).resolves.toBe(outdated);
+    }
+    f.hooks.onRepo = () => new Response('{}', { status: 503 });
+    await expect(f.service.isFormatOutdated(alice, 'conn-1', f.seedBranch('format', manifest)))
+      .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  });
+
   it('replaces stale schemas atomically, removes schemas omitted from the catalog, and rejects invalid schemas before dispatch', async () => {
     const f = createFixture();
     const schemas = branchMetadata.getBranchMetadataSchemaArtifacts();

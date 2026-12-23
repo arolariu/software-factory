@@ -392,6 +392,7 @@ export function createRuns(deps: CreateRunsDeps) {
     hydrateRunSnapshot: branchSync.hydrateRemoteRunSnapshot,
     wouldStepDownOwnedRun: branchSync.wouldStepDownOwnedRun,
     ownedEpoch: branchSync.ownedEpoch,
+    newestOwnedRun: branchSync.newestOwnedRun,
     runSyncMode: (runId: string): RunSyncMode | null => store.run(runId)?.syncMode ?? null,
     listWorkItemRuns: branchSync.listWorkItemRuns,
     issueRows(requester: Requester, connectionId: string): (row: IssueRowDto) => IssueRowDto {

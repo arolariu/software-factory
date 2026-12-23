@@ -650,7 +650,8 @@ before the first layout and route reads. Navigation events use route templates, 
 The [branch metadata validators](../../src/shared/slices/artifacts/branch-metadata.ts)
 reuse compiled schemas for exact matches without sharing mutable schema bytes
 between callers. [Sync](diagrams/s13-artifact-sync.md) recognizes the v53
-run schema across JSON formatting changes without accepting retired run values.
+and v54 run schemas across JSON formatting changes without accepting retired run
+values, and upgrades idle branches that still use them.
 
 ## Deployment
 

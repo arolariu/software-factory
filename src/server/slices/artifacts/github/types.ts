@@ -218,6 +218,8 @@ export interface ArtifactGitHubService {
   listMetadataTree(requester: Requester, connectionId: string, commitSha: string): Promise<MetadataTreeEntry[]>;
   readBlobBySha(requester: Requester, connectionId: string, blobSha: string, maxBytes: number): Promise<Buffer | null>;
   checkRefHead(requester: Requester, connectionId: string): Promise<RefHeadCheckResult>;
+  /** Whether the branch at `headSha` still has a v1 manifest or a run schema from an earlier release. */
+  isFormatOutdated(requester: Requester, connectionId: string, headSha: string): Promise<boolean>;
   inspectFileCommitProvenance(
     requester: Requester,
     connectionId: string,

@@ -307,6 +307,7 @@ export interface MetadataStore {
     maxUpdatedAt: number,
   ): boolean;
   getWorkItem(connectionId: string, workItemKey: string): WorkItemMetadataRecord | undefined;
+  newestWorkItem(connectionId: string): WorkItemMetadataRecord | undefined;
   listWorkItemKeysCreatedInFactory(connectionId: string): Set<string>;
   listSyncedBlobs(connectionId: string): Map<string, SyncedBlobRecord>;
   recordSyncedBlobs(

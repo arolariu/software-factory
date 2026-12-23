@@ -204,6 +204,7 @@ export interface ArtifactsModuleOptions {
   runSerializer?: MetadataSyncOptions['runSerializer'];
   localCheckpointWriter?: MetadataSyncOptions['localCheckpointWriter'];
   onRunSnapshotSynced?: MetadataSyncOptions['onRunSnapshotSynced'];
+  newestOwnedRun?: MetadataSyncOptions['newestOwnedRun'];
   ownsRun?: MetadataSyncOptions['ownsRun'];
   runHydrator?: MetadataSyncOptions['runHydrator'];
   hasActivePortalSession?: MetadataSyncOptions['hasActivePortalSession'];
@@ -272,6 +273,7 @@ export function createArtifactsModule(options: ArtifactsModuleOptions): Artifact
     runSerializer: options.runSerializer,
     localCheckpointWriter: options.localCheckpointWriter,
     onRunSnapshotSynced: options.onRunSnapshotSynced,
+    newestOwnedRun: options.newestOwnedRun,
     ownsRun: options.ownsRun,
     runHydrator: options.runHydrator,
     hasActivePortalSession: options.hasActivePortalSession,

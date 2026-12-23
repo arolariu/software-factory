@@ -6,7 +6,7 @@ import { context, logs, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor, StackContextManager, TracerProvider } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ARTIFACT_MANIFEST_PATH, WORK_ITEM_METADATA_SCHEMA_PATH } from '../../../../shared/slices/artifacts/manifest.js';
+import { ARTIFACT_MANIFEST_PATH, buildArtifactManifest, RUN_METADATA_SCHEMA_PATH, WORK_ITEM_METADATA_SCHEMA_PATH } from '../../../../shared/slices/artifacts/manifest.js';
 import { getBranchMetadataSchemaArtifacts, parseWorkItemBranchMetadata, WORK_ITEM_METADATA_MAX_BYTES, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import * as branchMetadata from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../../core/http/problems.js';
@@ -14,6 +14,8 @@ import { createFactoryInstanceStore } from '../../settings/instance.js';
 import { openMigratedFileTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../../core/persistence/open.js';
 import { createArtifactBranchStore } from '../branch-store.js';
+import { createArtifactEffectStore } from '../effect-store.js';
+import { createArtifactGitHubService } from '../github/service.js';
 import type { ArtifactGitHubService, PutMetadataBatchInput } from '../github/types.js';
 import { createMetadataStore } from '../metadata-store.js';
 import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
@@ -78,6 +80,7 @@ function makeArtifactsMock(overrides: Partial<ArtifactGitHubService> = {}): Arti
     listMetadataTree: vi.fn(),
     readBlobBySha: vi.fn(),
     checkRefHead: vi.fn(),
+    isFormatOutdated: vi.fn(),
     inspectFileCommitProvenance: vi.fn(),
     readArtifactBlob: vi.fn(),
     recheckEffect: vi.fn(),
@@ -2043,3 +2046,204 @@ it('covers work-item serialization defaults/errors, batch byte splitting, missin
   warnSpy.mockRestore();
 });
 
+// The GitHub endpoints that verification and metadata commits use. Each commit holds its whole tree.
+function fakeGitHub(files: Record<string, string | Uint8Array>) {
+  const commits = new Map<string, Map<string, Buffer>>();
+  let head = '';
+  const push = (changes: Record<string, string | Uint8Array>) => {
+    const tree = new Map(commits.get(head));
+    for (const [path, content] of Object.entries(changes)) tree.set(path, Buffer.from(content as string));
+    head = createHash('sha1').update(`commit:${commits.size}`).digest('hex');
+    commits.set(head, tree);
+    return head;
+  };
+  push(files);
+  const hooks: { onRequest?: ((path: string) => Response | undefined) | undefined } = {};
+  const fetcher: typeof fetch = async (url, init) => {
+    const { pathname, searchParams } = new URL(String(url));
+    const path = decodeURIComponent(pathname.replace('/repos/octo/widgets', ''));
+    const missing = () => Response.json({ message: 'Not Found' }, { status: 404 });
+    const custom = hooks.onRequest?.(path);
+    if (custom) return custom;
+    if (path === '/graphql') {
+      const { input } = JSON.parse(String(init?.body)).variables;
+      expect(input.expectedHeadOid).toBe(head);
+      const oid = push(Object.fromEntries(input.fileChanges.additions.map((file: { path: string; contents: string }) =>
+        [file.path, Buffer.from(file.contents, 'base64')])));
+      return Response.json({ data: { createCommitOnBranch: { commit: { oid } } } });
+    }
+    if (path === '') return Response.json({ id: 123456, node_id: 'R_1', default_branch: 'main', permissions: { push: true } });
+    if (path.startsWith('/git/ref/heads/')) {
+      return new Headers(init?.headers).get('if-none-match') === `"${head}"`
+        ? new Response(null, { status: 304 })
+        : Response.json({ ref: path, object: { sha: head, type: 'commit' } }, { headers: { etag: `"${head}"` } });
+    }
+    if (path.startsWith('/contents/')) {
+      const bytes = commits.get(searchParams.get('ref')!)?.get(path.slice('/contents/'.length));
+      return bytes ? Response.json({ type: 'file', sha: gitBlob(bytes) }) : missing();
+    }
+    if (path.startsWith('/git/blobs/')) {
+      const sha = path.slice('/git/blobs/'.length);
+      const bytes = [...commits.values()].flatMap((tree) => [...tree.values()]).find((candidate) => gitBlob(candidate) === sha);
+      return bytes
+        ? Response.json({ sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') })
+        : missing();
+    }
+    const tree = commits.get(path.slice('/git/trees/'.length));
+    return tree
+      ? Response.json({ truncated: false, tree: [...tree].map(([name, bytes]) =>
+        ({ path: name, type: 'blob', sha: gitBlob(bytes), size: bytes.length })) })
+      : missing();
+  };
+  return { fetcher, hooks, commits, push, tree: () => commits.get(head)! };
+}
+
+const currentManifest = buildArtifactManifest({
+  ownerAlias: 'octo', provider: 'github', repositoryId: '123456', createdAt: '2026-12-01T08:00:00.000Z',
+});
+const v1Manifest = {
+  ...currentManifest,
+  schemaVersion: 1,
+  namespaces: {
+    attachments: { path: 'attachments', immutability: 'append-only' },
+    jobs: { path: 'jobs', immutability: 'versioned-reviewed' },
+    workers: { path: 'workers', immutability: 'versioned-hash-pinned' },
+  },
+};
+const manifestJson = (manifest: object) => `${JSON.stringify(manifest, null, 2)}\n`;
+const readRunSchema = (version: string) => readFileSync(new URL(`../${version}-run-schema.test.json`, import.meta.url));
+
+// A hydrated branch in the current format whose one work item is already published, then changed to `format`.
+async function upgradeFixture(format: Record<string, string | Uint8Array> = {}, manifestVersion = 2) {
+  const github = fakeGitHub({ [ARTIFACT_MANIFEST_PATH]: manifestJson(currentManifest) });
+  const branches = seedReadyBranch(2, [...github.commits.keys()][0]);
+  branches.markHydrated('conn-1', branches.get('conn-1')!.lastFactoryCommitSha!);
+  const metadata = createMetadataStore(db, () => clock);
+  const artifacts = createArtifactGitHubService({
+    branches, effects: createArtifactEffectStore(db, () => clock), fetcher: github.fetcher, now: () => clock,
+    resolve: async () => ({ connection, token: 'ghu_fake', subject: '999' }),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+  });
+  const start = () => createMetadataSyncService({
+    db, metadata, branches, artifacts,
+    instance: createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock }),
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+  });
+  const sync = start();
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '42', issueUrl: 'https://github.com/octo/widgets/issues/42', title: 'Published', origin: 'composer', createdAt: clock,
+  });
+  await sync.flushDueOutbox();
+  const head = github.push(format);
+  branches.advanceHead('conn-1', { commitSha: head, manifestVersion });
+  branches.markHydrated('conn-1', head);
+  return { github, branches, metadata, sync, start, head, published: github.commits.size };
+}
+
+it.each([
+  { format: 'v1 manifest', files: { [ARTIFACT_MANIFEST_PATH]: manifestJson(v1Manifest) }, manifestVersion: 1 },
+  { format: 'v53 schema', files: { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v53') }, manifestVersion: 2 },
+  { format: 'v54 schema', files: { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, manifestVersion: 2 },
+])('upgrades a branch with a $format in one commit, though its records are unchanged', async ({ files, manifestVersion }) => {
+  const { github, branches, metadata, sync, start, published } = await upgradeFixture(files, manifestVersion);
+  const workItem = github.tree().get('work-items/42.json')!;
+
+  // Verifying again before the flush queues nothing more.
+  await sync.pollBranches();
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(github.tree().get(ARTIFACT_MANIFEST_PATH)!.toString('utf8')).toBe(manifestJson(currentManifest));
+  for (const schema of getBranchMetadataSchemaArtifacts()) {
+    expect(github.tree().get(schema.repositoryPath)).toEqual(Buffer.from(schema.bytes));
+  }
+  expect(github.tree().get('work-items/42.json')).toEqual(workItem);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', manifestVersion: 2 });
+
+  // Nor does verifying the upgraded head, now or after a restart.
+  for (const service of [sync, start()]) {
+    await service.pollBranches();
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+    await service.flushDueOutbox();
+  }
+  expect(github.commits.size).toBe(published + 1);
+});
+
+it('keeps the backoff of a failed format upgrade when the branch is verified again', async () => {
+  const { github, metadata, sync, published } = await upgradeFixture({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  await sync.pollBranches();
+  github.hooks.onRequest = (path) => path === '/graphql' ? Response.json({ message: 'Unavailable' }, { status: 503 }) : undefined;
+  await sync.flushDueOutbox();
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+
+  github.hooks.onRequest = undefined;
+  clock += 60_000;
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+});
+
+it('queues no format upgrade for a current, drifted, held, unhydrated or empty branch', async () => {
+  const { branches, metadata, sync, start, github, head } = await upgradeFixture();
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+
+  const old = github.push({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  branches.advanceHead('conn-1', { commitSha: old });
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: head });
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(false);
+
+  branches.markHydrated('conn-1', old);
+  // An ownership conflict found while the format is being read must win.
+  github.hooks.onRequest = (path) => {
+    if (path === `/contents/${RUN_METADATA_SCHEMA_PATH}`) branches.markDrifted('conn-1', {
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: old, disputedRunPath: 'runs/run-1.json',
+    });
+    return undefined;
+  };
+  await sync.pollBranches();
+  expect(branches.get('conn-1')?.state).toBe('drifted');
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(false);
+  await start().pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect([...branches.ownershipHolds('conn-1')]).toEqual(['runs/run-1.json']);
+  db.exec('DELETE FROM artifact_ownership_holds');
+  branches.markDrifted('conn-1', { reasonCode: 'FOREIGN_BRANCH_CONTENT', observedHeadSha: old });
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(false);
+
+  db.exec("UPDATE artifact_branches SET state = 'ready', reason_code = NULL; DELETE FROM work_item_metadata");
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(false);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it('prefers the newest owned run, then the newest work item, for a format upgrade', () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  let run: { runId: string; snapshotVersion: number } | undefined;
+  const sync = createMetadataSyncService({
+    db, metadata, branches, artifacts: makeArtifactsMock(), instance: createFactoryInstanceStore(db, { now: () => clock }),
+    resolveConnection: () => connection,
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    newestOwnedRun: (connectionId, userId) => (connectionId === 'conn-1' && userId === 'user-1' ? run : undefined),
+    now: () => clock,
+  });
+  for (const [workItemKey, createdAt] of [['7', 1_000], ['8', 3_000], ['9', 2_000]] as const) {
+    metadata.upsertWorkItem({
+      connectionId: 'conn-1', workItemKey, userId: 'user-1', repoId: 'repo-1', createdInFactory: true, origin: 'composer',
+      issueUrl: `https://github.com/octo/widgets/issues/${workItemKey}`, title: 'Item', createdAt, updatedAt: createdAt,
+    });
+  }
+  const queued = () => metadata.listDueOutbox()[0]?.items.map(({ entityKind, entityKey, targetVersion }) => [entityKind, entityKey, targetVersion]);
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(true);
+  expect(queued()).toEqual([['work_item', '8', 3_000]]);
+
+  metadata.cancelOutbox('conn-1', 'work_item', '8');
+  run = { runId: 'run-9', snapshotVersion: 4 };
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(true);
+  expect(queued()).toEqual([['run', 'run-9', 4]]);
+});

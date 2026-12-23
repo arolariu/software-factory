@@ -59,16 +59,18 @@ const PREVIOUS_RUN_SCHEMA_SHA256: ReadonlySet<string> = new Set([
 ]);
 const schemaDecoder = new TextDecoder('utf-8', { fatal: true });
 
+function isPreviousRunSchema(bytes: Buffer): boolean {
+  const document: unknown = JSON.parse(schemaDecoder.decode(bytes));
+  if (nestedDeeperThan(document, 64)) throw new TypeError('Invalid run schema depth.');
+  return PREVIOUS_RUN_SCHEMA_SHA256.has(sha256Hex(canonicalJson(document)));
+}
+
 export function compilePublishedSchema(path: string, bytes: Buffer): (rawText: string) => boolean {
   if (path === RUN_METADATA_SCHEMA_PATH && bytes.length <= RUN_SNAPSHOT_MAX_BYTES) {
     const current = getBranchMetadataSchemaArtifacts().find((schema) => schema.repositoryPath === path);
     if (!current) throw new TypeError('Missing local run schema.');
-    if (!bytes.equals(current.bytes)) {
-      const document: unknown = JSON.parse(schemaDecoder.decode(bytes));
-      if (nestedDeeperThan(document, 64)) throw new TypeError('Invalid run schema depth.');
-      if (PREVIOUS_RUN_SCHEMA_SHA256.has(sha256Hex(canonicalJson(document)))) {
-        return compileBranchMetadataSchemaArtifact(path, current.bytes);
-      }
+    if (!bytes.equals(current.bytes) && isPreviousRunSchema(bytes)) {
+      return compileBranchMetadataSchemaArtifact(path, current.bytes);
     }
   }
   return compileBranchMetadataSchemaArtifact(path, bytes);
@@ -242,6 +244,19 @@ export async function readVerifiedBlobAt(
   }
   if (typeof data['size'] === 'number' && data['size'] > maxBytes) return null;
   return decodeVerifiedBlob(data, targetSha, maxBytes);
+}
+
+/** Whether the verified manifest or the run schema at `commitSha` uses an earlier release's format. */
+export async function isFormatOutdatedAt(
+  api: GitDataApiClient,
+  commitSha: string,
+  expected: { ownerAlias: string; repositoryId: string },
+): Promise<boolean> {
+  const verified = await readManifestAt(api, commitSha, expected);
+  if (!verified) return false;
+  if (verified.manifest.schemaVersion === 1) return true;
+  const schema = await readVerifiedBlobAt(api, commitSha, RUN_METADATA_SCHEMA_PATH, null, RUN_SNAPSHOT_MAX_BYTES);
+  return schema !== null && isPreviousRunSchema(schema);
 }
 
 /** Verifies that `commitSha`'s root tree contains `manifest.json` and only allowed namespace directories. */

@@ -12,6 +12,7 @@ import {
 import { observeMetadataOutbox } from '../../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import type { FactoryInstanceStore } from '../../settings/module.js';
+import { settledHead } from '../branch-store.js';
 import {
   DEFAULT_ACTIVE_BRANCH_POLL_MS,
   DEFAULT_IDLE_BRANCH_POLL_MS,
@@ -70,6 +71,11 @@ export interface MetadataSyncService {
     snapshotVersion: number,
     options?: { urgent?: boolean },
   ): void;
+  /**
+   * Republishes the newest owned run, or else the newest work item, so that its ordinary write also upgrades the
+   * branch's manifest and schemas. Returns `false` when there is no such record or the branch may not be written.
+   */
+  enqueueFormatUpgrade(connectionId: string, userId: string): boolean;
   hydrateConnection(
     requester: Requester,
     connectionId: string,
@@ -100,6 +106,9 @@ export interface MetadataSyncOptions {
       ) => RunBranchSnapshot | null)
     | undefined;
   onRunSnapshotSynced?: ((runId: string, blobSha: string, syncedVersion?: number) => void) | undefined;
+  newestOwnedRun?:
+    | ((connectionId: string, userId: string) => { runId: string; snapshotVersion: number } | undefined)
+    | undefined;
   localCheckpointWriter?: LocalCheckpointWriter | undefined;
   ownsRun?: OwnsRun | undefined;
   runHydrator?: RunSnapshotHydrator | undefined;
@@ -241,6 +250,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     listWorkItemRuns,
     runSerializer,
     onRunSnapshotSynced,
+    enqueueFormatUpgrade,
     now,
   });
 
@@ -251,6 +261,28 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let flushing: Promise<void> | undefined;
   let polling: Promise<void> | undefined;
+
+  function enqueueFormatUpgrade(connectionId: string, userId: string): boolean {
+    if (!settledHead(branches, connectionId, userId)) return false;
+    const run = options.newestOwnedRun?.(connectionId, userId);
+    const workItem = run ? undefined : metadata.newestWorkItem(connectionId);
+    const record = run
+      ? {
+        entityKind: 'run' as const,
+        entityKey: run.runId,
+        repositoryPath: runSnapshotPath(run.runId),
+        targetVersion: run.snapshotVersion,
+      }
+      : workItem && {
+        entityKind: 'work_item' as const,
+        entityKey: workItem.workItemKey,
+        repositoryPath: workItemMetadataPath(workItem.workItemKey),
+        targetVersion: Math.max(1, workItem.updatedAt),
+      };
+    if (!record) return false;
+    metadata.enqueueOutbox({ connectionId, userId, ...record });
+    return true;
+  }
 
   function findCachedIssueTitle(connectionId: string, workItemKey: string): string {
     for (const row of cachedIssuesStmt.all(connectionId)) {
@@ -418,6 +450,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
       });
     },
 
+    enqueueFormatUpgrade,
     hydrateConnection: hydrator.hydrateConnection,
     refreshConnection: hydrator.refreshConnection,
     flushDueOutbox: outboxWorker.flushDueOutbox,
