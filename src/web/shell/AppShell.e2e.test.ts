@@ -106,7 +106,7 @@ test('keeps the loading message under the open phone menu', async ({ page }) => 
   expect(await message.evaluate((element) => {
     element.style.pointerEvents = 'auto';
     const { left, top, height } = element.getBoundingClientRect();
-    return document.elementFromPoint(left + 1, top + height / 2)?.closest('#rail') !== null;
+    return !!document.elementFromPoint(left + 1, top + height / 2)?.closest('#rail');
   })).toBe(true);
   showNextPage();
   await expect(page.getByRole('heading', { level: 1, name: 'Insights', exact: true })).toBeVisible();
