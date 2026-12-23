@@ -4901,6 +4901,62 @@ it('verifies signed owner commit provenance before stepping down a locally owned
   }
 }, 15_000);
 
+/** What another device publishes after taking the run over: the next ownership epoch, waiting for the same merge. */
+function takeoverSnapshot({ runId, issue, headSha, workMode, mixed = false }: {
+  runId: string; issue: number; headSha: string; workMode: WorkMode; mixed?: boolean;
+}): Buffer {
+  const nowIso = new Date().toISOString();
+  return Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    kind: 'software-factory-run',
+    runId,
+    provider: 'github',
+    repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+    ownership: {
+      deviceId: 'device-remote-b',
+      deviceName: 'Remote-Mac',
+      epoch: 2,
+      claimedAt: nowIso,
+      lastHeartbeatAt: nowIso,
+    },
+    snapshotVersion: 2,
+    updatedAt: nowIso,
+    createdAt: nowIso,
+    requester: { login: 'me', githubId: '42' },
+    workItem: {
+      key: String(issue),
+      parentIssueNumber: issue,
+      title: 'Lagging hydration merge run',
+      issueUrl: `https://github.com/me/disposable/issues/${issue}`,
+    },
+    config: {
+      workMode,
+      customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: 'ready_for_review',
+      resumeState: null,
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: null,
+      planCorrectionUsed: false,
+      pull: { number: issue, url: `https://github.com/me/disposable/pull/${issue}`, headSha, draft: false },
+    },
+    revisions: [], pieces: [], sessions: mixed ? [{
+      id: 'planner-session', pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
+      reasoningEffort: null, sessionId: null, sessionUrl: null, headSha: null, pendingTurnId: null,
+      providerState: null, observedAt: null, active: false, usageSource: null, usage: null,
+      createdAt: nowIso, updatedAt: nowIso,
+    }] : [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  }), 'utf8');
+}
+
 it.each(['schema', 'runtime', 'mixed sessions', 'prior drift', 'provider', 'missing blob'] as const)('blocks rejected %s hydration until a repaired branch is verified and ownership steps down', async (conflict) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, server, connection, headers, transport, principal: requester } = world;
@@ -4942,55 +4998,7 @@ it.each(['schema', 'runtime', 'mixed sessions', 'prior drift', 'provider', 'miss
 
     const nowIso = new Date().toISOString();
     const disputed = conflict === 'runtime' || conflict === 'mixed sessions' || conflict === 'prior drift';
-    const makeTakeover = (workMode: WorkMode, mixed = false) => Buffer.from(JSON.stringify({
-      schemaVersion: 1,
-      kind: 'software-factory-run',
-      runId,
-      provider: 'github',
-      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
-      ownership: {
-        deviceId: 'device-remote-b',
-        deviceName: 'Remote-Mac',
-        epoch: 2,
-        claimedAt: nowIso,
-        lastHeartbeatAt: nowIso,
-      },
-      snapshotVersion: 2,
-      updatedAt: nowIso,
-      createdAt: nowIso,
-      requester: { login: 'me', githubId: '42' },
-      workItem: {
-        key: '401',
-        parentIssueNumber: 401,
-        title: 'Lagging hydration merge run',
-        issueUrl: 'https://github.com/me/disposable/issues/401',
-      },
-      config: {
-        workMode,
-        customInstructions: null,
-        planner: { model: 'gpt-5', reasoningEffort: null },
-        implementer: { model: 'auto', reasoningEffort: null },
-        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
-        merger: { model: 'gpt-5', reasoningEffort: null },
-        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
-      },
-      status: {
-        state: 'ready_for_review',
-        resumeState: null,
-        attentionCode: null,
-        attentionNote: null,
-        pendingFeedback: null,
-        planCorrectionUsed: false,
-        pull: { number: 401, url: 'https://github.com/me/disposable/pull/401', headSha, draft: false },
-      },
-      revisions: [], pieces: [], sessions: mixed ? [{
-        id: 'planner-session', pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
-        reasoningEffort: null, sessionId: null, sessionUrl: null, headSha: null, pendingTurnId: null,
-        providerState: null, observedAt: null, active: false, usageSource: null, usage: null,
-        createdAt: nowIso, updatedAt: nowIso,
-      }] : [], reviewRounds: [], costCheckpoints: [],
-      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
-    }), 'utf8');
+    const makeTakeover = (workMode: WorkMode, mixed = false) => takeoverSnapshot({ runId, issue: 401, headSha, workMode, mixed });
     const gitBlobSha = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
     let takeoverBytes = makeTakeover(disputed && conflict !== 'mixed sessions' ? 'factory_managed' : 'github_managed', conflict === 'mixed sessions');
     let takeoverSha = gitBlobSha(takeoverBytes);
@@ -5360,6 +5368,98 @@ it.each([
     expect(await auth.metadataSync.refreshConnection(requester, connection.id)).toMatchObject({
       unreadableWorkItems: { headSha: commit2, repositoryPaths: [path] },
     });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it.each(['a newer head with a takeover', 'a dispute'])('does not merge when %s lands while ownership is checked', async (change) => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { data, server, connection, headers, transport, store, principal: requester, auth } = world;
+  try {
+    const headSha = 'a'.repeat(40);
+    const runId = world.seed(601, 'github_managed');
+    store.setPull(runId, { number: 601, url: 'https://github.com/me/disposable/pull/601', headSha, draft: false });
+    store.transition(runId, ['planning'], 'ready_for_review');
+    store.startConflictStage(runId, headSha);
+    store.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: headSha });
+    const disputed = change === 'a dispute';
+    const [root, older, newer] = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)] as const;
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, ?, ?, ?)
+    `).run(connection.id, requester.id, root, older, disputed ? older : root, older, `"${older}"`, Date.now(), Date.now());
+
+    const takeover = takeoverSnapshot({ runId, issue: 601, headSha, workMode: 'github_managed' });
+    const takeoverSha = createHash('sha1').update(`blob ${takeover.length}\0`).update(takeover).digest('hex');
+    const branches = createArtifactBranchStore(data);
+    const mergeCalls: string[] = [];
+    let remote: string = older;
+    transport.mockImplementation(async (href, init) => {
+      const { pathname } = new URL(String(href));
+      const route = pathname.replace('/repos/me/disposable', '');
+      if (route === '') return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      if (route.startsWith('/git/ref/heads/')) {
+        const etag = `"${remote}"`;
+        if (disputed) branches.markDrifted(connection.id, { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: newer });
+        return new Headers(init?.headers).get('if-none-match') === etag
+          ? new Response(null, { status: 304, headers: { etag } })
+          : Response.json({ object: { sha: remote } }, { headers: { etag } });
+      }
+      if (route === `/git/trees/${older}`) {
+        // A concurrent refresh records the takeover's commit while the older head is still being read.
+        remote = newer;
+        branches.advanceHead(connection.id, { commitSha: newer, etag: `"${newer}"` });
+        return Response.json({ truncated: false, tree: [] });
+      }
+      if (route === `/git/trees/${newer}`) {
+        return Response.json({
+          truncated: false, tree: [{ path: `runs/${runId}.json`, type: 'blob', sha: takeoverSha, size: takeover.length }],
+        });
+      }
+      if (route === `/git/blobs/${takeoverSha}`) {
+        return Response.json({ sha: takeoverSha, size: takeover.length, encoding: 'base64', content: takeover.toString('base64') });
+      }
+      if (route === `/contents/runs/${runId}.json`) return Response.json({ type: 'file', sha: takeoverSha });
+      if (route === '/commits') {
+        return Response.json([{
+          sha: newer, author: { id: 42, login: 'me' }, committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      if (route === '/pulls/601') {
+        return Response.json({
+          number: 601, html_url: 'https://github.com/me/disposable/pull/601', title: 'PR #601', body: 'Done',
+          state: 'open', draft: false, merged: false, mergeable: true, mergeable_state: 'clean',
+          base: { ref: 'main', sha: 'b'.repeat(40) }, head: { ref: 'branch-601', sha: headSha, repo: { id: 91 } },
+        });
+      }
+      if (route === '/pulls/601/files') return Response.json([{ filename: 'src/server/a.ts' }]);
+      if (route.endsWith('/merge')) {
+        mergeCalls.push(route);
+        return Response.json({ merged: true, sha: '9'.repeat(40) });
+      }
+      return new Response('', { status: 404 });
+    });
+    const merge = (requestId: string) => server.inject({
+      method: 'POST', url: `/api/runs/${runId}/merge`, headers, payload: { requestId, method: 'squash', expectedHeadSha: headSha },
+    });
+
+    const unverified = await merge('req-older-head');
+    expect(mergeCalls).toEqual([]);
+    expect([unverified.statusCode, unverified.json().code]).toEqual([503, 'TEMPORARILY_UNAVAILABLE']);
+    expect(store.run(runId)).toMatchObject({ syncMode: 'owned', state: 'ready_for_review' });
+    if (disputed) return;
+    expect(branches.get(connection.id)?.lastFactoryCommitSha).toBe(newer);
+    expect(branches.get(connection.id)?.lastHydratedCommitSha).not.toBe(newer);
+
+    await auth.metadataSync.pollBranches();
+    expect(branches.get(connection.id)?.lastHydratedCommitSha).toBe(newer);
+    expect(store.run(runId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    expect((await merge('req-newer-head')).json().code).toBe('RUN_MIRRORED');
+    expect(mergeCalls).toEqual([]);
   } finally {
     await world.close();
   }

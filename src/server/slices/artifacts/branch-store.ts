@@ -168,10 +168,11 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
       WHERE connection_id = ? AND state = 'ready'
       RETURNING *`,
   );
-  const setHydrated = db.prepare<[string, number, string], Row>(
+  // Only the current head can be marked: a slow read of an older one must not undo what a newer one settled.
+  const setHydrated = db.prepare<[string, number, string, string], Row>(
     `UPDATE artifact_branches
       SET last_hydrated_commit_sha = ?, updated_at = ?
-      WHERE connection_id = ?
+      WHERE connection_id = ? AND last_factory_commit_sha = ?
       RETURNING *`,
   );
   const finishOwnershipCheck = db.prepare<[string, number, string, string], Row>(
@@ -198,7 +199,7 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
       clearHolds.run(connectionId);
       return toRecord(row);
     }
-    const row = setHydrated.get(commitSha, now(), connectionId);
+    const row = setHydrated.get(commitSha, now(), connectionId, commitSha);
     return row && toRecord(row);
   }).immediate;
   const recoverStmt = db.prepare<[number]>(

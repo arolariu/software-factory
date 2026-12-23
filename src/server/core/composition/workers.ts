@@ -132,6 +132,8 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
       if (!status || status.state !== 'ready') return 'owned';
       const previousHead = artifactBranches.getForUser(run.connectionId, run.requesterId)?.lastFactoryCommitSha;
       const check = await runScoped(() => artifactGitHub.checkRefHead(requester, run.connectionId));
+      // A dispute can be recorded while the check waits for the repository.
+      if (artifactBranches.getForUser(run.connectionId, run.requesterId)?.state === 'drifted') return 'unverified';
       const teamRuns = deps.getRuns();
       if (check.status === 'not_modified') {
         const latestBranch = artifactBranches.getForUser(run.connectionId, run.requesterId);
@@ -149,7 +151,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
           const hydratedBranch = artifactBranches.getForUser(run.connectionId, run.requesterId);
           if (
             !hydration || hydration.schemaRejected || hydratedBranch?.state !== 'ready' ||
-            (hydratedBranch.lastHydratedCommitSha !== latestBranch.lastFactoryCommitSha &&
+            (hydratedBranch.lastHydratedCommitSha !== hydratedBranch.lastFactoryCommitSha &&
               !onlyUnreadableWorkItems(artifactBranches, run.connectionId, run.requesterId, hydration))
           ) return 'unverified';
         }

@@ -541,6 +541,7 @@ it('validates sibling schemas before hydrating and never records them as metadat
     db, metadata, branches, artifacts, instance,
     resolveConnection: () => connection, resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }), now: () => clock,
   });
+  branches.advanceHead('conn-1', { commitSha: sha('c') });
   expect(await sync.hydrateConnection(requester, 'conn-1', sha('c')))
     .toEqual({ workItemsHydrated: 1, runsHydrated: 0, skippedInvalid: 0 });
   expect(metadata.listSyncedBlobs('conn-1').has(schema.repositoryPath)).toBe(false);

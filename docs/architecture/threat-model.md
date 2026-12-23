@@ -179,7 +179,9 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   takeover or remote stop (zero primary quota on `304 Not Modified`), cancels
   in-flight run contexts, and re-checks live ownership/epoch at every
   external-effect boundary (`effects-runner.ts` and `executeMerge`) before
-  issuing any write. The engine can proceed locally on an unavailable branch
+  issuing any write. If the recorded head moves or a dispute lands during the
+  check, ownership is unverified and the run waits: reading an older head never
+  settles a newer one. The engine can proceed locally on an unavailable branch
   but not on recorded drift. Clicking **Take over on this device** calls
   `GET /api/runs/:id/takeover-preview`, which lazily inspects the latest commit
   touching `runs/<run-id>.json` at the exact reviewed commit SHA
