@@ -9,6 +9,7 @@ import { MAX_STORED_DOCUMENT_CHARS } from './constants.js';
 import { planDocumentV2Schema, planV2Limits } from './instructions/plan-v2.js';
 import { nonBlankString, pieceIdSchema } from './instructions/primitives.js';
 import { classifyFrontendWorkItem } from './instructions/visual-evidence-policy.js';
+import { sanitizePlan, sanitizeText } from './snapshot-codec.js';
 import type { RunStore } from './store/store.js';
 import type { Plan, Verdict } from './types.js';
 
@@ -38,6 +39,8 @@ export type PublishedPlan = RunBranchSnapshot['revisions'][number]['plan'];
 export type LegacyVerdict = Pick<Verdict, 'verdict' | 'findings'> & Partial<Verdict>;
 
 const fits = (value: unknown) => JSON.stringify(value).length <= MAX_STORED_DOCUMENT_CHARS;
+/** Another installation rejects a whole snapshot if one of its plans is too large once neutralized. */
+const fitsElsewhere = (plan: PublishedPlan) => fits(sanitizePlan(plan));
 
 // How much approved text the added fields repeat, longest first. A large plan has no room for every copy.
 const copyLimits = [
@@ -46,11 +49,28 @@ const copyLimits = [
   { checks: 1, goalChars: 200 },
 ];
 
+/** Copies approved text so that the copy stays within `maxChars` even after another installation neutralizes it. */
+function copyText(text: string, maxChars: number): string {
+  const neutralized = sanitizeText(text, Infinity);
+  if (neutralized.length <= maxChars) return neutralized;
+  // Half an emoji is a lone surrogate, and half of `@\u200b` or `&lt;!--` would be neutralized, and so grow, again.
+  return neutralized.slice(0, maxChars).replace(/(?:[\uD800-\uDBFF]|@|&(?:l(?:t(?:;(?:!-?)?)?)?)?)$/, '');
+}
+
+const verificationStep = nonBlankString(planV2Limits.maxVerificationChars);
+
+/** Repeats the first checks that stay within their limit when neutralized, or else a shorter copy of the first one. */
+function copyChecks(acceptanceChecks: string[], count: number): string[] {
+  const copies = acceptanceChecks.filter((check) => Value.Check(verificationStep, sanitizeText(check, Infinity)));
+  return copies.length > 0
+    ? copies.slice(0, count)
+    : acceptanceChecks.slice(0, 1).map((check) => copyText(check, planV2Limits.maxVerificationChars));
+}
+
 /** Adds only the v2 fields a plan lacks, without claiming the original plan recorded them. */
 function withMissingFields(plan: PublishedPlan, issueNumber: number, { checks, goalChars } = copyLimits[0]!): Plan {
   return {
-    // Cutting an emoji in half would leave a lone surrogate.
-    goal: plan.summary.slice(0, goalChars).replace(/[\uD800-\uDBFF]$/, ''),
+    goal: copyText(plan.summary, goalChars),
     nonGoals: ['Anything outside the approved pieces.'],
     constraints: [],
     risks: [{
@@ -63,7 +83,7 @@ function withMissingFields(plan: PublishedPlan, issueNumber: number, { checks, g
     pieces: plan.pieces.map((piece) => ({
       // A v1 plan never had paths, so any path is allowed.
       targetPaths: ['**'],
-      verification: piece.acceptanceChecks.slice(0, checks),
+      verification: copyChecks(piece.acceptanceChecks, checks),
       visualEvidenceRequired: classifyFrontendWorkItem({
         labels: [],
         title: piece.title,
@@ -78,8 +98,17 @@ function withMissingFields(plan: PublishedPlan, issueNumber: number, { checks, g
 export function upgradePlan(plan: unknown, issueNumber: number): Plan | null {
   if (Value.Check(planDocumentV2Schema, plan)) return plan;
   if (!Value.Check(legacyPlanV1Schema, plan)) return null;
-  const upgraded = copyLimits.map((limits) => withMissingFields(plan, issueNumber, limits)).find(fits);
+  // If the other installation rejects even the original plan, a shorter copy would not help it.
+  const mustFitElsewhere = fitsElsewhere(plan);
+  const upgraded = copyLimits.map((limits) => withMissingFields(plan, issueNumber, limits))
+    .find((candidate) => fits(candidate) && (!mustFitElsewhere || fitsElsewhere(candidate)));
   return Value.Check(planDocumentV2Schema, upgraded) ? upgraded : null;
+}
+
+/** Whether filling the plan added a field, rather than the plan having each one but breaking a limit. */
+function lacksFields(plan: PublishedPlan, filled: Plan): boolean {
+  const missing = (from: object, all: object) => Object.keys(all).some((key) => !Object.hasOwn(from, key));
+  return missing(plan, filled) || plan.pieces.some((piece, i) => missing(piece, filled.pieces[i]!));
 }
 
 /**
@@ -92,7 +121,7 @@ export function fillPlan(plan: PublishedPlan, issueNumber: number): Plan {
   const filled = withMissingFields(plan, issueNumber);
   // The owner approved values that are missing here. Without paths the plan fails the strict schema, so its run stops at
   // PLAN_INCOMPATIBLE. The second check catches a v2 plan that lacks even its version.
-  if (plan.schemaVersion === 2 || Value.Check(planDocumentV2Schema, filled)) {
+  if ((plan.schemaVersion === 2 && lacksFields(plan, filled)) || Value.Check(planDocumentV2Schema, filled)) {
     for (const piece of filled.pieces) piece.targetPaths = [];
   }
   return fits(filled) ? filled : plan as Plan;

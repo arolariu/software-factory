@@ -91,7 +91,9 @@ another installation shortened to fit the size limit. Hydration
 instead of rejecting the snapshot, so neither puts a branch on hold. A v2 plan
 that lacks any field can be shown but not run: hydration also empties its
 `targetPaths`, so after a takeover its run stops at `PLAN_INCOMPATIBLE`. The
-owner approved values that are missing, and none may be made up.
+owner approved values that are missing, and none may be made up. Hydration also
+neutralizes text, which can make it longer. A complete v2 plan that exceeds a
+limit because of that cannot run here either, but it keeps its `targetPaths`.
 
 Startup upgrades stored v1 plans and older verdicts, on owned and mirrored
 runs. It leaves a stored v2 plan that was shortened as it is. The backfill then

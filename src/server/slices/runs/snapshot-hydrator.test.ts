@@ -515,6 +515,20 @@ it.each(['owned', 'mirrored'] as const)('hydrates a snapshot shortened to fit it
   expect(store.rounds('run-remote-1', 'p1')[0]!.verdict).toEqual({ ...verdict, criteriaChecks: [] });
 });
 
+it('hydrates an upgraded v1 plan that grows close to the storage limit here', () => {
+  const text = (length: number, start = '') => start.padEnd(length, 'x');
+  const v1 = { summary: '@"'.repeat(1_333), pieces: Array.from({ length: 6 }, (_, i) => ({
+    id: `p${i}`, title: text(120), scope: text(2_000), dependsOn: [],
+    acceptanceChecks: Array.from({ length: 8 }, () => text(300, '"'.repeat(65))),
+  })) };
+  const base = makeSnapshot();
+  const { store, outcome } = hydrateOver('owned', { ...base, revisions: [{ ...base.revisions[1]!, plan: upgradePlan(v1, 42)! }] });
+  expect(outcome).toBe('stepped_down');
+  const stored = store.revisions('run-remote-1')[0]!.plan;
+  expect(upgradePlan(stored, 42)).toEqual(stored);
+  expect(stored.goal).toHaveLength(200);
+});
+
 it('accepts a plan and verdict too large to fill, and stores them as published', () => {
   const base = makeSnapshot();
   const plan = { ...base.revisions[1]!.plan, summary: 'S'.repeat(39_600) };

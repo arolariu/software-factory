@@ -11,6 +11,7 @@ import {
   type PublishedPlan,
 } from './legacy-upgrade.js';
 import { pieceInstructionContext } from './piece-context.js';
+import { sanitizePlan } from './snapshot-codec.js';
 import { createRunStore, type NewRun } from './store/store.js';
 import type { Plan, Verdict } from './types.js';
 
@@ -78,6 +79,30 @@ describe('upgradePlan', () => {
     expect(fillPlan(v1, 42)).toEqual(plan);
   });
 
+  it('repeats only checks that stay within their limit after another installation neutralizes them', () => {
+    const tooLong = `@${'c'.repeat(299)}`;
+    const emoji = '\u{1F680}'.repeat(300);
+    const pieces = [[tooLong, 'Short @one', emoji], [tooLong]].map((acceptanceChecks, i) => ({ ...v1Plan.pieces[i]!, acceptanceChecks }));
+    const plan = upgradePlan({ ...v1Plan, pieces }, 42)!;
+    expect(plan).toMatchObject({ pieces });
+    expect(plan.pieces.map(({ verification }) => verification)).toEqual([['Short @one', emoji], [`@\u200b${'c'.repeat(298)}`]]);
+  });
+
+  it('chooses a form that still fits after another installation neutralizes it, unless even the v1 plan does not', () => {
+    const crowded = { ...largestV1Plan({ check: '"'.repeat(60) }), summary: '@"'.repeat(1_333) };
+    const plan = upgradePlan(crowded, 42)!;
+    expect(plan).toMatchObject({ ...crowded, goal: '@\u200b"'.repeat(66) + '@\u200b' });
+    expect(JSON.stringify(sanitizePlan(plan)).length).toBeLessThanOrEqual(MAX_STORED_DOCUMENT_CHARS);
+    expect(Value.Check(planDocumentV2Schema, sanitizePlan(plan))).toBe(true);
+
+    // The other installation can read this v1 plan, but none of its upgraded forms.
+    expect(upgradePlan(largestV1Plan({ summary: '@'.repeat(4_000), check: '"'.repeat(40) }), 42)).toBeNull();
+    // It cannot read this one in any format, so the run may at least continue here.
+    const unreadable = largestV1Plan({ summary: '@'.repeat(4_000), check: '@'.repeat(100) });
+    expect(JSON.stringify(sanitizePlan(unreadable)).length).toBeGreaterThan(MAX_STORED_DOCUMENT_CHARS);
+    expect(upgradePlan(unreadable, 42)).toMatchObject({ ...unreadable, goal: '@\u200b'.repeat(500) });
+  });
+
   it.each([
     { problem: 'a missing piece list', plan: { summary: 'broken' } },
     { problem: 'an unknown key', plan: { ...v1Plan, extra: true } },
@@ -133,6 +158,11 @@ describe('fillPlan', () => {
 
   it('returns a complete v2 plan unchanged', () => {
     expect(fillPlan(complete, 7)).toBe(complete);
+  });
+
+  it('keeps every field of a complete v2 plan that breaks a limit', () => {
+    const tooLong = { ...complete, goal: 'g'.repeat(1_001) };
+    expect(fillPlan(tooLong, 42)).toEqual(tooLong);
   });
 
   it('keeps a shortened v1 plan executable only while it has acceptance checks', () => {

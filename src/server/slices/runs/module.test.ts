@@ -31,7 +31,7 @@ import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions/supervisor.js';
 import type { GitWorkspacePort } from './runtimes/factory-managed/workspace/workspace.js';
 import { marker } from './instructions/shared-instructions.js';
-import type { PublishedPlan } from './legacy-upgrade.js';
+import { upgradePlan, type PublishedPlan } from './legacy-upgrade.js';
 import { createRuns } from './module.js';
 import { compactRunBranchSnapshot } from './snapshot-codec.js';
 import { RunAccessLost, type LocalRunAccessPorts, type Plan } from './types.js';
@@ -1352,6 +1352,51 @@ it('continues a taken-over run whose v1 plan was only clipped, as it did before 
   expect(store.run(id)).toMatchObject({ state: 'working', attentionCode: null });
   expect(store.pieces(id)[0]!.state).toBe('implementing');
   expect(ports.state.comments).toHaveLength(1);
+});
+
+const upgradedPlan = (summary: string, checks?: string[]) => {
+  const v1 = { summary, pieces: plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
+    ({ id, title, scope, acceptanceChecks: checks ?? acceptanceChecks, dependsOn })) };
+  return { v1, v2: upgradePlan(v1, 42)! };
+};
+const asSerialized = (snapshot: RunBranchSnapshot) => snapshot;
+
+// The other device adds characters to mentions, comment openers and character references when it reads the plan.
+it.each([
+  { summary: 'a package name before a long text', text: `Use @angular/core. ${'S'.repeat(1_100)}`, goal: `Use @\u200bangular/core. ${'S'.repeat(980)}` },
+  { summary: '999 characters with one @', text: `@${'S'.repeat(998)}`, goal: `@\u200b${'S'.repeat(998)}` },
+  { summary: '999 characters with two @', text: `@@${'S'.repeat(997)}`, goal: `@\u200b@\u200b${'S'.repeat(996)}` },
+  { summary: 'an @ at the cut', text: `${'S'.repeat(999)}@copilot`, goal: 'S'.repeat(999) },
+  { summary: 'a comment opener at the cut', text: `${'S'.repeat(996)}<!-- note -->`, goal: 'S'.repeat(996) },
+  { summary: 'a character reference at the cut', text: `${'S'.repeat(992)}&commat;copilot`, goal: `${'S'.repeat(992)}&\u200bcommat` },
+  { summary: 'an emoji at the cut', text: `@${'S'.repeat(997)}\u{1F680} launch`, goal: `@\u200b${'S'.repeat(997)}` },
+])('continues a taken-over run whose upgraded v1 plan has $summary', async ({ text, goal }) => {
+  const { v2 } = upgradedPlan(text);
+  const { runs, store, ports, id } = takenOverRun(v2, asSerialized);
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ state: 'working', attentionCode: null });
+  expect(store.pieces(id)[0]!.state).toBe('implementing');
+  expect(ports.state.comments).toHaveLength(1);
+  expect(v2).toMatchObject({ summary: text, goal });
+  expect(store.revisions(id)[0]!.plan).toMatchObject({ goal, pieces: v2.pieces.map(({ targetPaths }) => ({ targetPaths })) });
+});
+
+// The approved check itself becomes too long on the other device, so the v1 plan could not run there either.
+it.each(['v1', 'v2'] as const)('stops a taken-over run whose %s plan has a check of maximum length with an @', async (version) => {
+  const check = `@${'c'.repeat(299)}`;
+  const { runs, store, id } = takenOverRun(upgradedPlan('Page results.', [check])[version], asSerialized);
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ syncMode: 'owned', state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+  expect(store.revisions(id)[0]!.plan.pieces[0]).toMatchObject({ acceptanceChecks: [`@\u200b${'c'.repeat(299)}`], targetPaths: ['**'] });
+});
+
+it('stops a taken-over run whose complete plan became too long here, but keeps and publishes its target paths', async () => {
+  const { runs, store, id } = takenOverRun({ ...plan, goal: `@${'g'.repeat(999)}` }, asSerialized);
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ syncMode: 'owned', state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+  const paths = plan.pieces.map(({ targetPaths }) => targetPaths);
+  expect(store.revisions(id)[0]!.plan.pieces.map(({ targetPaths }) => targetPaths)).toEqual(paths);
+  expect(runs.serializeRunForBranch(id)!.snapshot.revisions[0]!.plan.pieces.map(({ targetPaths }) => targetPaths)).toEqual(paths);
 });
 
 it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced or mirrored runs', () => {
