@@ -44,7 +44,7 @@ export async function untilAborted<T>(
 }
 
 /** Dependencies required to construct {@link createIssueCreateOptionsReader}. */
-export interface IssueCreateOptionsDeps {
+interface IssueCreateOptionsDeps {
   readonly identity: Pick<IssueIdentityPort, 'repositoryContext' | 'readGrant' | 'readTokens'>;
   readonly fetcher?: typeof fetch | undefined;
 }

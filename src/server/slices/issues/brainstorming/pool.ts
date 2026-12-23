@@ -181,4 +181,3 @@ export function createBrainstormPool(factory: WorkerFactory) {
     },
   };
 }
-export type BrainstormPool = ReturnType<typeof createBrainstormPool>;

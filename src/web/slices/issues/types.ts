@@ -125,7 +125,7 @@ export type SyncNote =
   | { message: string; connection: ConnectionItemDto }
   | { message: string; view: object; result?: SyncConnectionsResult };
 
-export type UploadView = {
+type UploadView = {
   id: string; name: string; state: 'uploading' | 'uploaded' | 'failed' | 'uncertain'; receiptId?: string;
 };
 

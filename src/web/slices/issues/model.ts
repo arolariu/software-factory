@@ -514,7 +514,7 @@ export function mergeAutomaticSyncFailures(
 }
 
 /** Mutable automatic-sync state machine snapshot evaluated on each `IssuesPage` load update. */
-export interface AutomaticSyncEpisodeState {
+interface AutomaticSyncEpisodeState {
   recoveryEpisode: string;
   automaticSyncAttempted: string[];
   automaticSyncError: string;

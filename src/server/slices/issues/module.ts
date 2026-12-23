@@ -54,7 +54,6 @@ import {
 import {
   createIssueCreateOptionsReader,
   untilAborted,
-  type IssueCreateOptionsDeps,
   type IssueCreateOptionsReader,
 } from './options.js';
 import type { IssueRoutesPort } from './routes.js';
@@ -112,7 +111,6 @@ export {
   type FieldDraftContext,
   type FieldDraftResult,
   type IssueAttachmentEffectsPort,
-  type IssueCreateOptionsDeps,
   type IssueCreateOptionsReader,
   type IssueDraftCoordinator,
   type IssueDraftCoordinatorDeps,
@@ -131,7 +129,7 @@ export {
 };
 
 /** Configuration dependencies required to construct {@link createIssuesModule}. */
-export interface IssuesModuleOptions {
+interface IssuesModuleOptions {
   readonly cursorKey: Uint8Array;
   readonly connections: BrainstormServiceDeps['connections'];
   readonly catalog?: BrainstormServiceDeps['catalog'];
