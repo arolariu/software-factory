@@ -4,7 +4,7 @@
   import { ISSUE_BODY_MAX_LENGTH } from '../../../../shared/slices/issues/constants.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { changeLocalIssue } from '../api.js';
-  import { reasonText } from '../../runs/labels.js';
+  import { issueLaunchText } from '../../runs/labels.js';
   import type { RunLaunchControl } from '../../runs/types.js';
   import RunLaunch from '../../runs/components/RunLaunch.svelte';
   import { useShell } from '../../../shell/context.js';
@@ -141,7 +141,7 @@
         />
       {/key}
     {:else if launch && !issue.launch.available}
-      <span class="muted">{reasonText(issue.launch.reasonCode)}</span>
+      <span class="muted">{issueLaunchText(issue.state, issue.launch.reasonCode)}</span>
     {/if}
   </div>
 

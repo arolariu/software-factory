@@ -8,6 +8,12 @@ INSERT INTO retired_effect_checks SELECT NOT EXISTS (SELECT 1 FROM run_effects
     AND state IN ('reserved', 'in_flight', 'uncertain'));
 DROP TABLE retired_effect_checks;
 
+-- A published snapshot of these runs can hold the effects deleted below, and is then rejected.
+-- A newer version makes the startup backfill publish the run again without them.
+UPDATE runs SET snapshot_version = snapshot_version + 1
+  WHERE sync_mode = 'owned' AND id IN (SELECT run_id FROM run_effects
+    WHERE kind IN ('create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency'));
+
 -- Clean data the current code still reads. The run_effects CHECK keeps the retired kinds.
 DELETE FROM run_effects
   WHERE kind IN ('create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency');

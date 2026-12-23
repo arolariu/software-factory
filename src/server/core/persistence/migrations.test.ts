@@ -230,10 +230,10 @@ function v55Installation() {
   return db;
 }
 
-function insertEffect(db: SQLite.Database, kind: string, state: string) {
+function insertEffect(db: SQLite.Database, kind: string, state: string, runId = 'run') {
   db.prepare(`INSERT INTO run_effects (id,run_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
-    VALUES (?,'run',?,?,?,?,1,1,1,1)`)
-    .run(`${kind}:${state}`, kind, state, state, state === 'confirmed' ? 'ref' : null);
+    VALUES (?,?,?,?,?,?,1,1,1,1)`)
+    .run(`${runId}:${kind}:${state}`, runId, kind, state, state, state === 'confirmed' ? 'ref' : null);
 }
 
 function contents(db: SQLite.Database, tables?: readonly string[]) {
@@ -279,6 +279,27 @@ it('v56 drops old tasks and settled multi-PR effects', () => {
     migrate(db);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='tasks'").all()).toEqual([]);
     expect(db.prepare('SELECT * FROM run_effects').all()).toEqual(live);
+  } finally { db.close(); }
+});
+
+it('v56 raises the snapshot version once for each owned run whose retired effects it deletes', () => {
+  const db = v55Installation();
+  try {
+    const columns = db.prepare("SELECT name FROM pragma_table_info('runs') WHERE name NOT IN ('id','sync_mode','work_item_key')").pluck().all();
+    const addRun = db.prepare(`INSERT INTO runs (id,sync_mode,work_item_key,${columns.join()})
+      SELECT ?,?,?,${columns.join()} FROM runs WHERE id='run'`);
+    for (const [id, mode] of [['several', 'owned'], ['live', 'owned'], ['none', 'owned'], ['mirrored', 'mirrored']] as const) addRun.run(id, mode, id);
+    db.prepare('UPDATE runs SET snapshot_version=4, synced_snapshot_version=4, remote_blob_sha=?').run('a'.repeat(40));
+    insertEffect(db, 'create_issue', 'confirmed');
+    for (const kind of RETIRED_EFFECT_KINDS) insertEffect(db, kind, 'failed', 'several');
+    insertEffect(db, 'post_comment', 'confirmed', 'live');
+    insertEffect(db, 'create_issue', 'confirmed', 'mirrored');
+    const others = db.prepare(`SELECT id,sync_mode,work_item_key,${columns.filter((name) => name !== 'snapshot_version').join()} FROM runs ORDER BY id`);
+    const before = others.all();
+    migrate(db);
+    expect(db.prepare('SELECT id,snapshot_version FROM runs ORDER BY id').raw().all())
+      .toEqual([['live', 4], ['mirrored', 4], ['none', 4], ['run', 5], ['several', 5]]);
+    expect(others.all()).toEqual(before);
   } finally { db.close(); }
 });
 

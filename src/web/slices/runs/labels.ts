@@ -147,6 +147,17 @@ export function reasonText(code: string, fallback = 'Unavailable · reason not r
   return REASONS.get(code) ?? fallback;
 }
 
+/**
+ * Explains why an issue without a run cannot start one. A row that offers no run carries the generic
+ * `CAPABILITY_UNAVAILABLE` code: the issue is closed, Team runs are off, or no runtime supports the repository.
+ */
+export function issueLaunchText(state: string, reasonCode: string): string {
+  if (reasonCode !== 'CAPABILITY_UNAVAILABLE') return reasonText(reasonCode);
+  return state === 'closed'
+    ? reasonText('ISSUE_CLOSED')
+    : 'To start a run, turn on Team runs in Settings and use a GitHub.com or Classic Git repository.';
+}
+
 /** Maps a merge-specific API problem `code` to actionable owner-facing copy. */
 export function mergeReasonText(code: string): string {
   return MERGE_REASONS.get(code) ?? reasonText(code);

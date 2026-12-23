@@ -213,6 +213,26 @@ it('retires a discussion and reloads checked scope after a denied earlier page',
   expect(target.textContent).not.toContain('Before loss');
 });
 
+it.each([
+  ['open', 'To start a run, turn on Team runs in Settings and use a GitHub.com or Classic Git repository.'],
+  ['closed', 'The issue is closed.'],
+] as const)('explains why a run cannot start when the issue row offers none (%s)', async (state, reason) => {
+  const item = { ...sampleIssue, state, run: undefined, launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [item], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: item, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  if (state === 'closed') await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  await expect.element(page.getByText(reason, { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('not recognized');
+});
+
 it('retains an unsent local comment across an unrelated access check, but clears it on loss of its own binding', async () => {
   let notify = () => {};
   const subscribe = createSubscriber((update) => { notify = update; });

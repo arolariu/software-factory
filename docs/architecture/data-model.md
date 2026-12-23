@@ -302,7 +302,8 @@ earlier steps, so its old build needs a
 
 - deletes settled `run_effects` of the kinds `create_session`, `resume_session`,
   `create_issue`, `link_sub_issue` and `add_dependency`. The table constraint
-  still lists them;
+  still lists them. Each owned run that had one gets a new snapshot version, so
+  startup publishes it again without them;
 - removes `taskId` from cached issues and saved edit results;
 - gives a paused, discussing or archived brainstorm round without a checkpoint
   one with an empty context digest, and records its saved proposals as steps. It

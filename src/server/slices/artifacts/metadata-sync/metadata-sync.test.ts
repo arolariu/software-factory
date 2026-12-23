@@ -2233,6 +2233,39 @@ it('keeps the backoff of a failed format upgrade when the branch is verified aga
   expect(github.commits.size).toBe(published + 1);
 });
 
+it('warns once per head while its format cannot be checked, then upgrades it', async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  const warnings = () => exporter.getFinishedLogRecords().filter(({ body }) => body === 'ARTIFACT_FORMAT_CHECK_FAILED');
+  try {
+    github.hooks.onRequest = (path) => path === `/contents/${RUN_METADATA_SCHEMA_PATH}`
+      ? Response.json({ message: 'SECRET https://github.com/octo/widgets' }, { status: 503 }) : undefined;
+    for (let poll = 0; poll < 3; poll += 1) await sync.pollBranches();
+    expect(warnings().map(({ severityText, attributes }) => ({ severityText, attributes }))).toEqual([
+      { severityText: 'WARN', attributes: { 'connection.id': 'conn-1', 'reason.code': 'PROVIDER_ERROR' } },
+    ]);
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+
+    const next = github.push({});
+    branches.advanceHead('conn-1', { commitSha: next });
+    branches.markHydrated('conn-1', next);
+    await sync.pollBranches();
+    await sync.pollBranches();
+    expect(warnings()).toHaveLength(2);
+
+    github.hooks.onRequest = undefined;
+    await sync.pollBranches();
+    expect(metadata.pendingCount('conn-1')).toBe(1);
+    await sync.flushDueOutbox();
+    expect(github.commits.size).toBe(published + 2);
+    expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+    expect(warnings()).toHaveLength(2);
+  } finally {
+    logs.disable();
+  }
+});
+
 it('queues no format upgrade for a current, drifted, held, unhydrated or empty branch', async () => {
   const { branches, metadata, sync, start, github, head } = await upgradeFixture();
   await sync.pollBranches();

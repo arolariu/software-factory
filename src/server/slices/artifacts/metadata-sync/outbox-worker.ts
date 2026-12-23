@@ -98,11 +98,25 @@ export function createMetadataOutboxWorker(deps: {
 
   // The last head of each branch known to be in the current format, or whose upgrade was queued. It is checked once.
   const checkedFormatHeads = new Map<string, string>();
+  // Every poll repeats a failed check, so only the first failure at a head is logged.
+  const warnedFormatHeads = new Map<string, string>();
 
   async function upgradeOutdatedFormat(requester: Requester, connectionId: string): Promise<void> {
     const head = settledHead(branches, connectionId, requester.id);
     if (!head || checkedFormatHeads.get(connectionId) === head) return;
-    const outdated = await artifacts.isFormatOutdated(requester, connectionId, head);
+    let outdated: boolean;
+    try {
+      outdated = await artifacts.isFormatOutdated(requester, connectionId, head);
+    } catch (error) {
+      if (warnedFormatHeads.get(connectionId) !== head) {
+        warnedFormatHeads.set(connectionId, head);
+        logEvent('warn', 'ARTIFACT_FORMAT_CHECK_FAILED', {
+          'connection.id': connectionId,
+          'reason.code': error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR',
+        });
+      }
+      throw error;
+    }
     if (settledHead(branches, connectionId, requester.id) !== head) return;
     if (outdated) deps.enqueueFormatUpgrade(connectionId, requester.id);
     checkedFormatHeads.set(connectionId, head);
