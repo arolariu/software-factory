@@ -144,7 +144,7 @@ catch a hang, not to measure speed. Files that mostly run Git and the type
 check allow five minutes per test, and the Classic Git and brainstorming E2E
 tests set 150 seconds. Portal tests load [Selawik](src/web/shell/test-fonts.test-helper.ts) in
 place of Segoe UI, so ordinary text wraps the same on every machine. Monospace
-text and symbols such as ≥ still use the machine's own fonts. Their
+text and symbols such as ≥ still use the machine's own fonts. In portal tests,
 `page.viewport()` also [waits two frames](src/web/shell/test-resize.test-helper.ts),
 so layouts that measure their own width have settled.
 
