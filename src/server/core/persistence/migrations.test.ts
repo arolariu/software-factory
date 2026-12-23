@@ -319,18 +319,26 @@ it('v56 gives rounds saved before checkpoints one, and leaves every other board 
   const board = db.prepare(`INSERT INTO issue_brainstorms (id,owner_id,connection_id,generation,provider,repository_id,account_id,
     title,seed,roster,state,sequence,guidance_sequence,round,remaining,version,problem,updated_at)
     VALUES (?,'o','c',1,'github','r','a','Orders','{}','[{},{},{}]',?,30,10,?,0,4,'DRAFT_TIMEOUT',1)`);
-  const propose = (id: string, posts: [sequence: number, peer: number][]) => {
-    for (const post of posts) db.prepare("INSERT INTO issue_brainstorm_posts VALUES (?,?,2,?,4,'proposal','Proposal',1)").run(id, ...post);
+  const propose = (id: string, posts: [sequence: number, peer: number][], round = 2) => {
+    const post = db.prepare("INSERT INTO issue_brainstorm_posts VALUES (?,?,?,?,4,'proposal','Proposal',1)");
+    for (const [sequence, peer] of posts) post.run(id, sequence, round, peer);
   };
   try {
     const full: [number, number][] = [[11, 1], [12, 2], [13, 3]];
     for (const [id, state] of [['a', 'paused'], ['b', 'discussing'], ['c', 'paused'], ['d', 'discussing'], ['checkpoint', 'paused'],
-      ['drafted', 'paused'], ['archived', 'archived'], ['ready', 'ready'], ['published', 'published']] as const) board.run(id, state, 2);
+      ['drafted', 'paused'], ['guided', 'paused'], ['guided-live', 'discussing'], ['archived', 'archived'], ['ready', 'ready'], ['published', 'published']] as const) board.run(id, state, 2);
     board.run('unstarted', 'paused', 0);
+    board.run('first', 'paused', 1);
+    propose('first', full, 1);
     for (const id of ['a', 'b', 'checkpoint', 'drafted', 'archived', 'ready', 'published']) propose(id, full);
-    // Peer 1 answered before the latest guidance and peer 2 answered twice.
-    propose('c', [[9, 1], [11, 2], [12, 2], [13, 3]]);
-    db.exec(`INSERT INTO issue_brainstorm_posts VALUES ('d',11,1,1,3,'proposal','Earlier round',1);
+    // Three answers, but peer 2 gave two of them.
+    propose('c', [[11, 2], [12, 2], [13, 3]]);
+    for (const id of ['guided', 'guided-live']) propose(id, [[7, 1], [8, 2], [9, 3]]);
+    // Guidance is stored in the round it replaces, so it supersedes only the last two boards' current round.
+    db.exec(`INSERT INTO issue_brainstorm_posts VALUES ('d',11,1,1,3,'proposal','Earlier round',1),
+        ('a',1,0,NULL,NULL,'idea','Orders',1), ('first',1,0,NULL,NULL,'idea','Orders',1),
+        ('a',10,1,NULL,3,'guidance','All pages',1), ('first',10,0,NULL,NULL,'guidance','All pages',1),
+        ('guided',10,2,NULL,4,'guidance','All pages',1), ('guided-live',10,2,NULL,4,'guidance','All pages',1);
       INSERT INTO issue_brainstorm_versions VALUES ('drafted',4,2,10,'{}','digest'), ('a',4,1,1,'{}','digest');
       INSERT INTO issue_brainstorm_rounds VALUES ('checkpoint',2,10,3,'source',2,'propose',1), ('a',1,1,3,'source',1,'complete',0);
       INSERT INTO issue_brainstorm_steps VALUES ('checkpoint',2,'propose',1,'submitted',0,NULL,11);`);
@@ -343,15 +351,18 @@ it('v56 gives rounds saved before checkpoints one, and leaves every other board 
     const added = { round: 2, guidance_sequence: 10, base_version: 4, context_digest: '', attempt: 1, corrections: 0 };
     const upgraded = db.prepare("SELECT * FROM issue_brainstorm_rounds WHERE context_digest='' ORDER BY board_id").all();
     expect(upgraded).toEqual([
-      { ...added, board_id: 'a', stage: 'verdict' }, { ...added, board_id: 'b', stage: 'verdict' },
-      { ...added, board_id: 'c', stage: 'propose' }, { ...added, board_id: 'd', stage: 'propose' },
+      { ...added, board_id: 'a', stage: 'verdict' }, { ...added, board_id: 'archived', stage: 'verdict' },
+      { ...added, board_id: 'b', stage: 'verdict' }, { ...added, board_id: 'c', stage: 'propose' },
+      { ...added, board_id: 'd', stage: 'propose' }, { ...added, board_id: 'first', round: 1, stage: 'verdict' },
     ]);
     expect(db.prepare("SELECT * FROM issue_brainstorm_rounds WHERE context_digest<>''").all()).toEqual(rounds);
     expect(db.prepare(`SELECT board_id || ':' || stage || ':' || peer || ':' || status || ':' || post_sequence
       FROM issue_brainstorm_steps ORDER BY board_id,peer`).pluck().all()).toEqual([
       ...full.map(([sequence, peer]) => `a:propose:${peer}:submitted:${sequence}`),
+      ...full.map(([sequence, peer]) => `archived:propose:${peer}:submitted:${sequence}`),
       ...full.map(([sequence, peer]) => `b:propose:${peer}:submitted:${sequence}`),
       'c:propose:2:submitted:12', 'c:propose:3:submitted:13', 'checkpoint:propose:1:submitted:11',
+      ...full.map(([sequence, peer]) => `first:propose:${peer}:submitted:${sequence}`),
     ]);
     expect(db.pragma('foreign_key_check')).toEqual([]);
   } finally { db.close(); }
@@ -385,6 +396,7 @@ it('v56 turns each sign-in claim into its portal identity without moving or addi
     ]);
     expect(contents(db, kept)).toEqual(others);
     expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='legacy_portal_claims'").get()).toBeUndefined();
+    expect(db.pragma('foreign_key_check')).toEqual([]);
     expect(hasCurrentSchema(db)).toBe(true);
   } finally { db.close(); }
 });
@@ -427,7 +439,8 @@ it('restores a v52 backup without turning saved proposals or draft votes into id
     expect(db.pragma('user_version', { simple: true })).toBe(52);
     migrate(db);
     expect(hasCurrentSchema(db)).toBe(true);
-    expect(db.prepare('SELECT board_id, stage FROM issue_brainstorm_rounds').all()).toEqual([{ board_id: 'paused', stage: 'verdict' }]);
+    expect(db.prepare('SELECT board_id, stage FROM issue_brainstorm_rounds ORDER BY board_id').all())
+      .toEqual([{ board_id: 'archived', stage: 'propose' }, { board_id: 'paused', stage: 'verdict' }]);
     expect(db.prepare('SELECT DISTINCT stage, status FROM issue_brainstorm_steps').all()).toEqual([{ stage: 'propose', status: 'submitted' }]);
     expect(db.prepare('SELECT count(*) FROM issue_brainstorms WHERE display_name IS NULL').pluck().get()).toBe(5);
     expect(db.prepare('SELECT count(*) FROM issue_brainstorm_posts').pluck().get()).toBe(5);

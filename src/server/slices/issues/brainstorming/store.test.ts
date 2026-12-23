@@ -129,7 +129,11 @@ it('prices one fresh correction per retried writer answer without resetting the 
   expect(store.record(key, { ...progress, status: 'correcting' })).toBe(false);
 });
 
-function upgraded(peers: readonly number[], pause = true) {
+type Store = ReturnType<typeof createBrainstormStore>;
+const send = (store: Store, id: string, input: { action: 'archive' | 'resume' | 'continue' } | { action: 'post'; text: string }) =>
+  store.command(binding, id, { ...input, requestId: input.action, expectedSequence: store.read(binding, id).sequence });
+
+function upgraded(peers: readonly number[], { pause = true, then }: { pause?: boolean; then?: (store: Store, id: string) => void } = {}) {
   const db = openTestDbAtVersion(55);
   onTestFinished(() => { db.close(); });
   const before = createBrainstormStore(db);
@@ -137,6 +141,7 @@ function upgraded(peers: readonly number[], pause = true) {
   const key = before.beginRound(binding, id)!;
   for (const peer of peers) before.record(key, { kind: 'proposal', peer, text: 'Agree on v2' });
   if (pause) before.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  then?.(before, id);
   migrate(db);
   const store = createBrainstormStore(db);
   return { store, id, key, read: () => store.read(binding, id) };
@@ -172,7 +177,7 @@ it('keeps saved proposals and asks for a fresh context review after an upgrade, 
 });
 
 it('collects only the missing proposal for an upgraded round that restarted before it was complete', () => {
-  const { store, id, key, read } = upgraded([1], false);
+  const { store, id, key, read } = upgraded([1], { pause: false });
   store.recoverInterrupted();
   expect(read()).toMatchObject({ state: 'paused', problem: 'DRAFT_CANCELLED', recovery: 'review_saved',
     progress: { stage: 'propose', proposals: 1 }, roster: [{ usageIncomplete: true }, { usageIncomplete: false }] });
@@ -187,12 +192,37 @@ it('collects only the missing proposal for an upgraded round that restarted befo
   expect(read().progress).toMatchObject({ stage: 'verdict', proposals: 2, verdicts: 0 });
 });
 
+it('keeps an archived discussion archived, then offers its saved proposals after Resume', () => {
+  const { store, id, read } = upgraded([1, 2], { then: (before, board) => send(before, board, { action: 'archive' }) });
+  const saved = read();
+  expect(saved.state).toBe('archived');
+  expect(saved.recovery).toBeUndefined();
+  send(store, id, { action: 'resume' });
+  expect(read()).toMatchObject({ state: 'paused', recovery: 'review_saved' });
+  const context = { digest: 'refreshed', verified: true };
+  const plan = store.preview(binding, id, context);
+  expect(plan).toMatchObject({ action: 'review_saved', stage: 'verdict', context: 'unknown', normal: 3 });
+  store.command(binding, id, { requestId: 'review', action: 'review_saved', expectedSequence: read().sequence,
+    planId: plan.planId, attempt: plan.attempt }, context);
+  expect(read()).toMatchObject({ state: 'discussing', posts: saved.posts, progress: { stage: 'verdict', proposals: 2, verdicts: 0 } });
+});
+
+it.each([true, false])('treats a round that received guidance before the upgrade as finished (paused: %s)', pause => {
+  const { store, id, read } = upgraded([1, 2], { pause, then: (before, board) => send(before, board, { action: 'post', text: 'All pages' }) });
+  store.recoverInterrupted();
+  expect(read()).toMatchObject({ state: 'paused', round: 1, decisionBasis: 'draft' });
+  expect(read().recovery).toBeUndefined();
+  expect(read().progress).toBeUndefined();
+  send(store, id, { action: 'continue' });
+  expect(store.beginRound(binding, id, 'context')).toMatchObject({ round: 2, attempt: 1 });
+});
+
 it('still starts a fresh round when the owner continues or redirects an upgraded board', () => {
   const { store, id, read } = upgraded([1, 2]);
-  store.command(binding, id, { action: 'post', text: 'All pages', requestId: 'steer', expectedSequence: read().sequence });
+  send(store, id, { action: 'post', text: 'All pages' });
   expect(read()).toMatchObject({ state: 'paused', decisionBasis: 'draft' });
   expect(read().recovery).toBeUndefined();
-  store.command(binding, id, { action: 'continue', requestId: 'continue', expectedSequence: read().sequence });
+  send(store, id, { action: 'continue' });
   expect(store.beginRound(binding, id, 'context')).toMatchObject({ round: 2, attempt: 1 });
   expect(read().progress).toMatchObject({ stage: 'propose', proposals: 0 });
 });

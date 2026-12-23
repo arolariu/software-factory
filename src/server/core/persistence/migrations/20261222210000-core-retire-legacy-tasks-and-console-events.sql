@@ -15,12 +15,15 @@ UPDATE repository_rows SET payload = json_remove(payload, '$.taskId') WHERE sour
 UPDATE repository_issue_updates SET result_json = json_remove(result_json, '$.issue.taskId') WHERE result_json IS NOT NULL;
 
 -- Give unfinished brainstorm rounds from before checkpoints the checkpoint they lack. An empty
--- digest matches no repository context, so recovery asks the owner to review it again.
+-- digest matches no repository context, so recovery asks the owner to review it again. A round
+-- that holds guidance was replaced by it, so only a new round can follow.
 INSERT INTO issue_brainstorm_rounds (board_id, round, guidance_sequence, base_version, context_digest, stage)
   SELECT b.id, b.round, b.guidance_sequence, b.version, '', 'propose' FROM issue_brainstorms b
-  WHERE b.state IN ('paused', 'discussing') AND b.round > 0
+  WHERE b.state IN ('paused', 'discussing', 'archived') AND b.round > 0
     AND NOT EXISTS (SELECT 1 FROM issue_brainstorm_rounds r WHERE r.board_id = b.id AND r.round = b.round)
-    AND NOT EXISTS (SELECT 1 FROM issue_brainstorm_versions v WHERE v.board_id = b.id AND v.round = b.round);
+    AND NOT EXISTS (SELECT 1 FROM issue_brainstorm_versions v WHERE v.board_id = b.id AND v.round = b.round)
+    AND NOT EXISTS (SELECT 1 FROM issue_brainstorm_posts p
+      WHERE p.board_id = b.id AND p.round = b.round AND p.kind = 'guidance');
 INSERT INTO issue_brainstorm_steps (board_id, round, stage, peer, status, post_sequence)
   SELECT r.board_id, r.round, 'propose', p.peer, 'submitted', max(p.sequence)
   FROM issue_brainstorm_rounds r JOIN issue_brainstorms b ON b.id = r.board_id
