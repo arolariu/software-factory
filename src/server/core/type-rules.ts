@@ -54,6 +54,8 @@ interface Project {
 
 const EXCEPTIONS_FILE = 'src/server/core/type-rules.exceptions.ts';
 const OR_EXCEPTION = `or add an exception with a reason to ${EXCEPTIONS_FILE}`;
+const MOVE_TO_SHARED = 'Server and portal code cannot import each other: move the type to schemas.ts of its slice under src/shared/slices/ ' +
+  '(constants.ts for a set of values) and import it from there on both sides';
 const MIN_SHAPE_FIELDS = 3;
 const REPOSITORY_ROOT = resolve(import.meta.dirname, '../../..');
 
@@ -78,6 +80,12 @@ function locate(project: Project, node: ts.Node): string {
   const file = node.getSourceFile();
   const line = file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
   return `${toDisplayPath(project.rootDir, file.fileName)}:${line}`;
+}
+
+/** Whether the types are in server and portal code, and none is in shared code, which both can import. */
+function needsSharedHome(project: Project, types: readonly ExportedType[]): boolean {
+  const layers = new Set(types.map(({ declaration }) => toDisplayPath(project.rootDir, declaration.getSourceFile().fileName).split('/')[1]));
+  return layers.has('server') && layers.has('web') && !layers.has('shared');
 }
 
 function resolveAlias(checker: ts.TypeChecker, symbol: ts.Symbol): ts.Symbol {
@@ -223,11 +231,12 @@ function findDuplicateNames(project: Project): TypeViolation[] {
   const byName = Map.groupBy(project.types.values(), (type) => type.name);
   return [...byName].flatMap(([name, types]) => {
     const locations = types.map((type) => locate(project, type.declaration));
+    const fix = needsSharedHome(project, types) ? MOVE_TO_SHARED : 'Keep one and import it';
     return types.slice(1).map((): TypeViolation => ({
       rule: 'duplicate-name',
       subject: name,
       locations,
-      message: `${types.length} files export a type named \`${name}\`. Keep one and import it, rename the one that means something else, ${OR_EXCEPTION}.`,
+      message: `${types.length} files export a type named \`${name}\`. ${fix}, rename the one that means something else, ${OR_EXCEPTION}.`,
     }));
   });
 }
@@ -339,11 +348,14 @@ function findDuplicateShapes(project: Project, renamed: ReadonlySet<ts.Symbol>):
         if (a.derived && b.derived) continue;
         if (!checker.isTypeAssignableTo(a.type, b.type) || !checker.isTypeAssignableTo(b.type, a.type)) continue;
         const [keep, copy] = b.derived ? [b.exported, a.exported] : [a.exported, b.exported];
+        const fix = needsSharedHome(project, [keep, copy])
+          ? MOVE_TO_SHARED
+          : `Use \`${keep.name}\` from ${toDisplayPath(project.rootDir, keep.declaration.getSourceFile().fileName)}`;
         violations.push({
           rule: 'duplicate-shape',
           subject: joinNames(keep.name, copy.name),
           locations: [locate(project, keep.declaration), locate(project, copy.declaration)],
-          message: `\`${copy.name}\` has the same fields as \`${keep.name}\`. Use \`${keep.name}\` from ${toDisplayPath(project.rootDir, keep.declaration.getSourceFile().fileName)}, ${OR_EXCEPTION}.`,
+          message: `\`${copy.name}\` has the same fields as \`${keep.name}\`. ${fix}, ${OR_EXCEPTION}.`,
         });
       }
     }

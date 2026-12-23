@@ -9,6 +9,9 @@ import { filesOf, scanTypeViolations, type TypeRuleException, type TypeRuleId, t
 const repoRoot = resolve(import.meta.dirname, '../../..');
 const exceptionsFile = 'src/server/core/type-rules.exceptions.ts';
 
+const sharedAdvice = 'Server and portal code cannot import each other: move the type to schemas.ts of its slice under src/shared/slices/ ' +
+  '(constants.ts for a set of values) and import it from there on both sides';
+
 // Scans parse the TypeScript libraries, which is slow with coverage and other test files running.
 vi.setConfig({ testTimeout: 300_000 });
 
@@ -65,6 +68,21 @@ describe('scanTypeViolations', () => {
       ]);
     });
 
+    it.each([
+      ['server and portal', ['server', 'web'], true],
+      ['server', ['server', 'server'], false],
+      ['portal', ['web', 'web'], false],
+      ['shared and server', ['shared', 'server'], false],
+      ['shared, server and portal', ['shared', 'server', 'web'], false],
+    ])('names the place for a type exported twice by %s code', (_name, layers, shared) => {
+      const files = Object.fromEntries(layers.map((layer, index) => [`src/${layer}/${index}.ts`, 'export type Thing = string;\n']));
+      const [violation] = scan(files).filter(({ rule }) => rule === 'duplicate-name');
+
+      expect(violation!.message).toContain(shared
+        ? `2 files export a type named \`Thing\`. ${sharedAdvice}, rename the one that means something else, or add an exception with a reason to ${exceptionsFile}.`
+        : `${layers.length} files export a type named \`Thing\`. Keep one and import it, rename the one that means something else, or add an exception with a reason to ${exceptionsFile}.`);
+    });
+
     it('allows private types with the same name and re-exports of one type', () => {
       expect(scan({
         'src/server/a.ts': 'interface Row { a: string }\nexport const a: Row = { a: "" };\nexport type Thing = string;\n',
@@ -119,6 +137,22 @@ describe('scanTypeViolations', () => {
         'src/server/b.ts': `export type B ${union}`,
         ...using({ A: 'a', B: 'b' }),
       }))).toEqual(['duplicate-shape: A = B']);
+    });
+
+    it.each([
+      ['server', 'web', true],
+      ['web', 'web', false],
+      ['shared', 'web', false],
+      ['server', 'shared', false],
+    ])('names the place for a copy in src/%s and src/%s', (first, second, shared) => {
+      const fields = '{ a: string; b: number; c: boolean }';
+      const [violation] = scan({
+        [`src/${first}/a.ts`]: `export interface A ${fields}`, [`src/${second}/b.ts`]: `export interface B ${fields}`,
+      }).filter(({ rule }) => rule === 'duplicate-shape');
+
+      expect(violation!.message).toBe(`\`B\` has the same fields as \`A\`. ${
+        shared ? sharedAdvice : `Use \`A\` from src/${first}/a.ts`
+      }, or add an exception with a reason to ${exceptionsFile}.`);
     });
 
     it('recommends the type that is derived from a schema', () => {
