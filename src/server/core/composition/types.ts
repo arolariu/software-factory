@@ -37,12 +37,6 @@ import type {
 } from '../../slices/settings/module.js';
 import type { SkillGenerator, SkillStore } from '../../slices/skills/module.js';
 
-/** File paths required to open legacy file-configured identity mode in integration tests. */
-export interface IdentityFiles {
-  readonly configFile: string;
-  readonly keyFile: string;
-}
-
 /** Discriminated union of legacy gated external effects checked before reserving work. */
 export type GatedEffect =
   | { readonly kind: 'remove'; readonly connectionId: string }

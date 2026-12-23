@@ -314,6 +314,81 @@ it('stops a v53 upgrade at v55 with the unsettled effect kept, where the v53 bui
   } finally { db.close(); }
 });
 
+it('v56 gives rounds saved before checkpoints one, and leaves every other board alone', () => {
+  const db = migrated(55);
+  const board = db.prepare(`INSERT INTO issue_brainstorms (id,owner_id,connection_id,generation,provider,repository_id,account_id,
+    title,seed,roster,state,sequence,guidance_sequence,round,remaining,version,problem,updated_at)
+    VALUES (?,'o','c',1,'github','r','a','Orders','{}','[{},{},{}]',?,30,10,?,0,4,'DRAFT_TIMEOUT',1)`);
+  const propose = (id: string, posts: [sequence: number, peer: number][]) => {
+    for (const post of posts) db.prepare("INSERT INTO issue_brainstorm_posts VALUES (?,?,2,?,4,'proposal','Proposal',1)").run(id, ...post);
+  };
+  try {
+    const full: [number, number][] = [[11, 1], [12, 2], [13, 3]];
+    for (const [id, state] of [['a', 'paused'], ['b', 'discussing'], ['c', 'paused'], ['d', 'discussing'], ['checkpoint', 'paused'],
+      ['drafted', 'paused'], ['archived', 'archived'], ['ready', 'ready'], ['published', 'published']] as const) board.run(id, state, 2);
+    board.run('unstarted', 'paused', 0);
+    for (const id of ['a', 'b', 'checkpoint', 'drafted', 'archived', 'ready', 'published']) propose(id, full);
+    // Peer 1 answered before the latest guidance and peer 2 answered twice.
+    propose('c', [[9, 1], [11, 2], [12, 2], [13, 3]]);
+    db.exec(`INSERT INTO issue_brainstorm_posts VALUES ('d',11,1,1,3,'proposal','Earlier round',1);
+      INSERT INTO issue_brainstorm_versions VALUES ('drafted',4,2,10,'{}','digest'), ('a',4,1,1,'{}','digest');
+      INSERT INTO issue_brainstorm_rounds VALUES ('checkpoint',2,10,3,'source',2,'propose',1), ('a',1,1,3,'source',1,'complete',0);
+      INSERT INTO issue_brainstorm_steps VALUES ('checkpoint',2,'propose',1,'submitted',0,NULL,11);`);
+    const kept = ['issue_brainstorms', 'issue_brainstorm_posts', 'issue_brainstorm_versions', 'issue_brainstorm_votes',
+      'issue_brainstorm_requests', 'issue_brainstorm_publications'];
+    const before = contents(db, kept);
+    const rounds = db.prepare('SELECT * FROM issue_brainstorm_rounds').all();
+    migrate(db);
+    expect(contents(db, kept)).toEqual(before);
+    const added = { round: 2, guidance_sequence: 10, base_version: 4, context_digest: '', attempt: 1, corrections: 0 };
+    const upgraded = db.prepare("SELECT * FROM issue_brainstorm_rounds WHERE context_digest='' ORDER BY board_id").all();
+    expect(upgraded).toEqual([
+      { ...added, board_id: 'a', stage: 'verdict' }, { ...added, board_id: 'b', stage: 'verdict' },
+      { ...added, board_id: 'c', stage: 'propose' }, { ...added, board_id: 'd', stage: 'propose' },
+    ]);
+    expect(db.prepare("SELECT * FROM issue_brainstorm_rounds WHERE context_digest<>''").all()).toEqual(rounds);
+    expect(db.prepare(`SELECT board_id || ':' || stage || ':' || peer || ':' || status || ':' || post_sequence
+      FROM issue_brainstorm_steps ORDER BY board_id,peer`).pluck().all()).toEqual([
+      ...full.map(([sequence, peer]) => `a:propose:${peer}:submitted:${sequence}`),
+      ...full.map(([sequence, peer]) => `b:propose:${peer}:submitted:${sequence}`),
+      'c:propose:2:submitted:12', 'c:propose:3:submitted:13', 'checkpoint:propose:1:submitted:11',
+    ]);
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+  } finally { db.close(); }
+});
+
+it('v56 turns each sign-in claim into its portal identity without moving or adding an owner', () => {
+  const db = migrated(55);
+  try {
+    db.exec(`
+      INSERT INTO users VALUES ('ada'), ('bob'), ('cy'), ('dee'), ('eve');
+      INSERT INTO identities (id,user_id,provider,issuer,subject,display_name,avatar_url,login) VALUES
+        ('1','ada','github','github.com','42','Ada','https://example.org/a.png','ada'),
+        ('2','bob','github','tenant.ghe.com','42','',NULL,NULL),
+        ('3','cy','github','github.com','43','Cy',NULL,'cy'), ('4','dee','github','portal:github.com','43','Dee',NULL,'dee'),
+        ('5','eve','github','github.com','44','Eve',NULL,'eve');
+      INSERT INTO legacy_portal_claims VALUES ('1'), ('2'), ('3');
+    `);
+    const identities = db.prepare('SELECT * FROM identities ORDER BY rowid');
+    const before = identities.all();
+    const kept = ['users', 'management_owner', 'delegated_grants', 'portal_sessions'];
+    const others = contents(db, kept);
+    migrate(db);
+    const uuid = expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    const after = identities.all();
+    expect(after).toEqual([
+      ...before,
+      { id: uuid, user_id: 'ada', provider: 'github', issuer: 'portal:github.com', subject: '42',
+        display_name: 'Ada', avatar_url: 'https://example.org/a.png', login: 'ada' },
+      { id: uuid, user_id: 'bob', provider: 'github', issuer: 'portal:tenant.ghe.com', subject: '42',
+        display_name: '', avatar_url: null, login: null },
+    ]);
+    expect(contents(db, kept)).toEqual(others);
+    expect(db.prepare("SELECT 1 FROM sqlite_schema WHERE name='legacy_portal_claims'").get()).toBeUndefined();
+    expect(hasCurrentSchema(db)).toBe(true);
+  } finally { db.close(); }
+});
+
 it('rejects migration gaps and downgrades without overwriting the existing version', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factory-migration-'));
   const db = openDatabase(join(directory, 'data.sqlite'));
@@ -352,7 +427,8 @@ it('restores a v52 backup without turning saved proposals or draft votes into id
     expect(db.pragma('user_version', { simple: true })).toBe(52);
     migrate(db);
     expect(hasCurrentSchema(db)).toBe(true);
-    expect(db.prepare('SELECT count(*) FROM issue_brainstorm_rounds').pluck().get()).toBe(0);
+    expect(db.prepare('SELECT board_id, stage FROM issue_brainstorm_rounds').all()).toEqual([{ board_id: 'paused', stage: 'verdict' }]);
+    expect(db.prepare('SELECT DISTINCT stage, status FROM issue_brainstorm_steps').all()).toEqual([{ stage: 'propose', status: 'submitted' }]);
     expect(db.prepare('SELECT count(*) FROM issue_brainstorms WHERE display_name IS NULL').pluck().get()).toBe(5);
     expect(db.prepare('SELECT count(*) FROM issue_brainstorm_posts').pluck().get()).toBe(5);
     expect(db.prepare('SELECT count(*) FROM issue_brainstorm_votes').pluck().get()).toBe(5);

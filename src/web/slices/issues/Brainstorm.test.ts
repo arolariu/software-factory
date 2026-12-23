@@ -1484,31 +1484,44 @@ it('distinguishes proposals, a correcting reviewer, writing and a saved provisio
   expect(writes).toHaveLength(0);
 });
 
-it('explains why an incomplete earlier proposal set needs a new round instead of a retry', async () => {
+it('reviews the remaining steps of an upgraded round without claiming that every agent proposed', async () => {
   const { control, detail, writes } = await open();
   control.state = 'paused';
-  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({
-    ...detail(), decisionBasis: 'draft', problem: 'DRAFT_TIMEOUT', votes: [], current: detail().previous, previous: null,
-  }) : undefined;
+  control.respond = url => {
+    if (url.endsWith('/recovery')) return Response.json({
+      action: 'review_saved', attempt: 1, stage: 'propose', planId: 'missing', peers: [2], context: 'unknown', normal: 4, maximum: 7,
+    });
+    if (url.includes('/brainstorms/board?')) return Response.json({
+      ...detail(), decisionBasis: 'idea', recovery: 'review_saved', problem: 'DRAFT_TIMEOUT', votes: [], current: detail().previous, previous: null,
+      progress: { stage: 'propose', attempt: 1, writer: 2, corrections: 0, proposals: 1, verdicts: 0,
+        steps: [{ peer: 1, status: 'submitted', problem: null }, { peer: 2, status: 'queued', problem: null }] },
+    });
+    return undefined;
+  };
   await button('Brainstorms').click();
   await button('Export orders').click();
-  await expect.element(page.getByRole('alert')).toMatchTextContent(/one proposal per agent.*Continue one round/i);
-  await expect.element(button('Continue one round')).toBeEnabled();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/1 of 2 proposals saved.*context cannot be verified/);
   await expect.element(button('Review saved proposals')).not.toBeInTheDocument();
-  expect(writes).toHaveLength(0);
+  await button('Review remaining steps').click();
+  await expect.element(page.getByText(/4 model turns.*up to 7/)).toMatchTextContent(/Agents: 2\./);
+  expect(writes.some(w => w.input['action'])).toBe(false);
+  await button('Confirm review').click();
+  await vi.waitFor(() => expect(writes.at(-1)?.input).toMatchObject({ action: 'review_saved', attempt: 1, planId: 'missing' }));
 });
 
-it('offers six turns, not approval, for a legacy v1 with five saved proposals mentioning agreement on v2', async () => {
+it('offers six turns, not approval, for an upgraded v1 with five saved proposals mentioning agreement on v2', async () => {
   const { control, detail, writes } = await open();
   control.state = 'paused';
   control.sequence = 6;
   const peers = [1, 2, 3, 4, 5];
   control.respond = url => {
     if (url.endsWith('/recovery')) return Response.json({
-      action: 'review_saved', attempt: 0, stage: 'verdict', planId: 'fresh', peers, context: 'unknown', normal: 6, maximum: 9,
+      action: 'review_saved', attempt: 1, stage: 'verdict', planId: 'fresh', peers, context: 'unknown', normal: 6, maximum: 9,
     });
     if (url.includes('/brainstorms/board?')) return Response.json({
-      ...detail(), recovery: 'review_saved', problem: 'DRAFT_TIMEOUT', current: detail().previous, previous: null, votes: [],
+      ...detail(), decisionBasis: 'idea', recovery: 'review_saved', problem: 'DRAFT_TIMEOUT', current: detail().previous, previous: null, votes: [],
+      progress: { stage: 'verdict', attempt: 1, writer: 2, corrections: 0, proposals: 5, verdicts: 0,
+        steps: peers.map(peer => ({ peer, status: 'queued', problem: null })) },
       roster: peers.map(peer => ({ ...detail().roster[0], peer })),
       posts: [detail().posts[0], ...peers.map(peer => ({ ...detail().posts[1], sequence: peer + 1, peer, text: 'Agree on v2' }))],
     });
@@ -1516,7 +1529,7 @@ it('offers six turns, not approval, for a legacy v1 with five saved proposals me
   };
   await button('Brainstorms').click();
   await button('Export orders').click();
-  await expect.element(page.getByRole('alert')).toMatchTextContent(/5 proposals saved.*No idea verdicts/);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/5 of 5 proposals saved.*No idea verdicts/);
   await expect.element(page.getByText('0 of 5 agree')).toBeVisible();
   await button('Review saved proposals').click();
   await expect.element(page.getByText(/6 model turns.*up to 9/)).toBeVisible();
@@ -1527,7 +1540,7 @@ it('offers six turns, not approval, for a legacy v1 with five saved proposals me
   expect(writes.some(w => w.input['action'])).toBe(false);
   await button('Review saved proposals').click();
   await button('Confirm review').click();
-  await vi.waitFor(() => expect(writes.at(-1)?.input).toMatchObject({ action: 'review_saved', attempt: 0, expectedSequence: 6 }));
+  await vi.waitFor(() => expect(writes.at(-1)?.input).toMatchObject({ action: 'review_saved', attempt: 1, expectedSequence: 6 }));
 });
 
 it('reuses the priced group retry after a lost acknowledgement without authorizing another round', async () => {

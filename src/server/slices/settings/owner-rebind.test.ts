@@ -138,20 +138,16 @@ it.each([
   } finally { vi.unstubAllGlobals(); f.close(); }
 });
 
-it('rejects rebind from the CLI with legacy config or without a terminal', async () => {
+it('ignores a retired identity file when rebinding from the CLI, but requires a terminal', async () => {
   const exitCode = process.exitCode;
   const exporter = new InMemoryLogRecordExporter();
   logs.disable();
   logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   const argv = ['node', 'factory', 'rebind-github-app'];
   try {
-    await runCli({ FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, argv);
-    expect(exporter.getFinishedLogRecords().at(-1)).toMatchObject({
-      severityText: 'ERROR',
-      body: 'OPERATION_FAILED',
-      attributes: expect.objectContaining({ 'error.code': 'LEGACY_IDENTITY_UNSUPPORTED' }),
-    });
-    await runCli({}, argv);
+    await runCli({ FACTORY_IDENTITY_CONFIG_FILE: 'private-identity.json' }, argv);
+    const warnings = exporter.getFinishedLogRecords().filter((record) => record.body === 'LEGACY_IDENTITY_IGNORED');
+    expect(warnings).toEqual([expect.objectContaining({ severityText: 'WARN', attributes: {} })]);
     expect(exporter.getFinishedLogRecords().at(-1)).toMatchObject({
       severityText: 'ERROR',
       body: 'OPERATION_FAILED',

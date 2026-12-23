@@ -23,6 +23,7 @@ import { InstanceLockError, lockDataDirectory } from './core/persistence/instanc
 import { hasCurrentSchema, isBlockedUpgrade, migrate, schemaVersion } from './core/persistence/migrations.js';
 import { openDatabase } from './core/persistence/open.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
+import { logEvent } from './core/telemetry/logger.js';
 import type { BackendTelemetry } from './core/telemetry/sdk.js';
 import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
 import {
@@ -31,14 +32,12 @@ import {
   CredentialRestoreError,
   inspectCatalogWithSdk,
 } from './slices/identity/module.js';
-import { openIdentityPortal, type IdentityFiles } from './core/composition/portal.js';
 import {
   openManagementRuntime,
   type ManagementOptions,
 } from './core/composition/management-runtime.js';
 import {
   createFactoryInstanceStore,
-  createSetupStore,
   issueOperatorCode,
   ManagementVaultError,
   OwnerAppError,
@@ -57,7 +56,6 @@ interface StartupOptions {
   container?: boolean;
   loopback?: boolean;
   logger?: boolean;
-  identity?: IdentityFiles;
   management?: ManagementOptions;
   desktop?: { channelToken: string; requestVaultKey?: () => Promise<void> };
   telemetry?: BackendTelemetry;
@@ -78,16 +76,11 @@ const invalidPort = 'PORT must be a valid TCP port.';
 const invalidDataDirectory = 'Factory data path must be a directory.';
 const invalidContainerDataMount = 'The container requires a private, writable mount at /data on ext4, XFS, Btrfs, or ZFS.';
 const invalidDatabaseSchema = 'The database is missing required schema objects.';
-const conflictingIdentityMode = 'Configure either management mode or legacy identity, not both.';
-const claimedLegacyIdentityUnsupported = 'A claimed management instance cannot use legacy identity.';
 const startupFailureCodes: Readonly<Record<string, string>> = {
   [invalidPort]: 'INVALID_PORT',
   [invalidDataDirectory]: 'INVALID_DATA_DIRECTORY',
   [invalidContainerDataMount]: 'INVALID_CONTAINER_DATA_MOUNT',
   [invalidDatabaseSchema]: 'DATABASE_SCHEMA_INVALID',
-  [conflictingIdentityMode]: 'CONFLICTING_IDENTITY_MODE',
-  [claimedLegacyIdentityUnsupported]: 'CLAIMED_LEGACY_IDENTITY_UNSUPPORTED',
-  'Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.': 'LEGACY_IDENTITY_UNSUPPORTED',
   'Management mode requires a canonical HTTPS public origin.': 'INVALID_PUBLIC_ORIGIN',
   'Setup codes require an interactive operator terminal.': 'SETUP_TERMINAL_REQUIRED',
   'Local repository registration requires a terminal.': 'LOCAL_GIT_TERMINAL_REQUIRED',
@@ -204,7 +197,7 @@ function withSpan<T>(
 export async function startServer(options: StartupOptions) {
   const { port, artifactDir, logger = false } = options;
   const { desktop, management: managed } = options;
-  if (desktop && (port !== 0 || options.container || options.identity ||
+  if (desktop && (port !== 0 || options.container ||
     options.management?.publicOrigin !== desktopOrigin || !options.management.loadVaultKey ||
     !channelPattern.test(desktop.channelToken))) {
     throw new Error('Desktop runtime requires ephemeral loopback, a native channel and a native vault key.');
@@ -223,7 +216,6 @@ export async function startServer(options: StartupOptions) {
   }
 
   let db: ReturnType<typeof openDatabase> | undefined;
-  let auth: ReturnType<typeof openIdentityPortal> | undefined;
   let management: ReturnType<typeof openManagementRuntime> | undefined;
   let draining = false;
 
@@ -265,16 +257,13 @@ export async function startServer(options: StartupOptions) {
       });
       if (!hasCurrentSchema(db)) throw new Error(invalidDatabaseSchema);
       createFactoryInstanceStore(db).get();
-      if (options.management && options.identity) throw new Error(conflictingIdentityMode);
-      if (options.identity && createSetupStore(db).owner()) throw new Error(claimedLegacyIdentityUnsupported);
-      if (desktop?.requestVaultKey || (!managed && !options.identity)) assertCanStartWithoutVault(db);
+      if (desktop?.requestVaultKey || !managed) assertCanStartWithoutVault(db);
       if (desktop?.requestVaultKey) await desktop.requestVaultKey();
       if (managed) management = openManagementRuntime(db, dataDir, {
         ...managed,
         release: build.revision ?? 'development',
       });
-      if (options.identity) auth = openIdentityPortal(db, dataDir, options.identity);
-      const portal = auth?.portal ?? management?.portal;
+      const portal = management?.portal;
       const app = await buildApp({
         db, staticRoot: join(artifactDir, 'web'), build, isDraining: () => draining, logger, telemetry,
         ...(portal && { portal }),
@@ -286,22 +275,17 @@ export async function startServer(options: StartupOptions) {
       const address = await context.with(ROOT_CONTEXT, () =>
         app.listen({ host: desktop || options.loopback ? '127.0.0.1' : '0.0.0.0', port }),
       );
-      context.with(ROOT_CONTEXT, () => {
-        auth?.start();
-        management?.start();
-      });
+      context.with(ROOT_CONTEXT, () => management?.start());
       const close = async () => {
         if (draining) return;
         draining = true;
         await withSpan('server.shutdown', {}, async () => {
           telemetry.sink.closeAllStreams();
-          auth?.stop();
           management?.stop();
           try {
             await app.close();
           } finally {
             try {
-              await auth?.close();
               await management?.close();
             } finally {
               try { opened.close(); } finally { release(); }
@@ -312,7 +296,6 @@ export async function startServer(options: StartupOptions) {
       return { address, close };
     } catch (error) {
       try {
-        await auth?.close();
         await management?.close();
       } finally {
         try { db?.close(); } finally { release(); }
@@ -333,8 +316,9 @@ export async function runCli(
     ? runtimeOptions.telemetry.shutdown()
     : shutdownBackendTelemetry();
   try {
+    // File-based sign-in is retired. The value is a private path, so never log it.
     if (env['FACTORY_IDENTITY_CONFIG_FILE'] !== undefined) {
-      throw new Error('Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.');
+      logEvent('warn', 'LEGACY_IDENTITY_IGNORED');
     }
     const container = args.includes('--container');
     const port = parsePort(env['PORT'] ?? String(DEFAULT_HTTP_PORT));

@@ -25,12 +25,6 @@ export const DEFAULT_MANAGEMENT_RELEASE = 'development';
 /** Polling interval in milliseconds for background GitHub device-flow authorization checks (`1` second). */
 export const AUTHORIZATION_WORKER_INTERVAL_MS = 1_000;
 
-/** Startup error message thrown when legacy file-configured identity JSON is missing or malformed. */
-export const INVALID_IDENTITY_CONFIG_MESSAGE = 'Identity configuration is missing or invalid.';
-
-/** Startup error message thrown when the legacy credential encryption key file cannot be read. */
-export const INVALID_CREDENTIAL_KEY_MESSAGE = 'Credential encryption key is missing or unreadable.';
-
 /** Startup error message thrown when the configured GitHub App Client ID disagrees with `management_owner`. */
 export const OWNER_APP_MISMATCH_MESSAGE =
   'Configured GitHub App does not match the Factory owner. Restore the current Client ID or rebind the owner.';

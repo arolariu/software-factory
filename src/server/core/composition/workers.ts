@@ -40,8 +40,8 @@ export function createPortalWorkerContext(fetcher: typeof fetch = fetch): Portal
 }
 
 /**
- * Resolves the single Factory owner principal (`management_owner`, `legacy_portal_claims`, or
- * unambiguous single-user legacy grant) for background scheduled-job execution.
+ * Resolves the single Factory owner principal (`management_owner`, the only user, or the only
+ * user with an active portal grant) for background scheduled-job execution.
  */
 export function resolvePortalOwnerRequester(db: SQLite.Database): Requester | null {
   if (!db.open) return null;
@@ -57,10 +57,6 @@ export function resolvePortalOwnerRequester(db: SQLite.Database): Requester | nu
     ).get(managed.registration_id, managed.provider, `portal:${managed.host}`, managed.subject);
     return owner ? { id: owner.id } : null;
   }
-  const legacy = db.prepare<[], { id: string }>(
-    'SELECT i.user_id AS id FROM legacy_portal_claims c JOIN identities i ON i.id = c.identity_id ORDER BY c.rowid ASC LIMIT 1',
-  ).get();
-  if (legacy) return { id: legacy.id };
   const users = db.prepare<[], { id: string }>('SELECT id FROM users ORDER BY rowid ASC LIMIT 2').all();
   if (users.length === 1) return { id: users[0]!.id };
   if (users.length > 1) {

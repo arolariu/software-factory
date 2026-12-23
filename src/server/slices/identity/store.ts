@@ -214,20 +214,9 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
     if (current && owner !== null && current.user_id !== owner) {
       throw new ApiFailure('CONNECTION_ACCOUNT_CONFLICT');
     }
-    const legacy =
-      registration.purpose === 'portal' && !current
-        ? db
-            .prepare<[string, string], { id: string; user_id: string }>(`
-      SELECT i.id,i.user_id FROM legacy_portal_claims c JOIN identities i ON i.id=c.identity_id
-      WHERE i.provider='github' AND i.issuer=? AND i.subject=?`)
-            .get(registration.issuer, proof.subject)
-        : undefined;
-    const userId = current?.user_id ?? owner ?? legacy?.user_id ?? randomUUID();
-    if (!current && owner === null && !legacy) {
+    const userId = current?.user_id ?? owner ?? randomUUID();
+    if (!current && owner === null) {
       db.prepare('INSERT INTO users VALUES (?)').run(userId);
-    }
-    if (legacy) {
-      db.prepare('DELETE FROM legacy_portal_claims WHERE identity_id=?').run(legacy.id);
     }
     const id = current?.id ?? randomUUID();
     const login = proof.login?.trim() ? proof.login.trim() : null;

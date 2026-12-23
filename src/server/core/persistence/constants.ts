@@ -16,7 +16,7 @@ export const DEFAULT_ACTIVITY_EVENT_TITLE = 'Activity event';
 /** Ordered list of required tables verified by `hasCurrentSchema`. */
 export const REQUIRED_SCHEMA_TABLES = [
   'users', 'identities', 'repositories', 'repo_connections', 'repo_snapshots',
-  'portal_sessions', 'oauth_intents', 'delegated_grants', 'connection_access', 'copilot_defaults', 'legacy_portal_claims',
+  'portal_sessions', 'oauth_intents', 'delegated_grants', 'connection_access', 'copilot_defaults',
   'repository_sources', 'repository_rows', 'repository_sync',
   'management_owner', 'management_pairing', 'management_claims', 'management_pair_attempts',
   'management_flows', 'management_flow_admission', 'management_settings', 'management_audit', 'factory_instance',

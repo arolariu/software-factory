@@ -45,6 +45,14 @@ export function openMigratedFileTestDb(path: string, instance?: DbInstance): SQL
   return openDatabase(path, instance);
 }
 
+/** Opens an in-memory database at an earlier schema version, for tests that upgrade data in place. */
+export function openTestDbAtVersion(version: number): SQLite.Database {
+  const db = new SQLite(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, migrations.slice(0, version));
+  return db;
+}
+
 export function prepareUpgradeFailure(path: string, failure: 'upgrade' | 'cleanup') {
   const db = openDatabase(path);
   try {

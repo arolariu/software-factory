@@ -10,7 +10,7 @@ import { openDatabase } from './core/persistence/open.js';
 import { migrate, migrations, schemaVersion } from './core/persistence/migrations.js';
 import { openMigratedFileTestDb } from './core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from './slices/identity/credentials.js';
-import { createSetupStore } from './slices/settings/setup.js';
+import { createRegistry } from './slices/identity/github-hosts.js';
 import * as ownerRebind from './slices/settings/owner-rebind.js';
 import { startBackendTelemetry } from './core/telemetry/sdk.js';
 
@@ -193,7 +193,7 @@ it.each(['missing', 'unreadable'])('reports v53 cleanup recovery when the hosted
   finally { retained.close(); }
 });
 
-it.each(['missing', 'empty', 'unmarked', 'wrong key', 'same key', 'same key legacy'])('retains v53 cleanup until the original vault returns (%s)', async (failure) => {
+it.each(['missing', 'empty', 'unmarked', 'wrong key', 'same key', 'same key hosted'])('retains v53 cleanup until the original vault returns (%s)', async (failure) => {
   const original = join(root, 'original.sqlite');
   const vaultPath = join(dataDir, 'credentials.sqlite');
   const appPath = join(dataDir, 'factory.sqlite');
@@ -211,10 +211,10 @@ it.each(['missing', 'empty', 'unmarked', 'wrong key', 'same key', 'same key lega
   }
   if (failure === 'wrong key') openCredentialVault(vaultPath, Buffer.alloc(32, 4)).close();
   if (failure.startsWith('same key')) openCredentialVault(vaultPath, nativeKey()).close();
-  const identity = failure === 'same key legacy' ? mountedIdentity() : undefined;
-  if (identity) writeFileSync(identity.keyFile, nativeKey());
-  const options = identity
-    ? { dataDir, artifactDir, port: 0, identity }
+  const hosted = failure === 'same key hosted';
+  if (hosted) writeFileSync(join(dataDir, 'management-vault.key'), nativeKey(), { mode: 0o600 });
+  const options = hosted
+    ? { dataDir, artifactDir, port: 0, management: { publicOrigin: 'https://factory.example' } }
     : { dataDir, artifactDir, port: 0, desktop, management: { publicOrigin: desktopOrigin, loadVaultKey: nativeKey } };
   await expect(startServer(options).then((server) => server.close())).rejects.toThrow(/vault|credential/i);
   const upgraded = openDatabase(appPath);
@@ -308,11 +308,10 @@ it('serves desktop setup only on ephemeral IPv4 loopback and through the native 
   }
 });
 
-it('rejects desktop startup with a fixed port, hosted identity, or no native key', async () => {
+it('rejects desktop startup with a fixed port, in a container, or with no native key', async () => {
   const options = { dataDir, artifactDir, port: 0, desktop, management: { publicOrigin: desktopOrigin, loadVaultKey: nativeKey } };
   await expect(startServer({ ...options, port: 3000 })).rejects.toThrow('Desktop runtime');
   await expect(startServer({ ...options, container: true })).rejects.toThrow('Desktop runtime');
-  await expect(startServer({ ...options, identity: { configFile: 'unused', keyFile: 'unused' } })).rejects.toThrow('Desktop runtime');
   await expect(startServer({ ...options, management: { publicOrigin: 'https://factory.example', loadVaultKey: nativeKey } }))
     .rejects.toThrow('Desktop runtime');
   await expect(startServer({ ...options, management: { publicOrigin: desktopOrigin } })).rejects.toThrow('Desktop runtime');
@@ -435,31 +434,22 @@ it.each([
   }
 });
 
-function mountedIdentity() {
-  const configFile = join(root, 'identity.json');
-  const keyFile = join(root, 'identity-key');
-  writeFileSync(configFile, JSON.stringify({
-    publicOrigin: 'https://factory.example',
-    github: [{
-      hostname: 'tenant.ghe.com', label: 'Tenant',
-      registrations: { portal: { id: 'portal', clientId: 'client', secret: 'fixture-secret' } },
-    }],
-  }));
-  return { configFile, keyFile };
-}
-
-it.each(['portal', 'repository', 'copilot'])('requires the original vault for a legacy %s grant with or without its key', async (purpose) => {
-  const identity = mountedIdentity();
+it.each(['portal', 'repository', 'copilot'])('requires the original vault for an existing %s grant with or without its key', async (purpose) => {
+  const { binding } = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+    .registration('github.com', 'portal');
   const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
   try {
     db.exec(`INSERT INTO users VALUES ('u');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i','u','github','tenant.ghe.com','42')`);
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i','u','github','portal:github.com','42')`);
+    db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
     db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
-      VALUES ('g','u','i','tenant.ghe.com',?,'binding','grant-ref')`).run(purpose);
+      VALUES ('g','u','i','github.com',?,?,'grant-ref')`).run(purpose, binding);
   } finally { db.close(); }
-  const start = () => startServer({ dataDir, artifactDir, port: 0, identity }).then((server) => server.close());
+  const start = () => startServer({
+    dataDir, artifactDir, port: 0, management: { publicOrigin: 'https://factory.example', githubClientId: 'factory-client' },
+  }).then((server) => server.close());
   await expect(start()).rejects.toThrow('restore both databases from the same backup');
-  writeFileSync(identity.keyFile, nativeKey());
+  writeFileSync(join(dataDir, 'management-vault.key'), nativeKey(), { mode: 0o600 });
   await expect(start()).rejects.toThrow('restore both databases from the same backup');
   expect(existsSync(join(dataDir, 'credentials.sqlite'))).toBe(false);
 });
@@ -482,44 +472,70 @@ it.each([
   expect(existsSync(join(dataDir, 'credentials.sqlite'))).toBe(false);
 });
 
-it('loads the mounted identity config at startup and publishes only configured host metadata', async () => {
-  const { configFile, keyFile } = mountedIdentity();
-  const serverOptions = { dataDir, artifactDir, port: 0, identity: { configFile, keyFile } };
-  await expect(startServer(serverOptions)).rejects.toThrow('Credential encryption key is missing or unreadable.');
-  writeFileSync(keyFile, Buffer.alloc(32, 9));
-  const instance = await startServer(serverOptions);
-  try {
-    const response = await fetch(`${instance.address}/api/auth/github/hosts`);
-    expect(await response.json()).toEqual({ items: [{ id: 'tenant.ghe.com', label: 'Tenant', hostname: 'tenant.ghe.com' }] });
-    expect((await fetch(`${instance.address}/api/me`)).status).toBe(401);
-  } finally {
-    await instance.close();
-  }
-  writeFileSync(configFile, '{"secret":"not-to-log"');
-  await expect(startServer(serverOptions)).rejects.toThrow('Identity configuration is missing or invalid.');
-});
-
-it('starts management mode without credentials and rejects legacy mode after ownership is claimed', async () => {
-  const managed = { publicOrigin: 'https://factory.example' };
-  const legacy = { configFile: 'unread', keyFile: 'unread' };
-  await expect(startServer({ dataDir, artifactDir, port: 0, identity: legacy, management: managed }))
-    .rejects.toThrow('not both');
-  const server = await startServer({ dataDir, artifactDir, port: 0, management: managed });
+it('starts management mode without credentials', async () => {
+  const server = await startServer({ dataDir, artifactDir, port: 0, management: { publicOrigin: 'https://factory.example' } });
   try {
     const status = await fetch(`${server.address}/api/setup/status`);
     expect(await status.json()).toEqual({ state: 'unclaimed', pairingAvailable: true, paired: false, signInAvailable: false });
   } finally {
     await server.close();
   }
-  const db = openDatabase(join(dataDir, 'factory.sqlite'));
+});
+
+it('ignores a retired identity file with one warning that does not reveal its path', async () => {
+  const configFile = join(root, 'private-identity.json');
+  writeFileSync(configFile, JSON.stringify({
+    publicOrigin: 'https://other.example',
+    github: [{
+      hostname: 'tenant.ghe.com', label: 'Tenant',
+      registrations: { portal: { id: 'portal', clientId: 'client', secret: 'fixture-secret' } },
+    }],
+  }));
+  const telemetry = createTestTelemetry();
+  const output: string[] = [];
+  const collect = { write: (chunk: string | Uint8Array) => { output.push(String(chunk)); return true; } };
   try {
-    const setup = createSetupStore(db);
-    setup.pair('session', setup.issueCode().code);
-    setup.claimOwner('session', { provider: 'github', host: 'github.com', subject: '42', registrationId: 'fixture' });
-  } finally {
-    db.close();
+    const server = await runCli({
+      FACTORY_DATA_DIR: dataDir, PORT: await unusedPort(), FACTORY_IDENTITY_CONFIG_FILE: configFile,
+    }, [], artifactDir, { telemetry, stdout: collect, stderr: collect });
+    if (!server) throw new Error('Expected a running server');
+    try {
+      expect(await (await fetch(`${server.address}/api/setup/status`)).json())
+        .toMatchObject({ state: 'unclaimed', pairingAvailable: true, signInAvailable: true });
+      expect(await (await fetch(`${server.address}/api/auth/github/hosts`)).json())
+        .toEqual({ items: [{ id: 'github.com', label: 'GitHub', hostname: 'github.com' }] });
+      expect((await fetch(`${server.address}/api/me`)).status).toBe(401);
+      const warnings = telemetry.sink.query({ signal: 'log' })
+        .filter((record) => record.signal === 'log' && record.event === 'LEGACY_IDENTITY_IGNORED');
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toMatchObject({ level: 'warn' });
+      expect(JSON.stringify(telemetry.sink.query({}))).not.toContain('private-identity');
+      expect(output.join('')).toContain('LEGACY_IDENTITY_IGNORED');
+      expect(output.join('')).not.toMatch(/private-identity|fixture-secret|other\.example/);
+    } finally { await server.close(); }
+  } finally { await telemetry.shutdown(); }
+});
+
+it('never lets setup claim an upgraded database that has users but no owner', async () => {
+  const appPath = join(dataDir, 'factory.sqlite');
+  const db = openDatabase(appPath);
+  try {
+    migrate(db, migrations.slice(0, 55));
+    db.exec(`INSERT INTO users VALUES ('u');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i','u','github','github.com','42');
+      INSERT INTO legacy_portal_claims VALUES ('i')`);
+  } finally { db.close(); }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await expect(startServer({
+      dataDir, artifactDir, port: 0, management: { publicOrigin: 'https://factory.example', githubClientId: 'factory-client' },
+    }).then((server) => server.close())).rejects.toThrow('Management setup cannot claim a populated legacy instance.');
   }
-  await expect(startServer({ dataDir, artifactDir, port: 0, identity: legacy })).rejects.toThrow('claimed management instance');
+  const refused = openDatabase(appPath);
+  try {
+    expect(refused.prepare('SELECT count(*) FROM management_owner').pluck().get()).toBe(0);
+    expect(refused.prepare('SELECT id FROM users').pluck().all()).toEqual(['u']);
+    expect(refused.prepare('SELECT issuer FROM identities ORDER BY issuer').pluck().all()).toEqual(['github.com', 'portal:github.com']);
+  } finally { refused.close(); }
 });
 
 it('seeds the built-in skills and server with the build revision as their release', async () => {
@@ -539,7 +555,7 @@ it('seeds the built-in skills and server with the build revision as their releas
   }
 });
 
-it('rejects legacy file-configured mode, non-loopback HTTP origins, and non-interactive setup-code issuance', async () => {
+it('rejects non-loopback HTTP origins and non-interactive setup-code issuance', async () => {
   const previous = process.exitCode;
   const args = ['node', 'factory', 'setup-code'];
   const expectFailureCode = async (env: NodeJS.ProcessEnv, cliArgs: string[], expected: string) => {
@@ -560,7 +576,7 @@ it('rejects legacy file-configured mode, non-loopback HTTP origins, and non-inte
     await expectFailureCode({ FACTORY_DATA_DIR: dataDir }, args, 'SETUP_TERMINAL_REQUIRED');
     await expectFailureCode({ FACTORY_DATA_DIR: join(artifactDir, 'build.json') },
       ['node', 'factory', 'register-local-repo'], 'LOCAL_GIT_TERMINAL_REQUIRED');
-    await expectFailureCode({ FACTORY_DATA_DIR: dataDir, FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, args, 'LEGACY_IDENTITY_UNSUPPORTED');
+    await expectFailureCode({ FACTORY_DATA_DIR: dataDir, FACTORY_IDENTITY_CONFIG_FILE: 'legacy' }, args, 'SETUP_TERMINAL_REQUIRED');
     await expectFailureCode({
       FACTORY_DATA_DIR: dataDir, FACTORY_PUBLIC_ORIGIN: 'http://factory.example',
     }, [], 'INVALID_PUBLIC_ORIGIN');

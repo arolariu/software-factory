@@ -31,7 +31,7 @@ export function createRoundStore(db: SQLite.Database) {
     FROM issue_brainstorm_votes WHERE board_id=? AND version=? AND guidance_sequence=? ORDER BY peer`);
   const create = db.prepare(`INSERT INTO issue_brainstorm_rounds
     (board_id,round,guidance_sequence,base_version,context_digest,stage)
-    VALUES (@id,@round,@guidanceSequence,@version,@digest,@stage)`);
+    VALUES (@id,@round,@guidanceSequence,@version,@digest,'propose')`);
 
   function current(row: BoardRow) {
     const round = checkpoint.get(row.id, row.round);
@@ -55,54 +55,39 @@ export function createRoundStore(db: SQLite.Database) {
       }),
     };
   }
-  function legacy(row: BoardRow) {
-    if (!row.round || checkpoint.get(row.id, row.round)) return false;
-    const proposals = db.prepare<[string, number, number], { peer: number }>(`SELECT peer FROM issue_brainstorm_posts
-      WHERE board_id=? AND round=? AND sequence>? AND kind='proposal' ORDER BY peer`).all(row.id, row.round, row.guidanceSequence);
-    return proposals.length === count(row) && proposals.every((p, i) => p.peer === i + 1) &&
-      !db.prepare('SELECT 1 FROM issue_brainstorm_versions WHERE board_id=? AND round=?').get(row.id, row.round);
-  }
   function recovery(row: BoardRow, round = current(row)) {
-    if (row.state !== 'paused' || row.problem === 'BRAINSTORM_CONTEXT_FULL' ||
+    if (!round || round.stage === 'complete' || row.state !== 'paused' || row.problem === 'BRAINSTORM_CONTEXT_FULL' ||
       row.problem === 'DRAFT_INVALID_INPUT' || row.problem === 'BRAINSTORM_REPLY_WITHHELD') return;
-    if (round) return round.stage === 'complete' ? undefined : 'retry';
-    return legacy(row) ? 'review_saved' : undefined;
+    // Rounds upgraded from before checkpoints have an empty digest: nobody recorded their context.
+    return round.contextDigest ? 'retry' : 'review_saved';
   }
   function preview(row: BoardRow, { digest, verified }: RecoveryContext): BrainstormRecoveryDto {
     const round = current(row);
-    if (!recovery(row, round)) return changed();
-    const context = !round || !verified ? 'unknown' : round.contextDigest === digest ? 'unchanged' : 'changed';
-    const attempt = round?.attempt ?? 0;
+    if (!round || !recovery(row, round)) return changed();
+    const context = !round.contextDigest || !verified ? 'unknown' : round.contextDigest === digest ? 'unchanged' : 'changed';
+    const { attempt } = round;
     const n = count(row);
     const all = steps.all(row.id, row.round);
     const pending = (stage: BrainstormStage) => (stage === 'draft' ? [writer(row)] : Array.from({ length: n }, (_, i) => i + 1))
-      .filter(peer => !(stage === 'propose' && !round) &&
-        (stage === 'verdict' && context !== 'unchanged' || !all.some(s => s.stage === stage && s.peer === peer && s.status === 'submitted')));
+      .filter(peer => stage === 'verdict' && context !== 'unchanged' ||
+        !all.some(s => s.stage === stage && s.peer === peer && s.status === 'submitted'));
     const proposals = pending('propose'), verdicts = pending('verdict');
     const normal = proposals.length + verdicts.length + 1;
     const stage = proposals.length ? 'propose' : verdicts.length ? 'verdict' : 'draft';
     const peers = pending(stage);
     const action = context === 'unchanged' ? 'retry' : 'review_saved';
     const planId = issueUpdateFingerprint({ id: row.id, sequence: row.sequence, attempt, digest, action, stage, peers });
-    const extra = Math.min(normal, BRAINSTORM_CORRECTIONS - (round?.corrections ?? 0));
+    const extra = Math.min(normal, BRAINSTORM_CORRECTIONS - round.corrections);
     return { context, attempt, stage, peers, normal, maximum: normal + extra, action, planId };
   }
   function resume(row: BoardRow, context: RecoveryContext, action: BrainstormRecoveryDto['action'], attempt: number, planId: string) {
     const plan = preview(row, context);
     if (plan.action !== action || attempt !== plan.attempt || planId !== plan.planId) return changed();
-    const { digest } = context;
-    if (!attempt) {
-      create.run({ ...row, digest, stage: 'verdict' });
-      db.prepare(`INSERT INTO issue_brainstorm_steps (board_id,round,stage,peer,status,post_sequence)
-        SELECT board_id,round,'propose',peer,'submitted',sequence FROM issue_brainstorm_posts
-        WHERE board_id=? AND round=? AND sequence>? AND kind='proposal'`).run(row.id, row.round, row.guidanceSequence);
-    } else {
-      // A confirmed retry starts new answers, but never replenishes the round's correction budget.
-      db.prepare(`DELETE FROM issue_brainstorm_steps WHERE board_id=? AND round=?
-        AND (status!='submitted' OR (?='review_saved' AND stage!='propose'))`).run(row.id, row.round, action);
-      db.prepare(`UPDATE issue_brainstorm_rounds SET context_digest=?,stage=?,attempt=attempt+1
-        WHERE board_id=? AND round=?`).run(digest, plan.stage, row.id, row.round);
-    }
+    // A confirmed retry starts new answers, but never replenishes the round's correction budget.
+    db.prepare(`DELETE FROM issue_brainstorm_steps WHERE board_id=? AND round=?
+      AND (status!='submitted' OR (?='review_saved' AND stage!='propose'))`).run(row.id, row.round, action);
+    db.prepare(`UPDATE issue_brainstorm_rounds SET context_digest=?,stage=?,attempt=attempt+1
+      WHERE board_id=? AND round=?`).run(context.digest, plan.stage, row.id, row.round);
   }
 
   function step(row: BoardRow, stage: BrainstormStage, peer: number, status: Step['status'], problem: string | null = null) {
@@ -144,7 +129,7 @@ export function createRoundStore(db: SQLite.Database) {
   }
   return {
     current, votes, progress, recovery, preview, resume, step, history,
-    start(row: BoardRow, digest: string) { create.run({ ...row, digest, stage: 'propose' }); },
+    start(row: BoardRow, digest: string) { create.run({ ...row, digest }); },
     validVerdicts(key: RoundKey) {
       const rows = db.prepare<[string, number], { sequence: number }>(`SELECT s.post_sequence AS sequence
         FROM issue_brainstorm_steps s JOIN issue_brainstorm_rounds r USING(board_id,round)

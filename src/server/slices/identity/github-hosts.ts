@@ -1,6 +1,3 @@
-import Type, { type Static } from 'typebox';
-import Value from 'typebox/value';
-import { strictObject } from '../../../shared/core/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
@@ -12,7 +9,6 @@ import {
   AZURE_DEVOPS_HOST_ID,
   AZURE_DEVOPS_HOSTNAME,
   AZURE_DEVOPS_PROFILE_URL,
-  ENTRA_TENANT_UUID_PATTERN,
   GITHUB_DEFAULT_SCOPE,
   GITHUB_CLIENT_ID_PATTERN,
   GITHUB_DOTCOM_API_ORIGIN,
@@ -32,33 +28,14 @@ import type {
 
 export type { IdentityProvider, Purpose, Registration, RepoTarget };
 
-const nonempty = Type.String({ minLength: 1 });
-const app = strictObject({
-  id: nonempty,
-  clientId: nonempty,
-  secret: nonempty,
-  scope: Type.Optional(nonempty),
-});
-const profile = strictObject({
-  hostname: nonempty,
-  label: nonempty,
-  registrations: strictObject({
-    portal: app,
-    repository: Type.Optional(app),
-    copilot: Type.Optional(app),
-  }),
-});
-const entra = strictObject({
-  tenantId: Type.String({ pattern: ENTRA_TENANT_UUID_PATTERN }),
-  registration: app,
-});
-const config = strictObject({
-  publicOrigin: nonempty,
-  github: Type.Array(profile),
-  azureDevOps: Type.Optional(entra),
-});
+interface HostedApp {
+  id: string;
+  clientId: string;
+  secret: string;
+  scope?: string;
+}
 
-type App = Omit<Static<typeof app>, 'secret'> & { secret?: string; flow?: 'device' };
+type App = Omit<HostedApp, 'secret'> & { secret?: string; flow?: 'device' };
 type RegistrationOptions = Omit<Registration, keyof App | 'binding'>;
 
 function githubOptions(hostId: string, purpose: Purpose, spec: App): RegistrationOptions {
@@ -86,7 +63,11 @@ function validLinkedProfile(profile: GitHubAuthorizationProfile): boolean {
 }
 
 /** Hosted OAuth configuration profile for a `github.com` or `<tenant>.ghe.com` GitHub host. */
-export type GitHubHostProfile = Static<typeof profile>;
+export interface GitHubHostProfile {
+  hostname: string;
+  label: string;
+  registrations: { portal: HostedApp; repository?: HostedApp; copilot?: HostedApp };
+}
 
 /** Public GitHub App device-flow configuration profile used by self-hosted management setup. */
 export interface GitHubDeviceProfile {
@@ -113,7 +94,7 @@ export const apiProvider = (provider: IdentityProvider): AuthorizationProvider =
  */
 export function createRegistry(
   hosts: readonly (GitHubHostProfile | GitHubDeviceProfile)[],
-  azureDevOps?: Static<typeof entra>,
+  azureDevOps?: { tenantId: string; registration: HostedApp },
   linkedProfiles: () => readonly GitHubAuthorizationProfile[] = () => [],
 ) {
   const entries = new Map<string, Registration>();
@@ -277,21 +258,6 @@ export function createRegistry(
       }
     },
   };
-}
-
-/** Parses and validates static JSON identity configuration, requiring a canonical `https:` `publicOrigin`. */
-export function parseIdentityConfig(input: unknown) {
-  if (!Value.Check(config, input)) throw new Error('Invalid identity configuration.');
-  let origin: URL;
-  try {
-    origin = new URL(input.publicOrigin);
-  } catch {
-    throw new Error('Invalid public HTTPS origin.');
-  }
-  if (origin.protocol !== 'https:' || origin.origin !== input.publicOrigin) {
-    throw new Error('Invalid public HTTPS origin.');
-  }
-  return { origin: origin.origin, registry: createRegistry(input.github, input.azureDevOps) };
 }
 
 /** Host and purpose registration registry returned by {@link createRegistry}. */

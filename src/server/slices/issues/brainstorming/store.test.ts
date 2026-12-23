@@ -2,8 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
+import { migrate } from '../../../core/persistence/migrations.js';
 import { openDatabase } from '../../../core/persistence/open.js';
-import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import { openMigratedFileTestDb, openMigratedTestDb, openTestDbAtVersion } from '../../../core/persistence/test-db.test-helper.js';
 import { createBrainstormStore } from './store.js';
 
 const binding = { ownerId: 'owner', connectionId: 'repo', generation: 1, provider: 'github', repositoryId: '123' } as const;
@@ -128,18 +129,72 @@ it('prices one fresh correction per retried writer answer without resetting the 
   expect(store.record(key, { ...progress, status: 'correcting' })).toBe(false);
 });
 
-it('offers explicit review of a full legacy proposal set but never treats agreement in text as a verdict', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'Agree on v2' });
-  store.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
-  expect(read()).toMatchObject({ votes: [], current: null, recovery: 'review_saved' });
+function upgraded(peers: readonly number[], pause = true) {
+  const db = openTestDbAtVersion(55);
+  onTestFinished(() => { db.close(); });
+  const before = createBrainstormStore(db);
+  const { id } = before.start(binding, input);
+  const key = before.beginRound(binding, id)!;
+  for (const peer of peers) before.record(key, { kind: 'proposal', peer, text: 'Agree on v2' });
+  if (pause) before.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  migrate(db);
+  const store = createBrainstormStore(db);
+  return { store, id, key, read: () => store.read(binding, id) };
+}
+
+it('keeps saved proposals and asks for a fresh context review after an upgrade, never a plain retry', () => {
+  const { store, id, key, read } = upgraded([1, 2]);
+  const saved = read().posts;
+  expect(read()).toMatchObject({ state: 'paused', votes: [], current: null, recovery: 'review_saved',
+    problem: 'DRAFT_TIMEOUT', progress: { stage: 'verdict', proposals: 2, verdicts: 0 } });
   const context = { digest: 'refreshed', verified: true };
-  const preview = store.preview(binding, id, context);
-  expect(preview).toMatchObject({ stage: 'verdict', context: 'unknown', normal: 3 });
+  const plan = store.preview(binding, id, context);
+  expect(plan).toMatchObject({ action: 'review_saved', stage: 'verdict', context: 'unknown', peers: [1, 2], attempt: 1, normal: 3, maximum: 6 });
+  const command = { requestId: 'review', expectedSequence: read().sequence, planId: plan.planId, attempt: plan.attempt };
+  expect(() => store.command(binding, id, { ...command, action: 'retry' }, context)).toThrow('BRAINSTORM_CHANGED');
+  store.command(binding, id, { ...command, action: 'review_saved' }, context);
+  expect(read()).toMatchObject({ state: 'discussing', remaining: 0,
+    progress: { proposals: 2, verdicts: 0, stage: 'verdict', attempt: 2, corrections: 0 } });
+  expect(read().posts).toEqual(saved);
+
+  const verdict = { kind: 'verdict', peer: 1, verdict: 'agree', explanation: 'Fits' } as const;
+  expect(store.record({ ...key, attempt: 1 }, verdict)).toBe(false);
+  const resumed = { ...key, attempt: 2 };
+  expect(store.record(resumed, verdict)).toBe(true);
+  store.record(resumed, { kind: 'progress', stage: 'verdict', peer: 2, status: 'working' });
+  store.record(resumed, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  expect(read().recovery).toBe('retry');
+  const retry = store.preview(binding, id, context);
+  expect(retry).toMatchObject({ action: 'retry', context: 'unchanged', peers: [2], normal: 2, attempt: 2 });
+  store.command(binding, id, { requestId: 'retry', expectedSequence: read().sequence, action: 'retry',
+    planId: retry.planId, attempt: retry.attempt }, context);
+  expect(read().progress).toMatchObject({ proposals: 2, verdicts: 1, steps: [{ status: 'submitted' }, { status: 'queued' }] });
+});
+
+it('collects only the missing proposal for an upgraded round that restarted before it was complete', () => {
+  const { store, id, key, read } = upgraded([1], false);
+  store.recoverInterrupted();
+  expect(read()).toMatchObject({ state: 'paused', problem: 'DRAFT_CANCELLED', recovery: 'review_saved',
+    progress: { stage: 'propose', proposals: 1 }, roster: [{ usageIncomplete: true }, { usageIncomplete: false }] });
+  const context = { digest: 'refreshed', verified: true };
+  const plan = store.preview(binding, id, context);
+  expect(plan).toMatchObject({ action: 'review_saved', stage: 'propose', context: 'unknown', peers: [2], normal: 4 });
   store.command(binding, id, { requestId: 'review', action: 'review_saved', expectedSequence: read().sequence,
-    planId: preview.planId, attempt: 0 }, context);
-  expect(read().progress).toMatchObject({ proposals: 2, verdicts: 0, stage: 'verdict' });
+    planId: plan.planId, attempt: plan.attempt }, context);
+  const resumed = { ...key, attempt: 2 };
+  expect(store.record(resumed, { kind: 'proposal', peer: 1, text: 'Duplicate' })).toBe(false);
+  expect(store.record(resumed, { kind: 'proposal', peer: 2, text: 'All rows' })).toBe(true);
+  expect(read().progress).toMatchObject({ stage: 'verdict', proposals: 2, verdicts: 0 });
+});
+
+it('still starts a fresh round when the owner continues or redirects an upgraded board', () => {
+  const { store, id, read } = upgraded([1, 2]);
+  store.command(binding, id, { action: 'post', text: 'All pages', requestId: 'steer', expectedSequence: read().sequence });
+  expect(read()).toMatchObject({ state: 'paused', decisionBasis: 'draft' });
+  expect(read().recovery).toBeUndefined();
+  store.command(binding, id, { action: 'continue', requestId: 'continue', expectedSequence: read().sequence });
+  expect(store.beginRound(binding, id, 'context')).toMatchObject({ round: 2, attempt: 1 });
+  expect(read().progress).toMatchObject({ stage: 'propose', proposals: 0 });
 });
 
 it('requires all peers on one version, including after a refinement', () => {

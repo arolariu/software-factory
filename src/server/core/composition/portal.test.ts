@@ -11,7 +11,8 @@ import type { DraftedIssueFieldDto, IssueCreatedDto, IssuesSnapshotDto } from '.
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { buildApp } from '../app.js';
 import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
-import { createArtifactVisualUploader, createConfiguredPortal, openIdentityPortal } from './portal.js';
+import { createArtifactVisualUploader, createConfiguredPortal } from './portal.js';
+import { openIdentityPortal } from './portal.test-helper.js';
 import { openManagementRuntime } from './management-runtime.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
@@ -978,25 +979,6 @@ it('revalidates connection generation and authorization at issue write dispatch 
     await world.close();
   }
 }, 15_000);
-
-it('rejects missing or unreadable identity configuration and credential key files on startup', () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-portal-files-'));
-  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
-  try {
-    expect(() => openIdentityPortal(data, root, { configFile: join(root, 'missing.json'), keyFile: join(root, 'missing.key') }))
-      .toThrow('Identity configuration is missing or invalid.');
-    const configFile = join(root, 'config.json');
-    const app = (id: string) => ({ id, clientId: id, secret: 'local-fixture' });
-    writeFileSync(configFile, JSON.stringify({
-      publicOrigin: origin, github: [{ hostname: 'github.com', label: 'GitHub', registrations: { portal: app('portal'), repository: app('repo') } }],
-    }));
-    expect(() => openIdentityPortal(data, root, { configFile, keyFile: join(root, 'missing.key') }))
-      .toThrow('Credential encryption key is missing or unreadable.');
-  } finally {
-    data.close();
-    rmSync(root, { recursive: true });
-  }
-});
 
 it('verifies multi-provider connections, enforces host guards on issue creation, and drafts issues safely', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-multi-'));
@@ -1983,27 +1965,9 @@ it('resolves the claimed management_owner instead of an earlier legacy user row 
       await authRevoked.close();
     }
 
-    // 4. In legacy non-management mode (no management_owner row), legacy_portal_claims selects the claimed user.
-    data.prepare('DELETE FROM management_owner').run();
-    const ownerIdentityRow = data.prepare<[string], { id: string }>(
-      "SELECT id FROM identities WHERE user_id=? AND issuer='portal:github.com' LIMIT 1",
-    ).get(ownerPrincipal.id)!;
-    data.prepare('INSERT INTO legacy_portal_claims (identity_id) VALUES (?)').run(ownerIdentityRow.id);
-    const authLegacyClaim = createConfiguredPortal(data, { origin, registry }, openVault(), randomBytes(32), transport);
-    try {
-      authLegacyClaim.start();
-      await vi.waitFor(() => {
-        expect(requestedRepos).toContain('/repos/owner/active-repo');
-      });
-      expect(requestedRepos).not.toContain('/repos/legacy/old-repo');
-    } finally {
-      await authLegacyClaim.close();
-    }
-
-    // 5. In legacy mode without legacy_portal_claims and >1 users, a single active portal grant disambiguates;
+    // 4. Without a management_owner and with >1 users, a single active portal grant disambiguates;
     //    when 2 active portal grants exist, resolver returns null instead of guessing.
-    data.prepare('DELETE FROM legacy_portal_claims').run();
-    requestedRepos.length = 0;
+    data.prepare('DELETE FROM management_owner').run();
     const authSingleActiveGrant = createConfiguredPortal(data, { origin, registry }, openVault(), randomBytes(32), transport);
     try {
       authSingleActiveGrant.start();

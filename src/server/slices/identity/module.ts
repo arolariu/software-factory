@@ -73,7 +73,6 @@ export { createGitHubDeviceFlow, githubDeviceApproval } from './device-flow.js';
 export {
   createRegistry,
   isGitHubName,
-  parseIdentityConfig,
   type Registry,
 } from './github-hosts.js';
 export {

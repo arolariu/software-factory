@@ -1,6 +1,3 @@
-import { createHmac } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
@@ -10,14 +7,12 @@ import {
   createArtifactVisualUploader,
 } from '../../slices/artifacts/module.js';
 import {
-  assertCanStartWithoutVault,
   createCopilotCatalog,
   createIdentity,
   createOAuthTransport,
-  openApplicationVault,
-  parseIdentityConfig,
   type CatalogInspection,
   type CredentialVault,
+  type Registry,
 } from '../../slices/identity/module.js';
 import { createInsightsModule } from '../../slices/insights/module.js';
 import {
@@ -46,16 +41,9 @@ import {
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubRest } from '../provider/github-rest.js';
-import {
-  CREDENTIAL_VAULT_FILENAME,
-  DEFAULT_GITHUB_API_ORIGIN,
-  INVALID_CREDENTIAL_KEY_MESSAGE,
-  INVALID_IDENTITY_CONFIG_MESSAGE,
-  REPOSITORY_CURSORS_HMAC_DOMAIN,
-} from './constants.js';
+import { DEFAULT_GITHUB_API_ORIGIN } from './constants.js';
 import type {
   GatedEffect,
-  IdentityFiles,
   PortalOptions,
   PortalSlicePorts,
 } from './types.js';
@@ -63,43 +51,9 @@ import { createPortalWorkerContext, createPortalWorkers, type PortalWorkers } fr
 
 export {
   createArtifactVisualUploader,
-  type IdentityFiles,
   type PortalOptions,
   type PortalSlicePorts,
 };
-
-/**
- * Opens legacy file-configured identity mode (`configFile` + `keyFile`) and composes the portal.
- */
-export function openIdentityPortal(
-  db: SQLite.Database,
-  dataDir: string,
-  files: IdentityFiles,
-  fetcher: typeof fetch = fetch,
-) {
-  let setup: ReturnType<typeof parseIdentityConfig>;
-  try {
-    setup = parseIdentityConfig(JSON.parse(readFileSync(files.configFile, 'utf8')) as unknown);
-  } catch {
-    throw new Error(INVALID_IDENTITY_CONFIG_MESSAGE);
-  }
-  let key: Buffer;
-  try {
-    key = readFileSync(files.keyFile);
-  } catch {
-    assertCanStartWithoutVault(db);
-    throw new Error(INVALID_CREDENTIAL_KEY_MESSAGE);
-  }
-  const cursorKey = createHmac('sha256', key).update(REPOSITORY_CURSORS_HMAC_DOMAIN).digest();
-  const vault = (() => {
-    try {
-      return openApplicationVault(db, join(dataDir, CREDENTIAL_VAULT_FILENAME), key);
-    } finally {
-      key.fill(0);
-    }
-  })();
-  return createConfiguredPortal(db, setup, vault, cursorKey, fetcher);
-}
 
 /**
  * Composes every server vertical slice (`identity`, `artifacts`, `repositories`, `pull-requests`,
@@ -107,7 +61,7 @@ export function openIdentityPortal(
  */
 export function createConfiguredPortal(
   db: SQLite.Database,
-  setup: ReturnType<typeof parseIdentityConfig> & { localSelections?: ReturnType<typeof createLocalSelections> },
+  setup: { origin: string; registry: Registry; localSelections?: ReturnType<typeof createLocalSelections> },
   vault: CredentialVault,
   cursorKey: Buffer,
   fetcher: typeof fetch = fetch,
