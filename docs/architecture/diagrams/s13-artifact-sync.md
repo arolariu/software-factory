@@ -31,12 +31,12 @@ sequenceDiagram
       Outbox->>Store: Check the manifest and run schema formats
       Note over Outbox: If outdated, queue the newest owned run, else the newest work item
     end
-    opt Queued runs and a head not yet hydrated
+    opt Queued updates and a head not yet hydrated
       Outbox->>Store: Hydrate the current head before serializing
       break Ownership unverified or hydration failed
         Store-->>Outbox: Hold pending updates
       end
-      Store->>DB: Cancel updates for runs now owned elsewhere
+      Store->>DB: Take changed records and cancel updates for runs now owned elsewhere
     end
     Outbox->>Store: Publish remaining updates against the checked head
     break Head changed while waiting for the write lock

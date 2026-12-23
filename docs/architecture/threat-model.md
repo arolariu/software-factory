@@ -168,7 +168,7 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   Neither drift acknowledgement nor an unrelated signed commit can release
   the hold without checking all disputed paths and their provenance at the
   verified head. The outbox hydrates the current head before
-  serializing queued runs and checks that head under the write lock.
+  serializing queued updates and checks that head under the write lock.
   Pre-upgrade legacy runs (`legacy_free_text_redacted = 1`) omit private
   free-text guidance during automatic historical backfill. Before an owned run
   makes an external GitHub mutation (`engine.runNext()`, `refreshRun()`, or

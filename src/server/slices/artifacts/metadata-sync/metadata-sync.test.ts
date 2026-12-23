@@ -158,6 +158,7 @@ function seedReadyBranch(manifestVersion = 1, commitSha = sha('a')) {
 
 it('records created work items, flushes a coalesced batch commit with v1->v2 manifest upgrade, and excludes manifest.json from synced_artifact_blobs', async () => {
   const branches = seedReadyBranch(1, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, {
     defaultHostname: () => 'Alex-Desktop',
@@ -308,6 +309,7 @@ it('never publishes hosted issue summaries over Classic Git issues or acknowledg
 it('completes outbox entries when the publisher reports an already matching blob', async () => {
   const head = sha('a');
   const branches = seedReadyBranch(2, head);
+  branches.markHydrated('conn-1', head);
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
   const artifacts = makeArtifactsMock({
@@ -337,6 +339,7 @@ it('completes outbox entries when the publisher reports an already matching blob
 
 it('publishes metadata when the managed schema catalog contains only a subset of registered paths', async () => {
   const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
   const schemas = getBranchMetadataSchemaArtifacts();
@@ -374,6 +377,7 @@ it('publishes metadata when the managed schema catalog contains only a subset of
 
 it('reserves schema and manifest capacity in metadata batches and defers when branch is degraded', async () => {
   const branches = seedReadyBranch(1, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
   const batchSizes: number[] = [];
@@ -835,6 +839,7 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
 
 it('still hydrates remote blobs from fastForwardedHeadSha when putMetadataBatch throws after fast-forwarding', async () => {
   const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
 
@@ -911,6 +916,7 @@ it('still hydrates remote blobs from fastForwardedHeadSha when putMetadataBatch 
 
 it('preserves concurrent local work-item updates when flushDueOutbox finishes', async () => {
   const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
 
@@ -1059,6 +1065,7 @@ it('pollBranches calls refreshConnection when checkRefHead reports missing so de
 
 it('notifyWorkItemRunChanged enqueues work-items/<key>.json with updated runs[] for existing rows and ignores GitHub-native issues', async () => {
   const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, {
     defaultHostname: () => 'Desktop',
@@ -1083,6 +1090,7 @@ it('notifyWorkItemRunChanged enqueues work-items/<key>.json with updated runs[] 
         }];
         sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
       }
+      branches.advanceHead('conn-1', { commitSha: sha('b') });
       return {
         commitSha: sha('b'),
         headEtag: '"etag-2"',
@@ -2472,4 +2480,84 @@ it('still publishes an already synced run that the branch no longer holds', asyn
   expect(github.commits.size).toBe(published + 1);
   expect(publishedVersion(github)).toBe(4);
   expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+// Device B's edit of work item 42 lands on the branch. As after Jobs Sync, this device knows the new head but has not hydrated it.
+function pushFromDeviceB({ github, branches }: Pick<Awaited<ReturnType<typeof upgradeFixture>>, 'github' | 'branches'>, at: number) {
+  const published = JSON.parse(github.tree().get('work-items/42.json')!.toString('utf8')) as WorkItemBranchMetadata;
+  const edited: WorkItemBranchMetadata = {
+    ...published, title: 'Edited on B', updatedAt: new Date(at).toISOString(),
+    createdBy: { ownerAlias: 'octo', deviceId: 'dev-2', deviceName: 'Laptop' },
+    attachments: [{
+      repositoryPath: 'attachments/shot.png', commitSha: sha('c'), mimeType: 'image/png', displayName: 'shot.png',
+    }],
+  };
+  branches.advanceHead('conn-1', { commitSha: github.push({ 'work-items/42.json': JSON.stringify(edited) }) });
+  return edited;
+}
+const workItemOnBranch = (github: ReturnType<typeof fakeGitHub>, key: string) =>
+  JSON.parse(github.tree().get(`work-items/${key}.json`)!.toString('utf8')) as WorkItemBranchMetadata;
+
+it("keeps another device's newer work item when a queued format upgrade republishes it", async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  const edited = pushFromDeviceB({ github, branches }, clock + 5_000);
+
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toEqual(edited);
+  expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  await sync.pollBranches();
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 2);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: [...github.commits.keys()].at(-1) });
+});
+
+it("keeps another device's work item edit when a later local run change is published", async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture();
+  const edited = pushFromDeviceB({ github, branches }, clock);
+  clock += 5_000;
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toEqual({ ...edited, updatedAt: new Date(clock).toISOString() });
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(github.commits.size).toBe(published + 2);
+});
+
+it('defers work items while the head cannot be hydrated, then publishes them', async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture();
+  const edited = pushFromDeviceB({ github, branches }, clock);
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  const unreadable = `/git/blobs/${gitBlob(github.tree().get('work-items/42.json')!)}`;
+  github.hooks.onRequest = (path) => path === unreadable
+    ? Response.json({ message: 'Unavailable' }, { status: 503 }) : undefined;
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(workItemOnBranch(github, '42')).toEqual(edited);
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+
+  github.hooks.onRequest = undefined;
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ attempts: 1, lastErrorCode: 'PROVIDER_ERROR' }]);
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toMatchObject({ title: 'Edited on B', attachments: edited.attachments });
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(github.commits.size).toBe(published + 2);
+});
+
+it('publishes a new work item that the unhydrated head does not hold yet', async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture();
+  const edited = pushFromDeviceB({ github, branches }, clock);
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'New here', origin: 'composer', createdAt: clock,
+  });
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '43')).toMatchObject({ workItemKey: '43', title: 'New here' });
+  expect(workItemOnBranch(github, '42')).toEqual(edited);
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Edited on B');
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(github.commits.size).toBe(published + 2);
 });

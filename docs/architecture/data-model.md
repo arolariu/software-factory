@@ -215,9 +215,11 @@ A mirrored run is read-only. [Takeover](diagrams/s14-run-takeover.md) binds
 the request to an ownership epoch and, for resume, the reviewed snapshot blob.
 `run_takeover_intents` preserves the pending handoff across a lost response.
 The old installation checks ownership before further external writes.
-Jobs Sync can advance `last_factory_commit_sha` without reading runs. Before
-serializing queued runs, the outbox hydrates that head if it differs from
-`last_hydrated_commit_sha`. It checks the head again under the write lock.
+Jobs Sync can advance `last_factory_commit_sha` without reading runs or work
+items. Before serializing any queued update, the outbox hydrates that head if it
+differs from `last_hydrated_commit_sha`. Otherwise a stale local record would
+overwrite a newer one. For a work item, the content comes from the branch and
+the later update time is kept. The outbox checks the head again under the write lock.
 An unresolved ownership conflict keeps the prior watermark and the queued
 update. `artifact_ownership_holds` records the connection and each disputed
 run path, not the rejected payload. A verified fast-forward can change the

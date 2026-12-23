@@ -214,9 +214,9 @@ export function createMetadataOutboxWorker(deps: {
       }
 
       let branch = branches.getForUser(group.connectionId, group.userId);
-      // Jobs Sync can advance the branch without checking run ownership. Hydrate before serializing.
-      if (branch?.state === 'ready' && branch.lastFactoryCommitSha && branch.lastHydratedCommitSha !== branch.lastFactoryCommitSha
-        && group.items.some((item) => item.entityKind === 'run')) {
+      // Jobs Sync can advance the head without reading it. The expected-head check then passes, so any stale local record,
+      // run or work item, would overwrite a newer one on the branch. Hydrate before serializing.
+      if (branch?.state === 'ready' && branch.lastFactoryCommitSha && branch.lastHydratedCommitSha !== branch.lastFactoryCommitSha) {
         let hydration;
         try {
           hydration = await hydrator.hydrateConnection(requester, group.connectionId, branch.lastFactoryCommitSha);
