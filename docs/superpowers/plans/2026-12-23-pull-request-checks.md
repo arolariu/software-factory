@@ -10,7 +10,9 @@
 
 **Spec:** [Checks on every pull request](../specs/2026-12-23-pull-request-checks-design.md)
 
-**Already tried, in temporary copies:** each new test below fails on today's code and passes with its fix. With the portal changes, the existing 2,064 portal tests and all 34 E2E tests pass on Windows. Task 4's settings pass all 3,982 server tests in a four-core Linux container.
+**Base:** `main` at `5b2e4c2b`, after #178. Line numbers below are for that commit.
+
+**Already tried, in temporary copies and before #178:** each new test below failed without its fix and passed with it. With the portal changes, the existing 2,064 portal tests and all 34 E2E tests passed on Windows. Task 4's settings passed all 3,982 server tests in a four-core Linux container. #178 removed some of those tests, so totals below are described, not counted.
 
 ## Global Constraints
 
@@ -48,9 +50,9 @@
 After 150 ms, `loadingView` inserts a `.state-panel` (9rem, 117 px) above the current page. The browser scrolls by the same amount to keep the queue in view. SvelteKit saves the scroll position only when the new page is ready, so it saves the shifted one.
 
 **Files:**
-- Modify: `src/web/shell/AppShell.svelte:689` and its `<style>` block
+- Modify: `src/web/shell/AppShell.svelte:676` and its `<style>` block
 - Modify: `.impeccable/design-full.md` ("Elevation & Depth")
-- Test: `src/web/shell/AppShell.e2e.test.ts:564`
+- Test: `src/web/shell/AppShell.e2e.test.ts:567`
 
 - [ ] **Step 1: Slow the next page down in the test `opening work elsewhere preserves my queue`**
 
@@ -104,9 +106,9 @@ Commit: `fix(web): keep the queue position when the next page loads slowly`
 ### Task 2: Keep the phone header on two lines
 
 **Files:**
-- Modify: `src/web/shell/AppShell.svelte:670`, `src/web/shell/layout/ShellActivity.svelte:22-24`
-- Modify: `.impeccable/design-full.md:232`
-- Test: `src/web/shell/AppShell.test.ts:2222`
+- Modify: `src/web/shell/AppShell.svelte:657`, `src/web/shell/layout/ShellActivity.svelte:22-24`
+- Modify: `.impeccable/design-full.md:228`
+- Test: `src/web/shell/AppShell.test.ts:2075`
 
 **Interfaces:**
 - `ShellActivity`'s `creditsLabel: string` now holds only the amount, such as `≥ 46.2 AI credits`. The component adds "this week".
@@ -134,7 +136,7 @@ it('keeps the phone header on two lines when its counts grow', async () => {
 - [ ] **Step 2: Run it to make sure it fails**
 
 Run: `npm exec -- vitest run --config vitest.ui.config.ts src/web/shell/AppShell.test.ts`
-Expected: FAIL with `expected 99 to be less than or equal to 84`; the other 127 pass
+Expected: FAIL with `expected 99 to be less than or equal to 84`; every other test passes
 
 - [ ] **Step 3: Split the label**
 
@@ -145,11 +147,11 @@ At `max-width: 640px`, give `.period` the same declarations as `.sr-only` in `sr
 - [ ] **Step 4: Run the tests again**
 
 Run: `npm exec -- vitest run --config vitest.ui.config.ts src/web/shell/AppShell.test.ts`
-Expected: 128 pass
+Expected: every test passes
 
 - [ ] **Step 5: Record the rule and commit**
 
-At the end of the top bar paragraph in `.impeccable/design-full.md:232`, add: "At 640px and below, hide "this week" in the credits label but keep it in the accessible name."
+At the end of the top bar paragraph in `.impeccable/design-full.md:228`, add: "At 640px and below, hide "this week" in the credits label but keep it in the accessible name."
 
 Commit: `fix(web): keep the phone header on two lines with large counts`
 
@@ -226,10 +228,10 @@ This fails only on Linux, so Task 6 proves it.
 - [ ] **Step 6: Run everything this touches**
 
 Run: `npm exec -- vitest run --config vitest.ui.config.ts`
-Expected: 93 files and 2,066 tests pass
+Expected: every test passes, with two more than before this plan
 
 Run: `npm test -- src/server/core/architecture-rules.test.ts` and `npm run check`
-Expected: 15 tests pass; 0 errors
+Expected: every test passes; 0 errors
 
 - [ ] **Step 7: Commit**
 
@@ -240,7 +242,7 @@ Commit: `test(web): measure portal text with one font on every machine`
 ### Task 4: Fit the server tests to the machine
 
 **Files:**
-- Modify: `vitest.config.ts:1-9`, `package.json` (scripts), `CONTRIBUTING.md:69`
+- Modify: `vitest.config.ts:1-9`, `package.json` (scripts), `CONTRIBUTING.md:71`
 
 **Interfaces:**
 - Produces: `npm run coverage:server` and `npm run coverage:web`. `npm run coverage` runs both, in that order.
@@ -281,7 +283,7 @@ Commit: `test: match server test workers to the machine's cores`
 
 **Files:**
 - Create: `.github/workflows/pull-request.yml`, `docs/adr/0025-pull-requests-run-tests-coverage-and-a-build.md`
-- Modify: `docs/adr/README.md:77-81`, `docs/adr/0011-one-owner-per-factory-and-every-capability-on.md:47`, `docs/adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md:74`, `CONTRIBUTING.md:119-122`, the spec
+- Modify: `docs/adr/README.md:77-81`, `docs/adr/0011-one-owner-per-factory-and-every-capability-on.md:47`, `docs/adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md:74`, `CONTRIBUTING.md:121-124`
 
 **Interfaces:**
 - Consumes: `npm run coverage:server` and `npm run coverage:web` from Task 4.
@@ -355,14 +357,13 @@ Its Decision section starts with the tag legend used in ADR 0024, then has these
 5. Merging into `main` SHOULD require all three checks. The owner MAY bypass them. _[proposed]_
 6. The Desktop workflow MUST keep testing and packaging each push to `main`. _[proposed]_
 
-Take the considered options from the spec's "Approaches". Under Consequences, note that branch coverage starts within 0.2 points of the gate.
+Take the considered options from the spec's "Approaches", and don't link the spec, because it's removed when this ships. Under Consequences, note that branch coverage starts within 0.2 points of the gate.
 
 - [ ] **Step 4: Update the documents that point at the reservation**
 
 - `docs/adr/README.md`: remove "Reserved numbers" and add 0025 to the Proposed table, between 0024 and 0029.
 - ADR 0011 line 47 and ADR 0031 line 74: link ADR 0025 in place of "planned" and "reserved".
 - `CONTRIBUTING.md`, last paragraph: every pull request runs the server tests, portal tests, and a build with E2E; desktop packages are built only on pushes to `main`.
-- The spec: set the status to implemented, and link ADR 0025 in place of the reservation.
 
 - [ ] **Step 5: Check the links and commit**
 
@@ -371,7 +372,7 @@ Commit first, because the link test only reads tracked files. Amend if it fails.
 Commit: `ci: run tests, coverage and a build on every pull request`
 
 Run: `npm test -- src/server/core/architecture-rules.test.ts`
-Expected: 15 tests pass
+Expected: every test passes
 
 ---
 
@@ -399,9 +400,10 @@ Expected: all three exit with 0. The third reports `102 passed`.
 
 ## Rollout
 
-Each step needs the owner's go-ahead.
+Every step after the first needs the owner's go-ahead.
 
-1. Push the branch and open a pull request with the repository's template. Name the proposed ADR 0025 at the top, and show the loading message and the phone header before and after.
-2. Re-run the checks until all three have passed five times in a row. A failure restarts the count.
-3. After the merge, make `Server tests`, `Portal tests` and `Build and E2E` required on `main`, with a bypass for the owner.
-4. Check that the next Desktop run on `main` passes its tests. Any packaging failure after that is separate work.
+1. Remove this plan and its design in a last commit, as `docs/README.md` asks for finished work. ADR 0025 and `CONTRIBUTING.md` keep what lasts.
+2. Push the branch and open a pull request with the repository's template. Name the proposed ADR 0025 at the top, and show the loading message and the phone header before and after.
+3. Re-run the checks until all three have passed five times in a row. A failure restarts the count.
+4. After the merge, make `Server tests`, `Portal tests` and `Build and E2E` required on `main`, with a bypass for the owner.
+5. Check that the next Desktop run on `main` passes its tests. Any packaging failure after that is separate work.
