@@ -98,18 +98,22 @@ export function createMetadataOutboxWorker(deps: {
 
   // The last head of each branch known to be in the current format, or whose upgrade was queued. It is checked once.
   const checkedFormatHeads = new Map<string, string>();
-  // Every poll repeats a failed check, so only the first failure at a head is logged.
-  const warnedFormatHeads = new Map<string, string>();
+  // Checks that failed at a head. Polls repeat them with a growing delay, and only the first failure is logged.
+  const failedFormatChecks = new Map<string, { head: string; attempts: number; retryAt: number }>();
 
   async function upgradeOutdatedFormat(requester: Requester, connectionId: string): Promise<void> {
     const head = settledHead(branches, connectionId, requester.id);
     if (!head || checkedFormatHeads.get(connectionId) === head) return;
+    const lastFailure = failedFormatChecks.get(connectionId);
+    const failed = lastFailure?.head === head ? lastFailure : undefined;
+    if (failed && now() < failed.retryAt) return;
     let outdated: boolean;
     try {
       outdated = await artifacts.isFormatOutdated(requester, connectionId, head);
     } catch (error) {
-      if (warnedFormatHeads.get(connectionId) !== head) {
-        warnedFormatHeads.set(connectionId, head);
+      const attempts = failed?.attempts ?? 0;
+      failedFormatChecks.set(connectionId, { head, attempts: attempts + 1, retryAt: now() + backoffMs(attempts) });
+      if (!failed) {
         logEvent('warn', 'ARTIFACT_FORMAT_CHECK_FAILED', {
           'connection.id': connectionId,
           'reason.code': error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR',
@@ -120,6 +124,13 @@ export function createMetadataOutboxWorker(deps: {
     if (settledHead(branches, connectionId, requester.id) !== head) return;
     if (outdated) deps.enqueueFormatUpgrade(connectionId, requester.id);
     checkedFormatHeads.set(connectionId, head);
+    failedFormatChecks.delete(connectionId);
+  }
+
+  function cancelItem({ connectionId, entityKind, entityKey }: MetadataOutboxItem): void {
+    metadata.cancelOutbox(connectionId, entityKind, entityKey);
+    // This may have been the queued format upgrade, so the next poll checks the head again.
+    checkedFormatHeads.delete(connectionId);
   }
 
   function serializeWorkItem(
@@ -280,7 +291,7 @@ export function createMetadataOutboxWorker(deps: {
         if (item.entityKind === 'work_item') {
           const record = metadata.getWorkItem(group.connectionId, item.entityKey);
           if (!record) {
-            metadata.cancelOutbox(group.connectionId, item.entityKind, item.entityKey);
+            cancelItem(item);
             continue;
           }
           let bytes: Buffer | null;
@@ -339,7 +350,7 @@ export function createMetadataOutboxWorker(deps: {
         try {
           snapshot = runSerializer(connection, group.userId, item.entityKey);
           if (!snapshot) {
-            metadata.cancelOutbox(group.connectionId, item.entityKind, item.entityKey);
+            cancelItem(item);
             continue;
           }
           bytes = serializeJsonBytes(snapshot);

@@ -27,7 +27,7 @@ sequenceDiagram
       end
       Store->>DB: Clear holds and mark that head hydrated atomically
     end
-    opt First poll of a ready, hydrated head without ownership holds
+    opt Unchecked head of a ready, hydrated branch without ownership holds
       Outbox->>Store: Check the manifest and run schema formats
       Note over Outbox: If outdated, queue the newest owned run, else the newest work item
     end
@@ -110,7 +110,11 @@ replaces the manifest and schemas in the same commit, even if the record is
 unchanged. If the branch is already current and still holds that version of the
 record, the write completes without a commit, even though a new run snapshot
 would carry a later heartbeat. Each head is checked once per process, so
-further polls neither queue more work nor shorten a failed write's backoff. A
+further polls neither queue more work nor shorten a failed write's backoff. If
+the check fails, polls repeat it with a growing delay of up to five minutes; a
+new head is checked at once. If a queued write is cancelled because its run was
+taken over or its record is gone, the next poll checks the head again and can
+queue another record. A
 drifted, held or partly hydrated branch is never upgraded. Neither is a branch
 without a known record; its first write uses the current format.
 

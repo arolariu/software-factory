@@ -2147,7 +2147,8 @@ const readRunSchema = (version: string) => readFileSync(new URL(`../${version}-r
 // A hydrated branch in the current format whose work item and run are already published, then changed to `format`.
 // Without `run`, the work item is the only record. As in the product, every serialized run has a new heartbeat.
 async function upgradeFixture(
-  format: Record<string, string | Uint8Array> = {}, manifestVersion = 2, run?: { version: number; synced: number },
+  format: Record<string, string | Uint8Array> = {}, manifestVersion = 2,
+  run?: { version: number; synced: number; takenOver?: boolean },
 ) {
   const github = fakeGitHub({ [ARTIFACT_MANIFEST_PATH]: manifestJson(currentManifest) });
   const branches = seedReadyBranch(2, [...github.commits.keys()][0]);
@@ -2165,13 +2166,13 @@ async function upgradeFixture(
     resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
     now: () => clock,
     ...(run && {
-      runSerializer: () => ({
+      runSerializer: () => run.takenOver ? null : ({
         ...sampleSnapshot, snapshotVersion: run.version,
         ownership: { ...sampleSnapshot.ownership, lastHeartbeatAt: new Date(clock).toISOString() },
       }),
       isRunPublished: () => run.synced >= run.version,
       onRunSnapshotSynced: (_runId, _blobSha, version) => { run.synced = version!; },
-      newestOwnedRun: () => ({ runId: 'run-42', snapshotVersion: run.version }),
+      newestOwnedRun: () => run.takenOver ? undefined : { runId: 'run-42', snapshotVersion: run.version },
       runHydrator: () => 'ignored',
     }),
   });
@@ -2233,15 +2234,29 @@ it('keeps the backoff of a failed format upgrade when the branch is verified aga
   expect(github.commits.size).toBe(published + 1);
 });
 
-it('warns once per head while its format cannot be checked, then upgrades it', async () => {
+it('waits longer after each failed format check of a head, warns once per head and checks a new head at once', async () => {
   const { github, branches, metadata, sync, published } = await upgradeFixture({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
   const exporter = new InMemoryLogRecordExporter();
   logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   const warnings = () => exporter.getFinishedLogRecords().filter(({ body }) => body === 'ARTIFACT_FORMAT_CHECK_FAILED');
+  let failing = true;
+  let checks = 0;
+  github.hooks.onRequest = (path) => {
+    if (path !== `/contents/${RUN_METADATA_SCHEMA_PATH}`) return undefined;
+    checks += 1;
+    return failing ? Response.json({ message: 'SECRET https://github.com/octo/widgets' }, { status: 503 }) : undefined;
+  };
+  const checksAfter = async (ms: number) => {
+    clock += ms;
+    await sync.pollBranches();
+    return checks;
+  };
   try {
-    github.hooks.onRequest = (path) => path === `/contents/${RUN_METADATA_SCHEMA_PATH}`
-      ? Response.json({ message: 'SECRET https://github.com/octo/widgets' }, { status: 503 }) : undefined;
-    for (let poll = 0; poll < 3; poll += 1) await sync.pollBranches();
+    expect(await checksAfter(0)).toBe(1);
+    expect(await checksAfter(4_999)).toBe(1);
+    expect(await checksAfter(1)).toBe(2);
+    expect(await checksAfter(9_999)).toBe(2);
+    expect(await checksAfter(1)).toBe(3);
     expect(warnings().map(({ severityText, attributes }) => ({ severityText, attributes }))).toEqual([
       { severityText: 'WARN', attributes: { 'connection.id': 'conn-1', 'reason.code': 'PROVIDER_ERROR' } },
     ]);
@@ -2250,13 +2265,15 @@ it('warns once per head while its format cannot be checked, then upgrades it', a
     const next = github.push({});
     branches.advanceHead('conn-1', { commitSha: next });
     branches.markHydrated('conn-1', next);
-    await sync.pollBranches();
-    await sync.pollBranches();
+    expect(await checksAfter(0)).toBe(4);
+    expect(await checksAfter(4_999)).toBe(4);
     expect(warnings()).toHaveLength(2);
 
-    github.hooks.onRequest = undefined;
-    await sync.pollBranches();
+    failing = false;
+    expect(await checksAfter(1)).toBe(5);
     expect(metadata.pendingCount('conn-1')).toBe(1);
+    await sync.flushDueOutbox();
+    expect(await checksAfter(10 * 60_000)).toBe(5);
     await sync.flushDueOutbox();
     expect(github.commits.size).toBe(published + 2);
     expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
@@ -2265,6 +2282,37 @@ it('warns once per head while its format cannot be checked, then upgrades it', a
     logs.disable();
   }
 });
+
+it.each(['its run was taken over', 'its work item is gone'])(
+  'queues another record when a format upgrade is cancelled because %s, and upgrades once', async (reason) => {
+    const run = reason === 'its run was taken over' ? { version: 4, synced: 0, takenOver: false } : undefined;
+    const { github, metadata, sync, published } = await upgradeFixture(
+      { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, 2, run);
+    if (!run) metadata.upsertWorkItem({
+      connectionId: 'conn-1', workItemKey: '43', userId: 'user-1', repoId: 'repo-1', createdInFactory: true, origin: 'composer',
+      issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'Newest', createdAt: clock, updatedAt: clock,
+    });
+    const queued = () => metadata.listDueOutbox().flatMap(({ items }) => items.map(({ repositoryPath }) => repositoryPath));
+    await sync.pollBranches();
+    expect(queued()).toEqual([run ? 'runs/run-42.json' : 'work-items/43.json']);
+
+    if (run) run.takenOver = true;
+    else db.exec("DELETE FROM work_item_metadata WHERE work_item_key = '43'");
+    await sync.flushDueOutbox();
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+    expect(github.commits.size).toBe(published);
+
+    await sync.pollBranches();
+    expect(queued()).toEqual(['work-items/42.json']);
+    for (let round = 0; round < 3; round += 1) {
+      await sync.flushDueOutbox();
+      await sync.pollBranches();
+      expect(metadata.pendingCount('conn-1')).toBe(0);
+    }
+    expect(github.commits.size).toBe(published + 1);
+    expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+  },
+);
 
 it('queues no format upgrade for a current, drifted, held, unhydrated or empty branch', async () => {
   const { branches, metadata, sync, start, github, head } = await upgradeFixture();
