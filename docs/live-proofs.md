@@ -131,6 +131,10 @@ driver lists the writes of the selected proofs and asks you to confirm them.
 | 5 · GitHub-managed work | Creates a parent issue and two sub-issues, makes the second sub-issue depend on the first, and assigns Copilot to the first. **This starts billable work.** Copilot pushes a branch and opens a pull request. The proof then posts one `@copilot` comment there, so Copilot pushes to it again. |
 | 10 · Held workflow runs | **Approves every workflow run** that GitHub holds for approval on proof 5's pull request, so those workflows run. |
 
+Proof 5 uses its own sub-issue and dependency flow and its own prompts, which
+real runs do not use. A pass shows that Copilot assignment and `@copilot`
+mentions work on GitHub, not that a run works.
+
 ```bash
 bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/REPOSITORY \
   --repo-id REPOSITORY_ID --user-id GITHUB_USER_ID \
