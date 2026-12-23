@@ -1757,7 +1757,7 @@ it('catches serialization failures per item in flushDueOutbox, deferring only th
   }
 });
 
-it('covers work-item serialization defaults/errors, batch byte splitting, missing branch/ownerAlias deferral, onFastForward empty return, refreshConnection watermark catch-up, and wrapWork timers', { timeout: 30_000 }, async () => {
+it('covers work-item serialization defaults/errors, batch byte splitting, missing branch/ownerAlias deferral, onFastForward empty return, refreshConnection watermark catch-up, and wrapWork timers', async () => {
   const head1 = sha('a');
   const head2 = sha('b');
   const branches = seedReadyBranch(2, head1);

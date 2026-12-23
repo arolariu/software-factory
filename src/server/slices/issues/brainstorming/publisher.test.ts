@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { connectedFixture } from '../../repo-connectors/local-git/fixtures.js';
@@ -6,6 +6,9 @@ import { createLocalGitStore } from '../../repo-connectors/local-git/store.js';
 import { createIssueMutations, prepareIssueCandidate } from '../mutations.js';
 import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormStore, type BoardBinding, type BrainstormStore } from './store.js';
+
+// The Classic Git tests start many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 function consensus(store: BrainstormStore, binding: BoardBinding) {
   const { id } = store.start(binding, {
@@ -214,7 +217,7 @@ it('allows fresh approval only after Classic Git proves a prepared create never 
   await publisher.approve(binding, f.id, { ...f.approve, requestId: 'new-approval', expectedSequence: f.read().sequence });
   expect(f.read()).toMatchObject({ state: 'published', publication: { key: '1', unverified: [] } });
   expect(await items.issues()).toHaveLength(1);
-}, 60_000);
+});
 
 it('recovers one Classic Git issue from its tracker receipt without touching the checkout or publishing the board', async () => {
   const { db, connector, connectionId, binding: local, owner, git, initial } = await connectedFixture();
@@ -256,4 +259,4 @@ it('recovers one Classic Git issue from its tracker receipt without touching the
   expect(git('rev-parse', 'HEAD')).toBe(initial);
   expect(git('status', '--porcelain')).toBe('');
   expect(git('ls-tree', '-r', '--name-only', local.artifactBranch)).not.toMatch(/brainstorm|discussion/);
-}, 60_000);
+});

@@ -435,7 +435,7 @@ it('rejects WebP RIFF, chunk ordering, padding and frame variants', async () => 
   await rejectsImage(oddChunkBadPad, 'image/webp');
 });
 
-it('fails closed for deterministic single-byte mutations of every supported image', { timeout: 60_000 }, async () => {
+it('fails closed for deterministic single-byte mutations of every supported image', async () => {
   for (const mime of Object.keys(fixtures) as AttachmentMimeType[]) {
     const original = copy(mime);
     for (let offset = 0; offset < original.length; offset += 1) {

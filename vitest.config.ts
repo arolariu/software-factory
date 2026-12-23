@@ -1,3 +1,4 @@
+import { availableParallelism } from 'node:os';
 import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
@@ -5,8 +6,9 @@ export default defineConfig({
   test: {
     pool: 'threads',
     isolate: true,
-    maxWorkers: 8,
-    testTimeout: 15_000,
+    maxWorkers: Math.min(8, availableParallelism()),
+    testTimeout: 60_000,
+    hookTimeout: 60_000,
     maxConcurrency: 4,
     setupFiles: ['./src/server/core/test-timers.test-helper.ts'],
     deps: {

@@ -25,6 +25,16 @@ async function fitsEachWidth(page: Page, name: string) {
   }
 }
 
+/** Holds the next page's code until released, which keeps the loading message up. */
+async function holdNextPage(page: Page) {
+  const release = Promise.withResolvers<void>();
+  await page.route('**/assets/immutable/nodes/*.js', async (route) => {
+    await release.promise;
+    await route.continue();
+  });
+  return release.resolve;
+}
+
 test('serves the signed-out shell at a direct link without fixtures or horizontal overflow', async ({ page }) => {
   const response = await page.goto('/issues');
   expect(response?.status()).toBe(200);
@@ -63,6 +73,43 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await page.keyboard.type('ins');
   await page.keyboard.press('Enter');
   await expect(page).toHaveURL(/\/insights$/);
+});
+
+test('shows the loading message below the header, and still in view once the header scrolls away', async ({ page }) => {
+  await page.goto('/information');
+  await expect(page.getByRole('heading', { level: 1, name: 'Information', exact: true })).toBeVisible();
+  // Screen readers announce text added to a live region they already know, not a region that arrives with its text.
+  await page.locator('[aria-live]').evaluateAll((regions) => regions.forEach((region) => region.setAttribute('data-known', '')));
+  const showNextPage = await holdNextPage(page);
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Insights', exact: true }).click();
+  const message = page.getByText('Loading view…');
+  await expect(message).toBeVisible();
+  await expect(page.locator('[aria-live=polite][data-known]:not([aria-busy])').filter({ has: message })).toBeAttached();
+  const header = (await page.getByRole('banner').boundingBox())!;
+  expect((await message.boundingBox())!.y).toBeGreaterThanOrEqual(header.y + header.height);
+  await page.evaluate(() => scrollTo(0, 600));
+  expect(await page.evaluate(() => scrollY)).toBe(600);
+  await expect(message).toBeInViewport({ ratio: 1 });
+  showNextPage();
+  await expect(page.getByRole('heading', { level: 1, name: 'Insights', exact: true })).toBeVisible();
+});
+
+test('keeps the loading message under the open phone menu', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.goto('/information');
+  await page.getByRole('button', { name: 'Menu' }).click();
+  const showNextPage = await holdNextPage(page);
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Insights', exact: true }).click();
+  const message = page.getByText('Loading view…');
+  await expect(message).toBeVisible();
+  // The message lets clicks through, so make it hittable to see what's on top.
+  expect(await message.evaluate((element) => {
+    element.style.pointerEvents = 'auto';
+    const { left, top, height } = element.getBoundingClientRect();
+    return !!document.elementFromPoint(left + 1, top + height / 2)?.closest('#rail');
+  })).toBe(true);
+  showNextPage();
+  await expect(page.getByRole('heading', { level: 1, name: 'Insights', exact: true })).toBeVisible();
 });
 
 test('hover does not pair or start a flow, and direct setup reads its status once', async ({ page }) => {
@@ -111,7 +158,6 @@ test('keeps shortcuts, pairing and alternate entry points usable without signing
 });
 
 test('maps direct, legacy and invalid portal URLs without issuing invalid run reads', async ({ page }) => {
-  test.setTimeout(60_000);
   const details: string[] = [];
   page.on('request', (request) => {
     const { pathname } = new URL(request.url());
@@ -609,7 +655,12 @@ test('opening work elsewhere preserves my queue', async ({ page }) => {
   await page.evaluate(() => scrollTo(0, 48));
   expect(await page.evaluate(() => scrollY)).toBe(48);
   await expect(link).toBeInViewport({ ratio: 1 });
+  // A page that takes over 150 ms to load shows a message, which must not move this one.
+  const showNextPage = await holdNextPage(page);
   await page.keyboard.press('Enter');
+  await expect(page.getByText('Loading view…')).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => scrollY)).toBe(48);
+  showNextPage();
   await expect(page).toHaveURL(/\/runs\/run-42#pending-run-recovery$/);
   await expect(page.getByRole('heading', { level: 1, name: /Check manifest/ })).toBeVisible();
   await page.goBack();
@@ -684,7 +735,17 @@ test('reopens the selected Insights contributions when returning from a run', as
   await page.goto('/insights?repo=r1');
   await page.getByRole('button', { name: 'Drill into model gpt-5' }).click();
   const trigger = page.getByRole('link', { name: /Check manifest/ });
+  const showNextPage = await holdNextPage(page);
   await trigger.press('Enter');
+  const loading = page.getByText('Loading view…');
+  await expect(loading).toBeInViewport({ ratio: 1 });
+  // The filter bar sticks to the same place. The message lets clicks through, so make it hittable to see what's on top.
+  expect(await loading.evaluate((message) => {
+    message.style.pointerEvents = 'auto';
+    const { left, top, width, height } = message.getBoundingClientRect();
+    return document.elementFromPoint(left + width / 2, top + height / 2) === message;
+  })).toBe(true);
+  showNextPage();
   await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('button', { name: 'Remove model filter gpt-5' })).toBeVisible();
@@ -732,6 +793,8 @@ for (const queue of ['issues', 'pull-requests']) {
       await route.fallback();
     });
     await page.goBack();
+    // The portal focuses the page it shows, so wait for the queue before moving focus elsewhere.
+    await expect(closed).toBeVisible();
     const palette = page.getByRole('button', { name: 'Go to a page or repository' });
     await palette.focus();
     release.resolve();

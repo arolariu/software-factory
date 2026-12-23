@@ -68,7 +68,7 @@ beside the module in `<module>.test.ts`; use `*.e2e.test.ts` for browser flows.
 | Types and Svelte diagnostics | `npm run check` |
 | Server and shared code | `npm test` or `npm test -- src/server/slices/repositories/sync.test.ts` for one file |
 | Portal components in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
-| Coverage | `npm run coverage` |
+| Coverage | `npm run coverage` for both suites, or `npm run coverage:server` and `npm run coverage:web` for one |
 | End-to-end flows | `npm run build` then `npm run test:browser` |
 | Desktop or container | [Native build and smoke checks](docs/operations.md#desktop) · [Image smoke checks](docs/operations.md#linux-container) |
 
@@ -86,6 +86,14 @@ runtime. Server tests isolate each file and prebundle TypeBox. The
 [timer setup](src/server/core/test-timers.test-helper.ts) replaces
 promise-based delays with one event-loop turn. Use
 `vi.unmock('node:timers/promises')` in suites that need real process deadlines.
+Don't give a single test its own time limit: the shared limits are there to
+catch a hang, not to measure speed. Files that mostly run Git allow five
+minutes per test, and the Classic Git and brainstorming E2E tests set 150
+seconds. Portal tests load [Selawik](src/web/shell/test-fonts.test-helper.ts) in
+place of Segoe UI, so ordinary text wraps the same on every machine. Monospace
+text and symbols such as ≥ still use the machine's own fonts. Their
+`page.viewport()` also [waits two frames](src/web/shell/test-resize.test-helper.ts),
+so layouts that measure their own width have settled.
 
 `npm test` uses [the test TypeScript project](tsconfig.test.json) and needs
 neither a build nor generated SvelteKit types. Playwright starts a separate
@@ -120,5 +128,6 @@ changes.
 
 Use an imperative title and the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
 Open the PR against `main`, name affected decisions, and include commands actually
-run and their outcomes and anything unverified. The desktop workflow runs
-on pushes to `main`; do not rely on it to validate a proposed branch.
+run and their outcomes and anything unverified. Every PR runs the server tests,
+the portal tests, and a build with the E2E tests. GitHub doesn't start them while
+the PR has a merge conflict. Desktop packages are built only on pushes to `main`.

@@ -1,8 +1,11 @@
 import Value from 'typebox/value';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { IssueDetailResponse } from '../../../../shared/slices/issues/schemas.js';
 import { connectedFixture } from './fixtures.js';
 import { jsonEntry } from './tracker.js';
+
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 it('serializes creates, replays the original issue and reads full text from the artifact ref', async () => {
   const { owner, connector, connectionId, binding, git } = await connectedFixture();
@@ -21,7 +24,7 @@ it('serializes creates, replays the original issue and reads full text from the 
   expect(detail.issue.url).toMatch(/^\/issues\?repo=/);
   expect((await reopened.issues()).map((item) => item.key)).toEqual(['2', '1']);
   expect(git('ls-tree', '-r', '--name-only', 'main')).toBe('README.md');
-}, 60_000);
+});
 
 it('persists comments and closing and rejects stale or unsupported edits', async () => {
   const { owner, connector, connectionId } = await connectedFixture();
@@ -43,7 +46,7 @@ it('persists comments and closing and rejects stale or unsupported edits', async
   const final = await items.issue(first.key, 5, null);
   expect(final.issue.state).toBe('closed');
   expect(final.edit.available).toBe(false);
-}, 60_000);
+});
 
 it('pages recent discussion newest first and refuses malformed, misplaced or recycled records', async () => {
   const { connector, owner, connectionId, binding } = await connectedFixture();
@@ -73,7 +76,7 @@ it('pages recent discussion newest first and refuses malformed, misplaced or rec
   ]);
   await expect(items.issue(key, 1, '3')).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
   await expect(connector.checkpoints(binding).readAll(await tracker.currentHead())).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
-}, 100_000);
+});
 
 it('lets the owner seed a new tracker with labels but never records an empty label', async () => {
   const { connector, connectionId, owner } = await connectedFixture();
@@ -85,7 +88,7 @@ it('lets the owner seed a new tracker with labels but never records an empty lab
     .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   expect(await items.labels()).toEqual(['documentation']);
   expect((await items.issue(item.key, 5, null)).issue.revision).toBe('1');
-}, 45_000);
+});
 
 it('requires every comment number to be present on import, not just the expected count', async () => {
   const { connector, owner, connectionId, binding } = await connectedFixture();
@@ -105,4 +108,4 @@ it('requires every comment number to be present on import, not just the expected
   await expect(read(gap)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
   const rollback = await tracker.publish(gap, 'rollback', [jsonEntry('local/counters.json', { nextIssue: 1, nextPull: 1 })]);
   await expect(read(rollback)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
-}, 45_000);
+});

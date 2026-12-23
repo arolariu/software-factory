@@ -71,8 +71,8 @@ Operators can also configure OTLP export without rebuilding the portal.
 - **Good:** Zero new npm dependencies; desktop sidecar `stdout` IPC and CLI subcommands remain intact; Vitest output stays silent by default.
 - **Cost:** Shared OTel JS v3 browser modules add `15.77 kB` gzipped to the Vite web bundle.
 - **Cost:** New telemetry attributes must be added to the [sanitizer allowlist](../../src/server/core/telemetry/sanitize.ts) and covered by privacy canary tests before emission.
-- **Open work:** CI requirements are [reserved](README.md#reserved-numbers), not
-  enforced on every PR. Instrumenting the native processes requires a separate decision.
+- **Open work:** Instrumenting the native processes requires a separate decision.
+  [ADR 0025](0025-pull-requests-run-tests-coverage-and-a-build.md) proposes the checks every PR runs.
 
 ## Diagrams
 

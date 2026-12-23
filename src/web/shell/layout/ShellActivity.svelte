@@ -19,9 +19,9 @@
 {/if}
 {#if summary.credits.measured !== null || summary.credits.unmeasuredSessions > 0}
   <div class="credits-wrap">
-    <a class="credits-pill" href={insights} data-numeric {@attach tooltip(conversion)}>{creditsLabel}</a>
+    <a class="credits-pill" href={insights} data-numeric {@attach tooltip(conversion)}>{creditsLabel}<span class="period">{' this week'}</span></a>
     <PopoverCard label="Weekly credit details" iconOnly>
-      <strong>{creditsLabel}</strong>
+      <strong>{creditsLabel} this week</strong>
       {#if conversion}<span>{conversion}</span>{/if}
       {#if summary.credits.unmeasuredSessions}<span>Unmeasured sessions: {summary.credits.unmeasuredSessions}</span>{/if}
       <a href={insights}>Open Insights</a>
@@ -36,4 +36,7 @@
   .credits-wrap { display: inline-flex; align-items: center; color: var(--muted); min-inline-size: 0; }
   .credits-pill { color: inherit; font-size: var(--text-label); font-weight: 600; text-decoration: none; }
   .credits-pill:hover { color: var(--link); text-decoration: underline; }
+  @media (max-width: 640px) {
+    .period { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  }
 </style>

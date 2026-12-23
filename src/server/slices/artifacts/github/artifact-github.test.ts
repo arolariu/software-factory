@@ -741,7 +741,7 @@ function createFixture(options?: {
   };
 }
 
-describe('artifact-github', { timeout: 30_000 }, () => {
+describe('artifact-github', () => {
   it('ensureBranch creates a true orphan branch with manifest.json, verifies read-back, and reports status', async () => {
     const f = createFixture();
     expect(f.service.getBranchStatus(alice, 'conn-1')).toBeNull();

@@ -18,7 +18,9 @@
     "desktop:package": "bash scripts/package-desktop-sidecar.sh",
     "desktop:smoke": "bash scripts/test-desktop-sidecar.sh",
     "test": "vitest run",
-    "coverage": "vitest run --coverage --testTimeout=15000 && vitest run --config vitest.ui.config.ts --coverage --testTimeout=15000",
+    "coverage": "npm run coverage:server && npm run coverage:web",
+    "coverage:server": "vitest run --coverage",
+    "coverage:web": "vitest run --config vitest.ui.config.ts --coverage",
     "test:browser": "node node_modules/@playwright/test/cli.js test",
     "start": "node dist/server/main.js"
   },
@@ -57,6 +59,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@fontsource/selawik": "5.2.1",
     "@playwright/test": "1.65.1",
     "@sveltejs/adapter-static": "4.0.1",
     "@sveltejs/kit": "3.5.2",

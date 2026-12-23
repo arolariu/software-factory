@@ -35,7 +35,7 @@ it('requires a live owner and current database for the host command, then expose
     expect(JSON.stringify(selections.list('owner'))).not.toContain(root);
     expect(selections.list('other')).toEqual([]);
   } finally { reopened.close(); }
-}, 40_000);
+});
 
 it('accepts a directory only on the authenticated native handoff, never on the picker intent', async () => {
   const { db, data, root } = await localFixture();
@@ -58,7 +58,7 @@ it('accepts a directory only on the authenticated native handoff, never on the p
     expect(options).toMatchObject({ native: true, items: [{ id: approved.json().selectionId, label: 'project' }] });
     expect(JSON.stringify(options)).not.toContain(root);
   } finally { await app.close(); }
-}, 30_000);
+});
 
 it('inspects only live owner selections, never client paths or a substituted directory', async () => {
   const root = mkdtempSync(join(tmpdir(), 'local-selection-'));
@@ -117,4 +117,4 @@ it('inspects only live owner selections, never client paths or a substituted dir
     db.close();
     rmSync(root, { recursive: true, force: true, maxRetries: 3 });
   }
-}, 30_000);
+});

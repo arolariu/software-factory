@@ -1,0 +1,49 @@
+name: Pull request
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        # If main requires these checks, renaming one means updating that rule too.
+        include:
+          - name: Server tests
+            # Temporary files stay in memory: the suite creates many small databases and Git repositories.
+            run: TMPDIR=/dev/shm npm run coverage:server
+          - name: Portal tests
+            browser: true
+            run: npm run coverage:web
+          - name: Build and E2E
+            browser: true
+            run: |
+              npm run check
+              npm run build
+              npm run test:browser
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: package.json
+          cache: npm
+      - run: npm install --global "npm@$(jq -r .engines.npm package.json)"
+      - run: npm ci --ignore-scripts --strict-peer-deps
+      # Without --with-deps: the runner already has what Chromium needs, and Ubuntu's package mirrors can take minutes.
+      - if: matrix.browser
+        run: npm exec -- playwright install chromium
+      - name: Run checks
+        run: ${{ matrix.run }}

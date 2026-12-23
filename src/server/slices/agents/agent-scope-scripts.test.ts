@@ -68,7 +68,7 @@ describe('check-scope.mjs', () => {
       escapingSymlinks: [],
       emptyDiff: false,
     });
-  }, 15_000);
+  });
 
   it('fails on empty diff, forbidden .github/workflows edits, and workspace-escaping symlinks', ({ onTestFinished }) => {
     const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
@@ -117,7 +117,7 @@ describe('check-scope.mjs', () => {
     const badUsage = runScript(CHECK_SCOPE, []);
     expect(badUsage.exitCode).toBe(2);
     expect(badUsage.json).toMatchObject({ ok: false });
-  }, 15_000);
+  });
 
   it('detects forbidden workflow edits when a workflow file is renamed and committed against --base', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
@@ -137,7 +137,7 @@ describe('check-scope.mjs', () => {
       forbiddenPaths: ['.github/workflows/ci.yml'],
       changedFiles: expect.arrayContaining(['.github/workflows/ci.yml', 'moved.yml']),
     });
-  }, 15_000);
+  });
 
   it('detects .git/hooks and .git/config tampering alongside a source edit', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
@@ -186,7 +186,7 @@ describe('check-scope.mjs', () => {
     // Invalid --git-config-sha256 exits 2.
     const badHash = runScript(CHECK_SCOPE, ['--workspace', dir, '--git-config-sha256', 'not-a-sha']);
     expect(badHash.exitCode).toBe(2);
-  }, 15_000);
+  });
 
   it('supports linked git worktrees via --git-common-dir and disables core.fsmonitor before git status', async ({ onTestFinished }) => {
     const mainRepo = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-main-', onTestFinished);
@@ -277,7 +277,7 @@ describe('check-scope.mjs', () => {
     expect(wtConfigMerge.exitCode).toBe(1);
     expect(wtConfigMerge.json).toMatchObject({ ok: false, forbiddenPaths: ['.git/config.worktree'] });
     expect(existsSync(wtCanary)).toBe(false);
-  }, 30_000);
+  });
 
   it('rejects tracked/committed visual-evidence files as forbidden and catches dangling symlinks through escaping bridge symlinks', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(seededTemplate.root, 'factory-check-scope-', onTestFinished);
@@ -350,6 +350,6 @@ describe('check-scope.mjs', () => {
         conflictMarkers: expect.arrayContaining([expect.objectContaining({ path: 'src/bad\\conflict.txt' })]),
       });
     }
-  }, 20_000);
+  });
 });
 

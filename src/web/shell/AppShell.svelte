@@ -654,7 +654,7 @@
       <Freshness {freshness} />
       {#if runsSummary}
         <ShellActivity summary={runsSummary} unchecked={pulse.unchecked} insights={hrefs.insights}
-          creditsLabel={`${formatCreditsCompact(runsSummary.credits)} AI credits this week`} onAttention={openNeedsYou} />
+          creditsLabel={`${formatCreditsCompact(runsSummary.credits)} AI credits`} onAttention={openNeedsYou} />
       {/if}
       <AccountMenu {me} {copilot} {deviceLabel} onSignOut={signOut} />
     {/snippet}
@@ -673,7 +673,7 @@
   <main id="workspace" tabindex="-1" bind:this={main}>
     <ShellBanners {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />
-    {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>{/if}
+    <div class="loading" aria-live="polite">{#if loadingView}<div class="sheet">Loading view…</div>{/if}</div>
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
@@ -720,7 +720,14 @@
     font-size: var(--text-label); box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
   }
   .guide strong { grid-column: 1 / -1; }
-  main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
+  /* Takes no space: the current page's scroll position is saved while this shows. Sits above the Insights filter bar (15). */
+  .loading { position: sticky; z-index: 16; inset-block-start: var(--space-5); pointer-events: none; }
+  .loading > div {
+    position: absolute; inset-inline: 0; margin-inline: auto; inline-size: max-content; padding: var(--space-2) var(--space-4);
+    box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
+  }
+  /* Pages stack in here, so nothing on one can cover the phone menu. */
+  main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; isolation: isolate; }
   main:focus { outline: none; }
   main > .notice { margin-block-end: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); }
   .access-report {

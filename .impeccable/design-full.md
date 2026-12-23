@@ -225,7 +225,7 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ## Layout
 
-The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail with a flexible workspace. Its [top bar](../src/web/shell/layout/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**.
+The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail with a flexible workspace. Its [top bar](../src/web/shell/layout/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**. At 640px and below, hide "this week" in the credits label but keep it in the accessible name.
 
 In [Overview](surfaces/src-web-slices-overview-overviewpage-svelte.md), put the next decision and its evidence beside the remaining requests and work in progress. Place current stage counts and the three reporting panels below. The [Runs stage map](surfaces/src-web-slices-runs-runspage-svelte.md) shows position, not a promise that earlier checks passed.
 
@@ -235,7 +235,7 @@ Keep each queue on one ruled sheet. [Issues](../src/web/slices/issues/IssuesPage
 
 ## Elevation & Depth
 
-Use tonal layers and one-pixel rules for lists, inline evidence and settings sheets. Use the [account menu](../src/web/shell/layout/AccountMenu.svelte) and [command palette](../src/web/shell/feedback/CommandPalette.svelte) as references for popovers and modal overlays.
+Use tonal layers and one-pixel rules for lists, inline evidence and settings sheets. Use the [account menu](../src/web/shell/layout/AccountMenu.svelte) and [command palette](../src/web/shell/feedback/CommandPalette.svelte) as references for popovers and modal overlays. Float the loading message over the current page, below the top bar. Never insert a panel that moves it.
 
 ### Named Rules
 
