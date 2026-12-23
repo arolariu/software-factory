@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T22:23:01.515Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.091Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:53.321Z"
   },
-  "snapshotVersion": 3,
+  "snapshotVersion": 4,
   "updatedAt": "2026-12-08T14:31:10.682Z",
   "createdAt": "2026-12-06T22:23:01.515Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 84,
         "summary": "Derive each pull request's Software Factory run from the existing runs overview, prefer the newest same-connection URL or number match, then replace the obsolete Checks UI and checks-only API with an accessible Open run action and tested disabled state.",
+        "goal": "Derive each pull request's Software Factory run from the existing runs overview, prefer the newest same-connection URL or number match, then replace the obsolete Checks UI and checks-only API with an accessible Open run action and tested disabled state.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "resolve-pr-run",
             "title": "Add and load the pull-request to run resolver",
             "scope": "Add a small pure client helper that matches a pull request and connection to existing run-overview entries by normalized URL, then repository-scoped number, and deterministically selects the newest match by creation time. Load the 10-year overview alongside Pull Requests page data and degrade to an empty association list if that auxiliary read fails. Add focused unit tests for active and completed runs, URL and number matches, no match, connection isolation, multiple runs, and tie breaking. Leave the existing table and checks API for the next piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "A PR URL or number match opens only a run from the same connection",
               "Active and completed runs are both eligible matches",
@@ -85,12 +101,23 @@
               "No-match and runs-overview failure cases return no association without throwing",
               "Pure resolver tests cover URL, number, repository isolation, no match, multiple matches, and tie breaking"
             ],
-            "dependsOn": []
+            "verification": [
+              "A PR URL or number match opens only a run from the same connection",
+              "Active and completed runs are both eligible matches",
+              "With several matching runs, the newest created run is selected deterministically",
+              "No-match and runs-overview failure cases return no association without throwing",
+              "Pure resolver tests cover URL, number, repository isolation, no match, multiple matches, and tie breaking"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "open-run-action",
             "title": "Replace PR checks with an accessible Open run action",
             "scope": "Use the resolver from the first piece in PullRequestsPage. Replace the Checks header and cells with a Run action, remove the failing-check filter, checks detail request and checks-only component state, and remove the now-unused checks summary schema, endpoint, provider reader code, and tests. Preserve row details and the external Review PR link. Render a labeled keyboard-operable route action for matches and a disabled titled action for no-match rows, keeping existing table styling and visible focus behavior. Extend Svelte browser tests for linked, unlinked, and newest-run states. Capture a before screenshot of the Checks UI and an after screenshot of both action states in the same viewport, attach both to the pull request, and include accessible captions in its visual-evidence section.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "The Pull Requests page has no Checks heading, cells, failing-check filter, or per-PR checks fetch",
               "A matching PR shows Open run and routes to the correct encoded /runs/:runId detail page for active or completed runs",
@@ -100,9 +127,18 @@
               "Browser tests cover matched and no-match button states, and obsolete checks schema/route/provider code has no remaining consumer",
               "The pull request includes attached, captioned before and after screenshots of the changed Pull Requests UI"
             ],
+            "verification": [
+              "The Pull Requests page has no Checks heading, cells, failing-check filter, or per-PR checks fetch",
+              "A matching PR shows Open run and routes to the correct encoded /runs/:runId detail page for active or completed runs",
+              "A PR with multiple matches uses the newest run selected by the pure resolver",
+              "A manual or unmatched PR shows a disabled Open run action with an explanatory tooltip and never a broken route",
+              "The action has an accessible repository-and-PR label, works by keyboard, and retains a visible focus state",
+              "Browser tests cover matched and no-match button states, and obsolete checks schema/route/provider code has no remaining consumer"
+            ],
             "dependsOn": [
               "resolve-pr-run"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -512,7 +548,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "open-run-action",
+        "round": 1,
+        "headSha": "976ae2aec492b5a8c09824f2d7f4eedb2d962ea3",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -557,7 +598,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "open-run-action",
+        "round": 2,
+        "headSha": "799858458390dc82ad5c090bdcaf05c7d77b3699",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -661,7 +707,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "resolve-pr-run",
+        "round": 1,
+        "headSha": "366b4b69fb4cea248a15020b43cf89006837040d",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -692,7 +743,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "resolve-pr-run",
+        "round": 2,
+        "headSha": "5f7444cf228c60860c59e790c416545c7ce9caf9",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

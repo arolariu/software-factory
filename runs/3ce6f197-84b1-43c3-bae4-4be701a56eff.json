@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T22:19:17.895Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.051Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:53.310Z"
   },
-  "snapshotVersion": 2,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-09T11:24:48.596Z",
   "createdAt": "2026-12-06T22:19:17.895Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 98,
         "summary": "Add a dedicated runs-owned Insights projection built from durable cost checkpoints, using the exact Overview windows and one shared fixed-bucket classifier. Expose one validated aggregate endpoint plus a signed, paginated run-drill endpoint, then replace the current mixed statistics/model cards with accessible model, stage, matrix and cost-bucket views. Reuse the existing cost capture path, keep missing usage nullable, and prove that bucket credits reconcile with measured credits.",
+        "goal": "Add a dedicated runs-owned Insights projection built from durable cost checkpoints, using the exact Overview windows and one shared fixed-bucket classifier. Expose one validated aggregate endpoint plus a signed, paginated run-drill endpoint, then replace the current mixed statistics/model cards with accessible model, stage, matrix and cost-bucket views. Reuse the existing cost capture path, keep missing usage nullable, and prove that bucket credits reconcile with measured credits.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "define-insights-contract",
             "title": "Share analytics windows and define typed Insights contracts",
             "scope": "Extract the existing Overview time-window ids, labels and durations into shared code without changing Overview output; make the server, client and both Insights wire contracts consume that definition. Add TypeBox query/response schemas for aggregate and paginated drill data, plus fixed cost-bucket definitions and a pure classifier for 0<=x<100, 100<=x<300, 300<=x<1000 and x>=1000. Cover schema rejection and exact boundaries with unit tests; leave store aggregation, routes and UI to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Overview still exposes and requests the same 13 windows with 7d as its default.",
               "Insights schemas reject unknown ranges, buckets, stages and malformed limits or cursors.",
               "Boundary tests cover 0, 99.999, 100, 299.999, 300, 999.999 and 1000 with no overlap or gap.",
               "The shared bucket labels and boundaries are used by both TypeScript and the typed wire contract."
             ],
-            "dependsOn": []
+            "verification": [
+              "Overview still exposes and requests the same 13 windows with 7d as its default.",
+              "Insights schemas reject unknown ranges, buckets, stages and malformed limits or cursors.",
+              "Boundary tests cover 0, 99.999, 100, 299.999, 300, 999.999 and 1000 with no overlap or gap.",
+              "The shared bucket labels and boundaries are used by both TypeScript and the typed wire contract."
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "aggregate-insights",
             "title": "Build the server-side Insights aggregation projection",
             "scope": "Add a runs-owned read model over runs, run_sessions and durable cost checkpoints. From the same in-window session allocations, compute per-run totals, model and stage aggregates, the model-by-stage matrix, fixed credit buckets and explicit unmeasured counts; normalize missing model/stage attribution as Unknown and use nullable averages. Use the existing durableUsage precedence and source-reuse rules, bound work to the requester/scope/window, inspect EXPLAIN QUERY PLAN on a large fixture, and add only needed forward-only runs-owned indexes and migration tests. Do not expose routes or change the portal yet.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Model, stage and matrix values come from the existing durableUsage projection rather than raw duplicate provider samples.",
+              "Measured bucket run counts and credit totals reconcile to the same run population and measured-credit total.",
+              "Average credits use measured runs only and return null when no measured run exists.",
+              "Missing cost remains nullable and visibly counted, while Unknown model/stage rows are stable and finite.",
+              "A large representative fixture has a bounded query plan with no per-run query loop; any supporting migration is registered and tested."
+            ],
+            "verification": [
               "Model, stage and matrix values come from the existing durableUsage projection rather than raw duplicate provider samples.",
               "Measured bucket run counts and credit totals reconcile to the same run population and measured-credit total.",
               "Average credits use measured runs only and return null when no measured run exists.",
@@ -99,13 +132,23 @@
             ],
             "dependsOn": [
               "define-insights-contract"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "serve-insights",
             "title": "Expose validated Insights summary and run drill endpoints",
             "scope": "Register GET /api/insights and GET /api/insights/runs in the existing Fastify route and PortalModules conventions. Validate range, repoId, model, stage, bucket, limit and cursor; return typed clear problems for invalid input and no capability changes. The run read supports model-only, stage-only, combined model/stage and bucket filters, uses a signed cursor bound to the complete filter identity, caps pages at 100, and returns stable run detail fields and links. Add route/read tests for authorization, invalid parameters, empty windows and pagination; leave presentation to the UI piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "GET /api/insights returns the typed summary for the same range and repository scope used by Overview.",
+              "GET /api/insights/runs intersects model, stage and bucket filters and never exceeds the requested page cap.",
+              "A cursor cannot be reused after changing range or filters and tampered cursors return INVALID_REQUEST.",
+              "Route tests cover empty, invalid, unauthorized and successive-page responses without exposing private owner data."
+            ],
+            "verification": [
               "GET /api/insights returns the typed summary for the same range and repository scope used by Overview.",
               "GET /api/insights/runs intersects model, stage and bucket filters and never exceeds the requested page cap.",
               "A cursor cannot be reused after changing range or filters and tampered cursors return INVALID_REQUEST.",
@@ -113,12 +156,16 @@
             ],
             "dependsOn": [
               "aggregate-insights"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "build-insights-ui",
             "title": "Build accessible model, stage, matrix and cost drilldowns",
             "scope": "Update InsightsPage and focused presentational helpers/components to use the typed summary and paginated drill reads instead of the unwindowed legacy statistics dependency. Show the shared window selector, model and stage tables, model-by-stage matrix or grouped breakdown, and all four fixed cost buckets. Native keyboard-operable controls drill from model to stage and stage to model, then load individual runs; show loading, retry, empty, Unknown and unmeasured states and keep a text table alternative for visual encodings. Preserve Overview behavior, existing shell/access states and no new dependencies. Capture before and after with the same seeded data, time window and viewport; the after evidence includes an open drilldown, and attach both images to replace the PR #99 Before and after placeholders.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Changing the shared selector reloads every Insights widget; the Overview selector and behavior remain unchanged.",
               "Model, stage, matrix and each cost bucket can reach matching paginated runs, including combined model/stage drills.",
@@ -128,9 +175,18 @@
               "PR #99 has real uploaded, captioned Before and After images from the same seeded fixture and viewport, with a drilldown visible in After.",
               "npm run check, the complete test and coverage suites, and npm run build pass on the pinned Node version."
             ],
+            "verification": [
+              "Changing the shared selector reloads every Insights widget; the Overview selector and behavior remain unchanged.",
+              "Model, stage, matrix and each cost bucket can reach matching paginated runs, including combined model/stage drills.",
+              "Keyboard tests cover opening a drill and loading more, with focus and accessible names retained.",
+              "Component tests cover initial loading, retryable error, empty window, Unknown attribution and unmeasured-cost notes without NaN.",
+              "Chart or color encodings have named text/table alternatives and never communicate a state by color alone.",
+              "PR #99 has real uploaded, captioned Before and After images from the same seeded fixture and viewport, with a drilldown visible in After."
+            ],
             "dependsOn": [
               "serve-insights"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -1390,7 +1446,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "define-insights-contract",
+        "round": 1,
+        "headSha": "1d667d0bd411883eb0fc79add301c41b078ce9a2",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1421,7 +1482,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "define-insights-contract",
+        "round": 2,
+        "headSha": "8c6db04499b93c3b305bacc5a165b4d56802d410",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

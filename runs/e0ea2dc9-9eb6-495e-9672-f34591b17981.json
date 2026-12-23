@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T22:22:54.397Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:07.897Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:53.335Z"
   },
-  "snapshotVersion": 2,
+  "snapshotVersion": 3,
   "updatedAt": "2026-12-09T09:34:56.589Z",
   "createdAt": "2026-12-06T22:22:54.397Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 87,
         "summary": "Add host-declared issue edit metadata and a revision-checked, effect-ledged sparse update operation; introduce a separate focused per-field Copilot endpoint; extract reusable host-agnostic AI assistance while preserving create behavior; and build an accessible issue edit dialog with review-before-apply, retry/undo, conflict handling, list refresh, tests, and UI screenshot evidence.",
+        "goal": "Add host-declared issue edit metadata and a revision-checked, effect-ledged sparse update operation; introduce a separate focused per-field Copilot endpoint; extract reusable host-agnostic AI assistance while preserving create behavior; and build an accessible issue edit dialog with review-before-apply, retry/undo, conflict handling, list refresh, tests, and UI screenshot evidence.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "issue-edit-backend",
             "title": "Add capability-driven issue update backend",
             "scope": "Extend the normalized repository-provider/connector contract and shared TypeBox wire types with issue edit capability, current values, valid label and assignable-user options, and expected revision. Implement provider-specific live metadata and update behavior, with unsupported or closed fields unavailable. Add an authenticated CSRF-protected update endpoint that accepts an owner request id, expected revision, and only a sparse changed-field patch; validate and constrain values, reserve and confirm an update_work_item effect, call no host API outside the provider, handle revision/closed/permission conflicts, refresh the snapshot after success, and return the fresh normalized issue. Add focused provider, portal, route, and schema tests. Leave Copilot field generation and all UI work to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Live issue details name editable fields, their current values, and valid labels or assignable users from the host abstraction",
               "The update request contains only changed supported fields plus expected revision and owner request id",
@@ -85,13 +101,31 @@
               "A successful update is effect-ledged, returns a fresh revision, and refreshes the repository snapshot without a blind retry",
               "Backend tests cover normal update, no-op/validation, conflict, provider failure, neutralization, and request-id replay"
             ],
-            "dependsOn": []
+            "verification": [
+              "Live issue details name editable fields, their current values, and valid labels or assignable users from the host abstraction",
+              "The update request contains only changed supported fields plus expected revision and owner request id",
+              "Unsupported fields, unknown labels or assignees, an empty title, and a closed or stale issue fail before or during the provider write with an actionable problem",
+              "A successful update is effect-ledged, returns a fresh revision, and refreshes the repository snapshot without a blind retry",
+              "Backend tests cover normal update, no-op/validation, conflict, provider failure, neutralization, and request-id replay"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "field-ai-backend",
             "title": "Add lightweight per-field generation endpoint",
             "scope": "Add a separate bounded TypeBox request/response and authenticated route for generation of one editable field in create or edit context. Resolve repository identity, edit capability, valid labels/assignees, and a live issue context on the server. Build a field-specific fenced prompt with one focused turn, minimal current content, no documentation index or full-issue pipeline, and strict field output validation. Propagate request cancellation and classify timeout, invalid output, authentication, and provider failures separately while leaving no partial result. Add drafter, portal, and route tests proving one field is generated and sibling values and the full-draft path are untouched.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The per-field endpoint is distinct from the whole-draft endpoint and has one field-specific response shape",
+              "Generation uses one focused Copilot turn without repository documentation ranking, recent-issue listing, or full-issue regeneration",
+              "A request changes only the named field in both existing-issue and create contexts",
+              "Labels and assignees resolve only to server-declared exact choices",
+              "Cancellation, timeout, invalid output, retryable failure, and retry behavior are covered without returning a partial multi-field draft"
+            ],
+            "verification": [
               "The per-field endpoint is distinct from the whole-draft endpoint and has one field-specific response shape",
               "Generation uses one focused Copilot turn without repository documentation ranking, recent-issue listing, or full-issue regeneration",
               "A request changes only the named field in both existing-issue and create contexts",
@@ -100,13 +134,25 @@
             ],
             "dependsOn": [
               "issue-edit-backend"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "shared-ai-assistance",
             "title": "Extract shared AI controls for work-item fields",
             "scope": "Create a standalone host-agnostic Svelte AI-assistance component and move the existing create composer prompt, Generate/Enhance action, loading stages, error display, result application callback, and Undo presentation into its prop contract: prompt, bounded context, loading/error state, and onResult. Keep the existing create flow behavior and full-draft endpoint unchanged. Add a compact per-field mode that calls the focused endpoint, updates only its field, supports cancellation, retry and undo, and reports field-local errors. Reuse constrained option rendering for labels and assignees and add component plus Issues create regression tests. Capture, attach, and link before/after evidence for the refactored create UI in the PR description; no dialog implementation belongs here.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The Issues create flow and the later edit flow consume the same named AI-assistance component with the defined host-agnostic props",
+              "Generate, Enhance, optimistic progress, failure preservation, Preview, and whole-draft Undo behave as before in the create flow",
+              "Each generation-capable create field has independent loading, inline error/retry, cancellation, and undo with unchanged sibling values",
+              "Unknown model labels or assignees cannot become selected values",
+              "Component/browser tests cover loading, result, failure, retry, cancellation, and undo",
+              "The PR includes accessible captioned before and after screenshots for the changed create UI"
+            ],
+            "verification": [
               "The Issues create flow and the later edit flow consume the same named AI-assistance component with the defined host-agnostic props",
               "Generate, Enhance, optimistic progress, failure preservation, Preview, and whole-draft Undo behave as before in the create flow",
               "Each generation-capable create field has independent loading, inline error/retry, cancellation, and undo with unchanged sibling values",
@@ -116,13 +162,25 @@
             ],
             "dependsOn": [
               "field-ai-backend"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "issue-edit-dialog",
             "title": "Add accessible issue editing and reviewed AI apply",
             "scope": "Add Edit to open issue rows and a keyboard-navigable, labelled, focus-trapped dialog populated from the live edit descriptor. Render only fields declared editable, use repository labels and valid assignable users, validate locally, compare a baseline to send only changed fields, preserve edits on save failure, confirm unsaved discard, and explain stale-closure/remote-change conflicts with a controlled reload path. Show saving state and refresh the Issues list on success. Reuse the shared AI component for whole-item and per-field generation; whole-item results appear as a review/comparison that the owner explicitly applies, with undo, while per-field changes remain local. Add UI/component tests for capability filtering, sparse save, errors, conflicts, confirmation, focus, and refresh. Capture, attach, and link before/after evidence for the new dialog in the PR description; leave backend and shared-component internals unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Every open issue offers Edit while closed issues and pull requests do not, and only capability-declared fields appear",
+              "The dialog is prefilled, keyboard navigable, labelled, focus-trapped, and returns focus; unsaved close requires confirmation",
+              "Save sends only changed values and title validation, saving state, failure preservation, stale conflict, and list refresh are visible and tested",
+              "Whole-item AI output cannot replace dialog values until the owner reviews and explicitly applies it, and an undo path restores the prior values",
+              "Per-field AI loading, errors, retry, cancellation, and undo affect only that field in the edit context",
+              "The PR includes accessible captioned before and after screenshots for the new edit dialog"
+            ],
+            "verification": [
               "Every open issue offers Edit while closed issues and pull requests do not, and only capability-declared fields appear",
               "The dialog is prefilled, keyboard navigable, labelled, focus-trapped, and returns focus; unsaved close requires confirmation",
               "Save sends only changed values and title validation, saving state, failure preservation, stale conflict, and list refresh are visible and tested",
@@ -132,7 +190,8 @@
             ],
             "dependsOn": [
               "shared-ai-assistance"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -899,7 +958,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "field-ai-backend",
+        "round": 1,
+        "headSha": "06109f632dcd1bc2c88d6cff5bf4373112131eb8",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -922,7 +986,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-edit-backend",
+        "round": 1,
+        "headSha": "aea767c1676e333a46e98d1c30f5920c91c66577",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -953,7 +1022,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-edit-backend",
+        "round": 2,
+        "headSha": "de818e19c603b478fe8d69125c8c8b24246902cb",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -991,7 +1065,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "issue-edit-backend",
+        "round": 3,
+        "headSha": "6613a2af7cb428eee4918574e643940462000419",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T20:36:16.280Z",
-    "lastHeartbeatAt": "2026-12-21T09:25:34.863Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:53.291Z"
   },
-  "snapshotVersion": 32,
+  "snapshotVersion": 35,
   "updatedAt": "2026-12-13T11:22:28.391Z",
   "createdAt": "2026-12-06T20:36:16.280Z",
   "requester": {
@@ -72,25 +72,58 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 86,
         "summary": "Serialize all Mermaid render calls, retain unique/stale-result guards, and surface safe detailed diagnostics. Then lock the behavior with browser regressions using the three issue examples plus concurrency and recovery cases.",
+        "goal": "Serialize all Mermaid render calls, retain unique/stale-result guards, and surface safe detailed diagnostics. Then lock the behavior with browser regressions using the three issue examples plus concurrency and recovery cases.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "serialize-rendering",
             "title": "Make Mermaid rendering ordered and diagnosable",
             "scope": "Change only the Mermaid diagram frontend integration: queue render calls through the Mermaid singleton, continue the queue after rejection, keep unique ids and stale invocation guards, normalize and display actionable render errors as escaped text, log the underlying rejection, and recover on later source updates. Leave Markdown splitting, controls and Mermaid version unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Two or more Mermaid previews never call mermaid.render concurrently",
               "A rejected render does not stop a later queued render",
               "A Mermaid parse rejection shows its specific message and line when available and is logged to the console",
               "A stale success or failure cannot replace the state for a newer source"
             ],
-            "dependsOn": []
+            "verification": [
+              "Two or more Mermaid previews never call mermaid.render concurrently",
+              "A rejected render does not stop a later queued render",
+              "A Mermaid parse rejection shows its specific message and line when available and is logged to the console",
+              "A stale success or failure cannot replace the state for a newer source"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "cover-mermaid-regressions",
             "title": "Cover attached diagrams and render recovery",
             "scope": "Extend the existing Mermaid browser tests with fixtures for all three issue #86 sequence diagrams and focused cases for repeated/concurrent renders, rapid edits, actionable invalid syntax, and invalid-then-valid recovery. Do not add production UI behavior or new test tooling.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Each of the three attached examples renders successfully",
+              "Rapid repeated source edits finish with the latest valid SVG",
+              "A syntax error shows actionable detail rather than only generic fallback text",
+              "Correcting an invalid source renders successfully without remounting",
+              "Existing frontend browser tests, type checks and build pass"
+            ],
+            "verification": [
               "Each of the three attached examples renders successfully",
               "Rapid repeated source edits finish with the latest valid SVG",
               "A syntax error shows actionable detail rather than only generic fallback text",
@@ -99,7 +132,8 @@
             ],
             "dependsOn": [
               "serialize-rendering"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -409,7 +443,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "serialize-rendering",
+        "round": 1,
+        "headSha": "dfe957018939a5c4605f5445caab5106f4a62674",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -440,7 +479,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "serialize-rendering",
+        "round": 2,
+        "headSha": "b1f317471038aab263933ae738732917a3de0401",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -577,23 +621,6 @@
       "updatedAt": "2026-12-07T09:54:39.742Z"
     },
     {
-      "stage": "implementation",
-      "runSessionId": "747a674b-46ce-43ae-950e-0ca9cff892bc",
-      "source": "tasks_api",
-      "sourceId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
-      "usage": {
-        "aiCredits": 25.32180000000001,
-        "premiumRequests": null
-      },
-      "sourceCoverage": {
-        "aiCredits": 78.5411705,
-        "premiumRequests": null
-      },
-      "observationMarker": 1797757009823,
-      "createdAt": "2026-12-07T09:57:36.681Z",
-      "updatedAt": "2026-12-20T08:56:51.568Z"
-    },
-    {
       "stage": "review",
       "runSessionId": "deea0590-7872-440c-8213-df18f8029425",
       "source": "tasks_api",
@@ -606,9 +633,26 @@
         "aiCredits": 88.359309,
         "premiumRequests": null
       },
-      "observationMarker": 1797845071316,
+      "observationMarker": 1798041707362,
       "createdAt": "2026-12-06T21:10:25.020Z",
-      "updatedAt": "2026-12-21T09:24:33.973Z"
+      "updatedAt": "2026-12-23T16:01:49.382Z"
+    },
+    {
+      "stage": "implementation",
+      "runSessionId": "747a674b-46ce-43ae-950e-0ca9cff892bc",
+      "source": "tasks_api",
+      "sourceId": "f45b8c9a-5fb2-49a9-8e29-55b92ad00686",
+      "usage": {
+        "aiCredits": 25.32180000000001,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 78.5411705,
+        "premiumRequests": null
+      },
+      "observationMarker": 1798041714259,
+      "createdAt": "2026-12-07T09:57:36.681Z",
+      "updatedAt": "2026-12-23T16:01:56.246Z"
     }
   ],
   "conflictStage": null,

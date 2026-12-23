@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T20:40:36.890Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.128Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:53.279Z"
   },
-  "snapshotVersion": 5,
+  "snapshotVersion": 6,
   "updatedAt": "2026-12-09T08:27:03.134Z",
   "createdAt": "2026-12-06T20:40:36.890Z",
   "requester": {
@@ -72,37 +72,80 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 96,
         "summary": "Add one owner-defined Copilot pass to the existing GitHub-managed merge stage. Reuse the offline AI enhancement pattern for a reviewable, reversible 4,000-character rewrite, then persist and dispatch at most one active pass through the existing run command, post-comment ledger, session observation and pre-merge revalidation; keep the explicit merge action independent and head-bound.",
+        "goal": "Add one owner-defined Copilot pass to the existing GitHub-managed merge stage. Reuse the offline AI enhancement pattern for a reviewable, reversible 4,000-character rewrite, then persist and dispatch at most one active pass through the existing run command, post-comment ledger, session observation and pre-merge revalidation; keep the explicit merge action independent and head-bound.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "enhance-pass-prompt",
             "title": "Add transient additional-instruction enhancement",
             "scope": "Add the run-scoped enhancement request/response schemas, owner authorization, a reusable no-tools Copilot enhancement service and the existing classified timeout/provider failure mapping. Keep one run-owned prompt builder that demands a structured rewrite without inventing scope, fences owner input, validates the complete bounded result and performs no run, ledger or platform write. Add server/shared tests; do not add pass submission or portal controls yet.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "A valid owned run request returns a structured editable prompt no longer than 4,000 characters",
               "Owner instructions are fenced and invalid, timeout, cancelled, auth and provider responses become clear stable failures",
               "Enhancement creates no pass, comment, session row, run event or merge effect",
               "Tests prove strict schema/output validation and an absolute timeout covers runtime startup and the AI turn"
             ],
-            "dependsOn": []
+            "verification": [
+              "A valid owned run request returns a structured editable prompt no longer than 4,000 characters",
+              "Owner instructions are fenced and invalid, timeout, cancelled, auth and provider responses become clear stable failures",
+              "Enhancement creates no pass, comment, session row, run event or merge effect",
+              "Tests prove strict schema/output validation and an absolute timeout covers runtime startup and the AI turn"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "persist-pass-action",
             "title": "Persist and admit idempotent additional passes",
             "scope": "Add a forward-only migration and the run-owned additional-pass model/store methods, bounded exact prompt storage, safe status/outcome types, run-detail projection and capability-derived availability. Extend the run action contract and command with pass request validation, stable request receipts, expected-head binding, one-active-pass and active-merge guards. Leave comment dispatch to the next piece and do not add a new run state or alter merge behavior.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "Whitespace and over-limit prompts create no pass; a valid duplicate request returns one receipt and one history row",
               "The command admits only an owned, capability-supported ready run with an open PR and matching expected head",
               "While a pass or merge write is active, a second pass and merge are unavailable",
               "Run detail exposes bounded running/completed/failed metadata without exposing the raw prompt in events or activity"
             ],
-            "dependsOn": []
+            "verification": [
+              "Whitespace and over-limit prompts create no pass; a valid duplicate request returns one receipt and one history row",
+              "The command admits only an owned, capability-supported ready run with an open PR and matching expected head",
+              "While a pass or merge write is active, a second pass and merge are unavailable",
+              "Run detail exposes bounded running/completed/failed metadata without exposing the raw prompt in events or activity"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "dispatch-pass",
             "title": "Dispatch and observe the custom Copilot pass",
             "scope": "Extend the GitHub-managed adapter with one pass session role and a phase for admitted passes. Build the fixed-rules prompt once, fence the exact owner instructions, and reserve/post a unique comment through the existing mention and post_comment effect path. Observe provider task status, usage and safe completion/failure, reconcile uncertain writes, and re-enter existing conflict/check validation after a changed head. Do not implement new review policy or portal rendering.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "One pass creates one uniquely marked ledger comment and session on the same PR, with no duplicate on restart or uncertain retry",
+              "Exact owner instructions appear once after non-overridable rules in an inert owner-instructions fence",
+              "Completed and failed provider tasks become visible pass outcomes without changing the completed plan or piece records",
+              "A changed head loses old merge evidence and must pass the existing conflict/check path before merge readiness returns",
+              "A failed pass ends only itself and leaves merge available; a non-changing completion may return directly to the verified merge stage"
+            ],
+            "verification": [
               "One pass creates one uniquely marked ledger comment and session on the same PR, with no duplicate on restart or uncertain retry",
               "Exact owner instructions appear once after non-overridable rules in an inert owner-instructions fence",
               "Completed and failed provider tasks become visible pass outcomes without changing the completed plan or piece records",
@@ -111,13 +154,24 @@
             ],
             "dependsOn": [
               "persist-pass-action"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "merge-pass-ui",
             "title": "Expose enhancement and additional pass in the merge card",
             "scope": "Extend RunDetailPage and its API client with the 4,000-character textarea, Enhance with AI, loading/error and Undo behavior, Run additional pass, active-pass progress and safe result. Reuse the existing page loader, CSRF helper and idempotent request pattern; keep the textarea optional and retain the existing merge method and confirmation. Add focused browser tests without changing other run stages or the work-item composer.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The merge card shows the field, enhancement/Undo, submit-pass action, merge method and merge button together",
+              "Empty/over-limit input and an active pass disable only the relevant additional-pass controls",
+              "Enhancement is editable, Undo restores the exact original, errors and stale/cancelled replies preserve the current text, and double activation sends once",
+              "An in-flight pass shows running status; terminal status and safe result replace it and return the user to the merge controls",
+              "Leaving the field empty preserves merge behavior and does not call the enhancement or pass endpoints"
+            ],
+            "verification": [
               "The merge card shows the field, enhancement/Undo, submit-pass action, merge method and merge button together",
               "Empty/over-limit input and an active pass disable only the relevant additional-pass controls",
               "Enhancement is editable, Undo restores the exact original, errors and stale/cancelled replies preserve the current text, and double activation sends once",
@@ -127,13 +181,23 @@
             "dependsOn": [
               "enhance-pass-prompt",
               "dispatch-pass"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "document-pass-lifecycle",
             "title": "Document and verify the merge-stage pass lifecycle",
             "scope": "Update the lifecycle spec, data model, trust/threat documentation, architecture overview, runtime capability wording and M1/S5 diagrams needed to describe a capability-derived additional-pass sub-operation and its non-event prompt retention. Add no behavior. Run focused suites plus check, coverage and build on the pinned Node version, and make the PR evidence and ADR references explicit.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Documentation states that enhancement is transient, pass dispatch is ledger-backed, and pass prompt text never enters events, logs or transcripts",
+              "The documented state flow shows ready_for_review remaining the owner merge gate, with changed-head revalidation before it becomes actionable again",
+              "Relevant diagrams and architecture/data-model records identify the pass history and its single active-pass constraint",
+              "The targeted tests, type/Svelte checks, 95% coverage and production build are clean on Node 24.22.3"
+            ],
+            "verification": [
               "Documentation states that enhancement is transient, pass dispatch is ledger-backed, and pass prompt text never enters events, logs or transcripts",
               "The documented state flow shows ready_for_review remaining the owner merge gate, with changed-head revalidation before it becomes actionable again",
               "Relevant diagrams and architecture/data-model records identify the pass history and its single active-pass constraint",
@@ -141,7 +205,8 @@
             ],
             "dependsOn": [
               "merge-pass-ui"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -1061,7 +1126,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "dispatch-pass",
+        "round": 1,
+        "headSha": "885f8b36923902a8e2988deeb7bddac583b5820f",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1092,7 +1162,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "dispatch-pass",
+        "round": 2,
+        "headSha": "26e9ccc12f310852c94caadfb6e9ecd83f54a12f",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1115,7 +1190,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-pass-lifecycle",
+        "round": 1,
+        "headSha": "9f4423088febf621e4e83c357bb70fabedd8c3c3",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1153,7 +1233,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "document-pass-lifecycle",
+        "round": 2,
+        "headSha": "d8c01bf055f6d05fb7f1556ca60f78d4904a6e13",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "low",
@@ -1233,7 +1318,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "enhance-pass-prompt",
+        "round": 1,
+        "headSha": "60a92a5330a5ea8274dbd6438bd13934052aa2af",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1271,7 +1361,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "enhance-pass-prompt",
+        "round": 2,
+        "headSha": "ca13115b1158beb66cf412b277f610df67556a4d",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1294,7 +1389,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "merge-pass-ui",
+        "round": 1,
+        "headSha": "b3f43e727a76ea8ee4425e902f0f7a63477c837f",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1346,7 +1446,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "merge-pass-ui",
+        "round": 2,
+        "headSha": "a7b7dac81de772470fdf49cbff347c5423749b4a",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1384,7 +1489,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "merge-pass-ui",
+        "round": 3,
+        "headSha": "baa8d19fc16eddb8000c5bc4f00b45cdafbec88e",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1415,7 +1525,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "persist-pass-action",
+        "round": 1,
+        "headSha": "c451e1184c0c8c74363f093e3691fa3dad0382ab",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1460,7 +1575,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "persist-pass-action",
+        "round": 2,
+        "headSha": "7688d6f94404adea9e555af61e11336334ba9030",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1491,7 +1611,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "persist-pass-action",
+        "round": 3,
+        "headSha": "44820647489e16f275d5d994410b2eba25f4bfc6",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

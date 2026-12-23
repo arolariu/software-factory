@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T20:36:04.433Z",
-    "lastHeartbeatAt": "2026-12-21T09:25:38.873Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:53.301Z"
   },
-  "snapshotVersion": 30,
+  "snapshotVersion": 32,
   "updatedAt": "2026-12-12T13:11:29.223Z",
   "createdAt": "2026-12-06T20:36:04.433Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 88,
         "summary": "Extend the existing GitHub-managed review verdict without breaking legacy artifacts, add a bounded and idempotent hidden recovery step for final-pass unaddressed findings, expose its safe status in run detail, and document the lifecycle while preserving the two-round limit and owner merge gate.",
+        "goal": "Extend the existing GitHub-managed review verdict without breaking legacy artifacts, add a bounded and idempotent hidden recovery step for final-pass unaddressed findings, expose its safe status in run detail, and document the lifecycle while preserving the two-round limit and owner merge gate.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "extend-review-schema",
             "title": "Extend compatible review artifacts and round status",
             "scope": "Extend the existing fenced verdict/finding types and TypeBox parser with optional pieceId, pass, passLimitReached, finding id, canonical description/location, and addressed/unaddressed/unknown status. Update the GitHub-managed review prompt so new artifacts populate the fields while old artifacts normalize missing fields to unknown and continue to parse. Add a run-store-owned, forward-only review-round extension for bounded dangling-fix state/outcome and project it through internal types. Add focused parser, prompt, migration, store and compatibility tests. Leave the ordinary two-round policy and portal unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "New artifacts validate piece id, pass, stable finding id, severity, description, optional location, status and pass-limit state",
               "Legacy verdicts with no new fields still parse and every missing new finding status reads as unknown",
@@ -85,13 +101,32 @@
               "Review-round persistence/restoration retains dangling-fix state without raw prompt or transcript text",
               "runLimits.maxReviewRounds remains exactly 2 and nextReviewStep behavior is unchanged"
             ],
-            "dependsOn": []
+            "verification": [
+              "New artifacts validate piece id, pass, stable finding id, severity, description, optional location, status and pass-limit state",
+              "Legacy verdicts with no new fields still parse and every missing new finding status reads as unknown",
+              "Malformed or oversized review blocks produce the existing typed problem and review zero-findings cases remain valid",
+              "Review-round persistence/restoration retains dangling-fix state without raw prompt or transcript text",
+              "runLimits.maxReviewRounds remains exactly 2 and nextReviewStep behavior is unchanged"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           },
           {
             "id": "run-dangling-fix",
             "title": "Run one hidden idempotent dangling-review fix",
             "scope": "Add a GitHub-managed hidden step after ordinary pieces are ready and before existing conflict/merge-readiness work. Scan every concluded generated review, classify addressed, unaddressed and unknown findings with bounded later evidence, and create one ledger-backed @copilot mention per eligible review containing only that review's unaddressed findings. Observe one resulting session attempt, record submitted/completed/no-op/failure in the round, never add another ordinary review round, and continue the run on mention or task failure. Use stable effect subjects and run-store state for restart idempotency; reuse the existing mention, neutralizer, task observer and effect ledger. Do not add a user action or visible station.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A pass-2 review with unaddressed findings yields exactly one mention listing only that review's eligible findings",
+              "Fully addressed reviews and reviews with zero eligible findings produce no mention and record a no-op outcome",
+              "Repeated advances or restarts do not duplicate a submitted, confirmed or failed dangling mention",
+              "Legacy unknown findings remain visible as unknown unless bounded evidence proves another status",
+              "Mention refusal, malformed/missing artifact data and implementer failure are surfaced safely without failing the run",
+              "The hidden step does not consume a review round, expose an action, loop, or alter runLimits.maxReviewRounds"
+            ],
+            "verification": [
               "A pass-2 review with unaddressed findings yields exactly one mention listing only that review's eligible findings",
               "Fully addressed reviews and reviews with zero eligible findings produce no mention and record a no-op outcome",
               "Repeated advances or restarts do not duplicate a submitted, confirmed or failed dangling mention",
@@ -101,13 +136,25 @@
             ],
             "dependsOn": [
               "extend-review-schema"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "show-dangling-findings",
             "title": "Show dangling findings and hidden recovery status",
             "scope": "Extend the shared runDetail schema and read projection with optional per-review metadata and hidden dangling-fix state/outcome. Update the run detail model and Pieces evidence to show each pass, addressed/unaddressed/unknown finding status, dangling aggregate and safe no-op/submitted/completed/failure outcome. Keep all new response fields optional for old payloads and keep the hidden pass absent from buildStations and owner-triggered controls. Add schema, model, compact-view and Svelte browser tests plus before/after screenshots in the pull request. Leave the backend dangling-fix orchestration and ordinary review controls unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "A mixed or legacy run-detail payload parses and renders without throwing or losing existing verdict data",
+              "Each piece shows its review pass and the correct addressed, unaddressed or unknown finding status",
+              "The UI visibly distinguishes dangling findings from findings already addressed",
+              "Hidden-pass submitted, completed, no-op and failed outcomes appear in existing run evidence without a normal station or action",
+              "Existing retry-review and two-round controls continue to render and behave unchanged",
+              "Browser screenshots in the PR show the before and after dangling-review state"
+            ],
+            "verification": [
               "A mixed or legacy run-detail payload parses and renders without throwing or losing existing verdict data",
               "Each piece shows its review pass and the correct addressed, unaddressed or unknown finding status",
               "The UI visibly distinguishes dangling findings from findings already addressed",
@@ -118,13 +165,24 @@
             "dependsOn": [
               "extend-review-schema",
               "run-dangling-fix"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "document-dangling-fix",
             "title": "Document and verify the dangling-review lifecycle",
             "scope": "Update only documentation directly affected by the implemented lifecycle: ADR 0012 and the GitHub-managed run spec, architecture overview, runtime capability/contract wording, data-model entry and S5/L1/M1 diagrams, plus the glossary's review/fix definitions. Record that the hidden pass is internal, single-attempt, effect-ledger-backed, failure-tolerant and not a third review round. Reconcile acceptance tests and run check, focused Vitest, browser and 95% coverage verification on pinned Node 24.22.3; report commands and results in the pull request. Do not change product behavior in this piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Docs and diagrams show the hidden pass after ordinary review and before merge-readiness without adding a station or runtime capability",
+              "The documented verdict schema and backward-compatibility/idempotency rules match implementation and tests",
+              "The glossary and existing ADR 0012 terminology use review round, fix pass and hidden pass consistently",
+              "npm run check, focused tests and coverage pass on Node 24.22.3 and the PR records the evidence",
+              "The implementation remains draft and the pull request description includes Closes #88"
+            ],
+            "verification": [
               "Docs and diagrams show the hidden pass after ordinary review and before merge-readiness without adding a station or runtime capability",
               "The documented verdict schema and backward-compatibility/idempotency rules match implementation and tests",
               "The glossary and existing ADR 0012 terminology use review round, fix pass and hidden pass consistently",
@@ -133,7 +191,8 @@
             ],
             "dependsOn": [
               "show-dangling-findings"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -970,7 +1029,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "extend-review-schema",
+        "round": 1,
+        "headSha": "27958d5aab39e06c964dee7fede343c8b9d4958f",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -993,7 +1057,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "run-dangling-fix",
+        "round": 1,
+        "headSha": "6a8a6c63f415f9f60f9505c9505bc4a909da6c68",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1059,7 +1128,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "run-dangling-fix",
+        "round": 2,
+        "headSha": "e5c53a1f9acc4fc6edfce5c70c71047225171eea",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1097,7 +1171,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "run-dangling-fix",
+        "round": 3,
+        "headSha": "2e9248d923989c2fe835e7f8444822847c6b786c",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1135,7 +1214,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "show-dangling-findings",
+        "round": 1,
+        "headSha": "d7b1219f4defd95e647c73b170cdfba480112e2c",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1180,7 +1264,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "show-dangling-findings",
+        "round": 2,
+        "headSha": "d2b2bd1ec8afc120924e20cbfa9e7b82f4292cc4",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1225,7 +1314,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "show-dangling-findings",
+        "round": 3,
+        "headSha": "dee2949c54d4b25e3c3b3bd7adc28425c606bca1",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1617,9 +1711,9 @@
         "aiCredits": 82.64071,
         "premiumRequests": null
       },
-      "observationMarker": 1797845073984,
+      "observationMarker": 1798041709398,
       "createdAt": "2026-12-06T21:15:42.698Z",
-      "updatedAt": "2026-12-21T09:24:36.484Z"
+      "updatedAt": "2026-12-23T16:01:51.843Z"
     }
   ],
   "conflictStage": null,

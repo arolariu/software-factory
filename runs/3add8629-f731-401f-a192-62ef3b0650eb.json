@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T20:35:54.625Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.019Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:53.265Z"
   },
-  "snapshotVersion": 3,
+  "snapshotVersion": 4,
   "updatedAt": "2026-12-10T10:07:46.854Z",
   "createdAt": "2026-12-06T20:35:54.625Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 91,
         "summary": "Store screenshots on a factory-reserved branch in the target repository, pin issue Markdown to the resulting commit, and expose only an authenticated same-origin proxy for the pre-submit preview. Add shared limits and contracts, a validated/idempotent upload connector and receipt, connection-bound publication checks, and an accessible paste/drop/picker composer flow. Finish with private upload-to-issue, failure, preview, validation and accessibility coverage plus the affected architecture/data-model documentation.",
+        "goal": "Store screenshots on a factory-reserved branch in the target repository, pin issue Markdown to the resulting commit, and expose only an authenticated same-origin proxy for the pre-submit preview. Add shared limits and contracts, a validated/idempotent upload connector and receipt, connection-bound publication checks, and an accessible paste/drop/picker composer flow. Finish with private upload-to-issue, failure, preview, validation and accessibility coverage plus the affected architecture/data-model documentation.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "attachment-contracts",
             "title": "Define attachment limits, contracts and receipt persistence",
             "scope": "Add shared screenshot types, the configurable 10 MB and 10-image constants, request/response schemas and pure client/server validation helpers. Add a forward-only timestamped migration and one repositories-module attachment-effect store: owner, connection, batch, request id, sanitized display name, detected MIME, size, bounded host/issue URL/branch/path, blob/commit SHA, attempt count, state and bounded reconciliation evidence (kind, observed ref/path/blob/commit and time). Add the owner-command uniqueness key and guarded state transitions, and expose a narrow store port rather than direct table writes. Register the migration and update the data-model reference. No provider call or composer UI belongs in this piece.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "PNG, JPEG, GIF and WebP signatures are accepted; spoofed, truncated and other image/file content is rejected",
               "The shared 10 MB and 10-image limits are used by all schema/client helper tests rather than duplicated literals",
@@ -85,13 +101,31 @@
               "The migration is timestamped, registered and owned by one repositories-module store with bounded fields, evidence, guarded ledger states and unique (owner, connection, batch, kind, request-id) keys",
               "Unit tests cover byte-size, MIME/signature, filename and count boundaries"
             ],
-            "dependsOn": []
+            "verification": [
+              "PNG, JPEG, GIF and WebP signatures are accepted; spoofed, truncated and other image/file content is rejected",
+              "The shared 10 MB and 10-image limits are used by all schema/client helper tests rather than duplicated literals",
+              "Original filenames cannot control a path; generated paths are unique and extension-safe",
+              "The migration is timestamped, registered and owned by one repositories-module store with bounded fields, evidence, guarded ledger states and unique (owner, connection, batch, kind, request-id) keys",
+              "Unit tests cover byte-size, MIME/signature, filename and count boundaries"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "github-attachment-store",
             "title": "Commit attachments through the authenticated GitHub boundary",
             "scope": "Add an authenticated, CSRF-protected upload endpoint and repository connector/client method for issue screenshots. Reuse the selected connection's owner grant and GitHub REST client to reserve, perform and confirm the owner-command attachment effect, create or use the factory attachment branch under a per-repository mutation lock, commit a unique path, and return a host-aware commit-pinned GitHub URL plus a same-origin preview URL. Reconcile an uncertain retry by stored path/blob/commit evidence; allow at most three attempts only after proved absence. Add owner cancel/recheck semantics, authorization, server validation and per-batch count. Never overwrite/reset unexpected branch history and never blind-retry. Leave composer state and publication binding to later pieces.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "An accepted upload is committed only to the attachment branch/path and returns a token-free URL pinned to the commit",
+              "A repeated request id reconciles its effect and never blindly commits a duplicate, including after an uncertain response or restart",
+              "Unauthorized, wrong-connection, oversized, spoofed, wrong-type and excess-count uploads fail before or without a confirmed commit",
+              "Provider errors, rate limits and uncertain outcomes use typed, bounded responses without logging bytes, tokens or full filenames",
+              "Route and connector tests cover serialized creation, bounded owner retry after proved absence, uncertain reconciliation, guarded state transitions and host-aware sanitized repository URLs"
+            ],
+            "verification": [
               "An accepted upload is committed only to the attachment branch/path and returns a token-free URL pinned to the commit",
               "A repeated request id reconciles its effect and never blindly commits a duplicate, including after an uncertain response or restart",
               "Unauthorized, wrong-connection, oversized, spoofed, wrong-type and excess-count uploads fail before or without a confirmed commit",
@@ -100,13 +134,24 @@
             ],
             "dependsOn": [
               "attachment-contracts"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "publish-attachment-body",
             "title": "Bind uploaded images when publishing a work item",
             "scope": "Extend the create-issue wire type and existing GitHub work-item publisher to accept referenced receipt ids. Canonically match unique receipt ids and exact pinned image destinations after the existing text neutralizer, rejecting duplicate ids/URLs, a mismatched path/commit and any id outside the same owner, connection and active upload batch. Enforce the count and ignore removed/orphaned uploads. Pass the body through the existing issue endpoint, and add an authenticated same-origin receipt/image preview endpoint with fixed media type, nosniff/no-store headers and strict connection authorization. Do not alter AI drafting or other work-item forms.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Created issue Markdown contains each currently referenced stable attachment URL and renders no token",
+              "A foreign, mismatched, duplicated or unreferenced id/URL cannot publish; canonical matching is applied after neutralization",
+              "Removing an image reference leaves the orphan receipt/commit harmless and submission succeeds",
+              "The preview endpoint serves only a bound receipt's validated image and rejects arbitrary ids, paths, origins and repositories",
+              "Route and portal integration tests verify the upload receipts flow into the exact GitHub issue body, including a private connection"
+            ],
+            "verification": [
               "Created issue Markdown contains each currently referenced stable attachment URL and renders no token",
               "A foreign, mismatched, duplicated or unreferenced id/URL cannot publish; canonical matching is applied after neutralization",
               "Removing an image reference leaves the orphan receipt/commit harmless and submission succeeds",
@@ -115,13 +160,25 @@
             ],
             "dependsOn": [
               "github-attachment-store"
-            ]
+            ],
+            "visualEvidenceRequired": false
           },
           {
             "id": "composer-attachments",
             "title": "Add accessible paste, drop and picker attachments to the composer",
             "scope": "Extend only IssuesPage's create work-item description with paste, drag/drop and file-picker intake, a keyboard-operable labelled Attach screenshot button, an upload state, live progress/error text and cursor-aware placeholder insertion. Track successful receipts and add a receipt-aware MarkdownPreview mode that allows only an explicit map of pinned URLs to same-origin proxy URLs; keep arbitrary provider Markdown images stripped by the default sanitizer. Replace/remove a placeholder without restoring stale full text, disable publication while uploads are pending, preserve typed text on failure, and keep AI controls unchanged. Use existing styles and no new dependency.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "Paste, drop and file picker each start an upload and insert ![screenshot](pinnedUrl) at the saved cursor position",
+              "Oversized, wrong-type and excess-count candidates show a clear announced error without changing the existing description",
+              "A failed upload removes only its placeholder and preserves edits made before or during the request",
+              "Successful images render in the pre-submit preview through the authenticated same-origin URL",
+              "The attach control is keyboard operable, labelled, status/alert announced and not copied into issue edit or AI-only controls",
+              "Browser tests cover cursor insertion, pending publication, removal, concurrent edits and accessible failure/progress feedback"
+            ],
+            "verification": [
               "Paste, drop and file picker each start an upload and insert ![screenshot](pinnedUrl) at the saved cursor position",
               "Oversized, wrong-type and excess-count candidates show a clear announced error without changing the existing description",
               "A failed upload removes only its placeholder and preserves edits made before or during the request",
@@ -131,13 +188,25 @@
             ],
             "dependsOn": [
               "github-attachment-store"
-            ]
+            ],
+            "visualEvidenceRequired": true
           },
           {
             "id": "attachment-verification",
             "title": "Prove and document the private upload-to-issue flow",
             "scope": "Add the end-to-end Playwright coverage that exercises picker or paste upload, same-origin preview, issue creation and the resulting private repository image Markdown without using a real secret in fixtures. Fill remaining unit/browser gaps for signature/count boundaries, path sanitization, idempotency, failure recovery and accessibility. Update the directly affected ADR index, architecture overview, data model, threat model and issue-storage sequence/diagram documentation with the limits, trust flow, preview proxy and orphan policy. Run all repository quality gates and leave unrelated code unchanged.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "An end-to-end test covers upload, preview and creation with a private-repository-shaped mocked GitHub flow",
+              "The final mocked issue body contains only the stable, token-free GitHub image Markdown currently referenced by the description",
+              "Focused and full validation cover paste/drop/picker, MIME spoofing, limits, cursor insertion and failed-upload text preservation",
+              "Documentation names the repository branch/path decision, effect-ledger transitions, 10 MB/10 limits, proxy trust boundary, private access behavior and orphan retention",
+              "Before merge, an authenticated private-repository smoke proof shows a successful image request and nonzero rendered pixels on the exact pinned issue URL, including GHE URL behavior where available",
+              "npm run check, npm test, npm run test:browser, coverage and npm run build pass on the pinned Node version"
+            ],
+            "verification": [
               "An end-to-end test covers upload, preview and creation with a private-repository-shaped mocked GitHub flow",
               "The final mocked issue body contains only the stable, token-free GitHub image Markdown currently referenced by the description",
               "Focused and full validation cover paste/drop/picker, MIME spoofing, limits, cursor insertion and failed-upload text preservation",
@@ -148,7 +217,8 @@
             "dependsOn": [
               "publish-attachment-body",
               "composer-attachments"
-            ]
+            ],
+            "visualEvidenceRequired": true
           }
         ]
       },
@@ -1119,7 +1189,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "attachment-contracts",
+        "round": 1,
+        "headSha": "341e95a6479b8d74d1b0b8153cebb8307dc45405",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1150,7 +1225,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "attachment-contracts",
+        "round": 2,
+        "headSha": "4bcba9262a9c4a4d5555b80ad31db6ba3b99c23f",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1188,7 +1268,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "attachment-contracts",
+        "round": 3,
+        "headSha": "55068f14e81792c5040908e048f91aee2219c960",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
@@ -1211,7 +1296,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "attachment-verification",
+        "round": 1,
+        "headSha": "10624ef6dde6b8c4fd1cd34d4fb653f0210adb36",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1249,7 +1339,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "attachment-verification",
+        "round": 2,
+        "headSha": "a9636ad6dde0dfeaa646d73b390091f5e2ef9a20",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1280,7 +1375,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "composer-attachments",
+        "round": 1,
+        "headSha": "d37c3e29b431df5f60d76af34e6f813b5bd0a09f",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1318,7 +1418,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "composer-attachments",
+        "round": 2,
+        "headSha": "146ac6241a2965ed0e45e082a9a9ba7c6ae9ca3f",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1370,7 +1475,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "composer-attachments",
+        "round": 3,
+        "headSha": "0152b3353d36d4f761e203f9a01f013ad4abafb4",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1415,7 +1525,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "github-attachment-store",
+        "round": 1,
+        "headSha": "37aa0fb022c9895f2f5eca5f9070150a93f09e94",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1460,7 +1575,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "github-attachment-store",
+        "round": 2,
+        "headSha": "c9f9a509deb7f54a14b339d134b69248e956ebc9",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1505,7 +1625,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "github-attachment-store",
+        "round": 3,
+        "headSha": "48621f9a89db9b45bf96fc56f964f1e55d4110db",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -1550,7 +1675,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "publish-attachment-body",
+        "round": 1,
+        "headSha": "5597f4a87b5c86d55b1ae35fcf6c866670aac406",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1622,7 +1752,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "publish-attachment-body",
+        "round": 3,
+        "headSha": "ac2fe05ad358a9ae18290b81900df6128f6af95a",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "high",
@@ -1660,7 +1795,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "publish-attachment-body",
+        "round": 4,
+        "headSha": "08cf666c9821aae3244e1eda218950a5c3cee238",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",

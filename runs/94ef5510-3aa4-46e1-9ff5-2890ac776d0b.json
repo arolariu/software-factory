@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T22:23:07.377Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.192Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:53.328Z"
   },
-  "snapshotVersion": 3,
+  "snapshotVersion": 4,
   "updatedAt": "2026-12-08T10:17:58.027Z",
   "createdAt": "2026-12-06T22:23:07.377Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 83,
         "summary": "Treat an unavailable Issues snapshot as a one-time recoverable failure. Coordinate automatic and manual requests through the existing Sync helper with one shared in-flight guard, show syncing while the operation runs, reload on completion, reveal a single safe terminal reason on failure, log only stable diagnostics, and verify the required browser-visible transitions with controlled tests and fixture-only screenshots.",
+        "goal": "Treat an unavailable Issues snapshot as a one-time recoverable failure. Coordinate automatic and manual requests through the existing Sync helper with one shared in-flight guard, show syncing while the operation runs, reload on completion, reveal a single safe terminal reason on failure, log only stable diagnostics, and verify the required browser-visible transitions with controlled tests and fixture-only screenshots.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "implement-issues-recovery",
             "title": "Add one-shot Issues recovery through existing Sync",
             "scope": "Update the Issues page and shared snapshot Sync helper only. Reuse syncConnections and the existing /sync/operation endpoints; add a shared guard for automatic and manual entry points; mark one attempt per load/navigation/failure episode before starting; recognize syncing snapshots and active manual Sync without duplicate POSTs; reload after completion; preserve existing manual copy and targets; expose safe operation outcomes and stable, non-secret diagnostics; show recoverable progress before an actionable terminal failure; reserve before/after fixture-only screenshot capture and PR evidence for failed, syncing, recovered and auto-sync-failed states. Do not change server recovery, provider Sync, pull-request UI, unrelated page behavior, or the wire schema.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "An unavailable/rejected issue snapshot starts at most one automatic request through the existing Sync path and reloads current rows without owner action",
               "Automatic Sync progress replaces the raw error while work is queued/running, including operation and reload time",
@@ -86,13 +102,32 @@
               "Logs contain only connection identifiers, stable problem codes and operation states, never tokens, headers, provider bodies or request data",
               "The PR includes fixture-only before/after screenshots or a short visible-state description covering error, syncing and recovered/failure states"
             ],
-            "dependsOn": []
+            "verification": [
+              "An unavailable/rejected issue snapshot starts at most one automatic request through the existing Sync path and reloads current rows without owner action",
+              "Automatic Sync progress replaces the raw error while work is queued/running, including operation and reload time",
+              "A failed start or terminal operation shows one clear safe reason, exhausts automatic retry for that episode, and leaves manual Sync usable",
+              "A syncing snapshot or manual Sync already in progress produces no duplicate Sync POST and no concurrent helper invocation",
+              "Logs contain only connection identifiers, stable problem codes and operation states, never tokens, headers, provider bodies or request data",
+              "The PR includes fixture-only before/after screenshots or a short visible-state description covering error, syncing and recovered/failure states"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": true
           },
           {
             "id": "verify-issues-recovery",
             "title": "Test and verify Issues recovery transitions",
             "scope": "Extend the existing browser-mode WorkPages tests around IssuesPage with controlled fetches and deferred operation results. Cover unavailable-to-syncing-to-current, start and operation failure, a syncing snapshot, manual Sync re-entry, scope/load replacement, and no retry loop. Run the focused test, type/Svelte checks, relevant coverage, and build; adjust only focused production code or tests if verification exposes a directly related issue. No test framework, unrelated snapshots, or broad backend changes are allowed.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
+              "The browser test observes one automatic Sync POST, a syncing indicator, and automatic display of recovered issue rows",
+              "Auto-sync start and terminal failures each produce one error with a safe reason and no further automatic POST in the same episode",
+              "The test proves no duplicate POST during a syncing response or manual Sync already in progress",
+              "A superseded scope/load cannot consume the new episode's retry budget or finish with stale data",
+              "Focused browser tests, npm run check, relevant coverage, and npm run build pass on the pinned Node version"
+            ],
+            "verification": [
               "The browser test observes one automatic Sync POST, a syncing indicator, and automatic display of recovered issue rows",
               "Auto-sync start and terminal failures each produce one error with a safe reason and no further automatic POST in the same episode",
               "The test proves no duplicate POST during a syncing response or manual Sync already in progress",
@@ -101,7 +136,8 @@
             ],
             "dependsOn": [
               "implement-issues-recovery"
-            ]
+            ],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -511,7 +547,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "implement-issues-recovery",
+        "round": 1,
+        "headSha": "40e1288de401151157d096bb4554870c7785ce88",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -556,7 +597,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "implement-issues-recovery",
+        "round": 2,
+        "headSha": "435a153faed93f860c37cf2a5e6017802fa790c2",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -587,7 +633,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "implement-issues-recovery",
+        "round": 3,
+        "headSha": "cf2bc583365a1533ac7d03a3dc4424de5233fa43",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -618,7 +669,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "verify-issues-recovery",
+        "round": 1,
+        "headSha": "3448ca8faadd272461de6d1777162e736a3c551d",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "medium",
@@ -656,7 +712,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "verify-issues-recovery",
+        "round": 2,
+        "headSha": "97232f6827565afadd82a3f42f5e211800b7a742",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,

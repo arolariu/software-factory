@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-06T20:36:24.303Z",
-    "lastHeartbeatAt": "2026-12-12T13:09:02.207Z"
+    "lastHeartbeatAt": "2026-12-23T16:02:53.296Z"
   },
-  "snapshotVersion": 3,
+  "snapshotVersion": 4,
   "updatedAt": "2026-12-08T09:22:40.199Z",
   "createdAt": "2026-12-06T20:36:24.303Z",
   "requester": {
@@ -72,12 +72,28 @@
     {
       "revision": 1,
       "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 82,
         "summary": "Expose the current run pull request through one conditional external-link action in the existing run detail header, reusing detail.pull.url and the Open issue presentation. Cover present and absent PR data in the colocated Svelte browser tests without changing the API or PR lifecycle.",
+        "goal": "Expose the current run pull request through one conditional external-link action in the existing run detail header, reusing detail.pull.url and the Open issue presentation. Cover present and absent PR data in the colocated Svelte browser tests without changing the API or PR lifecycle.",
+        "nonGoals": [
+          "Anything outside the approved pieces."
+        ],
+        "constraints": [],
+        "risks": [
+          {
+            "risk": "The original plan did not record risks.",
+            "mitigation": "Check each piece against its acceptance checks."
+          }
+        ],
         "pieces": [
           {
             "id": "add-open-pr-action",
             "title": "Add the Open PR action and focused run-view tests",
             "scope": "In src/web/runs/RunDetailPage.svelte, add a control-link Open PR anchor beside the unchanged Open issue anchor, only when detail.pull is non-null. Use detail.pull.url, target=_blank, rel=noopener noreferrer, and the existing external-link icon and keyboard-accessible anchor semantics. In src/web/runs/RunDetailPage.test.ts, cover the action with a current PR URL and its absence when pull is null, plus an unchanged Open issue regression assertion. Do not modify run persistence, the run API contract, PR lifecycle behavior, or RunView.svelte.",
+            "targetPaths": [
+              "**"
+            ],
             "acceptanceChecks": [
               "A run detail with a pull URL shows keyboard-focusable Open issue and Open PR anchors together in the header.",
               "Open PR uses the current detail.pull.url, opens a new tab, declares rel=noopener noreferrer, and uses the same control-link and external-icon styling as Open issue.",
@@ -85,7 +101,15 @@
               "A run detail with pull=null renders no Open PR anchor and no empty or broken PR href.",
               "The existing Open issue href and behavior remain unchanged, and focused browser tests plus npm run check pass."
             ],
-            "dependsOn": []
+            "verification": [
+              "A run detail with a pull URL shows keyboard-focusable Open issue and Open PR anchors together in the header.",
+              "Open PR uses the current detail.pull.url, opens a new tab, declares rel=noopener noreferrer, and uses the same control-link and external-icon styling as Open issue.",
+              "Reloading a detail with a changed pull URL renders that new URL without reconstructing it from repository or PR number data.",
+              "A run detail with pull=null renders no Open PR anchor and no empty or broken PR href.",
+              "The existing Open issue href and behavior remain unchanged, and focused browser tests plus npm run check pass."
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
           }
         ]
       },
@@ -288,7 +312,12 @@
       "state": "followed_up",
       "counted": true,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "add-open-pr-action",
+        "round": 1,
+        "headSha": "2e53bcb1767d3b9562c4d04389fb1ec32081587d",
         "verdict": "changes_requested",
+        "criteriaChecks": [],
         "findings": [
           {
             "severity": "low",
@@ -319,7 +348,12 @@
       "state": "concluded",
       "counted": false,
       "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "add-open-pr-action",
+        "round": 2,
+        "headSha": "723307309eca14e585cda504175f159b425fe6f0",
         "verdict": "approve",
+        "criteriaChecks": [],
         "findings": []
       },
       "commentId": null,
