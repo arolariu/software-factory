@@ -103,7 +103,7 @@ impl StartupIssue {
                 "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
             }
             Self::UpgradeBlocked => {
-                "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry."
+                "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry. If the previous version no longer starts, first restore both databases from the newest backups/pre-migration-vN-... folder, where N is that version's schema number."
             }
             Self::CredentialCleanup => {
                 "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."

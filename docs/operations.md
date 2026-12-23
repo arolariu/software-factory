@@ -445,12 +445,21 @@ Listing a server's tools does not authorize any session to invoke them.
   for automatic backups, desktop keys and other data to retain.
 - **When upgrading to schema v55**, upgrade installations sharing an artifact
   branch together. Older builds may reject the run schema introduced in v54. If the upgrade
-  reports `UPGRADE_BLOCKED`, the previous schema is intact. Keep using the
+  reports `UPGRADE_BLOCKED`, the blocked step changed nothing. Keep using the
   previous version if there is unsupported run or job history. This includes
   an inactive session whose runtime differs from its parent run. Stopping runs
   or deleting jobs does not remove that history. If only pending writes block
   the upgrade, reconcile them in the previous version and retry. Do not force
   a version change.
+- **If the previous version no longer starts after `UPGRADE_BLOCKED`**, the
+  upgrade had already completed earlier steps. Stop the factory and restore
+  the databases from one `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`
+  folder, where `N` is the previous version's schema number. Every blocked
+  start adds a folder. Among those with the same `v<new>`, the lowest `N` is
+  normally the previous version; higher numbers are partly upgraded copies.
+  Use the newest folder for that `N`. Remove leftover `-wal` and `-shm` files
+  before restoring. If the folder has no `credentials.sqlite`, there was no
+  vault to back up.
 - **If Sync reports an ownership conflict**, check the disputed run and its
   sessions on the artifact branch. Restore a valid snapshot for the original
   runtime with verified owner provenance, then sync again. A restart, an

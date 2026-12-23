@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { lifecycleActivitySourceVersion } from '../security/activity-redact.js';
-import { hasCurrentSchema, migrate, migrations, schemaVersion } from './migrations.js';
+import { hasCurrentSchema, isBlockedUpgrade, migrate, migrations, schemaVersion } from './migrations.js';
 import { openDatabase } from './open.js';
 
 const SQL_RUN_STATES = [
@@ -290,6 +290,7 @@ it.each(RETIRED_EFFECT_KINDS.flatMap((kind) => UNSETTLED_EFFECT_STATES.map((stat
       const schema = db.prepare('SELECT * FROM sqlite_schema');
       const before = { schema: schema.all(), rows: contents(db) };
       expect(() => migrate(db)).toThrow(/Upgrade blocked: .*previous version/);
+      expect(() => migrate(db)).toThrow(expect.toSatisfy(isBlockedUpgrade));
       expect(db.pragma('user_version', { simple: true })).toBe(55);
       expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
       expect({ schema: schema.all(), rows: contents(db) }).toEqual(before);
@@ -299,6 +300,19 @@ it.each(RETIRED_EFFECT_KINDS.flatMap((kind) => UNSETTLED_EFFECT_STATES.map((stat
     } finally { db.close(); }
   },
 );
+
+it('stops a v53 upgrade at v55 with the unsettled effect kept, where the v53 build cannot open it', () => {
+  const db = previousInstallation();
+  try {
+    insertEffect(db, 'create_issue', 'uncertain');
+    const effects = db.prepare('SELECT * FROM run_effects');
+    const before = effects.all();
+    expect(() => migrate(db)).toThrow(expect.toSatisfy(isBlockedUpgrade));
+    expect(db.pragma('user_version', { simple: true })).toBe(55);
+    expect(effects.all()).toEqual(before);
+    expect(() => migrate(db, migrations.slice(0, 53))).toThrow('newer image');
+  } finally { db.close(); }
+});
 
 it('rejects migration gaps and downgrades without overwriting the existing version', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factory-migration-'));

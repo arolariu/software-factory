@@ -290,7 +290,8 @@ results. A multi-PR write that is `reserved`, `in_flight` or `uncertain` blocks
 the upgrade before any change, because this build can no longer look up its
 outcome. The database then stays at v55. Settle the write with a v55 build and
 retry. An installation that started below v55 has already committed the earlier
-steps, so its old build needs the [pre-migration backup](#files-and-backups).
+steps, so its old build needs a
+[pre-migration backup](../operations.md#recovery-and-backups).
 The `run_effects` constraint still lists the retired kinds.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
