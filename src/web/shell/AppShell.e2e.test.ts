@@ -94,6 +94,24 @@ test('shows the loading message below the header, and still in view once the hea
   await expect(page.getByRole('heading', { level: 1, name: 'Insights', exact: true })).toBeVisible();
 });
 
+test('keeps the loading message under the open phone menu', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.goto('/information');
+  await page.getByRole('button', { name: 'Menu' }).click();
+  const showNextPage = await holdNextPage(page);
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Insights', exact: true }).click();
+  const message = page.getByText('Loading view…');
+  await expect(message).toBeVisible();
+  // The message lets clicks through, so make it hittable to see what's on top.
+  expect(await message.evaluate((element) => {
+    element.style.pointerEvents = 'auto';
+    const { left, top, height } = element.getBoundingClientRect();
+    return document.elementFromPoint(left + 1, top + height / 2)?.closest('#rail') !== null;
+  })).toBe(true);
+  showNextPage();
+  await expect(page.getByRole('heading', { level: 1, name: 'Insights', exact: true })).toBeVisible();
+});
+
 test('hover does not pair or start a flow, and direct setup reads its status once', async ({ page }) => {
   let setupReads = 0;
   let flowStarts = 0;

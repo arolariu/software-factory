@@ -727,7 +727,7 @@
     box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
   }
   /* Pages stack in here, so nothing on one can cover the phone menu. */
-  main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
+  main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; isolation: isolate; }
   main:focus { outline: none; }
   main > .notice { margin-block-end: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); }
   .access-report {
