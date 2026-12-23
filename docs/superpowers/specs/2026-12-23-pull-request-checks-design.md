@@ -1,6 +1,8 @@
 # Checks on every pull request
 
-**Status:** Draft for the owner's approval, 2026-12-23. Nothing is built yet.
+**Status:** Approved by the owner on 2026-12-23. Not built yet. The cause of the
+back-navigation bug was found while writing the
+[implementation plan](../plans/2026-12-23-pull-request-checks.md).
 
 ## What you get
 
@@ -49,7 +51,8 @@ The times are estimates from recent CI logs and a local trial.
 
 The checks were tried in a container that matches the CI machine: Ubuntu
 22.04, the same Node and browser, and four cores. It reproduced CI's
-failures. Each fix below was tried there, and the portal fixes on Windows too.
+failures. The first four fixes were tried there, and the portal ones on Windows
+too. The last one was found later and has only been tried on Windows.
 
 | Problem | Cause | Fix | Trial result |
 |---|---|---|---|
@@ -57,7 +60,7 @@ failures. Each fix below was tried there, and the portal fixes on Windows too.
 | Layout tests fail on Linux | Linux has no Segoe UI, and Chromium there rounds letter widths | Portal tests load Selawik, Microsoft's open replacement for Segoe UI, and turn the rounding off. The portal itself doesn't change. | All 2,064 portal tests pass on Linux and Windows, together with the next two fixes |
 | **The header wraps on phone-width screens** | It fits with 1.5 px to spare. Twelve waiting runs, or 146 credits, already wrap it. | Below 640 px, stop showing "this week" after the credits. Screen readers still read it. | Stays on two lines with 128 runs and 1,146 credits |
 | An image comparison test fails | It moves the second image while the first is still scrolling | Wait until the first image stops | 12 of 12 runs pass |
-| **Going back to a queue sometimes lands 117 px off** | Not found yet. It depends on timing. | Find the cause and fix the portal. An existing E2E test proves it. | Not fixed yet. It failed 6 of 20 runs on Windows and up to 10 of 10 on Linux. |
+| **Going back to a queue sometimes lands 117 px off** | When the next page takes over 150 ms to load, a "Loading view…" panel pushes the queue down. That shifted position is the one saved. | Float the message over the page, so nothing moves. | With a slow page, 5 of 5 runs failed before and none after |
 
 The two in bold are bugs you can run into, not only CI problems.
 
@@ -76,9 +79,7 @@ the SIL Open Font License, and it runs no install scripts.
   would run the Rust and native setup, unless each of those steps got its own
   condition.
 
-## Choices to check
-
-These weren't discussed. Each can change.
+## Choices approved with the design
 
 - **The build job also runs the type check.** The build alone misses type
   errors in Svelte files and tests. It adds about 20 seconds.
@@ -89,7 +90,7 @@ These weren't discussed. Each can change.
   the trial run from 13 minutes to 8. The Desktop workflow still uses the disk.
 - **No automatic retries.** They would have hidden the back-navigation bug.
 - **ADR 0025 is included as a proposal.** The [ADR index](../../adr/README.md#reserved-numbers)
-  reserves that number for CI. The owner decides whether to accept it.
+  reserves that number for CI. Approving this design doesn't accept the ADR.
 
 ## Turning it on
 
