@@ -113,10 +113,40 @@ pub fn bring_forward<R: Runtime>(app: &AppHandle<R>) -> bool {
     let Some(window) = app.get_webview_window(MAIN) else {
         return false;
     };
-    let _ = window.show();
-    let _ = window.unminimize();
-    let _ = window.set_focus();
+    #[cfg(target_os = "linux")]
+    present(&window);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
     true
+}
+
+/// GNOME and KDE hold a window back if another app was used since. `set_focus` asks with the time
+/// ours was last used, so it would only be marked as wanting attention. This asks with the current
+/// time. Wayland has none to ask for.
+#[cfg(target_os = "linux")]
+fn present<R: Runtime>(window: &WebviewWindow<R>) {
+    use gdkx11::{X11Window, x11_get_server_time};
+    use gtk::prelude::*;
+
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let Ok(window) = target.gtk_window() else {
+            return;
+        };
+        // GTK ignores the time for a window that's still hidden.
+        window.show();
+        let on_x11 = window
+            .window()
+            .and_then(|it| it.downcast::<X11Window>().ok());
+        match on_x11 {
+            Some(it) => window.present_with_time(x11_get_server_time(&it)),
+            None => window.present(),
+        }
+    });
 }
 
 /// The page's title with one count in front. Drops the portal's own `(3) ` or `(≥3) `.

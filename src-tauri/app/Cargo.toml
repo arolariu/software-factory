@@ -29,6 +29,10 @@ tokio.workspace = true
 url.workspace = true
 zeroize.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+gdkx11.workspace = true
+gtk.workspace = true
+
 [dev-dependencies]
 tauri = { workspace = true, features = ["test"] }
 

@@ -11,7 +11,9 @@ publish = false
 bytes = "=1.12.2"
 cookie = "=0.18.3"
 factory-desktop-supervisor = { path = "supervisor" }
+gdkx11 = "=0.19.0"
 getrandom = "=0.3.4"
+gtk = "=0.19.0"
 http = "=1.6.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.0", features = ["client", "server", "http1"] }
