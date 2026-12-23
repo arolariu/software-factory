@@ -72,6 +72,9 @@ The Tauri shell supervises the Node server and a native proxy. First launch
 uses the desktop setup channel instead of a terminal code. Use the application
 window, not a browser pointed at the sidecar port.
 
+Only one copy of the app runs. Starting it again brings its window forward. The
+app remembers the window's size and place.
+
 | Native host | Target for the package and smoke scripts | Package | Vault key |
 |---|---|---|---|
 | Linux x64 | `x86_64-unknown-linux-gnu` | AppImage | Secret Service |

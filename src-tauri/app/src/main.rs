@@ -13,6 +13,7 @@ mod external;
 mod native;
 mod proxy;
 mod storage;
+mod window;
 
 use std::{
     path::PathBuf,
@@ -187,11 +188,28 @@ fn finish_startup(
 
 fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
     use tauri::{Manager as _, RunEvent};
+    use tauri_plugin_window_state::StateFlags;
 
     let setup_failure = Arc::new(Mutex::new(None));
     let setup_failure_for_hook = Arc::clone(&setup_failure);
     let builder = tauri::Builder::default()
+        // Keep this first: a second copy has to end before it touches anything.
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            window::bring_forward(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_window_state::Builder::new()
+                // Not `VISIBLE`: the plugin would show the window before it's ready, or keep it hidden
+                // because it was hidden when the app last ended.
+                .with_state_flags(
+                    StateFlags::SIZE
+                        | StateFlags::POSITION
+                        | StateFlags::MAXIMIZED
+                        | StateFlags::FULLSCREEN,
+                )
+                .build(),
+        )
         .manage(adapter);
 
     let app = builder
@@ -237,7 +255,8 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
                                     {
                                         return;
                                     }
-                                    if let Err(error) = open_window(&window_handle, binding) {
+                                    if let Err(error) = window::open_window(&window_handle, binding)
+                                    {
                                         record_setup_failure(
                                             &window_handle,
                                             &window_failure,
@@ -271,7 +290,7 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
                 label,
                 event: tauri::WindowEvent::CloseRequested { .. },
                 ..
-            } => label == "main",
+            } => label == window::MAIN,
             _ => false,
         };
         if stop {
@@ -308,45 +327,6 @@ fn record_setup_failure<R: tauri::Runtime>(
     handle.exit(STARTUP_EXIT_CODE);
 }
 
-fn open_window<R: tauri::Runtime>(
-    handle: &tauri::AppHandle<R>,
-    binding: adapter::WindowBinding,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use tauri::{
-        WebviewUrl,
-        webview::{NewWindowResponse, WebviewWindowBuilder},
-    };
-
-    let origin = binding.origin;
-    let navigation_origin = origin.clone();
-    let new_window_origin = origin.clone();
-    let window_builder =
-        WebviewWindowBuilder::new(handle, "main", WebviewUrl::External("about:blank".parse()?))
-            .title("Software Factory")
-            .inner_size(1280.0, 840.0)
-            .min_inner_size(960.0, 640.0)
-            .visible(false)
-            .initialization_script(&binding.init_script)
-            .on_navigation(move |url| {
-                if url.as_str() == "about:blank" || navigation_origin.allows_navigation(url) {
-                    return true;
-                }
-                open_external(url);
-                false
-            })
-            .on_new_window(move |url, _| {
-                if !new_window_origin.allows_navigation(&url) {
-                    open_external(&url);
-                }
-                NewWindowResponse::Deny
-            });
-    let window = window_builder.build()?;
-    window.set_cookie(binding.proof)?;
-    window.navigate(origin.as_url().clone())?;
-    window.show()?;
-    Ok(())
-}
-
 fn show_startup_error(issue: StartupIssue) {
     let _ = rfd::MessageDialog::new()
         .set_title("Software Factory")
@@ -354,12 +334,6 @@ fn show_startup_error(issue: StartupIssue) {
         .set_level(rfd::MessageLevel::Error)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
-}
-
-fn open_external(url: &url::Url) {
-    if external::should_open_externally(url) {
-        let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
-    }
 }
 
 #[cfg(test)]

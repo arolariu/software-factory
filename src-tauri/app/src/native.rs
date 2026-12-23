@@ -3,6 +3,8 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager as _};
 use tauri_plugin_dialog::DialogExt as _;
 
+use crate::window;
+
 /// What the proxy may ask the app to do. Tests use a fake.
 pub trait Native: Send + Sync + 'static {
     /// Shows the folder picker and waits. Never call it on the main thread.
@@ -22,7 +24,7 @@ impl AppNative {
 impl Native for AppNative {
     fn pick_folder(&self) -> Option<PathBuf> {
         let mut picker = self.app.dialog().file();
-        if let Some(window) = self.app.get_webview_window("main") {
+        if let Some(window) = self.app.get_webview_window(window::MAIN) {
             picker = picker.set_parent(&window);
         }
         // Only phones answer with something other than a path.

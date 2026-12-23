@@ -245,7 +245,9 @@ transaction. A verified takeover cancels the previous owner's update.
 On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key store
 (including `desktop-vault.key.dpapi` on Windows), not `management-vault.key`.
 `desktop-storage.json` holds portal storage; `desktop-instance.lock` and
-`desktop-vault-key.lock` coordinate processes.
+`desktop-vault-key.lock` coordinate processes. The window's size and place are in
+`.window-state.json`, in the app's configuration folder. On macOS that's the data
+directory too.
 
 ## Migrations
 

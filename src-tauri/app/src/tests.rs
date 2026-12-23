@@ -22,7 +22,10 @@ fn production_capability_has_no_native_permissions() {
     let capability: serde_json::Value =
         serde_json::from_str(include_str!("../capabilities/desktop-minimal.json")).unwrap();
     assert_eq!(capability["permissions"], serde_json::json!([]));
-    assert_eq!(capability["windows"], serde_json::json!(["main"]));
+    assert_eq!(
+        capability["windows"],
+        serde_json::json!([crate::window::MAIN])
+    );
 }
 
 #[test]
@@ -153,6 +156,9 @@ fn allows_navigation_only_within_the_supervised_origin() {
     assert!(!origin.allows_navigation(&url("http://localhost:43123/")));
     assert!(!origin.allows_navigation(&url("http://127.0.0.1:43124/")));
     assert!(!origin.allows_navigation(&url("http://attacker@127.0.0.1:43123/")));
+    // A file dropped on the page, away from a drop zone.
+    assert!(!origin.allows_navigation(&url("file:///C:/Downloads/plugin.zip")));
+    assert!(!origin.allows_navigation(&url("file://127.0.0.1/share/plugin.zip")));
 }
 
 #[test]
