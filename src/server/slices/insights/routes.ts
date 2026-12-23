@@ -22,7 +22,7 @@ export interface InsightsRoutesPort {
 }
 
 /** Options configuring HTTP route registration for the `insights` vertical slice. */
-export interface InsightsRoutesOptions {
+interface InsightsRoutesOptions {
   /** Insights domain port (or lazy resolver), returning `409 CAPABILITY_UNAVAILABLE` when `undefined`. */
   readonly insights?: InsightsRoutesPort | (() => InsightsRoutesPort | undefined) | undefined;
   /** Unified session read guard bound to the portal origin. */

@@ -36,7 +36,7 @@ type RunPoint = NonNullable<InsightsDto['distribution']>['runPoints'][number];
 type TopRun = NonNullable<InsightsDto['topRuns']>[number];
 
 /** Single attributed cost/session allocation slice within a run's observation window. */
-export interface InsightsAllocation {
+interface InsightsAllocation {
   readonly sessionId: string;
   readonly model: string;
   readonly stage: InsightsStage;
@@ -47,14 +47,14 @@ export interface InsightsAllocation {
 }
 
 /** Per-run projection yielded to the visitor callback in {@link summarizeInsights}. */
-export interface AttributedRun {
+interface AttributedRun {
   readonly run: Omit<InsightsRunDto, 'selection'>;
   readonly allocations: readonly InsightsAllocation[];
   readonly position: InsightsPosition;
 }
 
 /** Scope parameters for {@link summarizeInsights}. */
-export interface SummarizeInsightsScope {
+interface SummarizeInsightsScope {
   readonly requesterId: string;
   readonly connectionIds: readonly string[];
   readonly repoId?: string;

@@ -91,7 +91,7 @@ type ContributionAggregate =
   | InsightsSummary['costBuckets'][number];
 
 /** Normalized row rendered in the Contribution chart/table. */
-export interface ContributionRow {
+interface ContributionRow {
   id: string;
   label: string;
   aggregate: ContributionAggregate;
@@ -111,14 +111,14 @@ export interface ContributionRow {
 }
 
 /** Run measurement completeness breakdown (`fullyMeasured`, `partlyMeasured`, `notMeasured`). */
-export interface MeasurementBreakdown {
+interface MeasurementBreakdown {
   fullyMeasured: number;
   partlyMeasured: number;
   notMeasured: number;
 }
 
 /** Split between attributed model credits and `Unknown` model credits. */
-export interface AttributionSplit {
+interface AttributionSplit {
   knownCredits: number;
   unknownCredits: number;
   knownPercent: number;
@@ -128,13 +128,13 @@ export interface AttributionSplit {
 }
 
 /** Period-over-period delta badge descriptor. */
-export interface DeltaReadout {
+interface DeltaReadout {
   label: string;
   tone: 'up' | 'good' | 'flat';
 }
 
 /** Node datum passed to `d3-sankey` for stage-to-model flow rendering. */
-export interface SankeyNodeData {
+interface SankeyNodeData {
   id: string;
   dim: 'stage' | 'model';
   key: string;
@@ -148,7 +148,7 @@ export interface SankeyNodeData {
 }
 
 /** Link datum passed to `d3-sankey` for stage-to-model ribbons. */
-export interface SankeyLinkData {
+interface SankeyLinkData {
   source: string;
   target: string;
   value: number;
@@ -353,7 +353,7 @@ export function periodDelta(
 }
 
 /** SVG path and point geometry for an inline KPI sparkline. */
-export interface SparklineGeometry {
+interface SparklineGeometry {
   line: string;
   area: string;
   points: Array<{ x: number; y: number; value: number; index: number }>;
@@ -539,7 +539,7 @@ export function contributionRows(
 }
 
 /** Computed Sankey node/link layout returned by {@link buildSankeyLayout}. */
-export interface ComputedSankey {
+interface ComputedSankey {
   nodes: Array<SankeyNode<SankeyNodeData, SankeyLinkData>>;
   links: Array<SankeyLink<SankeyNodeData, SankeyLinkData> & { path: string }>;
   basis: 'credits' | 'sessions' | 'runs';
