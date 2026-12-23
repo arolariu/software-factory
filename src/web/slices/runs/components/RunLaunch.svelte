@@ -1,29 +1,26 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
-  import type { RunOptionsDto, StartRunDto } from '../../../../shared/slices/runs/schemas.js';
-  import { accessProblem, requestVersion } from '../../../shell/http/client.js';
+  import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
+  import { accessProblem } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
-  import { trackAction } from '../../../shell/telemetry/actions.js';
   import { WORK_MODE_LABELS } from '../constants.js';
   import { prerequisiteHref, reasonText } from '../labels.js';
-  import { confirmedRunId, defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, runStartRefusal, runStartRetryHint, startRun } from '../api.js';
+  import { defaultRunLaunch, isWorkMode, launchFacts, readRunOptions } from '../api.js';
   import type { RunLaunch, RunLaunchControl } from '../types.js';
 
   type Options = RunOptionsDto;
   type WorkMode = keyof Options['workModes'];
-  type StartRun = StartRunDto;
 
-  let { issue, connectionId, lifetime, onStarted, onAccessLost, initialRefusal, control }: {
+  let { issue, connectionId, lifetime, onAccessLost, initialRefusal, control }: {
     issue: IssueDetailDto['issue']; connectionId: string; lifetime: AbortSignal;
-    onStarted?: (runId: string) => void; onAccessLost: (error: unknown) => boolean;
+    onAccessLost: (error: unknown) => boolean;
     initialRefusal?: string | undefined;
-    control?: RunLaunchControl;
+    control: RunLaunchControl;
   } = $props();
 
   const panel = new AbortController();
   const shell = useShell();
-  const starts = requestVersion();
   const fieldId = $props.id();
   const modes = [
     ['github_managed', `${WORK_MODE_LABELS.github_managed} (@copilot)`],
@@ -47,8 +44,6 @@
   let implementerEffort = $state('');
   let reviewerId = $state('');
   let mergerId = $state('');
-  let attempt = $state<{ input: StartRun; state: 'starting' | 'retry'; retryHint?: string | undefined }>();
-  const status = $derived(control?.state ?? attempt?.state);
   let problem = $state('');
 
   const account = $derived(options?.start.available ? options.copilotAccountId : null);
@@ -83,10 +78,7 @@
   onMount(() => {
     if (initialRefusal) withdraw(initialRefusal);
     else void loadOptions();
-    return () => {
-      starts.next();
-      panel.abort();
-    };
+    return () => panel.abort();
   });
 
   function withdraw(reason: string) {
@@ -98,7 +90,7 @@
   }
 
   async function loadOptions(refresh = false) {
-    if (reading || status || panel.signal.aborted || lifetime.aborted) return;
+    if (reading || control.state || panel.signal.aborted || lifetime.aborted) return;
     const expired = problem === 'ACCESS_UNVERIFIED';
     if (options) requiresChoice = true;
     options = undefined;
@@ -122,7 +114,7 @@
       if (signal.aborted || requested !== connectionId) return;
       const access = accessProblem(error);
       // Access recovery can close the panel before the owner can choose again.
-      if (access === 'ACCESS_UNVERIFIED') control?.accessUnverified();
+      if (access === 'ACCESS_UNVERIFIED') control.accessUnverified();
       if (onAccessLost(error)) return;
       if (access) withdraw(access);
       else loadFailed = true;
@@ -148,46 +140,6 @@
     configuring = false;
     gear?.focus();
   }
-
-  function begin(launch: RunLaunch) {
-    if (control) control.start(launch);
-    else void send({ startRequestId: crypto.randomUUID(), workItemKey: issue.key, ...launch });
-  }
-
-  function retry() {
-    if (control) control.retry();
-    else if (attempt) void send(attempt.input);
-  }
-
-  async function send(input: StartRun) {
-    if (attempt?.state === 'starting') return;
-    const previous = attempt;
-    const id = connectionId, ticket = starts.next(), owner = shell.drafts;
-    const binding = owner.forConnection(id);
-    const current = () => !lifetime.aborted && starts.current(ticket) && id === connectionId && input.workItemKey === issue.key &&
-      owner === shell.drafts && binding === owner.forConnection(id);
-    attempt = { input, state: 'starting' };
-    problem = '';
-    try {
-      const receipt = await trackAction('ui.action.run.launch', {
-        'ui.component': 'RunLaunch',
-        'connection.id': id,
-        'run.mode': input.workMode,
-      }, (ctx) => startRun(id, input, lifetime, ctx, () => {
-        if (!current()) throw new DOMException('Run start retired', 'AbortError');
-      }));
-      if (!current()) return;
-      const runId = confirmedRunId(receipt);
-      const message = `Run started · #${issue.key} ${issue.title}`;
-      shell.showToast(message, () => shell.navigate(`/runs/${encodeURIComponent(runId)}`));
-      onStarted?.(runId);
-    } catch (error) {
-      if (!current() || onAccessLost(error)) return;
-      const refusal = runStartRefusal(error, !!previous);
-      attempt = refusal ? undefined : { input, state: 'retry', retryHint: runStartRetryHint(error) ?? previous?.retryHint };
-      if (refusal) withdraw(refusal);
-    }
-  }
 </script>
 
 {#snippet modelOptions(choices: Options['models']['items'])}
@@ -201,11 +153,11 @@
 {/snippet}
 
 <div class="run-launch">
-  {#if status === 'starting'}
+  {#if control.state === 'starting'}
     <button class="primary" type="button" disabled>Starting run...</button>
-  {:else if status === 'retry'}
-    <p role="status">Start wasn't confirmed. Retrying uses the same request. {control?.retryHint ?? attempt?.retryHint ?? ''}</p>
-    <button class="primary" type="button" onclick={retry}>Retry start</button>
+  {:else if control.state === 'retry'}
+    <p role="status">Start wasn't confirmed. Retrying uses the same request. {control.retryHint ?? ''}</p>
+    <button class="primary" type="button" onclick={() => control.retry()}>Retry start</button>
   {:else if loadFailed}
     {@const fix = problem && prerequisiteHref(problem)}
     <p role="alert">{problem
@@ -234,7 +186,7 @@
           .map(({ label, value }) => `${label}: ${value}`).join(' · ')}</span>
       {/if}
       <button class="primary" type="button" disabled={!defaultLaunch} aria-describedby={startNote ? `${fieldId}-start` : `${fieldId}-preview`}
-        onclick={() => defaultLaunch && begin(defaultLaunch)}>Start run</button>
+        onclick={() => defaultLaunch && control.start(defaultLaunch)}>Start run</button>
     {/if}
     <button bind:this={gear} class="gear" type="button" aria-label="Configure run" aria-expanded={configuring}
       onclick={() => configuring ? cancel() : configure()}>
@@ -313,7 +265,7 @@
         <div class="actions">
           <button type="button" onclick={cancel}>Cancel</button>
           <button class="primary" type="button" disabled={!configuredLaunch}
-            onclick={() => configuredLaunch && begin(configuredLaunch)}>Start run</button>
+            onclick={() => configuredLaunch && control.start(configuredLaunch)}>Start run</button>
         </div>
       </div>
     {/if}

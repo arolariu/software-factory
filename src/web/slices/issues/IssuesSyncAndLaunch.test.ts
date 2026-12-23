@@ -1991,7 +1991,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await vi.waitFor(() => expect(connectionReads).toBeGreaterThan(readsBeforeNoop));
   expect(checkAccess).toHaveBeenCalledWith('c3');
 
-  // Expand launchable issue and start a run via RunLaunch onStarted callback
+  // Expand launchable issue and start a run via RunLaunch
   await page.getByRole('button', { name: 'Launchable issue' }).click();
   await page.getByRole('button', { name: 'Start run', exact: true }).click();
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toBeVisible();
@@ -2530,6 +2530,95 @@ it('distinguishes long mirrored attempts and restores focus from the issue stop 
     history.replaceState(null, '', previous);
     await page.viewport(1280, 720);
   }
+});
+
+it.each([
+  ['a checkpoint conflict after commit', () => Response.json({ code: 'RUN_STATE_CHANGED' }, {
+    status: 409, headers: { 'X-Effect-State': 'uncertain' },
+  })],
+  ['a timeout', () => Response.json({ code: 'TIMEOUT' }, { status: 408 })],
+  ['a response with no readable refusal code', () => new Response(null, { status: 409 })],
+  ['rate limiting', () => Response.json({ code: 'RATE_LIMITED' }, { status: 429 })],
+  ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
+  ['a receipt without a run ID', () => Response.json({ state: 'planning' }, { status: 202 })],
+])('retries a start from an issue with the same request after %s', async (_outcome, unconfirmed) => {
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const starts: string[] = [];
+  const showToast = vi.fn();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? unconfirmed() : Response.json({ runId: 'run-3', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ showToast }) });
+  await page.getByRole('button', { name: row.title }).click();
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await expect.element(page.getByText(/Start wasn't confirmed\. Retrying uses the same request\./)).toBeVisible();
+  expect(page.getByRole('button', { name: 'Start run', exact: true }).query()).toBeNull();
+  expect(showToast).not.toHaveBeenCalled();
+  await page.getByRole('button', { name: 'Retry start' }).click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-3');
+  expect(starts).toHaveLength(2);
+  expect(starts[1]).toBe(starts[0]);
+});
+
+it('traces a start from an issue and its POST as one action, and its toast opens the exact run', async () => {
+  const row = { ...sampleIssue, title: 'Secret internal title should not leak', run: null, launch: { available: true } };
+  const records: BrowserIngestRecord[] = [];
+  let traceparent: string | null = null;
+  const showToast = vi.fn(), navigate = vi.fn();
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/telemetry/config') return Response.json({
+      enabled: true, serviceName: 'software-factory-web', serviceVersion: '0.1.0', deploymentEnvironment: 'test',
+      samplingRatio: 1, ingestPath: '/api/telemetry/ingest', flushIntervalMs: 60_000,
+    });
+    if (url === '/api/telemetry/ingest') {
+      records.push(...(JSON.parse(String(init?.body)) as { records: BrowserIngestRecord[] }).records);
+      return new Response(null, { status: 204 });
+    }
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      traceparent = new Headers(init.headers).get('traceparent');
+      return Response.json({ runId: 'run:42', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const telemetry = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+  await telemetry.ready;
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ showToast, navigate }) });
+  await page.getByRole('button', { name: row.title }).click();
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await vi.waitFor(() => expect(showToast).toHaveBeenCalledExactlyOnceWith(`Run started · #42 ${row.title}`, expect.any(Function)));
+  showToast.mock.calls[0]![1]();
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('/runs/run%3A42');
+
+  await telemetry.flush();
+  const traces = records.filter((record) => record.signal === 'trace');
+  const action = traces.find(({ name }) => name === 'ui.action.run.launch')!;
+  expect(action.attrs).toMatchObject({ 'connection.id': 'c1', 'run.mode': runOptions.defaults.workMode });
+  expect(traceparent).toMatch(new RegExp(`^00-${action.traceId}-[0-9a-f]{16}-01$`));
+  expect(traces).toContainEqual(expect.objectContaining({
+    name: 'ui.http.request', traceId: action.traceId, parentSpanId: action.spanId,
+    attrs: expect.objectContaining({ 'http.request.method': 'POST', 'http.route': '/api/connections/:id/runs' }),
+  }));
+  expect(records.filter((record) => record.signal === 'metric' && record.name === 'ui.actions.count')).toHaveLength(1);
+  expect(JSON.stringify(records)).not.toContain(row.title);
 });
 
 it('propagates ui.action.run.launch traceparent across await readRunOptions on pending-start retry', async () => {
