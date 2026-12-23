@@ -78,8 +78,8 @@ export function upgradePlan(plan: unknown, issueNumber: number): PlanV2 | null {
 }
 
 /**
- * Reads any plan another device or Classic Git history can hold. A shortened v2 plan gets the fields it lacks, so it can
- * be shown but never run. A plan too large to fill stays as it is.
+ * Reads any plan another device can publish. A shortened v2 plan gets the fields it lacks, so it can be shown but never
+ * run. A plan too large to fill stays as it is.
  */
 export function fillPlan(plan: PublishedPlan, issueNumber: number): Plan {
   const upgraded = upgradePlan(plan, issueNumber);

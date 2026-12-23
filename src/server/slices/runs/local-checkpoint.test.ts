@@ -5,7 +5,6 @@ import { sha256Hex } from '../../core/security/digest.js';
 import { seedRun, planOf, verdictOf } from './fake-ports.js';
 import { buildLocalCheckpoint, encodeCheckpoint, historyEntry, restoreLocalHistory } from './local-checkpoint.js';
 import { verifyLocalRecovery } from './local-recovery.js';
-import { upgradeStoredRuns } from './legacy-upgrade.js';
 import { planV2Example } from './instructions/plan-v2.js';
 import { marker } from './instructions/shared-instructions.js';
 import { hydrateLocalRun } from './snapshot-hydrator.js';
@@ -85,49 +84,6 @@ it('retains every decision and superseded verdict across coalescing and a writer
   expect(() => restoreLocalHistory(summary, history.slice(1))).toThrow('LOCAL_GIT_DRIFT');
   expect(() => restoreLocalHistory(summary, [{ ...history[0]!, bytes: Buffer.from('{}') }, ...history.slice(1)]))
     .toThrow('LOCAL_GIT_DRIFT');
-});
-
-it('upgrades v1 records without rewriting or adding to their immutable history', () => {
-  const { store, headSha, runId, input } = fixture();
-  const legacyPlan = { summary: 'Document the result', pieces: [{ id: 'guide', title: 'Guide', scope: 'Document',
-    acceptanceChecks: ['Examples'], dependsOn: [] }] };
-  store.appendRevision(runId, legacyPlan as unknown as Plan, { headSha, outsideFiles: 0 });
-  store.decideRevision(runId, 1, 'request_changes', 'Add the missing piece.');
-  store.appendRevision(runId, legacyPlan as unknown as Plan, { headSha, outsideFiles: 0 });
-  store.decideRevision(runId, 2, 'approve', null);
-  store.createPieces(runId, legacyPlan as unknown as Plan);
-  const reviewer = store.addSession({ runId, pieceId: 'guide', role: 'reviewer', workMode: 'factory_managed',
-    model: 'model', reasoningEffort: null, sessionId: null, headSha, pendingTurnId: null });
-  store.addRound({ runId, pieceId: 'guide', headSha, reviewerSession: reviewer.id });
-  store.setPull(runId, { number: 1, url: `/runs/${runId}`, headSha });
-  store.updateRound(runId, 'guide', 1, { state: 'posted', verdict: { verdict: 'approve', findings: [] } as unknown as Verdict });
-  const history = store.localHistory(runId);
-  expect(history).toHaveLength(5);
-  // The checkpoint builds whether or not the stored rows were upgraded yet.
-  expect(buildLocalCheckpoint(input()).history).toEqual(history);
-
-  expect(upgradeStoredRuns(store, Date.now)).toEqual({ plans: 2, verdicts: 1, resumed: 0 });
-  expect(store.localHistory(runId)).toEqual(history);
-  const { summary, history: published } = buildLocalCheckpoint(input());
-  expect(published).toEqual(history);
-  expect(JSON.parse(Buffer.from(published.find(({ path }) => path.endsWith('/plans/2.json'))!.bytes).toString()).plan).toEqual(legacyPlan);
-  expect(restoreLocalHistory(summary, published).revisions).toEqual(store.revisions(runId));
-
-  // Another device reads the same history in the current format, and can publish it again.
-  const other = fixture();
-  hydrateLocalRun({ snapshot: summary, history, blobSha: 'c'.repeat(40), headSha: 'd'.repeat(40), pull: null }, {
-    id: 'conn', repoId: 'repo', generation: 1, grantId: null, provider: 'local_git', identityId: 'identity',
-    repositoryId: summary.repositoryId, scope: 'project', subject: '14', targetBranch: 'main', runModes: ['factory_managed'],
-    target: { host: 'local', scope: 'org', project: null, name: 'repo' },
-  }, 'alice', 'new', other.store);
-  expect(other.store.revisions(runId)).toEqual(store.revisions(runId));
-  expect(other.store.rounds(runId, 'guide')[0]!.verdict).toEqual({
-    schemaVersion: 2, pieceId: 'guide', round: 1, headSha, verdict: 'approve', criteriaChecks: [], findings: [],
-  });
-  expect(other.store.localHistory(runId)).toEqual(history);
-  expect(buildLocalCheckpoint({ ...other.input(), run: other.store.run(runId)!, revisions: other.store.revisions(runId),
-    pieces: other.store.pieces(runId), sessions: other.store.sessions(runId), rounds: other.store.rounds(runId, 'guide'),
-    history: other.store.localHistory(runId) }).summary.historyDigest).toBe(summary.historyDigest);
 });
 
 it('queues only committed history and never mutates an earlier plan while a decision is pending', () => {

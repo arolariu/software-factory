@@ -96,8 +96,8 @@ Startup upgrades stored v1 plans and older verdicts, on owned and mirrored
 runs. It leaves a stored v2 plan that was shortened as it is. The backfill then
 publishes each changed run that this installation owns, once. A mirrored run is
 published only by its owner. The backfill still omits the text that
-`legacy_free_text_redacted` hides. Classic Git history files never change;
-older records are upgraded when read.
+`legacy_free_text_redacted` hides. Classic Git history needs no upgrade: it
+has only ever held complete v2 plans and verdicts.
 
 The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
 can advance past an added `workers/<id>/meta-<revision>.json` from a previous

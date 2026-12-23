@@ -97,7 +97,7 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 ## Amendments
 
 - 2026-12-22, owner decision: plan v2 and verdict v2 are the only formats a run uses, on
-  both runtimes. [Startup, hydration and Classic Git history reads](../../src/server/slices/runs/legacy-upgrade.ts)
+  both runtimes. [Startup and hydration](../../src/server/slices/runs/legacy-upgrade.ts)
   convert earlier plans and verdicts without asking.
   - The approval, feedback, commits and dates do not change. Fields that v1 did not record
     get neutral values: `targetPaths` is `**`, verification repeats up to six acceptance
@@ -109,8 +109,9 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
     `PLAN_INCOMPATIBLE`.
   - Exception: a plan or verdict that would exceed the 40,000-character storage limit after
     conversion stays as it is. So does a stored plan that matches neither v1 nor v2.
-  - Text marked `legacy_free_text_redacted` stays out of the published snapshot, and
-    committed Classic Git history files do not change.
+  - Text marked `legacy_free_text_redacted` stays out of the published snapshot.
+    Classic Git history needs no conversion: it has only ever held complete v2 plans
+    and verdicts.
 
 ## References
 
