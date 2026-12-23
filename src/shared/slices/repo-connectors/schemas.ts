@@ -3,7 +3,6 @@ import { id, names, nullable, reasonCodeSchema, strictObject, urlSchema } from '
 import { IDENTITY_PROVIDERS } from '../identity/constants.js';
 import {
   AZURE_DEVOPS_HOSTNAME,
-  CONNECTOR_KINDS,
   ENTRA_TENANT_UUID_PATTERN,
   GITHUB_CLIENT_ID_PATTERN,
   GITHUB_DOTCOM_HOST,
@@ -71,6 +70,5 @@ export const LinkedFlowSchema = Type.Union([
 
 export type LinkedAuthorizationInput = Static<typeof LinkedAuthorizationInputSchema>;
 export type LinkedFlowDto = Static<typeof LinkedFlowSchema>;
-export type ConnectorKind = (typeof CONNECTOR_KINDS)[number];
 export type ProfileInput = Static<typeof ProfileInputSchema>;
 export type RepositoryUrlInspection = Static<typeof RepositoryUrlInspectionSchema>;

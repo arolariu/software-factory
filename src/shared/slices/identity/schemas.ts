@@ -186,9 +186,6 @@ export type AuthorizationProvider = Static<typeof ProviderPathParams>['provider'
 /** Stored/wire identity provider identifier (`'github' | 'azure_devops'`). */
 export type IdentityProvider = (typeof IDENTITY_PROVIDERS)[number];
 
-/** Static wire type for `/auth/:provider/callback` query parameters. */
-export type CallbackQueryDto = Static<typeof CallbackQuery>;
-
 /** Static wire type for `GET /api/auth/csrf`. */
 export type CsrfDto = Static<typeof CsrfResponse>;
 
@@ -204,9 +201,6 @@ export type AuthorizationIntent = Static<typeof AuthorizationIntentSchema>;
 /** Static wire type for `POST /api/auth/:provider/start`. */
 export type AuthorizationStartedDto = Static<typeof AuthorizationStartedResponse>;
 
-/** Static wire type for a linked Copilot account summary. */
-export type CopilotAccountDto = Static<typeof CopilotAccountSchema>;
-
 /** Static wire type for `GET /api/copilot/accounts`. */
 export type CopilotAccountsDto = Static<typeof CopilotAccountsResponse>;
 
@@ -215,6 +209,3 @@ export type CopilotCatalogDto = Static<typeof CopilotCatalogResponse>;
 
 /** Single model entry of a {@link CopilotCatalogDto}. */
 export type CatalogModelDto = NonNullable<CopilotCatalogDto['models']>[number];
-
-/** Static wire type for `PUT /api/copilot/accounts/default`. */
-export type CopilotDefaultDto = Static<typeof CopilotDefaultRequest>;

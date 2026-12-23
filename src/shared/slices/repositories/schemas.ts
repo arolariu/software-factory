@@ -102,9 +102,6 @@ export const RepositorySchemas = {
   operation: OperationResponse,
 } as const;
 
-/** Static wire type for `POST /api/connections/:id/sync` request payloads. */
-export type SyncRequestDto = Static<typeof SyncRequestSchema>;
-
 /** Static wire type for a single connected repository summary item. */
 export type ConnectionItemDto = Static<typeof ConnectionItemSchema>;
 
@@ -113,9 +110,6 @@ export type ConnectionsDto = Static<typeof ConnectionsResponse>;
 
 /** Static wire type for `POST /api/access-checks` request payloads. */
 export type AccessCheckRequestDto = Static<typeof AccessCheckRequest>;
-
-/** Static wire type for `{ confirmed: true }` command payloads. */
-export type ConfirmedRequestDto = Static<typeof ConfirmedRequest>;
 
 /** Static wire type for `202 Accepted` operation receipts. */
 export type OperationAcceptedDto = Static<typeof OperationAcceptedResponse>;

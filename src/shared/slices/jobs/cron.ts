@@ -10,7 +10,7 @@ import {
 } from './constants.js';
 
 /** Parsed 5-field cron schedule sets (`minutes`, `hours`, `doms`, `months`, `dows`). */
-export interface ParsedCron {
+interface ParsedCron {
   minutes: Set<number>;
   hours: Set<number>;
   doms: Set<number>;

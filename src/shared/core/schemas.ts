@@ -105,9 +105,6 @@ export const ByKeyParams = strictObject({ id, key: id });
 /** Response schema for `/healthz` readiness probes. */
 export const HealthSchema = strictObject({ status: names('ok', 'unavailable') });
 
-/** Static wire type for `/healthz` readiness probe responses. */
-export type HealthDto = Static<typeof HealthSchema>;
-
 /** Response schema for `/api/build` provenance metadata. */
 export const BuildSchema = strictObject({
   revision: nullable(Type.String({ pattern: BUILD_REVISION_SHA_PATTERN })),

@@ -44,7 +44,6 @@ export const InsightsAggregateSchema = object({
   unmeasuredRuns: count,
   unmeasuredSessions: count,
 });
-export type InsightsAggregateDto = Static<typeof InsightsAggregateSchema>;
 
 const insightsStageAggregate = object({
   stage: insightsStage,

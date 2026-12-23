@@ -51,7 +51,7 @@ export function costBucketFor(credits: number): CostBucket {
 }
 
 /** Single time-bucket interval produced by {@link insightsTimeBuckets}. */
-export interface InsightsTimeBucket {
+interface InsightsTimeBucket {
   id: string;
   label: string;
   shortLabel: string;

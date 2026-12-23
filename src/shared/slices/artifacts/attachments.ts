@@ -63,7 +63,7 @@ export const AttachmentUploadResponse = strictObject({
 export type AttachmentUploadResponse = Static<typeof AttachmentUploadResponse>;
 
 /** Machine-readable validation error codes raised when preflighting or decoding an attachment image. */
-export type AttachmentValidationCode =
+type AttachmentValidationCode =
   | 'ATTACHMENT_TOO_LARGE'
   | 'ATTACHMENT_UNSUPPORTED_TYPE'
   | 'ATTACHMENT_TYPE_MISMATCH'

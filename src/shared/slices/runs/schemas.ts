@@ -181,7 +181,6 @@ export const RunOwnershipSchema = object({
   deviceName: nullable(Type.String({ minLength: 1, maxLength: RUN_DEVICE_NAME_MAX_LENGTH })),
   epoch: Type.Integer({ minimum: 1 }),
 });
-export type RunOwnershipDto = Static<typeof RunOwnershipSchema>;
 
 /** Run summary schema, returned as `run` inside `GET /api/runs/:id`. */
 export const RunRowSchema = object({

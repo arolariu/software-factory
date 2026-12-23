@@ -401,7 +401,7 @@ export const RunBranchSnapshot = strictObject({
 export type RunBranchSnapshot = Static<typeof RunBranchSnapshot>;
 
 /** Serialized JSON Schema artifact committed under `work-items/schema.json` or `runs/schema.json`. */
-export type BranchMetadataSchemaArtifact = {
+type BranchMetadataSchemaArtifact = {
   repositoryPath: (typeof BRANCH_METADATA_SCHEMA_PATHS)[number];
   namespace: 'work-items' | 'runs';
   source: 'WorkItemBranchMetadata' | 'RunBranchSnapshot';

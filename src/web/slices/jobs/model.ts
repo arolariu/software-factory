@@ -11,7 +11,6 @@ import {
   nextScheduledRuns,
   parseCron,
   validateTimezone,
-  type ParsedCron,
 } from '../../../shared/slices/jobs/cron.js';
 import type {
   JobDto,
@@ -48,7 +47,6 @@ export {
   parseCron,
   validateTimezone,
   type JobTemplate,
-  type ParsedCron,
   type SchedulePreset,
 };
 
