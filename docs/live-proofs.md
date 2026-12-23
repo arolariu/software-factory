@@ -121,19 +121,31 @@ replace the example owner, name and immutable numeric IDs.
 Use a disposable repository with a CI workflow on its default branch, push
 access and Copilot cloud agent assignment enabled. Grant the app read/write
 Contents, Issues, Pull requests and Actions, plus read Checks, Commit statuses,
-Agent tasks and Metadata. These proofs can create issues, sub-issues, comments,
-branches and pull requests, **and approve workflow runs**.
+Agent tasks and Metadata.
+
+**Only proofs 5 and 10 can pass.** The others test cloud sessions that the
+factory starts itself, and the driver no longer has a way to start one.
+
+| Proof | What happens |
+|---|---|
+| 5 · GitHub-managed work | Can pass. Creates a parent issue and two sub-issues, assigns Copilot, which opens a pull request, and comments on it. |
+| 10 · Held workflow runs | Can pass after proof 5 in the same command. Needs its open pull request, with a workflow run held for approval. **Approves that run.** |
+| 1, 2, 7, 8 | Fail with "Cloud sessions are no longer supported", **after creating real issues**. |
+| 3, 4, 9 | Fail because they need the pull request from proof 2. |
+| 6 | Fails because it needs a session from proof 1, 2 or 3. |
+
+Do not use `--proofs all`: the driver continues after a failure, so it creates
+the issues of every failing proof and always exits with an error. Repairing or
+removing those proofs needs a decision.
 
 ```bash
 bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/REPOSITORY \
   --repo-id REPOSITORY_ID --user-id GITHUB_USER_ID \
-  --proofs all --receipt "$proof_dir/team-runs.json"
+  --proofs 5,10 --receipt "$proof_dir/team-runs.json"
 ```
 
 The [driver](../src/server/slices/runs/proofs/prove-team-runs.ts) verifies the account,
-repository and push access. `--proofs` also takes comma-separated numbers.
-Keep dependent proofs together: 3, 4 and 9 use 2's PR, 6 compares usage from
-earlier sessions, and 10 needs a PR from 5 or 2. Use `--model` and
-`--reviewer-model` to override model selection. Check the
-[ten proof definitions](../src/server/slices/runs/proofs/proof-steps.ts) and the
+repository and push access. It does not read receipts from an earlier command,
+so keep 5 and 10 together. Use `--model` to choose the model for proof 5. Check the
+[proof definitions](../src/server/slices/runs/proofs/proof-steps.ts) and the
 resulting JSON receipts rather than treating an attempted proof as a pass.

@@ -108,7 +108,7 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
     run, because the approved limits are missing. After a takeover its run stops at
     `PLAN_INCOMPATIBLE`.
   - Exception: a plan or verdict that would exceed the 40,000-character storage limit after
-    conversion stays as it is.
+    conversion stays as it is. So does a stored plan that matches neither v1 nor v2.
   - Text marked `legacy_free_text_redacted` stays out of the published snapshot, and
     committed Classic Git history files do not change.
 

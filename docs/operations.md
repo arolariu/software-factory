@@ -471,7 +471,7 @@ read**. Stop that run and start a new one to replan.
 **An installation on an older version** reports branch drift once another one
 has upgraded the branch, and stops writing to it. Upgrade that installation,
 then choose **Recheck** in **Settings → Connections**. Do not acknowledge the
-drift from the older version.
+drift from the older version: its next write could put the old format back.
 
 **`UPGRADE_BLOCKED`** means that the blocked step changed nothing. Do not force
 a version change. There are two causes:
@@ -483,19 +483,28 @@ a version change. There are two causes:
   an inactive session whose runtime differs from its parent run. Stopping runs
   or deleting jobs does not remove that history. Keep using the previous version.
 
-**If the previous version no longer starts after `UPGRADE_BLOCKED`**, the
-upgrade had already completed earlier steps. Restore the databases from one
-backup folder as described below. `N` must be the previous version's schema
-number. Every blocked start adds a folder, so take the `N` of the first folder
-created since the previous version last ran. Higher numbers are partly upgraded
-copies. Use the newest folder with that `N`.
+If the previous version no longer starts after `UPGRADE_BLOCKED`, the upgrade
+had already completed earlier steps. Roll back as below, then reconcile the
+write there or keep using that version.
 
-**To roll back**, stop the factory and replace both databases with the pair from
-one backup folder. Remove leftover `-wal` and `-shm` files first and keep the
-matching vault key. If the folder has no `credentials.sqlite`, there was no
-vault to back up. Then start the previous version. Local changes made since the
-backup are lost, but changes on GitHub remain. An upgraded artifact branch stays
-upgraded, so the previous version reports drift.
+**To roll back to the previous version:**
+
+1. Stop the factory.
+2. Move the current `factory.sqlite` and `credentials.sqlite`, with their `-wal`
+   and `-shm` files, to a safe place outside the data directory. Do not delete them.
+3. Copy both databases from the newest `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`
+   folder whose `N` is the schema number of the version you are going back to. If
+   you do not know that number, take the `N` of the first folder created since
+   that version last ran. Every blocked start adds a folder, and higher numbers
+   are partly upgraded copies. If the folder has no `credentials.sqlite`, there
+   was no vault at that time: copy only `factory.sqlite`, and do not put the
+   current vault back.
+4. Keep the matching vault key where it is.
+5. Start the previous version.
+
+Work done since that backup is not in it. It is only in the files you moved.
+Changes on GitHub remain. An upgraded artifact branch stays upgraded, so the
+previous version reports drift.
 
 ### Recover from a problem
 
