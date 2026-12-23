@@ -406,8 +406,9 @@ so a new kind of item works without changing the app.
 - It repeats the current status every minute, so one skipped line can't leave the
   tray out of date. If the app falls behind, the server keeps only the newest status
   instead of queueing old ones.
-- A line can be up to 256 KiB. The largest status allowed today is about 60 KB, so
-  there's room to grow.
+- A line can be up to 256 KiB. The largest status allowed today is about 42 KB in plain
+  English, and 242 KB if JSON has to escape every character. Check the limit again before
+  you add a text field to it.
 - Use each run's first [pending item](../../../src/server/slices/runs/control-room.ts),
   so labels and links match the portal.
 - Include an item unless access to its repository is denied, which is the run
