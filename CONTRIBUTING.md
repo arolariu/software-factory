@@ -127,5 +127,5 @@ changes.
 Use an imperative title and the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
 Open the PR against `main`, name affected decisions, and include commands actually
 run and their outcomes and anything unverified. Every PR runs the server tests,
-the portal tests, and a build with the E2E tests. Desktop packages are built only
-on pushes to `main`.
+the portal tests, and a build with the E2E tests. GitHub doesn't start them while
+the PR has a merge conflict. Desktop packages are built only on pushes to `main`.
