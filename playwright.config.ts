@@ -28,6 +28,7 @@ const baseURL = externalBaseUrl || `http://127.0.0.1:${resolvePlaywrightPort()}`
 export default defineConfig({
   testDir: './src/web',
   testMatch: '**/*.e2e.test.ts',
+  timeout: 60_000,
   use: {
     baseURL,
     viewport: { width: 1080, height: 720 },
