@@ -55,7 +55,7 @@ function serializeJsonBytes(value: unknown): Buffer {
 }
 
 /** Outbox flusher and ready-branch poller for `MetadataSyncService`. */
-export interface MetadataOutboxWorker {
+interface MetadataOutboxWorker {
   flushDueOutbox(signal?: AbortSignal): Promise<void>;
   pollBranches(signal?: AbortSignal): Promise<void>;
 }

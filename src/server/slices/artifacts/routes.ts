@@ -41,7 +41,7 @@ export interface ArtifactRoutesPort {
 }
 
 /** Options configuring HTTP route registration for the `artifacts` vertical slice. */
-export interface ArtifactRoutesOptions {
+interface ArtifactRoutesOptions {
   /** Artifact-branch lifecycle port, or `undefined` when the portal is unconfigured (`503 TEMPORARILY_UNAVAILABLE`). */
   readonly artifacts?: ArtifactRoutesPort | undefined;
   /** Unified session and Origin/CSRF request guards bound to the portal origin. */

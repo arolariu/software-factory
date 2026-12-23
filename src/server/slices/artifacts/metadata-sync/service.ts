@@ -42,7 +42,7 @@ import { createMetadataOutboxWorker, type LocalCheckpointWriter } from './outbox
 export { onlyUnreadableWorkItems, type HydrateConnectionResult };
 
 /** Input recorded when a work item is created in the portal composer or run-piece filer. */
-export interface RecordCreatedWorkItemInput {
+interface RecordCreatedWorkItemInput {
   workItemKey: string;
   issueUrl: string;
   title: string;

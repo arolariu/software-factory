@@ -51,7 +51,7 @@ type NormalizedCommitFile = {
 };
 
 /** Candidate-ref CAS commit writer backing `putArtifact` and `commitArtifacts`. */
-export interface ArtifactCommitWriter {
+interface ArtifactCommitWriter {
   putArtifact(
     requester: Requester,
     connectionId: string,

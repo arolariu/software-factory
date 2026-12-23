@@ -235,7 +235,7 @@ export type WorkItemMetadataRecord = {
 };
 
 /** Upsert payload accepted by {@link MetadataStore.upsertWorkItem}. */
-export type UpsertWorkItemMetadataInput = {
+type UpsertWorkItemMetadataInput = {
   connectionId: string;
   workItemKey: string;
   userId: string;
@@ -326,7 +326,7 @@ export interface MetadataStore {
 }
 
 /** Input accepted by {@link ArtifactVisualUploader.upload}. */
-export interface ArtifactVisualUploadInput {
+interface ArtifactVisualUploadInput {
   requesterId: string;
   connectionId: string;
   runId: string;

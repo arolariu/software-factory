@@ -33,7 +33,7 @@ export interface ArtifactMediaPort extends Pick<ArtifactGitHubService,
 }
 
 /** Dependencies required to construct {@link createArtifactAttachmentService}. */
-export interface ArtifactAttachmentServiceOptions {
+interface ArtifactAttachmentServiceOptions {
   artifacts: ArtifactMediaPort;
   effects: Pick<ArtifactEffectStore, 'get' | 'findByKey'>;
 }

@@ -160,7 +160,7 @@ export interface MetadataTreeEntry {
 }
 
 /** Outcome of conditional ETag head checks in `checkRefHead`. */
-export type RefHeadCheckResult =
+type RefHeadCheckResult =
   | { status: 'not_modified' }
   | { status: 'moved'; headSha: string; etag: string | null }
   | { status: 'missing' }
