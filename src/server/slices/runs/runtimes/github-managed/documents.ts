@@ -1,13 +1,12 @@
-import { validatePlanDocuments, type PlanDocumentProblem, type PlanV2 } from '../../instructions/plan-v2.js';
+import { validatePlanDocuments, type PlanDocumentProblem } from '../../instructions/plan-v2.js';
 import type { ValidationDiagnostic } from '../../instructions/primitives.js';
 import {
   validateReviewDocument,
   type ExpectedReview,
   type VerdictDocumentProblem,
-  type VerdictV2,
 } from '../../instructions/verdict-v2.js';
 import type { PhaseContext } from '../../phase.js';
-import type { PullFile, RoundRecord, RunRecord } from '../../types.js';
+import type { Plan, PullFile, RoundRecord, RunRecord, Verdict } from '../../types.js';
 
 /** Copilot writes a run's plan documents, and later its reviews, in the run's pull request under the parent issue's directory. */
 export function documentPaths(issueNumber: number): { directory: string; plan: string; adr: string } {
@@ -35,7 +34,7 @@ export function documentUrl(run: Pick<RunRecord, 'repoOwner' | 'repoName'>, head
 
 /** Reads and validates v2 `plan.md` and `adr.md` documents from GitHub at `headSha`. */
 export async function readPlan(ctx: PhaseContext, headSha: string):
-  Promise<{ ok: true; plan: PlanV2 } | { ok: false; problem: PlanDocumentProblem; diagnostics: ValidationDiagnostic[] }> {
+  Promise<{ ok: true; plan: Plan } | { ok: false; problem: PlanDocumentProblem; diagnostics: ValidationDiagnostic[] }> {
   const paths = documentPaths(ctx.run.parentIssueNumber);
   const [planText, adrText] = await Promise.all([
     ctx.ports.github.fileAt(paths.plan, headSha),
@@ -51,7 +50,7 @@ export async function readPlan(ctx: PhaseContext, headSha: string):
 
 /** Reads and validates a v2 review verdict document from GitHub at `headSha`. */
 export async function readVerdict(ctx: PhaseContext, path: string, fileRef: string, expected: ExpectedReview):
-  Promise<{ ok: true; verdict: VerdictV2 } | { ok: false; problem: VerdictDocumentProblem; diagnostics: ValidationDiagnostic[] }> {
+  Promise<{ ok: true; verdict: Verdict } | { ok: false; problem: VerdictDocumentProblem; diagnostics: ValidationDiagnostic[] }> {
   const text = await ctx.ports.github.fileAt(path, fileRef);
   return validateReviewDocument({ text, expected });
 }

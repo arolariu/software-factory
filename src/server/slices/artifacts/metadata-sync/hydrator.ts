@@ -30,11 +30,37 @@ export interface HydrateConnectionResult {
   runsHydrated: number;
   skippedInvalid: number;
   schemaRejected?: true;
+  /**
+   * Another head was recorded before this pass finished. It then stopped without marking its head hydrated, and says nothing
+   * about the current head: read the branch record, or try again.
+   */
+  superseded?: true;
+  /** Work items whose blobs could not be read. Until they are, `headSha` is not marked hydrated. */
+  unreadableWorkItems?: { headSha: string; repositoryPaths: string[] };
+}
+
+/**
+ * The unreadable work items, if they are all that keeps the branch's current head from being hydrated. Every run was then
+ * read and none is in dispute, so run ownership is known: a work item says nothing about it.
+ */
+export function onlyUnreadableWorkItems(
+  branches: Pick<ArtifactBranchStore, 'getForUser' | 'ownershipHolds'>,
+  connectionId: string,
+  userId: string,
+  hydration: HydrateConnectionResult | undefined,
+): ReadonlySet<string> | undefined {
+  const unreadable = hydration?.unreadableWorkItems;
+  const branch = branches.getForUser(connectionId, userId);
+  return unreadable && branch?.state === 'ready' && branch.lastFactoryCommitSha === unreadable.headSha
+    && !branches.ownershipHolds(connectionId).size ? new Set(unreadable.repositoryPaths) : undefined;
 }
 
 export type OwnsRun = (requester: Requester, connection: ArtifactRepositoryAccess, runId: string) => boolean;
 
-/** Callback invoked to hydrate an untrusted remote `RunBranchSnapshot` into the `runs` slice. */
+/**
+ * Callback invoked to hydrate an untrusted remote `RunBranchSnapshot` into the `runs` slice. After its last wait and in the
+ * same synchronous step as the import, it must check `isCurrent` and otherwise return `superseded`.
+ */
 export type RunSnapshotHydrator = (
   requester: Requester,
   connection: ArtifactRepositoryAccess,
@@ -42,6 +68,7 @@ export type RunSnapshotHydrator = (
   blobSha: string,
   headSha: string,
   disputed: boolean,
+  isCurrent: () => boolean,
 ) => string | void | Promise<string | void>;
 
 function clipUtf16(text: string, maxLength: number): string {
@@ -81,6 +108,7 @@ export function createMetadataHydrator(deps: {
   ownsRun?: OwnsRun | undefined;
   runHydrator?: RunSnapshotHydrator | undefined;
   now: () => number;
+  atomically: (change: () => void) => void;
   maxBlobConcurrency: number;
 }): MetadataHydrator {
   const {
@@ -90,6 +118,7 @@ export function createMetadataHydrator(deps: {
     resolveConnection,
     runHydrator,
     now,
+    atomically,
     maxBlobConcurrency,
   } = deps;
 
@@ -102,6 +131,17 @@ export function createMetadataHydrator(deps: {
     if (!connection || connection.provider !== 'github') {
       return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0 };
     }
+
+    // Passes can overlap, so a slow one may resume after a newer head was read. It must then change nothing: local records
+    // would go back to older content, and the next write would publish that over the newer head. Every change below follows
+    // this check without waiting in between. Once a pass is superseded, it stays so.
+    let superseded = false;
+    const isCurrent = () => {
+      superseded ||= branches.getForUser(connectionId, requester.id)?.lastFactoryCommitSha !== headSha;
+      return !superseded;
+    };
+    const supersededResult = { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0, superseded: true } as const;
+    if (!isCurrent()) return supersededResult;
 
     const entries = await artifacts.listMetadataTree(requester, connectionId, headSha);
     const schemaValidators = new Map<string, (rawText: string) => boolean>();
@@ -119,17 +159,20 @@ export function createMetadataHydrator(deps: {
         if (!bytes) throw new TypeError('Unreadable metadata schema.');
         schemaValidators.set(schemaPath, compilePublishedSchema(schemaPath, bytes));
       } catch {
+        if (!isCurrent()) return supersededResult;
         logEvent('warn', 'ARTIFACT_METADATA_SCHEMA_INVALID', { 'connection.id': connectionId });
         return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1, schemaRejected: true };
       }
     }
 
+    // Passes over older heads can no longer change anything, so what is known here stays comparable with this tree.
+    if (!isCurrent()) return supersededResult;
     const synced = metadata.listSyncedBlobs(connectionId);
     const held = branches.ownershipHolds(connectionId);
     const verified = new Set<string>();
-    const changed = entries
-      .filter((entry) => !branchMetadataSchemaPaths.some((path) => path === entry.repositoryPath)
-        && (held.has(entry.repositoryPath) || synced.get(entry.repositoryPath)?.blobSha !== entry.blobSha))
+    const records = entries.filter((entry) => !branchMetadataSchemaPaths.some((path) => path === entry.repositoryPath));
+    const changed = records
+      .filter((entry) => held.has(entry.repositoryPath) || synced.get(entry.repositoryPath)?.blobSha !== entry.blobSha)
       .sort((left, right) => {
         const leftWorkItem = left.repositoryPath.startsWith('work-items/') ? 0 : 1;
         const rightWorkItem = right.repositoryPath.startsWith('work-items/') ? 0 : 1;
@@ -148,10 +191,19 @@ export function createMetadataHydrator(deps: {
     let skippedUntrusted = 0;
     let hadTransientFailure = false;
     let firstTransientError: unknown;
-    const syncedToRecord: Array<{ repositoryPath: string; blobSha: string }> = [];
+    const unreadableWorkItems: string[] = [];
+    // The records whose local copy comes from this tree: unchanged ones, then each one that this pass imports.
+    const pending = new Set(changed);
+    const imported = records.filter((entry) => !pending.has(entry));
     let cursor = 0;
 
+    function recordImported(entry: MetadataTreeEntry) {
+      metadata.recordSyncedBlobs(connectionId, headSha, [{ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha }]);
+      imported.push(entry);
+    }
+
     function holdOwnership(repositoryPath: string) {
+      if (!isCurrent()) return;
       skippedUntrusted += 1;
       branches.markDrifted(connectionId, {
         reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: headSha, disputedRunPath: repositoryPath,
@@ -183,10 +235,9 @@ export function createMetadataHydrator(deps: {
 
       const bytes = await artifacts.readBlobBySha(requester, connectionId, entry.blobSha, maxBytes);
       if (!bytes) {
-        // The tree lists a run, but until its blob is readable we cannot rule out a takeover.
+        // The tree lists this record, but until its blob is readable we cannot rule out a takeover or a newer work item.
         if (isRun) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
-        skippedInvalid += 1;
-        logEvent('warn', 'ARTIFACT_METADATA_BLOB_UNREADABLE');
+        unreadableWorkItems.push(entry.repositoryPath);
         return;
       }
 
@@ -210,25 +261,29 @@ export function createMetadataHydrator(deps: {
         }
         const createdAt = Date.parse(parsed.createdAt);
         const updatedAt = Date.parse(parsed.updatedAt);
-        metadata.upsertWorkItem({
-          connectionId,
-          workItemKey: parsed.workItemKey,
-          userId: requester.id,
-          repoId: connection!.repoId,
-          createdInFactory: parsed.createdInFactory,
-          origin: parsed.origin as WorkItemMetadataOrigin,
-          issueUrl: parsed.issueUrl,
-          title: sanitizeMetadataField(parsed.title, 1024),
-          createdByDeviceId: parsed.createdBy.deviceId,
-          createdByDeviceName: sanitizeMetadataField(parsed.createdBy.deviceName, 64) || null,
-          draftMeta: parsed.draft ?? null,
-          attachments: parsed.attachments,
-          createdAt: Number.isFinite(createdAt) ? createdAt : now(),
-          updatedAt: Number.isFinite(updatedAt) ? updatedAt : now(),
-          remoteBlobSha: entry.blobSha,
+        // Both or neither: if this pass is cut short, the next one compares blobs to find what it has to read again.
+        atomically(() => {
+          if (!isCurrent()) return;
+          metadata.upsertWorkItem({
+            connectionId,
+            workItemKey: parsed.workItemKey,
+            userId: requester.id,
+            repoId: connection!.repoId,
+            createdInFactory: parsed.createdInFactory,
+            origin: parsed.origin as WorkItemMetadataOrigin,
+            issueUrl: parsed.issueUrl,
+            title: sanitizeMetadataField(parsed.title, 1024),
+            createdByDeviceId: parsed.createdBy.deviceId,
+            createdByDeviceName: sanitizeMetadataField(parsed.createdBy.deviceName, 64) || null,
+            draftMeta: parsed.draft ?? null,
+            attachments: parsed.attachments,
+            createdAt: Number.isFinite(createdAt) ? createdAt : now(),
+            updatedAt: Number.isFinite(updatedAt) ? updatedAt : now(),
+            remoteBlobSha: entry.blobSha,
+          });
+          recordImported(entry);
+          workItemsHydrated += 1;
         });
-        syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
-        workItemsHydrated += 1;
         return;
       }
 
@@ -244,7 +299,8 @@ export function createMetadataHydrator(deps: {
         return;
       }
       const disputed = held.has(entry.repositoryPath);
-      const outcome = await runHydrator!(requester, connection!, parsed, entry.blobSha, headSha, disputed);
+      const outcome = await runHydrator!(requester, connection!, parsed, entry.blobSha, headSha, disputed, isCurrent);
+      if (outcome === 'superseded' || !isCurrent()) return;
       if (outcome === 'untrusted_ownership_change') {
         skippedInvalid += 1;
         holdOwnership(entry.repositoryPath);
@@ -255,19 +311,16 @@ export function createMetadataHydrator(deps: {
         logEvent('warn', 'RUN_SNAPSHOT_BLOB_INVALID');
         return;
       }
-      if (outcome === 'skipped') {
-        syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
-        return;
-      }
+      recordImported(entry);
+      if (outcome === 'skipped') return;
       if (disputed) verified.add(entry.repositoryPath);
-      syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
       runsHydrated += 1;
     }
 
     const workerCount = Math.min(Math.max(1, maxBlobConcurrency), changed.length);
     await Promise.all(
       Array.from({ length: workerCount }, async () => {
-        while (cursor < changed.length) {
+        while (cursor < changed.length && isCurrent()) {
           const next = changed[cursor]!;
           cursor += 1;
           try {
@@ -284,19 +337,30 @@ export function createMetadataHydrator(deps: {
       }),
     );
 
-    if (syncedToRecord.length > 0) {
-      metadata.recordSyncedBlobs(connectionId, headSha, syncedToRecord);
+    const result = { workItemsHydrated, runsHydrated, skippedInvalid };
+    // This head can also have been replaced and then recorded again. Another pass may then have changed what this one relies on.
+    const known = metadata.listSyncedBlobs(connectionId);
+    if (!isCurrent() || imported.some((entry) => known.get(entry.repositoryPath)?.blobSha !== entry.blobSha)) {
+      return { ...result, superseded: true };
     }
 
     if (hadTransientFailure) {
       throw firstTransientError;
     }
 
+    if (unreadableWorkItems.length > 0) {
+      logEvent('warn', 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED', {
+        'connection.id': connectionId,
+        'reason.code': 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED',
+      }, new ApiFailure('TEMPORARILY_UNAVAILABLE'));
+      return { ...result, unreadableWorkItems: { headSha, repositoryPaths: unreadableWorkItems } };
+    }
+
     if (skippedUntrusted === 0) {
       branches.markHydrated(connectionId, headSha, verified);
     }
 
-    return { workItemsHydrated, runsHydrated, skippedInvalid };
+    return result;
   }
 
   async function hydrateConnection(

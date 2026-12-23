@@ -5,6 +5,7 @@ import type { StartRunDto } from '../../../../shared/slices/runs/schemas.js';
 import { RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import { RUN_LIMITS } from '../constants.js';
 import { createRunEffects } from '../store/run-effects.js';
 import { createRunStore, type NewRun, type RunStore } from '../store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
@@ -12,20 +13,21 @@ import { createActivityIngest } from '../activity/ingest.js';
 import type { RunCapabilities } from '../capabilities.js';
 import { createRunCommands } from './commands.js';
 import { pieceActions, runActions } from '../states.js';
-import { runLimits, type Plan, type WorkMode } from '../types.js';
+import type { Plan, WorkMode } from '../types.js';
+import { planOf } from '../fake-ports.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 const alice = { id: 'alice' };
 const requestKey = new Uint8Array(32).fill(7);
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
     { id: 'p1', title: 'Page cursor encoding', scope: 'import cursor', acceptanceChecks: ['tests over 10k rows'], dependsOn: [] },
     { id: 'p2', title: 'Docs for large imports', scope: 'docs', acceptanceChecks: [], dependsOn: ['p1'] },
   ],
-};
+});
 const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
   copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
@@ -465,21 +467,21 @@ it('keeps the planner when planning is retried while it waits for the requester'
 it('recheck releases failed effects and resumes the run', () => {
   const { clock, store, effects, commands } = fixture();
   const runId = working(store);
-  const reserve = (kind: 'create_issue' | 'post_comment', subject: string) => {
-    const effect = effects.reserve({ runId, pieceId: null, kind, subject, generation: 1 });
+  const reserve = (subject: string) => {
+    const effect = effects.reserve({ runId, pieceId: null, kind: 'post_comment', subject, generation: 1 });
     effects.begin(effect.id);
     return effect.id;
   };
-  const failed = reserve('create_issue', 'issue:p2');
+  const failed = reserve('comment:decision:1');
   effects.fail(failed, 'ACCESS_DENIED');
-  const uncertain = reserve('post_comment', 'comment:plan');
+  const uncertain = reserve('comment:plan');
   effects.uncertain(uncertain, 'PROVIDER_ERROR');
   store.updatePiece(runId, 'p1', { blocker: 'effect_uncertain' });
-  store.block(runId, 'needs_recovery', 'EFFECT_FAILED', 'GitHub refused: create issue for piece p2');
+  store.block(runId, 'needs_recovery', 'EFFECT_UNCERTAIN', "Couldn't confirm: post comment");
   clock.now = 4_000;
 
   commands.act(alice, runId, { requestId: 'action-1', action: 'recheck' });
-  expect(effects.find(runId, 'create_issue', 'issue:p2')).toMatchObject({ state: 'reserved', problemCode: null });
+  expect(effects.find(runId, 'post_comment', 'comment:decision:1')).toMatchObject({ state: 'reserved', problemCode: null });
   expect(effects.find(runId, 'post_comment', 'comment:plan')).toMatchObject({ state: 'uncertain', problemCode: 'PROVIDER_ERROR' });
   expect(store.pieces(runId)[0]?.blocker).toBeNull();
   expect(store.run(runId)).toMatchObject({ state: 'working', attentionCode: null, attentionNote: null, nextPollAt: 4_000 });
@@ -508,7 +510,7 @@ it('rechecks a failed conflict stage without exceeding its copied attempt limit'
   expect(store.run(runId)).toMatchObject({ state: 'resolving_conflicts', attentionCode: null, nextPollAt: clock.now });
   expect(store.conflictStage(runId)).toMatchObject({
     outcome: 'running', attempts: 3, expectedHeadSha: 'head-1', expectedBaseSha: null, problemCode: null,
-    manualRecheck: true, deadlineAt: clock.now + runLimits.conflictStageMs,
+    manualRecheck: true, deadlineAt: clock.now + RUN_LIMITS.conflictStageMs,
   });
 });
 
@@ -703,6 +705,43 @@ it('rejects mutating commands on mirrored runs with RUN_MIRRORED and blocks dupl
     .toThrow('RUN_MIRRORED');
   await expect(commands.start(alice, 'conn', startRun({ startRequestId: 'm-start', workItemKey: '42' })))
     .rejects.toThrow('RUN_ALREADY_ACTIVE');
+});
+
+it.each(['approval', 'retry'])('answers a repeated %s with its receipt after another installation took the run over', (kind) => {
+  const { db, store, commands } = fixture();
+  let runId: string;
+  let send: (requestId: string, changed?: boolean) => { operationId: string };
+  if (kind === 'approval') {
+    ({ runId } = awaiting(store));
+    send = (requestId, changed) =>
+      commands.decide(alice, runId, { requestId, revision: 1, decision: changed ? 'reject' : 'approve' });
+  } else {
+    runId = working(store);
+    store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+    send = (requestId, changed) =>
+      commands.act(alice, runId, { requestId, action: 'retry_piece', pieceId: 'p1', ...(changed && { guidance: 'Start over' }) });
+  }
+  const accepted = send('request-1');
+  const { ownershipEpoch, snapshotVersion, ...run } = store.run(runId)!;
+  expect(store.hydrateMirroredRun({
+    run: {
+      ...run, ownerDeviceId: 'device-b', ownerDeviceName: 'MacBook-Pro', ownershipEpoch: ownershipEpoch + 1,
+      snapshotVersion: snapshotVersion + 1, remoteBlobSha: 'b'.repeat(40),
+    },
+    revisions: store.revisions(runId), pieces: store.pieces(runId), sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  })).toBe('stepped_down');
+  const state = () => ({
+    run: store.run(runId), revisions: store.revisions(runId), pieces: store.pieces(runId), activity: store.activity(runId, 50),
+    requests: db.prepare('SELECT * FROM run_requests').all(),
+  });
+  const before = state();
+  expect(before.run?.syncMode).toBe('mirrored');
+
+  expect(send('request-1')).toEqual(accepted);
+  expect(() => send('request-1', true)).toThrow('REQUEST_ID_REUSED');
+  expect(() => send('request-2')).toThrow('RUN_MIRRORED');
+  expect(state()).toEqual(before);
 });
 
 it('rejects conflict relaunches without a retryable stage or pull request', () => {
@@ -1363,14 +1402,14 @@ it("hides another requester's run", () => {
 
 it('records retry guidance when provided and skips a piece while abandoning its unsettled effects and unblocking dependents', () => {
   const { store, effects, commands } = fixture();
-  const threePiecePlan: Plan = {
+  const threePiecePlan: Plan = planOf({
     summary: 'Three pieces.',
     pieces: [
       { id: 'p1', title: 'First', scope: 's1', acceptanceChecks: [], dependsOn: [] },
       { id: 'p2', title: 'Second', scope: 's2', acceptanceChecks: [], dependsOn: ['p1'] },
       { id: 'p3', title: 'Third', scope: 's3', acceptanceChecks: [], dependsOn: [] },
     ],
-  };
+  });
   const runId = store.createRun(newRun(42));
   store.createPieces(runId, threePiecePlan);
   store.transition(runId, ['planning'], 'working');

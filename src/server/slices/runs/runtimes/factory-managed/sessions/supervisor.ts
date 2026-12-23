@@ -10,17 +10,8 @@ import {
   DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
   DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS,
   DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES,
-  DEFAULT_MAX_EVENTS_PER_TURN,
   DEFAULT_MAX_TRANSIENT_RETRIES,
   DEFAULT_RETRY_BACKOFF_MS,
-  defaultLocalStallTimeoutMs,
-  defaultLocalTurnTimeoutMs,
-  defaultMaxConcurrentLocalSessions,
-  defaultMaxConsecutivePermissionDenials,
-  defaultMaxConsecutiveToolFailures,
-  defaultMaxEventsPerTurn,
-  defaultMaxTransientRetries,
-  defaultRetryBackoffMs,
   METRICS_TIMEOUT_MS,
 } from './constants.js';
 import { fitConsolePayload, sanitizeConsoleExtra } from './event-bridge.js';
@@ -46,17 +37,8 @@ export {
   DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
   DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS,
   DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES,
-  DEFAULT_MAX_EVENTS_PER_TURN,
   DEFAULT_MAX_TRANSIENT_RETRIES,
   DEFAULT_RETRY_BACKOFF_MS,
-  defaultLocalStallTimeoutMs,
-  defaultLocalTurnTimeoutMs,
-  defaultMaxConcurrentLocalSessions,
-  defaultMaxConsecutivePermissionDenials,
-  defaultMaxConsecutiveToolFailures,
-  defaultMaxEventsPerTurn,
-  defaultMaxTransientRetries,
-  defaultRetryBackoffMs,
   fitConsolePayload,
   sanitizeConsoleExtra,
   type LocalClientFactory,
@@ -89,7 +71,6 @@ export function createLocalSessionSupervisor(
     retryBackoffMs = DEFAULT_RETRY_BACKOFF_MS,
     maxConsecutiveToolFailures = DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES,
     maxConsecutivePermissionDenials = DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS,
-    maxEventsPerTurn = DEFAULT_MAX_EVENTS_PER_TURN,
     platform = process.platform,
     log,
     now = Date.now,
@@ -103,7 +84,6 @@ export function createLocalSessionSupervisor(
   const maxRetries = Math.max(0, maxTransientRetries);
   const maxToolFailures = Math.max(1, maxConsecutiveToolFailures);
   const maxPermissionDenials = Math.max(1, maxConsecutivePermissionDenials);
-  const maxEventsLimit = Math.max(1, maxEventsPerTurn);
 
   const running = new Map<string, RunningTurn>();
   const runningByRun = new Map<string, string>();
@@ -158,12 +138,9 @@ export function createLocalSessionSupervisor(
     return running.has(sessionRowId) || queuedIds.has(sessionRowId);
   }
 
-  function safeRecordSupervisorActivity(
-    ingest: NonNullable<typeof activityIngest>,
-    event: ActivityEventInput,
-  ): void {
+  function safeRecordSupervisorActivity(event: ActivityEventInput): void {
     try {
-      ingest.record(event);
+      activityIngest.record(event);
     } catch {
       // Never let activity event persistence crash supervisor transitions.
     }
@@ -192,30 +169,20 @@ export function createLocalSessionSupervisor(
         observedAt: at,
         turnEndedAt: at,
       });
-      if (activityIngest) {
-        safeRecordSupervisorActivity(activityIngest, {
-          runId: item.runId,
-          pieceId: item.pieceId,
-          sessionRowId: item.sessionRowId,
-          runtimeSource: 'factory_managed',
-          eventId: `supervisor:status:${item.sessionRowId}:queued-aborted`,
-          sdkType: 'supervisor.status',
-          category: 'lifecycle',
-          level: 3,
-          status: 'cancelled',
-          title: 'Session aborted while queued.',
-          payload: { status: 'aborted', summary: 'Session aborted while queued.' },
-          occurredAt: at,
-        });
-      } else {
-        store.appendLocalSessionEvent({
-          runId: item.runId,
-          sessionRowId: item.sessionRowId,
-          kind: 'status',
-          payload: { status: 'aborted', summary: 'Session aborted while queued.' },
-          occurredAt: at,
-        });
-      }
+      safeRecordSupervisorActivity({
+        runId: item.runId,
+        pieceId: item.pieceId,
+        sessionRowId: item.sessionRowId,
+        runtimeSource: 'factory_managed',
+        eventId: `supervisor:status:${item.sessionRowId}:queued-aborted`,
+        sdkType: 'supervisor.status',
+        category: 'lifecycle',
+        level: 3,
+        status: 'cancelled',
+        title: 'Session aborted while queued.',
+        payload: { status: 'aborted', summary: 'Session aborted while queued.' },
+        occurredAt: at,
+      });
     });
   }
 
@@ -250,7 +217,6 @@ export function createLocalSessionSupervisor(
         retryBackoffMs,
         maxToolFailures,
         maxPermissionDenials,
-        maxEventsLimit,
         platform,
         now,
         emitLog,
@@ -362,40 +328,26 @@ export function createLocalSessionSupervisor(
           observedAt: at,
           turnEndedAt: at,
         });
-        if (activityIngest) {
-          const sessRow = store.sessions(turn.runId).find((s) => s.id === turn.sessionRowId);
-          safeRecordSupervisorActivity(activityIngest, {
-            runId: turn.runId,
-            pieceId: sessRow?.pieceId ?? null,
-            sessionRowId: turn.sessionRowId,
-            runtimeSource: 'factory_managed',
-            eventId: `supervisor:interrupted:${turn.sessionRowId}`,
-            sourceVersion: `supervisor:interrupted:${turn.sessionRowId}`,
-            sdkType: 'supervisor.error',
-            category: 'error',
-            level: 1,
-            status: 'failed',
-            title: 'Local session was interrupted by a server restart.',
-            payload: {
-              failureCategory: 'interrupted',
-              errorCode: 'LOCAL_SESSION_INTERRUPTED',
-              summary: 'Local session was interrupted by a server restart.',
-            },
-            occurredAt: at,
-          });
-        } else {
-          store.appendLocalSessionEvent({
-            runId: turn.runId,
-            sessionRowId: turn.sessionRowId,
-            kind: 'error',
-            payload: {
-              failureCategory: 'interrupted',
-              errorCode: 'LOCAL_SESSION_INTERRUPTED',
-              summary: 'Local session was interrupted by a server restart.',
-            },
-            occurredAt: at,
-          });
-        }
+        const sessRow = store.sessions(turn.runId).find((s) => s.id === turn.sessionRowId);
+        safeRecordSupervisorActivity({
+          runId: turn.runId,
+          pieceId: sessRow?.pieceId ?? null,
+          sessionRowId: turn.sessionRowId,
+          runtimeSource: 'factory_managed',
+          eventId: `supervisor:interrupted:${turn.sessionRowId}`,
+          sourceVersion: `supervisor:interrupted:${turn.sessionRowId}`,
+          sdkType: 'supervisor.error',
+          category: 'error',
+          level: 1,
+          status: 'failed',
+          title: 'Local session was interrupted by a server restart.',
+          payload: {
+            failureCategory: 'interrupted',
+            errorCode: 'LOCAL_SESSION_INTERRUPTED',
+            summary: 'Local session was interrupted by a server restart.',
+          },
+          occurredAt: at,
+        });
         count += 1;
       }
       return count;

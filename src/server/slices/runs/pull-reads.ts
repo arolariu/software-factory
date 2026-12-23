@@ -6,10 +6,11 @@ import type { AccessIdentity, RunAccessService } from './access.js';
 import {
   LIVE_PULL_CACHE_TTL_MS,
   MAX_LIVE_DOC_CHARS,
+  MAX_LIVE_PULL_FILES,
   MAX_PULL_CACHE_ENTRIES,
   RUN_PULL_FILE_PROOF_PREFIX,
 } from './constants.js';
-import { baseSnapshotFor, fileIdFor, maxLiveFiles } from './pull-file.js';
+import { baseSnapshotFor, fileIdFor } from './pull-file.js';
 import { documentPaths } from './runtimes/github-managed/documents.js';
 import type { RunStore } from './store/store.js';
 import { RunAccessLost, type AccessLostCode, type RunRecord } from './types.js';
@@ -197,7 +198,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
           additions: live.additions ?? null,
           deletions: live.deletions ?? null,
           changedFiles: live.changedFiles ?? fileListing.files.length,
-          files: fileListing.files.slice(0, maxLiveFiles).map(({ path, previousPath }) => {
+          files: fileListing.files.slice(0, MAX_LIVE_PULL_FILES).map(({ path, previousPath }) => {
             const row = { path, previousPath };
             if (!baseSnapshot || live.headRepoId !== run.providerRepoId || live.number !== run.pull?.number) {
               return row;
@@ -209,7 +210,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
               fileProof: fileProofFor(runId, live.number, baseSnapshot, fileId).toString('hex'),
             };
           }),
-          filesComplete: fileListing.complete && fileListing.files.length <= maxLiveFiles,
+          filesComplete: fileListing.complete && fileListing.files.length <= MAX_LIVE_PULL_FILES,
           checks: { passed, failed, pending, total: items.length, items },
           documents: docs,
         },

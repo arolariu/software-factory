@@ -4,6 +4,7 @@ import { afterEach, expect, it } from 'vitest';
 import { RunDetailResponse, RunPulseResponse, RunsOverviewResponse } from '../../../shared/slices/runs/schemas.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
+import { RESUMABLE_RUN_STATES } from './store/constants.js';
 import { createRunStore, type NewRun, type NewSession } from './store/store.js';
 import { pieceNotes } from './piece-context.js';
 import { usageCandidatesSql } from './store/telemetry-costs-queries.js';
@@ -12,20 +13,22 @@ import { captureCost } from './costs.js';
 import {
   buildControlRoomRun, resolveTimeRange, runPendingItems, runPullStatus, runStage, summarizeControlRoom,
 } from './control-room.js';
-import type { Plan } from './types.js';
+import { RUN_ATTENTION_CODES, RUN_WORK_MODES } from './constants.js';
+import { runActions } from './states.js';
+import type { Plan, RunAttentionCode, RunState } from './types.js';
+import { planOf } from './fake-ports.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 const alice = { id: 'alice' };
-const cursorKey = new Uint8Array(32).fill(5);
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Ship cursor pagination.',
   pieces: [
     { id: 'p1', title: 'Encode cursor', scope: 'cursor codec', acceptanceChecks: ['unit tests'], dependsOn: [] },
     { id: 'p2', title: 'Update UI list', scope: 'list paging', acceptanceChecks: ['browser tests'], dependsOn: ['p1'] },
   ],
-};
+});
 const dayMs = 86_400_000;
 const baseTime = Date.parse('2026-12-03T12:00:00.000Z');
 
@@ -76,7 +79,6 @@ function fixture(verbose?: () => void) {
         },
       ],
     }),
-    cursorKey,
     now: () => clock.now,
   });
   return { db, clock, store, grants, reads };
@@ -387,7 +389,7 @@ it('derives every pending item variant cleanly and sorts decisions before action
   });
   expect(runPendingItems(store.run(r2)!, [], [], [])).toMatchObject([{
     id: 'plan-incompatible', kind: 'action', type: 'plan_incompatible',
-    label: 'Incompatible plan schema', detail: 'Legacy plan cannot continue.', actionLabel: 'Stop run',
+    label: "The approved plan can't be read", detail: 'Legacy plan cannot continue.', actionLabel: 'Stop run',
   }]);
   store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: null });
   expect(runPendingItems(store.run(r2)!, [], [], [])).toMatchObject([{
@@ -442,10 +444,10 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
   const { clock, store, reads } = fixture();
 
   // Single-piece plan approval wording ("1 piece") + revision with outsideFiles: null.
-  const singlePlan: Plan = {
+  const singlePlan: Plan = planOf({
     summary: 'Single piece',
     pieces: [{ id: 'p1', title: 'Only piece', scope: 'scope', acceptanceChecks: [], dependsOn: [] }],
-  };
+  });
   const rSingle = store.createRun(newRun(201));
   store.appendRevision(rSingle, singlePlan);
   store.transition(rSingle, ['planning'], 'awaiting_approval');
@@ -457,14 +459,14 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
   // piece without PR for workflow_approval, piece with agent_waiting + matching/non-matching sessions,
   // plus sorting of mixed decision/action items and same-kind timestamp ordering.
   const rPieces = store.createRun(newRun(202, { workMode: 'factory_managed' }));
-  store.createPieces(rPieces, {
+  store.createPieces(rPieces, planOf({
     summary: 'Three pieces',
     pieces: [
       { id: 'p1', title: 'P1', scope: 's1', acceptanceChecks: [], dependsOn: [] },
       { id: 'p2', title: 'P2', scope: 's2', acceptanceChecks: [], dependsOn: [] },
       { id: 'p3', title: 'P3', scope: 's3', acceptanceChecks: [], dependsOn: [] },
     ],
-  });
+  }));
   clock.now = baseTime - 3_000;
   store.updatePiece(rPieces, 'p1', { state: 'failed', blocker: 'implementer_failed', checksPassed: null, checksTotal: null });
   clock.now = baseTime - 2_000;
@@ -504,7 +506,7 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
   store.updateSession(pSess.id, { sessionUrl: plannerUrl });
   store.transition(rAtt, ['planning'], 'needs_attention', { attentionCode: 'PLANNER_WAITING' });
   expect(runPendingItems(store.run(rAtt)!, [], [], store.sessions(rAtt))).toMatchObject([
-    { type: 'question', externalUrl: plannerUrl },
+    { type: 'question', detail: 'Planning continues after you answer on GitHub', actionLabel: 'Open in GitHub', externalUrl: plannerUrl },
   ]);
 
   store.transition(rAtt, ['needs_attention'], 'needs_attention', { attentionCode: 'PLAN_INVALID' });
@@ -680,4 +682,88 @@ it('emits actionable pending items for WORKSPACE_ERROR on owned runs', () => {
   }]);
 
   expect(runPendingItems({ ...workingWs, syncMode: 'mirrored' as const }, [], [], [])).toEqual([]);
+});
+
+// The state each reason is recorded with, when it is not needs_attention.
+const otherStates: Partial<Record<RunAttentionCode, RunState>> = {
+  ACCESS_LOST: 'needs_auth', ACCOUNT_CHANGED: 'needs_auth', REAUTH_REQUIRED: 'needs_auth', GENERATION_ADVANCED: 'needs_auth',
+  EFFECT_UNCERTAIN: 'needs_recovery', ISSUE_GONE: 'failed', REPOSITORY_GONE: 'failed', CONNECTION_REMOVED: 'stopped',
+};
+
+/** The run held by `code` in every work mode, resume state and piece state, with what the server allows and what the page lists. */
+function heldRuns(code: RunAttentionCode) {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(301));
+  store.createPieces(runId, plan);
+  // A conflict hold always has a pull request. Planning can be held with or without one.
+  store.setPull(runId, { number: 33, url: 'https://github.com/org/catalog-api/pull/33', headSha: 'abc' });
+  const base = { ...store.run(runId)!, state: otherStates[code] ?? 'needs_attention', attentionCode: code };
+  const certain = store.pieces(runId);
+  const uncertain = certain.map((piece) => ({ ...piece, blocker: 'effect_uncertain' as const }));
+  return RUN_WORK_MODES.flatMap((workMode) => [null, ...RESUMABLE_RUN_STATES].flatMap((resumeState) =>
+    [[], certain, uncertain].map((pieces) => {
+      const run = { ...base, workMode, resumeState };
+      return {
+        held: `${workMode}, resumes ${resumeState}, ${pieces[0]?.blocker ?? `${pieces.length} pieces`}`,
+        actions: runActions({ run, revisions: [], pieces }), items: runPendingItems(run, [], pieces, []),
+      };
+    })));
+}
+
+// The one action the server allows but the page leaves out on purpose. A retry keeps the waiting planner session, so the next
+// tick holds the run again. Planning continues by itself once the owner answers on GitHub, which is what the item opens.
+const deliberatelyNotOffered: Partial<Record<RunAttentionCode, string[]>> = { PLANNER_WAITING: ['retryPlanning'] };
+
+it.each(RUN_ATTENTION_CODES)('offers every run action the server allows while a run is held by %s', (code) => {
+  for (const { held, actions, items } of heldRuns(code)) {
+    const recheck = items.some(({ type }) => type === 'recheck');
+    // The conflict panel takes the place of Recheck, and shows whenever a conflict retry is allowed.
+    const panel = code.startsWith('CONFLICT_') && actions.retryConflicts.available;
+    const offered = {
+      retryPlanning: items.some(({ type }) => type === 'retry_planning'),
+      recheck: code.startsWith('CONFLICT_') ? panel : recheck,
+      retryConflicts: panel,
+      retryVisualEvidence: recheck && items.some(({ id }) => id === 'visual-evidence'),
+    };
+    const missing = (Object.keys(offered) as (keyof typeof offered)[]).filter((action) => actions[action].available && !offered[action]);
+    expect(missing, held).toEqual(deliberatelyNotOffered[code] ?? []);
+    expect(items.filter(({ pieceId }) => pieceId === null).length, held).toBeLessThanOrEqual(1);
+  }
+});
+
+it('leaves only Stop where neither a run action nor another way forward exists', () => {
+  const withoutRunAction = RUN_ATTENTION_CODES.filter((code) => heldRuns(code).filter(({ held }) => !held.endsWith('effect_uncertain'))
+    .every(({ actions }) => !actions.retryPlanning.available && !actions.recheck.available && !actions.retryConflicts.available
+      && !actions.retryVisualEvidence.available));
+  const ways = withoutRunAction.map((code) => [code, heldRuns(code)[0]!.items[0]?.actionLabel ?? null]);
+  expect(Object.fromEntries(ways)).toEqual({
+    PLAN_INCOMPATIBLE: 'Stop run', PULL_CLOSED: 'Stop run',
+    // Turning team runs on or reconnecting resumes the run by itself.
+    RUNS_DISABLED: 'Open Settings', ACCESS_LOST: 'Reconnect', ACCOUNT_CHANGED: 'Reconnect', REAUTH_REQUIRED: 'Reconnect',
+    // The engine catches up on its own.
+    GENERATION_ADVANCED: null,
+    // Its blocked pieces carry the items.
+    PIECES_BLOCKED: null,
+    // The run has ended.
+    ISSUE_GONE: null, REPOSITORY_GONE: null, CONNECTION_REMOVED: null,
+  });
+});
+
+it('counts a run held by a planner timeout or a diverged workspace among those that need the owner', () => {
+  const { store, reads } = fixture();
+  const held = (issue: number, code: RunAttentionCode, note: string | null) => {
+    const runId = store.createRun(newRun(issue, { workMode: 'factory_managed' }));
+    store.block(runId, 'needs_attention', code, note);
+    return runId;
+  };
+  const timedOut = held(302, 'LOCAL_SESSION_TIMEOUT', null);
+  const diverged = held(303, 'WORKSPACE_DIVERGED', 'The run branch diverged.');
+  const item = {
+    id: 'retry-planning', kind: 'action', type: 'retry_planning', label: 'Retry planning', pieceId: null, pieceOrdinal: null,
+    since: new Date(baseTime).toISOString(), actionLabel: 'Retry planning', externalUrl: null,
+  };
+  expect(runPendingItems(store.run(timedOut)!, [], [], [])).toEqual([{ ...item, detail: 'Planning needs a retry' }]);
+  expect(runPendingItems(store.run(diverged)!, [], [], [])).toEqual([{ ...item, detail: 'The run branch diverged.' }]);
+  expect(runPendingItems({ ...store.run(timedOut)!, syncMode: 'mirrored' }, [], [], [])).toEqual([]);
+  expect(reads.overview(alice, {}).summary.needsYouRuns).toBe(2);
 });

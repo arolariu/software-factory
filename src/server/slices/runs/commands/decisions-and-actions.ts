@@ -4,12 +4,12 @@ import type { Requester } from '../../../../shared/core/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { recordSessionFinished, recordSessionStarted } from '../../../core/telemetry/domain.js';
 import type { ActivityIngestPort } from '../activity/types.js';
+import { VISUAL_EVIDENCE_PREFIX } from '../constants.js';
 import {
   deriveWorkingState,
   isVisualEvidenceSession,
   pieceActions,
   runActions,
-  visualEvidencePrefix,
   visualEvidenceSubjectPrefix,
   type Availability,
 } from '../states.js';
@@ -87,10 +87,10 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
     let versionBumped = false;
     const outcome = store.atomic(() => {
       const run = owned(requester, runId);
-      if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       const signed = fingerprint(kind, runId, input);
       const receipt = store.receipt(requester.id, input.requestId, kind, signed);
       if (receipt) return { operationId: receipt.operationId };
+      if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       const beforeState = run.state;
       const beforeVersion = run.snapshotVersion;
       apply(run);
@@ -225,7 +225,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
     const pull = run.pull!;
     const unresolved = effects.unsettled(run.id).some(
       ({ subject, state }) =>
-        subject.startsWith(visualEvidencePrefix) && (state === 'in_flight' || state === 'uncertain'),
+        subject.startsWith(VISUAL_EVIDENCE_PREFIX) && (state === 'in_flight' || state === 'uncertain'),
     );
     if (unresolved) throw new ApiFailure('ACTION_UNAVAILABLE');
     const trimmed = guidance?.trim() || null;
@@ -242,7 +242,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
                 session.role === 'resolver' &&
                 session.pieceId === null &&
                 (store.localTurn(session.id)?.passKind === 'fix_visual_evidence' ||
-                  (session.pendingTurnId?.startsWith(visualEvidencePrefix) ?? false)),
+                  (session.pendingTurnId?.startsWith(VISUAL_EVIDENCE_PREFIX) ?? false)),
             ).length + 1
         : effects.countByPrefix(run.id, 'post_comment', prefix) + 1;
     if (run.workMode === 'factory_managed') {

@@ -54,6 +54,7 @@ import {
 import { createMetadataStore } from './metadata-store.js';
 import {
   createMetadataSyncService,
+  onlyUnreadableWorkItems,
   type HydrateConnectionResult,
   type MetadataSyncOptions,
   type MetadataSyncService,
@@ -102,6 +103,7 @@ export {
   createMetadataStore,
   createMetadataSyncService,
   isOwnerVerifiedCommit,
+  onlyUnreadableWorkItems,
   validateAttachmentImage,
   validateIssueAttachments,
   type ArtifactAttachmentService,
@@ -204,6 +206,8 @@ export interface ArtifactsModuleOptions {
   runSerializer?: MetadataSyncOptions['runSerializer'];
   localCheckpointWriter?: MetadataSyncOptions['localCheckpointWriter'];
   onRunSnapshotSynced?: MetadataSyncOptions['onRunSnapshotSynced'];
+  isRunPublished?: MetadataSyncOptions['isRunPublished'];
+  newestOwnedRun?: MetadataSyncOptions['newestOwnedRun'];
   ownsRun?: MetadataSyncOptions['ownsRun'];
   runHydrator?: MetadataSyncOptions['runHydrator'];
   hasActivePortalSession?: MetadataSyncOptions['hasActivePortalSession'];
@@ -272,6 +276,8 @@ export function createArtifactsModule(options: ArtifactsModuleOptions): Artifact
     runSerializer: options.runSerializer,
     localCheckpointWriter: options.localCheckpointWriter,
     onRunSnapshotSynced: options.onRunSnapshotSynced,
+    isRunPublished: options.isRunPublished,
+    newestOwnedRun: options.newestOwnedRun,
     ownsRun: options.ownsRun,
     runHydrator: options.runHydrator,
     hasActivePortalSession: options.hasActivePortalSession,

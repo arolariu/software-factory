@@ -37,7 +37,6 @@ export const sampleIssue = {
   createdAt: '2026-12-02T10:00:00.000Z',
   assignees: [],
   revision: 'rev-1',
-  taskId: null,
   linkedPr: null,
   launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
   run: { runId: 'run-42', relation: 'parent' },

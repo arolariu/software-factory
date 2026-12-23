@@ -1,14 +1,15 @@
+import { RUN_STATES } from '../../constants.js';
 import type { Phase, PhaseContext } from '../../phase.js';
 import { classifyMergeability, conflictEvidenceCurrent } from '../../github/mergeability.js';
 import { isPullClosed, isTerminal } from '../../states.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../../pull-checks.js';
-import { runStates, type PullInfo, type RunRecord, type RunState } from '../../types.js';
+import type { PullInfo, RunRecord, RunState } from '../../types.js';
 import { retire } from './mentions.js';
 
 export type Watched = { status: 'none' } | { status: 'open'; pull: PullInfo } | { status: 'settled'; merged: boolean };
 
 // A merged or closed pull request moves the run from any live state but stopping: a stop always wins.
-const watchedStates: readonly RunState[] = runStates.filter((state) => !isTerminal(state) && state !== 'stopping');
+const watchedStates: readonly RunState[] = RUN_STATES.filter((state) => !isTerminal(state) && state !== 'stopping');
 
 /**
  * Reads the run's pull request. A merged one completes the run. One closed without merging, or one that GitHub no longer

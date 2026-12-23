@@ -5,10 +5,10 @@ import {
   recordSessionFinished,
 } from '../../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
+import { RECONCILE_DELAY_MS } from '../constants.js';
 import {
   describeEffect,
   lostAccess,
-  reconcileDelayMs,
   retryAfterSeconds,
   RunStopping,
 } from '../effects-runner.js';
@@ -32,6 +32,7 @@ import {
   type EffectRecord,
   type LocalRunAccessPorts,
   type RunAccess,
+  type RunAttentionCode,
   type RunPorts,
   type RunRecord,
   type SessionRecord,
@@ -41,8 +42,6 @@ import {
   LIVE_RUN_STATES,
   LOCAL_FS_ERROR_CODES,
   LOCAL_WORKSPACE_MAX_RETRIES,
-  PLANNER_SESSION_EFFECTS,
-  PLANNER_WAIT_MS,
   POLL_MS,
 } from './constants.js';
 import type { EngineSharedState, OpenedRunContext, RunChangeFingerprint } from './types.js';
@@ -220,7 +219,7 @@ export function createReconcileHelpers(
     return { ctx: phaseCtx, localCtx };
   }
 
-  function end(runId: string, to: 'failed' | 'stopped', code: string): void {
+  function end(runId: string, to: 'failed' | 'stopped', code: RunAttentionCode): void {
     const transitioned = store.atomic(() =>
       store.transition(runId, LIVE_RUN_STATES, to, { attentionCode: code, attentionNote: null }),
     );
@@ -317,7 +316,7 @@ export function createReconcileHelpers(
   function hold(
     runId: string,
     to: 'needs_auth' | 'needs_recovery',
-    code: string,
+    code: RunAttentionCode,
     note: string | null = null,
   ): boolean {
     return store.transition(runId, BLOCKABLE_RUN_STATES, to, {
@@ -368,13 +367,7 @@ export function createReconcileHelpers(
       for (const { pieceId } of unknown) {
         if (pieceId !== null) store.updatePiece(run.id, pieceId, { blocker: 'effect_uncertain' });
       }
-      const runWide = unknown.filter(({ pieceId }) => pieceId === null);
-      const lapsed = runWide.filter(
-        ({ kind, reservedAt }) =>
-          PLANNER_SESSION_EFFECTS.has(kind) && now() - reservedAt >= PLANNER_WAIT_MS,
-      );
-      for (const effect of lapsed) runner.abandon(effect);
-      const blocking = runWide.find((effect) => !lapsed.includes(effect));
+      const blocking = unknown.find(({ pieceId }) => pieceId === null);
       if (blocking) {
         unconfirmed(run, blocking);
         return false;
@@ -391,7 +384,7 @@ export function createReconcileHelpers(
           : undefined;
       if (awaitingMergeReconcile) {
         unconfirmed(run, awaitingMergeReconcile);
-        store.schedule(run.id, awaitingMergeReconcile.updatedAt + reconcileDelayMs);
+        store.schedule(run.id, awaitingMergeReconcile.updatedAt + RECONCILE_DELAY_MS);
         return false;
       }
       if (isRunPlannerHeld(run)) {
@@ -433,7 +426,7 @@ export function createReconcileHelpers(
       if (!(await settled(opened.ctx))) return undefined;
       const waiting = effects
         .unsettled(run.id)
-        .some(({ state: effState, updatedAt }) => effState !== 'failed' && now() - updatedAt < reconcileDelayMs);
+        .some(({ state: effState, updatedAt }) => effState !== 'failed' && now() - updatedAt < RECONCILE_DELAY_MS);
       if (run.state !== 'stopping' && waiting) return undefined;
       store.advanceGeneration(run.id, generation);
       return { ...opened, settled: true };
@@ -464,7 +457,7 @@ export function createReconcileHelpers(
       if (!(await settled(ctx))) return undefined;
       const waiting = effects
         .unsettled(run.id)
-        .some(({ state: effState, updatedAt }) => effState !== 'failed' && now() - updatedAt < reconcileDelayMs);
+        .some(({ state: effState, updatedAt }) => effState !== 'failed' && now() - updatedAt < RECONCILE_DELAY_MS);
       if (waiting) return undefined;
       store.advanceGeneration(run.id, generation);
       return { ctx, settled: true };

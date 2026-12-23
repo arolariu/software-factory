@@ -13,7 +13,9 @@ import type { MetadataSyncService } from '../artifacts/module.js';
 import type { RepositoryAccess } from '../repositories/types.js';
 import type { FactoryInstanceStore } from '../settings/module.js';
 import type { RunConnection } from './capabilities.js';
-import { serializeRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
+import { sanitizePlan, sanitizeText, serializeRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
+import { MAX_STORED_DOCUMENT_CHARS } from './constants.js';
+import { fillPlan, upgradeVerdict, type LegacyVerdict } from './legacy-upgrade.js';
 import { restoreLocalHistory } from './local-checkpoint.js';
 import type { RunEffects } from './store/run-effects.js';
 import type {
@@ -25,7 +27,6 @@ import type {
   RunStore,
 } from './store/store.js';
 import type { ActivityIngestPort } from './activity/types.js';
-import { neutralizeGitHubText } from './instructions/shared-instructions.js';
 import { verifiedSessionUrl } from './session-url.js';
 import type {
   ActivityKind,
@@ -39,7 +40,6 @@ import type {
   Finding,
   PieceBlocker,
   PieceState,
-  Plan,
   RevisionRecord,
   RoundRecord,
   RunCostCheckpoint,
@@ -101,22 +101,6 @@ const VALID_RESUME_STATES = new Set<RunState>([
   'ready_for_review',
   'stopping',
 ]);
-const MAX_PLAN_JSON_LENGTH = 40_000;
-const MAX_VERDICT_JSON_LENGTH = 40_000;
-
-function clipUtf16(text: string, maxLength: number): string {
-  if (text.length <= maxLength) return text;
-  let clipped = '';
-  for (const ch of text) {
-    if (clipped.length + ch.length > maxLength) break;
-    clipped += ch;
-  }
-  return clipped;
-}
-
-function sanitizeText(raw: string, maxLength: number): string {
-  return clipUtf16(neutralizeGitHubText(raw.replace(/\0/g, '')), maxLength);
-}
 
 function sanitizeNullableNonEmpty(raw: string | null | undefined, maxLength: number): string | null {
   if (raw === null || raw === undefined) return null;
@@ -159,42 +143,7 @@ function parseNullableTimestamp(iso: string | null | undefined): number | null |
   return Number.isFinite(value) ? value : 'invalid';
 }
 
-function sanitizePlan(plan: RunBranchSnapshot['revisions'][number]['plan']): Plan {
-  return {
-    ...(plan.schemaVersion !== undefined && { schemaVersion: plan.schemaVersion }),
-    ...(plan.issueNumber !== undefined && { issueNumber: plan.issueNumber }),
-    summary: sanitizeText(plan.summary, 40_000),
-    ...(plan.goal !== undefined && { goal: sanitizeText(plan.goal, 40_000) }),
-    ...(plan.nonGoals !== undefined && {
-      nonGoals: plan.nonGoals.slice(0, 50).map((entry) => sanitizeText(entry, 4_000)),
-    }),
-    ...(plan.constraints !== undefined && {
-      constraints: plan.constraints.slice(0, 50).map((entry) => sanitizeText(entry, 4_000)),
-    }),
-    ...(plan.risks !== undefined && {
-      risks: plan.risks.slice(0, 50).map(({ risk, mitigation }) => ({
-        risk: sanitizeText(risk, 4_000),
-        mitigation: sanitizeText(mitigation, 4_000),
-      })),
-    }),
-    pieces: plan.pieces.slice(0, 20).map((piece) => ({
-      id: piece.id,
-      title: sanitizeText(piece.title, 256),
-      scope: sanitizeText(piece.scope, 4_000),
-      ...(piece.targetPaths !== undefined && {
-        targetPaths: piece.targetPaths.slice(0, 200).map((entry) => sanitizeText(entry, 1_024)),
-      }),
-      acceptanceChecks: piece.acceptanceChecks.slice(0, 50).map((item) => sanitizeText(item, 2_000)),
-      ...(piece.verification !== undefined && {
-        verification: piece.verification.slice(0, 50).map((item) => sanitizeText(item, 2_000)),
-      }),
-      dependsOn: [...piece.dependsOn],
-      ...(piece.visualEvidenceRequired !== undefined && { visualEvidenceRequired: piece.visualEvidenceRequired }),
-    })),
-  };
-}
-
-function hydrateVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']>, localHistory: boolean): Verdict {
+function hydrateVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']>, localHistory: boolean): LegacyVerdict {
   const text = localHistory ? (value: string) => value : sanitizeText;
   return {
     ...(verdict.schemaVersion !== undefined && { schemaVersion: verdict.schemaVersion }),
@@ -270,14 +219,14 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
     const revDecidedAt = parseNullableTimestamp(rev.decidedAt);
     if (revCreatedAt === null || revDecidedAt === 'invalid') return null;
     const plan = localHistory ? rev.plan : sanitizePlan(rev.plan);
-    if (JSON.stringify(plan).length > MAX_PLAN_JSON_LENGTH) return null;
+    if (JSON.stringify(plan).length > MAX_STORED_DOCUMENT_CHARS) return null;
     const feedback = rev.decision === 'request_changes'
       ? localHistory ? rev.feedback : sanitizeNullableNonEmpty(rev.feedback, 4_000)
       : null;
     revisions.push({
       runId,
       revision: rev.revision,
-      plan,
+      plan: fillPlan(plan, snapshot.workItem.parentIssueNumber),
       headSha: rev.headSha,
       outsideFiles: rev.outsideFiles,
       decision: rev.decision as RevisionRecord['decision'],
@@ -425,7 +374,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       return null;
     }
     const verdict = round.verdict === null ? null : hydrateVerdict(round.verdict, localHistory);
-    if (verdict !== null && JSON.stringify(verdict).length > MAX_VERDICT_JSON_LENGTH) return null;
+    if (verdict !== null && JSON.stringify(verdict).length > MAX_STORED_DOCUMENT_CHARS) return null;
     reviewRounds.push({
       runId,
       pieceId: round.pieceId,
@@ -434,7 +383,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       reviewerSession: round.reviewerSession,
       state: round.state as RoundRecord['state'],
       counted: round.counted,
-      verdict,
+      verdict: verdict && upgradeVerdict(verdict, { pieceId: round.pieceId, round: round.attempt, headSha: round.headSha }),
       commentId: round.commentId,
       followUpRef: round.followUpRef,
       apiReviewStatus: round.apiReviewStatus as RoundRecord['apiReviewStatus'],
@@ -794,6 +743,10 @@ export interface RunBranchSyncDeps {
 export function createRunBranchSync(deps: RunBranchSyncDeps) {
   const { db, store, effects, factoryInstance, activityIngest, metadataSync, now } = deps;
 
+  const newestOwnedRunStmt = db.prepare<[string, string], { runId: string; snapshotVersion: number }>(
+    `SELECT id AS runId, snapshot_version AS snapshotVersion FROM runs
+    WHERE connection_id = ? AND requester_id = ? AND sync_mode = 'owned' ORDER BY created_at DESC, id LIMIT 1`,
+  );
   const parentWorkItemRunsStmt = db.prepare<
     [string, string],
     { id: string; state: RunState; created_at: number }
@@ -904,6 +857,11 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     return local.ownershipEpoch;
   }
 
+  function isRunPublished(runId: string): boolean {
+    const run = store.run(runId);
+    return !!run?.remoteBlobSha && run.syncedSnapshotVersion >= run.snapshotVersion;
+  }
+
   // A newer ownership claim needs verification even when its runtime will prevent hydration.
   function wouldStepDownOwnedRun(input: {
     snapshot: RunBranchSnapshot;
@@ -946,6 +904,8 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     pendingTakeoverConnections,
     listWorkItemRuns,
     ownedEpoch,
+    isRunPublished,
+    newestOwnedRun: (connectionId: string, requesterId: string) => newestOwnedRunStmt.get(connectionId, requesterId),
     wouldStepDownOwnedRun,
     hydrateRemoteRunSnapshot,
   };

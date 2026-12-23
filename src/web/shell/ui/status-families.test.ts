@@ -1,9 +1,7 @@
 import { expect, it } from 'vitest';
-import { agentStatus, pieceStatus, reasonStatus, runStatus, taskStatus } from './status-families.js';
+import { agentStatus, pieceStatus, reasonStatus, runStatus } from './status-families.js';
 
 // Every value the API sends today, copied from src/shared/api/schemas.ts.
-const taskStates = ['queued', 'starting', 'running', 'waiting_input', 'publishing', 'stopping', 'needs_auth', 'needs_recovery',
-  'unverified', 'completed', 'stopped', 'failed'];
 const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review', 'completed',
   'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed'];
 const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged', 'closed', 'failed',
@@ -17,7 +15,6 @@ const reasons = ['PLANNER_WAITING', 'PLAN_INVALID', 'PLANNING_FAILED', 'PIECES_B
   'CONNECTION_REMOVED', 'ISSUE_GONE', 'REPOSITORY_GONE'];
 
 const read = {
-  task: taskStatus,
   run: (state: string) => runStatus(state),
   piece: (state: string) => pieceStatus({ state, blocker: null }),
   blocker: (blocker: string) => pieceStatus({ state: 'filed', blocker }),
@@ -27,19 +24,19 @@ const read = {
 type Kind = keyof typeof read;
 const values = (kind: Kind, list: readonly string[]) => list.map((value): [Kind, string] => [kind, value]);
 const known = [
-  ...values('task', taskStates), ...values('run', runStates), ...values('piece', pieceStates),
+  ...values('run', runStates), ...values('piece', pieceStates),
   ...values('blocker', pieceBlockers), ...values('agent', agentStates), ...values('reason', reasons),
 ];
 
 it.each(known)('reads the %s value %s in words', (kind, value) => {
   const { family, label } = read[kind](value);
-  expect(family === 'unknown').toBe(value === 'unverified');
+  expect(family).not.toBe('unknown');
   expect(label).not.toContain('_');
 });
 
 it('keeps amber for the decisions a person owes', () => {
   expect(known.filter(([kind, value]) => read[kind](value).family === 'decision')).toEqual([
-    ['task', 'waiting_input'], ['run', 'awaiting_approval'], ['run', 'waiting_for_merge'], ['blocker', 'agent_waiting'],
+    ['run', 'awaiting_approval'], ['run', 'waiting_for_merge'], ['blocker', 'agent_waiting'],
     ['blocker', 'workflow_approval'], ['blocker', 'deployment_approval'], ['agent', 'waiting_for_user'], ['reason', 'PLANNER_WAITING'],
   ]);
 });
@@ -87,7 +84,7 @@ it('reads the GitHub-native reasons as actions', () => {
   expect(reasonStatus('PLAN_UNCHANGED', [])).toEqual({ family: 'action', label: "Copilot didn't change the plan" });
   expect(reasonStatus('CONFLICT_MARKERS_PRESENT', [])).toEqual({ family: 'action', label: 'Conflict markers remain' });
   expect(reasonStatus('VISUAL_EVIDENCE_INVALID', [])).toEqual({ family: 'action', label: 'Visual evidence needed' });
-  expect(reasonStatus('PLAN_INCOMPATIBLE', [])).toEqual({ family: 'action', label: 'Incompatible plan schema' });
+  expect(reasonStatus('PLAN_INCOMPATIBLE', [])).toEqual({ family: 'action', label: "The approved plan can't be read" });
   expect(reasonStatus('LOCAL_SESSION_TIMEOUT', [])).toEqual({ family: 'action', label: 'Local Copilot SDK session timed out' });
   expect(reasonStatus('LOCAL_SESSION_INTERRUPTED', [])).toEqual({ family: 'action', label: 'Local Copilot SDK session was interrupted' });
   expect(reasonStatus('WORKSPACE_ERROR', [])).toEqual({ family: 'action', label: 'Local workspace could not be prepared' });
@@ -96,7 +93,7 @@ it('reads the GitHub-native reasons as actions', () => {
 });
 
 it.each([
-  ...values('task', ['archiving', 'constructor', 'toString']), ...values('run', ['paused', 'constructor', 'toString']),
+  ...values('run', ['paused', 'constructor', 'toString']),
   ...values('piece', ['archived', 'constructor', 'toString']), ...values('blocker', ['constructor', 'toString']),
   ...values('agent', ['suspended', 'constructor', 'toString']),
 ])('reads the %s value %s, which no table lists, as Unknown state', (kind, value) => {

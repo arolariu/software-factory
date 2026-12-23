@@ -160,6 +160,10 @@ export function createMetadataStore(db: SQLite.Database, now: () => number = Dat
     'SELECT * FROM work_item_metadata WHERE connection_id = ? AND work_item_key = ?',
   );
 
+  const newestWorkItemStmt = db.prepare<[string], WorkItemRow>(
+    'SELECT * FROM work_item_metadata WHERE connection_id = ? ORDER BY created_at DESC, work_item_key LIMIT 1',
+  );
+
   const updateWorkItemRemoteBlobShaStmt = db.prepare<[string, string, string, number]>(
     `UPDATE work_item_metadata
     SET remote_blob_sha = ?
@@ -322,6 +326,11 @@ export function createMetadataStore(db: SQLite.Database, now: () => number = Dat
 
     getWorkItem(connectionId, workItemKey) {
       const row = getWorkItemStmt.get(connectionId, workItemKey);
+      return row && toWorkItemRecord(row);
+    },
+
+    newestWorkItem(connectionId) {
+      const row = newestWorkItemStmt.get(connectionId);
       return row && toWorkItemRecord(row);
     },
 

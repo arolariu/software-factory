@@ -140,6 +140,8 @@ can read any work.
   schema on every path, including hydration, fast-forward and takeover.
   Use only the current schema for new output. The next ordinary authorized
   metadata write may refresh the schema; no separate write on upgrade.
+  ([ADR 0037](../../adr/0037-two-execution-runtimes.md#amendments) later added
+  one automatic write for idle branches.)
 - Advise owners to upgrade cooperating installations together: an older
   binary can reject a newer published run schema. Do not promise mixed-version
   operation or bypass an older installation's drift protection.

@@ -40,7 +40,7 @@
   import { createBufferedData } from './stable-snapshot.svelte.js';
   import { sameTargets, stopFailure, stopTargets, type StopResult, type StopTarget } from './stop-review.js';
   import { workModeText } from './labels.js';
-  import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
+  import { plural, scopeContextLabel } from '../../shell/queue/scope-sync.js';
   import { stopRun } from './api.js';
   import PiecesBar from './components/PiecesBar.svelte';
   import { RUNS_PAGE_POLL_MS } from './constants.js';

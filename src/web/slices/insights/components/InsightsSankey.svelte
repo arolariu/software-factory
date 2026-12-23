@@ -1,15 +1,14 @@
 <script lang="ts">
-  import { modelProviders } from '../../../../shared/slices/insights/analytics.js';
+  import { MODEL_PROVIDERS } from '../../../../shared/slices/insights/constants.js';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import { PROVIDER_DISPLAY_NAMES, STAGE_COLORS, STAGE_DISPLAY_NAMES } from '../constants.js';
   import { usageTooltip } from '../usage-tooltip.js';
   import {
     buildSankeyLayout,
-    providerFlows, providerNames,
+    providerFlows,
     formatCredits,
     formatMetricCompact,
-    stageColors,
-    stageNames,
     type HoverTarget,
     type InsightsFilter,
     type InsightsMetric,
@@ -45,8 +44,8 @@
   const canGroup = $derived(metric === 'credits' || metric === 'usd');
   const providers = $derived(canGroup && grouped);
   const dimension = $derived(providers ? 'Provider' : 'Model');
-  const provider = (label: string) => modelProviders.find((id) => providerNames[id] === label)!;
-  const destination = $derived(providers ? providerNames[filter?.provider ?? ''] : filter?.model);
+  const provider = (label: string) => MODEL_PROVIDERS.find((id) => PROVIDER_DISPLAY_NAMES[id] === label)!;
+  const destination = $derived(providers ? PROVIDER_DISPLAY_NAMES[filter?.provider ?? ''] : filter?.model);
   function selectTarget(label: string): InsightsFilter {
     return providers ? { provider: provider(label) } : { model: label };
   }
@@ -157,7 +156,7 @@
         </thead>
         <tbody>
           {#each tableRows as row (`${row.stage}:${row.model}`)}
-            {@const stageLabel = stageNames[row.stage] ?? row.stage}
+            {@const stageLabel = STAGE_DISPLAY_NAMES[row.stage] ?? row.stage}
             <tr>
               <th scope="row">
                 <button type="button" class="row-action"
@@ -188,7 +187,7 @@
         {#each layout.links as link (`${link.stage}:${link.model}`)}
           {@const selected = filter?.stage === link.stage && destination === link.model}
           {@const linkFilter = { stage: link.stage, ...selectTarget(link.model) }}
-          {@const stageLabel = stageNames[link.stage] ?? link.stage}
+          {@const stageLabel = STAGE_DISPLAY_NAMES[link.stage] ?? link.stage}
           <path
             role="button"
             tabindex="0"
@@ -198,7 +197,7 @@
             class:selected
             class:dim={isLinkDimmed(link.stage, link.model)}
             d={link.path}
-            stroke={link.isUnknown ? `url(#${uid}-hatch)` : (stageColors[link.stage] ?? '#413a9d')}
+            stroke={link.isUnknown ? `url(#${uid}-hatch)` : (STAGE_COLORS[link.stage] ?? '#413a9d')}
             stroke-opacity={link.isUnknown ? 0.95 : 0.34}
             stroke-width={Math.max(2, link.width ?? 2)}
             onclick={() => onSelect(linkFilter)}

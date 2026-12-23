@@ -1,42 +1,33 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page, userEvent } from 'vitest/browser';
+import { page } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
 import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
 import { accessProblem } from '../../../shell/http/client.js';
-import { createDrafts, shellContext } from '../../../shell/context.js';
-import ToastHost from '../../../shell/feedback/ToastHost.svelte';
-import { createToastQueue } from '../../../shell/feedback/toasts.svelte.js';
+import { shellContext } from '../../../shell/context.js';
+import type { RunLaunchControl } from '../types.js';
 import RunLaunch from './RunLaunch.svelte';
 
 type Options = RunOptionsDto;
-type Reply = (init: RequestInit) => Response | Promise<Response>;
 
 let target: HTMLDivElement;
-let toastTarget: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
-let toastApp: ReturnType<typeof mount> | undefined;
 
 beforeEach(() => {
   target = document.createElement('div');
   document.body.append(target);
-  toastTarget = document.createElement('div');
-  document.body.append(toastTarget);
 });
 
 afterEach(async () => {
   if (app) await unmount(app);
-  if (toastApp) await unmount(toastApp);
   app = undefined;
-  toastApp = undefined;
   vi.unstubAllGlobals();
   target.remove();
-  toastTarget.remove();
 });
 
 const issue: IssueDetailDto['issue'] = {
   key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
-  createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+  createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, linkedPr: null,
   launch: { available: true }, run: null,
 };
 const available = { available: true } as const;
@@ -65,38 +56,36 @@ function runOptions(patch: Partial<Options> = {}): Options {
   };
 }
 
-function launch(options: Options | Response, reply?: Reply, accessLost = false) {
-  const onStarted = vi.fn((_runId: string) => {});
+function launch(options: Options | Response, { refusal, accessLost = false, ...state }: {
+  refusal?: string; accessLost?: boolean; state?: RunLaunchControl['state']; retryHint?: string;
+} = {}) {
   const onAccessLost = vi.fn((_error: unknown) => accessLost);
-  const fetcher = vi.fn(async (url: string, init?: RequestInit) => {
+  const control = {
+    state: undefined, ...state,
+    accessUnverified: vi.fn<RunLaunchControl['accessUnverified']>(),
+    start: vi.fn<RunLaunchControl['start']>(),
+    retry: vi.fn<RunLaunchControl['retry']>(),
+  };
+  // The launcher only reads. The queue behind the control sends the start.
+  const fetcher = vi.fn(async (url: string, _init?: RequestInit) => {
     if (url === '/api/connections/r.1/run-options') return options instanceof Response ? options : Response.json(options);
-    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
-    if (url === '/api/connections/r.1/runs' && init?.method === 'POST' && reply) return reply(init);
     throw new Error(`Unexpected request: ${url}`);
   });
   vi.stubGlobal('fetch', fetcher);
-  const toasts = createToastQueue();
-  const drafts = createDrafts();
-  const navigate = vi.fn();
-  toastApp = mount(ToastHost, { target: toastTarget, props: { toasts } });
   app = mount(RunLaunch, {
     target,
-    context: shellContext({ showToast: toasts.show, navigate, drafts }),
-    props: { issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost },
+    context: shellContext({}),
+    props: { issue, connectionId: 'r.1', lifetime: new AbortController().signal, onAccessLost, initialRefusal: refusal, control },
   });
-  return { onStarted, onAccessLost, fetcher, navigate, toasts, drafts };
+  return { control, onAccessLost, fetcher };
 }
 
 const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
 const startButton = () => page.getByRole('button', { name: 'Start run', exact: true });
 const configureButton = () => page.getByRole('button', { name: 'Configure run' });
 
-it('shows only eligible work modes for Classic Git and submits the factory-managed choice', async () => {
-  const bodies: unknown[] = [];
-  launch(runOptions({ workModes: { factory_managed: available, github_managed: unavailable('PLATFORM_UNSUPPORTED') } }), (init) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return Response.json({ runId: 'local', state: 'planning' }, { status: 202 });
-  });
+it('shows only eligible work modes for Classic Git and starts the factory-managed choice', async () => {
+  const { control } = launch(runOptions({ workModes: { factory_managed: available, github_managed: unavailable('PLATFORM_UNSUPPORTED') } }));
   await expect.element(startButton()).toBeEnabled();
   expect(target.textContent).toMatch(/Factory-managed.*Planner: gpt-5-mini/);
   await configureButton().click();
@@ -104,7 +93,7 @@ it('shows only eligible work modes for Classic Git and submits the factory-manag
   expect(target.querySelectorAll('input[type=radio]')).toHaveLength(1);
   await configureButton().click();
   await startButton().click();
-  await vi.waitFor(() => expect(bodies).toMatchObject([{ workMode: 'factory_managed' }]));
+  expect(control.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workMode: 'factory_managed' }));
 });
 
 it('shows a non-intrusive notice about artifact-branch metadata visibility', async () => {
@@ -114,22 +103,33 @@ it('shows a non-intrusive notice about artifact-branch metadata visibility', asy
   ).toBeVisible();
 });
 
-it('starts a run with the defaults, planner included', async () => {
-  const requests: RequestInit[] = [];
-  const { onStarted } = launch(runOptions(), (init) => {
-    requests.push(init);
-    return Response.json({ runId: 'run-1', state: 'planning' }, { status: 202 });
-  });
+it('hands the defaults to its control, planner included, and sends nothing itself', async () => {
+  const { control, fetcher } = launch(runOptions());
   await startButton().click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-1'));
-  expect(requests).toHaveLength(1);
-  expect(requests[0]?.headers).toMatchObject({ 'X-CSRF-Token': 'token' });
-  expect(JSON.parse(String(requests[0]?.body))).toEqual({
-    startRequestId: expect.stringMatching(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/),
-    workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed', planner: { model: 'gpt-5-mini' },
+  expect(control.start).toHaveBeenCalledExactlyOnceWith({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed', planner: { model: 'gpt-5-mini' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
     merger: { model: 'claude-sonnet-4.5' },
   });
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it('offers no second start while its control is starting', async () => {
+  const { control, fetcher } = launch(runOptions(), { state: 'starting' });
+  await expect.element(page.getByRole('button', { name: 'Starting run...' })).toBeDisabled();
+  expect(target.querySelectorAll('button')).toHaveLength(1);
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(control.start).not.toHaveBeenCalled();
+});
+
+it.each([undefined, 'Switch every worktree away first.'])('retries an unconfirmed start through its control (hint: %s)', async (retryHint) => {
+  const { control } = launch(runOptions(), { state: 'retry', ...(retryHint && { retryHint }) });
+  await expect.element(page.getByRole('status')).toHaveTextContent(
+    `Start wasn't confirmed. Retrying uses the same request. ${retryHint ?? ''}`.trim());
+  await expect.element(startButton()).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry start' }).click();
+  expect(control.retry).toHaveBeenCalledOnce();
+  expect(control.start).not.toHaveBeenCalled();
 });
 
 it('disables Start run with the reason runs cannot start', async () => {
@@ -150,13 +150,13 @@ it('disables Start run with the reason runs cannot start', async () => {
 });
 
 it('links to a disabled saved runtime without starting on the other host', async () => {
-  const { fetcher } = launch(runOptions({
+  const { control } = launch(runOptions({
     workModes: { github_managed: unavailable('MODE_DISABLED'), factory_managed: available },
     defaults: { ...runOptions().defaults!, workMode: 'github_managed' },
   }));
   await expect.element(startButton()).toBeDisabled();
   await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings#runtimes');
-  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  expect(control.start).not.toHaveBeenCalled();
 });
 
 it('asks for models in Configure run when there are no defaults', async () => {
@@ -220,16 +220,12 @@ it('seeds the planner from the defaults and offers only factory-managed planners
 });
 
 it('starts a configured factory-managed run with the chosen models and efforts', async () => {
-  const bodies: unknown[] = [];
-  const { onStarted } = launch(runOptions({
+  const { control } = launch(runOptions({
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'assign-only' }, reviewer: { model: 'gpt-5' },
       merger: { model: 'claude-sonnet-4.5' },
     },
-  }), (init) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return Response.json({ runId: 'run-2', state: 'planning' }, { status: 202 });
-  });
+  }));
   await configureButton().click();
   await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
   await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
@@ -246,12 +242,11 @@ it('starts a configured factory-managed run with the chosen models and efforts',
   await page.getByLabelText('Reviewer model').selectOptions('claude-sonnet-4.5');
   await page.getByLabelText('Merger model').selectOptions('gpt-5-mini');
   await startButton().click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-2'));
-  expect(bodies).toEqual([{
-    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
+  expect(control.start).toHaveBeenCalledExactlyOnceWith({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed',
     planner: { model: 'gpt-5', reasoningEffort: 'high' }, implementer: { model: 'gpt-5', reasoningEffort: 'low' },
     reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'gpt-5-mini' },
-  }]);
+  });
 });
 
 it('notes a same-family reviewer', async () => {
@@ -270,125 +265,27 @@ it('notes a same-family reviewer', async () => {
 });
 
 it.each([
-  ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
-  ['a server error after commit', () => Response.json({ code: 'INTERNAL_ERROR' }, { status: 500 })],
-  ['a checkpoint conflict after commit', () => Response.json({ code: 'RUN_STATE_CHANGED' }, {
-    status: 409, headers: { 'X-Effect-State': 'uncertain' },
-  })],
-  ['a timeout', () => Response.json({ code: 'TIMEOUT' }, { status: 408 })],
-  ['a response with no readable refusal code', () => new Response(null, { status: 409 })],
-  ['rate limiting', () => Response.json({ code: 'RATE_LIMITED' }, { status: 429 })],
-  ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
-  ['a receipt without a run ID', () => Response.json({ state: 'planning' }, { status: 202 })],
-  ['an unsafe run ID', () => Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })],
-])('retries with the same startRequestId after %s', async (_outcome, unconfirmed: () => Response | Promise<Response>) => {
-  const bodies: string[] = [];
-  const { onStarted } = launch(runOptions(), (init) => {
-    bodies.push(String(init.body));
-    return bodies.length === 1 ? unconfirmed() : Response.json({ runId: 'run-3', state: 'planning' }, { status: 202 });
-  });
-  await startButton().click();
-  await vi.waitFor(() => {
-    expect(onStarted).not.toHaveBeenCalled();
-    expect(target.textContent).toContain("Start wasn't confirmed. Retrying uses the same request.");
-  });
-  expect(toastTarget.textContent).not.toContain('Run started');
-  await expect.element(startButton()).not.toBeInTheDocument();
-  await page.getByRole('button', { name: 'Retry start' }).click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-3'));
-  expect(onStarted).toHaveBeenCalledOnce();
-  expect(bodies).toHaveLength(2);
-  expect(bodies[1]).toBe(bodies[0]);
-});
-
-it.each([
-  ['click', async (button: HTMLButtonElement) => { await button.click(); }],
-  ['Enter', async (button: HTMLButtonElement) => { button.focus(); await userEvent.keyboard('{Enter}'); }],
-  ['Space', async (button: HTMLButtonElement) => { button.focus(); await userEvent.keyboard(' '); }],
-] as const)('navigates once to the exact run after %s activation', async (_activation, activate) => {
-  const { navigate } = launch(runOptions(), () => Response.json({ runId: 'run:42', state: 'planning' }, { status: 202 }));
-  await startButton().click();
-  const toast = page.getByRole('button', { name: 'Run started · #42 Document startup' });
-  await expect.element(toast).toBeVisible();
-  const button = toast.element() as HTMLButtonElement;
-  await activate(button);
-  await vi.waitFor(() => expect(navigate).toHaveBeenCalledExactlyOnceWith('/runs/run%3A42'));
-  await expect.element(toast).not.toBeInTheDocument();
-});
-
-it('does not toast while a run start is pending or after it fails', async () => {
-  const pending = Promise.withResolvers<Response>();
-  launch(runOptions(), () => pending.promise);
-  await startButton().click();
-  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
-  pending.resolve(Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 }));
-  await expect.element(page.getByRole('alert')).toHaveTextContent('A run is already active for this issue.');
-  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
-});
-
-it('keeps separate toast destinations for rapid starts', async () => {
-  let started = 0;
-  const { navigate, onStarted, onAccessLost, toasts } = launch(runOptions(), () =>
-    Response.json({ runId: `run-${++started}`, state: 'planning' }, { status: 202 }));
-  const secondTarget = document.createElement('div');
-  document.body.append(secondTarget);
-  const second = mount(RunLaunch, {
-    target: secondTarget,
-    context: shellContext({ showToast: toasts.show, navigate }),
-    props: {
-      issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost,
-    },
-  });
-  try {
-    const buttons = page.getByRole('button', { name: 'Start run', exact: true });
-    await vi.waitFor(() => expect(buttons.elements()).toHaveLength(2));
-    const [first, secondStart] = buttons.elements() as HTMLButtonElement[];
-    first!.click();
-    secondStart!.click();
-    await vi.waitFor(() => expect(toasts.entries).toHaveLength(2));
-    const notifications = page.getByRole('button', { name: 'Run started · #42 Document startup' }).elements();
-    await (notifications[0] as HTMLButtonElement).click();
-    await (notifications[1] as HTMLButtonElement).click();
-    expect(navigate.mock.calls).toEqual([['/runs/run-1'], ['/runs/run-2']]);
-  } finally {
-    await unmount(second);
-    secondTarget.remove();
-  }
-});
-
-it.each([
   ['RUN_ALREADY_ACTIVE', 'A run is already active for this issue.'],
   ['PIECE_OF_ACTIVE_RUN', 'This issue is a piece of an active run.'],
-] as const)('shows %s as text', async (code, text) => {
-  const { onStarted } = launch(runOptions(), () => Response.json({ code }, { status: 409 }));
-  await startButton().click();
+] as const)('shows the refusal %s as text', async (code, text) => {
+  launch(runOptions(), { refusal: code });
   await expect.element(page.getByRole('alert')).toHaveTextContent(text);
   expect(target.textContent).not.toContain(code);
-  expect(target.textContent).not.toContain('Retry start');
-  expect(onStarted).not.toHaveBeenCalled();
+  await expect.element(startButton()).not.toBeInTheDocument();
 });
 
 it('requires fresh options and an explicit runtime choice after GitHub assignment is refused', async () => {
-  const starts: unknown[] = [];
-  const { fetcher, onStarted } = launch(runOptions(), (init) => {
-    starts.push(JSON.parse(String(init.body)));
-    return starts.length === 1 ? Response.json({
-      code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'COPILOT_NOT_ASSIGNABLE' }],
-    }, { status: 409 }) : Response.json({ runId: 'run-2', state: 'planning' }, { status: 202 });
-  });
-  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  const { control, fetcher } = launch(runOptions(), { refusal: 'COPILOT_NOT_ASSIGNABLE' });
   const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
-  await configureButton().click();
-  await github.click();
-  await startButton().click();
   await expect.element(page.getByRole('alert')).toHaveTextContent("Copilot can't be assigned issues in this repository.");
   await expect.element(startButton()).not.toBeInTheDocument();
+  expect(fetcher).not.toHaveBeenCalled();
 
   fetcher.mockResolvedValueOnce(Response.json(runOptions({
     workModes: { github_managed: unavailable('COPILOT_NOT_ASSIGNABLE'), factory_managed: available },
   })));
   await page.getByRole('button', { name: 'Retry loading options' }).click();
-  await expect.element(github).toBeDisabled();
+  await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeDisabled();
   await expect.element(factory).toBeEnabled();
   expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
   await expect.element(startButton()).toBeDisabled();
@@ -397,22 +294,15 @@ it('requires fresh options and an explicit runtime choice after GitHub assignmen
   await expect.element(startButton()).toHaveAccessibleDescription('Choose a runtime in Configure run.');
   await configureButton().click();
   await factory.click();
-  expect(starts).toMatchObject([{ workMode: 'github_managed' }]);
-  expect(onStarted).not.toHaveBeenCalled();
+  expect(control.start).not.toHaveBeenCalled();
   await startButton().click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-2'));
-  expect(starts).toMatchObject([{ workMode: 'github_managed' }, { workMode: 'factory_managed' }]);
+  expect(control.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workMode: 'factory_managed' }));
 });
 
 it('can recheck a still-unavailable offer without starting or silently choosing a runtime', async () => {
   const unverified = 'COPILOT_ASSIGNMENT_UNVERIFIED';
-  const { fetcher } = launch(runOptions(), () => Response.json({
-    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: unverified }],
-  }, { status: 409 }));
-  await configureButton().click();
+  const { control, fetcher } = launch(runOptions(), { refusal: unverified });
   const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
-  await github.click();
-  await startButton().click();
   await expect.element(page.getByRole('alert')).toMatchTextContent(/could not verify.*Copilot/i);
   fetcher.mockResolvedValueOnce(Response.json(runOptions({
     start: unavailable(unverified), defaults: null,
@@ -427,56 +317,41 @@ it('can recheck a still-unavailable offer without starting or silently choosing 
   await expect.element(github).toBeEnabled();
   expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
   await expect.element(startButton()).toBeDisabled();
+  expect(control.start).not.toHaveBeenCalled();
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-    '/api/connections/r.1/run-options', '/api/auth/csrf', '/api/connections/r.1/runs',
     '/api/connections/r.1/run-options?refresh=1', '/api/connections/r.1/run-options?refresh=1',
   ]);
 });
 
-it('removes a quick start when write access is lost, even if the next options read fails', async () => {
-  const { fetcher } = launch(runOptions(), () => Response.json({
-    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'WRITE_ACCESS_REQUIRED' }],
-  }, { status: 409 }));
-  await startButton().click();
+it('offers no start after write access is lost, even if the next options read fails', async () => {
+  const { fetcher } = launch(runOptions(), { refusal: 'WRITE_ACCESS_REQUIRED' });
   await expect.element(page.getByRole('alert')).toHaveTextContent('You need write access to this repository.');
-  await expect.element(startButton()).not.toBeInTheDocument();
   fetcher.mockResolvedValueOnce(new Response(null, { status: 502 }));
   await page.getByRole('button', { name: 'Retry loading options' }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options.');
   await expect.element(startButton()).not.toBeInTheDocument();
-  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-    '/api/connections/r.1/run-options', '/api/auth/csrf', '/api/connections/r.1/runs', '/api/connections/r.1/run-options?refresh=1',
-  ]);
 });
 
 it('points to Settings when the selected account needs authorization at start', async () => {
-  launch(runOptions(), () => Response.json({
-    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'REAUTH_REQUIRED' }],
-  }, { status: 409 }));
-  await startButton().click();
+  launch(runOptions(), { refusal: 'REAUTH_REQUIRED' });
   await expect.element(page.getByRole('alert')).toBeVisible();
   expect(target.textContent).toContain('Reconnect your GitHub or Copilot authorization');
   await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/copilot');
 });
 
-it.each([undefined, 'NEW_BLOCKER'])('offers a safe read-only retry for an unrecognized launch refusal (%s)', async (code) => {
-  launch(runOptions(), () => Response.json({
-    code: 'CAPABILITY_UNAVAILABLE', fields: code && [{ field: 'workMode', code }],
-  }, { status: 409 }));
-  await startButton().click();
+it.each(['CAPABILITY_UNAVAILABLE', 'NEW_BLOCKER'])('offers a safe read-only retry for the unrecognized refusal %s', async (refusal) => {
+  launch(runOptions(), { refusal });
   await expect.element(page.getByRole('alert')).toHaveTextContent('The selected run options are unavailable. Reload them before starting a run.');
   await expect.element(page.getByRole('button', { name: 'Retry loading options' })).toBeVisible();
   expect(target.textContent).not.toMatch(/NEW_BLOCKER|CAPABILITY_UNAVAILABLE|Retry start/);
 });
 
-it.each(['loading run options', 'starting'] as const)('hands an access problem while %s to onAccessLost', async (phase) => {
-  const denied = () => Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
-  const { onAccessLost, onStarted } = launch(phase === 'starting' ? runOptions() : denied(), denied, true);
-  if (phase === 'starting') await startButton().click();
+it.each(['ACCESS_DENIED', 'ACCESS_UNVERIFIED'])('hands %s while loading run options to onAccessLost', async (code) => {
+  const { control, onAccessLost } = launch(Response.json({ code }, { status: code === 'ACCESS_DENIED' ? 403 : 503 }), { accessLost: true });
   await vi.waitFor(() => expect(onAccessLost).toHaveBeenCalledOnce());
-  expect(accessProblem(onAccessLost.mock.calls[0]?.[0])).toBe('ACCESS_DENIED');
+  expect(accessProblem(onAccessLost.mock.calls[0]?.[0])).toBe(code);
+  expect(control.accessUnverified).toHaveBeenCalledTimes(code === 'ACCESS_UNVERIFIED' ? 1 : 0);
   expect(target.querySelector('[role="alert"]')).toBeNull();
-  expect(onStarted).not.toHaveBeenCalled();
 });
 
 it('retries an option read without starting work and links the unmet prerequisite', async () => {
@@ -491,7 +366,7 @@ it('retries an option read without starting work and links the unmet prerequisit
 });
 
 it('withdraws a valid offer while refreshing and rejects an incomplete response', async () => {
-  const { fetcher } = launch(runOptions());
+  const { control, fetcher } = launch(runOptions());
   await expect.element(startButton()).toBeEnabled();
   const reload = Promise.withResolvers<Response>();
   fetcher.mockReturnValueOnce(reload.promise);
@@ -503,7 +378,7 @@ it('withdraws a valid offer while refreshing and rejects an incomplete response'
   await page.getByRole('button', { name: 'Retry loading options' }).click();
   await expect.element(startButton()).toBeDisabled();
   expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
-  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  expect(control.start).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -516,7 +391,7 @@ it.each([
 });
 
 it('keeps a delayed option retry single-flight and discards its result after the launcher is closed', async () => {
-  const { fetcher, onStarted, onAccessLost } = launch(new Response(null, { status: 503 }));
+  const { fetcher, onAccessLost } = launch(new Response(null, { status: 503 }));
   const retry = page.getByRole('button', { name: 'Retry loading options' });
   await expect.element(retry).toBeVisible();
   const held = Promise.withResolvers<Response>();
@@ -531,70 +406,22 @@ it('keeps a delayed option retry single-flight and discards its result after the
   await new Promise(requestAnimationFrame);
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(onAccessLost).toHaveBeenCalledOnce();
-  expect(onStarted).not.toHaveBeenCalled();
-});
-
-it.each(['panel', 'connection', 'owner'])('does not dispatch a standalone launch if its %s retires during CSRF', async (retired) => {
-  const csrf = Promise.withResolvers<Response>();
-  const { onStarted, fetcher, drafts } = launch(runOptions(), () => Response.json({ runId: 'run-4', state: 'planning' }, { status: 202 }));
-  await expect.element(startButton()).toBeEnabled();
-  fetcher.mockReturnValueOnce(csrf.promise);
-  await startButton().click();
-  await expect.poll(() => fetcher.mock.calls.at(-1)?.[0]).toBe('/api/auth/csrf');
-  if (retired === 'panel') {
-    await unmount(app!);
-    app = undefined;
-  } else if (retired === 'connection') drafts.retireConnection('r.1');
-  else drafts.retire();
-  csrf.resolve(Response.json({ csrfToken: 'token' }));
-  await new Promise(requestAnimationFrame);
-  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
-  expect(onStarted).not.toHaveBeenCalled();
-});
-
-it('does not report a start that finishes after the launcher closes', async () => {
-  const receipt = Promise.withResolvers<Response>();
-  const posted = Promise.withResolvers<void>();
-  const { onStarted } = launch(runOptions(), () => {
-    posted.resolve();
-    return receipt.promise;
-  });
-  await startButton().click();
-  await posted.promise;
-  if (app) await unmount(app);
-  app = undefined;
-  const response = Response.json({ runId: 'run-4', state: 'planning' }, { status: 202 });
-  const parsed = Promise.withResolvers<void>();
-  const json = response.json.bind(response);
-  vi.spyOn(response, 'json').mockImplementation(async () => {
-    const body: unknown = await json();
-    parsed.resolve();
-    return body;
-  });
-  receipt.resolve(response);
-  await parsed.promise;
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  expect(onStarted).not.toHaveBeenCalled();
 });
 
 it('offers planner and merger models for GitHub-managed work without implementer or reviewer controls', async () => {
-  const bodies: unknown[] = [];
-  const { onStarted } = launch(runOptions({
-    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+  const { control } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('GIT_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5-mini' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
       merger: { model: 'gpt-5-mini' },
     },
-  }), (init) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return Response.json({ runId: 'run-5', state: 'planning' }, { status: 202 });
-  });
+  }));
   await configureButton().click();
   const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
   const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
   await expect.element(github).toBeChecked();
   await expect.element(factory).toBeDisabled();
-  await expect.element(factory).toHaveAccessibleDescription("GitHub doesn't let Software Factory start Copilot cloud sessions yet.");
+  await expect.element(factory).toHaveAccessibleDescription('Git (2.38 or newer) is not available on the factory host.');
   await expect.element(page.getByText("Copilot's work in the pull request uses GitHub's Auto model.")).toBeVisible();
   expect(page.getByLabelText('Planner effort').query()).toBeNull();
   expect(page.getByLabelText('Implementer model').query()).toBeNull();
@@ -603,73 +430,54 @@ it('offers planner and merger models for GitHub-managed work without implementer
   await page.getByLabelText('Planner model').selectOptions('gpt-5');
   await page.getByLabelText('Merger model').selectOptions('claude-sonnet-4.5');
   await startButton().click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-5'));
-  expect(bodies).toEqual([{
-    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
-    workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'claude-sonnet-4.5' },
-  }]);
+  expect(control.start).toHaveBeenCalledExactlyOnceWith({
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'claude-sonnet-4.5' },
+  });
 });
 
 it('sends the implementer fallback when configuring a GitHub-managed run', async () => {
-  const bodies: unknown[] = [];
-  const { onStarted } = launch(runOptions({
-    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+  const { control } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('GIT_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
       reviewer: { model: 'gpt-5' }, merger: { model: 'auto' },
     },
-  }), (init) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return Response.json({ runId: 'run-auto', state: 'planning' }, { status: 202 });
-  });
+  }));
   await configureButton().click();
   await expect.element(page.getByLabelText('Merger model')).toHaveValue('auto');
   await startButton().click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-auto'));
-  expect(bodies).toMatchObject([{ merger: { model: 'auto' } }]);
+  expect(control.start).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ merger: { model: 'auto' } }));
 });
 
 it('defaults to the first available work mode when defaults are absent or unavailable', async () => {
-  const bodies: unknown[] = [];
-  const { onStarted } = launch(runOptions({
-    workModes: { github_managed: available, factory_managed: unavailable('CLOUD_SESSIONS_UNAVAILABLE') },
+  const { control } = launch(runOptions({
+    workModes: { github_managed: available, factory_managed: unavailable('GIT_UNAVAILABLE') },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'auto' }, reviewer: { model: 'auto' },
       merger: { model: 'gpt-5-mini' },
     },
-  }), (init) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return Response.json({ runId: 'run-6', state: 'planning' }, { status: 202 });
-  });
+  }));
   await startButton().click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-6'));
-  expect(bodies).toEqual([{
-    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
-    workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'gpt-5-mini' },
-  }]);
+  expect(control.start).toHaveBeenCalledExactlyOnceWith({
+    copilotAccountId: 'copilot-1', workMode: 'github_managed', planner: { model: 'gpt-5' }, merger: { model: 'gpt-5-mini' },
+  });
 });
 
 it('quick-launches and configures Factory-managed (local SDK) when GitHub-managed is unavailable, and explains GIT_UNAVAILABLE', async () => {
-  const bodies: unknown[] = [];
-  const { onStarted } = launch(runOptions({
+  const { control } = launch(runOptions({
     workModes: { github_managed: unavailable('COPILOT_NOT_ASSIGNABLE'), factory_managed: available },
     defaults: {
       workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' },
       implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
       merger: { model: 'claude-sonnet-4.5' },
     },
-  }), (init) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return Response.json({ runId: 'run-local', state: 'planning' }, { status: 202 });
-  });
+  }));
   await startButton().click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-local'));
-  expect(bodies).toEqual([{
-    startRequestId: expect.any(String), workItemKey: '42', copilotAccountId: 'copilot-1',
-    workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' },
+  expect(control.start).toHaveBeenCalledExactlyOnceWith({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' },
     implementer: { model: 'gpt-5', reasoningEffort: 'high' }, reviewer: { model: 'claude-sonnet-4.5' },
     merger: { model: 'claude-sonnet-4.5' },
-  }]);
+  });
   await unmount(app!);
   app = undefined;
 

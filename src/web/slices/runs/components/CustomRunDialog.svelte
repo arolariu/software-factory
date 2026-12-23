@@ -6,7 +6,8 @@
   import { submitKey, submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
-  import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
+  import { WORK_MODE_LABELS } from '../constants.js';
+  import { prerequisiteHref, reasonText } from '../labels.js';
   import { customRunLaunch, isWorkMode, launchFacts, readRunOptions, type RunLaunch } from '../api.js';
 
   type WorkMode = keyof RunOptionsDto['workModes'];
@@ -18,8 +19,8 @@
   const shell = useShell();
   const fieldId = $props.id();
   const modes = [
-    ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
-    ['factory_managed', `${workModeLabel.factory_managed} (local SDK)`],
+    ['github_managed', `${WORK_MODE_LABELS.github_managed} (@copilot)`],
+    ['factory_managed', `${WORK_MODE_LABELS.factory_managed} (local SDK)`],
   ] as const;
   const capabilities = {
     github_managed: 'Cloud compute on GitHub.',
@@ -163,7 +164,7 @@
         {#each modes as [mode]}
           {@const availability = options.workModes[mode]}
           {#if availability && !availability.available}
-            <p class="runtime-note muted">{`${workModeLabel[mode]} unavailable: ${reasonText(availability.reasonCode)}`}</p>
+            <p class="runtime-note muted">{`${WORK_MODE_LABELS[mode]} unavailable: ${reasonText(availability.reasonCode)}`}</p>
           {/if}
         {/each}
         {#if !modeAvailable}

@@ -112,7 +112,6 @@ export function createAzureDevOpsProvider(
       createdAt: text(fields['System.CreatedDate']),
       assignees: assigned ? [assigned] : [],
       revision: id(data['rev']),
-      taskId: null,
       linkedPr: null,
       launch: disabled,
     };

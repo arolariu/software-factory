@@ -3,7 +3,7 @@ import { VISUAL_EVIDENCE_ATTENTION_CODE } from '../../constants.js';
 import { documentPaths } from './documents.js';
 import { classifyMergeability } from '../../github/mergeability.js';
 import { checkEvidenceCurrent, checksReady, holdVisualEvidence, visualEvidenceProblem } from '../../pull-checks.js';
-import type { ConflictStageRecord, PullInfo, SessionRecord } from '../../types.js';
+import type { ConflictStageRecord, PullInfo, RunAttentionCode, SessionRecord } from '../../types.js';
 import { progressOf, runningSession } from './copilot-sessions.js';
 import { conflictFailureGuidance, renderGitHubInstruction } from './instructions.js';
 import { mention, retire } from './mentions.js';
@@ -65,7 +65,7 @@ function concludeAttempt(ctx: PhaseContext, outcome: 'resolved' | 'failed', prob
   });
 }
 
-function fail(ctx: PhaseContext, pull: PullInfo, code: string, note: string, observedFailure = false): void {
+function fail(ctx: PhaseContext, pull: PullInfo, code: RunAttentionCode, note: string, observedFailure = false): void {
   ctx.store.atomic(() => {
     concludeAttempt(ctx, 'failed', code, note);
     const resolver = ctx.store.activeSession(ctx.run.id, 'resolver', null);
@@ -144,7 +144,7 @@ function prepareAttempt(ctx: PhaseContext, pull: PullInfo, stage: ConflictStageR
   });
 }
 
-function retryOrFail(ctx: PhaseContext, pull: PullInfo, code: string, note: string, preserveBase = false): Validation {
+function retryOrFail(ctx: PhaseContext, pull: PullInfo, code: RunAttentionCode, note: string, preserveBase = false): Validation {
   const stage = stageOf(ctx);
   if (currentAttempt(ctx)?.trigger === 'owner') {
     fail(ctx, pull, code, note);

@@ -3,7 +3,7 @@ import { mount, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import { costBuckets } from '../../../shared/slices/insights/analytics.js';
+import { COST_BUCKETS } from '../../../shared/slices/insights/constants.js';
 import type { InsightsDto, InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
@@ -37,7 +37,7 @@ const summary: InsightsDto = {
     { model: 'Unknown', stage: 'review', ...aggregate, runs: 7 },
     { model: 'model-a', stage: 'unknown', ...aggregate, runs: 3 },
   ],
-  costBuckets: costBuckets.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as InsightsDto['costBuckets'],
+  costBuckets: COST_BUCKETS.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as InsightsDto['costBuckets'],
 };
 const run: InsightsRunsDto['items'][number] = {
   runId: 'run-1', repoId: 'r1', repoName: 'catalog', workItemKey: '42', title: 'Fix pagination',
@@ -411,7 +411,7 @@ it('shows typed tables, coverage, keyboard drills, combined filters and paginate
   await page.getByRole('button', { name: 'Drill into stage Review' }).click();
   await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('stage=review') && !url.includes('model='))).toBe(true));
   await page.getByRole('button', { name: 'Show runs for model-a, Review' }).click();
-  for (const bucket of costBuckets) {
+  for (const bucket of COST_BUCKETS) {
     await page.getByLabelText('Filter cost bucket').selectOptions(bucket.id);
     await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => params(url).get('bucket') === bucket.id &&
       params(url).get('model') === 'model-a' && params(url).get('stage') === 'review')).toBe(true));
@@ -1255,7 +1255,7 @@ it('tracks InsightsPage drawer open, InsightsRunsDrawer filter reload, and range
     models: [{ model: 'gpt-5', ...agg }],
     stages: [{ stage: 'review', ...agg }],
     modelStages: [{ model: 'gpt-5', stage: 'review', ...agg }],
-    costBuckets: costBuckets.map((b) => ({ ...b, runs: 0, credits: 0 })),
+    costBuckets: COST_BUCKETS.map((b) => ({ ...b, runs: 0, credits: 0 })),
   };
   const fetchMock = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit) => {
     const url = String(input);

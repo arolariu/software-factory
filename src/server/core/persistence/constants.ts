@@ -15,16 +15,15 @@ export const DEFAULT_ACTIVITY_EVENT_TITLE = 'Activity event';
 
 /** Ordered list of required tables verified by `hasCurrentSchema`. */
 export const REQUIRED_SCHEMA_TABLES = [
-  'users', 'identities', 'repositories', 'repo_connections', 'repo_snapshots', 'tasks',
-  'portal_sessions', 'oauth_intents', 'delegated_grants', 'connection_access', 'copilot_defaults', 'legacy_portal_claims',
+  'users', 'identities', 'repositories', 'repo_connections', 'repo_snapshots',
+  'portal_sessions', 'oauth_intents', 'delegated_grants', 'connection_access', 'copilot_defaults',
   'repository_sources', 'repository_rows', 'repository_sync',
   'management_owner', 'management_pairing', 'management_claims', 'management_pair_attempts',
   'management_flows', 'management_flow_admission', 'management_settings', 'management_audit', 'factory_instance',
-  'task_observations', 'task_starts', 'task_controls', 'task_sdk_usage', 'task_start_options',
   'run_defaults', 'runs', 'run_plan_revisions', 'run_pieces', 'run_sessions',
   'run_review_rounds', 'run_effects', 'run_requests', 'run_takeover_intents', 'run_activity', 'run_conflict_stages', 'run_conflict_attempts',
   'run_local_history',
-  'run_cost_checkpoints', 'run_workspaces', 'run_local_turns', 'run_local_session_events', 'run_activity_events',
+  'run_cost_checkpoints', 'run_workspaces', 'run_local_turns', 'run_activity_events',
   'repository_issue_updates',
   'issue_brainstorms', 'issue_brainstorm_posts', 'issue_brainstorm_versions',
   'issue_brainstorm_votes', 'issue_brainstorm_requests', 'issue_brainstorm_publications',
@@ -42,14 +41,13 @@ export const REQUIRED_SCHEMA_TABLES = [
 
 /** Ordered list of required indexes verified by `hasCurrentSchema`. */
 export const REQUIRED_SCHEMA_INDEXES = [
-  'one_current_connection_per_user_repo', 'one_active_task_per_repo_item', 'repository_sync_in_flight',
-  'one_pending_control_per_task',
+  'one_current_connection_per_user_repo', 'repository_sync_in_flight',
   'one_active_run_per_issue', 'runs_due', 'runs_by_connection', 'one_approved_revision', 'run_session_ids',
   'one_active_planner', 'one_active_implementer', 'one_active_reviewer', 'run_effects_unsettled', 'run_activity_by_run',
   'one_active_resolver', 'run_conflict_attempts_by_run', 'run_session_run_identity', 'run_cost_checkpoints_by_run',
   'run_sessions_insights_window', 'run_cost_checkpoints_by_session',
   'runs_insights_scope', 'run_sessions_insights_scope', 'run_sessions_insights_order',
-  'run_local_turns_active', 'run_local_session_events_by_run', 'run_local_session_events_by_session',
+  'run_local_turns_active',
   'run_activity_events_by_run', 'run_activity_events_by_run_level', 'run_activity_events_by_session',
   'run_activity_events_dedup', 'run_activity_events_prune', 'runs_pending_activity_finalization',
   'repository_issue_updates_unsettled',

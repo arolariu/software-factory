@@ -2,14 +2,19 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
+import Value from 'typebox/value';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
-import type { StartRunDto } from '../../../shared/slices/runs/schemas.js';
-import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../../shared/slices/artifacts/branch-metadata.js';
+import { RunDetailResponse, type StartRunDto } from '../../../shared/slices/runs/schemas.js';
+import {
+  parseRunBranchSnapshot, parseWorkItemBranchMetadata, RUN_SNAPSHOT_MAX_BYTES, type RunBranchSnapshot,
+} from '../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createFactoryInstanceStore } from '../settings/instance.js';
 import type { TeamRunSettings } from '../settings/types.js';
-import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
+import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb, openTestDbAtVersion } from '../../core/persistence/test-db.test-helper.js';
+import { RECONCILE_DELAY_MS } from './constants.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
 import {
@@ -20,21 +25,21 @@ import {
   type PutMetadataBatchInput,
 } from '../artifacts/module.js';
 import type { RunConnection } from './capabilities.js';
-import { reconcileDelayMs } from './effects-runner.js';
-import { pollMs } from './engine/engine.js';
-import { createFakePorts, fakeBaseMainSha, seedRun } from './fake-ports.js';
+import { POLL_MS } from './engine/engine.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from './fake-ports.js';
 import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions/supervisor.js';
 import type { GitWorkspacePort } from './runtimes/factory-managed/workspace/workspace.js';
 import { marker } from './instructions/shared-instructions.js';
+import { upgradePlan, type PublishedPlan } from './legacy-upgrade.js';
 import { createRuns } from './module.js';
-import { RunAccessLost, type LocalRunAccessPorts, type Plan } from './types.js';
+import { compactRunBranchSnapshot } from './snapshot-codec.js';
+import { RunAccessLost, type LocalRunAccessPorts, type Plan, type RunAttentionCode } from './types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 const alice = { id: 'alice' };
-const active = { state: 'active' } as const;
 const offered: TeamRunSettings = { mode: 'all' };
 const plan: Plan = {
   schemaVersion: 2,
@@ -94,16 +99,6 @@ const connection: RunConnection = {
   id: 'conn', repoId: 'repo', generation: 1, grantId: 'grant', provider: 'github', repositoryId: '7', scope: '5',
   target: { host: 'github.com', scope: 'org', project: null, name: 'repo' }, identityId: 'identity',
 };
-
-function problem(read: () => unknown): string | undefined {
-  try {
-    read();
-  } catch (error) {
-    if (error instanceof ApiFailure) return error.code;
-    throw error;
-  }
-  return undefined;
-}
 
 // The runs module over a real store and the fake GitHub, agent tasks, local workspace and local supervisor of alice's org/repo.
 function fixture(settings: TeamRunSettings = offered, seams: { access?: false; catalog?: false } = {}) {
@@ -229,7 +224,7 @@ async function awaitingApproval(world: ReturnType<typeof fixture>) {
   if (!launched) throw new Error('The local planner did not start.');
   const store = createRunStore(db, () => clock.now);
   store.updateLocalTurn(launched.sessionRowId, { status: 'completed', endedAt: clock.now });
-  clock.now += pollMs.active;
+  clock.now += POLL_MS.active;
   await runs.runNext();
   return runId;
 }
@@ -256,12 +251,9 @@ it('takes a factory-managed run from planning to awaiting approval, cleans works
     },
     actions: { approve: { available: true }, requestChanges: { available: true }, reject: { available: true } },
   });
-  expect(await runs.port.list(alice, 'conn', active)).toMatchObject({ items: [{ runId, state: 'awaiting_approval' }], nextCursor: null });
-  expect(runs.activeSessions(alice)).toEqual([expect.objectContaining({
-    sessionId: `${runId}:plan`, owner: { kind: 'run', runId, pieceId: null, role: 'planner' }, connectionId: 'conn', repoId: 'repo',
-    state: 'waiting_input', blocker: 'plan_approval',
-  })]);
-  expect(runs.statistics(alice)).toMatchObject({ active: 1, completed: 0, deliveredPrs: 0 });
+  expect(await runs.port.overview!(alice, {})).toMatchObject({
+    runs: [{ runId, state: 'awaiting_approval' }], summary: { runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: true },
+  });
 
   await runs.port.decide(alice, runId, { requestId: 'reject-1', revision: 1, decision: 'reject' });
   await vi.waitFor(() => expect(cleanedPaths).toContain(join(workspacesRoot, runId)));
@@ -279,7 +271,6 @@ it('starts a run end to end for an account whose entitlement is unverified', asy
   expect(accepted).toEqual({ runId: expect.any(String), state: 'planning' });
   await runs.runNext();
   expect(ports.state.issues[0]?.assignment).toMatchObject({ baseBranch: 'main', model: 'gpt-5' });
-  expect(ports.state.sessions).toEqual([]);
   expect(await runs.port.detail(alice, accepted.runId)).toMatchObject({
     run: { runId: accepted.runId, workItemKey: '42', state: 'planning', workMode: 'github_managed' }, attention: null,
     planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
@@ -312,19 +303,14 @@ it('moves a factory-managed run straight to working on approval and stops cleanl
   expect(cleanedPaths).toContain(join(workspacesRoot, runId));
 });
 
-it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
-  const world = fixture({ mode: 'off' });
+it('keeps a run listed and decidable once runs are turned off', async () => {
+  const world = fixture();
   const { runs, state } = world;
-  expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
-  state.settings = offered;
-  expect(problem(() => runs.port.list(alice, 'gone', active))).toBe('CAPABILITY_UNAVAILABLE');
-  expect(await runs.port.list(alice, 'conn', active)).toEqual({ items: [], nextCursor: null });
   const runId = await awaitingApproval(world);
-  // The requester's own runs stay listed, so they can still be stopped once runs are turned off.
   state.settings = { mode: 'off' };
-  expect(await runs.port.list(alice, 'conn', active)).toMatchObject({ items: [{ runId }] });
+  expect(await runs.port.overview!(alice, {})).toMatchObject({ runs: [{ runId, state: 'awaiting_approval' }] });
   await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'reject' });
-  expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
+  expect(await runs.port.detail(alice, runId)).toMatchObject({ run: { state: 'rejected' } });
 });
 
 function changeTeamRunsOnIssueRead(mode: TeamRunSettings['mode']) {
@@ -438,7 +424,7 @@ it('holds active runs while team runs are off for them, and resumes them once th
   expect(enqueued).toEqual([]);
 
   state.settings = offered;
-  clock.now += pollMs.parked;
+  clock.now += POLL_MS.parked;
   await runs.runNext();
   expect((await runs.port.detail(alice, factory)).run.state).toBe('planning');
   expect(enqueued).toHaveLength(1);
@@ -459,7 +445,7 @@ it("names an issue's run and closes Start run on it, and leaves issues alone whe
   const { runs, state, db, clock } = world;
   const row = (key: string) => ({
     key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const, author: null,
-    createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+    createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, linkedPr: null,
     launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
   });
   expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual(row('42'));
@@ -539,7 +525,7 @@ it('re-implements a failed factory-managed piece with retry guidance on the next
   const store = createRunStore(db, () => clock.now);
   store.updatePiece(runId, 'p1', { state: 'implementing', blocker: 'implementer_failed' });
   await runs.port.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1', guidance: 'Add unit tests' });
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await runs.runNext();
   const [piece] = (await runs.port.detail(alice, runId)).pieces;
   expect(piece).toMatchObject({ id: 'p1', state: 'implementing', blocker: null });
@@ -565,7 +551,7 @@ it("refuses a start on a piece of an active run, by the run's records and by the
   store.updatePiece(runId, 'p1', { issueNumber: 51, issueId: '100051', issueUrl: 'https://github.com/org/repo/issues/51' });
   expect(await start('start-3', '51')).toMatchObject({ code: 'PIECE_OF_ACTIVE_RUN' });
   expect(await start('start-4', '42')).toMatchObject({ code: 'RUN_ALREADY_ACTIVE' });
-  expect((await runs.port.list(alice, 'conn', active)).items.map(({ runId: id }) => id)).toEqual([runId]);
+  expect((await runs.port.overview!(alice, {})).runs.map(({ runId: id }) => id)).toEqual([runId]);
   // A piece of a run that ended is free to start its own run.
   await runs.port.stop(alice, runId);
   store.transition(runId, ['stopping'], 'stopped');
@@ -632,10 +618,10 @@ it('opens runs with the requester grants when no access is given', async () => {
     merger: { model: 'gpt-5', reasoningEffort: null },
   });
   const effects = createRunEffects(db, () => clock.now);
-  const effect = effects.reserve({ runId, pieceId: null, kind: 'create_issue', subject: 'issue:p1', generation: 1 });
+  const effect = effects.reserve({ runId, pieceId: null, kind: 'post_comment', subject: 'comment:plan', generation: 1 });
   effects.begin(effect.id);
   runs.recoverInterrupted();
-  expect(effects.find(runId, 'create_issue', 'issue:p1')?.state).toBe('uncertain');
+  expect(effects.find(runId, 'post_comment', 'comment:plan')?.state).toBe('uncertain');
   await runs.runNext();
   expect(await runs.port.detail(alice, runId)).toMatchObject({
     run: { state: 'needs_auth' }, attention: { code: 'ACCOUNT_CHANGED', note: null },
@@ -973,8 +959,8 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   vi.restoreAllMocks();
 });
 
-function syncFixture(extra?: { activityBus?: import('./activity/bus.js').ActivityEventBus }) {
-  const db = openMigratedTestDb();
+function syncFixture(extra?: { activityBus?: import('./activity/bus.js').ActivityEventBus; version?: number }) {
+  const db = extra?.version ? openTestDbAtVersion(extra.version) : openMigratedTestDb();
   databases.push(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
@@ -1042,7 +1028,7 @@ function syncFixture(extra?: { activityBus?: import('./activity/bus.js').Activit
     credits: null,
   }));
   const access = { open: async () => ports, forRequester: async () => ports };
-  const runs = createRuns({
+  const start = () => createRuns({
     db,
     options: { settings: () => offered },
     fetcher: vi.fn<typeof fetch>(),
@@ -1055,8 +1041,9 @@ function syncFixture(extra?: { activityBus?: import('./activity/bus.js').Activit
     ...(extra?.activityBus ? { activityBus: extra.activityBus } : {}),
     now: () => clock.now,
   });
+  const runs = start();
   const store = createRunStore(db, () => clock.now);
-  return { db, clock, ports, instance, metadataStore, metadataSync, enqueued, workItemRunChanges, runs, store };
+  return { db, clock, ports, instance, metadataStore, metadataSync, enqueued, workItemRunChanges, runs, start, store };
 }
 
 it('records owner device on start, publishes urgent milestones, skips no-op ticks, and coalesces routine cost updates to >= 60s', async () => {
@@ -1114,7 +1101,7 @@ it('records owner device on start, publishes urgent milestones, skips no-op tick
 
   // Subsequent no-op poll tick while waiting for Copilot PR -> enqueues NOTHING!
   enqueued.length = 0;
-  clock.now += pollMs.active;
+  clock.now += POLL_MS.active;
   await runs.runNext();
   expect(enqueued).toEqual([]);
 
@@ -1126,13 +1113,13 @@ it('records owner device on start, publishes urgent milestones, skips no-op tick
       'docs/plans/issue-42/adr.md': adrMarkdown,
     },
   });
-  clock.now += pollMs.active;
+  clock.now += POLL_MS.active;
   await runs.runNext(); // links task + PR (state still planning while task is in_progress)
   expect(store.run(runId)?.state).toBe('planning');
 
   enqueued.length = 0;
   ports.copilot.task(plannerTaskId, 'completed');
-  clock.now += pollMs.active;
+  clock.now += POLL_MS.active;
   await runs.runNext();
   expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: true })]);
   expect(store.run(runId)?.state).toBe('awaiting_approval');
@@ -1211,6 +1198,207 @@ it('records owner device on start, publishes urgent milestones, skips no-op tick
   expect(enqueued).toEqual([expect.objectContaining({ runId: mergeRunId, urgent: true })]);
 });
 
+it('upgrades old runs before it returns, and publishes them without text hidden from the branch', () => {
+  const { db, start, store, metadataSync, enqueued, workItemRunChanges, clock } = syncFixture();
+  const legacyPlan = { summary: plan.summary, pieces: plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
+    ({ id, title, scope, acceptanceChecks, dependsOn })) };
+  const oldRun = (issue: number, attentionCode: RunAttentionCode) => {
+    const { id } = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: issue, customInstructions: 'PRIVATE instructions' });
+    store.appendRevision(id, plan);
+    store.decideRevision(id, 1, 'request_changes', 'PRIVATE feedback');
+    store.appendRevision(id, plan);
+    store.decideRevision(id, 2, 'approve', null);
+    store.createPieces(id, plan);
+    store.updatePiece(id, 'p1', { retryGuidance: 'PRIVATE guidance' });
+    store.transition(id, ['planning'], 'working');
+    store.transition(id, ['working'], 'needs_attention', { attentionCode, pendingFeedback: 'PRIVATE pending' });
+    db.prepare('UPDATE run_plan_revisions SET plan_json=? WHERE run_id=?').run(JSON.stringify(legacyPlan), id);
+    db.prepare('UPDATE runs SET legacy_free_text_redacted=1 WHERE id=?').run(id);
+    store.markSnapshotSynced(id, 'a'.repeat(40));
+    return id;
+  };
+  const parked = oldRun(42, 'PIECES_BLOCKED');
+  const incompatible = oldRun(43, 'PLAN_INCOMPATIBLE');
+  const { snapshotVersion } = store.run(parked)!;
+
+  clock.now += 5_000;
+  const runs = start();
+  expect(store.run(parked)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PIECES_BLOCKED', snapshotVersion: snapshotVersion + 1, legacyFreeTextRedacted: true,
+  });
+  // A resumed run is announced at once, as any other state change.
+  expect(store.run(incompatible)).toMatchObject({ state: 'working', attentionCode: null, nextPollAt: clock.now });
+  expect(enqueued).toMatchObject([{ runId: incompatible, urgent: true, snapshotVersion: store.run(incompatible)!.snapshotVersion }]);
+  expect(workItemRunChanges).toEqual([{ connectionId: 'conn', userId: 'alice', workItemKey: '43' }]);
+
+  expect(runs.enqueueStartupBackfill()).toBe(2);
+  expect(metadataSync.enqueueRunSnapshot).toHaveBeenCalledWith('conn', 'alice', parked, snapshotVersion + 1, { urgent: false });
+  for (const id of [parked, incompatible]) {
+    const { snapshot, bytes } = runs.serializeRunForBranch(id)!;
+    expect(snapshot.revisions.map((rev) => rev.plan.schemaVersion)).toEqual([2, 2]);
+    expect(bytes.toString()).not.toContain('PRIVATE');
+  }
+});
+
+// Shortens the plan as another device does when its snapshot is too large.
+function shortenToFit(full: RunBranchSnapshot): RunBranchSnapshot {
+  // Enough old sessions to put the snapshot just over its limit, so that only its plan has to be shortened.
+  const filled = (count: number) => ({
+    ...full, activity: [],
+    sessions: [...full.sessions, ...Array.from({ length: count }, (_, i) => ({
+      ...full.sessions[0]!, id: `filler-${100 + i}`, sessionUrl: `https://github.com/${'x'.repeat(1_000)}`,
+    }))],
+  });
+  const size = (count: number) => JSON.stringify(filled(count), null, 2).length;
+  const count = Math.ceil((RUN_SNAPSHOT_MAX_BYTES - size(0)) / (size(2) - size(1)));
+  const { snapshot } = compactRunBranchSnapshot(filled(count), { repositoryId: '7', runId: full.runId });
+  const published = snapshot.revisions[0]!.plan;
+  expect(published.summary.length).toBeLessThan(full.revisions[0]!.plan.summary.length);
+  expect(published.pieces[0]!.acceptanceChecks).toEqual(plan.pieces[0]!.acceptanceChecks);
+  return snapshot;
+}
+
+// A GitHub-managed run from another device, taken over here after that device published it.
+function takenOverRun(stored: object, publish = shortenToFit) {
+  const world = syncFixture();
+  const { db, store, ports, runs } = world;
+  const pull = ports.copilot.openPull({ closes: 42, files: {
+    'docs/plans/issue-42/plan.md': planMarkdown, 'docs/plans/issue-42/adr.md': adrMarkdown,
+  } });
+  ports.copilot.task(pull.taskId, 'completed');
+  const { url, headSha } = ports.state.pulls[0]!;
+
+  const origin = syncFixture();
+  const { id } = seedRun(origin.db, origin.store, { workMode: 'github_managed', ownerDeviceId: 'device-b' });
+  origin.store.setPull(id, { number: pull.pullNumber, url, headSha });
+  origin.store.appendRevision(id, plan, { headSha, outsideFiles: 0 });
+  origin.store.decideRevision(id, 1, 'approve', null);
+  origin.store.createPieces(id, plan);
+  origin.store.transition(id, ['planning'], 'working');
+  origin.store.addSession({
+    runId: id, pieceId: null, role: 'planner', workMode: 'github_managed', model: 'gpt-5', reasoningEffort: null,
+    sessionId: pull.taskId, headSha: null, pendingTurnId: null,
+  });
+  origin.store.updateSession(origin.store.sessions(id)[0]!.id, { active: false });
+  const effects = createRunEffects(origin.db, () => origin.clock.now);
+  const approval = effects.reserve({ runId: id, pieceId: null, kind: 'post_comment', subject: 'comment:decision:1', generation: 1 });
+  effects.begin(approval.id);
+  effects.confirm(approval.id, 'comment-1');
+  origin.db.prepare('UPDATE run_plan_revisions SET plan_json=? WHERE run_id=?').run(JSON.stringify(stored), id);
+
+  const snapshot = publish(origin.runs.serializeRunForBranch(id)!.snapshot);
+  expect(runs.hydrateRunSnapshot({ snapshot, blobSha: 'c'.repeat(40), connection, requesterId: 'alice' })).toBe('inserted');
+  store.claimTakeover(id, {
+    ownerDeviceId: 'instance-device-1', ownerDeviceName: 'Alex-Workstation', expectedEpoch: 1, ownershipEpoch: 2,
+    snapshotVersion: snapshot.snapshotVersion + 1, copilotAccountId: 'copilot', connectionGeneration: 1,
+    remoteBlobSha: 'd'.repeat(40), intent: 'resume',
+  });
+  return { ...world, db, id, tasks: ports.state.tasks.length };
+}
+
+it('stops a taken-over run whose approved v2 plan was shortened, now and after a restart, and still shows its plan', async () => {
+  const { runs, start, store, ports, clock, id, tasks } = takenOverRun({ ...plan, summary: 'S'.repeat(3_900), pieces: plan.pieces.map((piece) =>
+    ({ ...piece, scope: 'O'.repeat(1_900) })) });
+  const sessions = store.sessions(id).length;
+  const stopped = () => {
+    expect(store.run(id)).toMatchObject({ syncMode: 'owned', state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+    expect(ports.state.comments).toEqual([]);
+    expect(ports.state.tasks).toHaveLength(tasks);
+    expect(store.sessions(id)).toHaveLength(sessions);
+  };
+  await runs.runNext();
+  stopped();
+  const stored = store.revisions(id);
+
+  clock.now += 60_000;
+  const restarted = start();
+  restarted.recoverInterrupted();
+  await restarted.runNext();
+  stopped();
+  expect(store.revisions(id)).toEqual(stored);
+
+  const detail = await restarted.port.detail(alice, id);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
+  expect(detail).toMatchObject({
+    attention: { code: 'PLAN_INCOMPATIBLE' },
+    plan: { revision: 1, decision: 'approve', pieces: plan.pieces.map(({ id: pieceId, title, acceptanceChecks }) => ({ id: pieceId, title, acceptanceChecks })) },
+  });
+});
+
+it.each([
+  { missing: 'constraints', omit: ({ constraints: _constraints, ...rest }: PublishedPlan) => rest },
+  { missing: "one piece's verification", omit: ({ pieces: [first, second], ...rest }: PublishedPlan) => {
+    const { verification: _verification, ...piece } = second!;
+    return { ...rest, pieces: [first!, piece] };
+  } },
+])('stops a taken-over run whose published v2 plan lacks only $missing', async ({ omit }) => {
+  const { runs, store, ports, id, tasks } = takenOverRun(plan, (full) => parseRunBranchSnapshot(JSON.stringify({
+    ...full, revisions: full.revisions.map((rev) => ({ ...rev, plan: omit(rev.plan) })),
+  }), { provider: 'github', repositoryId: '7', runId: full.runId })!);
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ syncMode: 'owned', state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+  expect(store.pieces(id).map(({ state }) => state)).toEqual(['pending', 'pending']);
+  expect(ports.state.comments).toEqual([]);
+  expect(ports.state.tasks).toHaveLength(tasks);
+});
+
+it('continues a taken-over run whose v1 plan was only clipped, as it did before v1 plans were upgraded', async () => {
+  const { runs, store, ports, id } = takenOverRun({
+    summary: 'S'.repeat(3_900),
+    pieces: plan.pieces.map(({ id: pieceId, title, acceptanceChecks, dependsOn }) =>
+      ({ id: pieceId, title, scope: 'O'.repeat(1_900), acceptanceChecks, dependsOn })),
+  });
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ state: 'working', attentionCode: null });
+  expect(store.pieces(id)[0]!.state).toBe('implementing');
+  expect(ports.state.comments).toHaveLength(1);
+});
+
+const upgradedPlan = (summary: string, checks?: string[]) => {
+  const v1 = { summary, pieces: plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
+    ({ id, title, scope, acceptanceChecks: checks ?? acceptanceChecks, dependsOn })) };
+  return { v1, v2: upgradePlan(v1, 42)! };
+};
+const asSerialized = (snapshot: RunBranchSnapshot) => snapshot;
+
+// The other device adds characters to mentions, comment openers and character references when it reads the plan.
+it.each([
+  { summary: 'a package name before a long text', text: `Use @angular/core. ${'S'.repeat(1_100)}`, goal: `Use @\u200bangular/core. ${'S'.repeat(980)}` },
+  { summary: '999 characters with one @', text: `@${'S'.repeat(998)}`, goal: `@\u200b${'S'.repeat(998)}` },
+  { summary: '999 characters with two @', text: `@@${'S'.repeat(997)}`, goal: `@\u200b@\u200b${'S'.repeat(996)}` },
+  { summary: 'an @ at the cut', text: `${'S'.repeat(999)}@copilot`, goal: 'S'.repeat(999) },
+  { summary: 'a comment opener at the cut', text: `${'S'.repeat(996)}<!-- note -->`, goal: 'S'.repeat(996) },
+  { summary: 'a character reference at the cut', text: `${'S'.repeat(992)}&commat;copilot`, goal: `${'S'.repeat(992)}&\u200bcommat` },
+  { summary: 'an emoji at the cut', text: `@${'S'.repeat(997)}\u{1F680} launch`, goal: `@\u200b${'S'.repeat(997)}` },
+])('continues a taken-over run whose upgraded v1 plan has $summary', async ({ text, goal }) => {
+  const { v2 } = upgradedPlan(text);
+  const { runs, store, ports, id } = takenOverRun(v2, asSerialized);
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ state: 'working', attentionCode: null });
+  expect(store.pieces(id)[0]!.state).toBe('implementing');
+  expect(ports.state.comments).toHaveLength(1);
+  expect(v2).toMatchObject({ summary: text, goal });
+  expect(store.revisions(id)[0]!.plan).toMatchObject({ goal, pieces: v2.pieces.map(({ targetPaths }) => ({ targetPaths })) });
+});
+
+// The approved check itself becomes too long on the other device, so the v1 plan could not run there either.
+it.each(['v1', 'v2'] as const)('stops a taken-over run whose %s plan has a check of maximum length with an @', async (version) => {
+  const check = `@${'c'.repeat(299)}`;
+  const { runs, store, id } = takenOverRun(upgradedPlan('Page results.', [check])[version], asSerialized);
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ syncMode: 'owned', state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+  expect(store.revisions(id)[0]!.plan.pieces[0]).toMatchObject({ acceptanceChecks: [`@\u200b${'c'.repeat(299)}`], targetPaths: ['**'] });
+});
+
+it('stops a taken-over run whose complete plan became too long here, but keeps and publishes its target paths', async () => {
+  const { runs, store, id } = takenOverRun({ ...plan, goal: `@${'g'.repeat(999)}` }, asSerialized);
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ syncMode: 'owned', state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+  const paths = plan.pieces.map(({ targetPaths }) => targetPaths);
+  expect(store.revisions(id)[0]!.plan.pieces.map(({ targetPaths }) => targetPaths)).toEqual(paths);
+  expect(runs.serializeRunForBranch(id)!.snapshot.revisions[0]!.plan.pieces.map(({ targetPaths }) => targetPaths)).toEqual(paths);
+});
+
 it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced or mirrored runs', () => {
   const { db, runs, store, enqueued, clock } = syncFixture();
   const makeLocal = (issue: number) => store.createRun({
@@ -1268,6 +1456,28 @@ it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced
 
   // Without metadataSync wired, enqueueStartupBackfill returns 0 safely.
   expect(fixture().runs.enqueueStartupBackfill()).toBe(0);
+});
+
+it('republishes a synced run after migration 56 deletes its retired effects', () => {
+  const { db, start, store, enqueued } = syncFixture({ version: 55 });
+  const synced = (issue: number, kind: string) => {
+    const { id } = seedRun(db, store, { parentIssueNumber: issue, workItemKey: String(issue) });
+    store.markSnapshotSynced(id, 'a'.repeat(40));
+    db.prepare(`INSERT INTO run_effects (id,run_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
+      VALUES (?,?,?,'subject','confirmed','ref',1,1,1,1)`).run(`${kind}:${id}`, id, kind);
+    return id;
+  };
+  const retired = synced(42, 'create_issue');
+  synced(43, 'post_comment');
+  const { snapshotVersion } = store.run(retired)!;
+  migrate(db);
+
+  const runs = start();
+  expect(runs.enqueueStartupBackfill()).toBe(1);
+  expect(enqueued).toMatchObject([{ runId: retired, snapshotVersion: snapshotVersion + 1, urgent: false }]);
+  const { bytes } = runs.serializeRunForBranch(retired)!;
+  expect(parseRunBranchSnapshot(bytes.toString('utf8'), { provider: 'github', repositoryId: '7', runId: retired }))
+    .toMatchObject({ snapshotVersion: snapshotVersion + 1, effects: [] });
 });
 
 it('integrates directly with MetadataSyncService to refresh work-items/<key>.json runs[] only for existing work_item_metadata rows', async () => {
@@ -1335,7 +1545,7 @@ it('integrates directly with MetadataSyncService to refresh work-items/<key>.jso
     resolveOwnerAlias: async () => ({ ownerAlias: 'alice' }),
     runSerializer: (_conn, _userId, runId) => runsRef?.serializeRunForBranch(runId)?.snapshot ?? null,
     listWorkItemRuns: (connectionId, workItemKey) =>
-      store.runs('alice', { connectionId, active: false }, null, 50)
+      store.runs('alice', { connectionId, active: false })
         .filter((run) => run.workItemKey === workItemKey)
         .map((run) => ({
           runId: run.id,
@@ -1497,7 +1707,7 @@ it('refreshes mirrored runs read-only via metadataSync, rejects mirrored merge, 
   const annotate = runs.issueRows(alice, 'conn');
   expect(annotate({
     key: '42', title: 'Issue 42', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
-    createdAt: new Date(clock.now).toISOString(), assignees: [], revision: null, taskId: null, linkedPr: null,
+    createdAt: new Date(clock.now).toISOString(), assignees: [], revision: null, linkedPr: null,
     launch: { available: true },
   })).toMatchObject({
     run: { runId: mirroredId, relation: 'parent' },
@@ -1656,6 +1866,7 @@ it('fails closed when connection.subject is missing on takeoverPreview and hydra
   const events: string[] = [];
   let branchHead = head1;
   let putMode: 'fast_forward_conflict' | 'toctou_mismatch' = 'fast_forward_conflict';
+  const recordSyncedBlobs = vi.fn();
   const inspectProvenanceMock = vi.fn(async () => ({
     verified: true, reason: 'verified_owner' as const, commitSha: head1, authorLogin: 'alice',
   }));
@@ -1718,6 +1929,7 @@ it('fails closed when connection.subject is missing on takeoverPreview and hydra
       inspectFileCommitProvenance: inspectProvenanceMock,
       putMetadataBatch,
     },
+    metadata: { recordSyncedBlobs, cancelOutbox: vi.fn() },
     metadataSync: {
       enqueueRunSnapshot: vi.fn(),
       notifyWorkItemRunChanged: vi.fn(),
@@ -1745,6 +1957,16 @@ it('fails closed when connection.subject is missing on takeoverPreview and hydra
     requestId: 'req-toctou-order', expectedEpoch: 1, expectedBlobSha: blobSha, copilotAccountId: 'copilot', intent: 'resume',
   })).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
   expect(events).toEqual([`put:enter:${head1}`, 'put:exit', `hydrate:${head3}`]);
+
+  // 4. A snapshot read at a head that was replaced meanwhile must not overwrite the newer head's blob record.
+  const refused = (requestId: string) => expect(runs.port.takeover!(alice, runId, {
+    requestId, expectedEpoch: 9, expectedBlobSha: blobSha, copilotAccountId: 'copilot', intent: 'resume',
+  })).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  await refused('req-replaced-head');
+  expect(recordSyncedBlobs).not.toHaveBeenCalled();
+  branchHead = head1;
+  await refused('req-current-head');
+  expect(recordSyncedBlobs).toHaveBeenCalledExactlyOnceWith('conn', head1, [{ repositoryPath: `runs/${runId}.json`, blobSha }]);
 });
 
 it('hydrates remote metadata when readRemoteSnapshot detects headChanged or commitSnapshot retries after an unrelated fast-forward', async () => {
@@ -1816,7 +2038,7 @@ it('hydrates remote metadata when readRemoteSnapshot detects headChanged or comm
   let headChanged = true;
   let inspectedHead = head2;
   const hydrateConnection = vi.fn(async (_req: unknown, _connId: string, headSha: string) => {
-    events.push(`hydrate:${headSha}`);
+    events.push(`hydrate:${headSha}:${store.run(runId)?.syncMode}`);
     return { workItemsHydrated: 0, runsHydrated: 1, skippedInvalid: 0 };
   });
   const putMetadataBatch = vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
@@ -1898,15 +2120,15 @@ it('hydrates remote metadata when readRemoteSnapshot detects headChanged or comm
   // 2a: takeoverPreview triggers readRemoteSnapshot; headChanged === true hydrates head2 before listing tree and queries provenance at exact head2
   const preview = await runs.port.takeoverPreview!(alice, runId);
   expect(preview).toMatchObject({ snapshotBlobSha: blobSha, lastSnapshotAt: nowIso });
-  expect(events).toEqual([`hydrate:${head2}`, `list:${head2}`, `provenance:${head2}`]);
+  expect(events).toEqual([`hydrate:${head2}:mirrored`, `list:${head2}`, `provenance:${head2}`]);
 
-  // 2b: takeover with unrelated fast-forward during putMetadataBatch succeeds AND hydrates pre-commit head3 (NOT committed head4) AFTER putMetadataBatch exits
+  // 2b: takeover with an unrelated fast-forward during putMetadataBatch succeeds, then hydrates the committed head4 once the run is owned
   events.length = 0;
   headChanged = false;
   await runs.port.takeover!(alice, runId, {
     requestId: 'req-unrelated-ff', expectedEpoch: 1, expectedBlobSha: blobSha, copilotAccountId: 'copilot', intent: 'resume',
   });
-  expect(events).toEqual([`list:${head2}`, `put:enter:${head2}`, 'put:exit', `hydrate:${head3}`]);
+  expect(events).toEqual([`list:${head2}`, `put:enter:${head2}`, 'put:exit', `hydrate:${head4}:owned`]);
   expect(store.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
 });
 
@@ -1999,6 +2221,31 @@ it('enqueueStartupBackfill recovers already-synced runs mutated before outbox en
   expect(store.run(cleanId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
 });
 
+it('finds the newest run this instance owns for a connection', () => {
+  const { runs, db, clock } = fixture();
+  const store = createRunStore(db, () => clock.now);
+  expect(runs.newestOwnedRun('conn', 'alice')).toBeUndefined();
+  const [, newest, mirrored] = [42, 43, 44].map((parentIssueNumber) => {
+    clock.now += 1;
+    return seedRun(db, store, { parentIssueNumber, workItemKey: String(parentIssueNumber) });
+  });
+  db.prepare("UPDATE runs SET sync_mode = 'mirrored' WHERE id = ?").run(mirrored!.id);
+  expect(runs.newestOwnedRun('conn', 'alice')).toEqual({ runId: newest!.id, snapshotVersion: newest!.snapshotVersion });
+  expect(runs.newestOwnedRun('conn', 'bob')).toBeUndefined();
+});
+
+it('reports a run published only while its current version is on the branch', () => {
+  const { runs, db, clock } = fixture();
+  const store = createRunStore(db, () => clock.now);
+  const { id, snapshotVersion } = seedRun(db, store);
+  expect(runs.isRunPublished('missing')).toBe(false);
+  expect(runs.isRunPublished(id)).toBe(false);
+  runs.markSnapshotSynced(id, 'a'.repeat(40), snapshotVersion);
+  expect(runs.isRunPublished(id)).toBe(true);
+  store.bumpSnapshotVersion(id);
+  expect(runs.isRunPublished(id)).toBe(false);
+});
+
 it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPort validation/read/fallback branches', async () => {
   const db = openMigratedTestDb();
   databases.push(db);
@@ -2025,10 +2272,10 @@ it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPo
   // Seed two owned runs on same timestamp to test listWorkItemRuns parent + piece + tie-break sorting
   const rA = seedRun(db, store, { parentIssueNumber: 42, workItemKey: '42' }).id;
   const rB = seedRun(db, store, { parentIssueNumber: 43, workItemKey: '43' }).id;
-  store.createPieces(rB, {
+  store.createPieces(rB, planOf({
     summary: 's',
     pieces: [{ id: 'p1', title: 'P1', scope: 's', acceptanceChecks: [], dependsOn: [] }],
-  });
+  }));
   store.updatePiece(rB, 'p1', { issueNumber: 42, issueId: 'I_42' });
 
   // Seed a mirrored run for takeoverPort read/validate/commit branches
@@ -2478,10 +2725,10 @@ it('exposes activity and activityStream on runs.port for both factory_managed an
     merger: { model: 'gpt-5', reasoningEffort: null },
   });
   store.transition(ghRunId, ['planning'], 'awaiting_approval', { attentionCode: null, attentionNote: null });
-  store.appendRevision(ghRunId, {
+  store.appendRevision(ghRunId, planOf({
     summary: 's',
     pieces: [{ id: 'p1', title: 'P1', scope: 's', acceptanceChecks: ['a'], dependsOn: [] }],
-  }, { headSha: 'b'.repeat(40), outsideFiles: 0 });
+  }), { headSha: 'b'.repeat(40), outsideFiles: 0 });
   const ghStream = await runs.port.activityStream!(alice, ghRunId, { minLevel: 'info' });
   expect(ghStream.live).toBe(true);
   expect(ghStream.finalized).toBe(false);

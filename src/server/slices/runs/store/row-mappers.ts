@@ -17,8 +17,6 @@ import type {
   InsightsScope,
   LocalFailureCategory,
   LocalPassKind,
-  LocalSessionEventKind,
-  LocalSessionEventRecord,
   LocalTurnRecord,
   LocalTurnStatus,
   LocalTurnStatusTransition,
@@ -28,6 +26,7 @@ import type {
   Plan,
   RevisionRecord,
   RoundRecord,
+  RunAttentionCode,
   RunCostCheckpoint,
   RunRecord,
   RunState,
@@ -97,7 +96,9 @@ export interface RunTakeoverIntent {
   copilotAccountId: string; connectionGeneration: number; intent: 'resume' | 'stop';
   clearGuidance: boolean; factoryManagedTransfer: boolean; createdAt: number; updatedAt: number;
 }
-export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
+export type RunPatch = Partial<Pick<RunRecord, 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>> & {
+  attentionCode?: RunAttentionCode | null;
+};
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
 export type SessionPatch = Partial<Pick<
   SessionRecord,
@@ -136,9 +137,6 @@ export type LocalTurnPatch = Partial<Pick<
   | 'retryCount' | 'toolCallCount' | 'failedToolCount' | 'promptSummary' | 'lastOutputExcerpt' | 'statusHistory'
   | 'agentPackage' | 'agentName' | 'startedAt' | 'endedAt' | 'heartbeatAt'
 >> & { agentSkills?: readonly string[]; agentScripts?: readonly string[] };
-export type NewLocalSessionEvent = {
-  runId: string; sessionRowId: string; kind: LocalSessionEventKind; payload: Record<string, unknown>; occurredAt?: number;
-};
 export type RunDefaults = RunDefaultsDto;
 export type { InsightsMaterial, InsightsPosition, InsightsScope, NewRunCostCheckpoint };
 
@@ -220,9 +218,6 @@ export type LocalTurnRow = {
   agent_skills_json: string; agent_scripts_json: string;
   started_at: number | null; ended_at: number | null; heartbeat_at: number | null; created_at: number; updated_at: number;
 };
-export type LocalSessionEventRow = {
-  seq: number; run_id: string; session_row_id: string; kind: LocalSessionEventKind; payload_json: string; occurred_at: number;
-};
 export type ActivityEventRow = {
   seq: number; run_id: string; piece_id: string | null; session_row_id: string | null; runtime_source: RuntimeSource;
   event_id: string; source_version: string | null; parent_event_id: string | null; sdk_type: string;
@@ -235,7 +230,7 @@ export type TakeoverIntentRow = {
   clear_guidance: number; factory_managed_transfer: number; created_at: number; updated_at: number;
 };
 export type ListQuery = {
-  requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number;
+  requesterId: string; connectionId: string | null; active: number;
 };
 export type InsightsRow = SessionRow & {
   insight_repo_id: string; insight_connection_id: string; insight_repo_owner: string; insight_repo_name: string;
@@ -434,12 +429,6 @@ export const toLocalTurn = (row: LocalTurnRow): LocalTurnRecord => ({
   agentScripts: JSON.parse(row.agent_scripts_json) as string[],
   startedAt: row.started_at, endedAt: row.ended_at, heartbeatAt: row.heartbeat_at,
   createdAt: row.created_at, updatedAt: row.updated_at,
-});
-
-/** Maps a SQLite `run_local_session_events` row into a domain {@link LocalSessionEventRecord}. */
-export const toLocalSessionEvent = (row: LocalSessionEventRow): LocalSessionEventRecord => ({
-  seq: row.seq, runId: row.run_id, sessionRowId: row.session_row_id, kind: row.kind,
-  payload: JSON.parse(row.payload_json) as Record<string, unknown>, occurredAt: row.occurred_at,
 });
 
 /** Maps a SQLite `run_activity_events` row into a domain {@link ActivityEventRecord}. */

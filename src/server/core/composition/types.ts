@@ -2,7 +2,6 @@ import type SQLite from 'better-sqlite3';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { ToolListing } from '../../../shared/slices/mcp-servers/schemas.js';
 import type { OperationDto } from '../../../shared/slices/repositories/schemas.js';
-import type { StartTask } from '../../../shared/slices/tasks/schemas.js';
 import type { AgentGenerator, AgentStore } from '../../slices/agents/module.js';
 import type {
   ArtifactBranchStore,
@@ -37,35 +36,6 @@ import type {
   SetupStore,
 } from '../../slices/settings/module.js';
 import type { SkillGenerator, SkillStore } from '../../slices/skills/module.js';
-import type {
-  createTasksModule,
-  LaunchRuntime,
-  probeCloudTaskWithSdk,
-  TrialTarget,
-} from '../../slices/tasks/module.js';
-import type { TaskRoutesPort } from '../../slices/tasks/routes.js';
-
-/** File paths required to open legacy file-configured identity mode in integration tests. */
-export interface IdentityFiles {
-  readonly configFile: string;
-  readonly keyFile: string;
-}
-
-/** Optional legacy task launch runtime or cloud-trial target passed to portal composition. */
-export type PortalLaunchOptions =
-  | LaunchRuntime
-  | {
-      readonly approvedTarget: TrialTarget;
-      readonly probe?: typeof probeCloudTaskWithSdk | undefined;
-    };
-
-/** Discriminated union of legacy gated external effects checked before reserving work. */
-export type GatedEffect =
-  | { readonly kind: 'start'; readonly connectionId: string; readonly input: StartTask }
-  | { readonly kind: 'input'; readonly taskId: string }
-  | { readonly kind: 'archive'; readonly taskId: string }
-  | { readonly kind: 'remove'; readonly connectionId: string }
-  | { readonly kind: 'close'; readonly connectionId: string; readonly workItemKey: string };
 
 /** Direct per-slice HTTP route ports wired by `createConfiguredPortal` and `registerPortalRoutes`. */
 export interface PortalSlicePorts {
@@ -80,7 +50,6 @@ export interface PortalSlicePorts {
     | undefined;
   readonly pullRequests: PullRequestRoutesPort;
   readonly issues: IssueRoutesPort;
-  readonly tasks: TaskRoutesPort;
   readonly runs?: RunRoutesPort | undefined;
   readonly insights?: InsightsRoutesPort | undefined;
   readonly jobs?: JobRoutesPort | undefined;
@@ -152,7 +121,6 @@ export interface CreatePortalWorkersDeps {
   readonly metadataSync: MetadataSyncService;
   readonly repositories: ReturnType<typeof createRepositoriesModule>['service'];
   readonly checkAccess: ReturnType<typeof createRepositoriesModule>['checkAccess'];
-  readonly getTasks: () => ReturnType<typeof createTasksModule>;
   readonly getRuns: () => ReturnType<typeof createRuns> | undefined;
   readonly getJobs: () => ReturnType<typeof createJobsModule>;
   readonly getIssues: () => IssuesModule;

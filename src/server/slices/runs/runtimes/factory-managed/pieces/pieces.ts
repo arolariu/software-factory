@@ -1,16 +1,16 @@
+import { RUN_LIMITS } from '../../../constants.js';
 import { proceed, refusal } from '../../../effects-runner.js';
 import { validateReviewDocument, verdictProblemNote } from '../../../instructions/verdict-v2.js';
 import { gates, readChecks } from '../../../pull-checks.js';
 import { nextReviewStep } from '../../../review-policy.js';
-import {
-  runLimits,
-  type PieceBlocker,
-  type PieceRecord,
-  type PullInfo,
-  type PullRef,
-  type RoundRecord,
-  type RunRecord,
-  type SessionRecord,
+import type {
+  PieceBlocker,
+  PieceRecord,
+  PullInfo,
+  PullRef,
+  RoundRecord,
+  RunRecord,
+  SessionRecord,
 } from '../../../types.js';
 import { reviewPath } from '../../github-managed/documents.js';
 import { currentPiece, pieceNotes } from '../../../piece-context.js';
@@ -52,7 +52,7 @@ function useUpRound(
   baseSha: string,
 ): void {
   const { run, store } = ctx;
-  const left = piece.roundsUsed < runLimits.maxReviewRounds;
+  const left = piece.roundsUsed < RUN_LIMITS.maxReviewRounds;
   store.atomic(() => {
     retireLocalSession(ctx, row);
     store.updateWorkspace(run.id, { headSha: baseSha, state: 'ready', retainUntil: null });

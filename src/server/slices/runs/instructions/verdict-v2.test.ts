@@ -1,16 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import type { Finding, Verdict } from '../types.js';
 import {
   reviewVerdictV2Schema,
   validateReviewDocument,
   verdictProblemNote,
   verdictV2Example,
   verdictV2Limits,
-  type CriterionCheckV2,
   type ExpectedReview,
-  type FindingV2,
   type VerdictDocumentProblem,
-  type VerdictV2,
 } from './verdict-v2.js';
 
 const expected: ExpectedReview = {
@@ -40,17 +36,12 @@ describe('validateReviewDocument (v2)', () => {
     const changes = validateReviewDocument({ text: reviewDoc(verdictV2Example(expected)), expected });
     expect(changes.ok).toBe(true);
     if (changes.ok) {
-      const verdictV2: VerdictV2 = changes.verdict;
-      const verdictBase: Verdict = verdictV2;
-      const firstCheck: CriterionCheckV2 | undefined = verdictV2.criteriaChecks[0];
-      const firstFinding: FindingV2 | undefined = verdictV2.findings[0];
-      const findingBase: Finding | undefined = firstFinding;
-      expect(verdictBase.schemaVersion).toBe(2);
-      expect(verdictBase.pieceId).toBe(expected.pieceId);
-      expect(verdictBase.round).toBe(expected.round);
-      expect(verdictBase.headSha).toBe(expected.headSha);
-      expect(firstCheck?.index).toBe(1);
-      expect(findingBase?.severity).toBe('high');
+      expect(changes.verdict.schemaVersion).toBe(2);
+      expect(changes.verdict.pieceId).toBe(expected.pieceId);
+      expect(changes.verdict.round).toBe(expected.round);
+      expect(changes.verdict.headSha).toBe(expected.headSha);
+      expect(changes.verdict.criteriaChecks[0]?.index).toBe(1);
+      expect(changes.verdict.findings[0]?.severity).toBe('high');
     }
 
     const approve = validateReviewDocument({

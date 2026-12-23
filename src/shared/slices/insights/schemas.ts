@@ -11,7 +11,7 @@ import {
 } from '../../core/schemas.js';
 import { RUN_STATES, RUN_WORK_MODES } from '../runs/constants.js';
 import { localIssueLink } from '../repo-connectors/local-git.js';
-import { WithheldRepositorySchema } from '../tasks/schemas.js';
+import { WithheldRepositorySchema } from '../repositories/schemas.js';
 import {
   ANALYTICS_TIME_WINDOW_IDS,
   COST_BUCKET_IDS,

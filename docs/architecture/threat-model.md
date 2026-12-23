@@ -168,17 +168,21 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   Neither drift acknowledgement nor an unrelated signed commit can release
   the hold without checking all disputed paths and their provenance at the
   verified head. The outbox hydrates the current head before
-  serializing queued runs and checks that head under the write lock.
+  serializing queued updates and checks that head under the write lock.
   Pre-upgrade legacy runs (`legacy_free_text_redacted = 1`) omit private
   free-text guidance during automatic historical backfill. Before an owned run
   makes an external GitHub mutation (`engine.runNext()`, `refreshRun()`, or
   `mergeRun()`), a pre-write conditional `If-None-Match` ETag check on
   `GET /git/ref/heads/<branch>` (also waiting for incomplete hydration whenever
-  `last_hydrated_commit_sha !== last_factory_commit_sha`) detects any remote
+  `last_hydrated_commit_sha !== last_factory_commit_sha`, unless every run at
+  that head was read without a dispute and only work items are unreadable) detects any remote
   takeover or remote stop (zero primary quota on `304 Not Modified`), cancels
   in-flight run contexts, and re-checks live ownership/epoch at every
   external-effect boundary (`effects-runner.ts` and `executeMerge`) before
-  issuing any write. The engine can proceed locally on an unavailable branch
+  issuing any write. If the recorded head moves or a dispute lands during the
+  check, ownership is unverified and the run waits: reading an older head never
+  settles a newer one, and once a newer one is recorded it changes no run, work
+  item or hold. The engine can proceed locally on an unavailable branch
   but not on recorded drift. Clicking **Take over on this device** calls
   `GET /api/runs/:id/takeover-preview`, which lazily inspects the latest commit
   touching `runs/<run-id>.json` at the exact reviewed commit SHA

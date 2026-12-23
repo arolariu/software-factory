@@ -4,6 +4,7 @@ import {
   RUN_SNAPSHOT_MAX_BYTES,
   type RunBranchSnapshot,
 } from '../../../shared/slices/artifacts/branch-metadata.js';
+import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
 import type { FactoryInstanceIdentity } from '../settings/types.js';
 import type { ClosedPr } from './store/store.js';
 import type {
@@ -52,6 +53,11 @@ function clipUtf16(text: string, maxLength: number): string {
     clipped += ch;
   }
   return clipped;
+}
+
+/** Neutralizes text from an artifact branch. This can make it longer, but doing it again changes nothing. */
+export function sanitizeText(raw: string, maxLength: number): string {
+  return clipUtf16(neutralizeGitHubText(raw.replace(/\0/g, '')), maxLength);
 }
 
 function normalizeNonEmpty(value: string | null | undefined, maxLength?: number): string | null {
@@ -351,6 +357,7 @@ export function compactRunBranchSnapshot(
   return { snapshot: verified, bytes };
 }
 
+// A plan or verdict that could not be upgraded may still lack fields, and its run must keep publishing.
 function serializePlan(plan: Plan): RunBranchSnapshot['revisions'][number]['plan'] {
   return {
     ...(plan.schemaVersion !== undefined && { schemaVersion: plan.schemaVersion }),
@@ -384,6 +391,44 @@ function serializePlan(plan: Plan): RunBranchSnapshot['revisions'][number]['plan
       ...(piece.visualEvidenceRequired !== undefined && {
         visualEvidenceRequired: piece.visualEvidenceRequired,
       }),
+    })),
+  };
+}
+
+/** The plan as an installation stores it after reading it from an artifact branch. */
+export function sanitizePlan(
+  plan: RunBranchSnapshot['revisions'][number]['plan'],
+): RunBranchSnapshot['revisions'][number]['plan'] {
+  return {
+    ...(plan.schemaVersion !== undefined && { schemaVersion: plan.schemaVersion }),
+    ...(plan.issueNumber !== undefined && { issueNumber: plan.issueNumber }),
+    summary: sanitizeText(plan.summary, 40_000),
+    ...(plan.goal !== undefined && { goal: sanitizeText(plan.goal, 40_000) }),
+    ...(plan.nonGoals !== undefined && {
+      nonGoals: plan.nonGoals.slice(0, 50).map((entry) => sanitizeText(entry, 4_000)),
+    }),
+    ...(plan.constraints !== undefined && {
+      constraints: plan.constraints.slice(0, 50).map((entry) => sanitizeText(entry, 4_000)),
+    }),
+    ...(plan.risks !== undefined && {
+      risks: plan.risks.slice(0, 50).map(({ risk, mitigation }) => ({
+        risk: sanitizeText(risk, 4_000),
+        mitigation: sanitizeText(mitigation, 4_000),
+      })),
+    }),
+    pieces: plan.pieces.slice(0, 20).map((piece) => ({
+      id: piece.id,
+      title: sanitizeText(piece.title, 256),
+      scope: sanitizeText(piece.scope, 4_000),
+      ...(piece.targetPaths !== undefined && {
+        targetPaths: piece.targetPaths.slice(0, 200).map((entry) => sanitizeText(entry, 1_024)),
+      }),
+      acceptanceChecks: piece.acceptanceChecks.slice(0, 50).map((item) => sanitizeText(item, 2_000)),
+      ...(piece.verification !== undefined && {
+        verification: piece.verification.slice(0, 50).map((item) => sanitizeText(item, 2_000)),
+      }),
+      dependsOn: [...piece.dependsOn],
+      ...(piece.visualEvidenceRequired !== undefined && { visualEvidenceRequired: piece.visualEvidenceRequired }),
     })),
   };
 }

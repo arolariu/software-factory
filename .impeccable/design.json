@@ -49,18 +49,10 @@
   },
   "components": [
     {
-      "name":"Session Attention Strip",
-      "kind":"button",
-      "refersTo":"attention-strip",
-      "description":"Filter sessions in the current repository scope by the action the owner needs to take.",
-      "html":"<div class=\"ds-attention\" role=\"group\" aria-label=\"Attention filters\"><button type=\"button\" aria-pressed=\"false\" class=\"ds-question\">Needs your answer 1</button><button type=\"button\" aria-pressed=\"true\">Reconnect required 1</button><button type=\"button\" aria-pressed=\"false\">Needs recovery 1</button></div>",
-      "css":".ds-attention { display: flex; flex-wrap: wrap; gap: .55rem 1rem; padding: .65rem 12px; border-bottom: 1px solid var(--line, #d4d7e8); background: var(--quiet, #f4f4fa); } .ds-attention button { min-height: 28px; padding: .3rem .7rem; border: 1px solid var(--stroke, #8387a8); border-radius: 4px; background: var(--surface, #fff); color: var(--ink, #242949); font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; } .ds-attention .ds-question { color: var(--amber-ink, #81410e); background: var(--amber-fill, #fff0d7); } .ds-attention button[aria-pressed=\"true\"] { color: var(--action-hover, #352e82); background: var(--selection, #e9e7fb); border-color: var(--action, #413a9d); } .ds-attention button:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
-    },
-    {
-      "name":"Session Freshness Notice",
+      "name":"Freshness Notice",
       "kind":"card",
       "refersTo":"freshness-notice",
-      "description":"Distinguish last-known data from a fresh read without calling the session live.",
+      "description":"Distinguish last-known data from a fresh read.",
       "html":"<p class=\"ds-freshness\" role=\"status\">Showing the last successful read. Refresh to retry.</p>",
       "css":".ds-freshness { margin: 0; padding: 1.5rem; border-bottom: 1px solid var(--line, #d4d7e8); background: var(--surface, #fff); color: var(--ink, #242949); font: 650 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; }"
     },

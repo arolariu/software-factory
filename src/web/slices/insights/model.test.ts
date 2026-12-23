@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { costBuckets } from '../../../shared/slices/insights/analytics.js';
+import { COST_BUCKETS } from '../../../shared/slices/insights/constants.js';
 import {
   attributionSplit,
   boundedRatio,
@@ -52,7 +52,7 @@ const summary: InsightsSummary = {
   modelStages: [
     { model: 'model-a', stage: 'implementation', ...aggregate },
   ],
-  costBuckets: costBuckets.map((bucket, index) => ({
+  costBuckets: COST_BUCKETS.map((bucket, index) => ({
     ...bucket,
     runs: index + 1,
     credits: index === 0 ? 0 : index * 5.5,
@@ -72,6 +72,7 @@ it('formats large AI credits compactly without displaying zero or overstating a 
   expect(formatValueCompact(29_976.2783183)).toBe('≈ 29,976.27');
   expect(formatCreditsCompact(29_976.2783183, 1)).toBe('≥ 29,976.27');
   expect(formatValueCompact(0.00001)).toBe('0.00001');
+  expect(formatValueCompact(null)).toBe('Not measured');
   expect(formatCreditsCompact(null, 0)).toBe('Not measured');
 });
 
@@ -115,7 +116,7 @@ it('projects every contribution lens without dropping unmeasured rows', () => {
   const buckets = contributionRows(summary, 'buckets');
   expect(buckets).toHaveLength(4);
   expect(buckets.map(({ label, filter }) => ({ label, filter }))).toEqual(
-    costBuckets.map((bucket) => ({ label: bucket.label, filter: { bucket: bucket.id } })),
+    COST_BUCKETS.map((bucket) => ({ label: bucket.label, filter: { bucket: bucket.id } })),
   );
   expect(buckets[0]?.aggregate).toBe(summary.costBuckets[0]);
   expect(buckets[0]?.unmeasuredSessions).toBeNull();

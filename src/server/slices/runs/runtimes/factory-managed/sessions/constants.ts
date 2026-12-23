@@ -1,45 +1,25 @@
-import type { LocalSessionEventKind } from '../../../types.js';
 import { MAX_CONSOLE_INLINE_CHARS } from '../../../../../core/security/activity-redact.js';
 
 /** Default maximum concurrent factory-managed local Copilot SDK sessions (`2`). */
 export const DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS = 2;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS}. */
-export const defaultMaxConcurrentLocalSessions = DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS;
 
 /** Default overall wall-clock timeout (`30` minutes) for a single local session turn. */
 export const DEFAULT_LOCAL_TURN_TIMEOUT_MS = 1_800_000;
-/** Backward-compatible camelCase alias for {@link DEFAULT_LOCAL_TURN_TIMEOUT_MS}. */
-export const defaultLocalTurnTimeoutMs = DEFAULT_LOCAL_TURN_TIMEOUT_MS;
 
 /** Default inactivity stall timeout (`5` minutes) for a running local session turn. */
 export const DEFAULT_LOCAL_STALL_TIMEOUT_MS = 300_000;
-/** Backward-compatible camelCase alias for {@link DEFAULT_LOCAL_STALL_TIMEOUT_MS}. */
-export const defaultLocalStallTimeoutMs = DEFAULT_LOCAL_STALL_TIMEOUT_MS;
 
 /** Default maximum transient startup/transport retries per local session turn (`2`). */
 export const DEFAULT_MAX_TRANSIENT_RETRIES = 2;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_TRANSIENT_RETRIES}. */
-export const defaultMaxTransientRetries = DEFAULT_MAX_TRANSIENT_RETRIES;
 
 /** Default exponential backoff delays (`[5_000, 15_000]` ms) between transient retries. */
 export const DEFAULT_RETRY_BACKOFF_MS: readonly number[] = [5_000, 15_000];
-/** Backward-compatible camelCase alias for {@link DEFAULT_RETRY_BACKOFF_MS}. */
-export const defaultRetryBackoffMs = DEFAULT_RETRY_BACKOFF_MS;
 
 /** Default consecutive tool-failure circuit-breaker threshold (`5`). */
 export const DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES = 5;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES}. */
-export const defaultMaxConsecutiveToolFailures = DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES;
 
 /** Default consecutive permission-denial circuit-breaker threshold (`5`). */
 export const DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS = 5;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS}. */
-export const defaultMaxConsecutivePermissionDenials = DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS;
-
-/** Default legacy console-event cap per local turn (`500`). */
-export const DEFAULT_MAX_EVENTS_PER_TURN = 500;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_EVENTS_PER_TURN}. */
-export const defaultMaxEventsPerTurn = DEFAULT_MAX_EVENTS_PER_TURN;
 
 /** Bounded teardown timeout (`5` seconds) when disconnecting or force-stopping an SDK client. */
 export const CLEANUP_TIMEOUT_MS = 5_000;
@@ -118,14 +98,6 @@ export const TRANSIENT_STARTUP_ERROR = /\bspawn\b/i;
 export const PROCESS_EXIT_ERROR =
   /exited unexpectedly|process exited|child process exited|sigkill|sigterm|sigsegv/i;
 
-/** Console event kinds exempt from per-turn non-lifecycle truncation caps. */
-export const BOUNDED_LIFECYCLE_EVENT_KINDS = new Set<LocalSessionEventKind>([
-  'status',
-  'retry',
-  'usage',
-  'error',
-]);
-
 /** Tool-name regex patterns mapped to compact legacy run-activity labels. */
 export const TOOL_LABELS: readonly (readonly [RegExp, string])[] = [
   [/^(?:apply_patch|create|edit)$/, 'Edited files'],
@@ -133,13 +105,13 @@ export const TOOL_LABELS: readonly (readonly [RegExp, string])[] = [
   [/^(?:glob|grep|rg)$|search/, 'Searched'],
 ];
 
-/** Maximum serialized `JSON.stringify(payload).length` (`16,000`) for `run_local_session_events`. */
+/** Maximum serialized `JSON.stringify(payload).length` (`16,000`) for supervisor activity events. */
 export const MAX_PAYLOAD_JSON_CHARS = 16_000;
 
 /** Suffix appended when shrinking oversized console payload fields. */
 export const PAYLOAD_TRUNCATION_SUFFIX = '\n… [truncated]';
 
-/** Reserved envelope keys preserved on `run_local_session_events` payloads during truncation. */
+/** Reserved envelope keys preserved on supervisor activity payloads during truncation. */
 export const RESERVED_CONSOLE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   'summary',
   'detail',

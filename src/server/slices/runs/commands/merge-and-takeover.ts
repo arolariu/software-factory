@@ -67,7 +67,12 @@ export interface RunTakeoverPort {
       commitMessage: string;
       expectedHeadSha: string;
     },
-  ): Promise<{ commitSha: string; blobSha: string }>;
+  ): Promise<{
+    commitSha: string;
+    blobSha: string;
+    /** Set when the commit followed others that this device has not read. Call it once the takeover is recorded. */
+    hydrateHead?: (() => Promise<void>) | undefined;
+  }>;
   validateAccount(
     requester: Requester,
     run: RunRecord,
@@ -112,6 +117,12 @@ export interface ArtifactTakeoverPortDeps {
 /** Creates the GitHub artifact-branch {@link RunTakeoverPort} adapter backing cross-device run takeover. */
 export function createArtifactTakeoverPort(deps: ArtifactTakeoverPortDeps): RunTakeoverPort {
   const { store, artifacts, identity, metadata, metadataSync } = deps;
+
+  // A snapshot read at an older head must not replace the blob that the current head recorded.
+  function recordSyncedRun(run: RunRecord, headSha: string, blobSha: string): void {
+    if (artifacts.getBranchStatus({ id: run.requesterId }, run.connectionId)?.lastFactoryCommitSha !== headSha) return;
+    metadata?.recordSyncedBlobs(run.connectionId, headSha, [{ repositoryPath: runSnapshotPath(run.id), blobSha }]);
+  }
 
   return {
     async readRemoteSnapshot(requester, run) {
@@ -159,6 +170,9 @@ export function createArtifactTakeoverPort(deps: ArtifactTakeoverPortDeps): RunT
     },
     async commitSnapshot(requester, run, { bytes, commitMessage, expectedHeadSha }) {
       const path = runSnapshotPath(run.id);
+      const hydrate = async (headSha: string) => {
+        await metadataSync?.hydrateConnection?.(requester, run.connectionId, headSha).catch(() => {});
+      };
       let fastForwardedHeadSha: string | null = null;
       let result: PutMetadataBatchResult;
       try {
@@ -184,18 +198,17 @@ export function createArtifactTakeoverPort(deps: ArtifactTakeoverPortDeps): RunT
           fastForwardedHeadSha =
             artifacts.getBranchStatus(requester, run.connectionId)?.lastFactoryCommitSha ?? null;
         }
+        if (fastForwardedHeadSha !== null) await hydrate(fastForwardedHeadSha);
         throw error;
-      } finally {
-        if (fastForwardedHeadSha !== null) {
-          await metadataSync
-            ?.hydrateConnection?.(requester, run.connectionId, fastForwardedHeadSha)
-            .catch(() => {});
-        }
       }
       const blobSha =
         result.blobs.find((item) => item.repositoryPath === path)?.blobSha ??
         createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
-      return { commitSha: result.commitSha, blobSha };
+      return {
+        commitSha: result.commitSha,
+        blobSha,
+        hydrateHead: fastForwardedHeadSha === null ? undefined : () => hydrate(result.commitSha),
+      };
     },
     validateAccount(requester, run, copilotAccountId) {
       const connection = identity.repositoryContext(run.connectionId, requester);
@@ -226,14 +239,10 @@ export function createArtifactTakeoverPort(deps: ArtifactTakeoverPortDeps): RunT
         connection,
         requesterId: requester.id,
       });
-      metadata?.recordSyncedBlobs(run.connectionId, remote.headSha, [
-        { repositoryPath: runSnapshotPath(run.id), blobSha: remote.blobSha },
-      ]);
+      recordSyncedRun(run, remote.headSha, remote.blobSha);
     },
     recordCommitted(run, { commitSha, blobSha, stateChanged }) {
-      metadata?.recordSyncedBlobs(run.connectionId, commitSha, [
-        { repositoryPath: runSnapshotPath(run.id), blobSha },
-      ]);
+      recordSyncedRun(run, commitSha, blobSha);
       metadata?.cancelOutbox(run.connectionId, 'run', run.id);
       if (stateChanged) {
         metadataSync?.notifyWorkItemRunChanged(run.connectionId, run.requesterId, run.workItemKey);
@@ -704,7 +713,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         intent === 'stop'
           ? `Stop run ${initial.id} from ${localInstance.deviceLabel} (epoch ${nextEpoch})`
           : `Take over run ${initial.id} on ${localInstance.deviceLabel} (epoch ${nextEpoch})`;
-      let committed: { commitSha: string; blobSha: string };
+      let committed: Awaited<ReturnType<RunTakeoverPort['commitSnapshot']>>;
       try {
         committed = await takeoverPort.commitSnapshot(requester, initial, {
           snapshot: encoded.snapshot,
@@ -760,6 +769,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
           stateChanged: intent === 'stop' || factoryManagedTransfer,
         });
       }
+      await committed.hydrateHead?.();
     },
   };
 }

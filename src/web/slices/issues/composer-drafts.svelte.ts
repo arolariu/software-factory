@@ -3,7 +3,7 @@ import type { StartBrainstormDto } from '../../../shared/slices/issues/brainstor
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { ShellPorts } from '../../shell/context.js';
 import { sameConnectionBinding } from '../../shell/routing/scope.js';
-import type { Connection } from '../workbench/scope-sync.js';
+import type { Connection } from '../../shell/queue/scope-sync.js';
 import { abandonAttachmentBatchInBackground } from './api.js';
 import { composerDraftFields, composerSlotKey } from './model.js';
 import { IssueDraft, type ComposerDraftState, type ComposerSnapshot, type CreatedIssue, type LocalCreateRequestId, type ScopedIssue } from './types.js';

@@ -38,7 +38,7 @@ export const API_PREFIX_SEGMENTS = ['api', 'auth'] as const;
 
 /** Anchored regex matching all valid client-side SPA routes in the Software Factory portal. */
 export const PORTAL_PATH_PATTERN = new RegExp(
-  `^/(?:setup|overview|issues|pull-requests|insights|information|jobs|plugins|(?:runs|issues/brainstorming)(?:/${OPAQUE_ID_SEGMENT})?|connections(?:/${OPAQUE_ID_SEGMENT}(?:/(?:issues|pull-requests|tasks|runs))?)?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers))?|active-sessions|statistics)?$`,
+  `^/(?:setup|overview|issues|pull-requests|insights|information|jobs|plugins|(?:runs|issues/brainstorming)(?:/${OPAQUE_ID_SEGMENT})?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers))?)?$`,
 );
 
 /** Canonical map from machine-readable problem code to `[httpStatus, humanTitle]`. */
@@ -83,10 +83,7 @@ export const API_PROBLEMS = {
   JOB_INVALID_YAML: [422, 'Job YAML is invalid'],
   JOB_DRAFT_ALREADY_RESOLVED: [409, 'Job draft is already resolved'],
   SNAPSHOT_CHANGED: [409, 'Snapshot has changed'],
-  STALE_QUESTION: [409, 'Question is no longer pending'],
-  TASK_ALREADY_ACTIVE: [409, 'Task already active'],
   TASK_OPERATION_PENDING: [409, 'A task operation is still pending'],
-  TASK_OUTCOME_UNVERIFIED: [409, 'The terminal task outcome could not be verified'],
   RUN_ALREADY_ACTIVE: [409, 'A run is already active for this issue'],
   RUN_MIRRORED: [409, 'Run is active on another device'],
   RUN_STATE_CHANGED: [409, 'Run state has changed on the artifact branch'],

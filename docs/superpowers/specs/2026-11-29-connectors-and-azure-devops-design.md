@@ -284,7 +284,7 @@ PR #20's control-room terms (https://github.com/arolariu/software-factory/pull/2
 
 - **Connect a repository** (scope picker, or Settings › Connections): GitHub or Azure DevOps; a repository URL, or an organization URL and then a project and repository. Without a grant, **Sign in to Microsoft** shows the code, Entra's link, the expiry and "Software Factory will act as you in contoso: read and change work items, code and pull requests. It never uses personal access tokens." Then **Connect** and the first sync.
 - **Settings › Connections:** each organization's grant with identity, state and last refresh; **Sign in again**; **Disconnect**, which warns that issued tokens last up to 90 minutes; per connection, the area path and the piece work-item type. **Settings › Factory:** the Entra client ID, with **Test sign-in**.
-- **Workbench** rows show type, state and category, tags, area and iteration. On Azure DevOps, **Configure run** offers factory-managed execution only when available. The **Run page** shows statuses and policies. **Needs you** identifies the organization requiring sign-in and the runs waiting for access.
+- **Issues** rows show type, state and category, tags, area and iteration. On Azure DevOps, **Configure run** offers factory-managed execution only when available. The **Run page** shows statuses and policies. **Needs you** identifies the organization requiring sign-in and the runs waiting for access.
 
 | Reason | The owner sees | Fix |
 |---|---|---|

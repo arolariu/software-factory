@@ -1,23 +1,17 @@
 import { expect, it } from 'vitest';
-import { createRegistry, parseIdentityConfig } from './github-hosts.js';
+import { createRegistry } from './github-hosts.js';
 
 const app = { id: 'signin', clientId: 'signin', secret: 'test' };
 const github = { hostname: 'github.com', label: 'GitHub', registrations: { portal: app } };
 const withRepo = { ...github, registrations: { ...github.registrations, repository: { ...app, id: 'repo', clientId: 'repo' } } };
 const entra = { tenantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', registration: { ...app, id: 'entra' } };
 
-it('requires a canonical HTTPS public origin and resolves only configured host registries', () => {
-  const { origin, registry } = parseIdentityConfig({ publicOrigin: 'https://factory.example', github: [github] });
-  expect(origin).toBe('https://factory.example');
+it('resolves only configured host registries', () => {
+  const registry = createRegistry([github]);
   expect(registry.githubHosts()).toEqual([{ hostname: 'github.com', id: 'github.com', label: 'GitHub' }]);
   expect(registry.registration('github.com', 'portal').apiOrigin).toBe('https://api.github.com');
   expect(() => registry.registration('github.com', 'repository')).toThrow('INVALID_REQUEST');
   expect(registry.bound('foreign.ghe.com', 'portal', 'unrecognized')).toBeUndefined();
-  for (const publicOrigin of ['bad-url', 'http://example.test', 'https://example.test/path']) {
-    expect(() => parseIdentityConfig({ publicOrigin, github: [github] })).toThrow('Invalid public HTTPS origin');
-  }
-  expect(() => parseIdentityConfig({ publicOrigin: 'https://factory.example', github: [], azureDevOps: { ...entra, tenantId: 'common' } }))
-    .toThrow('Invalid identity configuration');
   expect(() => createRegistry([github, github])).toThrow(/distinct/);
   expect(() => createRegistry([{ ...github, hostname: 'github.example.test' }])).toThrow(/explicitly configured/);
   expect(() => createRegistry([{ ...github, registrations: { portal: app, copilot: app } }])).toThrow(/distinct app/);

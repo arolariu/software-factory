@@ -3,7 +3,8 @@ import Value from 'typebox/value';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { publicHttpsUrl } from '../../../core/provider/http.js';
 import { numeric } from '../../repositories/module.js';
-import { maxLiveFiles, previewBlob, previewPatch, reviewedFile } from '../pull-file.js';
+import { MAX_LIVE_PULL_FILES } from '../constants.js';
+import { previewBlob, previewPatch, reviewedFile } from '../pull-file.js';
 import type { CopilotReviewFeedback, CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile, PullInfo } from '../types.js';
 import { lookup, payload, type GitHubRest, type Query } from '../../../core/provider/github-rest.js';
 
@@ -86,7 +87,7 @@ const listedFiles = Type.Array(pullFile);
 const previewFiles = Type.Array(Type.Object({
   ...pullFile.properties, sha: Type.String({ pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' }),
   status: text, patch: Type.Optional(Type.String()),
-}), { maxItems: maxLiveFiles });
+}), { maxItems: MAX_LIVE_PULL_FILES });
 const inlineBlob = Type.Object({
   type: Type.Literal('file'), path: text, sha: text, size: nonNegative, encoding: text, content: Type.String(),
   submodule_git_url: Type.Optional(Type.Null()), target: Type.Optional(Type.Null()),
@@ -506,7 +507,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     },
     async previewPullFile(pull, fileId) {
       if (pull.headRepoId !== repoId || !pull.baseSha) throw new ApiFailure('NOT_FOUND');
-      const listing = await read(previewFiles, `${base}/pulls/${pull.number}/files`, { per_page: maxLiveFiles, page: 1 });
+      const listing = await read(previewFiles, `${base}/pulls/${pull.number}/files`, { per_page: MAX_LIVE_PULL_FILES, page: 1 });
       const file = reviewedFile(pull, listing.map((item) => ({ ...changedFile(item), item })), fileId);
       const { headSha } = pull;
       const diff = previewPatch(file.item.patch);

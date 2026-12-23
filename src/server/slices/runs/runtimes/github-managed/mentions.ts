@@ -1,7 +1,7 @@
+import { VISUAL_EVIDENCE_PREFIX } from '../../constants.js';
 import { proceed, refusal, type EffectResult } from '../../effects-runner.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import type { PhaseContext } from '../../phase.js';
-import { visualEvidencePrefix } from '../../states.js';
 import type { AgentTask, PullInfo, SessionRecord, SessionRole } from '../../types.js';
 import { runningSession } from './copilot-sessions.js';
 import { recordSessionFinished, recordSessionStarted } from '../../../../core/telemetry/domain.js';
@@ -66,7 +66,7 @@ export function reserve(ctx: PhaseContext,
     if (active) retire(ctx, active);
     const added = store.addSession({
       runId: run.id, workMode: 'github_managed', sessionId: null, reasoningEffort: null, pendingTurnId: subject, ...session,
-      ...(session.role === 'resolver' && !subject.startsWith(visualEvidencePrefix) && { modelSource: 'configured' as const }),
+      ...(session.role === 'resolver' && !subject.startsWith(VISUAL_EVIDENCE_PREFIX) && { modelSource: 'configured' as const }),
     });
     created = true;
     return added;
@@ -109,7 +109,7 @@ export async function mention(ctx: PhaseContext, pull: PullInfo,
     return { status: 'pending' };
   }
   if (request.canWrite && !await request.canWrite()) return { status: 'pending' };
-  const model = role === 'resolver' && !subject.startsWith(visualEvidencePrefix) ? ctx.run.merger.model : autoModel;
+  const model = role === 'resolver' && !subject.startsWith(VISUAL_EVIDENCE_PREFIX) ? ctx.run.merger.model : autoModel;
   const row = reserve(ctx, { role, pieceId, subject, model, headSha: pull.headSha });
   const result = await postComment(ctx, pull.number, { pieceId, subject, body });
   if (result.status === 'failed') {

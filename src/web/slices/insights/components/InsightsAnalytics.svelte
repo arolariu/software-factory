@@ -1,9 +1,17 @@
 <script lang="ts">
-  import { modelProvider, modelProviders } from '../../../../shared/slices/insights/analytics.js';
+  import { modelProvider } from '../../../../shared/slices/insights/analytics.js';
+  import { MODEL_PROVIDERS } from '../../../../shared/slices/insights/constants.js';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import ShareRing from '../../../shell/ui/ShareRing.svelte';
-  import { plural } from '../../workbench/scope-sync.js';
-  import { INSIGHTS_STAGE_ORDER } from '../constants.js';
+  import { plural } from '../../../shell/queue/scope-sync.js';
+  import {
+    INSIGHTS_STAGE_ORDER,
+    PROVIDER_DISPLAY_NAMES,
+    RUNTIME_COLORS,
+    RUNTIME_DISPLAY_NAMES,
+    STAGE_COLORS,
+    STAGE_DISPLAY_NAMES,
+  } from '../constants.js';
   import {
     boundedRatio,
     contributionRows,
@@ -14,11 +22,6 @@
     formatValueCompact,
     measurementBreakdown,
     outcomeTone,
-    providerNames,
-    runtimeColors,
-    runtimeNames,
-    stageColors,
-    stageNames,
     type ContributionLens,
     type HoverTarget,
     type InsightsFilter,
@@ -126,7 +129,7 @@
     summary.modelStages.filter((row) => !excludeUnknown || row.model !== 'Unknown'),
   );
   const providerGroups = $derived(
-    modelProviders
+    MODEL_PROVIDERS
       .map((provider) => ({
         provider,
         models: [...new Set(visibleModelStages.map(({ model }) => model))].filter(
@@ -363,7 +366,7 @@
           <thead>
             <tr>
               <th scope="col">Model</th>
-              {#each matrixStages as stage (stage)}<th scope="col">{stageNames[stage] ?? stage}</th>{/each}
+              {#each matrixStages as stage (stage)}<th scope="col">{STAGE_DISPLAY_NAMES[stage] ?? stage}</th>{/each}
               <th scope="col" class="marginal">Total</th>
             </tr>
           </thead>
@@ -372,8 +375,8 @@
               <tr class="family">
                 <th colspan={matrixStages.length + 2} scope="rowgroup">
                   <button type="button" class="quiet-action" aria-pressed={group.provider === filter?.provider}
-                    aria-label={`Inspect provider ${providerNames[group.provider]}`} onclick={() => select({ provider: group.provider })}>
-                    {providerNames[group.provider]} · {group.models.length} {group.models.length === 1 ? 'model' : 'models'}
+                    aria-label={`Inspect provider ${PROVIDER_DISPLAY_NAMES[group.provider]}`} onclick={() => select({ provider: group.provider })}>
+                    {PROVIDER_DISPLAY_NAMES[group.provider]} · {group.models.length} {group.models.length === 1 ? 'model' : 'models'}
                   </button>
                 </th>
               </tr>
@@ -382,7 +385,7 @@
                   <th scope="row">{model}</th>
                   {#each matrixStages as stage (stage)}
                     {@const row = matrixCell(model, stage)}
-                    {@const label = stageNames[stage] ?? stage}
+                    {@const label = STAGE_DISPLAY_NAMES[stage] ?? stage}
                     <td>
                       {#if row}
                         <button
@@ -430,7 +433,7 @@
       <div class="panel-controls">
         <span class="stage-legend">
           {#each ['planning', 'implementation', 'review', 'merge_conflict_solving'] as st (st)}
-            <span class="legend-item"><span class="swatch" style:background={stageColors[st]}></span>{stageNames[st]?.split('-')[0]}</span>
+            <span class="legend-item"><span class="swatch" style:background={STAGE_COLORS[st]}></span>{STAGE_DISPLAY_NAMES[st]?.split('-')[0]}</span>
           {/each}
         </span>
         {#if !isExpanded}
@@ -455,15 +458,15 @@
               <strong title={run.title || run.workItemKey}>
                 <span class="mono-key">#{run.workItemKey}</span> {run.title || run.workItemKey}
               </strong>
-              <small class="muted">{run.repoName} · {runtimeNames[run.workMode]}</small>
+              <small class="muted">{run.repoName} · {RUNTIME_DISPLAY_NAMES[run.workMode]}</small>
             </span>
             <span class="top-run-stack" aria-hidden="true">
               {#if (run.credits ?? 0) > 0 && run.stageCredits.length > 0}
                 {#each run.stageCredits as seg (seg.stage)}
                   {@const segPct = run.credits ? ((seg.credits ?? 0) / run.credits) * barPct : 0}
                   {#if segPct > 0}
-                    <span style:width={`${segPct}%`} style:background={stageColors[seg.stage] ?? '#5a6a8a'}
-                      title={`${stageNames[seg.stage] ?? seg.stage}: ${formatCredits(seg.credits, seg.unmeasuredSessions)} AI credits`}></span>
+                    <span style:width={`${segPct}%`} style:background={STAGE_COLORS[seg.stage] ?? '#5a6a8a'}
+                      title={`${STAGE_DISPLAY_NAMES[seg.stage] ?? seg.stage}: ${formatCredits(seg.credits, seg.unmeasuredSessions)} AI credits`}></span>
                   {/if}
                 {/each}
               {:else}
@@ -520,23 +523,23 @@
         <div class="scope-block">
           <div class="scope-head">
             <h3>By runtime</h3>
-            <span class="muted" data-numeric>{runtimes.map((r) => `${r.runs} ${runtimeNames[r.workMode]}`).join(' · ')}</span>
+            <span class="muted" data-numeric>{runtimes.map((r) => `${r.runs} ${RUNTIME_DISPLAY_NAMES[r.workMode]}`).join(' · ')}</span>
           </div>
           <div class="share-row" role="group" aria-label="Runtime breakdown">
-            <ShareRing label="Runtime share of runs" parts={runtimes.map((r) => ({ n: r.runs, name: runtimeNames[r.workMode]!, color: runtimeColors[r.workMode]! }))} />
+            <ShareRing label="Runtime share of runs" parts={runtimes.map((r) => ({ n: r.runs, name: RUNTIME_DISPLAY_NAMES[r.workMode]!, color: RUNTIME_COLORS[r.workMode]! }))} />
             <div class="inline-legend">
               {#each runtimes as rt (rt.workMode)}
                 <button
                   type="button"
                   class="bar-btn"
                   class:selected={isSelected({ workMode: rt.workMode })}
-                  aria-label={`Filter runtime ${runtimeNames[rt.workMode]}: ${plural(rt.runs, 'run', 'runs')}`}
+                  aria-label={`Filter runtime ${RUNTIME_DISPLAY_NAMES[rt.workMode]}: ${plural(rt.runs, 'run', 'runs')}`}
                   aria-pressed={isSelected({ workMode: rt.workMode })}
-                  title={`${runtimeNames[rt.workMode]}: ${formatCredits(rt.credits, rt.unmeasuredSessions)} AI credits (${plural(rt.runs, 'run', 'runs')})`}
+                  title={`${RUNTIME_DISPLAY_NAMES[rt.workMode]}: ${formatCredits(rt.credits, rt.unmeasuredSessions)} AI credits (${plural(rt.runs, 'run', 'runs')})`}
                   onclick={() => select({ workMode: rt.workMode })}
                 >
-                  <span class="swatch" style:background={runtimeColors[rt.workMode]}></span>
-                  {`${runtimeNames[rt.workMode]}: ${rt.runs}r (${formatCreditsCompact(rt.credits, rt.unmeasuredSessions)})`}
+                  <span class="swatch" style:background={RUNTIME_COLORS[rt.workMode]}></span>
+                  {`${RUNTIME_DISPLAY_NAMES[rt.workMode]}: ${rt.runs}r (${formatCreditsCompact(rt.credits, rt.unmeasuredSessions)})`}
                 </button>
               {/each}
             </div>

@@ -1,6 +1,6 @@
 /** Freshness indicator state reported by active portal pages to the shell top bar. */
 export type Freshness =
-  | { kind: 'read' | 'synced'; at: string }
+  | { kind: 'synced'; at: string }
   | { kind: 'stale'; since: string }
   | { kind: 'unavailable' }
   | { kind: 'syncing' };
@@ -22,15 +22,13 @@ export function freshnessLabel(freshness: Freshness, now: number): { lead: strin
   const parsed = new Date(raw);
   if (Number.isNaN(parsed.getTime())) {
     return {
-      lead: freshness.kind === 'read' ? 'Read' : freshness.kind === 'synced' ? 'Synced' : 'Stale',
+      lead: freshness.kind === 'synced' ? 'Synced' : 'Stale',
       time: null,
       iso: null,
     };
   }
   const sameDay = isSameLocalDay(parsed, new Date(now));
   const time = (sameDay ? sameDayFormat : otherDayFormat).format(parsed);
-  const lead = freshness.kind === 'stale' ? 'Stale since'
-    : freshness.kind === 'read' ? (sameDay ? 'Read at' : 'Read')
-      : (sameDay ? 'Synced at' : 'Synced');
+  const lead = freshness.kind === 'stale' ? 'Stale since' : sameDay ? 'Synced at' : 'Synced';
   return { lead, time, iso: parsed.toISOString() };
 }

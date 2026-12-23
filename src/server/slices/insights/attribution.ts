@@ -1,28 +1,26 @@
 import {
-  analyticsTimeWindowSpecs,
   costBucketFor,
-  costBuckets,
-  insightsStages,
   insightsTimeBucketIndex,
   insightsTimeBuckets,
   modelProvider,
   type AnalyticsTimeRange,
   type InsightsStage,
 } from '../../../shared/slices/insights/analytics.js';
+import { ANALYTICS_TIME_WINDOW_SPECS, COST_BUCKETS, INSIGHTS_STAGES } from '../../../shared/slices/insights/constants.js';
 import type {
   InsightsDto,
   InsightsRunsDto,
   InsightsRunsQueryDto,
 } from '../../../shared/slices/insights/schemas.js';
-import {
-  workModes,
-  type InsightsMaterial,
-  type InsightsPosition,
-  type InsightsSourcePort,
-  type RunState,
-  type SessionRecord,
-  type SessionUsage,
-  type WorkMode,
+import { RUN_WORK_MODES } from '../../../shared/slices/runs/constants.js';
+import type {
+  InsightsMaterial,
+  InsightsPosition,
+  InsightsSourcePort,
+  RunState,
+  SessionRecord,
+  SessionUsage,
+  WorkMode,
 } from '../runs/types.js';
 import { durableUsage } from '../runs/module.js';
 import {
@@ -137,7 +135,7 @@ function mergeStages(target: Map<InsightsStage, Aggregate>, groups: Map<Insights
 
 function stageAggregates(groups: Map<InsightsStage, Aggregate>) {
   return [...groups]
-    .sort(([a], [b]) => insightsStages.indexOf(a) - insightsStages.indexOf(b))
+    .sort(([a], [b]) => INSIGHTS_STAGES.indexOf(a) - INSIGHTS_STAGES.indexOf(b))
     .map(([stage, value]) => ({ stage, ...value }));
 }
 
@@ -243,7 +241,7 @@ function allocations(
         ? UNKNOWN_MODEL_LABEL
         : sessionModel(session);
     const stage = checkpoint
-      ? insightsStages.includes(checkpoint.stage)
+      ? INSIGHTS_STAGES.includes(checkpoint.stage)
         ? checkpoint.stage
         : 'unknown'
       : (ROLE_STAGES[session.role] ?? 'unknown');
@@ -303,17 +301,17 @@ export function summarizeInsights(
   scope: SummarizeInsightsScope,
   visit?: (run: InsightsRun) => unknown,
 ): Omit<InsightsDto, 'range' | 'repositories' | 'unchecked' | 'priorTotals'> {
-  const start = scope.now - analyticsTimeWindowSpecs[scope.range].windowMs;
+  const start = scope.now - ANALYTICS_TIME_WINDOW_SPECS[scope.range].windowMs;
   const totals = empty();
   const models = new Map<string, Aggregate>();
   const stagesMap = new Map<InsightsStage, Aggregate>();
   const attributedStages = new Map<InsightsStage, Aggregate>();
   const matrix = new Map<string, { model: string; stage: InsightsStage; value: Aggregate }>();
   const buckets: BucketRows = [
-    { ...costBuckets[0], runs: 0, credits: 0 },
-    { ...costBuckets[1], runs: 0, credits: 0 },
-    { ...costBuckets[2], runs: 0, credits: 0 },
-    { ...costBuckets[3], runs: 0, credits: 0 },
+    { ...COST_BUCKETS[0], runs: 0, credits: 0 },
+    { ...COST_BUCKETS[1], runs: 0, credits: 0 },
+    { ...COST_BUCKETS[2], runs: 0, credits: 0 },
+    { ...COST_BUCKETS[3], runs: 0, credits: 0 },
   ];
   const collectRich = visit === undefined;
   const timeSpecs = collectRich ? insightsTimeBuckets(scope.range, scope.now) : [];
@@ -388,7 +386,7 @@ export function summarizeInsights(
       if (!matrix.has(key)) matrix.set(key, { model: row.model, stage: row.stage, value: empty() });
       merge(matrix.get(key)!.value, row.value);
     }
-    let runBucketId: (typeof costBuckets)[number]['id'] | null = null;
+    let runBucketId: (typeof COST_BUCKETS)[number]['id'] | null = null;
     if (total.credits !== null) {
       const bucket = buckets.find(({ id }) => id === costBucketFor(total.credits!).id)!;
       bucket.runs += 1;
@@ -400,7 +398,7 @@ export function summarizeInsights(
     const repoName = `${run.repoOwner}/${run.repoName}`;
     const updatedAtIso = new Date(run.updatedAt).toISOString();
     const stageCredits = [...stageRows]
-      .sort(([a], [b]) => insightsStages.indexOf(a) - insightsStages.indexOf(b))
+      .sort(([a], [b]) => INSIGHTS_STAGES.indexOf(a) - INSIGHTS_STAGES.indexOf(b))
       .map(([stage, value]) => ({
         stage,
         credits: value.credits,
@@ -521,7 +519,7 @@ export function summarizeInsights(
       .sort(
         (a, b) =>
           a.model.localeCompare(b.model) ||
-          insightsStages.indexOf(a.stage) - insightsStages.indexOf(b.stage),
+          INSIGHTS_STAGES.indexOf(a.stage) - INSIGHTS_STAGES.indexOf(b.stage),
       )
       .map(({ model, stage, value }) => ({ model, stage, ...value })),
     costBuckets: buckets,
@@ -542,7 +540,7 @@ export function summarizeInsights(
     credits: total.credits,
     unmeasuredSessions: total.unmeasuredSessions,
     byStage: [...byStage]
-      .sort(([a], [b]) => insightsStages.indexOf(a) - insightsStages.indexOf(b))
+      .sort(([a], [b]) => INSIGHTS_STAGES.indexOf(a) - INSIGHTS_STAGES.indexOf(b))
       .map(([stage, v]) => ({
         stage,
         credits: v.credits,
@@ -560,7 +558,7 @@ export function summarizeInsights(
         unmeasuredSessions: v.unmeasuredSessions,
       })),
     byRuntime: [...byRuntime]
-      .sort(([a], [b]) => workModes.indexOf(a) - workModes.indexOf(b))
+      .sort(([a], [b]) => RUN_WORK_MODES.indexOf(a) - RUN_WORK_MODES.indexOf(b))
       .map(([workMode, v]) => ({
         workMode,
         credits: v.credits,
@@ -603,7 +601,7 @@ export function summarizeInsights(
       )
       .map(({ repoId, repoName, value }) => ({ repoId, repoName, ...value })),
     runtimes: [...runtimeMap]
-      .sort(([a], [b]) => workModes.indexOf(a) - workModes.indexOf(b))
+      .sort(([a], [b]) => RUN_WORK_MODES.indexOf(a) - RUN_WORK_MODES.indexOf(b))
       .map(([workMode, value]) => ({ workMode, ...value })),
     outcomes: [...outcomeMap]
       .sort((a, b) => b[1].runs - a[1].runs || a[0].localeCompare(b[0]))

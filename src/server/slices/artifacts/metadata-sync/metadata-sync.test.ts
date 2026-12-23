@@ -6,7 +6,7 @@ import { context, logs, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor, StackContextManager, TracerProvider } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { ARTIFACT_MANIFEST_PATH, WORK_ITEM_METADATA_SCHEMA_PATH } from '../../../../shared/slices/artifacts/manifest.js';
+import { ARTIFACT_MANIFEST_PATH, buildArtifactManifest, RUN_METADATA_SCHEMA_PATH, WORK_ITEM_METADATA_SCHEMA_PATH } from '../../../../shared/slices/artifacts/manifest.js';
 import { getBranchMetadataSchemaArtifacts, parseWorkItemBranchMetadata, WORK_ITEM_METADATA_MAX_BYTES, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import * as branchMetadata from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../../core/http/problems.js';
@@ -14,6 +14,8 @@ import { createFactoryInstanceStore } from '../../settings/instance.js';
 import { openMigratedFileTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../../core/persistence/open.js';
 import { createArtifactBranchStore } from '../branch-store.js';
+import { createArtifactEffectStore } from '../effect-store.js';
+import { createArtifactGitHubService } from '../github/service.js';
 import type { ArtifactGitHubService, PutMetadataBatchInput } from '../github/types.js';
 import { createMetadataStore } from '../metadata-store.js';
 import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
@@ -78,6 +80,7 @@ function makeArtifactsMock(overrides: Partial<ArtifactGitHubService> = {}): Arti
     listMetadataTree: vi.fn(),
     readBlobBySha: vi.fn(),
     checkRefHead: vi.fn(),
+    isFormatOutdated: vi.fn(),
     inspectFileCommitProvenance: vi.fn(),
     readArtifactBlob: vi.fn(),
     recheckEffect: vi.fn(),
@@ -86,6 +89,53 @@ function makeArtifactsMock(overrides: Partial<ArtifactGitHubService> = {}): Arti
     ...overrides,
   };
 }
+
+const sampleSnapshot: RunBranchSnapshot = {
+  schemaVersion: 1,
+  kind: 'software-factory-run',
+  runId: 'run-42',
+  provider: 'github',
+  repository: { repositoryId: '123456', owner: 'octo', name: 'widgets', defaultBranch: 'main' },
+  ownership: {
+    deviceId: 'dev-1',
+    deviceName: 'Desktop',
+    epoch: 1,
+    claimedAt: '2026-12-10T10:00:00.000Z',
+    lastHeartbeatAt: '2026-12-10T10:00:00.000Z',
+  },
+  snapshotVersion: 1,
+  updatedAt: '2026-12-10T10:00:00.000Z',
+  createdAt: '2026-12-10T10:00:00.000Z',
+  requester: { login: 'octo', githubId: '999' },
+  workItem: { key: '42', parentIssueNumber: 42, title: 'Feature', issueUrl: 'https://github.com/octo/widgets/issues/42' },
+  config: {
+    workMode: 'github_managed',
+    customInstructions: null,
+    planner: { model: 'claude-opus-4.6', reasoningEffort: null },
+    implementer: { model: 'gpt-5.3-codex', reasoningEffort: null },
+    reviewer: { model: 'claude-sonnet-4.6', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5.3-codex', reasoningEffort: null },
+    conflictLimits: { maxAttempts: 3, timeoutMs: 60_000 },
+  },
+  status: {
+    state: 'working',
+    resumeState: null,
+    attentionCode: null,
+    attentionNote: null,
+    pendingFeedback: null,
+    planCorrectionUsed: false,
+    pull: null,
+  },
+  revisions: [],
+  pieces: [],
+  sessions: [],
+  reviewRounds: [],
+  costCheckpoints: [],
+  conflictStage: null,
+  conflictAttempts: [],
+  effects: [],
+  activity: [],
+};
 
 function seedReadyBranch(manifestVersion = 1, commitSha = sha('a')) {
   const branches = createArtifactBranchStore(db, () => clock);
@@ -108,6 +158,7 @@ function seedReadyBranch(manifestVersion = 1, commitSha = sha('a')) {
 
 it('records created work items, flushes a coalesced batch commit with v1->v2 manifest upgrade, and excludes manifest.json from synced_artifact_blobs', async () => {
   const branches = seedReadyBranch(1, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, {
     defaultHostname: () => 'Alex-Desktop',
@@ -258,6 +309,7 @@ it('never publishes hosted issue summaries over Classic Git issues or acknowledg
 it('completes outbox entries when the publisher reports an already matching blob', async () => {
   const head = sha('a');
   const branches = seedReadyBranch(2, head);
+  branches.markHydrated('conn-1', head);
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
   const artifacts = makeArtifactsMock({
@@ -287,6 +339,7 @@ it('completes outbox entries when the publisher reports an already matching blob
 
 it('publishes metadata when the managed schema catalog contains only a subset of registered paths', async () => {
   const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
   const schemas = getBranchMetadataSchemaArtifacts();
@@ -324,6 +377,7 @@ it('publishes metadata when the managed schema catalog contains only a subset of
 
 it('reserves schema and manifest capacity in metadata batches and defers when branch is degraded', async () => {
   const branches = seedReadyBranch(1, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Dev', newId: () => 'dev-1', now: () => clock });
   const batchSizes: number[] = [];
@@ -430,6 +484,7 @@ it('hydrates only new or changed work-items blobs, skips unchanged blobs on seco
     now: () => clock,
   });
 
+  branches.advanceHead('conn-1', { commitSha: sha('e') });
   const first = await sync.hydrateConnection(requester, 'conn-1', sha('e'));
   expect(first).toEqual({ workItemsHydrated: 1, runsHydrated: 0, skippedInvalid: 1 });
   expect(readBlobBySha).toHaveBeenCalledTimes(2);
@@ -487,6 +542,7 @@ it('validates sibling schemas before hydrating and never records them as metadat
     db, metadata, branches, artifacts, instance,
     resolveConnection: () => connection, resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }), now: () => clock,
   });
+  branches.advanceHead('conn-1', { commitSha: sha('c') });
   expect(await sync.hydrateConnection(requester, 'conn-1', sha('c')))
     .toEqual({ workItemsHydrated: 1, runsHydrated: 0, skippedInvalid: 0 });
   expect(metadata.listSyncedBlobs('conn-1').has(schema.repositoryPath)).toBe(false);
@@ -495,6 +551,7 @@ it('validates sibling schemas before hydrating and never records them as metadat
   compile.mockRestore();
 
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  branches.advanceHead('conn-1', { commitSha: sha('d') });
   for (const invalid of [Buffer.from('{'), Buffer.from('{"type":"string"}'), null]) {
     schemaBytes = invalid;
     schemaSize = invalid?.length ?? 1;
@@ -588,7 +645,8 @@ it('polls ready branches with conditional ETag: 304 makes 0 tree/blob calls, mov
   expect(listMetadataTree).not.toHaveBeenCalled();
   expect(readBlobBySha).not.toHaveBeenCalled();
 
-  // 2nd poll: moved -> inspectBranchWithDelta + hydrateConnection.
+  // 2nd poll: moved -> inspectBranchWithDelta, which records the head, + hydrateConnection.
+  branches.advanceHead('conn-1', { commitSha: head2 });
   await sync.pollBranches();
   expect(checkRefHead).toHaveBeenCalledTimes(2);
   expect(inspectBranchWithDelta).toHaveBeenCalledTimes(1);
@@ -672,53 +730,6 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
   const branches = seedReadyBranch(2, sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
-
-  const sampleSnapshot: RunBranchSnapshot = {
-    schemaVersion: 1,
-    kind: 'software-factory-run',
-    runId: 'run-42',
-    provider: 'github',
-    repository: { repositoryId: '123456', owner: 'octo', name: 'widgets', defaultBranch: 'main' },
-    ownership: {
-      deviceId: 'dev-1',
-      deviceName: 'Desktop',
-      epoch: 1,
-      claimedAt: '2026-12-10T10:00:00.000Z',
-      lastHeartbeatAt: '2026-12-10T10:00:00.000Z',
-    },
-    snapshotVersion: 1,
-    updatedAt: '2026-12-10T10:00:00.000Z',
-    createdAt: '2026-12-10T10:00:00.000Z',
-    requester: { login: 'octo', githubId: '999' },
-    workItem: { key: '42', parentIssueNumber: 42, title: 'Feature', issueUrl: 'https://github.com/octo/widgets/issues/42' },
-    config: {
-      workMode: 'github_managed',
-      customInstructions: null,
-      planner: { model: 'claude-opus-4.6', reasoningEffort: null },
-      implementer: { model: 'gpt-5.3-codex', reasoningEffort: null },
-      reviewer: { model: 'claude-sonnet-4.6', reasoningEffort: null, sameFamily: false },
-      merger: { model: 'gpt-5.3-codex', reasoningEffort: null },
-      conflictLimits: { maxAttempts: 3, timeoutMs: 60_000 },
-    },
-    status: {
-      state: 'working',
-      resumeState: null,
-      attentionCode: null,
-      attentionNote: null,
-      pendingFeedback: null,
-      planCorrectionUsed: false,
-      pull: null,
-    },
-    revisions: [],
-    pieces: [],
-    sessions: [],
-    reviewRounds: [],
-    costCheckpoints: [],
-    conflictStage: null,
-    conflictAttempts: [],
-    effects: [],
-    activity: [],
-  };
 
   const remoteRunBytes = Buffer.from(JSON.stringify(sampleSnapshot), 'utf8');
   const remoteRunSha = gitBlob(remoteRunBytes);
@@ -832,6 +843,7 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
 
 it('still hydrates remote blobs from fastForwardedHeadSha when putMetadataBatch throws after fast-forwarding', async () => {
   const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
 
@@ -908,6 +920,7 @@ it('still hydrates remote blobs from fastForwardedHeadSha when putMetadataBatch 
 
 it('preserves concurrent local work-item updates when flushDueOutbox finishes', async () => {
   const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
 
@@ -1056,6 +1069,7 @@ it('pollBranches calls refreshConnection when checkRefHead reports missing so de
 
 it('notifyWorkItemRunChanged enqueues work-items/<key>.json with updated runs[] for existing rows and ignores GitHub-native issues', async () => {
   const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, {
     defaultHostname: () => 'Desktop',
@@ -1080,6 +1094,7 @@ it('notifyWorkItemRunChanged enqueues work-items/<key>.json with updated runs[] 
         }];
         sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
       }
+      branches.advanceHead('conn-1', { commitSha: sha('b') });
       return {
         commitSha: sha('b'),
         headEtag: '"etag-2"',
@@ -1228,7 +1243,7 @@ it('handles hydration edge cases, outbox deferral branches, and abort/error resi
   const badJsonBytes = Buffer.from('{bad json', 'utf8');
 
   const blobsBySha = new Map<string, Buffer | null>([
-    [sha('1'), null],
+    [sha('1'), badJsonBytes],
     [sha('2'), badJsonBytes],
     [sha('3'), invalidRunBytes],
   ]);
@@ -1236,7 +1251,7 @@ it('handles hydration edge cases, outbox deferral branches, and abort/error resi
   const artifacts = makeArtifactsMock({
     listMetadataTree: vi.fn(async () => [
       { repositoryPath: 'work-items/1.json', blobSha: sha('0'), size: 70_000 }, // oversized
-      { repositoryPath: 'work-items/2.json', blobSha: sha('1'), size: 100 }, // null read
+      { repositoryPath: 'work-items/2.json', blobSha: sha('1'), size: badJsonBytes.length }, // invalid work-item json
       { repositoryPath: 'runs/run-bad-1.json', blobSha: sha('2'), size: badJsonBytes.length }, // invalid run json
       { repositoryPath: 'runs/run-bad-2.json', blobSha: sha('3'), size: invalidRunBytes.length }, // hydrator returns 'invalid'
       { repositoryPath: 'other/ignored.json', blobSha: sha('4'), size: 10 }, // non work-item/run path
@@ -1266,12 +1281,13 @@ it('handles hydration edge cases, outbox deferral branches, and abort/error resi
     workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0,
   });
 
-  // 2. Hydrating oversized, unreadable, invalid JSON, and hydrator-rejected blobs skips all cleanly.
+  // 2. Hydrating oversized, invalid JSON, and hydrator-rejected blobs skips all cleanly.
   const warnExporter = new InMemoryLogRecordExporter();
   logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: warnExporter })] }));
   try {
     const hydrated = await syncNoSerializer.hydrateConnection(requester, 'conn-1', sha('a'));
     expect(hydrated).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 4 });
+    expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(sha('a'));
     expect(warnExporter.getFinishedLogRecords().some((r) => r.severityText === 'WARN')).toBe(true);
   } finally {
     logs.disable();
@@ -1426,6 +1442,7 @@ it('rejects untrusted ownership changes from runHydrator: marks branch drifted, 
   const warnExporter = new InMemoryLogRecordExporter();
   logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: warnExporter })] }));
   try {
+    branches.advanceHead('conn-1', { commitSha: head2 });
     const result = await sync.hydrateConnection(requester, 'conn-1', head2);
     expect(result).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 });
     expect(receivedHeadShas).toEqual([head2]);
@@ -2043,3 +2060,998 @@ it('covers work-item serialization defaults/errors, batch byte splitting, missin
   warnSpy.mockRestore();
 });
 
+// The GitHub endpoints that verification and metadata commits use. Each commit holds its whole tree.
+function fakeGitHub(files: Record<string, string | Uint8Array>) {
+  const commits = new Map<string, Map<string, Buffer>>();
+  const history: string[] = [];
+  let head = '';
+  const push = (changes: Record<string, string | Uint8Array>) => {
+    const tree = new Map(commits.get(head));
+    for (const [path, content] of Object.entries(changes)) tree.set(path, Buffer.from(content as string));
+    head = createHash('sha1').update(`commit:${commits.size}`).digest('hex');
+    commits.set(head, tree);
+    history.push(head);
+    return head;
+  };
+  push(files);
+  const hooks: { onRequest?: ((path: string) => Response | undefined) | undefined; loseCommitResponse?: boolean } = {};
+  const fetcher: typeof fetch = async (url, init) => {
+    const { pathname, searchParams } = new URL(String(url));
+    const path = decodeURIComponent(pathname.replace('/repos/octo/widgets', ''));
+    const missing = () => Response.json({ message: 'Not Found' }, { status: 404 });
+    const custom = hooks.onRequest?.(path);
+    if (custom) return custom;
+    if (path === '/graphql') {
+      const { input } = JSON.parse(String(init?.body)).variables;
+      if (input.expectedHeadOid !== head) {
+        return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'Expected head OID does not match' }] });
+      }
+      const oid = push(Object.fromEntries(input.fileChanges.additions.map((file: { path: string; contents: string }) =>
+        [file.path, Buffer.from(file.contents, 'base64')])));
+      if (hooks.loseCommitResponse) {
+        hooks.loseCommitResponse = false;
+        throw new TypeError('fetch failed');
+      }
+      return Response.json({ data: { createCommitOnBranch: { commit: { oid } } } });
+    }
+    if (path === '') return Response.json({ id: 123456, node_id: 'R_1', default_branch: 'main', permissions: { push: true } });
+    if (path.startsWith('/git/ref/heads/')) {
+      return new Headers(init?.headers).get('if-none-match') === `"${head}"`
+        ? new Response(null, { status: 304 })
+        : Response.json({ ref: path, object: { sha: head, type: 'commit' } }, { headers: { etag: `"${head}"` } });
+    }
+    if (path.startsWith('/contents/')) {
+      const bytes = commits.get(searchParams.get('ref')!)?.get(path.slice('/contents/'.length));
+      return bytes ? Response.json({ type: 'file', sha: gitBlob(bytes) }) : missing();
+    }
+    if (path.startsWith('/git/blobs/')) {
+      const sha = path.slice('/git/blobs/'.length);
+      const bytes = [...commits.values()].flatMap((tree) => [...tree.values()]).find((candidate) => gitBlob(candidate) === sha);
+      return bytes
+        ? Response.json({ sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') })
+        : missing();
+    }
+    if (path.startsWith('/git/commits/')) {
+      const parent = history[history.indexOf(path.slice('/git/commits/'.length)) - 1];
+      return Response.json({ tree: { sha: path.slice('/git/commits/'.length) }, parents: parent ? [{ sha: parent }] : [] });
+    }
+    if (path.startsWith('/compare/')) {
+      const [base, tip] = path.slice('/compare/'.length).split('...') as [string, string];
+      const before = commits.get(base)!;
+      const ahead = history.slice(history.indexOf(base) + 1, history.indexOf(tip) + 1);
+      return Response.json({
+        status: 'ahead', base_commit: { sha: base }, ahead_by: ahead.length, total_commits: ahead.length,
+        commits: ahead.map((sha) => ({
+          sha, parents: [{ sha: history[history.indexOf(sha) - 1] }], author: { id: 999 }, committer: { login: 'web-flow' },
+          commit: { verification: { verified: true } },
+        })),
+        files: [...commits.get(tip)!].filter(([name, bytes]) => !before.get(name)?.equals(bytes)).map(([filename, bytes]) =>
+          ({ filename, status: before.has(filename) ? 'modified' : 'added', sha: gitBlob(bytes) })),
+      });
+    }
+    const tree = commits.get(path.slice('/git/trees/'.length));
+    if (tree && !searchParams.has('recursive')) {
+      const roots = new Set([...tree.keys()].map((name) => name.split('/')[0]!));
+      return Response.json({ truncated: false, tree: [...roots].map((name) =>
+        ({ path: name, type: tree.has(name) ? 'blob' : 'tree', sha: sha('f') })) });
+    }
+    return tree
+      ? Response.json({ truncated: false, tree: [...tree].map(([name, bytes]) =>
+        ({ path: name, type: 'blob', sha: gitBlob(bytes), size: bytes.length })) })
+      : missing();
+  };
+  return { fetcher, hooks, commits, push, tree: () => commits.get(head)! };
+}
+
+const currentManifest = buildArtifactManifest({
+  ownerAlias: 'octo', provider: 'github', repositoryId: '123456', createdAt: '2026-12-01T08:00:00.000Z',
+});
+const v1Manifest = {
+  ...currentManifest,
+  schemaVersion: 1,
+  namespaces: {
+    attachments: { path: 'attachments', immutability: 'append-only' },
+    jobs: { path: 'jobs', immutability: 'versioned-reviewed' },
+    workers: { path: 'workers', immutability: 'versioned-hash-pinned' },
+  },
+};
+const manifestJson = (manifest: object) => `${JSON.stringify(manifest, null, 2)}\n`;
+const readRunSchema = (version: string) => readFileSync(new URL(`../${version}-run-schema.test.json`, import.meta.url));
+
+// A hydrated branch in the current format whose work item and run are already published, then changed to `format`.
+// Without `run`, the work item is the only record. As in the product, every serialized run has a new heartbeat.
+async function upgradeFixture(
+  format: Record<string, string | Uint8Array> = {}, manifestVersion = 2,
+  run?: { version: number; synced: number; takenOver?: boolean },
+) {
+  const github = fakeGitHub({ [ARTIFACT_MANIFEST_PATH]: manifestJson(currentManifest) });
+  const branches = seedReadyBranch(2, [...github.commits.keys()][0]);
+  branches.markHydrated('conn-1', branches.get('conn-1')!.lastFactoryCommitSha!);
+  const metadata = createMetadataStore(db, () => clock);
+  const artifacts = createArtifactGitHubService({
+    branches, effects: createArtifactEffectStore(db, () => clock), fetcher: github.fetcher, now: () => clock,
+    resolve: async () => ({ connection, token: 'ghu_fake', subject: '999' }),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+  });
+  const start = () => createMetadataSyncService({
+    db, metadata, branches, artifacts,
+    instance: createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock }),
+    resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+    ...(run && {
+      runSerializer: () => run.takenOver ? null : ({
+        ...sampleSnapshot, snapshotVersion: run.version,
+        ownership: { ...sampleSnapshot.ownership, lastHeartbeatAt: new Date(clock).toISOString() },
+      }),
+      isRunPublished: () => run.synced >= run.version,
+      onRunSnapshotSynced: (_runId, _blobSha, version) => { run.synced = version!; },
+      newestOwnedRun: () => run.takenOver ? undefined : { runId: 'run-42', snapshotVersion: run.version },
+      runHydrator: () => 'ignored',
+    }),
+  });
+  const sync = start();
+  if (run) sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', run.version);
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '42', issueUrl: 'https://github.com/octo/widgets/issues/42', title: 'Published', origin: 'composer', createdAt: clock,
+  });
+  await sync.flushDueOutbox();
+  clock += 1_000;
+  const head = github.push(format);
+  branches.advanceHead('conn-1', { commitSha: head, manifestVersion });
+  branches.markHydrated('conn-1', head);
+  return { github, branches, metadata, artifacts, sync, start, head, published: github.commits.size };
+}
+
+it.each([
+  { format: 'v1 manifest', files: { [ARTIFACT_MANIFEST_PATH]: manifestJson(v1Manifest) }, manifestVersion: 1 },
+  { format: 'v53 schema', files: { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v53') }, manifestVersion: 2 },
+  { format: 'v54 schema', files: { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, manifestVersion: 2 },
+])('upgrades a branch with a $format in one commit, though its records are unchanged', async ({ files, manifestVersion }) => {
+  const { github, branches, metadata, sync, start, published } = await upgradeFixture(files, manifestVersion);
+  const workItem = github.tree().get('work-items/42.json')!;
+
+  // Verifying again before the flush queues nothing more.
+  await sync.pollBranches();
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(github.tree().get(ARTIFACT_MANIFEST_PATH)!.toString('utf8')).toBe(manifestJson(currentManifest));
+  for (const schema of getBranchMetadataSchemaArtifacts()) {
+    expect(github.tree().get(schema.repositoryPath)).toEqual(Buffer.from(schema.bytes));
+  }
+  expect(github.tree().get('work-items/42.json')).toEqual(workItem);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', manifestVersion: 2 });
+
+  // Nor does verifying the upgraded head, now or after a restart.
+  for (const service of [sync, start()]) {
+    await service.pollBranches();
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+    await service.flushDueOutbox();
+  }
+  expect(github.commits.size).toBe(published + 1);
+});
+
+it('keeps the backoff of a failed format upgrade when the branch is verified again', async () => {
+  const { github, metadata, sync, published } = await upgradeFixture({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  await sync.pollBranches();
+  github.hooks.onRequest = (path) => path === '/graphql' ? Response.json({ message: 'Unavailable' }, { status: 503 }) : undefined;
+  await sync.flushDueOutbox();
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+
+  github.hooks.onRequest = undefined;
+  clock += 60_000;
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+});
+
+it('waits longer after each failed format check of a head, warns once per head and checks a new head at once', async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  const warnings = () => exporter.getFinishedLogRecords().filter(({ body }) => body === 'ARTIFACT_FORMAT_CHECK_FAILED');
+  let failing = true;
+  let checks = 0;
+  github.hooks.onRequest = (path) => {
+    if (path !== `/contents/${RUN_METADATA_SCHEMA_PATH}`) return undefined;
+    checks += 1;
+    return failing ? Response.json({ message: 'SECRET https://github.com/octo/widgets' }, { status: 503 }) : undefined;
+  };
+  const checksAfter = async (ms: number) => {
+    clock += ms;
+    await sync.pollBranches();
+    return checks;
+  };
+  try {
+    expect(await checksAfter(0)).toBe(1);
+    expect(await checksAfter(4_999)).toBe(1);
+    expect(await checksAfter(1)).toBe(2);
+    expect(await checksAfter(9_999)).toBe(2);
+    expect(await checksAfter(1)).toBe(3);
+    expect(warnings().map(({ severityText, attributes }) => ({ severityText, attributes }))).toEqual([
+      { severityText: 'WARN', attributes: { 'connection.id': 'conn-1', 'reason.code': 'PROVIDER_ERROR' } },
+    ]);
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+
+    const next = github.push({});
+    branches.advanceHead('conn-1', { commitSha: next });
+    branches.markHydrated('conn-1', next);
+    expect(await checksAfter(0)).toBe(4);
+    expect(await checksAfter(4_999)).toBe(4);
+    expect(warnings()).toHaveLength(2);
+
+    failing = false;
+    expect(await checksAfter(1)).toBe(5);
+    expect(metadata.pendingCount('conn-1')).toBe(1);
+    await sync.flushDueOutbox();
+    expect(await checksAfter(10 * 60_000)).toBe(5);
+    await sync.flushDueOutbox();
+    expect(github.commits.size).toBe(published + 2);
+    expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+    expect(warnings()).toHaveLength(2);
+  } finally {
+    logs.disable();
+  }
+});
+
+it.each(['its run was taken over', 'its work item is gone'])(
+  'queues another record when a format upgrade is cancelled because %s, and upgrades once', async (reason) => {
+    const run = reason === 'its run was taken over' ? { version: 4, synced: 0, takenOver: false } : undefined;
+    const { github, metadata, sync, published } = await upgradeFixture(
+      { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, 2, run);
+    if (!run) metadata.upsertWorkItem({
+      connectionId: 'conn-1', workItemKey: '43', userId: 'user-1', repoId: 'repo-1', createdInFactory: true, origin: 'composer',
+      issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'Newest', createdAt: clock, updatedAt: clock,
+    });
+    const queued = () => metadata.listDueOutbox().flatMap(({ items }) => items.map(({ repositoryPath }) => repositoryPath));
+    await sync.pollBranches();
+    expect(queued()).toEqual([run ? 'runs/run-42.json' : 'work-items/43.json']);
+
+    if (run) run.takenOver = true;
+    else db.exec("DELETE FROM work_item_metadata WHERE work_item_key = '43'");
+    await sync.flushDueOutbox();
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+    expect(github.commits.size).toBe(published);
+
+    await sync.pollBranches();
+    expect(queued()).toEqual(['work-items/42.json']);
+    for (let round = 0; round < 3; round += 1) {
+      await sync.flushDueOutbox();
+      await sync.pollBranches();
+      expect(metadata.pendingCount('conn-1')).toBe(0);
+    }
+    expect(github.commits.size).toBe(published + 1);
+    expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+  },
+);
+
+it('queues no format upgrade for a current, drifted, held, unhydrated or empty branch', async () => {
+  const { branches, metadata, sync, start, github, head } = await upgradeFixture();
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+
+  const old = github.push({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  branches.advanceHead('conn-1', { commitSha: old });
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: head });
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(false);
+
+  branches.markHydrated('conn-1', old);
+  // An ownership conflict found while the format is being read must win.
+  github.hooks.onRequest = (path) => {
+    if (path === `/contents/${RUN_METADATA_SCHEMA_PATH}`) branches.markDrifted('conn-1', {
+      reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: old, disputedRunPath: 'runs/run-1.json',
+    });
+    return undefined;
+  };
+  await sync.pollBranches();
+  expect(branches.get('conn-1')?.state).toBe('drifted');
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(false);
+  await start().pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect([...branches.ownershipHolds('conn-1')]).toEqual(['runs/run-1.json']);
+  db.exec('DELETE FROM artifact_ownership_holds');
+  branches.markDrifted('conn-1', { reasonCode: 'FOREIGN_BRANCH_CONTENT', observedHeadSha: old });
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(false);
+
+  db.exec("UPDATE artifact_branches SET state = 'ready', reason_code = NULL; DELETE FROM work_item_metadata");
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(false);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it('prefers the newest owned run, then the newest work item, for a format upgrade', () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  branches.markHydrated('conn-1', sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  let run: { runId: string; snapshotVersion: number } | undefined;
+  const sync = createMetadataSyncService({
+    db, metadata, branches, artifacts: makeArtifactsMock(), instance: createFactoryInstanceStore(db, { now: () => clock }),
+    resolveConnection: () => connection,
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    newestOwnedRun: (connectionId, userId) => (connectionId === 'conn-1' && userId === 'user-1' ? run : undefined),
+    now: () => clock,
+  });
+  for (const [workItemKey, createdAt] of [['7', 1_000], ['8', 3_000], ['9', 2_000]] as const) {
+    metadata.upsertWorkItem({
+      connectionId: 'conn-1', workItemKey, userId: 'user-1', repoId: 'repo-1', createdInFactory: true, origin: 'composer',
+      issueUrl: `https://github.com/octo/widgets/issues/${workItemKey}`, title: 'Item', createdAt, updatedAt: createdAt,
+    });
+  }
+  const queued = () => metadata.listDueOutbox()[0]?.items.map(({ entityKind, entityKey, targetVersion }) => [entityKind, entityKey, targetVersion]);
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(true);
+  expect(queued()).toEqual([['work_item', '8', 3_000]]);
+
+  metadata.cancelOutbox('conn-1', 'work_item', '8');
+  run = { runId: 'run-9', snapshotVersion: 4 };
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(true);
+  expect(queued()).toEqual([['run', 'run-9', 4]]);
+});
+
+const publishedVersion = (github: ReturnType<typeof fakeGitHub>) =>
+  JSON.parse(github.tree().get('runs/run-42.json')!.toString('utf8')).snapshotVersion;
+const currentRunSchema = getBranchMetadataSchemaArtifacts().find(({ namespace }) => namespace === 'runs')!;
+
+it.each([
+  { format: 'v1 manifest', files: { [ARTIFACT_MANIFEST_PATH]: manifestJson(v1Manifest) }, manifestVersion: 1 },
+  { format: 'v54 schema', files: { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, manifestVersion: 2 },
+])('upgrades a $format with one commit of a run, however often it is queued', async ({ files, manifestVersion }) => {
+  const { github, metadata, sync, published } = await upgradeFixture(files, manifestVersion, { version: 4, synced: 0 });
+  await sync.pollBranches();
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(github.tree().get(ARTIFACT_MANIFEST_PATH)!.toString('utf8')).toBe(manifestJson(currentManifest));
+  expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+
+  // The branch is current now, so queuing the same run again completes without a commit.
+  clock += 1_000;
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(true);
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(github.commits.size).toBe(published + 1);
+});
+
+it('commits nothing for a queued upgrade when another write upgraded the branch first', async () => {
+  const run = { version: 4, synced: 0 };
+  const { github, branches, metadata, sync, published } = await upgradeFixture(
+    { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, 2, run);
+  await sync.pollBranches();
+  const before = github.tree().get('runs/run-42.json')!;
+
+  // Another device upgrades the branch with its own run.
+  const upgraded = github.push({
+    [RUN_METADATA_SCHEMA_PATH]: currentRunSchema.bytes,
+    'runs/run-other.json': JSON.stringify({ ...sampleSnapshot, runId: 'run-other' }),
+  });
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastFactoryCommitSha: upgraded, lastHydratedCommitSha: upgraded });
+  expect(github.tree().get('runs/run-42.json')).toEqual(before);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(metadata.listSyncedBlobs('conn-1').get('runs/run-42.json')?.blobSha).toBe(gitBlob(before));
+
+  // On this device, the upgrade is queued while a flush of another record is under way.
+  const old = github.push({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  branches.advanceHead('conn-1', { commitSha: old });
+  branches.markHydrated('conn-1', old);
+  metadata.enqueueOutbox({ connectionId: 'conn-1', userId: 'user-1', entityKind: 'work_item', entityKey: '42',
+    repositoryPath: 'work-items/42.json', targetVersion: clock });
+  let queued = false;
+  github.hooks.onRequest = () => {
+    if (!queued) queued = sync.enqueueFormatUpgrade('conn-1', 'user-1');
+    return undefined;
+  };
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 3);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it.each([
+  { retry: 'the same version', newer: false, commits: 1 },
+  { retry: 'a newer version queued meanwhile', newer: true, commits: 2 },
+])('ends a lost upgrade response with one upgrade commit, then publishes only $retry', async ({ newer, commits }) => {
+  const run = { version: 4, synced: 0 };
+  const { github, metadata, sync, published } = await upgradeFixture(
+    { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, 2, run);
+  await sync.pollBranches();
+  github.hooks.loseCommitResponse = true;
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+
+  if (newer) {
+    run.version = 5;
+    sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 5);
+  }
+  for (let retry = 0; retry < 3; retry += 1) {
+    clock += 10 * 60_000;
+    await sync.flushDueOutbox();
+  }
+  expect(github.commits.size).toBe(published + commits);
+  expect(publishedVersion(github)).toBe(run.version);
+  expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(run.synced).toBe(run.version);
+});
+
+it('still publishes an already synced run that the branch no longer holds', async () => {
+  const run = { version: 4, synced: 0 };
+  const { github, metadata, sync, published } = await upgradeFixture(
+    { 'runs/run-42.json': JSON.stringify({ ...sampleSnapshot, snapshotVersion: 3 }) }, 2, run);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 4);
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(publishedVersion(github)).toBe(4);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+// Device B's edit of work item 42 lands on the branch. As after Jobs Sync, this device knows the new head but has not hydrated it.
+function pushFromDeviceB({ github, branches }: Pick<Awaited<ReturnType<typeof upgradeFixture>>, 'github' | 'branches'>, at: number) {
+  const published = JSON.parse(github.tree().get('work-items/42.json')!.toString('utf8')) as WorkItemBranchMetadata;
+  const edited: WorkItemBranchMetadata = {
+    ...published, title: 'Edited on B', updatedAt: new Date(at).toISOString(),
+    createdBy: { ownerAlias: 'octo', deviceId: 'dev-2', deviceName: 'Laptop' },
+    attachments: [{
+      repositoryPath: 'attachments/shot.png', commitSha: sha('c'), mimeType: 'image/png', displayName: 'shot.png',
+    }],
+  };
+  branches.advanceHead('conn-1', { commitSha: github.push({ 'work-items/42.json': JSON.stringify(edited) }) });
+  return edited;
+}
+const workItemOnBranch = (github: ReturnType<typeof fakeGitHub>, key: string) =>
+  JSON.parse(github.tree().get(`work-items/${key}.json`)!.toString('utf8')) as WorkItemBranchMetadata;
+
+it("keeps another device's newer work item when a queued format upgrade republishes it", async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  const edited = pushFromDeviceB({ github, branches }, clock + 5_000);
+
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toEqual(edited);
+  expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  await sync.pollBranches();
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 2);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: [...github.commits.keys()].at(-1) });
+});
+
+it("keeps another device's work item edit when a later local run change is published", async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture();
+  const edited = pushFromDeviceB({ github, branches }, clock);
+  clock += 5_000;
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toEqual({ ...edited, updatedAt: new Date(clock).toISOString() });
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(github.commits.size).toBe(published + 2);
+});
+
+it('defers work items while the head cannot be hydrated, then publishes them', async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture();
+  const edited = pushFromDeviceB({ github, branches }, clock);
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  const unreadable = `/git/blobs/${gitBlob(github.tree().get('work-items/42.json')!)}`;
+  github.hooks.onRequest = (path) => path === unreadable
+    ? Response.json({ message: 'Unavailable' }, { status: 503 }) : undefined;
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(workItemOnBranch(github, '42')).toEqual(edited);
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+
+  github.hooks.onRequest = undefined;
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ attempts: 1, lastErrorCode: 'PROVIDER_ERROR' }]);
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toMatchObject({ title: 'Edited on B', attachments: edited.attachments });
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(github.commits.size).toBe(published + 2);
+});
+
+it.each([
+  { write: 'format upgrade', format: { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') } },
+  { write: 'ordinary write', format: {} },
+])('holds a queued $write while a work item on the branch is unreadable, then keeps its newer content', async ({ write, format }) => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture(format);
+  if (write === 'format upgrade') await sync.pollBranches();
+  const edited = pushFromDeviceB({ github, branches }, clock + 5_000);
+  const other = { ...edited, workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'Also from B' };
+  const head = github.push({ 'work-items/43.json': JSON.stringify(other) });
+  branches.advanceHead('conn-1', { commitSha: head });
+  if (write === 'ordinary write') sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  const pushed = github.commits.size;
+  expect(pushed).toBe(published + 2);
+
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  const reads = { unreadable: 0, readable: 0 };
+  const blobPath = (key: string) => `/git/blobs/${gitBlob(github.tree().get(`work-items/${key}.json`)!)}`;
+  const [unreadable, readable] = [blobPath('42'), blobPath('43')];
+  github.hooks.onRequest = (path) => {
+    if (path === readable) reads.readable += 1;
+    if (path !== unreadable) return undefined;
+    reads.unreadable += 1;
+    return Response.json({ message: 'Not Found' }, { status: 404 });
+  };
+  try {
+    await sync.flushDueOutbox();
+    expect(github.commits.size).toBe(pushed);
+    expect(workItemOnBranch(github, '42')).toEqual(edited);
+    // The row waits, so flushing again does nothing. Each poll reads only the unreadable blob again, once.
+    await sync.flushDueOutbox();
+    expect(reads).toEqual({ unreadable: 1, readable: 1 });
+    await sync.pollBranches();
+    expect(reads).toEqual({ unreadable: 2, readable: 1 });
+    expect(await sync.hydrateConnection(requester, 'conn-1', head)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0,
+      unreadableWorkItems: { headSha: head, repositoryPaths: ['work-items/42.json'] },
+    });
+    expect(exporter.getFinishedLogRecords().filter(({ body }) => body === 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED')).toHaveLength(3);
+  } finally {
+    logs.disable();
+  }
+  expect(github.commits.size).toBe(pushed);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: expect.not.stringMatching(head) });
+  expect(metadata.getWorkItem('conn-1', '43')?.title).toBe('Also from B');
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+
+  github.hooks.onRequest = undefined;
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ attempts: 1, lastErrorCode: 'TEMPORARILY_UNAVAILABLE' }]);
+  await sync.flushDueOutbox();
+  await sync.pollBranches();
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toMatchObject({ title: 'Edited on B', attachments: edited.attachments, createdBy: edited.createdBy });
+  expect(github.commits.size).toBe(pushed + 1);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+const unreadableBlob = (github: ReturnType<typeof fakeGitHub>, path: string) =>
+  `/git/blobs/${gitBlob(github.tree().get(path)!)}`;
+const blobMissing = () => Response.json({ message: 'Not Found' }, { status: 404 });
+
+it.each(['stays put', 'moves during the write'])(
+  'publishes a run and another work item while one work item is unreadable and the branch head %s', async (head) => {
+    const run = { version: 1, synced: 0 };
+    const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+    const edited = pushFromDeviceB({ github, branches }, clock + 5_000);
+    const unreadable = unreadableBlob(github, 'work-items/42.json');
+    let race = head === 'moves during the write';
+    github.hooks.onRequest = (path) => {
+      if (path === unreadable) return blobMissing();
+      if (path === '/graphql' && race) {
+        race = false;
+        github.push({ 'work-items/44.json': JSON.stringify({
+          ...edited, workItemKey: '44', issueUrl: 'https://github.com/octo/widgets/issues/44',
+        }) });
+      }
+      return undefined;
+    };
+    const publishRun = async (version: number) => {
+      run.version = version;
+      sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', version);
+      await sync.flushDueOutbox();
+      expect(publishedVersion(github)).toBe(version);
+      expect(workItemOnBranch(github, '42')).toEqual(edited);
+      const tip = [...github.commits.keys()].at(-1);
+      expect(branches.get('conn-1')).toMatchObject({
+        state: 'ready', lastFactoryCommitSha: tip, lastHydratedCommitSha: expect.not.stringMatching(tip!),
+      });
+    };
+
+    sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+    sync.recordCreatedWorkItem(requester, connection, {
+      workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'New here', origin: 'composer', createdAt: clock,
+    });
+    await publishRun(2);
+    expect(workItemOnBranch(github, '43').title).toBe('New here');
+    expect(metadata.pendingCount('conn-1')).toBe(1);
+    expect(metadata.listDueOutbox()).toEqual([]);
+
+    // Later writes of the others leave it alone too, both before its retry is due and with it.
+    await publishRun(3);
+    clock += 5_000;
+    expect(metadata.listDueOutbox()[0]?.items).toMatchObject([
+      { entityKey: '42', attempts: 1, lastErrorCode: 'TEMPORARILY_UNAVAILABLE' },
+    ]);
+    await publishRun(4);
+    await sync.pollBranches();
+    expect(metadata.listDueOutbox()).toEqual([]);
+    expect(metadata.pendingCount('conn-1')).toBe(1);
+
+    github.hooks.onRequest = undefined;
+    clock += 10_000;
+    const waited = github.commits.size;
+    await sync.flushDueOutbox();
+    expect(workItemOnBranch(github, '42')).toMatchObject({
+      title: 'Edited on B', attachments: edited.attachments, createdBy: edited.createdBy,
+    });
+    expect(github.commits.size).toBe(waited + 1);
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+    await sync.pollBranches();
+    await sync.flushDueOutbox();
+    expect(github.commits.size).toBe(waited + 1);
+    expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe([...github.commits.keys()].at(-1));
+  });
+
+it('completes a waiting work item without a commit when the branch already holds its content', async () => {
+  const { github, branches, metadata, sync } = await upgradeFixture();
+  const edited = pushFromDeviceB({ github, branches }, clock + 5_000);
+  // The bytes this installation would write for B's edit.
+  const { workItemKey, ...rest } = edited;
+  branches.advanceHead('conn-1', { commitSha: github.push({
+    'work-items/42.json': `${JSON.stringify({
+      schemaVersion: rest.schemaVersion, kind: rest.kind, provider: rest.provider, repositoryId: rest.repositoryId, workItemKey,
+      issueUrl: rest.issueUrl, title: rest.title, createdInFactory: rest.createdInFactory, origin: rest.origin,
+      createdAt: rest.createdAt, updatedAt: rest.updatedAt, createdBy: rest.createdBy, attachments: rest.attachments, runs: rest.runs,
+    }, null, 2)}\n`,
+  }) });
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  const pushed = github.commits.size;
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  github.hooks.onRequest = (path) => path === unreadable ? blobMissing() : undefined;
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+
+  github.hooks.onRequest = undefined;
+  clock += 5_000;
+  await sync.flushDueOutbox();
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(workItemOnBranch(github, '42')).toEqual(edited);
+  expect(github.commits.size).toBe(pushed);
+});
+
+it('does not let the backoff of an unreadable work item delay a run whose write failed once', async () => {
+  const run = { version: 1, synced: 0 };
+  const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  github.hooks.onRequest = (path) => path === unreadable ? blobMissing()
+    : path === '/graphql' ? Response.json({ message: 'Unavailable' }, { status: 503 }) : undefined;
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  for (const wait of [5_000, 10_000, 20_000]) {
+    await sync.flushDueOutbox();
+    expect(metadata.listDueOutbox()).toEqual([]);
+    clock += wait;
+  }
+  run.version = 2;
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 2);
+  await sync.flushDueOutbox();
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ entityKind: 'run', attempts: 1 }]);
+});
+
+it('does not upgrade the format of a branch until its unreadable work item was read', async () => {
+  const { github, branches, metadata, sync } = await upgradeFixture();
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  branches.advanceHead('conn-1', { commitSha: github.push({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }) });
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  github.hooks.onRequest = (path) => path === unreadable ? blobMissing() : undefined;
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  github.hooks.onRequest = undefined;
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+});
+
+it('holds every write while a run is unreadable, even if a work item is unreadable too', async () => {
+  const run = { version: 1, synced: 0 };
+  const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  const head = github.push({ 'runs/run-77.json': JSON.stringify({ ...sampleSnapshot, runId: 'run-77' }) });
+  branches.advanceHead('conn-1', { commitSha: head });
+  const unreadable = ['work-items/42.json', 'runs/run-77.json'].map((path) => unreadableBlob(github, path));
+  github.hooks.onRequest = (path) => unreadable.includes(path) ? blobMissing() : undefined;
+  run.version = 2;
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 2);
+  const pushed = github.commits.size;
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    await expect(sync.hydrateConnection(requester, 'conn-1', head)).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+    expect(exporter.getFinishedLogRecords().filter(({ body }) => body === 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED')).toHaveLength(1);
+  } finally {
+    logs.disable();
+  }
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(pushed);
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+});
+
+it('holds every write when the head moves while a work item is found unreadable', async () => {
+  const run = { version: 1, synced: 0 };
+  const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  let taken = false;
+  github.hooks.onRequest = (path) => {
+    if (path !== unreadable) return undefined;
+    if (!taken) {
+      // Jobs Sync records a head with a takeover that nobody has read yet.
+      taken = true;
+      branches.advanceHead('conn-1', { commitSha: github.push({
+        'runs/run-42.json': JSON.stringify({ ...sampleSnapshot, snapshotVersion: 9 }),
+      }) });
+    }
+    return blobMissing();
+  };
+  run.version = 2;
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 2);
+  await sync.flushDueOutbox();
+  expect(publishedVersion(github)).toBe(9);
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ entityKind: 'run', attempts: 1, lastErrorCode: 'RUN_STATE_CHANGED' }]);
+});
+
+it('keeps an ownership hold until its run is verified and every work item was read', async () => {
+  const run = { version: 1, synced: 0 };
+  const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  const head = branches.get('conn-1')!.lastFactoryCommitSha!;
+  branches.markDrifted('conn-1', {
+    reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: head, disputedRunPath: 'runs/run-42.json',
+  });
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  github.hooks.onRequest = (path) => path === unreadable ? blobMissing() : undefined;
+  run.version = 2;
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 2);
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  await sync.flushDueOutbox();
+  expect(publishedVersion(github)).toBe(1);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'drifted', lastHydratedCommitSha: expect.not.stringMatching(head) });
+  expect([...branches.ownershipHolds('conn-1')]).toEqual(['runs/run-42.json']);
+
+  github.hooks.onRequest = undefined;
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: head });
+  clock += 5_000;
+  await sync.flushDueOutbox();
+  expect(publishedVersion(github)).toBe(2);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it('publishes a new work item that the unhydrated head does not hold yet', async () => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture();
+  const edited = pushFromDeviceB({ github, branches }, clock);
+  sync.recordCreatedWorkItem(requester, connection, {
+    workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'New here', origin: 'composer', createdAt: clock,
+  });
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '43')).toMatchObject({ workItemKey: '43', title: 'New here' });
+  expect(workItemOnBranch(github, '42')).toEqual(edited);
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Edited on B');
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(github.commits.size).toBe(published + 2);
+});
+
+type Fixture = Awaited<ReturnType<typeof upgradeFixture>>;
+
+/** Pauses the first read of what `path` holds now, once the repository has answered, until `resume` is called. */
+function pauseRead({ github, artifacts }: Pick<Fixture, 'github' | 'artifacts'>, path: string) {
+  const paused = gitBlob(github.tree().get(path)!);
+  const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const read = artifacts.readBlobBySha.bind(artifacts);
+  let first = true;
+  vi.spyOn(artifacts, 'readBlobBySha').mockImplementation(async (...args) => {
+    const bytes = await read(...args);
+    if (args[2] === paused && first) {
+      first = false;
+      reached.resolve();
+      await gate.promise;
+    }
+    return bytes;
+  });
+  return { reached: reached.promise, resume: () => gate.resolve() };
+}
+
+// Device B changes work items again. This device records the new head, but nobody has read it yet.
+function pushAgain({ github, branches }: Pick<Fixture, 'github' | 'branches'>, changes: Record<string, object | Buffer>) {
+  const head = github.push(Object.fromEntries(Object.entries(changes).map(([key, item]) =>
+    [`work-items/${key}.json`, item instanceof Buffer ? item : JSON.stringify(item)])));
+  branches.advanceHead('conn-1', { commitSha: head });
+  return head;
+}
+const syncedBlob = (metadata: Fixture['metadata'], key: string) =>
+  metadata.listSyncedBlobs('conn-1').get(`work-items/${key}.json`)?.blobSha;
+const blobOnBranch = (github: Fixture['github'], key: string) => gitBlob(github.tree().get(`work-items/${key}.json`)!);
+
+it('keeps and publishes the newer work item when a slow read of an older head finishes last', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync, published } = fixture;
+  const older = pushFromDeviceB(fixture, clock + 5_000);
+  const read = pauseRead(fixture, 'work-items/42.json');
+  const slow = sync.hydrateConnection(requester, 'conn-1', branches.get('conn-1')!.lastFactoryCommitSha!);
+  await read.reached;
+
+  const newer = { ...older, title: 'Edited again on B', updatedAt: new Date(clock + 9_000).toISOString() };
+  const head = pushAgain(fixture, { 42: newer });
+  await sync.pollBranches();
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+  const local = metadata.getWorkItem('conn-1', '42');
+  expect(local?.title).toBe('Edited again on B');
+
+  read.resume();
+  expect(await slow).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0, superseded: true });
+  expect(metadata.getWorkItem('conn-1', '42')).toEqual(local);
+  expect(syncedBlob(metadata, '42')).toBe(blobOnBranch(github, '42'));
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: head });
+
+  clock += 20_000;
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toEqual({ ...newer, updatedAt: new Date(clock).toISOString() });
+  expect(github.commits.size).toBe(published + 3);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it.each(['poll', 'flush'])('changes nothing once a newer head is recorded, and the next %s reads that head', async (next) => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync } = fixture;
+  const older = pushFromDeviceB(fixture, clock + 5_000);
+  const read = pauseRead(fixture, 'work-items/42.json');
+  const before = [metadata.getWorkItem('conn-1', '42'), syncedBlob(metadata, '42')];
+  const slow = sync.hydrateConnection(requester, 'conn-1', branches.get('conn-1')!.lastFactoryCommitSha!);
+  await read.reached;
+  const head = pushAgain(fixture, { 42: { ...older, title: 'Edited again on B' } });
+  read.resume();
+  expect(await slow).toMatchObject({ superseded: true });
+  expect([metadata.getWorkItem('conn-1', '42'), syncedBlob(metadata, '42')]).toEqual(before);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: expect.not.stringMatching(head) });
+
+  if (next === 'poll') await sync.pollBranches();
+  else {
+    sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+    await sync.flushDueOutbox();
+    expect(workItemOnBranch(github, '42').title).toBe('Edited again on B');
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+  }
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Edited again on B');
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe([...github.commits.keys()].at(-1));
+});
+
+it('defers a queued write when the head moves while the flush reads the older one', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync } = fixture;
+  const older = pushFromDeviceB(fixture, clock + 5_000);
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  const read = pauseRead(fixture, 'work-items/42.json');
+  const flush = sync.flushDueOutbox();
+  await read.reached;
+  const newer = { ...older, title: 'Edited again on B' };
+  pushAgain(fixture, { 42: newer });
+  const pushed = github.commits.size;
+  read.resume();
+  await flush;
+  expect(github.commits.size).toBe(pushed);
+  expect(workItemOnBranch(github, '42')).toEqual(newer);
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ attempts: 1, lastErrorCode: 'RUN_STATE_CHANGED' }]);
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42').title).toBe('Edited again on B');
+  expect(github.commits.size).toBe(pushed + 1);
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe([...github.commits.keys()].at(-1));
+});
+
+it('reads a work item again when an interrupted pass changed it and the newer head restored it', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync } = fixture;
+  const original = github.tree().get('work-items/42.json')!;
+  const edited = pushFromDeviceB(fixture, clock + 5_000);
+  pushAgain(fixture, { 43: { ...edited, workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43' } });
+  const read = pauseRead(fixture, 'work-items/43.json');
+  const slow = sync.hydrateConnection(requester, 'conn-1', branches.get('conn-1')!.lastFactoryCommitSha!);
+  await read.reached;
+  await vi.waitFor(() => expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Edited on B'));
+
+  const head = pushAgain(fixture, { 42: original });
+  await sync.pollBranches();
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Published');
+  read.resume();
+  expect(await slow).toMatchObject({ superseded: true });
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Published');
+});
+
+it.each(['before', 'after'])('keeps a local change when a second read of the same head finishes %s it is published', async (order) => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync, published } = fixture;
+  const edited = pushFromDeviceB(fixture, clock);
+  const head = branches.get('conn-1')!.lastFactoryCommitSha!;
+  const read = pauseRead(fixture, 'work-items/42.json');
+  const slow = sync.hydrateConnection(requester, 'conn-1', head);
+  await read.reached;
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  clock += 5_000;
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  if (order === 'after') await sync.flushDueOutbox();
+  read.resume();
+  expect((await slow).superseded).toBe(order === 'after' ? true : undefined);
+  await sync.flushDueOutbox();
+
+  expect(workItemOnBranch(github, '42')).toEqual({ ...edited, updatedAt: new Date(clock).toISOString() });
+  expect(metadata.getWorkItem('conn-1', '42')).toMatchObject({ updatedAt: clock, remoteBlobSha: blobOnBranch(github, '42') });
+  expect(syncedBlob(metadata, '42')).toBe(blobOnBranch(github, '42'));
+  expect(github.commits.size).toBe(published + 2);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it('does not call a head hydrated when it was replaced and recorded again while its pass was waiting', async () => {
+  const fixture = await upgradeFixture();
+  const { branches, metadata, sync } = fixture;
+  const published = workItemOnBranch(fixture.github, '42');
+  const other = { ...published, workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'Other' };
+  const head = pushAgain(fixture, { 43: other });
+  const read = pauseRead(fixture, 'work-items/43.json');
+  const slow = sync.hydrateConnection(requester, 'conn-1', head);
+  await read.reached;
+  pushAgain(fixture, { 42: { ...published, title: 'Edited on B' } });
+  await sync.pollBranches();
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Edited on B');
+
+  // The owner resets the branch and accepts the older commit.
+  branches.markReady('conn-1', { lastFactoryCommitSha: head, observedHeadSha: head });
+  read.resume();
+  expect(await slow).toMatchObject({ superseded: true });
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).not.toBe(head);
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Published');
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+});
+
+it('reads a head again when the branch returns to it after a newer one was partly read', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync } = fixture;
+  const head = branches.get('conn-1')!.lastFactoryCommitSha!;
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+  const published = workItemOnBranch(github, '42');
+  const other = { ...published, workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43' };
+  const newer = pushAgain(fixture, { 42: { ...published, title: 'Discarded' }, 43: other });
+  const unreadable = `/git/blobs/${gitBlob(github.tree().get('work-items/43.json')!)}`;
+  github.hooks.onRequest = (request) =>
+    request === unreadable ? Response.json({ message: 'Not Found' }, { status: 404 }) : undefined;
+  expect(await sync.hydrateConnection(requester, 'conn-1', newer)).toHaveProperty('unreadableWorkItems');
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Discarded');
+  github.hooks.onRequest = undefined;
+
+  // The owner resets the branch and accepts the older commit.
+  branches.markReady('conn-1', { lastFactoryCommitSha: head, observedHeadSha: head });
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBeNull();
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe(published.title);
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+
+  branches.markReady('conn-1', { lastFactoryCommitSha: head, observedHeadSha: head });
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+});
+it('reports a replaced head rather than its failed or invalid content', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, sync } = fixture;
+  pushFromDeviceB(fixture, clock);
+  for (const failure of ['blob', 'schema']) {
+    const head = github.push({
+      ...(failure === 'schema' && { [WORK_ITEM_METADATA_SCHEMA_PATH]: '{' }),
+      'work-items/42.json': JSON.stringify({ ...workItemOnBranch(github, '42'), title: failure }),
+    });
+    branches.advanceHead('conn-1', { commitSha: head });
+    const path = failure === 'schema' ? WORK_ITEM_METADATA_SCHEMA_PATH : 'work-items/42.json';
+    const failing = `/git/blobs/${gitBlob(github.tree().get(path)!)}`;
+    github.hooks.onRequest = (request) => {
+      if (request !== failing) return undefined;
+      branches.advanceHead('conn-1', { commitSha: github.push({}) });
+      return failure === 'schema' ? undefined : Response.json({ message: 'Unavailable' }, { status: 503 });
+    };
+    expect(await sync.hydrateConnection(requester, 'conn-1', head), failure)
+      .toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0, superseded: true });
+    github.hooks.onRequest = undefined;
+  }
+});

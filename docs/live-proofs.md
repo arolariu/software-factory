@@ -91,7 +91,7 @@ The [script](../scripts/prove-factory-managed.sh) also runs a live SDK turn
 if `COPILOT_TOKEN` or `GITHUB_TOKEN` is present. `COPILOT_MODEL` can select
 the model. A live turn can run commands on this host.
 
-## GitHub and Copilot trials
+## GitHub and Copilot proofs
 
 Use an interactive development terminal and set `FACTORY_GITHUB_CLIENT_ID` to
 the public client ID of a GitHub App with device flow enabled. Build first.
@@ -109,46 +109,31 @@ This [CLI check](../src/server/slices/identity/copilot-access.ts) uses a fresh
 device approval and reports authentication and model counts, not a subscription
 name. It sends no prompt. The production container omits this CLI.
 
-The trial and team-run proof wrappers execute TypeScript entrypoints directly
-from `src/` by default (pass `--dist` or set `FACTORY_USE_DIST=1` to run
-compiled `dist/` files). The standalone access check above is also linked from
-the [setup guide](../README.md#check-copilot-access).
+This wrapper and the team-run one below execute TypeScript directly from
+`src/` by default. Pass `--dist` or set `FACTORY_USE_DIST=1` to run the
+compiled `dist/` files.
 
-For the following trials, install the app on the disposable repository and
+For the following proofs, install the app on the disposable repository and
 replace the example owner, name and immutable numeric IDs.
-
-### Single-session trials
-
-These entry points test the earlier SDK cloud handshake, not the
-[issue-run runtimes](architecture/runtime-capability-matrix.md). Use a repository
-with a non-sensitive README and Issues and Pull requests read access. Start with
-the [CLI trial](../src/server/slices/tasks/trials/copilot-cloud-trial.ts):
-
-```bash
-bash scripts/check-copilot-cloud.sh https://github.com/OWNER/REPOSITORY REPOSITORY_ID GITHUB_USER_ID
-```
-
-Confirm the repository, then approve the fresh device code. This requests one
-billable README summary. A returned message ID alone does not confirm delivery.
-If delivery is ambiguous, inspect the session on GitHub before trying again.
-Missing usage is not zero usage.
-
-For the [portal trial](../src/server/slices/tasks/trials/copilot-portal-trial.ts) on the same
-repository, run `bash scripts/start-copilot-portal-trial.sh REPOSITORY_ID GITHUB_USER_ID`.
-Set up a trusted local TLS proxy for `https://factory-trial.localhost:3444`,
-bound only to loopback, preserving `Host` and forwarding to the printed backend.
-Visit `/setup`, pair, sign in, connect the repository and link Copilot. The
-trial can launch a task from an open issue. Reading GitHub task status requires
-Agent tasks read permission. Press Ctrl+C once and wait for the trial to close
-the server and remove its temporary data. This does not stop upstream sessions.
 
 ### Team run proofs
 
 Use a disposable repository with a CI workflow on its default branch, push
 access and Copilot cloud agent assignment enabled. Grant the app read/write
 Contents, Issues, Pull requests and Actions, plus read Checks, Commit statuses,
-Agent tasks and Metadata. These proofs can create issues, sub-issues, comments,
-branches and pull requests, **and approve workflow runs**.
+Agent tasks and Metadata.
+
+Both proofs write to the repository, and nothing is cleaned up afterwards. The
+driver lists the writes of the selected proofs and asks you to confirm them.
+
+| Proof | What it writes |
+|---|---|
+| 5 · GitHub-managed work | Creates a parent issue and two sub-issues, makes the second sub-issue depend on the first, and assigns Copilot to the first. **This starts billable work.** Copilot pushes a branch and opens a pull request. The proof then posts one `@copilot` comment there, so Copilot pushes to it again. |
+| 10 · Held workflow runs | **Approves every workflow run** that GitHub holds for approval on proof 5's pull request, so those workflows run. |
+
+Proof 5 uses its own sub-issue and dependency flow and its own prompts, which
+real runs do not use. A pass shows that Copilot assignment and `@copilot`
+mentions work on GitHub, not that a run works.
 
 ```bash
 bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/REPOSITORY \
@@ -157,9 +142,8 @@ bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/REPOSITORY \
 ```
 
 The [driver](../src/server/slices/runs/proofs/prove-team-runs.ts) verifies the account,
-repository and push access. `--proofs` also takes comma-separated numbers.
-Keep dependent proofs together: 3, 4 and 9 use 2's PR, 6 compares usage from
-earlier sessions, and 10 needs a PR from 5 or 2. Use `--model` and
-`--reviewer-model` to override model selection. Check the
-[ten proof definitions](../src/server/slices/runs/proofs/proof-steps.ts) and the
+repository and push access. `--proofs all` means 5 and 10. Proof 10 needs the
+pull request that proof 5 opened in the same command, so it can't run alone. Use
+`--model` to choose the model for proof 5. Check the
+[proof definitions](../src/server/slices/runs/proofs/proof-steps.ts) and the
 resulting JSON receipts rather than treating an attempted proof as a pass.

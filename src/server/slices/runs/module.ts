@@ -29,6 +29,7 @@ import { isCopilotLogin } from './evidence.js';
 import { createAgentTasks } from './github/agent-tasks.js';
 import { createGitHubPort } from './github/github-port.js';
 import { hydrateCosts } from './hydrate-costs.js';
+import { upgradeStoredRuns } from './legacy-upgrade.js';
 import { createLocalCheckpointSync } from './local-checkpoint.js';
 import { createLocalRecovery } from './local-recovery.js';
 import { isSafeRepoRelativePath } from './instructions/primitives.js';
@@ -40,13 +41,13 @@ import { createRunPullReads } from './pull-reads.js';
 import type { LocalGitConnector } from '../repo-connectors/module.js';
 export { documentPaths } from './runtimes/github-managed/documents.js';
 export { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
-export { fileIdFor, maxLiveFiles, previewBytes, reviewedFile } from './pull-file.js';
+export { fileIdFor, previewBytes, reviewedFile } from './pull-file.js';
 export { MAX_PULL_FILE_PREVIEW_BYTES } from './constants.js';
 import { createRunReads } from './reads.js';
 import type { RunRoutesPort } from './routes.js';
 import {
   createLocalSessionSupervisor,
-  defaultMaxConcurrentLocalSessions,
+  DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
   type LocalClientFactory,
   type LocalSessionSupervisor,
 } from './runtimes/factory-managed/sessions/supervisor.js';
@@ -164,7 +165,7 @@ export function createRuns(deps: CreateRunsDeps) {
       ? createLocalSessionSupervisor({
           store,
           activityIngest,
-          maxConcurrent: () => options.settings().factoryManagedMaxConcurrent ?? defaultMaxConcurrentLocalSessions,
+          maxConcurrent: () => options.settings().factoryManagedMaxConcurrent ?? DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
           now,
           ...deps.localSessionOptions,
         })
@@ -293,7 +294,6 @@ export function createRuns(deps: CreateRunsDeps) {
     access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
     activityBus,
-    cursorKey,
     now,
   });
 
@@ -316,15 +316,6 @@ export function createRuns(deps: CreateRunsDeps) {
         throw error;
       }
       return result;
-    },
-    list(requester, connectionId, query) {
-      if (
-        !capabilities.offered(requester, connectionId) &&
-        store.runs(requester.id, { connectionId, active: true }, null, 1).length === 0
-      ) {
-        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      }
-      return reads.list(requester, connectionId, query);
     },
     overview: reads.overview,
     pulse: reads.pulse,
@@ -373,6 +364,11 @@ export function createRuns(deps: CreateRunsDeps) {
     },
   };
 
+  // Before any request or worker can read a run. The startup backfill then publishes what changed.
+  upgradeStoredRuns(store, now, (runId) => {
+    publishRunChange(runId, { urgent: true, stateChanged: true, versionBumped: true });
+  });
+
   return {
     port,
     insightsSource,
@@ -402,6 +398,8 @@ export function createRuns(deps: CreateRunsDeps) {
     hydrateRunSnapshot: branchSync.hydrateRemoteRunSnapshot,
     wouldStepDownOwnedRun: branchSync.wouldStepDownOwnedRun,
     ownedEpoch: branchSync.ownedEpoch,
+    isRunPublished: branchSync.isRunPublished,
+    newestOwnedRun: branchSync.newestOwnedRun,
     runSyncMode: (runId: string): RunSyncMode | null => store.run(runId)?.syncMode ?? null,
     listWorkItemRuns: branchSync.listWorkItemRuns,
     issueRows(requester: Requester, connectionId: string): (row: IssueRowDto) => IssueRowDto {
@@ -420,8 +418,6 @@ export function createRuns(deps: CreateRunsDeps) {
       };
     },
     operation: reads.operation,
-    activeSessions: reads.activeSessions,
-    statistics: reads.statistics,
     closeStreams(): void {
       activityBus.closeAllStreams();
     },

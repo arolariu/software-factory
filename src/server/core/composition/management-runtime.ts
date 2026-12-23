@@ -29,7 +29,6 @@ import {
   OwnerAppError,
 } from '../../slices/settings/module.js';
 import { createSkillGenerator, createSkillsModule } from '../../slices/skills/module.js';
-import type { TrialTarget } from '../../slices/tasks/module.js';
 import { ApiFailure } from '../http/problems.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 import {
@@ -67,7 +66,6 @@ export function openManagementRuntime(
   dataDir: string,
   options: ManagementOptions,
   fetcher: typeof fetch = fetch,
-  trialTarget?: TrialTarget,
 ) {
   const origin = managementOrigin(options.publicOrigin);
   const setup = assertManagementData(db);
@@ -152,13 +150,10 @@ export function openManagementRuntime(
           return { assertOwner, skills, agents, servers, plugins, listTools };
         })()
       : undefined;
-    const teamRuns =
-      settings && !trialTarget
-        ? {
-            settings: settings.teamRuns,
-            workspacesRoot: join(dataDir, WORKSPACES_DIRNAME),
-          }
-        : undefined;
+    const teamRuns = settings && {
+      settings: settings.teamRuns,
+      workspacesRoot: join(dataDir, WORKSPACES_DIRNAME),
+    };
     const configured = githubClientId
       ? createConfiguredPortal(
           db,
@@ -167,7 +162,6 @@ export function openManagementRuntime(
           cursorKey,
           fetchWhileOpen,
           inspectCopilot,
-          trialTarget && { approvedTarget: trialTarget },
           teamRuns,
           options.repositoryAutoSync ?? defaultRepositoryAutoSyncPolicy,
           undefined, undefined, options.brainstormWorkerFactory,

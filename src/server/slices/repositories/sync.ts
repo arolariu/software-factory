@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { IssuesSnapshotResponse, type IssueDetailDto, type IssueDetailQueryDto, type IssueQueryDto, type IssueUpdatedDto, type IssuesSnapshotDto, type UpdateIssueDto } from '../../../shared/slices/issues/schemas.js';
-import type { OperationAcceptedDto, OperationView } from '../../../shared/slices/repositories/schemas.js';
+import type { OperationAcceptedDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { PullRequestsResponse, type PullRequestsQueryDto, type PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -52,7 +52,7 @@ export interface RepositoryServiceOptions {
 }
 
 type Source = 'work_items' | 'pull_requests';
-type SourceResults = NonNullable<OperationView['sources']>;
+type SourceResults = NonNullable<OperationDto['sources']>;
 type Snapshot<Row> =
   | {
       freshness: 'unavailable' | 'not_synced' | 'syncing';
@@ -72,7 +72,7 @@ type Job = {
   connection_id: string;
   user_id: string;
   generation: number;
-  state: OperationView['state'];
+  state: OperationDto['state'];
   problem_code: string | null;
   sources: string | null;
   provision_artifact_branch: number;
@@ -255,7 +255,7 @@ export interface RepositoryService {
     id: string,
     options?: { provisionArtifactBranch?: boolean },
   ): OperationAcceptedDto;
-  read(requester: Requester, id: string): OperationView;
+  read(requester: Requester, id: string): OperationDto;
   recoverInterrupted(): void;
   runNextOperation(signal?: AbortSignal): Promise<boolean>;
 }
@@ -423,7 +423,6 @@ export function createRepositoryService({
 
   function save(
     active: RepositoryAccess,
-    requester: Requester,
     kind: Source,
     rows: IssueRow[] | PullRequestRow[],
   ) {
@@ -436,17 +435,6 @@ export function createRepositoryService({
       kind,
     );
     const insert = db.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)');
-    const factoryKeys =
-      kind === 'pull_requests'
-        ? new Set(
-            db
-              .prepare<[string, string], { key: string }>(
-                'SELECT draft_pr_key AS key FROM tasks WHERE requester_id=? AND connection_id=? AND draft_pr_key IS NOT NULL',
-              )
-              .all(requester.id, active.id)
-              .map(({ key }) => key),
-          )
-        : new Set<string>();
     rows.forEach((row, index) => {
       const viewState =
         kind === 'work_items'
@@ -459,7 +447,7 @@ export function createRepositoryService({
         kind,
         viewState,
         index,
-        JSON.stringify(factoryKeys.has(row.key) ? { ...row, origin: 'factory' } : row),
+        JSON.stringify(row),
       );
     });
   }
@@ -580,7 +568,7 @@ export function createRepositoryService({
               fetchedAt: new Date(now()).toISOString(),
             })
           ) {
-            save(active, requester, kind, result.value);
+            save(active, kind, result.value);
             completed++;
             outcomes.push({ name: kind, state: 'updated' });
           } else {
@@ -777,7 +765,7 @@ export function createRepositoryService({
       if (provisionArtifactBranch) automaticJobs.delete(queued.operationId);
       return { operationId: queued.operationId };
     },
-    read(requester: Requester, id: string): OperationView {
+    read(requester: Requester, id: string): OperationDto {
       const job = byJob.get(id);
       if (!job || job.user_id !== requester.id) throw new ApiFailure('NOT_FOUND');
       const { found } = connection(job.connection_id, requester);

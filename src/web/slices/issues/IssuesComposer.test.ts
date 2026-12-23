@@ -509,8 +509,11 @@ it.each(['upload', 'recheck', 'cancel', 'receipt', 'result', 'failed recovery'] 
   });
   await uploadScreenshot();
   if (phase !== 'upload' && phase !== 'result') {
+    const recover = button(phase === 'cancel' ? 'Cancel screenshot upload' : 'Recheck screenshot');
+    // The upload asks for its own token first, so hold tokens only once it has finished.
+    await expect.element(recover).toBeEnabled();
     delay = phase === 'recheck';
-    await button(phase === 'cancel' ? 'Cancel screenshot upload' : 'Recheck screenshot').click();
+    await recover.click();
   }
   await started.promise;
   const prior = [...seen];

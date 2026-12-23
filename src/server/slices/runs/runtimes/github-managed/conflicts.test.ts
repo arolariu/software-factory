@@ -1,13 +1,12 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
+import { RECONCILE_DELAY_MS, RUN_LIMITS } from '../../constants.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
-import { runLimits } from '../../types.js';
-import { reconcileDelayMs } from '../../effects-runner.js';
 import { enterConflictStage, githubConflicts } from './conflicts.js';
 import * as ghInstructions from './instructions.js';
 import { githubWatch } from './pull.js';
@@ -82,8 +81,8 @@ it('skips a clean pull request and reaches merge without changing its head', asy
   expect(pull.headSha).toBe(originalHead);
   expect(pull.draft).toBe(true);
   expect(store.conflictStage(run.id)).toMatchObject({
-    outcome: 'skipped', attempts: 0, maxAttempts: runLimits.maxConflictAttempts, expectedHeadSha: originalHead,
-    deadlineAt: 1_000_000 + runLimits.conflictStageMs, problemCode: null,
+    outcome: 'skipped', attempts: 0, maxAttempts: RUN_LIMITS.maxConflictAttempts, expectedHeadSha: originalHead,
+    deadlineAt: 1_000_000 + RUN_LIMITS.conflictStageMs, problemCode: null,
   });
   expect(store.activity(run.id, 10).map(({ label }) => label))
     .toContain('Conflict resolution skipped: no merge conflicts');
@@ -550,7 +549,7 @@ it('retries failed resolver sessions up to the copied attempt limit', async () =
   const { clock, store, run, ports, pull, ctx } = fixture(true);
   Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
   await githubConflicts(ctx());
-  for (let attempt = 1; attempt <= runLimits.maxConflictAttempts; attempt += 1) {
+  for (let attempt = 1; attempt <= RUN_LIMITS.maxConflictAttempts; attempt += 1) {
     if (attempt > 1) await githubConflicts(ctx());
     clock.now += 1_000;
     ports.copilot.newTask(pull.number, 'failed');
@@ -559,7 +558,7 @@ it('retries failed resolver sessions up to the copied attempt limit', async () =
   }
 
   expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
-  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', attempts: runLimits.maxConflictAttempts });
+  expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', attempts: RUN_LIMITS.maxConflictAttempts });
   expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(3);
   expect(store.activity(run.id, 50).map(({ label }) => label)).toContain('Conflict resolver session failed');
 });
@@ -627,7 +626,7 @@ it('retries a lost resolver request by reconciling its marker without duplicatin
   await githubConflicts(ctx());
   expect(ports.state.comments).toHaveLength(1);
 
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await runner.settle(ctx());
   await githubConflicts(ctx());
 
@@ -754,7 +753,7 @@ it('manual recheck validates a max-attempt clean head without posting a fourth r
   const { store, run, ports, pull, ctx } = fixture(true);
   store.startConflictStage(run.id, pull.headSha);
   store.updateConflictStage(run.id, {
-    outcome: 'running', attempts: runLimits.maxConflictAttempts, expectedBaseSha: null, manualRecheck: true,
+    outcome: 'running', attempts: RUN_LIMITS.maxConflictAttempts, expectedBaseSha: null, manualRecheck: true,
   });
   store.transition(run.id, ['working'], 'resolving_conflicts');
 
@@ -762,7 +761,7 @@ it('manual recheck validates a max-attempt clean head without posting a fourth r
 
   expect(store.run(run.id)?.state).toBe('ready_for_review');
   expect(store.conflictStage(run.id)).toMatchObject({
-    outcome: 'resolved', attempts: runLimits.maxConflictAttempts, expectedBaseSha: fakeBaseMainSha,
+    outcome: 'resolved', attempts: RUN_LIMITS.maxConflictAttempts, expectedBaseSha: fakeBaseMainSha,
   });
   expect(ports.state.comments).toHaveLength(0);
 });
@@ -1352,7 +1351,7 @@ it('skips a clean initial pull request when its target or head repository has ch
 it('keeps a prepared final attempt while another Copilot session holds the pull request', async () => {
   const { store, run, ports, pull, ctx } = fixture(true);
   store.startConflictStage(run.id, pull.headSha);
-  store.updateConflictStage(run.id, { outcome: 'running', attempts: runLimits.maxConflictAttempts - 1 });
+  store.updateConflictStage(run.id, { outcome: 'running', attempts: RUN_LIMITS.maxConflictAttempts - 1 });
   store.transition(run.id, ['working'], 'resolving_conflicts');
   Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
   const other = ports.copilot.newTask(pull.number, 'in_progress');
@@ -1362,7 +1361,7 @@ it('keeps a prepared final attempt while another Copilot session holds the pull 
 
   expect(store.run(run.id)?.state).toBe('resolving_conflicts');
   expect(store.conflictStage(run.id)).toMatchObject({
-    outcome: 'running', attempts: runLimits.maxConflictAttempts, expectedBaseSha: fakeBaseMainSha,
+    outcome: 'running', attempts: RUN_LIMITS.maxConflictAttempts, expectedBaseSha: fakeBaseMainSha,
   });
   expect(ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(0);
 
@@ -2119,7 +2118,7 @@ it('covers requestResolution limits, timeouts, closed live pull, missing live ba
     Object.assign(world.pull, { mergeable: false, mergeableState: 'dirty' });
     world.store.startConflictStage(world.run.id, world.pull.headSha);
     world.store.updateConflictStage(world.run.id, {
-      attempts: runLimits.maxConflictAttempts, expectedBaseSha: null,
+      attempts: RUN_LIMITS.maxConflictAttempts, expectedBaseSha: null,
     });
     await githubConflicts(world.ctx());
     expect(world.store.run(world.run.id)).toMatchObject({ attentionCode: 'CONFLICT_RESOLUTION_FAILED' });
@@ -2325,7 +2324,7 @@ it('passes customInstructions, dynamic keepDraft, attempt/maxAttempts, and safe 
   const body = ports.state.comments.at(-1)?.body ?? '';
   expect(body).toContain('<untrusted-data source="owner-instructions">');
   expect(body).toContain(customInstructions);
-  expect(body).toContain(`Attempt: 2 of ${runLimits.maxConflictAttempts}`);
+  expect(body).toContain(`Attempt: 2 of ${RUN_LIMITS.maxConflictAttempts}`);
   expect(body).toContain('Previous attempt failed: `CONFLICT_MARKERS_PRESENT`:');
   expect(body).not.toContain('HOSTILE_MARKER_TEXT');
   expect(body).not.toContain('@evil');
@@ -2372,7 +2371,7 @@ it('prepares attempt 1 when a PR becomes conflicted after clean revalidation wit
     expect(store.conflictAttempts(run.id)).toEqual([expect.objectContaining({ attempt: 1, state: 'running' })]);
     const body = ports.state.comments.at(-1)?.body ?? '';
     expect(body).toContain('Resolve the merge conflict');
-    expect(body).toContain(`Attempt: 1 of ${runLimits.maxConflictAttempts}`);
+    expect(body).toContain(`Attempt: 1 of ${RUN_LIMITS.maxConflictAttempts}`);
   }
 
   // 2. Clean revalidation finishes with attempts === 0 and expectedBaseSha set, then githubWatch re-enters resolving_conflicts.
@@ -2403,7 +2402,7 @@ it('prepares attempt 1 when a PR becomes conflicted after clean revalidation wit
     expect(store.conflictAttempts(run.id)).toEqual([expect.objectContaining({ attempt: 1, state: 'running' })]);
     const body = ports.state.comments.at(-1)?.body ?? '';
     expect(body).toContain('Resolve the merge conflict');
-    expect(body).toContain(`Attempt: 1 of ${runLimits.maxConflictAttempts}`);
+    expect(body).toContain(`Attempt: 1 of ${RUN_LIMITS.maxConflictAttempts}`);
   }
 
   // enterConflictStage with clean PR + manualRecheck + attempts > 0 hits validateClean and awaiting_approval check hold.

@@ -12,7 +12,7 @@ import {
 import { recordSafeFailure } from './errors.js';
 import {
   domainOperation,
-  domainOperations,
+  DOMAIN_OPERATIONS,
   domainSyncOperation,
   markActiveDomainFailure,
   observeLocalSessions,
@@ -398,29 +398,29 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
   const stopSched = observeScheduler(() => ({ queued: 1, inFlight: 1 }));
   const stopSched2 = observeScheduler(() => ({ queued: 2, inFlight: 0 }));
   try {
-    expect(domainOperations).toContain('artifact_branch.cas');
-    expect(domainOperations).toContain('effect.reserve');
-    expect(domainOperations).toContain('effect.perform');
-    expect(domainOperations).toContain('effect.confirm');
-    expect(domainOperations).toContain('job.tick');
-    expect(domainOperations).toContain('job.draft_publish');
-    expect(domainOperations).toContain('job.sync');
-    expect(domainOperations).toContain('capability.operation');
-    expect(domainOperations).toContain('mcp.list_tools');
-    expect(domainOperations).toContain('capability.ai_generate');
-    expect(domainOperations).toContain('auth.oauth');
-    expect(domainOperations).toContain('auth.device_flow');
-    expect(domainOperations).toContain('copilot.catalog');
-    expect(domainOperations).toContain('work_item.draft');
-    expect(domainOperations).toContain('work_item.draft_field');
-    expect(domainOperations).toContain('repo.sync');
-    expect(domainOperations).toContain('repo.access_check');
-    expect(domainOperations).toContain('metadata.sync');
-    expect(domainOperations).toContain('attachment.upload');
-    expect(domainOperations).toContain('attachment.recheck');
-    expect(domainOperations).toContain('desktop.sidecar.ipc');
+    expect(DOMAIN_OPERATIONS).toContain('artifact_branch.cas');
+    expect(DOMAIN_OPERATIONS).toContain('effect.reserve');
+    expect(DOMAIN_OPERATIONS).toContain('effect.perform');
+    expect(DOMAIN_OPERATIONS).toContain('effect.confirm');
+    expect(DOMAIN_OPERATIONS).toContain('job.tick');
+    expect(DOMAIN_OPERATIONS).toContain('job.draft_publish');
+    expect(DOMAIN_OPERATIONS).toContain('job.sync');
+    expect(DOMAIN_OPERATIONS).toContain('capability.operation');
+    expect(DOMAIN_OPERATIONS).toContain('mcp.list_tools');
+    expect(DOMAIN_OPERATIONS).toContain('capability.ai_generate');
+    expect(DOMAIN_OPERATIONS).toContain('auth.oauth');
+    expect(DOMAIN_OPERATIONS).toContain('auth.device_flow');
+    expect(DOMAIN_OPERATIONS).toContain('copilot.catalog');
+    expect(DOMAIN_OPERATIONS).toContain('work_item.draft');
+    expect(DOMAIN_OPERATIONS).toContain('work_item.draft_field');
+    expect(DOMAIN_OPERATIONS).toContain('repo.sync');
+    expect(DOMAIN_OPERATIONS).toContain('repo.access_check');
+    expect(DOMAIN_OPERATIONS).toContain('metadata.sync');
+    expect(DOMAIN_OPERATIONS).toContain('attachment.upload');
+    expect(DOMAIN_OPERATIONS).toContain('attachment.recheck');
+    expect(DOMAIN_OPERATIONS).toContain('desktop.sidecar.ipc');
 
-    recordEffectOutcome('create_issue', 'needs_recovery');
+    recordEffectOutcome('post_comment', 'needs_recovery');
     recordEffectOutcome('merge_pull', 'abandoned');
     recordActivityEvent('tool', 'info', 'factory_managed');
     recordActivityTierCapped('trace', 'factory_managed');
@@ -510,7 +510,7 @@ it('records normalized SafeErrorInfo from thrown errors instead of opaque DOMAIN
   }
   try {
     await expect(
-      domainOperation('effect.perform', { 'run.id': 'run-err-1', 'effect.kind': 'create_issue' }, async () => {
+      domainOperation('effect.perform', { 'run.id': 'run-err-1', 'effect.kind': 'post_comment' }, async () => {
         throw new CustomDomainError();
       }),
     ).rejects.toThrow(CustomDomainError);
@@ -553,7 +553,7 @@ it('records domainSyncOperation spans, metrics, and logFailure=false error handl
     instrumentations: [],
   });
   try {
-    expect(domainSyncOperation('effect.reserve', { 'run.id': 'run-sync-1', 'effect.kind': 'create_issue' }, () => 42)).toBe(42);
+    expect(domainSyncOperation('effect.reserve', { 'run.id': 'run-sync-1', 'effect.kind': 'post_comment' }, () => 42)).toBe(42);
     expect(() => domainSyncOperation('capability.operation', { 'agent.id': 'agent-1' }, () => {
       throw Object.assign(new Error('secret'), { code: 'INVALID_AGENT' });
     }, false)).toThrow();
@@ -616,7 +616,7 @@ it('marks domain operations as failed when recordSafeFailure is called on the ac
       recordSafeFailure('REPOSITORY_ACCESS_CHECK_FAILED');
       markActiveDomainFailure();
     });
-    domainSyncOperation('effect.reserve', { 'effect.kind': 'create_issue' }, () => {
+    domainSyncOperation('effect.reserve', { 'effect.kind': 'post_comment' }, () => {
       recordSafeFailure('EFFECT_RESERVE_ERROR');
     });
 

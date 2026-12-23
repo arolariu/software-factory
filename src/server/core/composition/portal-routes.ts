@@ -8,7 +8,6 @@ import { registerJobRoutes } from '../../slices/jobs/routes.js';
 import { registerPullRequestRoutes } from '../../slices/pull-requests/routes.js';
 import { registerRepositoryRoutes } from '../../slices/repositories/routes.js';
 import { registerRunRoutes } from '../../slices/runs/routes.js';
-import { registerTaskRoutes } from '../../slices/tasks/routes.js';
 import { createSessionGuards } from '../http/guards.js';
 import { ApiFailure } from '../http/problems.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../http/sse-registry.js';
@@ -19,7 +18,7 @@ export { logDraftFailure };
 
 /**
  * Registers all portal slice HTTP routes (`identity`, `artifacts`, `repositories`, `pull-requests`,
- * `issues`, `tasks`, `runs`, `insights`, `jobs`) directly onto `app` with shared session/CSRF guards
+ * `issues`, `runs`, `insights`, `jobs`) directly onto `app` with shared session/CSRF guards
  * and `preClose` SSE stream draining.
  */
 export function registerPortalRoutes(
@@ -71,10 +70,6 @@ export function registerPortalRoutes(
     issues: options?.slices.issues,
     guards, sseRegistry,
     publicOrigin: options?.publicOrigin,
-  });
-  registerTaskRoutes(app, {
-    tasks: options?.slices.tasks,
-    guards,
   });
   registerRunRoutes(app, {
     runs: () => requireSlices().runs,

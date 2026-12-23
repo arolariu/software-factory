@@ -3,7 +3,7 @@ import { proceed, refusal } from '../../effects-runner.js';
 import { isCopilotLogin, linkEvidence } from '../../evidence.js';
 import type { Phase, PhaseContext } from '../../phase.js';
 import { verifiedSessionUrl } from '../../session-url.js';
-import type { EffectKind, Plan, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
+import type { EffectKind, Plan, PullInfo, RunAttentionCode, RunRecord, RunState, SessionRecord } from '../../types.js';
 import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
 import { classifyChanges, documentPaths, readPlan } from './documents.js';
 import { renderGitHubInstruction, type GitHubInstructionSpec } from './instructions.js';
@@ -22,14 +22,14 @@ const instructionTooLarge = 'Planning instructions exceed the size limit.';
 const plannerRows = ({ run, store }: PhaseContext) => store.sessions(run.id).filter(({ role }) => role === 'planner').length;
 
 // Holds the run on the requester. A run already held for the same reason stays as it is: no transition, no activity row.
-function hold(ctx: PhaseContext, code: string, note: string | null): void {
+function hold(ctx: PhaseContext, code: RunAttentionCode, note: string | null): void {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   if (run.state === 'needs_attention' && run.attentionCode === code && run.attentionNote === note) return;
   ctx.store.transition(run.id, planningStates, 'needs_attention', { attentionCode: code, attentionNote: note });
 }
 
 // Ends the planner's request: its row is retired in the same step as the run is held.
-function giveUp(ctx: PhaseContext, row: SessionRecord, code: string, note: string | null, observedFailure = false): void {
+function giveUp(ctx: PhaseContext, row: SessionRecord, code: RunAttentionCode, note: string | null, observedFailure = false): void {
   ctx.store.atomic(() => {
     retire(ctx, row, observedFailure ? 'failure' : undefined);
     hold(ctx, code, note);

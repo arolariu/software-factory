@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import { costBuckets } from '../../../../shared/slices/insights/analytics.js';
+import { COST_BUCKETS } from '../../../../shared/slices/insights/constants.js';
 import TooltipHost from '../../../shell/ui/TooltipHost.svelte';
 import InsightsAnalytics from './InsightsAnalytics.svelte';
 import type { InsightsFilter, InsightsSummary } from '../model.js';
@@ -55,7 +55,7 @@ const summary: InsightsSummary = {
     { model: 'Unknown', stage: 'review', ...aggregate, runs: 1, measuredRuns: 0, credits: null,
       averageCreditsPerRun: null, premiumRequests: null },
   ],
-  costBuckets: costBuckets.map((bucket, index) => ({
+  costBuckets: COST_BUCKETS.map((bucket, index) => ({
     ...bucket,
     runs: index === 0 ? 2 : index === 1 ? 1 : 0,
     credits: index === 0 ? 5.5 : index === 1 ? 100.25 : 0,
@@ -418,7 +418,7 @@ it('keeps wholly unmeasured usage explicit and chart-safe', async () => {
     modelStages: [{ model: 'Unknown', stage: 'unknown', ...aggregate, measuredRuns: 0, sessions: 2,
       credits: null, averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 2,
       unmeasuredSessions: 2 }],
-    costBuckets: costBuckets.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as InsightsSummary['costBuckets'],
+    costBuckets: COST_BUCKETS.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as InsightsSummary['costBuckets'],
     timeline: [],
     distribution: { medianCredits: null, p90Credits: null, runPoints: [] },
     topRuns: [],

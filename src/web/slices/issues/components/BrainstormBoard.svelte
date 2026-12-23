@@ -47,7 +47,7 @@
   const progress = $derived(board.progress);
   const failed = $derived(progress?.steps.filter(s => s.status === 'failed') ?? []);
   const targetVersion = $derived((board.current?.version ?? 0) + 1);
-  const recoveryLabel = $derived(board.recovery === 'review_saved' ? 'Review saved proposals' :
+  const recoveryLabel = $derived(board.recovery === 'review_saved' && progress?.stage === 'verdict' ? 'Review saved proposals' :
     progress?.stage === 'draft' ? 'Retry drafting' : failed.length > 1 ? `Retry ${failed.length} failed agents` :
       failed.length === 1 ? 'Retry this agent' : 'Review remaining steps');
   const active = $derived(board.state === 'discussing');
@@ -57,9 +57,6 @@
   const recoveryProblem = $derived(board.problem === 'BRAINSTORM_CHANGED'
     ? 'The discussion or repository context changed. Review the new turn estimate before confirming.'
     : board.problem && boardProblem(board.problem));
-  const incompleteLegacy = $derived(paused && board.decisionBasis === 'draft' && !progress && !board.recovery &&
-    board.round > 0 && board.problem !== 'BRAINSTORM_CONTEXT_FULL' &&
-    !board.posts.some(post => post.round === board.round && post.kind === 'revision'));
   const writing = $derived(!tab && (active || paused || (ready && (refining || !!text.trim()))));
   const approved = $derived(board.votes.filter(vote => vote.verdict === 'agree').length);
   const verdicts = $derived(new Map(board.votes.map(vote => [vote.peer, vote.verdict])));
@@ -250,12 +247,12 @@
       {#if progress.corrections}<span>{`Corrections ${progress.corrections}/${BRAINSTORM_CORRECTIONS}`}</span>{/if}
     </div>
   {/if}
-  {#if paused && board.recovery}
+  {#if paused && board.recovery && progress}
     <div class="recovery">
       <p role="alert">
         {#if board.recovery === 'review_saved'}
-          {`${board.roster.length} proposals saved.`} The earlier repository context cannot be verified. No idea verdicts were recorded.
-        {:else if progress?.stage === 'draft'}
+          {`${progress.proposals} of ${board.roster.length} proposals saved.`} The earlier repository context cannot be verified. No idea verdicts were recorded.
+        {:else if progress.stage === 'draft'}
           {#if board.problem === 'DRAFT_INVALID_RESPONSE'}The writer could not produce a valid work item within the automatic correction limit.
           {:else if board.problem === 'DRAFT_TIMEOUT'}Writing timed out.
           {:else if recoveryProblem}{recoveryProblem}
@@ -264,7 +261,7 @@
           {`${progress.verdicts} idea verdicts saved.`}
         {:else}
           {#if board.problem === 'DRAFT_INVALID_RESPONSE'}
-            {progress?.stage === 'verdict' ? 'Idea verdicts' : 'Proposals'} incomplete after automatic correction. Valid replies are saved.
+            {progress.stage === 'verdict' ? 'Idea verdicts' : 'Proposals'} incomplete after automatic correction. Valid replies are saved.
           {:else if board.problem === 'DRAFT_TIMEOUT'}An agent timed out. Valid replies are saved.
           {:else}{recoveryProblem || 'Discussion paused.'}{/if}
           {#if failed.length}Incomplete: {failed.map(s => `Agent ${s.peer}`).join(', ')}.{/if}
@@ -290,11 +287,6 @@
       {/if}
       {#if recoveryError}<p role="alert">{recoveryError}</p>{/if}
     </div>
-  {:else if incompleteLegacy}
-    <p class="notice" role="alert">
-      {#if board.problem}{boardProblem(board.problem)} {/if}
-      The factory couldn't verify one proposal per agent for the current guidance. Choose Continue one round to collect fresh proposals.
-    </p>
   {:else if board.problem}
     <p class="notice" role="alert">{boardProblem(board.problem, ready && !local ? 'github-publication' : undefined)}</p>
   {:else if paused}

@@ -1251,6 +1251,226 @@ it.each([
   }
 });
 
+it('keeps the exact start while access is rechecked during its reply and a later retry', async () => {
+  const session = reactiveComposerState({ version: 0 });
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const receipt = Promise.withResolvers<Response>(), csrf = Promise.withResolvers<Response>();
+  const recheck = Promise.withResolvers<Response>();
+  const starts: string[] = [];
+  let reads = 0, tokens = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return ++reads === 2 ? recheck.promise : Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: 'Discussion' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return ++tokens === 2 ? csrf.promise : Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? receipt.promise : starts.length === 2
+        ? Response.json({ code: 'CSRF_INVALID' }, { status: 403 })
+        : Response.json({ runId: 'confirmed', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({
+    get accessVersion() { return session.version; },
+  }) });
+  const title = page.getByRole('button', { name: row.title });
+  const retry = page.getByRole('button', { name: 'Retry start', exact: true });
+  const hint = page.getByText(/Switch every worktree away from the artifact branch/);
+  await title.click();
+  await page.getByRole('button', { name: 'Configure run' }).click();
+  await page.getByLabelText('Planner model').selectOptions('claude-sonnet-4');
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await expect.poll(() => starts.length).toBe(1);
+  session.version++;
+  await expect.poll(() => reads).toBe(2);
+  receipt.resolve(Response.json({ code: 'LOCAL_GIT_CHECKED_OUT' }, { status: 409, headers: { 'X-Effect-State': 'uncertain' } }));
+  recheck.resolve(Response.json({ items: connections }));
+  await title.click();
+  await expect.element(hint).toBeVisible();
+  await retry.click();
+  await expect.poll(() => tokens).toBe(2);
+  session.version++;
+  await expect.poll(() => reads).toBe(3);
+  csrf.resolve(Response.json({ csrfToken: 'ok' }));
+  await title.click();
+  await expect.element(retry).toBeEnabled();
+  expect(starts).toHaveLength(1);
+  await retry.click();
+  await expect.poll(() => starts.length).toBe(2);
+  await expect.element(hint).toBeVisible();
+  await retry.click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/confirmed');
+  expect(JSON.parse(starts[0]!)).toMatchObject({ workItemKey: '42', planner: { model: 'claude-sonnet-4' } });
+  expect(starts).toEqual([starts[0], starts[0], starts[0]]);
+});
+
+it('requires a new runtime choice after reopening an issue whose Reload options lost verification', async () => {
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  let offers = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: 'Discussion' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.includes('/run-options')) return ++offers === 2
+      ? Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 }) : Response.json(runOptions);
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const title = page.getByRole('button', { name: row.title });
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  await title.click();
+  await expect.element(start).toBeEnabled();
+  await page.getByRole('button', { name: 'Reload options' }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified/);
+  await title.click();
+  await title.click();
+  await expect.element(page.getByText('Discussion', { exact: true })).toBeVisible();
+  expect(start.query()).toBeNull();
+  await page.getByRole('button', { name: 'Check repository access' }).click();
+  await expect.element(start).toBeDisabled();
+  await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).not.toBeChecked();
+});
+
+it.each(['connection store', 'shell access'])('ignores the receipt of a dispatched start after its %s retires', async (retired) => {
+  const session = reactiveComposerState({ access: 'checked' });
+  const drafts = createDrafts();
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const accepted = Response.json({ runId: 'retired-run', state: 'planning' }, { status: 202 });
+  const receipt = Promise.withResolvers<Response>();
+  const refreshSummary = vi.fn();
+  let posts = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') { posts++; return receipt.promise; }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({
+    drafts, refreshSummary,
+    get connections() {
+      return [{ ...connections[0]!, provider: 'github', state: 'connected', access: session.access } as const];
+    },
+  }) });
+  await page.getByRole('button', { name: row.title }).click();
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await expect.poll(() => posts).toBe(1);
+  if (retired === 'connection store') drafts.retireConnection('c1');
+  else session.access = 'unchecked';
+  receipt.resolve(accepted);
+  await expect.element(page.getByRole('button', { name: 'Starting run...' })).not.toBeInTheDocument();
+  expect(accepted.bodyUsed).toBe(true);
+  expect(page.getByRole('link', { name: 'Run in flight' }).query()).toBeNull();
+  expect(target.textContent).not.toMatch(/Open started run|Retry start/);
+  expect(refreshSummary).not.toHaveBeenCalled();
+});
+
+it('keeps an unanswered start retryable after Sync already shows its run', async () => {
+  const receipt = Promise.withResolvers<Response>();
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const started = { ...row, run: { runId: 'started', relation: 'parent' } };
+  const starts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [starts.length ? started : row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: starts.length ? started : row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync' }, { status: 202 });
+    if (url.endsWith('/operations/sync')) return Response.json({ state: 'completed', problemCode: null });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? receipt.promise : Response.json({ runId: 'started', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const title = page.getByRole('button', { name: row.title });
+  await title.click();
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await expect.poll(() => starts.length).toBe(1);
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(page.getByRole('link', { name: 'Run in flight' })).toHaveAttribute('href', '/runs/started');
+  await title.click();
+  await expect.element(page.getByRole('button', { name: 'Starting run...' })).toBeDisabled();
+  receipt.resolve(new Response(null, { status: 500 }));
+  await page.getByRole('button', { name: 'Retry start', exact: true }).click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/started');
+  expect(starts).toEqual([starts[0], starts[0]]);
+});
+
+it.each([
+  { timing: 'before Load more', expected: null },
+  { timing: 'while the later page loads', expected: 'started' },
+])('reconciles a receipt arriving $timing for an issue beyond the refreshed pages', async ({ timing, expected }) => {
+  const receipt = Promise.withResolvers<Response>(), laterPage = Promise.withResolvers<Response>();
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const showToast = vi.fn();
+  let laterReads = 0, refreshes = 0, starts = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) {
+      const n = Number(new URL(url, location.href).searchParams.get('cursor') ?? 1);
+      if (n === 1) refreshes++;
+      if (n < 11) return Response.json({
+        freshness: 'current', items: [{ ...row, key: String(n), title: `Issue ${n}` }], nextCursor: String(n + 1),
+      });
+      return ++laterReads === 1 ? Response.json({ freshness: 'current', items: [row], nextCursor: null }) : laterPage.promise;
+    }
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: 'Discussion' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync' }, { status: 202 });
+    if (url.endsWith('/operations/sync')) return Response.json({ state: 'completed', problemCode: null });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      return ++starts === 1 ? receipt.promise : Response.json({ runId: 'next', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ showToast }) });
+  const title = page.getByRole('button', { name: row.title });
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  const link = page.getByRole('link', { name: 'Run in flight' });
+  const loadMore = page.getByRole('button', { name: 'Load more', exact: true });
+  async function confirm() {
+    receipt.resolve(Response.json({ runId: 'started', state: 'planning' }, { status: 202 }));
+    await expect.poll(() => showToast.mock.calls.length).toBe(1);
+  }
+  await loadMore.click();
+  await title.click();
+  await start.click();
+  await expect.poll(() => starts).toBe(1);
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.poll(() => refreshes).toBe(2);
+  await expect.element(title).not.toBeInTheDocument();
+  if (timing === 'before Load more') await confirm();
+  await loadMore.click();
+  await expect.poll(() => laterReads).toBe(2);
+  if (timing === 'while the later page loads') await confirm();
+  laterPage.resolve(Response.json({ freshness: 'current', items: [row], nextCursor: null }));
+  await expect.element(title).toBeVisible();
+  expect(link.query()?.getAttribute('href') ?? null).toBe(expected && `/runs/${expected}`);
+  await title.click();
+  await expect.element(page.getByText('Discussion', { exact: true })).toBeVisible();
+  if (!expected) await start.click();
+  await expect.element(link).toHaveAttribute('href', `/runs/${expected ?? 'next'}`);
+  expect(starts).toBe(expected ? 1 : 2);
+});
+
 it.each([
   ['default', 'enabled'], ['custom', 'enabled'], ['custom', 'disabled'], ['custom', 'failed'], ['custom', 'expired'],
 ] as const)('does not dispatch a %s publication start without issue eligibility when options are %s', async (kind, offer) => {
@@ -1771,7 +1991,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await vi.waitFor(() => expect(connectionReads).toBeGreaterThan(readsBeforeNoop));
   expect(checkAccess).toHaveBeenCalledWith('c3');
 
-  // Expand launchable issue and start a run via RunLaunch onStarted callback
+  // Expand launchable issue and start a run via RunLaunch
   await page.getByRole('button', { name: 'Launchable issue' }).click();
   await page.getByRole('button', { name: 'Start run', exact: true }).click();
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toBeVisible();
@@ -2310,6 +2530,95 @@ it('distinguishes long mirrored attempts and restores focus from the issue stop 
     history.replaceState(null, '', previous);
     await page.viewport(1280, 720);
   }
+});
+
+it.each([
+  ['a checkpoint conflict after commit', () => Response.json({ code: 'RUN_STATE_CHANGED' }, {
+    status: 409, headers: { 'X-Effect-State': 'uncertain' },
+  })],
+  ['a timeout', () => Response.json({ code: 'TIMEOUT' }, { status: 408 })],
+  ['a response with no readable refusal code', () => new Response(null, { status: 409 })],
+  ['rate limiting', () => Response.json({ code: 'RATE_LIMITED' }, { status: 429 })],
+  ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
+  ['a receipt without a run ID', () => Response.json({ state: 'planning' }, { status: 202 })],
+])('retries a start from an issue with the same request after %s', async (_outcome, unconfirmed) => {
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const starts: string[] = [];
+  const showToast = vi.fn();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? unconfirmed() : Response.json({ runId: 'run-3', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ showToast }) });
+  await page.getByRole('button', { name: row.title }).click();
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await expect.element(page.getByText(/Start wasn't confirmed\. Retrying uses the same request\./)).toBeVisible();
+  expect(page.getByRole('button', { name: 'Start run', exact: true }).query()).toBeNull();
+  expect(showToast).not.toHaveBeenCalled();
+  await page.getByRole('button', { name: 'Retry start' }).click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-3');
+  expect(starts).toHaveLength(2);
+  expect(starts[1]).toBe(starts[0]);
+});
+
+it('traces a start from an issue and its POST as one action, and its toast opens the exact run', async () => {
+  const row = { ...sampleIssue, title: 'Secret internal title should not leak', run: null, launch: { available: true } };
+  const records: BrowserIngestRecord[] = [];
+  let traceparent: string | null = null;
+  const showToast = vi.fn(), navigate = vi.fn();
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/telemetry/config') return Response.json({
+      enabled: true, serviceName: 'software-factory-web', serviceVersion: '0.1.0', deploymentEnvironment: 'test',
+      samplingRatio: 1, ingestPath: '/api/telemetry/ingest', flushIntervalMs: 60_000,
+    });
+    if (url === '/api/telemetry/ingest') {
+      records.push(...(JSON.parse(String(init?.body)) as { records: BrowserIngestRecord[] }).records);
+      return new Response(null, { status: 204 });
+    }
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      traceparent = new Headers(init.headers).get('traceparent');
+      return Response.json({ runId: 'run:42', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const telemetry = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+  await telemetry.ready;
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ showToast, navigate }) });
+  await page.getByRole('button', { name: row.title }).click();
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await vi.waitFor(() => expect(showToast).toHaveBeenCalledExactlyOnceWith(`Run started · #42 ${row.title}`, expect.any(Function)));
+  showToast.mock.calls[0]![1]();
+  expect(navigate).toHaveBeenCalledExactlyOnceWith('/runs/run%3A42');
+
+  await telemetry.flush();
+  const traces = records.filter((record) => record.signal === 'trace');
+  const action = traces.find(({ name }) => name === 'ui.action.run.launch')!;
+  expect(action.attrs).toMatchObject({ 'connection.id': 'c1', 'run.mode': runOptions.defaults.workMode });
+  expect(traceparent).toMatch(new RegExp(`^00-${action.traceId}-[0-9a-f]{16}-01$`));
+  expect(traces).toContainEqual(expect.objectContaining({
+    name: 'ui.http.request', traceId: action.traceId, parentSpanId: action.spanId,
+    attrs: expect.objectContaining({ 'http.request.method': 'POST', 'http.route': '/api/connections/:id/runs' }),
+  }));
+  expect(records.filter((record) => record.signal === 'metric' && record.name === 'ui.actions.count')).toHaveLength(1);
+  expect(JSON.stringify(records)).not.toContain(row.title);
 });
 
 it('propagates ui.action.run.launch traceparent across await readRunOptions on pending-start retry', async () => {

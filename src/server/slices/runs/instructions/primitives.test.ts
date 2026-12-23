@@ -3,7 +3,7 @@ import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
 import {
   escapeJsonUntrusted, extractMarkdownHeadings, fenceUntrusted, findingSchema, formatTypeBoxDiagnostics,
-  hasNonEmptyFencedBlock, hasVisibleMarkdownProse, isSafeRepoRelativePath, lastJsonBlock, neutralizeGitHubText, nonBlankString,
+  hasNonEmptyFencedBlock, hasVisibleMarkdownProse, isSafeRepoRelativePath, neutralizeGitHubText, nonBlankString,
   pieceIdSchema, repoRelativePathSchema, severitySchema, shaSchema, trailingJsonBlock,
 } from './primitives.js';
 
@@ -190,21 +190,22 @@ describe('instruction primitives', () => {
   });
 
   it('extracts the last top-level closed json fence and ignores nested json examples inside outer fences', () => {
-    expect(lastJsonBlock('a\n```json\n{"a":1}\n```\nb\n```json\n{"b":2}\n```')).toEqual({
+    expect(trailingJsonBlock('a\n```json\n{"a":1}\n```\nb\n```json\n{"b":2}\n```')).toMatchObject({
       before: 'a\n```json\n{"a":1}\n```\nb\n',
       json: '{"b":2}',
     });
-    expect(lastJsonBlock('```json\n{"a":1}')).toBeNull();
-    expect(lastJsonBlock('````markdown\n```json\n{"example":true}\n```\n````')).toBeNull();
-    expect(lastJsonBlock('~~~~markdown\n```json\n{"example":true}\n```\n~~~~')).toBeNull();
+    expect(trailingJsonBlock('Draft\r\n  ```json  \r\n{"a":1}\r\n  ```\r\nDone.')).toMatchObject({ before: 'Draft\r\n', json: '{"a":1}' });
+    expect(trailingJsonBlock('```json\n{"a":1}')).toBeNull();
+    expect(trailingJsonBlock('````markdown\n```json\n{"example":true}\n```\n````')).toBeNull();
+    expect(trailingJsonBlock('~~~~markdown\n```json\n{"example":true}\n```\n~~~~')).toBeNull();
     expect(
-      lastJsonBlock('Real:\n```json\n{"real":1}\n```\nExample:\n````markdown\n```json\n{"fake":2}\n```\n````\n'),
-    ).toEqual({
+      trailingJsonBlock('Real:\n```json\n{"real":1}\n```\nExample:\n````markdown\n```json\n{"fake":2}\n```\n````\n'),
+    ).toMatchObject({
       before: 'Real:\n',
       json: '{"real":1}',
     });
-    expect(lastJsonBlock('    ```json\n    {"indented":true}\n    ```')).toBeNull();
-    expect(lastJsonBlock('no json block here')).toBeNull();
+    expect(trailingJsonBlock('    ```json\n    {"indented":true}\n    ```')).toBeNull();
+    expect(trailingJsonBlock('no json block here')).toBeNull();
     const trailing = trailingJsonBlock('Lead\n```json\n{"ok":true}\n```\nTrailing prose');
     expect(trailing).toEqual({
       before: 'Lead\n',
@@ -250,7 +251,7 @@ describe('instruction primitives', () => {
 
     expect(extractMarkdownHeadings(hidden, 2)).toEqual(['Real Heading']);
     expect(hasNonEmptyFencedBlock(hidden, 'mermaid')).toBe(false);
-    expect(lastJsonBlock(hidden)).toBeNull();
+    expect(trailingJsonBlock(hidden)).toBeNull();
 
     expect(hasVisibleMarkdownProse('<!-- only a comment -->\n\n')).toBe(false);
     expect(hasVisibleMarkdownProse('<!--\nmulti-line\n-->\n<div>\nhidden\n</div>')).toBe(false);
@@ -299,7 +300,7 @@ describe('instruction primitives', () => {
 
     expect(extractMarkdownHeadings(listFenced, 2)).toEqual(['Real After Exit']);
     expect(hasNonEmptyFencedBlock(listFenced, 'mermaid')).toBe(false);
-    expect(lastJsonBlock(listFenced)).toBeNull();
+    expect(trailingJsonBlock(listFenced)).toBeNull();
 
     const quoteExit = ['> ```markdown', '> ## Inside', '## Outside'].join('\n');
     expect(extractMarkdownHeadings(quoteExit, 2)).toEqual(['Outside']);
@@ -326,7 +327,7 @@ describe('instruction primitives', () => {
 
     expect(extractMarkdownHeadings(afterProse, 2)).toEqual(['Visible After', 'Visible After Code Span']);
     expect(hasNonEmptyFencedBlock(afterProse, 'mermaid')).toBe(false);
-    expect(lastJsonBlock(afterProse)).toBeNull();
+    expect(trailingJsonBlock(afterProse)).toBeNull();
   });
 
   it('pairs maximal backtick runs in linear time on adversarial unmatched runs with inline comments', () => {

@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { ANALYTICS_TIME_WINDOWS, COST_BUCKETS } from './constants.js';
 import {
   analyticsTimeWindowLabel,
-  analyticsTimeWindows,
   costBucketFor,
-  costBuckets,
   insightsTimeBucketIndex,
   insightsTimeBuckets,
   modelProvider,
@@ -18,10 +17,10 @@ describe('analytics definitions', () => {
   });
 
   it('keeps all Overview windows in their existing order', () => {
-    expect(analyticsTimeWindows.map(({ id }) => id)).toEqual([
+    expect(ANALYTICS_TIME_WINDOWS.map(({ id }) => id)).toEqual([
       '1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y',
     ]);
-    expect(analyticsTimeWindows.find(({ id }) => id === '7d')).toMatchObject({
+    expect(ANALYTICS_TIME_WINDOWS.find(({ id }) => id === '7d')).toMatchObject({
       label: 'Last 7 days',
       windowMs: 7 * 86_400_000,
       days: 7,
@@ -44,7 +43,7 @@ describe('analytics definitions', () => {
 
   it('documents contiguous, non-overlapping bucket boundaries', () => {
     expect(
-      costBuckets.map(({ minimumCredits, maximumCreditsExclusive }) => [
+      COST_BUCKETS.map(({ minimumCredits, maximumCreditsExclusive }) => [
         minimumCredits,
         maximumCreditsExclusive,
       ]),
@@ -64,7 +63,7 @@ describe('analytics definitions', () => {
     const now = Date.UTC(2026, 11, 12, 16, 0, 0);
     for (const range of ['1h', '24h', '7d', '30d', '3m', '3y'] as const) {
       const buckets = insightsTimeBuckets(range, now);
-      const spec = analyticsTimeWindows.find((w) => w.id === range)!;
+      const spec = ANALYTICS_TIME_WINDOWS.find((w) => w.id === range)!;
       expect(buckets).toHaveLength(spec.buckets);
       expect(buckets[0]!.startMs).toBe(now - spec.windowMs);
       expect(buckets.at(-1)!.endMs).toBe(now);

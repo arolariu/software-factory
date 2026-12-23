@@ -22,7 +22,7 @@ afterEach(async () => {
 
 const commands: Command[] = [
   { id: 'page:overview', group: 'Pages', label: 'Overview', detail: null, keywords: '', action: { kind: 'navigate', href: '/overview' } },
-  { id: 'page:insights', group: 'Pages', label: 'Insights', detail: null, keywords: 'statistics', action: { kind: 'navigate', href: '/statistics' } },
+  { id: 'page:insights', group: 'Pages', label: 'Insights', detail: null, keywords: 'statistics', action: { kind: 'navigate', href: '/insights' } },
   { id: 'scope:all', group: 'Repositories', label: 'All repositories', detail: 'Current', keywords: '', action: { kind: 'scope', repoId: null } },
   { id: 'connect', group: 'Actions', label: 'Connect a repository', detail: null, keywords: '', action: { kind: 'navigate', href: '/settings' } },
 ];

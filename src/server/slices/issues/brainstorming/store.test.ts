@@ -2,9 +2,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
+import { migrate } from '../../../core/persistence/migrations.js';
 import { openDatabase } from '../../../core/persistence/open.js';
-import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
-import { createBrainstormStore } from './store.js';
+import { openMigratedFileTestDb, openMigratedTestDb, openTestDbAtVersion } from '../../../core/persistence/test-db.test-helper.js';
+import { addOldRound } from './old-round.test-helper.js';
+import { createBrainstormStore, type RoundKey } from './store.js';
 
 const binding = { ownerId: 'owner', connectionId: 'repo', generation: 1, provider: 'github', repositoryId: '123' } as const;
 const input = {
@@ -12,14 +14,15 @@ const input = {
   primary: { model: 'gpt-5' }, secondary: { model: 'claude' },
 } as const;
 const draft = { title: 'Export orders', body: 'All matches', labels: [] };
-const vote = { kind: 'vote', peer: 1, version: 1, verdict: 'agree', explanation: 'Complete.' } as const;
+const vote = { kind: 'verdict', peer: 1, verdict: 'agree', explanation: 'Complete.' } as const;
 
 function setup() {
   const db = openMigratedTestDb();
   onTestFinished(() => { db.close(); });
   const store = createBrainstormStore(db);
   const { id } = store.start(binding, input);
-  return { store, id, read: () => store.read(binding, id) };
+  const propose = (key: RoundKey) => { for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'All pages.' }); };
+  return { store, id, propose, read: () => store.read(binding, id) };
 }
 
 it('preserves formatted JSON in the seed and guidance but rejects nested credentials', () => {
@@ -42,9 +45,9 @@ it('preserves formatted JSON in the seed and guidance but rejects nested credent
 });
 
 it('invalidates votes when guidance arrives, rejects a late ballot and deduplicates commands', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First version' });
+  const { store, id, propose, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
   expect(store.record(key, vote)).toBe(true);
   expect(store.record(key, vote)).toBe(false);
   const command = { action: 'post', text: 'All pages', expectedSequence: read().sequence, requestId: 'steer' } as const;
@@ -55,7 +58,7 @@ it('invalidates votes when guidance arrives, rejects a late ballot and deduplica
   expect(() => store.command(binding, id, { ...command, text: 'Different' })).toThrow('REQUEST_ID_REUSED');
   expect(read().votes).toEqual([]);
   expect(read().posts.at(-1)?.kind).toBe('guidance');
-  expect(store.beginRound(binding, id)).toMatchObject({ round: 2, guidanceSequence: result.sequence });
+  expect(store.beginRound(binding, id, 'context')).toMatchObject({ round: 2, guidanceSequence: result.sequence });
   expect(() => store.read({ ...binding, generation: 2 }, id)).toThrow('NOT_FOUND');
   expect(store.list({ ...binding, ownerId: 'someone' }).items).toHaveLength(0);
 });
@@ -128,47 +131,157 @@ it('prices one fresh correction per retried writer answer without resetting the 
   expect(store.record(key, { ...progress, status: 'correcting' })).toBe(false);
 });
 
-it('offers explicit review of a full legacy proposal set but never treats agreement in text as a verdict', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'Agree on v2' });
-  store.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
-  expect(read()).toMatchObject({ votes: [], current: null, recovery: 'review_saved' });
+type Store = ReturnType<typeof createBrainstormStore>;
+const send = (store: Store, id: string, input: { action: 'archive' | 'resume' | 'continue' } | { action: 'post'; text: string }) =>
+  store.command(binding, id, { ...input, requestId: input.action, expectedSequence: store.read(binding, id).sequence });
+
+function upgraded(peers: readonly number[], { pause = true, then }: { pause?: boolean; then?: (store: Store, id: string) => void } = {}) {
+  const db = openTestDbAtVersion(55);
+  onTestFinished(() => { db.close(); });
+  const before = createBrainstormStore(db);
+  const { id } = before.start(binding, input);
+  addOldRound(db, id, { proposals: peers, state: pause ? 'paused' : 'discussing' });
+  then?.(before, id);
+  migrate(db);
+  const store = createBrainstormStore(db);
+  return { store, id, key: { id, round: 1, guidanceSequence: 1 }, read: () => store.read(binding, id) };
+}
+
+it('keeps saved proposals and asks for a fresh context review after an upgrade, never a plain retry', () => {
+  const { store, id, key, read } = upgraded([1, 2]);
+  const saved = read().posts;
+  expect(read()).toMatchObject({ state: 'paused', votes: [], current: null, recovery: 'review_saved',
+    problem: 'DRAFT_TIMEOUT', progress: { stage: 'verdict', proposals: 2, verdicts: 0 } });
   const context = { digest: 'refreshed', verified: true };
-  const preview = store.preview(binding, id, context);
-  expect(preview).toMatchObject({ stage: 'verdict', context: 'unknown', normal: 3 });
-  store.command(binding, id, { requestId: 'review', action: 'review_saved', expectedSequence: read().sequence,
-    planId: preview.planId, attempt: 0 }, context);
-  expect(read().progress).toMatchObject({ proposals: 2, verdicts: 0, stage: 'verdict' });
+  const plan = store.preview(binding, id, context);
+  expect(plan).toMatchObject({ action: 'review_saved', stage: 'verdict', context: 'unknown', peers: [1, 2], attempt: 1, normal: 3, maximum: 6 });
+  const command = { requestId: 'review', expectedSequence: read().sequence, planId: plan.planId, attempt: plan.attempt };
+  expect(() => store.command(binding, id, { ...command, action: 'retry' }, context)).toThrow('BRAINSTORM_CHANGED');
+  store.command(binding, id, { ...command, action: 'review_saved' }, context);
+  expect(read()).toMatchObject({ state: 'discussing', remaining: 0,
+    progress: { proposals: 2, verdicts: 0, stage: 'verdict', attempt: 2, corrections: 0 } });
+  expect(read().posts).toEqual(saved);
+
+  const verdict = { kind: 'verdict', peer: 1, verdict: 'agree', explanation: 'Fits' } as const;
+  expect(store.record({ ...key, attempt: 1 }, verdict)).toBe(false);
+  const resumed = { ...key, attempt: 2 };
+  expect(store.record(resumed, verdict)).toBe(true);
+  store.record(resumed, { kind: 'progress', stage: 'verdict', peer: 2, status: 'working' });
+  store.record(resumed, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  expect(read().recovery).toBe('retry');
+  const retry = store.preview(binding, id, context);
+  expect(retry).toMatchObject({ action: 'retry', context: 'unchanged', peers: [2], normal: 2, attempt: 2 });
+  store.command(binding, id, { requestId: 'retry', expectedSequence: read().sequence, action: 'retry',
+    planId: retry.planId, attempt: retry.attempt }, context);
+  expect(read().progress).toMatchObject({ proposals: 2, verdicts: 1, steps: [{ status: 'submitted' }, { status: 'queued' }] });
 });
 
-it('requires all peers on one version, including after a refinement', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
+it('collects only the missing proposal for an upgraded round that restarted before it was complete', () => {
+  const { store, id, key, read } = upgraded([1], { pause: false });
+  store.recoverInterrupted();
+  expect(read()).toMatchObject({ state: 'paused', problem: 'DRAFT_CANCELLED', recovery: 'review_saved',
+    progress: { stage: 'propose', proposals: 1 }, roster: [{ usageIncomplete: true }, { usageIncomplete: false }] });
+  const context = { digest: 'refreshed', verified: true };
+  const plan = store.preview(binding, id, context);
+  expect(plan).toMatchObject({ action: 'review_saved', stage: 'propose', context: 'unknown', peers: [2], normal: 4 });
+  store.command(binding, id, { requestId: 'review', action: 'review_saved', expectedSequence: read().sequence,
+    planId: plan.planId, attempt: plan.attempt }, context);
+  const resumed = { ...key, attempt: 2 };
+  expect(store.record(resumed, { kind: 'proposal', peer: 1, text: 'Duplicate' })).toBe(false);
+  expect(store.record(resumed, { kind: 'proposal', peer: 2, text: 'All rows' })).toBe(true);
+  expect(read().progress).toMatchObject({ stage: 'verdict', proposals: 2, verdicts: 0 });
+});
+
+it('keeps an archived discussion archived, then offers its saved proposals after Resume', () => {
+  const { store, id, read } = upgraded([1, 2], { then: (before, board) => send(before, board, { action: 'archive' }) });
+  const saved = read();
+  expect(saved.state).toBe('archived');
+  expect(saved.recovery).toBeUndefined();
+  send(store, id, { action: 'resume' });
+  expect(read()).toMatchObject({ state: 'paused', recovery: 'review_saved' });
+  const context = { digest: 'refreshed', verified: true };
+  const plan = store.preview(binding, id, context);
+  expect(plan).toMatchObject({ action: 'review_saved', stage: 'verdict', context: 'unknown', normal: 3 });
+  store.command(binding, id, { requestId: 'review', action: 'review_saved', expectedSequence: read().sequence,
+    planId: plan.planId, attempt: plan.attempt }, context);
+  expect(read()).toMatchObject({ state: 'discussing', posts: saved.posts, progress: { stage: 'verdict', proposals: 2, verdicts: 0 } });
+});
+
+it.each([true, false])('treats a round that received guidance before the upgrade as finished (paused: %s)', pause => {
+  const { store, id, read } = upgraded([1, 2], { pause, then: (before, board) => send(before, board, { action: 'post', text: 'All pages' }) });
+  store.recoverInterrupted();
+  expect(read()).toMatchObject({ state: 'paused', round: 1, decisionBasis: 'draft' });
+  expect(read().recovery).toBeUndefined();
+  expect(read().progress).toBeUndefined();
+  send(store, id, { action: 'continue' });
+  expect(store.beginRound(binding, id, 'context')).toMatchObject({ round: 2, attempt: 1 });
+});
+
+it('still starts a fresh round when the owner continues or redirects an upgraded board', () => {
+  const { store, id, read } = upgraded([1, 2]);
+  send(store, id, { action: 'post', text: 'All pages' });
+  expect(read()).toMatchObject({ state: 'paused', decisionBasis: 'draft' });
+  expect(read().recovery).toBeUndefined();
+  send(store, id, { action: 'continue' });
+  expect(store.beginRound(binding, id, 'context')).toMatchObject({ round: 2, attempt: 1 });
+  expect(read().progress).toMatchObject({ stage: 'propose', proposals: 0 });
+});
+
+it('approves an old draft on its own votes, and drops them when the owner refines it', () => {
+  const old = () => {
+    const db = openTestDbAtVersion(55);
+    onTestFinished(() => { db.close(); });
+    const store = createBrainstormStore(db);
+    const { id } = store.start(binding, input);
+    addOldRound(db, id, { draft, votes: [1, 2], state: 'ready' });
+    migrate(db);
+    return { store, id, read: () => store.read(binding, id) };
+  };
+  const { store, id, read } = old();
+  const votes = [{ peer: 1, verdict: 'agree' }, { peer: 2, verdict: 'agree' }];
+  expect(read()).toMatchObject({ state: 'ready', decisionBasis: 'draft', current: { version: 1 }, votes });
+  expect(read().progress).toBeUndefined();
+  store.command(binding, id, { action: 'approve', requestId: 'publish', version: 1, expectedSequence: read().sequence });
+  expect(read().state).toBe('publishing');
+
+  const refined = old();
+  refined.store.command(binding, refined.id, {
+    action: 'refine', requestId: 'refine', text: 'All pages', expectedSequence: refined.read().sequence,
+  });
+  expect(refined.store.beginRound(binding, refined.id, 'context')).toMatchObject({ round: 2, attempt: 1 });
+  expect(refined.read()).toMatchObject({ decisionBasis: 'idea', votes: [], current: { version: 1 } });
+  expect(refined.store.history(binding, refined.id).items).toMatchObject([{ round: 1, basis: 'draft', votes }]);
+});
+
+it('requires all peers to agree, including after a refinement', () => {
+  const { store, id, propose, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
   store.record(key, vote);
   const approve = { action: 'approve', requestId: 'approval', expectedSequence: read().sequence, version: 1 } as const;
   expect(() => store.command(binding, id, approve)).toThrow('BRAINSTORM_NO_CONSENSUS');
   store.record(key, { ...vote, peer: 2 });
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
   expect(read().state).toBe('ready');
   expect(() => store.command(binding, id, approve)).toThrow('BRAINSTORM_CHANGED');
   store.command(binding, id, { action: 'refine', text: 'Specify ordering', expectedSequence: read().sequence, requestId: 'refine' });
   expect(read()).toMatchObject({ state: 'discussing', votes: [], remaining: 1 });
-  const next = store.beginRound(binding, id)!;
-  store.record(next, { kind: 'candidate', peer: 2, draft, summary: 'Revision' });
+  const next = store.beginRound(binding, id, 'context')!;
   expect(store.record(next, vote)).toBe(false);
-  store.record(next, { ...vote, version: 2 });
-  store.record(next, { ...vote, version: 2, peer: 2, verdict: 'object' });
+  propose(next);
+  store.record(next, vote);
+  store.record(next, { ...vote, peer: 2, verdict: 'object' });
+  store.record(next, { kind: 'candidate', peer: 2, draft, summary: 'Revision' });
   expect(read()).toMatchObject({ state: 'paused', previous: { version: 1 }, current: { version: 2 } });
 });
 
-it('keeps guidance submitted during review if the last vote commits first, without replaying a round', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
-  store.record(key, vote);
+it('keeps guidance submitted while drafting if the draft commits first, without replaying a round', () => {
+  const { store, id, propose, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
+  for (const peer of [1, 2]) store.record(key, { ...vote, peer });
   const inFlight = { requestId: 'guidance', action: 'post', text: 'Include the timezone', expectedSequence: read().sequence } as const;
-  store.record(key, { ...vote, peer: 2 });
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
   const ready = read();
   expect(ready.state).toBe('ready');
   store.command(binding, id, inFlight);
@@ -204,7 +317,7 @@ it('recovers an interrupted discussion, leaves archives private and resumes only
 
 it('rejects stale guidance, non-members and invalid commands without consuming the last round or its receipt', () => {
   const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
+  const key = store.beginRound(binding, id, 'context')!;
   const original = read().sequence;
   expect(store.record(key, { kind: 'proposal', peer: 3, text: 'Not assigned' })).toBe(false);
   const steer = { requestId: 'post', action: 'post', text: 'Include filters', expectedSequence: original } as const;
@@ -213,10 +326,10 @@ it('rejects stale guidance, non-members and invalid commands without consuming t
   store.record(key, { kind: 'proposal', peer: 2, text: 'All rows' });
   store.command(binding, id, steer);
   expect(() => store.command(binding, id, { ...steer, requestId: 'old' })).toThrow('BRAINSTORM_CHANGED');
-  store.beginRound(binding, id);
-  store.beginRound(binding, id);
+  store.beginRound(binding, id, 'context');
+  store.beginRound(binding, id, 'context');
   store.command(binding, id, { ...steer, requestId: 'last', expectedSequence: read().sequence });
-  expect(store.beginRound(binding, id)).toBeNull();
+  expect(store.beginRound(binding, id, 'context')).toBeNull();
   expect(read()).toMatchObject({ round: 3, state: 'paused', remaining: 0 });
   const expectedSequence = read().sequence;
   expect(() => store.command(binding, id, { action: 'resume', requestId: 'resume', expectedSequence })).toThrow('BRAINSTORM_CHANGED');
@@ -284,10 +397,11 @@ it.each(['rename', 'archive'] as const)('keeps the original filtered cursor posi
 });
 
 it('reopens an unused reservation but locks a dispatched create across restarts', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
+  const { store, id, propose, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
   for (const peer of [1, 2]) store.record(key, { ...vote, peer });
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
   const approve = (requestId: string) => store.command(binding, id, {
     action: 'approve', requestId, version: 1, expectedSequence: read().sequence,
   });

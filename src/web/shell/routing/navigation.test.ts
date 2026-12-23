@@ -274,12 +274,12 @@ it('reads the address and state a page pushed itself', () => {
   expect(navigation.visit).toBe(0);
 });
 
-it('reverses a cancelled multi-entry traversal without the Navigation API, including a workbench push and a replacement', async () => {
+it('reverses a cancelled multi-entry traversal without the Navigation API, including a push and a replacement', async () => {
   navigation.dispose();
   vi.stubGlobal('navigation', undefined);
   try {
     navigation = createNavigation(confirm);
-    history.pushState({ scope: 'ra' }, '', '/connections/a/issues');
+    history.pushState({ scope: 'ra' }, '', '/issues');
     navigation.sync();
     navigation.go('/settings');
     navigation.go('/settings#connections', { replace: true, state: { scope: 'rb' } });
@@ -289,7 +289,7 @@ it('reverses a cancelled multi-entry traversal without the Navigation API, inclu
     expect(history.state.scope).toBe('rb');
     release();
     await back();
-    expect(where()).toBe('/connections/a/issues');
+    expect(where()).toBe('/issues');
     expect(history.state.scope).toBe('ra');
   } finally {
     vi.unstubAllGlobals();
@@ -382,7 +382,6 @@ it('records ui.navigate metrics with normalized route templates when telemetry i
       ['/runs', '/runs'],
       ['/pull-requests', '/pull-requests'],
       ['/insights', '/insights'],
-      ['/active-sessions', '/active-sessions'],
       ['/information', '/information'],
       ['/jobs', '/jobs'],
       ['/settings', '/settings'],
@@ -390,8 +389,6 @@ it('records ui.navigate metrics with normalized route templates when telemetry i
       ['/settings/plugins', '/settings/plugins'],
       ['/settings/skills', '/settings/skills'],
       ['/settings/mcp-servers', '/settings/mcp-servers'],
-      ['/connections', '/connections'],
-      ['/connections/conn-1/runs', '/connections/:connectionId/runs'],
     ];
     for (const [path, expected] of samples) {
       expect(routeTemplateOf(new URL(path, location.origin))).toBe(expected);

@@ -1,8 +1,8 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../../shared/core/schemas.js';
-import { MAX_JSON_BLOCK_BYTES } from '../constants.js';
-import { runLimits, type Plan, type PlanPiece, type PlanRisk } from '../types.js';
+import { MAX_JSON_BLOCK_BYTES, RUN_LIMITS } from '../constants.js';
+import type { Plan } from '../types.js';
 import {
   extractMarkdownHeadings,
   formatTypeBoxDiagnostics,
@@ -33,21 +33,6 @@ export type PlanDocumentProblem =
   | 'PLAN_ISSUE_MISMATCH'
   | 'PLAN_TARGET_PATH_INVALID';
 
-export interface PlanPieceV2 extends PlanPiece {
-  targetPaths: string[];
-  verification: string[];
-  visualEvidenceRequired: boolean;
-}
-
-export interface PlanV2 extends Plan {
-  schemaVersion: 2;
-  issueNumber: number;
-  goal: string;
-  nonGoals: string[];
-  constraints: string[];
-  risks: PlanRisk[];
-  pieces: PlanPieceV2[];
-}
 
 /** Structural character, count, and byte bounds enforced on v2 plan documents. */
 export const planV2Limits = {
@@ -64,7 +49,7 @@ export const planV2Limits = {
   maxRiskChars: 300,
   maxMitigationChars: 500,
   minPieces: 1,
-  maxPieces: runLimits.maxPieces,
+  maxPieces: RUN_LIMITS.maxPieces,
   maxPieceTitleChars: 120,
   maxPieceScopeChars: 2_000,
   minTargetPaths: 1,
@@ -75,7 +60,7 @@ export const planV2Limits = {
   minVerificationSteps: 1,
   maxVerificationSteps: 6,
   maxVerificationChars: 300,
-  maxDependsOn: runLimits.maxPieces - 1,
+  maxDependsOn: RUN_LIMITS.maxPieces - 1,
 } as const;
 
 /** Required level-2 Markdown section headings for `plan.md`. */
@@ -161,32 +146,6 @@ export const planDocumentV2Schema = strictObject({
     maxItems: planV2Limits.maxPieces,
   }),
 });
-
-/** TypeBox schema matching legacy v1 approved plan records. */
-export const legacyPlanV1Schema = strictObject({
-  summary: nonBlankString(planV2Limits.maxSummaryChars),
-  pieces: Type.Array(
-    strictObject({
-      id: pieceIdSchema,
-      title: nonBlankString(planV2Limits.maxPieceTitleChars),
-      scope: nonBlankString(planV2Limits.maxPieceScopeChars),
-      acceptanceChecks: Type.Array(nonBlankString(planV2Limits.maxAcceptanceCheckChars), {
-        minItems: planV2Limits.minAcceptanceChecks,
-        maxItems: planV2Limits.maxAcceptanceChecks,
-      }),
-      dependsOn: Type.Array(pieceIdSchema, {
-        minItems: 0,
-        maxItems: planV2Limits.maxDependsOn,
-      }),
-    }),
-    { minItems: planV2Limits.minPieces, maxItems: planV2Limits.maxPieces },
-  ),
-});
-
-/** Returns `true` when an approved plan conforms to either v2 or adaptable legacy v1. */
-export function isAdaptableApprovedPlan(plan: unknown): boolean {
-  return Value.Check(planDocumentV2Schema, plan) || Value.Check(legacyPlanV1Schema, plan);
-}
 
 const maxProblemNoteChars = 400;
 const maxDiagnostics = 12;
@@ -361,7 +320,7 @@ export function validatePlanDocuments(input: {
   adrText: string | null;
   expectedIssueNumber: number;
   planDirectory: string;
-}): { ok: true; plan: PlanV2 } | { ok: false; problem: PlanDocumentProblem; diagnostics: ValidationDiagnostic[] } {
+}): { ok: true; plan: Plan } | { ok: false; problem: PlanDocumentProblem; diagnostics: ValidationDiagnostic[] } {
   const { planText, adrText, expectedIssueNumber, planDirectory } = input;
 
   // Layer 1: required files and Markdown structure outside fenced code blocks.
@@ -543,7 +502,7 @@ export function validatePlanDocuments(input: {
     return { ok: false, problem: 'PLAN_TARGET_PATH_INVALID', diagnostics: targetPathErrors.slice(0, maxDiagnostics) };
   }
 
-  const plan: PlanV2 = {
+  const plan: Plan = {
     schemaVersion: 2,
     issueNumber: parsed.issueNumber,
     summary: parsed.summary.trim(),

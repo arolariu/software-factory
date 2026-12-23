@@ -127,11 +127,7 @@ components:
     typography: "{typography.question-label}"
     rounded: "{rounded.flag}"
     padding: "0 8px"
-  attention-strip:
-    backgroundColor: "{colors.quiet-surface}"
-    rounded: "{rounded.surface}"
-    padding: ".65rem 12px"
-  session-filter-selected:
+  filter-selected:
     backgroundColor: "{colors.violet-selection}"
     textColor: "{colors.action-hover}"
     rounded: "{rounded.control}"

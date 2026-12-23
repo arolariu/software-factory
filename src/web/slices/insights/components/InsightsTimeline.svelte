@@ -4,16 +4,13 @@
   import { curveMonotoneX, line as d3Line } from 'd3-shape';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import { RUNTIME_COLORS, RUNTIME_DISPLAY_NAMES, STAGE_COLORS, STAGE_DISPLAY_NAMES } from '../constants.js';
   import { usageTooltip } from '../usage-tooltip.js';
   import {
     formatMetricCompact,
     linearTrendValues,
     metricNumericValue,
     modelColor,
-    runtimeColors,
-    runtimeNames,
-    stageColors,
-    stageNames,
     type HoverTarget,
     type InsightsFilter,
     type InsightsMetric,
@@ -62,8 +59,8 @@
       const order = ['planning', 'implementation', 'review', 'merge_conflict_solving', 'unknown'];
       return order.filter((id) => seen.has(id)).map((id) => ({
         id,
-        label: stageNames[id] ?? id,
-        color: stageColors[id] ?? '#5a6a8a',
+        label: STAGE_DISPLAY_NAMES[id] ?? id,
+        color: STAGE_COLORS[id] ?? '#5a6a8a',
         hatch: id === 'unknown',
         dim: 'stage' as const,
       }));
@@ -87,8 +84,8 @@
       .filter((id) => seen.has(id))
       .map((id) => ({
         id,
-        label: runtimeNames[id] ?? id,
-        color: runtimeColors[id] ?? '#413a9d',
+        label: RUNTIME_DISPLAY_NAMES[id] ?? id,
+        color: RUNTIME_COLORS[id] ?? '#413a9d',
         hatch: false,
         dim: 'runtime' as const,
       }));

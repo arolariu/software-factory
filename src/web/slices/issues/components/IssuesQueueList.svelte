@@ -9,8 +9,8 @@
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { icons } from '../../../shell/ui/icons.js';
   import HighlightText from '../../../shell/ui/HighlightText.svelte';
-  import { hiddenMatch } from '../../workbench/queue-filters.svelte.js';
-  import { createQueueInspection } from '../../workbench/queue-inspection.svelte.js';
+  import { hiddenMatch } from '../../../shell/queue/queue-filters.svelte.js';
+  import { createQueueInspection } from '../../../shell/queue/queue-inspection.svelte.js';
   import { listKeys } from '../../../shell/ui/keys.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
@@ -18,7 +18,7 @@
     plural,
     type Connection,
     type TruncatedSnapshot,
-  } from '../../workbench/scope-sync.js';
+  } from '../../../shell/queue/scope-sync.js';
   import { issueRowId } from '../model.js';
   import type {
     AutomaticSyncFailureEntry,

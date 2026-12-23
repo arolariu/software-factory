@@ -25,7 +25,7 @@ export const FATAL_SHUTDOWN_DEADLINE_MS = 1_000;
 /** Maximum duration in milliseconds allowed for graceful `SIGTERM`/`SIGINT` server drain before exit `1`. */
 export const CLI_STOP_DEADLINE_MS = 8_000;
 
-/** Recurring background worker poll interval in milliseconds for active runs, tasks, and outbox effects. */
+/** Recurring background worker poll interval in milliseconds for active runs and outbox effects. */
 export const WORKER_TICK_INTERVAL_MS = 500;
 
 /** Recurring scheduler evaluation interval in milliseconds for cron-triggered jobs. */

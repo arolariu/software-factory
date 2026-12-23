@@ -1,10 +1,10 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Requester } from '../../../shared/core/types.js';
 import {
-  analyticsTimeWindowSpecs,
   costBucketFor,
   type AnalyticsTimeRange,
 } from '../../../shared/slices/insights/analytics.js';
+import { ANALYTICS_TIME_WINDOW_SPECS } from '../../../shared/slices/insights/constants.js';
 import type {
   InsightsDto,
   InsightsQueryDto,
@@ -149,7 +149,7 @@ export function createInsightsReads(deps: InsightsReadsDeps): InsightsReads {
         range,
         now,
       });
-      const windowMs = analyticsTimeWindowSpecs[range].windowMs;
+      const windowMs = ANALYTICS_TIME_WINDOW_SPECS[range].windowMs;
       const prior =
         connectionIds.length === 0
           ? null
@@ -172,7 +172,7 @@ export function createInsightsReads(deps: InsightsReadsDeps): InsightsReads {
             unmeasuredRuns: 0,
             unmeasuredSessions: 0,
             timelineCredits: Array.from(
-              { length: analyticsTimeWindowSpecs[range].buckets },
+              { length: ANALYTICS_TIME_WINDOW_SPECS[range].buckets },
               () => null,
             ),
           };

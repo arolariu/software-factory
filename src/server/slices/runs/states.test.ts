@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
+import { RUN_STATES } from './constants.js';
 import { deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
-import { runStates, type PieceBlocker, type PieceRecord, type RevisionRecord, type RunRecord, type RunState } from './types.js';
+import type { PieceBlocker, PieceRecord, RevisionRecord, RunRecord, RunState } from './types.js';
+import { planOf } from './fake-ports.js';
 
 const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord => ({
   runId: 'run-1', pieceId, ordinal: 1, title: `Piece ${pieceId}`, scope: 'Scope', acceptanceChecks: ['Tests pass'], dependsOn: [],
@@ -23,7 +25,7 @@ const run = (patch: Partial<RunRecord> = {}): RunRecord => ({
   syncedSnapshotVersion: 0, legacyFreeTextRedacted: false, remoteBlobSha: null, activityFinalizedAt: null, ...patch,
 });
 const revision = (number: number): RevisionRecord => ({
-  runId: 'run-1', revision: number, plan: { summary: 'Plan', pieces: [] }, headSha: null, outsideFiles: null, decision: null,
+  runId: 'run-1', revision: number, plan: planOf({ summary: 'Plan', pieces: [] }), headSha: null, outsideFiles: null, decision: null,
   feedback: null, decidedAt: null, createdAt: 0,
 });
 const idle = { implementerActive: false, reviewerActive: false };
@@ -32,7 +34,7 @@ const failedReview = piece('p2', { state: 'in_review', prNumber: 61, blocker: 'r
 const uncertainPiece = piece('p3', { state: 'in_review', prNumber: 62, blocker: 'effect_uncertain' });
 
 it('treats only completed, rejected, stopped and failed runs as terminal', () => {
-  expect(runStates.filter(isTerminal)).toEqual(['completed', 'rejected', 'stopped', 'failed']);
+  expect(RUN_STATES.filter(isTerminal)).toEqual(['completed', 'rejected', 'stopped', 'failed']);
 });
 
 it('completes when every piece is merged or closed', () => {

@@ -10,7 +10,7 @@ import {
   recordSessionStarted,
 } from '../../../../../core/telemetry/domain.js';
 import { sanitizeAttributes } from '../../../../../core/telemetry/sanitize.js';
-import { createSdkEventNormalizer, type SdkEventNormalizer } from '../../../activity/normalize.js';
+import { createSdkEventNormalizer } from '../../../activity/normalize.js';
 import type { ActivityIngestPort } from '../../../activity/types.js';
 import { captureCost, costObservationMarker } from '../../../costs.js';
 import type { RunStore } from '../../../store/store.js';
@@ -79,7 +79,7 @@ export function executeSupervisedTurn(deps: {
   entry: RunningTurn;
   store: RunStore;
   createClient: LocalClientFactory;
-  activityIngest: ActivityIngestPort | undefined;
+  activityIngest: ActivityIngestPort;
   timeoutLimitMs: number;
   stallLimitMs: number;
   metricsLimitMs: number;
@@ -87,7 +87,6 @@ export function executeSupervisedTurn(deps: {
   retryBackoffMs: readonly number[];
   maxToolFailures: number;
   maxPermissionDenials: number;
-  maxEventsLimit: number;
   platform: NodeJS.Platform;
   now: () => number;
   emitLog: (entry: Record<string, unknown>) => void;
@@ -96,7 +95,7 @@ export function executeSupervisedTurn(deps: {
   const {
     input, entry, store, createClient, activityIngest, timeoutLimitMs, stallLimitMs,
     metricsLimitMs, maxRetries, retryBackoffMs, maxToolFailures, maxPermissionDenials,
-    maxEventsLimit, platform, now, emitLog, onSettled,
+    platform, now, emitLog, onSettled,
   } = deps;
   const outerController = entry.controller;
   const role = roleForPass(input.passKind);
@@ -127,10 +126,8 @@ export function executeSupervisedTurn(deps: {
 
       const bridge = createTurnConsoleBridge({
         input,
-        store,
         activityIngest,
         knownSecrets,
-        maxEventsLimit,
         now,
       });
 
@@ -160,7 +157,7 @@ export function executeSupervisedTurn(deps: {
       });
 
       if (initialPromptSummary !== undefined) {
-        bridge.recordConsoleEvent('prompt', initialPromptSummary, { at: turnStartedAt });
+        bridge.recordSupervisorActivity('prompt', initialPromptSummary, { at: turnStartedAt });
       }
       emitLog({
         event: 'local_session.started',
@@ -217,7 +214,7 @@ export function executeSupervisedTurn(deps: {
           }
         });
         failed = true;
-        bridge.recordConsoleEvent('error', classified.note, {
+        bridge.recordSupervisorActivity('error', classified.note, {
           detail: classified.detail,
           at: endedAt,
         });
@@ -267,7 +264,7 @@ export function executeSupervisedTurn(deps: {
             recordSdkUsage(store, input.sessionRowId, input.runId, entry.session.sessionId, usage, endedAt);
           }
         });
-        bridge.recordConsoleEvent('status', summary, { at: endedAt });
+        bridge.recordSupervisorActivity('status', summary, { at: endedAt });
         emitLog({
           event: 'local_session.aborted',
           runId: input.runId,
@@ -298,16 +295,14 @@ export function executeSupervisedTurn(deps: {
           let questionEscalation: AgentQuestionEscalation | null = null;
           const guardRejectedToolCallIds = new Set<string>();
 
-          const normalizer: SdkEventNormalizer | null = activityIngest
-            ? createSdkEventNormalizer({
-                runId: input.runId,
-                sessionRowId: input.sessionRowId,
-                pieceId: input.pieceId,
-                runtimeSource: 'factory_managed',
-                knownSecrets: () => knownSecrets,
-                now,
-              })
-            : null;
+          const normalizer = createSdkEventNormalizer({
+            runId: input.runId,
+            sessionRowId: input.sessionRowId,
+            pieceId: input.pieceId,
+            runtimeSource: 'factory_managed',
+            knownSecrets: () => knownSecrets,
+            now,
+          });
 
           let shellFlushTimer: ReturnType<typeof setTimeout> | undefined;
           const clearShellFlushTimer = (): void => {
@@ -317,7 +312,6 @@ export function executeSupervisedTurn(deps: {
             }
           };
           const scheduleShellFlush = (): void => {
-            if (!normalizer) return;
             const delay = normalizer.nextFlushDelayMs();
             if (delay === null) {
               clearShellFlushTimer();
@@ -326,7 +320,6 @@ export function executeSupervisedTurn(deps: {
             if (shellFlushTimer !== undefined) return;
             shellFlushTimer = setTimeout(() => {
               shellFlushTimer = undefined;
-              if (!normalizer) return;
               try {
                 bridge.safeRecordActivityMany(normalizer.flushExpired());
               } catch {
@@ -337,7 +330,6 @@ export function executeSupervisedTurn(deps: {
           };
           const flushNormalizer = (): void => {
             clearShellFlushTimer();
-            if (!normalizer) return;
             try {
               bridge.safeRecordActivityMany(normalizer.flush());
             } catch {
@@ -411,7 +403,7 @@ export function executeSupervisedTurn(deps: {
             'session.model': input.model,
             'run.pass_kind': input.passKind,
           });
-          bridge.recordConsoleEvent(
+          bridge.recordSupervisorActivity(
             'status',
             attemptNumber === 1
               ? `Starting ${input.passKind} session (${input.model}).`
@@ -454,7 +446,6 @@ export function executeSupervisedTurn(deps: {
             const sessionConfig = buildLocalSessionConfig({
               input,
               store,
-              activityIngest,
               bridge,
               knownSecrets,
               env,
@@ -487,7 +478,7 @@ export function executeSupervisedTurn(deps: {
               observedAt: now(),
             });
 
-            bridge.recordConsoleEvent(
+            bridge.recordSupervisorActivity(
               'status',
               `Loaded agent ${phaseAgent.agentName} (${phaseAgent.packageName})`,
               {
@@ -505,7 +496,6 @@ export function executeSupervisedTurn(deps: {
               session,
               input,
               store,
-              activityIngest,
               normalizer,
               scheduleShellFlush,
               resetStallTimer,
@@ -579,7 +569,7 @@ export function executeSupervisedTurn(deps: {
             });
             if (capturedUsage !== null) {
               addSessionEvent('usage.captured', { 'session.attempt': attemptNumber });
-              bridge.recordConsoleEvent('usage', 'Recorded SDK usage metrics.', {
+              bridge.recordSupervisorActivity('usage', 'Recorded SDK usage metrics.', {
                 extra: {
                   aiCredits: capturedUsage.aiCredits,
                   premiumRequests: capturedUsage.premiumRequests,
@@ -587,7 +577,7 @@ export function executeSupervisedTurn(deps: {
                 at: completedAt,
               });
             }
-            bridge.recordConsoleEvent('status', 'Session completed.', { at: completedAt });
+            bridge.recordSupervisorActivity('status', 'Session completed.', { at: completedAt });
             emitLog({
               event: 'local_session.completed',
               runId: input.runId,
@@ -654,7 +644,7 @@ export function executeSupervisedTurn(deps: {
                   recordSdkUsage(store, input.sessionRowId, input.runId, failedSessionId, usage, usageAt);
                 });
                 addSessionEvent('usage.captured', { 'session.attempt': attemptNumber });
-                bridge.recordConsoleEvent('usage', 'Recorded SDK usage metrics from failed attempt.', {
+                bridge.recordSupervisorActivity('usage', 'Recorded SDK usage metrics from failed attempt.', {
                   extra: { aiCredits: usage.aiCredits, premiumRequests: usage.premiumRequests },
                   at: usageAt,
                 });
@@ -708,7 +698,7 @@ export function executeSupervisedTurn(deps: {
                 duration_ms: delayMs,
               });
               recordLocalRetry(classified.category);
-              bridge.recordConsoleEvent(
+              bridge.recordSupervisorActivity(
                 'retry',
                 `Retrying after ${classified.category} (retry ${retryCount} of ${maxRetries}).`,
                 { detail: classified.detail, at: retryAt },

@@ -7,8 +7,9 @@ import {
 
 const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
 
-it('replaces a legacy tab destination without changing scope or keeping the previous evidence anchor', () => {
-  const url = new URL('https://example.com/runs/a?repo=r&tab=activity#piece-2');
+it('reads the tab from the fragment only and changes it without losing scope or keeping the previous evidence anchor', () => {
+  expect(runDestination(new URL('https://example.com/runs/a?tab=activity'))).toBe('overview');
+  const url = new URL('https://example.com/runs/a?repo=r#piece-2');
   expect(runDestination(url)).toBe('pieces');
   expect(runTabUrl(url, 'files')).toBe('/runs/a?repo=r#files');
   expect(runTabUrl(url, 'overview')).toBe('/runs/a?repo=r');

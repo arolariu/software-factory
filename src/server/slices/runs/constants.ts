@@ -4,6 +4,7 @@ import {
   LOCAL_TURN_STATUSES,
   PIECE_BLOCKERS,
   PIECE_STATES,
+  RUN_ATTENTION_CODES,
   RUN_LIMITS,
   RUN_STATES,
   RUN_WORK_MODES,
@@ -16,6 +17,7 @@ export {
   LOCAL_TURN_STATUSES,
   PIECE_BLOCKERS,
   PIECE_STATES,
+  RUN_ATTENTION_CODES,
   RUN_LIMITS,
   RUN_STATES,
   RUN_WORK_MODES,
@@ -24,11 +26,6 @@ export {
 
 /** External provider effect kinds recorded in the `run_effects` idempotency ledger. */
 export const EFFECT_KINDS = [
-  'create_session',
-  'resume_session',
-  'create_issue',
-  'link_sub_issue',
-  'add_dependency',
   'post_comment',
   'assign_copilot',
   'unassign_copilot',
@@ -43,20 +40,6 @@ export const EFFECT_KINDS = [
 
 /** Local Git workspace lifecycle states persisted in `run_workspaces`. */
 export const WORKSPACE_STATES = ['provisioning', 'ready', 'busy', 'retained', 'cleaned'] as const;
-
-/** Legacy/console event kinds recorded in `run_local_session_events`. */
-export const LOCAL_SESSION_EVENT_KINDS = [
-  'status',
-  'prompt',
-  'assistant_message',
-  'tool_start',
-  'tool_result',
-  'permission',
-  'retry',
-  'error',
-  'usage',
-  'truncated',
-] as const;
 
 /** Subject prefix for GitHub PR `@copilot` comments requesting before/after visual evidence. */
 export const VISUAL_EVIDENCE_PREFIX = 'mention:visual-evidence:';
@@ -88,6 +71,9 @@ export const MAX_LIVE_PULL_FILES = 100;
 /** Maximum byte length (`32 KiB`) for a trailing plan or verdict JSON code block. */
 export const MAX_JSON_BLOCK_BYTES = 32_768;
 
+/** Maximum length of a stored plan or verdict, matching the CHECK constraints on `plan_json` and `verdict_json`. */
+export const MAX_STORED_DOCUMENT_CHARS = 40_000;
+
 /** Capability probe cache TTL (`60` seconds) per connection generation and Copilot account. */
 export const CAPABILITY_PROBE_LIFETIME_MS = 60_000;
 
@@ -103,7 +89,7 @@ export const COST_HYDRATION_SOURCE_TIMEOUT_MS = 5_000;
 /** HTTP route path for connection run options (`GET /api/connections/:id/run-options`). */
 export const CONNECTION_RUN_OPTIONS_ROUTE_PATH = '/api/connections/:id/run-options';
 
-/** HTTP route path for connection active runs list and start (`GET|POST /api/connections/:id/runs`). */
+/** HTTP route path for starting a run (`POST /api/connections/:id/runs`). */
 export const CONNECTION_RUNS_ROUTE_PATH = '/api/connections/:id/runs';
 
 /** HTTP route path for cross-repository runs overview (`GET /api/runs`). */
@@ -175,9 +161,6 @@ export const LIVE_PULL_CACHE_TTL_MS = 15_000;
 
 /**Replay page size (`500` events) when streaming SQLite activity events over SSE. */
 export const ACTIVITY_REPLAY_PAGE_SIZE = 500;
-
-/** Default page limit (`50`) for `GET /api/connections/:id/runs`. */
-export const DEFAULT_RUNS_LIST_LIMIT = 50;
 
 /** Maximum legacy lifecycle activity entries (`30`) included on `GET /api/runs/:id`. */
 export const DETAIL_ACTIVITY_LIMIT = 30;

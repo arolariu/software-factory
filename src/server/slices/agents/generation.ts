@@ -138,7 +138,7 @@ class CopilotAgentGenerationError extends Error {
   }
 }
 
-const createGenerationSdk = createSdk as RuntimeFactory<AgentGenerationClient>;
+const createGenerationSdk = createSdk as unknown as RuntimeFactory<AgentGenerationClient>;
 
 /** Async function generating a validated `.agent.md` proposal without persisting it. */
 export interface AgentGenerator {

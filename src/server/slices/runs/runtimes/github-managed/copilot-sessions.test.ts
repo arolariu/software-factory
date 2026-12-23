@@ -6,7 +6,7 @@ import { createRunStore } from '../../store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../../activity/bus.js';
 import { createActivityIngest } from '../../activity/ingest.js';
 import { createEffectsRunner } from '../../effects-runner.js';
-import { createFakePorts, seedRun } from '../../fake-ports.js';
+import { createFakePorts, seedRun, planOf } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
 import type { AgentTask, Plan, SessionRecord, SessionRole } from '../../types.js';
 import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
@@ -15,13 +15,13 @@ import { mention, reserve, retire } from './mentions.js';
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Stream rows, then page them.',
   pieces: [
     { id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] },
     { id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.', acceptanceChecks: ['Pages hold 100 rows'], dependsOn: ['p1'] },
   ],
-};
+});
 const taskUrl = (id: string) => `https://github.com/org/repo/copilot/tasks/${id}`;
 
 // A GitHub-managed run with the plan's pieces, still planning. Copilot's pull request will be #43.

@@ -2,7 +2,7 @@ import type { PullRequestsResponseDto } from '../../../shared/slices/pull-reques
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { readPortal } from '../../shell/http/client.js';
 import type { LoadResult } from '../runs/page-loader.svelte.js';
-import { loadScopedSnapshots, splitScopeConnections, type Connection, type TruncatedSnapshot } from '../workbench/scope-sync.js';
+import { loadScopedSnapshots, splitScopeConnections, type Connection, type TruncatedSnapshot } from '../../shell/queue/scope-sync.js';
 
 export type PullRow = NonNullable<PullRequestsResponseDto['items']>[number];
 export interface ScopedPull { connection: Connection; item: PullRow }

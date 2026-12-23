@@ -18,8 +18,9 @@ second terminal when issuing a setup code.
 | `FACTORY_GITHUB_CLIENT_ID` | Optional **public** client ID for a device-flow GitHub App. The [default app](https://github.com/apps/arolariu-software-factory) is built in. `FACTORY_GITHUB_PORTAL_CLIENT_ID` is a compatibility fallback. |
 
 The [managed server](../src/server/core/composition/management-runtime.ts) registers GitHub.com.
-Do not set `FACTORY_IDENTITY_CONFIG_FILE`: the CLI rejects legacy file-based
-identity. A fresh setup cannot claim a populated legacy database.
+`FACTORY_IDENTITY_CONFIG_FILE` has no effect. If it is set, startup logs one
+`LEGACY_IDENTITY_IGNORED` warning without the value; remove the variable. Setup
+cannot claim a database that has users but no owner.
 
 Check `GET /healthz` for readiness and `GET /api/build` for build metadata.
 For example, `curl -fsS http://127.0.0.1:3000/healthz` should return an `ok`
@@ -61,8 +62,8 @@ engine via `rdctl`. Append `--browser` for the Podman browser check. The
 preloaded modules, startup, replacement, storage and backup on test volumes,
 not your live data. Its [fixture](../src/server/core/composition/portal.image.test.ts)
 claims a synthetic owner and checks that the connection survives replacement
-and restore. It verifies both an interrupted 20-peer checkpoint and a legacy
-five-peer discussion. Neither may resume or publish on startup. The check
+and restore. It also checks an interrupted 20-agent discussion: it must stay
+paused with its saved proposal and must not resume or publish on startup. The check
 needs no GitHub sign-in or provider credentials.
 
 ## Desktop
@@ -227,9 +228,10 @@ Brainstorming supports GitHub.com and Classic Git. No coding run is required.
   and collects fresh verdicts before writing. If the context changes while
   agents are starting, the factory pauses before spending a turn. Check the
   new estimate and confirm again.
-  On an older board, "agree on v2" in a proposal is not a vote. **Review
-  saved proposals** with five complete proposals needs five verdicts and
-  one writer turn. An incomplete older set needs a new round instead.
+  A round saved before checkpoints has no recorded context. "Agree on v2"
+  in one of its proposals is not a vote. **Review saved proposals** with
+  five proposals needs five verdicts and one writer turn. If some are
+  missing, **Review remaining steps** also asks those agents to propose.
 - **New direction:** post guidance, then **Continue one round**. This is
   new work, not a retry. These actions never retry issue creation.
 
@@ -345,11 +347,14 @@ If the issue changed, sync and check that it is open. With Team runs off,
 use **Open settings** and sync issues after changing the policy. Enabling
 Team runs does not start work on an issue published without a run offer.
 
-Collapsing a row in Issues or Workbench does not cancel a submitted start.
-Reopen it to see a late confirmation or **Retry start**. If Workbench
-temporarily cannot verify access, use **Sync** and reopen the same issue.
+Collapsing a row in Issues does not cancel a submitted start.
+Reopen it to see a late confirmation or **Retry start**.
 A retry keeps the original request and settings. A definite refusal instead
-requires you to choose a runtime again. A Classic Git
+requires you to choose a runtime again. If access to the repository becomes
+unchecked or is lost first, Issues forgets the unconfirmed start, but the server
+may have accepted it. Choose **Check access** or reconnect, then **Sync** and
+look for the run before starting again. The server refuses a second start while a
+run is active on the issue. A Classic Git
 checkpoint can fail after the run was saved. If the artifact branch is
 checked out, switch every worktree off that branch before retrying.
 Use the original request rather than creating a second issue or choosing
@@ -438,19 +443,74 @@ Listing a server's tools does not authorize any session to invoke them.
 
 ## Recovery and backups
 
-- **Before an upgrade or migration**, stop the factory. Back up `factory.sqlite`
-  and `credentials.sqlite` together, including any WAL files. Escrow the matching
-  vault key separately. Restore the pair from the same point in time with a
-  compatible build. See [files and backups](architecture/data-model.md#files-and-backups)
-  for automatic backups, desktop keys and other data to retain.
-- **When upgrading to schema v55**, upgrade installations sharing an artifact
-  branch together. Older builds may reject the run schema introduced in v54. If the upgrade
-  reports `UPGRADE_BLOCKED`, the previous schema is intact. Keep using the
-  previous version if there is unsupported run or job history. This includes
+### Upgrade or roll back
+
+1. Stop the factory. Back up `factory.sqlite` and `credentials.sqlite`
+   together, including any WAL files. Escrow the matching vault key
+   separately. See [files and backups](architecture/data-model.md#files-and-backups)
+   for desktop keys and other data to retain.
+2. Upgrade the installations that share an artifact branch together.
+3. Start the new version. If the schema is older, startup first copies both
+   databases to `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`. The vault
+   key is not in that folder. Startup then upgrades old data without asking.
+   This is safe to repeat.
+
+| Old data | After the upgrade to schema v56 |
+|---|---|
+| Plans and review verdicts in the first format | Rewritten in the current one. Approvals, feedback, commits and dates stay the same. Values that were never recorded are neutral, and missing check results stay empty. |
+| Runs held only because their plan was in the first format | GitHub-managed runs resume. No other run changes state. |
+| Unfinished brainstorm rounds without a checkpoint | [Recovery](#recover-a-paused-brainstorm) offers their saved proposals. A round that has a draft or was replaced by later guidance stays as it is. |
+| Sign-in claims from file-configured identity | Become portal identities for the same user. |
+| Single-session tasks, old console events and multi-PR writes | Deleted. The backup still has them. Console events were already copied to **Activity**. |
+| Artifact branches with an older manifest or run schema | Upgraded by one metadata commit once the factory next checks the idle branch, usually within a few minutes. |
+
+A plan in the current format that lacks fields, usually because it was
+shortened to fit a very large run snapshot, can be viewed but not run. After a
+takeover, its run waits with **The approved plan can't be read**. Stop that run
+and start a new one to replan.
+
+**An installation on an older version** reports branch drift once another one
+has upgraded the branch, and stops writing to it. Upgrade that installation,
+then choose **Recheck** in **Settings → Connections**. Do not acknowledge the
+drift from the older version: its next write could put the old format back.
+
+**`UPGRADE_BLOCKED`** means that the blocked step changed nothing. Do not force
+a version change. There are two causes:
+
+- **A pending write has an unknown outcome.** It may have changed GitHub, and
+  the new version cannot check it. For v56 this is a write from an unfinished
+  multi-PR run on this installation. Reconcile it, or stop the run, in the
+  previous version and retry. Finished runs and runs from other installations
+  do not block.
+- **Run or job history is unsupported** (upgrades from below v54). This includes
   an inactive session whose runtime differs from its parent run. Stopping runs
-  or deleting jobs does not remove that history. If only pending writes block
-  the upgrade, reconcile them in the previous version and retry. Do not force
-  a version change.
+  or deleting jobs does not remove that history. Keep using the previous version.
+
+If the previous version no longer starts after `UPGRADE_BLOCKED`, the upgrade
+had already completed earlier steps. Roll back as below, then reconcile the
+write there or keep using that version.
+
+**To roll back to the previous version:**
+
+1. Stop the factory.
+2. Move the current `factory.sqlite` and `credentials.sqlite`, with their `-wal`
+   and `-shm` files, to a safe place outside the data directory. Do not delete them.
+3. Copy both databases from the newest `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`
+   folder whose `N` is the schema number of the version you are going back to. If
+   you do not know that number, take the `N` of the first folder created since
+   that version last ran. Every blocked start adds a folder, and higher numbers
+   are partly upgraded copies. If the folder has no `credentials.sqlite`, there
+   was no vault at that time: copy only `factory.sqlite`, and do not put the
+   current vault back.
+4. Keep the matching vault key where it is.
+5. Start the previous version.
+
+Work done since that backup is not in it. It is only in the files you moved.
+Changes on GitHub remain. An upgraded artifact branch stays upgraded, so the
+previous version reports drift.
+
+### Recover from a problem
+
 - **If Sync reports an ownership conflict**, check the disputed run and its
   sessions on the artifact branch. Restore a valid snapshot for the original
   runtime with verified owner provenance, then sync again. A restart, an

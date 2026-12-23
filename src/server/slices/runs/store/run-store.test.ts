@@ -11,18 +11,19 @@ import { migrate } from '../../../core/persistence/migrations.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './run-effects.js';
 import { createRunStore, type HydratedRunBundle, type NewRun, type NewSession } from './store.js';
+import { planOf, verdictOf } from '../fake-ports.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) if (db.open) db.close(); });
 
 const uuid = /^[0-9a-f-]{36}$/;
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
     { id: 'p1', title: 'Page cursor encoding', scope: 'import cursor', acceptanceChecks: ['tests over 10k rows'], dependsOn: [] },
     { id: 'p2', title: 'Docs for large imports', scope: 'docs', acceptanceChecks: [], dependsOn: ['p1'] },
   ],
-};
+});
 const newRun = (issue = 42, patch: Partial<NewRun> = {}): NewRun => ({
   requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
   copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
@@ -436,13 +437,11 @@ it('lists runs in every state unless only active runs are asked for', () => {
   const tied = [inRepo, create(43, 3_000, { connectionId: 'conn-other', repoId: 'other' })].sort();
   create(44, 4_000, bob);
   store.transition(rejected, ['planning'], 'rejected');
-  const ids = (filter: { connectionId?: string; active: boolean }, after: { createdAt: number; id: string } | null = null, limit = 10) =>
-    store.runs('alice', filter, after, limit).map(({ id }) => id);
+  const ids = (filter: { connectionId?: string; active: boolean }) => store.runs('alice', filter).map(({ id }) => id);
 
   expect(ids({ active: false })).toEqual([...tied, planning, rejected]);
   expect(ids({ active: true })).toEqual([...tied, planning]);
   expect(ids({ connectionId: 'conn', active: false })).toEqual([inRepo, planning, rejected]);
-  expect(ids({ active: false }, { createdAt: 3_000, id: tied[0] ?? '' }, 2)).toEqual([tied[1], planning]);
 });
 
 it('nextDue skips runs waiting on the requester', () => {
@@ -536,9 +535,9 @@ it.each([
   store.startConflictStage(runId, 'head-1');
   if (state === 'working') store.transition(runId, ['resolving_conflicts'], 'working');
   else if (state === 'needs_attention') {
-    store.block(runId, state, attentionCode as string);
+    store.block(runId, state, attentionCode!);
   } else if (state === 'needs_auth' || state === 'needs_recovery') {
-    store.block(runId, state, attentionCode as string);
+    store.block(runId, state, attentionCode!);
   } else store.transition(runId, ['resolving_conflicts'], state);
   store.updateConflictStage(runId, { deadlineAt: 1_500 });
   store.schedule(runId, 5_000);
@@ -600,8 +599,8 @@ it('updates a piece only from the expected states', () => {
     headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
     assignedAt: null, attempts: 0, retryGuidance: null, updatedAt: 1_000,
   };
-  expect(store.pieces(runId)).toEqual(plan.pieces.map(({ id, ...piece }, index) => ({
-    runId, pieceId: id, ordinal: index + 1, ...piece, ...pending,
+  expect(store.pieces(runId)).toEqual(plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }, index) => ({
+    runId, pieceId: id, ordinal: index + 1, title, scope, acceptanceChecks, dependsOn, ...pending,
   })));
 
   clock.now = 2_000;
@@ -745,10 +744,10 @@ it('numbers review attempts per piece', () => {
   });
 
   clock.now = 2_000;
-  const verdict: Verdict = {
+  const verdict: Verdict = verdictOf({
     verdict: 'changes_requested',
     findings: [{ severity: 'high', path: 'src/cursor.ts', line: 12, summary: 'Off by one', suggestion: 'Use <=' }],
-  };
+  });
   const posted = { state: 'followed_up', counted: true, verdict, commentId: 'IC_1', followUpRef: 'IC_2' } as const;
   store.updateRound(runId, 'p1', 1, posted);
   const apiReview = {
@@ -973,22 +972,6 @@ it('streams insight materials in scoped order with deduplicated connections and 
   })]).toEqual([]);
 });
 
-it('lists only needs_attention runs held on PLAN_INCOMPATIBLE', () => {
-  const { store } = fixture();
-  const held = store.createRun(newRun(51));
-  store.transition(held, ['planning'], 'working');
-  store.transition(held, ['working'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy.' });
-
-  const otherAttention = store.createRun(newRun(52));
-  store.transition(otherAttention, ['planning'], 'needs_attention', { attentionCode: 'PLAN_INVALID', attentionNote: 'Bad.' });
-
-  const stopped = store.createRun(newRun(53));
-  store.transition(stopped, ['planning'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy.' });
-  store.transition(stopped, ['needs_attention'], 'stopped');
-
-  expect(store.incompatiblePlanRuns().map(({ id }) => id)).toEqual([held]);
-});
-
 it('persists run workspaces, supports upsert/update, and finds expired retained workspaces', () => {
   const { store, clock } = fixture();
   const sha1 = 'a'.repeat(40);
@@ -1133,7 +1116,7 @@ it('persists local turns, returns active turns in FIFO order, and cascades delet
   expect(store.localTurn(s3.id)?.sessionRowId).toBe(t3.sessionRowId);
 });
 
-it('persists local turn telemetry and ordered local session console events with filtering and cascade delete', () => {
+it('persists local turn telemetry in order and cascades on run delete', () => {
   const { db, store, clock } = fixture();
   const runId = store.createRun(newRun(81));
   const otherRunId = store.createRun(newRun(82));
@@ -1222,29 +1205,8 @@ it('persists local turn telemetry and ordered local session console events with 
   expect(turns[1]?.agentSkills.length).toBeLessThan(120);
   expect(store.localTurnsForRun(otherRunId)).toEqual([]);
 
-  const e1 = store.appendLocalSessionEvent({
-    runId, sessionRowId: s1.id, kind: 'status', payload: { status: 'running', attempt: 1 }, occurredAt: 1_200,
-  });
-  const e2 = store.appendLocalSessionEvent({
-    runId, sessionRowId: s1.id, kind: 'tool_start', payload: { toolName: 'create', category: 'Edited files' }, occurredAt: 1_300,
-  });
-  const e3 = store.appendLocalSessionEvent({
-    runId, sessionRowId: s2.id, kind: 'assistant_message', payload: { text: 'Fixing plan', truncated: false, concluding: true },
-  });
-  expect(e1.seq).toBeLessThan(e2.seq);
-  expect(e2.seq).toBeLessThan(e3.seq);
-  expect(e3.occurredAt).toBe(2_000);
-  expect(store.countLocalSessionEvents(s1.id)).toBe(2);
-  expect(store.countLocalSessionEvents(s2.id)).toBe(1);
-
-  expect(store.localSessionEvents(runId).map((e) => e.seq)).toEqual([e1.seq, e2.seq, e3.seq]);
-  expect(store.localSessionEvents(runId, { sessionRowId: s1.id }).map((e) => e.seq)).toEqual([e1.seq, e2.seq]);
-  expect(store.localSessionEvents(runId, { afterSeq: e1.seq, limit: 1 }).map((e) => e.seq)).toEqual([e2.seq]);
-  expect(store.localSessionEvents(runId, { sessionRowId: s1.id, afterSeq: e1.seq }).map((e) => e.seq)).toEqual([e2.seq]);
-
   db.prepare('DELETE FROM runs WHERE id=?').run(runId);
-  expect(store.localSessionEvents(runId)).toEqual([]);
-  expect(store.countLocalSessionEvents(s1.id)).toBe(0);
+  expect(store.localTurnsForRun(runId)).toEqual([]);
 });
 
 const remoteSha = (ch: string) => ch.repeat(40);
@@ -1318,7 +1280,7 @@ function makeHydratedBundle(runId: string, patch: {
     pieces: includeChildren ? [{
       runId, pieceId: 'p1', ordinal: 1, title: 'Piece 1', scope: 'Scope 1',
       acceptanceChecks: ['tests pass'], dependsOn: [], state: 'in_review', blocker: null,
-      issueNumber: 101, issueId: 'I_101', issueUrl: 'https://github.com/org/repo/issues/101',
+      issueNumber: 101, issueId: 'IC_101', issueUrl: 'https://github.com/org/repo/issues/101',
       prNumber: 102, prUrl: 'https://github.com/org/repo/pull/102', headSha: 'head-p1', headRef: 'feat/p1',
       roundsUsed: 1, openFindings: 1, checks: 'passed', checksPassed: 3, checksTotal: 3,
       checksWaitStartedAt: 1_600, assignedAt: 1_400, attempts: 1, retryGuidance: 'Watch edge cases.',
@@ -1344,7 +1306,7 @@ function makeHydratedBundle(runId: string, patch: {
     reviewRounds: includeChildren ? [{
       runId, pieceId: 'p1', attempt: 1, headSha: 'head-p1', reviewerSession: reviewerSessionId,
       state: 'posted', counted: true,
-      verdict: { verdict: 'changes_requested', findings: [{ severity: 'medium', path: 'a.ts', summary: 'Fix', suggestion: 'Do X' }] },
+      verdict: verdictOf({ verdict: 'changes_requested', findings: [{ severity: 'medium', path: 'a.ts', summary: 'Fix', suggestion: 'Do X' }] }),
       commentId: 'IC_1', followUpRef: null, apiReviewStatus: 'completed', apiReviewHeadSha: 'head-p1',
       apiReviewProviderRef: 'RR_1', apiReviewRequestedAt: 1_750, apiReviewCompletedAt: 1_800,
       apiReviewReason: null, apiReviewFindingCount: 1, createdAt: 1_700, updatedAt: 1_800,
@@ -1366,8 +1328,8 @@ function makeHydratedBundle(runId: string, patch: {
     }] : [],
     effects: includeChildren ? [
       {
-        id: `${runId}-eff-1`, pieceId: 'p1', kind: 'create_issue', subject: 'piece:p1',
-        state: 'confirmed', providerRef: 'I_101', problemCode: null, attempts: 1, reservedAt: 1_300, updatedAt: 1_350,
+        id: `${runId}-eff-1`, pieceId: 'p1', kind: 'post_comment', subject: 'comment:p1',
+        state: 'confirmed', providerRef: 'IC_101', problemCode: null, attempts: 1, reservedAt: 1_300, updatedAt: 1_350,
       },
       {
         id: `${runId}-eff-2`, pieceId: 'p1', kind: 'post_comment', subject: 'review:p1:1',
@@ -1459,7 +1421,7 @@ it('hydrateMirroredRun atomically upserts all 10 tables, ignores stale snapshots
   expect(store.conflictStage('run-remote-1')).toMatchObject({ outcome: 'running', attempts: 1 });
   expect(store.conflictAttempts('run-remote-1')).toHaveLength(1);
   // in_flight effect was mapped to uncertain on hydration; confirmed stayed confirmed
-  expect(effects.find('run-remote-1', 'create_issue', 'piece:p1')).toMatchObject({ state: 'confirmed', providerRef: 'I_101' });
+  expect(effects.find('run-remote-1', 'post_comment', 'comment:p1')).toMatchObject({ state: 'confirmed', providerRef: 'IC_101' });
   expect(effects.find('run-remote-1', 'post_comment', 'review:p1:1')).toMatchObject({ state: 'uncertain', providerRef: null });
   expect(store.activity('run-remote-1', 10).map((a) => a.label)).toEqual(['Review started', 'Working']);
 
@@ -1932,57 +1894,37 @@ it('persists, lists, deletes, and auto-clears run_takeover_intents and marks fac
   expect(store.getTakeoverIntent('takeover-delete-intent')).toBeUndefined();
 });
 
-it('preserves run_local_session_events across ownership hydration session replacement while still cascading on run delete', () => {
-  const { db, store } = fixture();
-  const bundle = makeHydratedBundle('takeover-keep-console', {
-    workItemKey: '97',
-    ownershipEpoch: 1,
-    snapshotVersion: 1,
-    includeChildren: true,
+it('preserves run_activity_events across ownership hydration session replacement', () => {
+  const { store } = fixture();
+  const runId = 'takeover-keep-activity';
+  const patch = { workItemKey: '97', ownershipEpoch: 1, snapshotVersion: 1, includeChildren: true };
+  expect(store.hydrateMirroredRun(makeHydratedBundle(runId, patch))).toBe('inserted');
+  const sessionRowId = store.sessions(runId)[0]!.id;
+  store.appendActivityEvent({
+    runId, sessionRowId, runtimeSource: 'factory_managed', eventId: 'supervisor:kept',
+    sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info',
+    title: 'Preserved event', payload: { summary: 'Preserved event' },
   });
-  expect(store.hydrateMirroredRun(bundle)).toBe('inserted');
-  const originalSessionId = store.sessions('takeover-keep-console')[0]!.id;
 
-  store.appendLocalSessionEvent({
-    runId: 'takeover-keep-console',
-    sessionRowId: originalSessionId,
-    kind: 'status',
-    payload: { summary: 'Preserved transcript event' },
-  });
-  expect(store.localSessionEvents('takeover-keep-console')).toHaveLength(1);
-
-  // Re-hydrating a newer epoch deletes and recreates run_sessions rows; console transcript MUST survive.
-  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-keep-console', {
-    workItemKey: '97',
-    ownershipEpoch: 2,
-    snapshotVersion: 2,
-    includeChildren: true,
-  }))).toBe('updated');
-  expect(store.localSessionEvents('takeover-keep-console')).toHaveLength(1);
-  expect(store.localSessionEvents('takeover-keep-console')[0]?.payload['summary']).toBe('Preserved transcript event');
-
-  // Deleting the run itself cascades and cleans up its console transcript.
-  db.prepare('DELETE FROM runs WHERE id = ?').run('takeover-keep-console');
-  expect(store.localSessionEvents('takeover-keep-console')).toEqual([]);
-
-  // Thread 1 (ADR 0004 30-day retention): purgeExpiredLocalSessionEvents removes only terminal runs older than cutoff.
-  const { clock } = fixture();
-  expect(clock).toBeDefined();
-  const oldTerminal = store.createRun(newRun(98));
-  store.transition(oldTerminal, ['planning'], 'completed');
-  store.appendLocalSessionEvent({
-    runId: oldTerminal, sessionRowId: 's-old', kind: 'status', payload: { summary: 'Old terminal' }, occurredAt: 1_000,
-  });
-  const activeRun = store.createRun(newRun(99));
-  store.appendLocalSessionEvent({
-    runId: activeRun, sessionRowId: 's-act', kind: 'status', payload: { summary: 'Still active' }, occurredAt: 1_000,
-  });
-  expect(store.purgeExpiredLocalSessionEvents(5_000)).toBe(1);
-  expect(store.localSessionEvents(oldTerminal)).toEqual([]);
-  expect(store.localSessionEvents(activeRun)).toHaveLength(1);
+  // Re-hydrating a newer epoch deletes and recreates run_sessions rows; session activity must survive.
+  expect(store.hydrateMirroredRun(makeHydratedBundle(runId, { ...patch, ownershipEpoch: 2, snapshotVersion: 2 }))).toBe('updated');
+  expect(store.activityEvents(runId, { sessionRowId }).map((e) => e.title)).toEqual(['Preserved event']);
 });
 
-it('covers activity counts, insightsRevision, localSessionEvents tail/beforeSeq, countRunFindings, and deterministic cost-checkpoint ordering', () => {
+it('counts findings from unified activity', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(98));
+  for (const [index, toolName] of ['report_finding', 'report_progress', 'report_finding'].entries()) {
+    store.appendActivityEvent({
+      runId, runtimeSource: 'factory_managed', eventId: `supervisor:status:${index}`,
+      sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info',
+      title: toolName, payload: { toolName },
+    });
+  }
+  expect(store.countRunFindings(runId)).toBe(2);
+});
+
+it('covers activity counts, insightsRevision, countRunFindings, and deterministic cost-checkpoint ordering', () => {
   const { store } = fixture();
   const runId = store.createRun(newRun(105));
   store.createPieces(runId, plan);
@@ -2004,7 +1946,7 @@ it('covers activity counts, insightsRevision, localSessionEvents tail/beforeSeq,
     seq: inserted!.seq, levelCounts: { info: 1 },
   });
 
-  // insightsRevision and countRunFindings (including approved vs findings rounds)
+  // insightsRevision and countRunFindings
   expect(store.insightsRevision()).toBeTruthy();
   expect(store.countRunFindings(runId)).toBe(0);
   store.addRound({ runId, pieceId: 'p1', headSha: 'a'.repeat(40), reviewerSession: s1.id });
@@ -2017,7 +1959,6 @@ it('covers activity counts, insightsRevision, localSessionEvents tail/beforeSeq,
     },
     commentId: 'c1', followUpRef: null,
   });
-  expect(store.countRunFindings(runId)).toBeGreaterThanOrEqual(0);
   // Updating only API review fields exercises the apiReview* dirty-comparison branches
   store.updateRound(runId, 'p1', 1, {
     verdict: {
@@ -2028,14 +1969,6 @@ it('covers activity counts, insightsRevision, localSessionEvents tail/beforeSeq,
     apiReviewStatus: 'completed', apiReviewHeadSha: 'a'.repeat(40), apiReviewProviderRef: 'PRR_1',
     apiReviewRequestedAt: 100, apiReviewCompletedAt: 200, apiReviewReason: 'ok', apiReviewFindingCount: 2,
   });
-  expect(store.countRunFindings(runId)).toBeGreaterThanOrEqual(0);
-
-  // localSessionEvents tail & beforeSeq queries for both run-wide and session-scoped views
-  const e1 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '1' }, occurredAt: 10 });
-  const e2 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '2' }, occurredAt: 20 });
-  const e3 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '3' }, occurredAt: 30 });
-  expect(store.localSessionEvents(runId, { tail: true, limit: 2 }).map((e) => e.seq)).toEqual([e2.seq, e3.seq]);
-  expect(store.localSessionEvents(runId, { sessionRowId: s1.id, beforeSeq: e3.seq, limit: 2 }).map((e) => e.seq)).toEqual([e1.seq, e2.seq]);
 
   // upsertWorkspace preserves pushedSha when omitted on subsequent update
   store.upsertWorkspace({ runId, workspacePath: '/tmp/ws', branchName: 'feat/1', baseSha: 'b'.repeat(40), headSha: 'h'.repeat(40), pushedSha: 'p'.repeat(40), state: 'ready' });
@@ -2182,6 +2115,7 @@ it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_a
   expect(store.activityEvents(runId, { beforeSeq: ev5.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev3.seq, ev4.seq]);
   expect(store.activityEvents(runId, { tail: true, limit: 3 }).map((e) => e.seq)).toEqual([ev5.seq, ev6.seq, ev7.seq]);
   expect(store.activityEvents(runId, { tail: true, beforeSeq: ev6.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev4.seq, ev5.seq]);
+  expect(store.activityEvents(runId, { sessionRowId: s1.id, beforeSeq: ev5.seq }).map((e) => e.seq)).toEqual([ev1!.seq]);
 
   // 3. activityLevelCounts returns exact counts per tier, scoped optionally by sessionRowId and/or pieceId
   expect(store.activityLevelCounts(runId)).toEqual({ error: 1, warn: 1, info: 3, debug: 1, trace: 1 });
@@ -2213,10 +2147,7 @@ it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_a
   expect(store.run(otherRunId)?.activityFinalizedAt).toBe(3_500);
   expect(store.runsPendingActivityFinalization()).toEqual([]);
 
-  // 5. pruneOldActivityEvents deletes only level >= 4 rows (and legacy run_local_session_events) for terminal runs <= cutoff
-  store.appendLocalSessionEvent({
-    runId, sessionRowId: s1.id, kind: 'status', payload: { summary: 'legacy old' }, occurredAt: 1_100,
-  });
+  // 5. pruneOldActivityEvents deletes only level >= 4 rows for terminal runs <= cutoff
   store.appendActivityEvent({
     runId: otherRunId, runtimeSource: 'github_managed', eventId: 'gh:dbg',
     sdkType: 'github.usage_observed', category: 'usage', level: 4, status: 'info',
@@ -2230,12 +2161,11 @@ it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_a
 
   // Cutoff 2_500 covers runId (updated_at=2_000), NOT otherRunId (updated_at=3_000) and NOT activeRunId (non-terminal)
   const pruned = store.pruneOldActivityEvents(2_500);
-  expect(pruned).toBe(3); // ev6 (level 4) + ev7 (level 5) + 1 legacy run_local_session_events row
+  expect(pruned).toBe(2); // ev6 (level 4) + ev7 (level 5)
   // level <= 3 rows on runId remain intact (including the atomic engine.state_changed row from transition to completed)
   const kept = store.activityEvents(runId, {});
   expect(kept.slice(0, 5).map((e) => e.seq)).toEqual([ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq]);
   expect(kept.slice(5).map((e) => e.sdkType)).toEqual(['engine.state_changed']);
-  expect(store.localSessionEvents(runId)).toEqual([]);
   // newer terminal run and active run keep their debug/trace events
   expect(store.activityEvents(otherRunId, {}).filter((e) => e.sdkType !== 'engine.state_changed')).toHaveLength(2);
   expect(store.activityEvents(activeRunId, {})).toHaveLength(1);
@@ -2265,10 +2195,10 @@ it('records every checks rerun transition and publishes atomic projections only 
   expect(published).toEqual([]);
 
   // Checks rerun on same headSha: passed -> pending -> failed -> pending -> passed
-  store.createPieces(runId, {
+  store.createPieces(runId, planOf({
     summary: 'Goal',
     pieces: [{ id: 'p1', title: 'P1', scope: 'S', acceptanceChecks: [], dependsOn: [] }],
-  });
+  }));
   for (const [checks, passed, total] of [
     ['passed', 2, 2],
     ['pending', 0, 2],

@@ -2,7 +2,8 @@ import { existsSync, realpathSync } from 'node:fs';
 import { basename, isAbsolute, resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { builtInAgentPackages, type BuiltInAgentPackage } from '../../../agents/module.js';
-import { localPassKinds, type LocalPassKind } from '../../types.js';
+import { LOCAL_PASS_KINDS } from '../../constants.js';
+import type { LocalPassKind } from '../../types.js';
 import { buildPhaseSessionAgentConfig, resolvePhaseAgent } from './agent-binding.js';
 
 describe('resolvePhaseAgent and buildPhaseSessionAgentConfig', () => {
@@ -67,9 +68,9 @@ describe('resolvePhaseAgent and buildPhaseSessionAgentConfig', () => {
       },
     };
 
-    expect(Object.keys(expected).sort()).toEqual([...localPassKinds].sort());
+    expect(Object.keys(expected).sort()).toEqual([...LOCAL_PASS_KINDS].sort());
 
-    for (const passKind of localPassKinds) {
+    for (const passKind of LOCAL_PASS_KINDS) {
       const resolved = resolvePhaseAgent(passKind);
       const spec = expected[passKind];
 

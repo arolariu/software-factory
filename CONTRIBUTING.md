@@ -44,7 +44,9 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
   feature internals. Connect slices through narrow ports at the composition
   roots. The [architecture checks](src/server/core/architecture-rules.test.ts)
   enforce import boundaries, file budgets and the ban on `index.ts` barrels.
-- Keep dependency and protocol versions exact. Use Bash for automation and
+- Keep dependency and protocol versions exact. Keep `type-fest` although `src/`
+  never imports it: Mermaid's published types need it but do not declare it, and
+  `skipLibCheck` is off. Use Bash for automation and
   `--locked` for Cargo builds and tests. Update the [container allowlist](.containerignore)
   when adding, moving or removing build inputs, including tests. The
   [server build](tsconfig.build.json) follows imports from entry points;

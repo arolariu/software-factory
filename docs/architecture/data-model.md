@@ -9,13 +9,13 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v55`**) and registered SQL are the source of truth for columns, constraints and
+**`v56`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
 | Responsibility | Tables in `factory.sqlite` |
 |---|---|
-| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults`, `legacy_portal_claims` |
+| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults` |
 | Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
 | [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
 | [Linked authorization](../../src/server/slices/identity/linked-authorization.ts) | `identity_linked_flows` |
@@ -28,11 +28,10 @@ directly.
 | [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_ownership_holds`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
 | [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs`, `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
 | Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events`, `run_cost_checkpoints` |
-| Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_session_events`, `run_local_history` |
+| Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_history` |
 | [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
 | [Agent](../../src/server/slices/agents/), [skill](../../src/server/slices/skills/) and [plugin](../../src/server/slices/plugins/) stores | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
 | [MCP definitions](../../src/server/slices/mcp-servers/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings` |
-| [Single-session tasks](../../src/server/slices/tasks/) | `tasks`, `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` |
 
 The vault contains `credential_entries`, `vault_marker` and, after the first
 credential retirement, `credential_deletion_receipts`. It has its own lifecycle
@@ -64,10 +63,6 @@ with images, the attachment batch is reserved, released or confirmed in the
 same SQLite transactions as its local operation receipt. Migration v50
 adds `run_local_history`: a plan, owner decision or verdict is recorded in the
 same transaction as its run change, keyed by run and immutable artifact path.
-
-The legacy `task_controls` table remains part of the schema. The portal does not
-queue new answer or stop commands there, but [task outcome recording](../../src/server/slices/tasks/store/outcomes.ts)
-still checks for pending controls on existing tasks.
 
 ## Work-item brainstorming
 
@@ -101,9 +96,9 @@ operation. A proven refusal permits a new approval, not an automatic retry.
 
 On [recovery](diagrams/m3-draft-states.md) an interrupted discussion pauses.
 In-flight steps retain a usage gap. An explicit retry validates the reviewed
-plan against the current sequence, context and attempt. Changed or unverifiable context or a
-legacy round without a fingerprint requires fresh verdicts. No free-text
-post becomes a ballot on upgrade.
+plan against the current sequence, context and attempt. Changed or unverifiable context
+requires fresh verdicts. A round saved before checkpoints has an empty context
+digest, which counts as unverifiable. No free-text post becomes a ballot on upgrade.
 An undispatched reservation returns to ready; a dispatched, unconfirmed create
 is uncertain. The [service](../../src/server/slices/issues/brainstorming/service.ts)
 checks on startup and hourly, pruning at most 50 boards per transaction and
@@ -119,6 +114,14 @@ expire. Protect backups separately: pruning the database does not edit them.
 - `one_active_run_per_issue` applies to an **owned** run on `(repo_id, work_item_key)`,
   excluding `stopping` and terminal states. Mirrored rows can coexist. Only one plan
   revision per run can have decision `approve`.
+- `run_plan_revisions` and `run_review_rounds` hold plans and verdicts in the
+  [v2 formats](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents).
+  Startup [rewrites older ones](../../src/server/slices/runs/legacy-upgrade.ts)
+  in one transaction per run. If a run fails, it stays unchanged, the log records
+  `RUN_UPGRADE_FAILED` with its ID, and the next start tries again. Incomplete
+  v2 plans, unreadable plans and documents that would become too large
+  [stay as they are](../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md#amendments).
+  If such a plan is not v2, each start logs `RUN_PLAN_NOT_UPGRADED` with the run ID.
 - `run_requests` records command receipts. Before a start receipt exists,
   [overlapping starts](../../src/server/slices/runs/commands/start.ts) share one
   admission only if the owner, request ID and fingerprint match. A refusal
@@ -132,7 +135,7 @@ expire. Protect backups separately: pruning the database does not edit them.
   (`engine`, `github_managed`, `factory_managed`) and optional source version for
   deduplication. Its sequence is not a gapless counter per run. The server notifies
   listeners after commit.
-- The [engine](../../src/server/slices/runs/engine/engine.ts) prunes local session events and activity
+- The [engine](../../src/server/slices/runs/engine/engine.ts) prunes activity
   events at level 4 or higher for terminal runs last updated at least 30 days ago.
   This is not a general expiry policy for run history or cost checkpoints.
 
@@ -150,10 +153,13 @@ It has **repository visibility**, not vault privacy. It can contain:
 | `workers/` | Reserved by both manifest versions. [Owner-verified sync](diagrams/s13-artifact-sync.md) can pass historical additions without reading or publishing their contents. |
 
 The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the
-previously published run schema by its complete JSON value, ignoring whitespace
+run schemas published by v53 and v54 by their complete JSON value, ignoring whitespace
 and object key order but not array order. This exception is read-only. The
-current validator checks both run and session modes. Normal metadata writes publish the current schema.
-Upgrade cooperating installations together: older builds can reject it.
+current validator checks both run and session modes. Every metadata write also brings the
+manifest and schemas up to date. An idle branch in an older format
+[gets one such write automatically](diagrams/s13-artifact-sync.md).
+[Upgrade installations that share a branch together](../operations.md#upgrade-or-roll-back):
+older builds report the newer schema as drift.
 
 For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
 stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
@@ -210,9 +216,13 @@ A mirrored run is read-only. [Takeover](diagrams/s14-run-takeover.md) binds
 the request to an ownership epoch and, for resume, the reviewed snapshot blob.
 `run_takeover_intents` preserves the pending handoff across a lost response.
 The old installation checks ownership before further external writes.
-Jobs Sync can advance `last_factory_commit_sha` without reading runs. Before
-serializing queued runs, the outbox hydrates that head if it differs from
-`last_hydrated_commit_sha`. It checks the head again under the write lock.
+Jobs Sync can advance `last_factory_commit_sha` without reading runs or work
+items. Before serializing any queued update, the outbox hydrates that head if it
+differs from `last_hydrated_commit_sha`. Otherwise a stale local record would
+overwrite a newer one. For a work item, the content comes from the branch and
+the later update time is kept. The outbox checks the head again under the write lock.
+A hydration changes local data only while its head is still the recorded one.
+If the branch returns to an earlier head, that head is read again.
 An unresolved ownership conflict keeps the prior watermark and the queued
 update. `artifact_ownership_holds` records the connection and each disputed
 run path, not the rejected payload. A verified fast-forward can change the
@@ -247,7 +257,7 @@ The upgrade rejects a mismatch even when both modes are supported, rather
 than rewriting history or leaving a run that cannot be published.
 Incompatible work or unresolved writes block the transaction, leaving the prior version intact.
 Only a pending write can be reconciled and retried. Unsupported run or job
-history requires the [previous build](../operations.md#recovery-and-backups).
+history requires the [previous build](../operations.md#upgrade-or-roll-back).
 
 The migration removes tool listings only for the retired built-in server.
 It keeps owner and plugin listings in place: the [MCP store](../../src/server/slices/mcp-servers/store.ts)
@@ -286,6 +296,30 @@ upgrade clears only the hydration watermark, preserving the Git head, ETag
 and outbox. The next poll or queued run write rechecks that head even if
 GitHub reports no change. If an earlier build recorded drift on the verified
 head without recording the disputed paths, Sync checks that head first.
+
+[Version 56](../../src/server/core/persistence/migrations/20261222210000-core-retire-legacy-tasks-and-console-events.sql)
+first checks for multi-PR writes. One that is `in_flight` or `uncertain` blocks
+the upgrade before any change if this installation owns the run and the run is
+unfinished, because this build cannot look up its outcome. The database then
+stays at v55. Settle the write or stop the run with a v55 build, then retry.
+Finished runs and mirrored copies do not block, since the old build no longer
+picks them up either. Neither does a `reserved` write, which never started. An
+installation that started below v55 has already committed the earlier steps, so
+its old build needs a [pre-migration backup](../operations.md#upgrade-or-roll-back). Otherwise v56:
+
+- deletes `run_effects` of the kinds `create_session`, `resume_session`,
+  `create_issue`, `link_sub_issue` and `add_dependency`. The table constraint
+  still lists them. Each owned run that had one gets a new snapshot version, so
+  startup publishes it again without them;
+- removes `taskId` from cached issues and saved edit results;
+- gives a paused, discussing or archived brainstorm round without a checkpoint
+  one with an empty context digest, and records its saved proposals as steps. It
+  skips a round that already has a draft or that later guidance replaced;
+- turns each `legacy_portal_claims` row into the portal identity it stood for.
+  An existing portal identity keeps its user;
+- drops the single-session task tables, `legacy_portal_claims` and
+  `run_local_session_events`. Version 41 copied those console events to
+  `run_activity_events`.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.

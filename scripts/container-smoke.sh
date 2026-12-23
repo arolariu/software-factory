@@ -206,7 +206,7 @@ verify_engine() {
   done
   expect_bad_storage
   portal "$data"
-  html=$(curl_portal -fsS -H 'Accept: text/html' "$origin/connections/example/issues")
+  html=$(curl_portal -fsS -H 'Accept: text/html' "$origin/issues")
   # Check both Kit's entry modules and the chunks it preloads.
   if ! scripts=$(grep -oE '/assets/immutable/[a-zA-Z0-9._/-]+\.js' <<< "$html" | sort -u) ||
       ! grep -q '^/assets/immutable/entry/' <<< "$scripts"; then

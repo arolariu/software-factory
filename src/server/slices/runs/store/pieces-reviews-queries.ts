@@ -1,16 +1,17 @@
 import { randomUUID } from 'node:crypto';
 import { ApiFailure } from '../../../core/http/problems.js';
 import type { LocalEntry } from '../../../../shared/slices/artifacts/local-records.js';
+import { RUN_LIMITS } from '../constants.js';
 import { historyEntry, parseHistoryEntry } from '../local-checkpoint.js';
-import {
-  runLimits,
-  type PieceRecord,
-  type PieceState,
-  type Plan,
-  type RevisionRecord,
-  type RoundRecord,
-  type SessionRecord,
-  type SessionRole,
+import type {
+  PieceRecord,
+  PieceState,
+  Plan,
+  RevisionRecord,
+  RoundRecord,
+  SessionRecord,
+  SessionRole,
+  Verdict,
 } from '../types.js';
 import { MAX_STORE_EVENT_ID_CHARS } from './constants.js';
 import {
@@ -53,6 +54,10 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   const insertRevision = db.prepare(
     `INSERT INTO run_plan_revisions (run_id,revision,plan_json,head_sha,outside_files,created_at)
     VALUES (?,?,?,?,?,?)`,
+  );
+  const rewritePlan = db.prepare('UPDATE run_plan_revisions SET plan_json=? WHERE run_id=? AND revision=?');
+  const rewriteVerdict = db.prepare(
+    'UPDATE run_review_rounds SET verdict_json=? WHERE run_id=? AND piece_id=? AND attempt=?',
   );
   const clearPlanning = db.prepare(
     `UPDATE runs SET pending_feedback=NULL,plan_correction_used=0,updated_at=?,
@@ -128,7 +133,7 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   const appendRevision = db.transaction(
     (runId: string, plan: Plan, read?: { headSha: string; outsideFiles: number }) => {
       const revision = (lastRevision.get(runId)?.last ?? 0) + 1;
-      if (revision > runLimits.maxPlanRevisions) throw new ApiFailure('PLAN_DECISION_CLOSED');
+      if (revision > RUN_LIMITS.maxPlanRevisions) throw new ApiFailure('PLAN_DECISION_CLOSED');
       const at = now();
       insertRevision.run(
         runId,
@@ -452,6 +457,14 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     localHistory: (runId: string): LocalEntry[] => historyRows.all(runId),
     revisions(runId: string): RevisionRecord[] {
       return revisionRows.all(runId).map(toRevision);
+    },
+    /** Changes only the stored format: no date, decision, activity, Classic Git history or snapshot version. */
+    replacePlan(runId: string, revision: number, plan: Plan): void {
+      rewritePlan.run(JSON.stringify(plan), runId, revision);
+    },
+    /** Changes only the stored format, as `replacePlan` does. */
+    replaceVerdict(runId: string, pieceId: string, attempt: number, verdict: Verdict): void {
+      rewriteVerdict.run(JSON.stringify(verdict), runId, pieceId, attempt);
     },
     appendRevision: appendRevision.immediate,
     decideRevision: decideRevisionTxn.immediate,

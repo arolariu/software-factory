@@ -3,15 +3,11 @@ import { mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
-import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import AppShell from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { shortcuts, shortcutStorageKey } from '../../shell/ui/preferences.svelte.js';
-import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
-import RunLaunch from './components/RunLaunch.svelte';
 import type { RunsOverview } from './control-room-client.js';
 import RunsPage from './RunsPage.svelte';
 import '../../portal.css';
@@ -1050,101 +1046,4 @@ it('shows signed-out panel on 401 and retry panel on load error', async () => {
   await expect.element(page.getByText('Runs are unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(2));
-});
-
-it('wraps RunLaunch start in ui.action.run.launch linked to child POST /api/connections/:id/runs', async () => {
-  const telemetryConfig: TelemetryConfigResponse = {
-    enabled: true,
-    serviceName: 'software-factory-web',
-    serviceVersion: '0.1.0',
-    deploymentEnvironment: 'test',
-    samplingRatio: 1,
-    ingestPath: '/api/telemetry/ingest',
-    flushIntervalMs: 60_000,
-  };
-  let runPostTraceparent: string | null = null;
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = String(input);
-    if (url === '/api/telemetry/config') return Response.json(telemetryConfig);
-    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-run' });
-    if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
-    if (url === '/api/connections/conn-1/run-options') {
-      return Response.json({
-        copilotAccountId: 'copilot-1',
-        start: { available: true },
-        workModes: { github_managed: { available: true }, factory_managed: { available: true } },
-        models: {
-          availability: { available: true },
-          items: [
-            { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
-            { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed'] },
-          ],
-        },
-        defaults: {
-          workMode: 'factory_managed',
-          planner: { model: 'gpt-5' },
-          implementer: { model: 'gpt-5' },
-          reviewer: { model: 'claude-sonnet-4.5' },
-          merger: { model: 'claude-sonnet-4.5' },
-        },
-        limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2, maxConflictAttempts: 3, conflictStageMs: 1_800_000 },
-      });
-    }
-    if (url === '/api/connections/conn-1/runs' && init?.method === 'POST') {
-      runPostTraceparent = new Headers(init.headers).get('traceparent');
-      return Response.json({ state: 'planning', runId: 'run-42' }, { status: 202 });
-    }
-    return Response.json({});
-  });
-  vi.stubGlobal('fetch', fetchMock);
-
-  const handle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
-  try {
-    await handle.ready;
-    const issue: IssueDetailDto['issue'] = {
-      key: '42', title: 'Secret internal title should not leak', url: 'https://github.com/org/repo/issues/42',
-      state: 'open', author: null, createdAt: '2026-11-28T10:00:00.000Z', assignees: [],
-      revision: null, taskId: null, linkedPr: null, launch: { available: true }, run: null,
-    };
-    const onStarted = vi.fn();
-    instance = mount(RunLaunch, {
-      target,
-      props: { issue, connectionId: 'conn-1', lifetime: new AbortController().signal, onStarted, onAccessLost: () => false },
-      context: shellContext({ showToast: vi.fn(), navigate: vi.fn() }),
-    });
-
-    const startBtn = page.getByRole('button', { name: 'Start run', exact: true });
-    await expect.element(startBtn).toBeEnabled();
-    await startBtn.click();
-    await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-42'));
-
-    await handle.flush();
-    const records = fetchMock.mock.calls
-      .filter(([url, init]) => String(url) === '/api/telemetry/ingest' && (init as RequestInit | undefined)?.method === 'POST')
-      .flatMap(([, init]) => (JSON.parse(String((init as RequestInit | undefined)?.body ?? '{}')) as { records?: BrowserIngestRecord[] }).records ?? []);
-
-    const actionSpan = records.find((r) => r.signal === 'trace' && r.name === 'ui.action.run.launch');
-    expect(actionSpan).toBeDefined();
-    if (actionSpan?.signal === 'trace') {
-      expect(actionSpan.attrs['connection.id']).toBe('conn-1');
-      expect(actionSpan.attrs['run.mode']).toBe('factory_managed');
-      expect(runPostTraceparent).toMatch(new RegExp(`^00-${actionSpan.traceId}-[0-9a-f]{16}-01$`));
-      const childPost = records.find(
-        (r) =>
-          r.signal === 'trace' &&
-          r.name === 'ui.http.request' &&
-          r.attrs['http.request.method'] === 'POST' &&
-          r.attrs['http.route'] === '/api/connections/:id/runs' &&
-          r.traceId === actionSpan.traceId &&
-          r.parentSpanId === actionSpan.spanId,
-      );
-      expect(childPost).toBeDefined();
-    }
-    expect(records.filter((r) => r.signal === 'metric' && r.name === 'ui.actions.count')).toHaveLength(1);
-    expect(JSON.stringify(records)).not.toContain('Secret internal title should not leak');
-  } finally {
-    await handle.shutdown();
-    const stray = getBrowserTelemetry();
-    if (stray) await stray.shutdown();
-  }
 });

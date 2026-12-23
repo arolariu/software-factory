@@ -1,7 +1,14 @@
-import { verifiedCloudSessionUrl } from '../tasks/module.js';
+import { opaqueIdSegment } from '../../../shared/core/opaque-id.js';
 import type { RunRecord, SessionRecord } from './types.js';
 
 const githubRoot = 'https://github.com/';
+const sessionIdentifier = new RegExp(`^${opaqueIdSegment}$`);
+
+function verifiedCloudSessionUrl(sessionId: string | null, raw: unknown): string | undefined {
+  if (!sessionId || !sessionIdentifier.test(sessionId)) return undefined;
+  const expected = `https://github.com/copilot/tasks/${encodeURIComponent(sessionId)}`;
+  return raw === expected ? expected : undefined;
+}
 
 /**
  * A run's session URL is verified only when it is exactly that session's URL: the cloud session form, or the agent task form

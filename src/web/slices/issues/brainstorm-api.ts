@@ -7,7 +7,7 @@ import type {
 import { NANO_AIU_PER_CREDIT } from '../../shell/constants.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { Status } from '../../shell/ui/status-families.js';
-import type { Connection } from '../workbench/scope-sync.js';
+import type { Connection } from '../../shell/queue/scope-sync.js';
 import { fetchCsrfToken } from './api.js';
 
 const root = (id: string) => `/api/connections/${encodeURIComponent(id)}/issues/brainstorms`;

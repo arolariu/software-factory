@@ -38,19 +38,19 @@ function fixture() {
 
 it('reserve is idempotent per subject', () => {
   const { effects, runId, clock } = fixture();
-  const input = { runId, pieceId: 'p1', kind: 'create_issue', subject: 'issue:p1', generation: 1 } as const;
+  const input = { runId, pieceId: 'p1', kind: 'post_comment', subject: 'comment:p1', generation: 1 } as const;
   const reserved = effects.reserve(input);
   expect(reserved).toEqual({
-    id: expect.stringMatching(/^[0-9a-f-]{36}$/), runId, pieceId: 'p1', kind: 'create_issue', subject: 'issue:p1',
+    id: expect.stringMatching(/^[0-9a-f-]{36}$/), runId, pieceId: 'p1', kind: 'post_comment', subject: 'comment:p1',
     state: 'reserved', providerRef: null, problemCode: null, connectionGeneration: 1, attempts: 0, reservedAt: 1_000, updatedAt: 1_000,
   });
   clock.now = 2_000;
   const begun = effects.begin(reserved.id);
   expect(effects.reserve({ ...input, pieceId: 'p2', generation: 2 })).toEqual(begun);
-  expect(effects.reserve({ ...input, subject: 'issue:p2' }).id).not.toBe(reserved.id);
-  expect(effects.reserve({ ...input, kind: 'link_sub_issue' }).id).not.toBe(reserved.id);
-  expect(effects.find(runId, 'create_issue', 'issue:p1')).toEqual(begun);
-  expect(effects.find(runId, 'create_issue', 'issue:p3')).toBeUndefined();
+  expect(effects.reserve({ ...input, subject: 'comment:p2' }).id).not.toBe(reserved.id);
+  expect(effects.reserve({ ...input, kind: 'assign_copilot' }).id).not.toBe(reserved.id);
+  expect(effects.find(runId, 'post_comment', 'comment:p1')).toEqual(begun);
+  expect(effects.find(runId, 'post_comment', 'comment:p3')).toBeUndefined();
 });
 
 it('begins only from reserved', () => {
@@ -69,14 +69,14 @@ it('begins only from reserved', () => {
 it('turns in-flight effects uncertain after a restart', () => {
   const { db, effects, runId, otherRunId, reserve, clock } = fixture();
   const begun = (subject: string, run = runId) => {
-    const id = reserve(subject, 'create_issue', run);
+    const id = reserve(subject, 'post_comment', run);
     effects.begin(id);
     return id;
   };
-  begun('issue:p1');
-  const foreign = begun('issue:p1', otherRunId);
-  effects.confirm(begun('issue:p2'), 'I_2#58');
-  reserve('issue:p3', 'create_issue');
+  begun('comment:p1');
+  const foreign = begun('comment:p1', otherRunId);
+  effects.confirm(begun('comment:p2'), 'IC_58');
+  reserve('comment:p3');
 
   clock.now = 5_000;
   const restarted = createRunEffects(db, () => clock.now);
@@ -85,17 +85,17 @@ it('turns in-flight effects uncertain after a restart', () => {
   const states = (run: string) => db.prepare<[string], { subject: string; state: string; updated_at: number }>(
     'SELECT subject,state,updated_at FROM run_effects WHERE run_id=? ORDER BY subject').all(run);
   expect(states(runId)).toEqual([
-    { subject: 'issue:p1', state: 'uncertain', updated_at: 5_000 },
-    { subject: 'issue:p2', state: 'confirmed', updated_at: 1_000 },
-    { subject: 'issue:p3', state: 'reserved', updated_at: 1_000 },
+    { subject: 'comment:p1', state: 'uncertain', updated_at: 5_000 },
+    { subject: 'comment:p2', state: 'confirmed', updated_at: 1_000 },
+    { subject: 'comment:p3', state: 'reserved', updated_at: 1_000 },
   ]);
   expect(restarted.unsettled(otherRunId).map(({ id, state }) => [id, state])).toEqual([[foreign, 'uncertain']]);
 });
 
 it('releases an effect proven absent', () => {
   const { effects, runId, reserve } = fixture();
-  const id = reserve('issue:p1', 'create_issue');
-  const current = () => effects.find(runId, 'create_issue', 'issue:p1');
+  const id = reserve('comment:p1');
+  const current = () => effects.find(runId, 'post_comment', 'comment:p1');
   effects.begin(id);
   effects.uncertain(id, 'PROVIDER_ERROR');
   effects.fail(id, 'ACCESS_DENIED');
@@ -112,15 +112,15 @@ it('releases an effect proven absent', () => {
   expect(current()).toMatchObject({ state: 'reserved', problemCode: null });
 
   effects.begin(id);
-  effects.confirm(id, 'I_1#57');
+  effects.confirm(id, 'IC_57');
   effects.release(id);
-  expect(current()).toMatchObject({ state: 'confirmed', providerRef: 'I_1#57', attempts: 3 });
+  expect(current()).toMatchObject({ state: 'confirmed', providerRef: 'IC_57', attempts: 3 });
 });
 
 it('defers an attempt in flight without counting it', () => {
   const { effects, runId, reserve, clock } = fixture();
-  const id = reserve('issue:p1', 'create_issue');
-  const current = () => effects.find(runId, 'create_issue', 'issue:p1');
+  const id = reserve('comment:p1');
+  const current = () => effects.find(runId, 'post_comment', 'comment:p1');
   effects.begin(id);
   clock.now = 2_000;
   effects.defer(id);

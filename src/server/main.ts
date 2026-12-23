@@ -6,7 +6,7 @@ import {
   shutdownBackendTelemetry,
 } from './core/bootstrap.js';
 import { timingSafeEqual } from 'node:crypto';
-import { accessSync, constants, copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
@@ -20,9 +20,10 @@ import {
   SUPPORTED_CONTAINER_FILESYSTEMS,
 } from './core/constants.js';
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
-import { hasCurrentSchema, isBlockedUpgrade, migrate, schemaVersion } from './core/persistence/migrations.js';
+import { hasCurrentSchema, isBlockedUpgrade, migrate, SCHEMA_VERSION } from './core/persistence/migrations.js';
 import { openDatabase } from './core/persistence/open.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
+import { logEvent } from './core/telemetry/logger.js';
 import type { BackendTelemetry } from './core/telemetry/sdk.js';
 import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
 import {
@@ -31,14 +32,12 @@ import {
   CredentialRestoreError,
   inspectCatalogWithSdk,
 } from './slices/identity/module.js';
-import { openIdentityPortal, type IdentityFiles } from './core/composition/portal.js';
 import {
   openManagementRuntime,
   type ManagementOptions,
 } from './core/composition/management-runtime.js';
 import {
   createFactoryInstanceStore,
-  createSetupStore,
   issueOperatorCode,
   ManagementVaultError,
   OwnerAppError,
@@ -47,7 +46,6 @@ import {
 import { parseRepositoryAutoSyncPolicy } from './slices/repositories/module.js';
 import { registerLocalRepository } from './slices/repo-connectors/module.js';
 import { ApiFailure } from './core/http/problems.js';
-import { cloudTrialOrigin, type TrialTarget } from './slices/tasks/module.js';
 
 await backendTelemetryReady;
 
@@ -58,10 +56,8 @@ interface StartupOptions {
   container?: boolean;
   loopback?: boolean;
   logger?: boolean;
-  identity?: IdentityFiles;
   management?: ManagementOptions;
   desktop?: { channelToken: string; requestVaultKey?: () => Promise<void> };
-  cloudTrial?: TrialTarget;
   telemetry?: BackendTelemetry;
   attachTelemetryFile?: boolean;
 }
@@ -80,16 +76,11 @@ const invalidPort = 'PORT must be a valid TCP port.';
 const invalidDataDirectory = 'Factory data path must be a directory.';
 const invalidContainerDataMount = 'The container requires a private, writable mount at /data on ext4, XFS, Btrfs, or ZFS.';
 const invalidDatabaseSchema = 'The database is missing required schema objects.';
-const conflictingIdentityMode = 'Configure either management mode or legacy identity, not both.';
-const claimedLegacyIdentityUnsupported = 'A claimed management instance cannot use legacy identity.';
 const startupFailureCodes: Readonly<Record<string, string>> = {
   [invalidPort]: 'INVALID_PORT',
   [invalidDataDirectory]: 'INVALID_DATA_DIRECTORY',
   [invalidContainerDataMount]: 'INVALID_CONTAINER_DATA_MOUNT',
   [invalidDatabaseSchema]: 'DATABASE_SCHEMA_INVALID',
-  [conflictingIdentityMode]: 'CONFLICTING_IDENTITY_MODE',
-  [claimedLegacyIdentityUnsupported]: 'CLAIMED_LEGACY_IDENTITY_UNSUPPORTED',
-  'Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.': 'LEGACY_IDENTITY_UNSUPPORTED',
   'Management mode requires a canonical HTTPS public origin.': 'INVALID_PUBLIC_ORIGIN',
   'Setup codes require an interactive operator terminal.': 'SETUP_TERMINAL_REQUIRED',
   'Local repository registration requires a terminal.': 'LOCAL_GIT_TERMINAL_REQUIRED',
@@ -205,24 +196,16 @@ function withSpan<T>(
 /** Locks the data directory, migrates SQLite, composes the Factory runtime, and binds the HTTP listener. */
 export async function startServer(options: StartupOptions) {
   const { port, artifactDir, logger = false } = options;
-  const { desktop, cloudTrial, management: managed } = options;
-  if (desktop && (port !== 0 || options.container || options.identity ||
+  const { desktop, management: managed } = options;
+  if (desktop && (port !== 0 || options.container ||
     options.management?.publicOrigin !== desktopOrigin || !options.management.loadVaultKey ||
     !channelPattern.test(desktop.channelToken))) {
     throw new Error('Desktop runtime requires ephemeral loopback, a native channel and a native vault key.');
   }
-  if (cloudTrial && (port !== 0 || desktop || options.container || options.identity ||
-    !managed?.githubClientId || !managed.inspectCopilot || managed.publicOrigin !== cloudTrialOrigin)) {
-    throw new Error('The Cloud trial requires isolated loopback and managed GitHub authorization.');
-  }
-  const expectedHost = cloudTrial && new URL(cloudTrialOrigin).host;
-  const allowRequest = desktop ? desktopChannel(desktop.channelToken)
-    : expectedHost ? ((request) => request.headers.host === expectedHost) satisfies NonNullable<BuildAppOptions['allowRequest']>
-      : undefined;
+  const allowRequest = desktop && desktopChannel(desktop.channelToken);
   const dataDir = resolve(options.dataDir);
   if (!Number.isInteger(port) || port < (options.container ? 1 : 0) || port > 65535) throw new Error(invalidPort);
   verifyDataDirectory(dataDir, options.container);
-  if (cloudTrial && readdirSync(dataDir).length !== 0) throw new Error('The Cloud trial requires an empty data directory.');
 
   const release = lockDataDirectory(dataDir);
   const telemetry = options.telemetry ?? backendTelemetry;
@@ -233,7 +216,6 @@ export async function startServer(options: StartupOptions) {
   }
 
   let db: ReturnType<typeof openDatabase> | undefined;
-  let auth: ReturnType<typeof openIdentityPortal> | undefined;
   let management: ReturnType<typeof openManagementRuntime> | undefined;
   let draining = false;
 
@@ -243,12 +225,12 @@ export async function startServer(options: StartupOptions) {
       const opened = openDatabase(join(dataDir, 'factory.sqlite'));
       db = opened;
       const currentVersion = db.pragma('user_version', { simple: true }) as number;
-      if (currentVersion > 0 && currentVersion < schemaVersion) {
+      if (currentVersion > 0 && currentVersion < SCHEMA_VERSION) {
         await withSpan('db.pre_migration_backup', {
           'db.system': 'sqlite',
           'db.operation': 'backup',
         }, async () => {
-          const backupDir = join(dataDir, 'backups', `pre-migration-v${currentVersion}-to-v${schemaVersion}-${Date.now()}`);
+          const backupDir = join(dataDir, 'backups', `pre-migration-v${currentVersion}-to-v${SCHEMA_VERSION}-${Date.now()}`);
           mkdirSync(backupDir, { recursive: true, mode: 0o700 });
           await opened.backup(join(backupDir, 'factory.sqlite'));
           const vaultFile = join(dataDir, 'credentials.sqlite');
@@ -275,16 +257,13 @@ export async function startServer(options: StartupOptions) {
       });
       if (!hasCurrentSchema(db)) throw new Error(invalidDatabaseSchema);
       createFactoryInstanceStore(db).get();
-      if (options.management && options.identity) throw new Error(conflictingIdentityMode);
-      if (options.identity && createSetupStore(db).owner()) throw new Error(claimedLegacyIdentityUnsupported);
-      if (desktop?.requestVaultKey || (!managed && !options.identity)) assertCanStartWithoutVault(db);
+      if (desktop?.requestVaultKey || !managed) assertCanStartWithoutVault(db);
       if (desktop?.requestVaultKey) await desktop.requestVaultKey();
       if (managed) management = openManagementRuntime(db, dataDir, {
         ...managed,
         release: build.revision ?? 'development',
-      }, undefined, cloudTrial);
-      if (options.identity) auth = openIdentityPortal(db, dataDir, options.identity);
-      const portal = auth?.portal ?? management?.portal;
+      });
+      const portal = management?.portal;
       const app = await buildApp({
         db, staticRoot: join(artifactDir, 'web'), build, isDraining: () => draining, logger, telemetry,
         ...(portal && { portal }),
@@ -294,24 +273,19 @@ export async function startServer(options: StartupOptions) {
       // Bind the TCP listener and recurring background workers under ROOT_CONTEXT so incoming HTTP
       // requests and timers never inherit the transient server.startup AsyncLocalStorage span.
       const address = await context.with(ROOT_CONTEXT, () =>
-        app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port }),
+        app.listen({ host: desktop || options.loopback ? '127.0.0.1' : '0.0.0.0', port }),
       );
-      context.with(ROOT_CONTEXT, () => {
-        auth?.start();
-        management?.start();
-      });
+      context.with(ROOT_CONTEXT, () => management?.start());
       const close = async () => {
         if (draining) return;
         draining = true;
         await withSpan('server.shutdown', {}, async () => {
           telemetry.sink.closeAllStreams();
-          auth?.stop();
           management?.stop();
           try {
             await app.close();
           } finally {
             try {
-              await auth?.close();
               await management?.close();
             } finally {
               try { opened.close(); } finally { release(); }
@@ -322,7 +296,6 @@ export async function startServer(options: StartupOptions) {
       return { address, close };
     } catch (error) {
       try {
-        await auth?.close();
         await management?.close();
       } finally {
         try { db?.close(); } finally { release(); }
@@ -343,8 +316,9 @@ export async function runCli(
     ? runtimeOptions.telemetry.shutdown()
     : shutdownBackendTelemetry();
   try {
+    // File-based sign-in is retired. The value is a private path, so never log it.
     if (env['FACTORY_IDENTITY_CONFIG_FILE'] !== undefined) {
-      throw new Error('Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.');
+      logEvent('warn', 'LEGACY_IDENTITY_IGNORED');
     }
     const container = args.includes('--container');
     const port = parsePort(env['PORT'] ?? String(DEFAULT_HTTP_PORT));
@@ -427,7 +401,7 @@ export async function runCli(
     try {
       stderrStream.write(`Factory startup failed: ${failureCode}\n`);
       if (failureCode === 'UPGRADE_BLOCKED') {
-        stderrStream.write('Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry.\n');
+        stderrStream.write("Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry. If the previous version no longer starts, first restore both databases from the newest backups/pre-migration-vN-... folder, where N is that version's schema number.\n");
       } else if (failureCode === 'CREDENTIAL_CLEANUP_FAILED') {
         stderrStream.write(`${CredentialCleanupError.recovery}\n`);
       } else if (error instanceof CredentialRestoreError) {

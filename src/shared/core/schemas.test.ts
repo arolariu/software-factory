@@ -18,7 +18,6 @@ import {
   at,
   availability,
   available,
-  availablePage,
   BuildSchema,
   ByIdParams,
   ByKeyParams,
@@ -30,7 +29,6 @@ import {
   nullable,
   page,
   pagination,
-  PagingQuery,
   reasonCodeSchema,
   snapshot,
   strictObject,
@@ -83,9 +81,10 @@ describe('shared core constants, types, and schemas', () => {
     expect(Value.Check(CustomSchema, { mode: 'fast', note: null, extra: 1 })).toBe(false);
   });
 
-  it('validates pagination, page, listOf, snapshot, availability, and availablePage', () => {
+  it('validates pagination, page, listOf, snapshot, and availability', () => {
     expect(pagination).toHaveProperty('cursor');
     expect(pagination).toHaveProperty('limit');
+    const PagingQuery = strictObject(pagination);
     expect(Value.Check(PagingQuery, {})).toBe(true);
     expect(Value.Check(PagingQuery, { cursor: 'cur_1', limit: '25' })).toBe(true);
     expect(Value.Check(PagingQuery, { limit: '0' })).toBe(false);
@@ -124,18 +123,6 @@ describe('shared core constants, types, and schemas', () => {
     expect(Value.Check(availability, { available: true })).toBe(true);
     expect(Value.Check(availability, { available: false, reasonCode: 'NEEDS_AUTH' })).toBe(true);
     expect(Value.Check(availability, { available: false })).toBe(false);
-
-    const IdAvailablePage = availablePage(id);
-    expect(Value.Check(IdAvailablePage, {
-      availability: { available: true },
-      items: ['a1'],
-      nextCursor: null,
-    })).toBe(true);
-    expect(Value.Check(IdAvailablePage, {
-      availability: { available: false, reasonCode: 'OFFLINE' },
-      items: null,
-      nextCursor: null,
-    })).toBe(true);
   });
 
   it('validates EmptySchema, ByIdParams, ByKeyParams, HealthSchema, BuildSchema, and ApiProblemSchema', () => {

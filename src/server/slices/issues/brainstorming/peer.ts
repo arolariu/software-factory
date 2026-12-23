@@ -11,11 +11,11 @@ import { BRAINSTORM_EXPLANATION_LIMIT } from '../../../../shared/slices/issues/c
 import { DraftedIssueResponse, type DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
 import { COPILOT_FORCE_STOP_TIMEOUT_MS, COPILOT_SDK_PACKAGE_NAME } from '../../../core/copilot/constants.js';
 import { buildIsolatedCopilotEnv, deadline, type RuntimeOptions } from '../../../core/copilot/runtime.js';
+import { readCopilotUsage } from '../../../core/copilot/usage.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { containsSecrets } from '../../../core/security/activity-redact.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
-import { readCopilotUsage } from '../../tasks/module.js';
 import {
   BRAINSTORM_WRITER_TIMEOUT_MS, CORRECTION_TIMEOUT_MS, DRAFT_SESSION_START_TIMEOUT_MS,
   FIRST_TURN_TIMEOUT_MS, MARKDOWN_CODE_FENCE, MAX_FIELD_REPLY_LENGTH,

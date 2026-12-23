@@ -76,6 +76,15 @@ The [identity and tokens design](../superpowers/specs/2026-11-29-identity-and-to
 
 - [S1 · Sign in, claim and grants](../architecture/diagrams/s1-sign-in-claim-and-grants.md) · [S12 · Token lifecycle](../architecture/diagrams/s12-token-lifecycle.md)
 
+## Amendments
+
+- 2026-12-22, implementation note on rule 18: the file-configured identity mode is removed.
+  If `FACTORY_IDENTITY_CONFIG_FILE` is set, startup ignores it with one
+  `LEGACY_IDENTITY_IGNORED` warning. Migration v56 turns each `legacy_portal_claims` row into
+  the portal identity it would have created at sign-in, for the same user, and drops the
+  table. An existing portal identity keeps its user. Device flow for `<tenant>.ghe.com` and
+  the single owner grant are still proposed.
+
 ## References
 
 - [Identity and tokens design](../superpowers/specs/2026-11-29-identity-and-tokens-design.md), with the platform facts and their sources, checked 29 November 2026 · [Connectors and Azure DevOps design](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) · [Glossary](../../GLOSSARY.md)

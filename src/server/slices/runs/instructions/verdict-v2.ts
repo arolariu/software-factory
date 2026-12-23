@@ -2,7 +2,7 @@ import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../../shared/core/schemas.js';
 import { MAX_JSON_BLOCK_BYTES } from '../constants.js';
-import type { CriterionCheck, Finding, Verdict } from '../types.js';
+import type { Verdict } from '../types.js';
 import {
   findingSchema,
   formatTypeBoxDiagnostics,
@@ -25,30 +25,6 @@ export type VerdictDocumentProblem =
   | 'VERDICT_CRITERIA_MISMATCH'
   | 'VERDICT_CONSISTENCY_INVALID';
 
-export interface CriterionCheckV2 extends CriterionCheck {
-  index: number;
-  status: 'pass' | 'fail';
-  evidence: string;
-}
-
-export interface FindingV2 extends Finding {
-  severity: 'high' | 'medium' | 'low';
-  criterionIndex?: number;
-  path: string;
-  line?: number;
-  summary: string;
-  suggestion: string;
-}
-
-export interface VerdictV2 extends Verdict {
-  schemaVersion: 2;
-  pieceId: string;
-  round: number;
-  headSha: string;
-  verdict: 'approve' | 'changes_requested';
-  criteriaChecks: CriterionCheckV2[];
-  findings: FindingV2[];
-}
 
 export interface ExpectedReview {
   pieceId: string;
@@ -180,7 +156,7 @@ export function verdictProblemNote(
 export function validateReviewDocument(input: {
   text: string | null;
   expected: ExpectedReview;
-}): { ok: true; verdict: VerdictV2 } | { ok: false; problem: VerdictDocumentProblem; diagnostics: ValidationDiagnostic[] } {
+}): { ok: true; verdict: Verdict } | { ok: false; problem: VerdictDocumentProblem; diagnostics: ValidationDiagnostic[] } {
   const { text, expected } = input;
 
   // Layer 1: file presence, trailing closed JSON block, and non-empty prose above it.
@@ -363,7 +339,7 @@ export function validateReviewDocument(input: {
     };
   }
 
-  const verdict: VerdictV2 = {
+  const verdict: Verdict = {
     schemaVersion: 2,
     pieceId: parsed.pieceId,
     round: parsed.round,

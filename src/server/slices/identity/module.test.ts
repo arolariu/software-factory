@@ -388,11 +388,16 @@ it('preserves v1 connection ownership after exact portal proof without adopting 
         VALUES ('legacy-connection','legacy-repo','legacy-owner','legacy-identity',0);
     `);
     migrate(legacyDb);
+    const portalIdentities = () => legacyDb.prepare("SELECT id, user_id, display_name FROM identities WHERE issuer LIKE 'portal:%'").all();
+    const [upgraded] = portalIdentities() as { id: string }[];
     const identity = createIdentity({
       db: legacyDb, vault, origin, registry: createRegistry([github]), redeem, refresh, fetchProfileLogin, verifyIdentity, now: () => now,
     });
     const signed = await signIn(identity);
     expect(signed.requester.id).toBe('legacy-owner');
+    expect(portalIdentities()).toEqual([{ id: upgraded!.id, user_id: 'legacy-owner', display_name: 'Test User' }]);
+    redeem.mockResolvedValueOnce({ ...authorization, subject: '43' });
+    expect((await signIn(identity)).requester.id).not.toBe('legacy-owner');
     expect(identity.connections(signed.requester).items[0]?.id).toBe('legacy-connection');
     redeem.mockResolvedValueOnce({ ...authorization, repo });
     await start(identity, signed, { intent: 'reconnect', connectionId: 'legacy-connection' })();

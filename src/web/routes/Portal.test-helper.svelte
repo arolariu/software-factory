@@ -5,7 +5,7 @@
   import { testRouter } from '../shell/routing/navigation.test-helper.js';
   import { portalPath, type Route } from '../shell/routing/routes.js';
 
-  type Params = { runId: string | null; brainstormId: string | undefined; connectionId: string | null; view: string | null };
+  type Params = { runId: string | null; brainstormId: string | undefined };
   const { depends = () => {} }: { depends?: (key: string) => void } = $props();
   type LoadEvent = { params: Params; url: URL; depends(key: string): void; parent(): Promise<{ session: typeof session }> };
   const pages = import.meta.glob<Component<{ params: Params; data: object }>>(
@@ -21,20 +21,13 @@
     if (current.page === 'not-found') return '/[...missing=portal]';
     if (current.page === 'run-detail') return '/runs/[runId=opaque]';
     if (current.page === 'brainstorm-detail') return '/issues/brainstorming/[brainstormId=opaque]';
-    if (current.page === 'workbench') {
-      if (!current.connectionId) return '/connections';
-      return router.url.pathname.split('/')[3]
-        ? '/connections/[connectionId=opaque]/[view=workbench]' : '/connections/[connectionId=opaque]';
-    }
     return portalPath(router.url.pathname);
   }
   const path = $derived(pagePath(route));
   const View = $derived(pages[`.${path}/+page.svelte`]);
   const runId = $derived(route.runId);
   const brainstormId = $derived(route.brainstormId);
-  const connectionId = $derived(route.connectionId);
-  const view = $derived(route.view);
-  const params = $derived({ runId, brainstormId, connectionId, view });
+  const params = $derived({ runId, brainstormId });
   const data = $derived.by(() => {
     void revision;
     const load = loads[`.${path}/+page.ts`];

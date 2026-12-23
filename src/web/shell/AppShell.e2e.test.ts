@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildArtifactManifest } from '../../shared/slices/artifacts/manifest.js';
-import { costBuckets } from '../../shared/slices/insights/analytics.js';
+import { COST_BUCKETS } from '../../shared/slices/insights/constants.js';
 import { buildApp } from '../../server/core/app.js';
 import { createConfiguredPortal } from '../../server/core/composition/portal.js';
 import { openCredentialVault } from '../../server/slices/identity/credentials.js';
@@ -26,19 +26,19 @@ async function fitsEachWidth(page: Page, name: string) {
 }
 
 test('serves the signed-out shell at a direct link without fixtures or horizontal overflow', async ({ page }) => {
-  const response = await page.goto('/connections/example/issues');
+  const response = await page.goto('/issues');
   expect(response?.status()).toBe(200);
   const rail = page.getByRole('navigation', { name: 'Factory' });
   await expect(rail.getByRole('link', { name: 'Issues', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('heading', { level: 1, name: 'Issues', exact: true })).toBeVisible();
-  await expect(page.getByText('Signed out. Use Settings to sign in.')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Sign in to browse issues and start runs' })).toBeVisible();
   await expect(page.getByRole('banner')).toBeVisible();
   await expect(page.getByRole('contentinfo')).toBeVisible();
   await page.keyboard.press('Tab');
   await expect(page.getByRole('link', { name: 'Skip to workspace' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByRole('main')).toBeFocused();
-  await fitsEachWidth(page, 'The workbench');
+  await fitsEachWidth(page, 'Issues');
   await page.setViewportSize({ width: 1080, height: 720 });
   await rail.getByRole('link', { name: 'Insights', exact: true }).click();
   await expect(page).toHaveURL(/\/insights$/);
@@ -96,11 +96,18 @@ test('keeps shortcuts, pairing and alternate entry points usable without signing
   await page.keyboard.press('Escape');
   await expect(shortcuts).toBeFocused();
   await fitsEachWidth(page, 'Setup');
-  for (const [url, name] of [['/active-sessions', 'Active Sessions'], ['/missing', 'Page not found']] as const) {
+  await page.evaluate(() => sessionStorage.setItem('factory.last-workbench', '/connections/c1/issues'));
+  for (const url of ['/missing', '/active-sessions', '/connections/c1/runs?run=x']) {
+    await page.setViewportSize({ width: 1080, height: 720 });
     await page.goto(url);
-    await expect(page.getByRole('heading', { level: 1, name })).toBeVisible();
-    await fitsEachWidth(page, name);
+    await expect(page.getByRole('heading', { level: 1, name: 'Page not found' }), url).toBeVisible();
+    await expect(page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Issues', exact: true }), url)
+      .toHaveAttribute('href', '/issues');
+    await fitsEachWidth(page, url);
   }
+  await page.setViewportSize({ width: 1080, height: 720 });
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Issues', exact: true }).click();
+  await expect(page).toHaveURL(/\/issues$/);
 });
 
 test('maps direct, legacy and invalid portal URLs without issuing invalid run reads', async ({ page }) => {
@@ -111,16 +118,12 @@ test('maps direct, legacy and invalid portal URLs without issuing invalid run re
     if (/^\/api\/runs\//.test(pathname)) details.push(pathname);
   });
   const cases: [string, string[]][] = [
-    ['Overview', ['/', '/overview']], ['Runs', ['/runs']], ['Issues', ['/issues', '/connections', '/connections/r.1',
-      '/connections/r.1/issues', '/connections/r.1/tasks', '/connections/github%3A123/issues']],
-    ['Pull requests', ['/pull-requests', '/connections/r.1/pull-requests?state=active']],
-    ['Insights', ['/insights', '/statistics']], ['Active Sessions', ['/active-sessions']],
-    ['Active runs', ['/connections/r.1/runs?run=x']], ['Information', ['/information', '/information/']],
+    ['Overview', ['/', '/overview']], ['Runs', ['/runs']], ['Issues', ['/issues']],
+    ['Pull requests', ['/pull-requests']], ['Insights', ['/insights']], ['Information', ['/information', '/information/']],
     ['Jobs', ['/jobs', '/settings/jobs']], ['Plugins', ['/plugins', '/settings/plugins']],
     ['Settings', ['/setup#crew', '/settings', '/settings/', '/settings/factory', '/settings/copilot', '/settings/repository']],
     ['Agents', ['/settings/agents']], ['Skills', ['/settings/skills']], ['MCP servers', ['/settings/mcp-servers']],
-    ['Page not found', ['/nowhere', '/connections/github%2F123/issues', '/connections/a/b/c',
-      '/connections/a/settings', '/runs/run%2Fbad']],
+    ['Page not found', ['/nowhere', '/statistics', '/connections', '/runs/a/b', '/runs/run%2Fbad']],
   ];
   for (const [heading, paths] of cases) {
     for (const path of paths) {
@@ -173,7 +176,7 @@ async function reviewedQueue(page: Page, measured = 0) {
   };
   const issue = {
     key: '42', title: run.title, url: run.issueUrl, state: 'open', createdAt: at, author: null,
-    assignees: [], revision: 'rev-1', taskId: null, linkedPr: null, run: { runId: run.runId, relation: 'parent' },
+    assignees: [], revision: 'rev-1', linkedPr: null, run: { runId: run.runId, relation: 'parent' },
     launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
   };
   const path = `src/${'manifest-'.repeat(12)}check.ts`;
@@ -208,7 +211,7 @@ async function reviewedQueue(page: Page, measured = 0) {
         range: url.searchParams.get('range'), repositories: overview.repositories, unchecked: [], totals: aggregate,
         models: [{ model: 'gpt-5', ...aggregate }], stages: [{ stage: 'implementation', ...aggregate }],
         modelStages: [{ model: 'gpt-5', stage: 'implementation', ...aggregate }],
-        costBuckets: costBuckets.map((bucket, i) => ({ ...bucket, runs: i ? 0 : 1, credits: 0 })),
+        costBuckets: COST_BUCKETS.map((bucket, i) => ({ ...bucket, runs: i ? 0 : 1, credits: 0 })),
       });
       case '/api/insights/runs': return json({
         items: [{
@@ -1305,7 +1308,6 @@ test('hydrates a Factory-created work item and mirrored active run across device
         randomBytes(32),
         github,
         async () => ({ models: [], quota: [], credits: null }),
-        undefined,
         { settings: () => ({ mode: 'all' }) },
       );
       const server = await buildApp({
@@ -1358,7 +1360,6 @@ test('hydrates a Factory-created work item and mirrored active run across device
             createdAt: '2026-12-10T09:00:00.000Z',
             assignees: [],
             revision: 'rev-1',
-            taskId: null,
             linkedPr: null,
             launch: { available: false, reasonCode: 'NOT_APPLICABLE' },
           }),

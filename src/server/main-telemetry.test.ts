@@ -87,7 +87,7 @@ it('records a safe startup failure in telemetry and writes a sanitized failure c
 });
 
 it.each([
-  ['upgrade', 'UPGRADE_BLOCKED', 'Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry.'],
+  ['upgrade', 'UPGRADE_BLOCKED', "Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry. If the previous version no longer starts, first restore both databases from the newest backups/pre-migration-vN-... folder, where N is that version's schema number."],
   ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'restore both databases from the same backup and use the matching vault key'],
 ] as const)('reports safe recovery instructions for a failed %s', async (failure, code, remedy) => {
   prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), failure);
@@ -123,10 +123,6 @@ it('assigns distinct bounded startup failure codes and writes stderr even when O
   expect(classifyStartupFailureCode(new Error('The container requires a private, writable mount at /data on ext4, XFS, Btrfs, or ZFS.')))
     .toBe('INVALID_CONTAINER_DATA_MOUNT');
   expect(classifyStartupFailureCode(new Error('The database is missing required schema objects.'))).toBe('DATABASE_SCHEMA_INVALID');
-  expect(classifyStartupFailureCode(new Error('Configure either management mode or legacy identity, not both.')))
-    .toBe('CONFLICTING_IDENTITY_MODE');
-  expect(classifyStartupFailureCode(new Error('A claimed management instance cannot use legacy identity.')))
-    .toBe('CLAIMED_LEGACY_IDENTITY_UNSUPPORTED');
 
   const previous = process.exitCode;
   const disabledTelemetry = startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' }, { instrumentations: [] });
@@ -218,7 +214,7 @@ it('writes ONLY the bare setup code to stdout for setup-code (zero NDJSON lines)
   const previous = process.exitCode;
   try {
     const result = await runCli(
-      { FACTORY_DATA_DIR: dataDir, PORT: '3000' },
+      { FACTORY_DATA_DIR: dataDir, PORT: '3000', FACTORY_IDENTITY_CONFIG_FILE: 'retired.json' },
       ['node', 'factory', 'setup-code'],
       artifactDir,
       { telemetry },

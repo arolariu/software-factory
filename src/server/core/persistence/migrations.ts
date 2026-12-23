@@ -157,13 +157,11 @@ export const migrations: readonly Migration[] = [
   { version: 53, sql: readMigration('20261220120000-issues-brainstorm-rounds.sql') },
   { version: 54, sql: readMigration('20261221093000-core-two-runtimes.sql') },
   { version: 55, sql: readMigration('20261222183300-artifacts-run-ownership-holds.sql') },
+  { version: 56, sql: readMigration('20261222210000-core-retire-legacy-tasks-and-console-events.sql') },
 ];
 
 /** Current SQLite `user_version` schema revision. */
 export const SCHEMA_VERSION = migrations.length;
-
-/** Backward-compatible camelCase alias for {@link SCHEMA_VERSION}. */
-export const schemaVersion = SCHEMA_VERSION;
 
 /** Distinguish the named upgrade guards from unrelated SQLite constraint failures. */
 export function isBlockedUpgrade(error: unknown): boolean {

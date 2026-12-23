@@ -4,9 +4,6 @@ import type { RunActivityCategoryDto, RunActivityDto, RunActivityLevelDto } from
 /** Polling interval (`8` seconds) for active runs on `RunDetailPage`. */
 export const RUN_DETAIL_POLL_MS = 8_000;
 
-/** Polling interval (`5` seconds) for active runs in the embedded `RunView` card. */
-export const RUN_VIEW_POLL_MS = 5_000;
-
 /** Polling interval (`30` seconds) for the `RunsPage` queue overview. */
 export const RUNS_PAGE_POLL_MS = 30_000;
 
@@ -43,7 +40,7 @@ export const RUN_FILES_LINES_PER_PAGE = 500;
 /** Maximum reviewer rounds displayed per piece. */
 export const MAX_PIECE_REVIEW_ROUNDS = RUN_LIMITS.maxReviewRounds;
 
-/** Terminal run states across `RunsPage`, `RunDetailPage`, `RunView`, and `RunActivityTab`. */
+/** Terminal run states across `RunsPage`, `RunDetailPage`, and `RunActivityTab`. */
 export const TERMINAL_RUN_STATE_SET = new Set<string>(TERMINAL_RUN_STATES);
 
 /** Ordered tab identifiers rendered on `RunDetailPage`. */

@@ -8,12 +8,13 @@ import {
   MARKER_LOOKBACK_WINDOW_MS,
   MAX_UNCERTAIN_ATTEMPTS,
   RECONCILE_DELAY_MS,
+  TERMINAL_RUN_STATES,
 } from './constants.js';
 import { isCopilotLogin } from './evidence.js';
 import { marker } from './instructions/shared-instructions.js';
 import type { PhaseContext } from './phase.js';
 import {
-  RunAccessLost, terminalRunStates, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort,
+  RunAccessLost, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort,
   type RunState,
 } from './types.js';
 
@@ -25,8 +26,6 @@ export interface EffectsRunner {
     Promise<EffectResult>;
   reconcile(ctx: PhaseContext, effect: EffectRecord): Promise<'confirmed' | 'absent' | 'unknown'>;
   settle(ctx: PhaseContext): Promise<EffectRecord[]>;   // returns uncertain effects whose reconciliation was 'unknown'
-  // Concludes an effect whose outcome stayed unknown too long as failed (PROVIDER_ERROR), so nothing waits on it any more.
-  abandon(effect: EffectRecord): void;
   // When the effect was confirmed, or null while it isn't. A confirmed effect never changes again.
   confirmedAt(ctx: PhaseContext, kind: EffectKind, subject: string): number | null;
   // Whether the effect may have acted: it is in flight or uncertain, or was confirmed or failed. An effect only reserved never
@@ -42,9 +41,7 @@ export class RunStopping extends Error {
   }
 }
 
-export { COPILOT_REVIEW_WAIT_MS as copilotReviewWaitMs, RECONCILE_DELAY_MS as reconcileDelayMs };
-
-const haltedStates = new Set<RunState>([...terminalRunStates, 'stopping']);
+const haltedStates = new Set<RunState>([...TERMINAL_RUN_STATES, 'stopping']);
 const refusals = new Set<string>(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'CAPABILITY_UNAVAILABLE']);
 const rejectedGrants = new Set<string>(['AUTH_REQUIRED', 'COPILOT_REAUTH_REQUIRED']);
 // A read refused like this means the run's grants no longer act for its requester.
@@ -52,11 +49,11 @@ const readAccessLosses: Partial<Record<ApiFailure['code'], AccessLostCode>> = {
   AUTH_REQUIRED: 'REAUTH_REQUIRED', COPILOT_REAUTH_REQUIRED: 'REAUTH_REQUIRED', ACCESS_DENIED: 'ACCESS_LOST',
   ACCESS_UNVERIFIED: 'ACCOUNT_CHANGED',
 };
-// These subjects name the piece they concern. A piece's mentions and assignments carry its pieceId instead.
-const pieceSubject = /^(?:issue|sub|dep|findings):([^:]+)/;
+// A findings subject names the piece it concerns. Nothing writes one now, but comments stored before 2026-12-11 can have
+// one. A piece's mentions and assignments carry its pieceId instead.
+const pieceSubject = /^findings:([^:]+)/;
 const doneLabels: Record<EffectKind, string> = {
-  create_session: 'Started a session', resume_session: 'Resumed a session', create_issue: 'Created an issue',
-  link_sub_issue: 'Linked a sub-issue', add_dependency: 'Added a dependency', post_comment: 'Posted a comment',
+  post_comment: 'Posted a comment',
   assign_copilot: 'Assigned Copilot', unassign_copilot: 'Unassigned Copilot', approve_workflow_run: 'Approved a workflow run',
   request_copilot_review: 'Scheduled a Copilot code review',
   mark_ready: 'Marked the pull request ready for review', merge_pull: 'Merged the pull request',
@@ -64,8 +61,7 @@ const doneLabels: Record<EffectKind, string> = {
   update_pull_body: 'Updated the pull request description',
 };
 const actions: Record<EffectKind, string> = {
-  create_session: 'create session', resume_session: 'resume session', create_issue: 'create issue',
-  link_sub_issue: 'link sub-issue', add_dependency: 'add dependency', post_comment: 'post comment',
+  post_comment: 'post comment',
   assign_copilot: 'assign Copilot', unassign_copilot: 'unassign Copilot', approve_workflow_run: 'approve workflow run',
   request_copilot_review: 'request a Copilot code review',
   mark_ready: 'mark the pull request ready for review', merge_pull: 'merge the pull request',
@@ -113,32 +109,11 @@ export function proceed(ctx: PhaseContext, result: EffectResult): string | null 
 
 // Looks the effect up on the provider: its ref when present, null when proven absent. Anything else throws.
 async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string | null> {
-  const { run, store, ports: { github, tasks, sessions } } = ctx;
+  const { run, store, ports: { github } } = ctx;
   const [prefix, first, second] = effect.subject.split(':') as [string, string, string];
   const piece = (pieceId: string) => known(store.pieces(run.id).find((candidate) => candidate.pieceId === pieceId));
-  const sessionId = () => known(known(store.sessions(run.id).find(({ id }) => id === first)).sessionId);
   const tag = () => marker(run.id, effect.subject);
   switch (effect.kind) {
-    case 'create_session': {
-      const id = sessionId();
-      return (await tasks.task(id)) === null ? null : id;
-    }
-    case 'resume_session': {
-      if (!sessions) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      return (await sessions.readTurn({ sessionId: sessionId(), turnId: second }, ctx.signal)).status === 'missing' ? null : second;
-    }
-    case 'create_issue': {
-      const found = await github.findIssueByMarker(tag(), effect.reservedAt - MARKER_LOOKBACK_WINDOW_MS, run.requesterLogin);
-      return found && `${found.id}#${found.number}`;
-    }
-    case 'link_sub_issue': {
-      const child = known(piece(first).issueId);
-      return (await github.subIssueIds(run.parentIssueNumber)).includes(child) ? child : null;
-    }
-    case 'add_dependency': {
-      const prerequisite = known(piece(second).issueId);
-      return (await github.blockedByIds(known(piece(first).issueNumber))).includes(prerequisite) ? prerequisite : null;
-    }
     case 'post_comment': {
       // A GitHub-managed run posts every comment on its pull request.
       const target = run.pull?.number ?? (prefix === 'comment' ? run.parentIssueNumber : known(piece(first).prNumber));
@@ -267,12 +242,6 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       recordEffectOutcome(effect.kind, 'deferred');
       throw new RunAccessLost('REAUTH_REQUIRED');
     }
-    // A resume checks the Copilot login before it sends anything; a start may also refuse after creating its session.
-    if (failure.code === 'ACCESS_UNVERIFIED' && effect.kind === 'resume_session') {
-      effects.defer(effect.id);
-      recordEffectOutcome(effect.kind, 'deferred');
-      throw new RunAccessLost('ACCOUNT_CHANGED');
-    }
     // Aborts, timeouts and lost responses leave the outcome unknown.
     effects.uncertain(effect.id, failure.code);
     recordEffectOutcome(effect.kind, 'uncertain');
@@ -378,10 +347,6 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
         }
       }
       return unknown;
-    },
-    abandon(effect) {
-      effects.abandon(effect.id, 'PROVIDER_ERROR');
-      recordEffectOutcome(effect.kind, 'abandoned');
     },
     confirmedAt(ctx, kind, subject) {
       const effect = effects.find(ctx.run.id, kind, subject);

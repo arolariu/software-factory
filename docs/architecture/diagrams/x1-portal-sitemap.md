@@ -61,18 +61,13 @@ flowchart LR
   Settings --> Phases["Agentic Runs · Planner / Implementer / Reviewer / Merger"]
   Phases --> Defaults["Review runtime and model defaults"]
   Settings --> Managed["Managed Runtimes · GitHub / Factory"]
-  Shell --> Other["Other entry points"]
-  Other --> Sessions["Active Sessions · /active-sessions"]
-  Other --> Bench["/connections · optional connection ID and view"]
-  Bench --> Views["issues or tasks · pull-requests · runs"]
-  Other --> Missing["Unknown portal page · local fallback"]
+  Shell --> Missing["Unknown portal page · Page not found"]
 ```
 
 The [route tree](../../../src/web/routes/) loads each page's slice under one layout.
-The [alias hook](../../../src/web/hooks.ts) maps `/` to Overview, `/statistics` to
-Insights, `/setup` and `/settings/{factory,copilot,repository}` to Settings, and
-`/settings/{jobs,plugins}` to their top-level pages. `/connections/:id/tasks`
-selects Issues. These are not extra rail entries. The old crew and compute
+The [alias hook](../../../src/web/hooks.ts) maps `/` to Overview, `/setup` and
+`/settings/{factory,copilot,repository}` to Settings, and
+`/settings/{jobs,plugins}` to their top-level pages. These are not extra rail entries. The old crew and compute
 fragments open the matching section; shortcut fragments open the rail dialog.
 Run links can select a tab by fragment and keep the originating queue's scope
 on its history entry. **Elsewhere** opens in place, using the same run summary

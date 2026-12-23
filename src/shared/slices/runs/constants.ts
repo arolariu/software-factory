@@ -23,6 +23,42 @@ export const RUN_STATES = [
 /** Terminal lifecycle states for a Software Factory run. */
 export const TERMINAL_RUN_STATES = ['completed', 'rejected', 'stopped', 'failed'] as const;
 
+/** Every reason the server records as `attentionCode` when it holds or ends a run. */
+export const RUN_ATTENTION_CODES = [
+  'PLANNER_WAITING',
+  'PLAN_INVALID',
+  'PLANNING_FAILED',
+  'PLAN_UNCHANGED',
+  'PLAN_INCOMPATIBLE',
+  'LOCAL_SESSION_TIMEOUT',
+  'LOCAL_SESSION_TRANSFERRED',
+  'WORKSPACE_ERROR',
+  'WORKSPACE_DIVERGED',
+  'PIECES_BLOCKED',
+  'RUNS_DISABLED',
+  'VISUAL_EVIDENCE_INVALID',
+  'PULL_CLOSED',
+  'PULL_HEAD_INVALID',
+  'CONFLICT_RESOLUTION_UNAVAILABLE',
+  'CONFLICT_TARGET_UNSUPPORTED',
+  'CONFLICT_RESOLUTION_TIMEOUT',
+  'CONFLICT_RESOLUTION_FAILED',
+  'CONFLICT_BASE_NOT_CONTAINED',
+  'CONFLICT_MARKERS_PRESENT',
+  'CONFLICT_MARKER_SCAN_INCOMPLETE',
+  'CONFLICT_CHECKS_FAILED',
+  'CONFLICT_CHECKS_BLOCKED',
+  'CONFLICT_RESOLUTION_WAITING',
+  'ACCESS_LOST',
+  'ACCOUNT_CHANGED',
+  'REAUTH_REQUIRED',
+  'GENERATION_ADVANCED',
+  'EFFECT_UNCERTAIN',
+  'ISSUE_GONE',
+  'REPOSITORY_GONE',
+  'CONNECTION_REMOVED',
+] as const;
+
 /** Lifecycle states for an individual plan piece within a run. */
 export const PIECE_STATES = [
   'pending',

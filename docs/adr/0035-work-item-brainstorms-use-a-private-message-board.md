@@ -101,6 +101,15 @@ is visible to repository readers.
 - [E1 · Data model](../architecture/diagrams/e1-data-model.md) and
   [T1 · Trust boundaries](../architecture/diagrams/t1-trust-boundaries-and-data-flows.md)
 
+## Amendments
+
+- 2026-12-22: Migration v56 gives a paused, discussing or archived round from before
+  checkpoints a checkpoint, so the recovery in rule 5 applies to it. Its saved proposals become
+  submitted steps. Its context is recorded as unknown, so it needs fresh verdicts. Two kinds
+  of round are left alone: one that later guidance replaced, and one that already has a draft. An
+  archived discussion stays archived until the owner resumes it. Votes on an earlier draft stay
+  labelled as votes on that draft.
+
 ## References
 
 - [Brainstorming design and evidence](../superpowers/specs/2026-12-18-work-item-brainstorming-design.md)

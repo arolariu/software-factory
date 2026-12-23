@@ -1,9 +1,7 @@
 import { expect, it } from 'vitest';
-import type { PlanV2 } from '../../instructions/plan-v2.js';
-import type { VerdictV2 } from '../../instructions/verdict-v2.js';
 import { createFakePorts } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
-import type { PullFile } from '../../types.js';
+import type { Plan, PullFile, Verdict } from '../../types.js';
 import { classifyChanges, documentPaths, documentUrl, readPlan, readVerdict, reviewPath } from './documents.js';
 
 const fence = '```';
@@ -34,7 +32,7 @@ const adrDoc = [
   '## Consequences',
   'Flat memory usage.',
 ].join('\n\n');
-const plan: PlanV2 = {
+const plan: Plan = {
   schemaVersion: 2,
   issueNumber: 42,
   summary: 'Stream rows, then page them.',
@@ -53,7 +51,7 @@ const plan: PlanV2 = {
     visualEvidenceRequired: false,
   }],
 };
-const verdictFor = (headSha: string): VerdictV2 => ({
+const verdictFor = (headSha: string): Verdict => ({
   schemaVersion: 2,
   pieceId: 'p1',
   round: 1,

@@ -3,7 +3,6 @@ import { mount, tick, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { DISPLAY_KEYS } from '../../shell/constants.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
@@ -14,7 +13,6 @@ import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { preferences } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { openRunActivityStream } from './activity-client.js';
-import RunView from './components/RunView.svelte';
 import type { RunDetail } from './control-room-client.js';
 import RunDetailPage from './RunDetailPage.svelte';
 import '../../portal.css';
@@ -816,11 +814,11 @@ it('wraps long paths in plan feedback at 320 px without changing copyable whites
   expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
 });
 
-it('ignores unrelated fragments but follows run tabs and anchors after a legacy startup link', async () => {
+it('opens Overview for a tab query, ignores unrelated fragments and follows run tabs and anchors', async () => {
   history.replaceState(null, '', '/runs/run-43?tab=plan');
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
   instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
-  await expect.element(page.getByRole('tab', { name: 'Plan', selected: true })).toBeVisible();
+  await expect.element(page.getByRole('tab', { name: 'Overview', selected: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Files' }).click();
   const follow = async (hash: string, tab: string) => {
     history.replaceState(history.state, '', hash);
@@ -1318,7 +1316,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
       { id: 'off', kind: 'action', type: 'runs_disabled', label: 'Team runs off', detail: 'Off', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:08:00.000Z', actionLabel: 'Open Settings', externalUrl: null },
       { id: 'auth', kind: 'action', type: 'reconnect', label: 'Reconnect', detail: 'Expired', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:09:00.000Z', actionLabel: 'Reconnect', externalUrl: null },
       { id: 'pc', kind: 'action', type: 'pull_closed', label: 'Pull request closed', detail: 'Closed', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:10:00.000Z', actionLabel: 'Stop run', externalUrl: null },
-      { id: 'pi', kind: 'action', type: 'plan_incompatible', label: 'Incompatible plan schema', detail: 'Stop and replan', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:11:00.000Z', actionLabel: 'Stop run', externalUrl: null },
+      { id: 'pi', kind: 'action', type: 'plan_incompatible', label: "The approved plan can't be read", detail: 'Stop and replan', pieceId: null, pieceOrdinal: null, since: '2026-12-03T11:11:00.000Z', actionLabel: 'Stop run', externalUrl: null },
     ],
     actions: { approve: off, requestChanges: off, reject: off, retryPlanning: ok, recheck: ok, stop: ok },
   };
@@ -3146,6 +3144,69 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
 });
 
+const plannerHold = (code: string, note: string | null, workMode: 'github_managed' | 'factory_managed'): RunDetail => ({
+  ...sampleDetail,
+  run: { ...sampleDetail.run, state: 'needs_attention', workMode },
+  plan: null, revisions: [], pieces: [],
+  attention: { code, note },
+  actions: { ...sampleDetail.actions, approve: off, requestChanges: off, reject: off, retryPlanning: ok },
+  pendingItems: code === 'PLANNER_WAITING' ? [{
+    id: 'planner-question', kind: 'decision', type: 'question', label: 'Question', detail: 'Planning continues after you answer on GitHub',
+    pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Open in GitHub',
+    externalUrl: 'https://github.com/contoso/catalog-api/tasks/1',
+  }] : [{
+    id: 'retry-planning', kind: 'action', type: 'retry_planning', label: 'Retry planning', detail: note ?? 'Planning needs a retry',
+    pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Retry planning', externalUrl: null,
+  }],
+});
+
+function serveHeldRun(detail: RunDetail) {
+  const posts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
+  return posts;
+}
+
+it.each([
+  ['LOCAL_SESSION_TIMEOUT', null],
+  ['WORKSPACE_DIVERGED', 'The run branch diverged from the expected commit. Retry planning or stop the run.'],
+])('offers and sends Retry planning for a run held by %s', async (code, note) => {
+  const posts = serveHeldRun(plannerHold(code, note, 'factory_managed'));
+  await expect.element(page.getByText(`${note ?? 'Planning needs a retry'} ·`)).toBeVisible();
+  await page.getByRole('button', { name: 'Retry planning' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'retry_planning' }]));
+  await expect.element(page.getByText('Retrying planning.')).toBeVisible();
+});
+
+it('offers only the GitHub link for a waiting planner, although the server allows a planning retry', async () => {
+  serveHeldRun(plannerHold('PLANNER_WAITING', null, 'github_managed'));
+  const link = page.getByRole('link', { name: 'Open in GitHub' });
+  await expect.element(link).toHaveAttribute('href', 'https://github.com/contoso/catalog-api/tasks/1');
+  await expect.element(link).toHaveClass('primary');
+  await expect.element(page.getByText('Planning continues after you answer on GitHub ·')).toBeVisible();
+  expect(target.querySelectorAll('.pending-card')).toHaveLength(1);
+  await expect.element(page.getByRole('button', { name: 'Retry planning' })).not.toBeInTheDocument();
+});
+
+it.each(['LOCAL_SESSION_TIMEOUT', 'WORKSPACE_DIVERGED'])(
+  'keeps a mirrored run held by %s without controls', async (code) => {
+    const ownership = { syncMode: 'mirrored' as const, deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 };
+    const detail = plannerHold(code, null, 'factory_managed');
+    serveHeldRun({ ...detail, ownership, run: { ...detail.run, ownership } });
+    await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Retry planning' })).not.toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Stop run' })).not.toBeInTheDocument();
+  },
+);
+
 it('renders unified Activity tab without Console tab, expandable local Sessions diagnostics with Inspect activity deep link, and Factory-managed copy', async () => {
   class StubEventSource {
     addEventListener() {}
@@ -3576,24 +3637,10 @@ it('emits ui.sse.activity lifecycle spans, malformed frame warning log, and Conf
     }
   }
 
-  const ok = { available: true as const };
-  const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
-  const conflictDetail: RunDetailDto = {
-    run: {
-      runId: 'run-99', workItemKey: '42', title: 'Resolve merge conflicts',
-      issueUrl: 'https://github.com/contoso/repo/issues/42',
-      state: 'needs_attention', workMode: 'github_managed', pieceCounts: {},
-      liveSessions: 0, usage: { measured: 1, unmeasuredSessions: 0 },
-      updatedAt: '2026-12-03T12:00:00.000Z',
-    },
-    pull: { number: 84, url: 'https://github.com/contoso/repo/pull/84' },
-    planner: { model: 'claude-sonnet-5', reasoningEffort: null },
-    implementer: { model: 'gpt-5', reasoningEffort: null },
-    reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
-    attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: null },
-    plan: null, previousPlan: null, revisionsLeft: 1, pieces: [], sessions: [],
-    actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: ok, retryConflicts: ok },
-    activity: [], observedAt: '2026-12-03T12:00:00.000Z',
+  const conflictDetail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, runId: 'run-99', state: 'needs_attention' },
+    attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: null }, pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
   };
 
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -3626,14 +3673,7 @@ it('emits ui.sse.activity lifecycle spans, malformed frame warning log, and Conf
     es.emit('done', { state: 'completed' });
     sseHandle.close();
 
-    instance = mount(RunView, {
-      target,
-      props: {
-        runId: 'run-99',
-        lifetime: new AbortController().signal,
-        onAccessLost: () => false,
-      },
-    });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-99'), runId: 'run-99' }, context: shellContext({}) });
 
     const openBtn = page.getByRole('button', { name: 'Re-launch with instructions' });
     await expect.element(openBtn).toBeVisible();

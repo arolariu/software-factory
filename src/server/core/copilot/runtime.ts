@@ -39,36 +39,7 @@ export type Runtime = AccessReader & {
 /** Async factory constructing an isolated Copilot SDK {@link Runtime}. */
 export type RuntimeFactory<R extends Runtime> = (options: RuntimeOptions) => Promise<R>;
 
-/** Event envelope emitted by a Copilot SDK cloud session stream. */
-export interface CopilotSdkSessionEvent {
-  type: string;
-  id?: string;
-  agentId?: string;
-  timestamp?: string;
-  data?: {
-    producer?: string;
-    clientTurnId?: string;
-    messageId?: string;
-    turnId?: string;
-    interactionId?: string;
-    parentToolCallId?: string;
-    infoType?: string;
-    url?: string;
-    content?: string;
-    toolName?: string;
-    toolRequests?: readonly unknown[];
-    errorType?: string;
-    errorCode?: string;
-    warningType?: string;
-    originatingMessageId?: string;
-    requestId?: string;
-    mode?: string;
-    aborted?: boolean;
-    reason?: string;
-  };
-}
-
-/** Structural contract of the `@github/copilot-sdk` `CopilotClient` across access, catalog, and cloud-launch callers. */
+/** What the access check and the catalog use of the `@github/copilot-sdk` `CopilotClient`. Callers that open sessions declare their own client. */
 export interface CopilotRuntime extends Runtime {
   rpc: {
     account: {
@@ -77,20 +48,6 @@ export interface CopilotRuntime extends Runtime {
     };
     models?: { listTokenPriceUnits(): Promise<unknown> };
   };
-  createSession(config: {
-    sessionId: string;
-    cloud: { repository: { owner: string; name: string; branch?: string } };
-    availableTools: [];
-    onPermissionRequest: () => { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
-    model?: string;
-    reasoningEffort?: string;
-  }): Promise<{
-    sessionId: string;
-    getEvents(): Promise<CopilotSdkSessionEvent[]>;
-    on(handler: (event: CopilotSdkSessionEvent) => void): () => void;
-    send(input: { prompt: string; clientTurnId: string }): Promise<string>;
-    rpc: { usage: { getMetrics(): Promise<unknown> } };
-  }>;
 }
 
 /** Instantiates a fresh `@github/copilot-sdk` `CopilotClient` with `options`. */

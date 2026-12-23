@@ -196,11 +196,11 @@ the owner. The owner-change procedure below is **not** an operator command.
 
 ### The legacy identity mode
 
-[Server startup](../../../src/server/main.ts) rejects `FACTORY_IDENTITY_CONFIG_FILE`.
-Legacy tables still exist. Do not treat setting a client ID and claiming an
-existing database as an upgrade procedure. Any future transition needs an
-explicit migration preserving host and immutable owner ID. Enterprise hosts
-and organization grants require separate provider work.
+This mode is removed. [Server startup](../../../src/server/main.ts) ignores
+`FACTORY_IDENTITY_CONFIG_FILE` with a warning, and migration v56 turned its
+sign-in claims into portal identities. `oauth_intents` still exists. Do not treat
+setting a client ID and claiming an existing database as an upgrade procedure.
+Enterprise hosts and organization grants require separate provider work.
 
 ## Records and invariants
 
@@ -215,7 +215,7 @@ when planning a transition.
 | `connection_access` (002) | `grant_id` and `purpose` go: GitHub connections use the live owner grant, Azure DevOps ones their organization grant |
 | `copilot_defaults` (002) | Dropped |
 | `portal_sessions` (002) | New `created_at`, `last_seen_at`, `absolute_expires_at` |
-| `oauth_intents`, `legacy_portal_claims` (002) | Dropped with the legacy mode (their use read from their names) |
+| `oauth_intents` (002) | Dropped with the legacy mode (its use read from its name). Migration v56 already dropped `legacy_portal_claims`. |
 | `management_flows` (005) | Also Entra flows and renewals; new `outcome_code` |
 | `management_settings` (005) | `repository_enabled` goes: access comes with the owner grant, and ADR 0011 rule 4 forbids a switch (meaning read from the name) |
 | `azure_devops_grants`, `credential_issuances` (ADR 0015) | States `active`, `needs_renewal`, `revoked`; every token issued outside the server recorded, GitHub's too, never the token |

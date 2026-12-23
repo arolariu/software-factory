@@ -15,8 +15,8 @@ import { resolvePhaseAgent } from '../agent-binding.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
-  defaultLocalTurnTimeoutMs,
-  defaultMaxConcurrentLocalSessions,
+  DEFAULT_LOCAL_TURN_TIMEOUT_MS,
+  DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
   fitConsolePayload,
   sanitizeConsoleExtra,
   type LocalClientFactory,
@@ -27,6 +27,7 @@ import {
   type LocalSdkSessionConfig,
   type LocalTurnLaunch,
 } from './supervisor.js';
+import { planOf } from '../../../fake-ports.js';
 
 const databases: SQLite.Database[] = [];
 const tempDirs: string[] = [];
@@ -89,7 +90,9 @@ function createTestStore() {
   `);
   const clock = { now: 10_000 };
   const store = createRunStore(db, () => clock.now);
-  return { db, clock, store };
+  const bus = createActivityEventBus();
+  const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+  return { db, clock, store, bus, activityIngest };
 }
 
 function seedTurn(
@@ -109,7 +112,7 @@ function seedTurn(
 ): LocalTurnLaunch {
   const runId = options.runId ?? store.createRun(newRun(issue));
   if (options.pieceId && !store.pieces(runId).some((p) => p.pieceId === options.pieceId)) {
-    store.createPieces(runId, {
+    store.createPieces(runId, planOf({
       summary: 'Test plan',
       pieces: [
         {
@@ -120,7 +123,7 @@ function seedTurn(
           dependsOn: [],
         },
       ],
-    });
+    }));
   }
   const session = store.addSession({
     runId,
@@ -268,12 +271,12 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3_000): Promise<voi
 
 describe('createLocalSessionSupervisor', () => {
   it('exports default concurrency and timeout constants', () => {
-    expect(defaultMaxConcurrentLocalSessions).toBe(2);
-    expect(defaultLocalTurnTimeoutMs).toBe(1_800_000);
+    expect(DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS).toBe(2);
+    expect(DEFAULT_LOCAL_TURN_TIMEOUT_MS).toBe(1_800_000);
   });
 
   it('runs turns asynchronously, strips child env, logs category-only deduplicated activity, captures SDK costs, cleans up, and wakes the run', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const savedEnv = {
       FACTORY_SECRET_TEST: process.env['FACTORY_SECRET_TEST'],
       GITHUB_TOKEN: process.env['GITHUB_TOKEN'],
@@ -291,6 +294,7 @@ describe('createLocalSessionSupervisor', () => {
       const { factory, handles } = createFakeClientFactory();
       const supervisor = createLocalSessionSupervisor({
         store,
+        activityIngest,
         createClient: factory,
         now: () => (clock.now += 100),
       });
@@ -436,10 +440,11 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('enforces maxConcurrent = 2 FIFO queueing and max 1 active turn per run', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       maxConcurrent: 2,
       now: () => (clock.now += 10),
@@ -492,10 +497,11 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('handles turn timeout by aborting session, force-stopping client, and marking timed_out', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       turnTimeoutMs: 40,
       now: () => (clock.now += 10),
@@ -517,7 +523,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('classifies auth errors and unexpected failures without leaking secrets or prompts', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory } = createFakeClientFactory({
       metrics: async () => {
         throw new Error('metrics unavailable');
@@ -525,11 +531,12 @@ describe('createLocalSessionSupervisor', () => {
     });
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       now: () => (clock.now += 10),
     });
 
-    const defaultSupervisor = createLocalSessionSupervisor({ store });
+    const defaultSupervisor = createLocalSessionSupervisor({ store, activityIngest });
     expect(defaultSupervisor.recoverInterrupted()).toBe(0);
 
     const authLaunch = seedTurn(store, 301, {
@@ -598,7 +605,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('completes cleanly when usage metrics fail or report zero usage', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory: throwingFactory } = createFakeClientFactory({
       autoComplete: true,
       metrics: async () => {
@@ -607,6 +614,7 @@ describe('createLocalSessionSupervisor', () => {
     });
     const supervisor1 = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: throwingFactory,
       now: () => (clock.now += 10),
     });
@@ -622,6 +630,7 @@ describe('createLocalSessionSupervisor', () => {
     });
     const supervisor2 = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: zeroFactory,
       now: () => (clock.now += 10),
     });
@@ -633,10 +642,11 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('abortForRun aborts running and queued turns for that run only, and abortAll stops all remaining turns', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       maxConcurrent: 2,
       now: () => (clock.now += 10),
@@ -688,10 +698,11 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('recoverInterrupted marks orphaned active DB turns as failed and retires their sessions while sparing live turns', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       now: () => (clock.now += 10),
     });
@@ -732,7 +743,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('handles abort during token acquisition, missing run abort, SDK timeout rejection, partial metrics, and cleanup failures', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
 
     // 1. Default client factory constructs a CopilotClient without spawning until start()
     const ws = makeTempDir('factory-local-default-client-');
@@ -757,6 +768,7 @@ describe('createLocalSessionSupervisor', () => {
     });
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       now: () => (clock.now += 10),
     });
@@ -803,6 +815,7 @@ describe('createLocalSessionSupervisor', () => {
     });
     const flakySupervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: flakyFactory,
       now: () => (clock.now += 10),
     });
@@ -816,6 +829,7 @@ describe('createLocalSessionSupervisor', () => {
     const invalidMetricsFactory = createFakeClientFactory({ autoComplete: true, metrics: 'not-an-object' }).factory;
     const supervisor3 = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: invalidMetricsFactory,
       now: () => (clock.now += 10),
     });
@@ -829,6 +843,7 @@ describe('createLocalSessionSupervisor', () => {
     let lateForceStopped = false;
     const lateClientSupervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: () => clientGate.promise,
       now: () => (clock.now += 10),
     });
@@ -857,12 +872,13 @@ describe('createLocalSessionSupervisor', () => {
     process.on('unhandledRejection', onUnhandled);
 
     try {
-      const { store, clock } = createTestStore();
+      const { store, clock, activityIngest } = createTestStore();
 
       // 1. sendAndWait rejects after abortForRun
       const { factory: abortFactory, handles: abortHandles } = createFakeClientFactory();
       const abortSupervisor = createLocalSessionSupervisor({
         store,
+        activityIngest,
         createClient: abortFactory,
         now: () => (clock.now += 10),
       });
@@ -876,6 +892,7 @@ describe('createLocalSessionSupervisor', () => {
       const { factory: timeoutFactory, handles: timeoutHandles } = createFakeClientFactory();
       const timeoutSupervisor = createLocalSessionSupervisor({
         store,
+        activityIngest,
         createClient: timeoutFactory,
         turnTimeoutMs: 30,
         now: () => (clock.now += 10),
@@ -891,6 +908,7 @@ describe('createLocalSessionSupervisor', () => {
       let rejectingStartForceStops = 0;
       const rejectingStartSupervisor = createLocalSessionSupervisor({
         store,
+        activityIngest,
         createClient: async () => ({
           start: () => {
             rejectingStartCalled = true;
@@ -918,6 +936,7 @@ describe('createLocalSessionSupervisor', () => {
       let resolvingStartForceStops = 0;
       const resolvingStartSupervisor = createLocalSessionSupervisor({
         store,
+        activityIngest,
         createClient: async () => ({
           start: () => {
             resolvingStartCalled = true;
@@ -949,7 +968,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('skips delta events, throttles heartbeats, batches writes atomically, and avoids premature Turn ended on intermediate tool turns', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
 
     const atomicSpy = vi.spyOn(store, 'atomic');
@@ -958,6 +977,7 @@ describe('createLocalSessionSupervisor', () => {
 
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       now: () => clock.now,
     });
@@ -1059,7 +1079,7 @@ describe('createLocalSessionSupervisor', () => {
     process.on('unhandledRejection', onUnhandled);
 
     try {
-      const { store, clock } = createTestStore();
+      const { store, clock, activityIngest } = createTestStore();
 
       // 1. Wedged getMetrics() times out cleanly and turn completes without usage; late rejection is swallowed
       const wedgedMetrics1 = Promise.withResolvers<unknown>();
@@ -1069,6 +1089,7 @@ describe('createLocalSessionSupervisor', () => {
       });
       const timeoutSupervisor = createLocalSessionSupervisor({
         store,
+        activityIngest,
         createClient: timeoutFactory,
         metricsTimeoutMs: 30,
         now: () => (clock.now += 10),
@@ -1092,6 +1113,7 @@ describe('createLocalSessionSupervisor', () => {
       });
       const abortSupervisor = createLocalSessionSupervisor({
         store,
+        activityIngest,
         createClient: abortFactory,
         metricsTimeoutMs: 60_000,
         now: () => (clock.now += 10),
@@ -1112,7 +1134,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('enforces the turn deadline during bootstrap (copilotToken and client.start) and frees the concurrency slot for queued turns', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const neverToken = Promise.withResolvers<string>();
     const neverStart = Promise.withResolvers<void>();
     let clientCalls = 0;
@@ -1120,6 +1142,7 @@ describe('createLocalSessionSupervisor', () => {
     const { factory: normalFactory, handles } = createFakeClientFactory({ autoComplete: true });
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       maxConcurrent: 1,
       turnTimeoutMs: 40,
       now: () => (clock.now += 10),
@@ -1168,7 +1191,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('captures best-effort SDK usage and cost checkpoints on failed, timed-out, and owner-aborted sessions without stalling on wedged teardown metrics', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory({
       metrics: {
         aiCreditsStatus: 'complete',
@@ -1178,6 +1201,7 @@ describe('createLocalSessionSupervisor', () => {
     });
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       maxConcurrent: 3,
       turnTimeoutMs: 50,
@@ -1211,6 +1235,7 @@ describe('createLocalSessionSupervisor', () => {
     // 3. Owner-aborted turn after session creation
     const abortSupervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       turnTimeoutMs: 60_000,
       metricsTimeoutMs: 40,
@@ -1234,6 +1259,7 @@ describe('createLocalSessionSupervisor', () => {
     });
     const wedgedSupervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: wedgedFactory,
       turnTimeoutMs: 60_000,
       metricsTimeoutMs: 30,
@@ -1251,10 +1277,11 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('marks enqueued local sessions as providerState queued while waiting for a concurrency slot, then in_progress when started', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       maxConcurrent: 2,
       now: () => (clock.now += 10),
@@ -1285,9 +1312,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('separates guard-rejected calls from runtime tool errors and trips tool_error / permission_denied circuit breakers (Review Focus #1)', async () => {
-    const { store, clock } = createTestStore();
-    const bus = createActivityEventBus();
-    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    const { store, clock, bus, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const logs: unknown[] = [];
     const supervisor = createLocalSessionSupervisor({
@@ -1370,7 +1395,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('retries transient startup and mid-turn failures with backoff on the same session row, respects prepareRetry, and cancels during backoff (Review Focus #3 & #5)', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     let startupCalls = 0;
     const { factory: baseFactory, handles } = createFakeClientFactory();
     const flakyFactory: LocalClientFactory = async (opts) => {
@@ -1381,6 +1406,7 @@ describe('createLocalSessionSupervisor', () => {
 
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: flakyFactory,
       maxTransientRetries: 2,
       retryBackoffMs: [5, 10],
@@ -1395,7 +1421,7 @@ describe('createLocalSessionSupervisor', () => {
     await waitFor(() => !supervisor.isLive(tStart.sessionRowId));
     expect(store.localTurn(tStart.sessionRowId)).toMatchObject({ status: 'completed', retryCount: 1 });
     expect(store.sessions(tStart.runId)).toHaveLength(1);
-    expect(store.localSessionEvents(tStart.runId).some((e) => e.kind === 'retry')).toBe(true);
+    expect(store.activityEvents(tStart.runId).some((e) => e.sdkType === 'supervisor.retry')).toBe(true);
 
     // 2. Non-recoverable MODEL_UNAVAILABLE fails immediately with zero retries
     const tModel = seedTurn(store, 951);
@@ -1440,6 +1466,7 @@ describe('createLocalSessionSupervisor', () => {
     // 4. Aborting during retry backoff cancels immediately without starting another attempt (Review Focus #3)
     const slowBackoffSup = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: async () => { throw new Error('ECONNRESET spawn failed'); },
       maxTransientRetries: 2,
       retryBackoffMs: [60_000, 60_000],
@@ -1447,22 +1474,22 @@ describe('createLocalSessionSupervisor', () => {
     });
     const tBackoff = seedTurn(store, 954);
     slowBackoffSup.enqueue(tBackoff);
-    await waitFor(() => store.localSessionEvents(tBackoff.runId).some((e) => e.kind === 'retry'));
+    await waitFor(() => store.activityEvents(tBackoff.runId).some((e) => e.sdkType === 'supervisor.retry'));
     await slowBackoffSup.abortForRun(tBackoff.runId);
     expect(store.localTurn(tBackoff.sessionRowId)?.status).toBe('aborted');
   });
 
-  it('aborts stalled sessions via heartbeat watchdog, redacts secrets from events and logs (Review Focus #4), and caps events per turn', async () => {
-    const { store, clock } = createTestStore();
+  it('aborts stalled sessions via heartbeat watchdog and redacts secrets from events and logs (Review Focus #4)', async () => {
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const secretToken = 'ghu_LiveEphemeralSecretToken999888777';
     const logged: unknown[] = [];
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       stallTimeoutMs: 60,
       maxTransientRetries: 0,
-      maxEventsPerTurn: 6,
       log: (entry) => logged.push(entry),
       now: () => (clock.now += 10),
     });
@@ -1477,12 +1504,12 @@ describe('createLocalSessionSupervisor', () => {
       errorCode: 'LOCAL_SESSION_STALLED',
     });
 
-    // 2. Secret redaction across tool results, errors, and logs + maxEventsPerTurn truncation cap
+    // 2. Secret redaction across tool results, errors, and logs
     const tRedact = seedTurn(store, 961, { copilotToken: async () => secretToken });
     supervisor.enqueue(tRedact);
     await waitFor(() => handles.length === 2 && handles[1]!.sendPrompt !== null);
     const h = handles[1]!;
-    for (let i = 0; i < 8; i += 1) {
+    for (let i = 0; i < 2; i += 1) {
       h.emit({
         type: 'tool.execution_complete',
         data: {
@@ -1496,22 +1523,24 @@ describe('createLocalSessionSupervisor', () => {
     h.fail(new Error(`boom with ${secretToken} and Authorization: Bearer secret-jwt-value`));
     await waitFor(() => !supervisor.isLive(tRedact.sessionRowId));
 
-    const events = store.localSessionEvents(tRedact.runId);
+    const events = store.activityEvents(tRedact.runId);
     const serialized = JSON.stringify(events);
     expect(serialized).not.toContain(secretToken);
     expect(serialized).not.toContain('ghp_1234567890');
     expect(serialized).toContain('[REDACTED]');
-    expect(events.some((e) => e.kind === 'truncated')).toBe(true);
+    expect(events.filter((e) => e.sdkType === 'tool.execution_complete')).toHaveLength(2);
+    expect(events.some((e) => e.sdkType === 'supervisor.error')).toBe(true);
     expect(store.localTurn(tRedact.sessionRowId)!.errorDetail).not.toContain(secretToken);
     expect(store.localTurn(tRedact.sessionRowId)!.errorDetail).not.toContain('secret-jwt-value');
     expect(JSON.stringify(logged)).not.toContain(secretToken);
   });
 
   it('covers 5-tool-failure circuit breaker, prepareRetry errors, auth/orchestrator errors, managed approval, and oversized detail truncation', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       maxTransientRetries: 2,
       retryBackoffMs: [1, 1],
@@ -1543,9 +1572,11 @@ describe('createLocalSessionSupervisor', () => {
       failureCategory: 'tool_error',
       errorCode: 'LOCAL_TOOL_ERROR_LOOP',
     });
-    const loopEvents = store.localSessionEvents(tLoop.runId);
-    expect(loopEvents.some((e) => e.kind === 'prompt')).toBe(true);
-    expect(loopEvents.some((e) => e.payload['truncated'] === true)).toBe(true);
+    const loopEvents = store.activityEvents(tLoop.runId);
+    expect(loopEvents.some((e) => e.sdkType === 'supervisor.prompt')).toBe(true);
+    const bigToolStart = loopEvents.find((e) => e.sdkType === 'tool.execution_start' && e.payload['toolCallId'] === 'big');
+    expect(String(bigToolStart?.payload['argumentsSummary'])).toMatch(/x{100}/);
+    expect(String(bigToolStart?.payload['argumentsSummary']).length).toBeLessThan(4_500);
 
     // 2. prepareRetry error fails cleanly without looping
     const tPrepFail = seedTurn(store, 971);
@@ -1599,12 +1630,12 @@ describe('createLocalSessionSupervisor', () => {
     });
   });
 
-  it('addresses PR review hardening: takeover-removed queued abort, failed forceStop blocks retry, transport retries, lifecycle events past cap, and retried attempt cost checkpoints', async () => {
-    const { db, store, clock } = createTestStore();
+  it('addresses PR review hardening: takeover-removed queued abort, failed forceStop blocks retry, transport retries, and retried attempt cost checkpoints', async () => {
+    const { db, store, clock, activityIngest } = createTestStore();
 
     // 1. Thread 2: queued session deleted before abortForRun (ownership hydration) does not reject or block remaining aborts
     const { factory: fQ, handles: hQ } = createFakeClientFactory();
-    const supQ = createLocalSessionSupervisor({ store, createClient: fQ, maxConcurrent: 1, now: () => (clock.now += 10) });
+    const supQ = createLocalSessionSupervisor({ store, activityIngest, createClient: fQ, maxConcurrent: 1, now: () => (clock.now += 10) });
     const q1 = seedTurn(store, 980);
     const q2 = seedTurn(store, 981);
     const q3 = seedTurn(store, 982);
@@ -1628,7 +1659,7 @@ describe('createLocalSessionSupervisor', () => {
       };
     };
     const sup3 = createLocalSessionSupervisor({
-      store, createClient: failingForceStopFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+      store, activityIngest, createClient: failingForceStopFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
     });
     const prepNeverCalled = vi.fn(async () => {});
     const t3 = seedTurn(store, 983);
@@ -1655,7 +1686,7 @@ describe('createLocalSessionSupervisor', () => {
       return baseF7(opts);
     };
     const sup7 = createLocalSessionSupervisor({
-      store, createClient: transportFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+      store, activityIngest, createClient: transportFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
     });
     const prepTransport = vi.fn(async () => {});
     const t7 = seedTurn(store, 984);
@@ -1673,29 +1704,12 @@ describe('createLocalSessionSupervisor', () => {
     expect(checkpoints).toHaveLength(2);
     expect(new Set(checkpoints.map((c) => c.sourceId)).size).toBe(2);
 
-    // 4. Thread 8: lifecycle events (error, status) STILL persist after output event cap + truncated marker
-    const { factory: f8, handles: h8 } = createFakeClientFactory();
-    const sup8 = createLocalSessionSupervisor({
-      store, createClient: f8, maxEventsPerTurn: 3, maxTransientRetries: 0, now: () => (clock.now += 10),
-    });
-    const t8 = seedTurn(store, 985);
-    sup8.enqueue(t8);
-    await waitFor(() => h8.length === 1 && h8[0]!.sendPrompt !== null);
-    for (let i = 0; i < 6; i += 1) {
-      h8[0]!.emit({ type: 'tool.execution_complete', data: { toolCallId: `cap-${i}`, toolName: 'view', success: true, result: 'ok' } });
-    }
-    h8[0]!.fail(new Error('Terminal failure after cap'));
-    await waitFor(() => !sup8.isLive(t8.sessionRowId));
-    const events8 = store.localSessionEvents(t8.runId);
-    expect(events8.some((e) => e.kind === 'truncated')).toBe(true);
-    expect(events8.some((e) => e.kind === 'error')).toBe(true);
-
-    // 5. Round-2 PR review tests:
+    // 4. Round-2 PR review tests:
     // (a) Full PEM key >200 chars in permission target redacted before truncation (Thread 3)
     // (b) 4,000 NUL control chars (~24KB JSON) bounded to <=16KB payload_json instead of dropped (Thread 6)
-    // (c) session.error SDK event persisted explicitly as kind: 'error' (Thread 8)
+    // (c) session.error SDK event persisted as an error-level event (Thread 8)
     const { factory: f9, handles: h9 } = createFakeClientFactory();
-    const sup9 = createLocalSessionSupervisor({ store, createClient: f9, now: () => (clock.now += 10) });
+    const sup9 = createLocalSessionSupervisor({ store, activityIngest, createClient: f9, now: () => (clock.now += 10) });
     const t9 = seedTurn(store, 986);
     sup9.enqueue(t9);
     await waitFor(() => h9.length === 1 && h9[0]!.sendPrompt !== null);
@@ -1705,10 +1719,15 @@ describe('createLocalSessionSupervisor', () => {
     h9[0]!.emit({ type: 'session.error', data: { error: { code: 'SDK_ERR', message: 'SDK reported stream error' } } });
     h9[0]!.finish();
     await waitFor(() => !sup9.isLive(t9.sessionRowId));
-    const events9 = store.localSessionEvents(t9.runId);
+    const events9 = store.activityEvents(t9.runId);
     expect(JSON.stringify(events9)).not.toContain('KKKKKK');
-    expect(events9.some((e) => e.kind === 'tool_result' && e.payload['truncated'] === true)).toBe(true);
-    expect(events9.some((e) => e.kind === 'error' && String(e.payload['summary']).includes('SDK reported stream error'))).toBe(true);
+    const nulResult = events9.find((e) => e.sdkType === 'tool.execution_complete' && e.payload['toolCallId'] === 'nul-1');
+    expect(nulResult?.payload['truncated']).toBe(true);
+    expect(JSON.stringify(nulResult?.payload).length).toBeLessThanOrEqual(16_384);
+    expect(events9.find((e) => e.sdkType === 'session.error')).toMatchObject({
+      level: 1,
+      payload: { errorCode: 'SDK_ERR', message: 'SDK reported stream error' },
+    });
 
     // (d) client.start() rejecting after spawning still calls forceStop() and blocks retry if forceStop() fails (Thread 7)
     let startRejectForceStopped = 0;
@@ -1721,7 +1740,7 @@ describe('createLocalSessionSupervisor', () => {
       createSession: async () => { throw new Error('unused'); },
     });
     const supStart = createLocalSessionSupervisor({
-      store, createClient: startRejectFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+      store, activityIngest, createClient: startRejectFactory, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
     });
     const tStartFail = seedTurn(store, 987);
     supStart.enqueue(tStartFail);
@@ -1732,7 +1751,7 @@ describe('createLocalSessionSupervisor', () => {
     // (e) abortForRun() passes AbortSignal to prepareRetry and awaits its settlement before returning (Thread 2)
     const { factory: fPrep, handles: hPrep } = createFakeClientFactory();
     const supPrep = createLocalSessionSupervisor({
-      store, createClient: fPrep, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
+      store, activityIngest, createClient: fPrep, maxTransientRetries: 2, retryBackoffMs: [1, 1], now: () => (clock.now += 10),
     });
     let prepSignal: AbortSignal | null = null;
     let prepSettled = false;
@@ -1763,7 +1782,7 @@ describe('createLocalSessionSupervisor', () => {
 
     // (f) POSIX platform leaves built-in shell tools untouched without custom powershell override
     const { factory: fLinux, handles: hLinux } = createFakeClientFactory();
-    const supLinux = createLocalSessionSupervisor({ store, createClient: fLinux, platform: 'linux', now: () => (clock.now += 10) });
+    const supLinux = createLocalSessionSupervisor({ store, activityIngest, createClient: fLinux, platform: 'linux', now: () => (clock.now += 10) });
     const tLinux = seedTurn(store, 989);
     supLinux.enqueue(tLinux);
     await waitFor(() => hLinux.length === 1 && hLinux[0]!.sendPrompt !== null);
@@ -1786,10 +1805,8 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('ingests full Copilot SDK events, sub-agent nesting, permissions, skills without raw content, retries, and flushed shell chunks via activityIngest', async () => {
-    const { store, clock } = createTestStore();
-    const bus = createActivityEventBus();
+    const { store, clock, bus, activityIngest } = createTestStore();
     const published: ActivityStreamMessage[] = [];
-    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
     const { factory, handles } = createFakeClientFactory({
       metrics: { aiCreditsStatus: 'complete', totalNanoAiu: 3_000_000_000, totalPremiumRequestCost: 2 },
     });
@@ -1864,9 +1881,6 @@ describe('createLocalSessionSupervisor', () => {
     await waitFor(() => !supervisor.isLive(turn.sessionRowId));
     unsub();
 
-    // Legacy console events stay empty when activityIngest is wired (Pre-flight Ruling 2)
-    expect(store.localSessionEvents(turn.runId)).toEqual([]);
-
     // Coarse run_activity entries are still maintained
     const coarse = store.activity(turn.runId, 20).map((a) => a.kind);
     expect(coarse).toContain('turn_started');
@@ -1915,9 +1929,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('flushes buffered shell output before marking turn completed and flushes late SDK events emitted during teardown unsubscribe', async () => {
-    const { store, clock } = createTestStore();
-    const bus = createActivityEventBus();
-    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
 
     let shellPresentWhenTurnCompleted = false;
@@ -1990,9 +2002,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('deduplicates repeated SDK callbacks by delivery sourceVersion and flushes a single short shell line after 500ms while still running', async () => {
-    const { store } = createTestStore();
-    const bus = createActivityEventBus();
-    const activityIngest = createActivityIngest({ store, bus });
+    const { store, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
 
     const supervisor = createLocalSessionSupervisor({
@@ -2039,9 +2049,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('records warn supervisor.retry and circuit-breaker error events through activityIngest while preserving retry and watchdog behavior', async () => {
-    const { store, clock } = createTestStore();
-    const bus = createActivityEventBus();
-    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now });
+    const { store, clock, activityIngest } = createTestStore();
     let attempts = 0;
     const { factory: baseFactory, handles } = createFakeClientFactory();
     const flakyFactory: LocalClientFactory = async (opts) => {
@@ -2082,7 +2090,7 @@ describe('createLocalSessionSupervisor', () => {
     expect(events.some((e) => e.sdkType === 'tool.shell_output' && JSON.stringify(e.payload).includes('boom before fail'))).toBe(true);
     expect(events.some((e) => e.sdkType === 'supervisor.error' && e.level === 1 && e.category === 'error')).toBe(true);
 
-    // Queued abort and recoverInterrupted emit supervisor events into activityIngest without touching legacy table
+    // Queued abort and recoverInterrupted emit supervisor events into activityIngest
     const { factory: fQ, handles: hQ } = createFakeClientFactory();
     const supQ = createLocalSessionSupervisor({
       store,
@@ -2098,14 +2106,12 @@ describe('createLocalSessionSupervisor', () => {
     await waitFor(() => hQ.length === 1 && hQ[0]!.sendPrompt !== null);
     await supQ.abortForRun(tQueued.runId);
     expect(store.activityEvents(tQueued.runId, { minLevel: 'info' }).some((e) => e.sdkType === 'supervisor.status' && e.status === 'cancelled')).toBe(true);
-    expect(store.localSessionEvents(tQueued.runId)).toEqual([]);
     await supQ.abortForRun(tRun.runId);
 
     const tOrphan = seedTurn(store, 994);
     store.updateLocalTurn(tOrphan.sessionRowId, { status: 'running', startedAt: clock.now, heartbeatAt: clock.now });
     expect(supQ.recoverInterrupted()).toBe(1);
     expect(store.activityEvents(tOrphan.runId, { minLevel: 'error' }).some((e) => e.sdkType === 'supervisor.error' && e.payload['errorCode'] === 'LOCAL_SESSION_INTERRUPTED')).toBe(true);
-    expect(store.localSessionEvents(tOrphan.runId)).toEqual([]);
   });
 
   it('restores each queued turn enqueue-time parent trace context when pump() starts the next turn', async () => {
@@ -2122,10 +2128,11 @@ describe('createLocalSessionSupervisor', () => {
     });
 
     try {
-      const { store, clock } = createTestStore();
+      const { store, clock, activityIngest } = createTestStore();
       const { factory, handles } = createFakeClientFactory();
       const sup = createLocalSessionSupervisor({
         store,
+        activityIngest,
         createClient: factory,
         maxConcurrent: 1,
         now: () => (clock.now += 10),
@@ -2181,9 +2188,7 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('wires Open Plugin config, read-only plugin permission root, role-scoped factory tools, turn provenance, Loaded agent status event, and non-retryable AGENT_QUESTION escalation', async () => {
-    const { store, clock } = createTestStore();
-    const activityBus = createActivityEventBus();
-    const activityIngest = createActivityIngest({ store, bus: activityBus, now: () => clock.now });
+    const { store, clock, bus: activityBus, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
@@ -2314,12 +2319,12 @@ describe('createLocalSessionSupervisor', () => {
       role: 'implementer',
       pieceId: 'p1',
     });
-    store.appendRevision(tAsk.runId, {
+    store.appendRevision(tAsk.runId, planOf({
       summary: 'Approved summary for fallback toolContext',
       pieces: [
         { id: 'p1', title: 'Piece', scope: 'scope', acceptanceChecks: ['passes'], dependsOn: [] },
       ],
-    });
+    }));
     store.decideRevision(tAsk.runId, 1, 'approve', null);
     supervisor.enqueue({ ...tAsk, prepareRetry });
     await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
@@ -2358,10 +2363,39 @@ describe('createLocalSessionSupervisor', () => {
     expect(askTurn.errorNote).toContain('2. Remove immediately');
   });
 
+  it('records submit_plan validation outcomes on the unified tool completion event', async () => {
+    const { store, clock, activityIngest } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store,
+      activityIngest,
+      createClient: factory,
+      now: () => (clock.now += 10),
+    });
+    const turn = seedTurn(store, 989);
+    supervisor.enqueue(turn);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+
+    const submitPlan = handles[0]!.sessionConfig.tools!.find((t) => t.name === 'submit_plan')!;
+    const result = await submitPlan.handler({});
+    handles[0]!.emit({
+      type: 'tool.execution_complete',
+      data: { toolCallId: 'plan-1', toolName: 'submit_plan', success: true, result: { content: result.textResultForLlm } },
+    });
+    handles[0]!.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+
+    const recorded = store.activityEvents(turn.runId).filter((e) => e.payload['toolName'] === 'submit_plan');
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.sdkType).toBe('tool.execution_complete');
+    expect(JSON.parse(String(recorded[0]!.payload['detail']))).toMatchObject({
+      accepted: false,
+      problem: 'PLAN_FILE_MISSING',
+    });
+  });
+
   it('redacts active copilotToken from factory-tools activity events, activity summary, and error_note while preserving report_finding envelope summary', async () => {
-    const { store, clock } = createTestStore();
-    const activityBus = createActivityEventBus();
-    const activityIngest = createActivityIngest({ store, bus: activityBus, now: () => clock.now });
+    const { store, clock, bus: activityBus, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
@@ -2483,10 +2517,11 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('bounds oversized or control-char-heavy factory-tools extras in fitConsolePayload while preserving envelope summary, and guards sanitizeConsoleExtra against unsafe keys and circular references', async () => {
-    const { db, store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       platform: 'linux',
       maxTransientRetries: 0,
@@ -2494,7 +2529,7 @@ describe('createLocalSessionSupervisor', () => {
     });
 
     // 1. Direct factory-tools payloads (ask_requester & report_finding) whose control-char-heavy extra
-    //    exceeds 16KB in JSON still persist to run_local_session_events <= 16_000 bytes with summary intact and truncated: true
+    //    exceeds 16KB in JSON are bounded to <= 16_000 chars with summary intact and truncated: true
     const tPersist = seedTurn(store, 995, {
       passKind: 'implement_piece',
       role: 'implementer',
@@ -2518,22 +2553,12 @@ describe('createLocalSessionSupervisor', () => {
     expect(Buffer.byteLength(JSON.stringify(rawAskPayload), 'utf8')).toBeGreaterThan(16_384);
 
     const boundedAsk = fitConsolePayload(rawAskPayload);
-    const persistedAsk = store.appendLocalSessionEvent({
-      runId: tPersist.runId,
-      sessionRowId: tPersist.sessionRowId,
-      kind: 'status',
-      payload: boundedAsk,
-      occurredAt: (clock.now += 10),
-    });
-    const askRow = db
-      .prepare('SELECT payload_json FROM run_local_session_events WHERE seq = ?')
-      .get(persistedAsk.seq) as { payload_json: string };
-    expect(Buffer.byteLength(askRow.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
-    expect(persistedAsk.payload['summary']).toBe(askSummary);
-    expect(persistedAsk.payload['toolName']).toBe('ask_requester');
-    expect(persistedAsk.payload['truncated']).toBe(true);
-    expect(persistedAsk.payload['question']).toBeUndefined();
-    expect(persistedAsk.payload['choices']).toBeUndefined();
+    expect(JSON.stringify(boundedAsk).length).toBeLessThanOrEqual(16_000);
+    expect(boundedAsk['summary']).toBe(askSummary);
+    expect(boundedAsk['toolName']).toBe('ask_requester');
+    expect(boundedAsk['truncated']).toBe(true);
+    expect(boundedAsk['question']).toBeUndefined();
+    expect(boundedAsk['choices']).toBeUndefined();
 
     const findingSummary = 'Out-of-scope finding in src/legacy/auth.ts: Legacy header parser issue';
     const rawFindingPayload: Record<string, unknown> = {
@@ -2554,22 +2579,23 @@ describe('createLocalSessionSupervisor', () => {
     expect(Buffer.byteLength(JSON.stringify(rawFindingPayload), 'utf8')).toBeGreaterThan(16_384);
 
     const boundedFinding = fitConsolePayload(rawFindingPayload);
-    const persistedFinding = store.appendLocalSessionEvent({
-      runId: tPersist.runId,
-      sessionRowId: tPersist.sessionRowId,
-      kind: 'status',
-      payload: boundedFinding,
-      occurredAt: (clock.now += 10),
+    expect(JSON.stringify(boundedFinding).length).toBeLessThanOrEqual(16_000);
+    expect(boundedFinding['summary']).toBe(findingSummary);
+    expect(boundedFinding['toolName']).toBe('report_finding');
+    expect(boundedFinding['truncated']).toBe(true);
+    expect(boundedFinding['findingSummary']).toBeUndefined();
+    expect(boundedFinding['suggestion']).toBeUndefined();
+
+    // The stored finding keeps toolName, which the run-wide finding cap counts by
+    expect(store.countRunFindings(tPersist.runId)).toBe(0);
+    activityIngest.record({
+      runId: tPersist.runId, pieceId: 'p1', sessionRowId: tPersist.sessionRowId, runtimeSource: 'factory_managed',
+      eventId: 'supervisor:bounded-finding', sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info',
+      title: findingSummary, payload: boundedFinding, occurredAt: clock.now,
     });
-    const findingRow = db
-      .prepare('SELECT payload_json FROM run_local_session_events WHERE seq = ?')
-      .get(persistedFinding.seq) as { payload_json: string };
-    expect(Buffer.byteLength(findingRow.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
-    expect(persistedFinding.payload['summary']).toBe(findingSummary);
-    expect(persistedFinding.payload['toolName']).toBe('report_finding');
-    expect(persistedFinding.payload['truncated']).toBe(true);
-    expect(persistedFinding.payload['findingSummary']).toBeUndefined();
-    expect(persistedFinding.payload['suggestion']).toBeUndefined();
+    expect(store.activityEvents(tPersist.runId, { minLevel: 'trace' }).map(({ payload }) => payload['toolName']))
+      .toEqual(['report_finding']);
+    expect(store.countRunFindings(tPersist.runId)).toBe(1);
 
     // Fallback: if summary itself exceeds 16_000 chars even after dropping extras, fitConsolePayload still bounds it
     const hugeSummary = fitConsolePayload({ summary: '\u0000'.repeat(4_000) });
@@ -2594,17 +2620,13 @@ describe('createLocalSessionSupervisor', () => {
     expect(askRes.resultType).toBe('success');
     await waitFor(() => !supervisor.isLive(tPersist.sessionRowId));
 
-    const storedRows = db
-      .prepare('SELECT seq, kind, payload_json FROM run_local_session_events WHERE run_id = ? ORDER BY seq ASC')
-      .all(tPersist.runId) as Array<{ seq: number; kind: string; payload_json: string }>;
-    for (const row of storedRows) {
-      expect(Buffer.byteLength(row.payload_json, 'utf8')).toBeLessThanOrEqual(16_000);
+    const events = store.activityEvents(tPersist.runId, { minLevel: 'trace' });
+    for (const event of events) {
+      expect(JSON.stringify(event.payload).length).toBeLessThanOrEqual(16_384);
     }
-
-    const events = store.localSessionEvents(tPersist.runId);
     const loadedEvent = events.find(
       (e) =>
-        e.kind === 'status' &&
+        e.sdkType === 'supervisor.status' &&
         String(e.payload['summary']).startsWith(`Loaded agent ${baseAgent.agentName}`),
     );
     expect(loadedEvent).toBeDefined();
@@ -2616,7 +2638,7 @@ describe('createLocalSessionSupervisor', () => {
 
     const liveAskEvent = events.find(
       (e) =>
-        e.kind === 'status' &&
+        e.sdkType === 'supervisor.status' &&
         e.payload['toolName'] === 'ask_requester' &&
         String(e.payload['summary']).startsWith('Asked requester: Need decision:'),
     );
@@ -2647,10 +2669,11 @@ describe('createLocalSessionSupervisor', () => {
   });
 
   it('enforces the 20-finding cap atomically at run scope across phases, turns, and transient retries', async () => {
-    const { store, clock } = createTestStore();
+    const { store, clock, activityIngest } = createTestStore();
     const { factory, handles } = createFakeClientFactory();
     const supervisor = createLocalSessionSupervisor({
       store,
+      activityIngest,
       createClient: factory,
       platform: 'linux',
       maxTransientRetries: 1,
@@ -2680,10 +2703,10 @@ describe('createLocalSessionSupervisor', () => {
 
     // 2. Implementer turn on the SAME run records 5 findings, hits a transient retry, then records 3 more -> 20 total;
     //    the 21st finding is capped atomically at run scope!
-    store.createPieces(tPlan.runId, {
+    store.createPieces(tPlan.runId, planOf({
       summary: 'Test plan',
       pieces: [{ id: 'p1', title: 'P1', scope: 'scope', acceptanceChecks: ['ok'], dependsOn: [] }],
-    });
+    }));
     const implSession = store.addSession({
       runId: tPlan.runId,
       pieceId: 'p1',
@@ -2750,5 +2773,44 @@ describe('createLocalSessionSupervisor', () => {
 
     handles[2]!.finish();
     await waitFor(() => !supervisor.isLive(implSession.id));
+  });
+
+  it.each<[string, (setup: { db: SQLite.Database; fillActivity: () => void }) => void]>([
+    ["the session's activity is full", ({ fillActivity }) => fillActivity()],
+    ['the activity cannot be written', ({ db }) => db.exec(`
+      CREATE TEMP TRIGGER fail_finding BEFORE INSERT ON run_activity_events
+      WHEN json_extract(NEW.payload_json, '$.toolName') = 'report_finding'
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END`)],
+  ])('tells the agent that a finding was not saved when %s', async (_case, breakActivity) => {
+    const { db, store, bus, clock } = createTestStore();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now, caps: { info: 20 } });
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store, activityIngest, createClient: factory, platform: 'linux', now: () => (clock.now += 10),
+    });
+    const turn = seedTurn(store, 997);
+    supervisor.enqueue(turn);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const tool = handles[0]!.sessionConfig.tools!.find(({ name }) => name === 'report_finding')!;
+    const report = async (summary: string) =>
+      JSON.parse((await tool.handler({ path: 'src/a.ts', summary, suggestion: 'Fix later' })).textResultForLlm);
+    const notes = () => store.activity(turn.runId, 100).filter(({ label }) => label.startsWith('Reported finding'));
+
+    expect(await report('Saved')).toEqual({ recorded: true, count: 1, remaining: 19 });
+    breakActivity({ db, fillActivity() {
+      let event = 0;
+      while (activityIngest.record({
+        runId: turn.runId, sessionRowId: turn.sessionRowId, runtimeSource: 'factory_managed', eventId: `fill:${event++}`,
+        sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info', title: 'Fill', payload: {},
+      }) !== null);
+    } });
+    for (const summary of ['Lost', 'Lost again']) {
+      expect(await report(summary)).toEqual({ recorded: false, count: 1, reason: expect.stringMatching(/not saved/) });
+    }
+    expect(store.countRunFindings(turn.runId)).toBe(1);
+    expect(notes()).toHaveLength(1);
+
+    handles[0]!.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
   });
 });

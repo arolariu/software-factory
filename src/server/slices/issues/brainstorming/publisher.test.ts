@@ -11,12 +11,13 @@ function consensus(store: BrainstormStore, binding: BoardBinding) {
   const { id } = store.start(binding, {
     requestId: 'open', seed: { prompt: 'Export' }, accountId: 'a', agents: 2, primary: { model: 'gpt-5' },
   });
-  const key = store.beginRound(binding, id)!;
+  const key = store.beginRound(binding, id, 'context')!;
+  for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'Consider ordering' });
+  for (const peer of [1, 2]) store.record(key, { kind: 'verdict', peer, verdict: 'agree', explanation: 'Reviewed' });
   store.record(key, {
     kind: 'candidate', peer: 1, summary: 'Consider ordering',
     draft: { title: 'Export', body: 'All filtered rows', labels: ['enhancement'] },
   });
-  for (const peer of [1, 2]) store.record(key, { kind: 'vote', peer, version: 1, verdict: 'agree', explanation: 'Reviewed' });
   const read = () => store.read(binding, id);
   return { id, read, approve: { action: 'approve', requestId: 'publish', expectedSequence: read().sequence, version: 1 } as const };
 }

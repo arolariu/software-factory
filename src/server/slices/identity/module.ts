@@ -73,7 +73,6 @@ export { createGitHubDeviceFlow, githubDeviceApproval } from './device-flow.js';
 export {
   createRegistry,
   isGitHubName,
-  parseIdentityConfig,
   type Registry,
 } from './github-hosts.js';
 export {
@@ -636,18 +635,11 @@ export function createIdentity({
         return undefined;
       }
       const person = db
-        .prepare<[string, string], { subject: string }>(
-          "SELECT subject FROM identities WHERE id=? AND user_id=? AND provider='github' AND issuer='github.com'",
+        .prepare<[string, string], { id: string }>(
+          "SELECT id FROM identities WHERE id=? AND user_id=? AND provider='github' AND issuer='github.com'",
         )
         .get(grant.identity_id, requester.id);
-      return (
-        person && {
-          id,
-          identityId: grant.identity_id,
-          subject: person.subject,
-          credentialVersion: sha256Hex(grant.credential_ref),
-        }
-      );
+      return person && { id, identityId: person.id };
     },
     async readCopilotToken(accountId: string, requester: Requester) {
       const grant = getGrant(accountId, requester.id);

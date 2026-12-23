@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
-  import { workModeLabel } from '../../runs/labels.js';
+  import { WORK_MODE_LABELS } from '../../runs/constants.js';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import { tabKeys } from '../../../shell/ui/keys.js';
   import {
@@ -72,7 +72,7 @@
     const saved = savedRunDefaults;
     const rows: { label: string; before: string; after: string }[] = [];
     if (!saved) return rows;
-    const runtime = (id: string) => Object.entries(workModeLabel).find(([key]) => key === id)?.[1] ?? (id || 'No default');
+    const runtime = (id: string) => Object.entries(WORK_MODE_LABELS).find(([key]) => key === id)?.[1] ?? (id || 'No default');
     if ((saved.workMode ?? '') !== runWorkMode) {
       rows.push({ label: 'Runtime', before: runtime(saved.workMode ?? ''), after: runtime(runWorkMode) });
     }
@@ -148,8 +148,8 @@
                     <span>Work mode</span>
                     <select id="run-work-mode" bind:value={runWorkMode}>
                       <option value="">No default</option>
-                      <option value="github_managed">{workModeLabel.github_managed}</option>
-                      <option value="factory_managed">{workModeLabel.factory_managed}</option>
+                      <option value="github_managed">{WORK_MODE_LABELS.github_managed}</option>
+                      <option value="factory_managed">{WORK_MODE_LABELS.factory_managed}</option>
                     </select>
                   </label>
                   {#if runDefaultsDirty}<span class="status" data-family="action">Unsaved changes</span>{/if}

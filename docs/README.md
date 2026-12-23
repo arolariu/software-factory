@@ -9,7 +9,7 @@ The [glossary](../GLOSSARY.md) distinguishes a run, a session, a pass and a job.
 
 | I want to… | Read |
 |---|---|
-| Deploy or upgrade | [Linux container](operations.md#linux-container) · [Desktop](operations.md#desktop) · [Backups and recovery](operations.md#recovery-and-backups) |
+| Deploy or upgrade | [Linux container](operations.md#linux-container) · [Desktop](operations.md#desktop) · [Upgrade or roll back](operations.md#upgrade-or-roll-back) · [Backups and recovery](operations.md#recovery-and-backups) |
 | Connect GitHub and choose where code runs | [Repository access and Sync](operations.md#repository-sync) · [Runtime requirements](architecture/runtime-capability-matrix.md) |
 | Manage owner libraries | [Agents, skills, plugins and MCP servers](operations.md#customizations) · [Version history and listing review](architecture/diagrams/m5-customization-versions.md) |
 | Supervise work | [Run settings and evidence](operations.md#run-settings-and-evidence) · [Jobs](architecture/README.md#schedule-a-job) · [Run takeover](architecture/diagrams/s14-run-takeover.md) |

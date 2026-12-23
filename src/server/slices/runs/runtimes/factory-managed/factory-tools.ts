@@ -4,7 +4,8 @@ import { validatePlanDocuments } from '../../instructions/plan-v2.js';
 import { escapeJsonUntrusted, fenceUntrusted, isSafeRepoRelativePath } from '../../instructions/primitives.js';
 import { validateReviewDocument } from '../../instructions/verdict-v2.js';
 import { documentPaths, reviewPath } from '../github-managed/documents.js';
-import type { LocalPassKind, LocalSessionEventKind } from '../../types.js';
+import type { LocalPassKind } from '../../types.js';
+import type { SupervisorEventKind } from './sessions/types.js';
 import { redactSecrets } from '../../../../core/security/activity-redact.js';
 import type { HeadlessToolResult, LocalSdkTool } from './windows-shell-tool.js';
 
@@ -200,7 +201,7 @@ export interface RecordedFindingInput {
 
 export type RecordedFindingOutcome =
   | { recorded: true; count: number }
-  | { recorded: false; count: number };
+  | { recorded: false; reason: 'limit' | 'not_stored'; count: number };
 
 /** Creates role-scoped custom Copilot SDK tools (`read_run_context`, `ask_requester`, `report_finding`, etc.). */
 export function createLocalFactoryTools(options: {
@@ -208,7 +209,7 @@ export function createLocalFactoryTools(options: {
   workspacePath: string;
   toolContext: LocalToolContextInput;
   recordActivity: (label: string) => void;
-  recordConsoleEvent: (kind: LocalSessionEventKind, summary: string, data?: Record<string, unknown>) => void;
+  recordSupervisorActivity: (kind: SupervisorEventKind, summary: string, data?: Record<string, unknown>) => void;
   recordFinding?: (finding: RecordedFindingInput) => RecordedFindingOutcome;
   onAskRequester: (escalation: AgentQuestionEscalation) => void;
   now?: () => number;
@@ -219,7 +220,7 @@ export function createLocalFactoryTools(options: {
     workspacePath,
     toolContext,
     recordActivity,
-    recordConsoleEvent,
+    recordSupervisorActivity,
     recordFinding,
     onAskRequester,
     now = Date.now,
@@ -325,12 +326,6 @@ export function createLocalFactoryTools(options: {
       });
 
       if (!validation.ok) {
-        recordConsoleEvent('tool_result', `submit_plan rejected: ${validation.problem}`, {
-          tool: 'submit_plan',
-          accepted: false,
-          problem: validation.problem,
-          diagnosticCount: validation.diagnostics.length,
-        });
         return jsonSuccess({
           accepted: false,
           problem: validation.problem,
@@ -342,12 +337,6 @@ export function createLocalFactoryTools(options: {
       const pieceCount = validation.plan.pieces.length;
       const pieceLabel = `${pieceCount} ${pieceCount === 1 ? 'piece' : 'pieces'}`;
       recordActivity(`Validated plan (${pieceLabel})`);
-      recordConsoleEvent('tool_result', `submit_plan accepted (${pieceLabel})`, {
-        tool: 'submit_plan',
-        accepted: true,
-        pieceCount,
-        issueNumber: validation.plan.issueNumber,
-      });
       return jsonSuccess(
         {
           accepted: true,
@@ -440,11 +429,6 @@ export function createLocalFactoryTools(options: {
             message: 'Review target context (pieceId, round, headSha, acceptanceCheckCount) is unavailable.',
           },
         ];
-        recordConsoleEvent('tool_result', `submit_review rejected: ${problem}`, {
-          tool: 'submit_review',
-          accepted: false,
-          problem,
-        });
         return jsonSuccess({ accepted: false, problem, diagnostics });
       }
 
@@ -458,11 +442,6 @@ export function createLocalFactoryTools(options: {
             message: `Expected headSha ${expectedHeadSha}, got ${providedHeadSha}.`,
           },
         ];
-        recordConsoleEvent('tool_result', `submit_review rejected: ${problem}`, {
-          tool: 'submit_review',
-          accepted: false,
-          problem,
-        });
         return jsonSuccess({ accepted: false, problem, diagnostics });
       }
 
@@ -479,13 +458,6 @@ export function createLocalFactoryTools(options: {
       });
 
       if (!validation.ok) {
-        recordConsoleEvent('tool_result', `submit_review rejected: ${validation.problem}`, {
-          tool: 'submit_review',
-          accepted: false,
-          problem: validation.problem,
-          diagnosticCount: validation.diagnostics.length,
-          path: relReviewPath,
-        });
         return jsonSuccess({
           accepted: false,
           problem: validation.problem,
@@ -503,23 +475,10 @@ export function createLocalFactoryTools(options: {
             message: `Provided verdict "${providedVerdict}" does not match review document verdict "${validation.verdict.verdict}".`,
           },
         ];
-        recordConsoleEvent('tool_result', `submit_review rejected: ${problem}`, {
-          tool: 'submit_review',
-          accepted: false,
-          problem,
-          path: relReviewPath,
-        });
         return jsonSuccess({ accepted: false, problem, diagnostics, path: relReviewPath });
       }
 
       recordActivity(`Validated review (${validation.verdict.verdict})`);
-      recordConsoleEvent('tool_result', `submit_review accepted (${validation.verdict.verdict})`, {
-        tool: 'submit_review',
-        accepted: true,
-        verdict: validation.verdict.verdict,
-        findingCount: validation.verdict.findings.length,
-        path: relReviewPath,
-      });
       return jsonSuccess({
         accepted: true,
         verdict: validation.verdict.verdict,
@@ -565,7 +524,7 @@ export function createLocalFactoryTools(options: {
       lastProgressAt = currentNow;
       const safeStatus = redactSecrets(statusCheck.value.replace(/\s+/g, ' ').trim());
       recordActivity(safeStatus);
-      recordConsoleEvent('status', safeStatus, { tool: 'report_progress', status: safeStatus });
+      recordSupervisorActivity('status', safeStatus, { tool: 'report_progress', status: safeStatus });
       return jsonSuccess({ recorded: true, status: safeStatus });
     },
   };
@@ -634,7 +593,7 @@ export function createLocalFactoryTools(options: {
       }
 
       recordActivity('Waiting for requester input');
-      recordConsoleEvent('status', `Asked requester: ${cleanQuestion}`, {
+      recordSupervisorActivity('status', `Asked requester: ${cleanQuestion}`, {
         tool: 'ask_requester',
         question: cleanQuestion,
         choices: cleanChoices,
@@ -697,6 +656,13 @@ export function createLocalFactoryTools(options: {
           suggestion: cleanSuggestion,
           limit: findingLimit,
         });
+        if (!outcome.recorded && outcome.reason === 'not_stored') {
+          return jsonSuccess({
+            recorded: false,
+            reason: "The finding was not saved: this session's activity log is full or could not be written. Continue your task.",
+            count: outcome.count,
+          });
+        }
         if (!outcome.recorded) {
           return jsonSuccess({
             recorded: false,
@@ -723,7 +689,7 @@ export function createLocalFactoryTools(options: {
 
       findingsRecorded += 1;
       recordActivity(`Reported finding in ${cleanPath}: ${cleanSummary}`);
-      recordConsoleEvent('status', `Out-of-scope finding in ${cleanPath}: ${cleanSummary}`, {
+      recordSupervisorActivity('status', `Out-of-scope finding in ${cleanPath}: ${cleanSummary}`, {
         tool: 'report_finding',
         path: cleanPath,
         summary: cleanSummary,

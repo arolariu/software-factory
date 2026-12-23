@@ -83,7 +83,6 @@ export function createGitHubProvider(
       createdAt: text(data['created_at']),
       assignees: list(data['assignees']).map(account),
       revision: text(data['updated_at']),
-      taskId: null,
       linkedPr: null,
       launch: disabled,
     };

@@ -15,21 +15,18 @@ import {
   RunPullFileQuery,
   RunPullFileResponse,
   RunPullResponse,
-  RunQuery,
   RunSchemas,
   RunsOverviewQuery,
-  RunsResponse,
   StartRunRequest,
   TakeoverPreviewResponse,
   TakeoverRunRequest,
 } from './schemas.js';
 
 describe('runs slice TypeBox schemas', () => {
-  it('validates startRun, runOptions, runQuery, runDefaults, and mergeRun contracts strictly', () => {
+  it('validates startRun, runOptions, runDefaults, and mergeRun contracts strictly', () => {
     expect(Value.Check(RunOptionsQuery, {})).toBe(true);
     expect(Value.Check(RunOptionsQuery, { copilotAccountId: 'cop-1' })).toBe(true);
     expect(Value.Check(RunAcceptedResponse, { runId: 'run-1', state: 'planning' })).toBe(true);
-    expect(Value.Check(RunQuery, { state: 'active', limit: '25' })).toBe(true);
     expect(Value.Check(RunsOverviewQuery, { range: '7d', repoId: 'repo-1' })).toBe(true);
 
     expect(
@@ -223,7 +220,6 @@ describe('runs slice TypeBox schemas', () => {
       }),
     ).toBe(true);
 
-    expect(RunSchemas.runs).toBe(RunsResponse);
     expect(RunSchemas.runDetail).toBe(RunDetailResponse);
   });
 });

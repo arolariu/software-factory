@@ -3,17 +3,20 @@ import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../../core/http/problems.js';
-import type { PlanV2 } from '../../../instructions/plan-v2.js';
-import { verdictProblemNote, type VerdictV2 } from '../../../instructions/verdict-v2.js';
+import { RUN_LIMITS } from '../../../constants.js';
+import { verdictProblemNote } from '../../../instructions/verdict-v2.js';
 import { openMigratedTestDb } from '../../../../../core/persistence/test-db.test-helper.js';
+import { createActivityEventBus } from '../../../activity/bus.js';
+import { createActivityIngest } from '../../../activity/ingest.js';
 import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.js';
 import { reviewPath } from '../../github-managed/documents.js';
-import { pieceNotes } from '../../../piece-context.js';
+import { upgradeStoredRuns, type LegacyPlan } from '../../../legacy-upgrade.js';
+import { pieceInstructionContext, pieceNotes } from '../../../piece-context.js';
 import type { PhaseContext } from '../../../phase.js';
-import { runLimits, type Plan, type PullFile, type PullInfo, type RunPorts } from '../../../types.js';
+import type { Plan, PullFile, PullInfo, RunPorts, Verdict } from '../../../types.js';
 import { commitSubject, workspaceRetentionMs, type LocalPhaseContext } from '../context.js';
 import { toPullRequestHostPort } from '../host-port.js';
 import * as localInstructions from '../instructions/builders.js';
@@ -36,7 +39,7 @@ afterEach(async () => {
 const fence = '```';
 const planHeadSha = '1111111111111111111111111111111111111111';
 
-const twoPiecePlanV2: PlanV2 = {
+const twoPiecePlanV2: Plan = {
   schemaVersion: 2,
   issueNumber: 42,
   summary: 'Stream CSV rows incrementally, then expose paged API results.',
@@ -68,25 +71,12 @@ const twoPiecePlanV2: PlanV2 = {
   ],
 };
 
-const singlePiecePlanV2: PlanV2 = {
+const singlePiecePlanV2: Plan = {
   ...twoPiecePlanV2,
   pieces: [twoPiecePlanV2.pieces[0]!],
 };
 
-const legacyPlanV1: Plan = {
-  summary: 'Legacy summary for CSV streaming.',
-  pieces: [
-    {
-      id: 'stream-rows',
-      title: 'Stream rows from the CSV parser',
-      scope: 'Yield rows incrementally instead of buffering the entire file.',
-      acceptanceChecks: ['100,000-row imports keep memory flat'],
-      dependsOn: [],
-    },
-  ],
-};
-
-const reviewMarkdown = (verdict: VerdictV2) => [
+const reviewMarkdown = (verdict: Verdict) => [
   '# Piece Review',
   '',
   'Reviewed the implementation against all acceptance criteria and verified tests.',
@@ -96,7 +86,7 @@ const reviewMarkdown = (verdict: VerdictV2) => [
   fence,
 ].join('\n');
 
-const approveVerdict = (pieceId: string, round: number, headSha: string): VerdictV2 => ({
+const approveVerdict = (pieceId: string, round: number, headSha: string): Verdict => ({
   schemaVersion: 2,
   pieceId,
   round,
@@ -108,7 +98,7 @@ const approveVerdict = (pieceId: string, round: number, headSha: string): Verdic
   findings: [],
 });
 
-const changesRequestedVerdict = (pieceId: string, round: number, headSha: string): VerdictV2 => ({
+const changesRequestedVerdict = (pieceId: string, round: number, headSha: string): Verdict => ({
   schemaVersion: 2,
   pieceId,
   round,
@@ -163,12 +153,6 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
     tasks: {
       task: forbiddenCall('tasks.task'),
       tasksSince: forbiddenCall('tasks.tasksSince'),
-    },
-    sessions: {
-      start: forbiddenCall('sessions.start'),
-      send: forbiddenCall('sessions.send'),
-      readTurn: forbiddenCall('sessions.readTurn'),
-      readUsage: forbiddenCall('sessions.readUsage'),
     },
   };
 }
@@ -384,6 +368,7 @@ function fixture(options: FixtureOptions = {}) {
 
   const onAllPiecesReady = vi.fn(async (_ctx: LocalPhaseContext, _pull: PullInfo) => undefined);
 
+  const activityIngest = createActivityIngest({ store, bus: createActivityEventBus(), now });
   const ctx = (): LocalPhaseContext => {
     const latestRun = store.run(run.id)!;
     const phaseCtx: PhaseContext = {
@@ -391,6 +376,7 @@ function fixture(options: FixtureOptions = {}) {
       ports: strictPorts,
       store,
       effects: runner,
+      activityIngest,
       now,
       newId: () => 'id-1',
       signal: options.signal,
@@ -543,17 +529,30 @@ describe('factoryPieces — pending -> implement_piece', () => {
     expect(f.mockSup.launched[0]!.prompt).toContain('Use async generators.');
   });
 
-  it('supports legacy Plan V1 approved plans', async () => {
-    const f = fixture({ plan: legacyPlanV1 });
+  it('implements a piece of a v1 plan only once the plan is upgraded, without limiting its paths', async () => {
+    const f = fixture();
+    const legacyPlan: LegacyPlan = {
+      summary: 'Legacy summary for CSV streaming.',
+      pieces: [{
+        id: 'stream-rows', title: 'Stream rows from the CSV parser', scope: 'Yield rows instead of buffering the file.',
+        acceptanceChecks: ['100,000-row imports keep memory flat'], dependsOn: [],
+      }],
+    };
+    f.db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ?').run(JSON.stringify(legacyPlan), f.run.id);
+    expect(pieceInstructionContext(f.ctx(), f.piece())).toBeNull();
+
+    expect(upgradeStoredRuns(f.store, () => f.clock.now)).toEqual({ plans: 1, verdicts: 0, resumed: 0 });
     await f.tick();
     expect(f.piece().state).toBe('implementing');
     expect(f.mockSup.launched).toHaveLength(1);
     expect(f.mockSup.launched[0]!.passKind).toBe('implement_piece');
+    expect(f.mockSup.launched[0]!.prompt).toMatch(/"targetPaths": \[\s*"\*\*"\s*\]/);
+    expect(f.mockSup.launched[0]!.prompt).not.toContain('--target-paths');
   });
 
   it('holds PLAN_INCOMPATIBLE when approved plan schema is invalid', async () => {
     const f = fixture();
-    // Corrupt the approved plan JSON in DB so neither V2 nor legacy V1 schema matches.
+    // Corrupt the approved plan JSON in DB so it does not match the schema.
     f.db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ?')
       .run(JSON.stringify({ summary: '', pieces: [] }), f.run.id);
 
@@ -948,7 +947,7 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
 
     // Case 2: roundsUsed >= maxReviewRounds -> marks piece ready with openFindings: null and reviewChangedCode note.
     const f2 = fixture();
-    f2.store.updatePiece(f2.run.id, 'stream-rows', { state: 'in_review', roundsUsed: runLimits.maxReviewRounds });
+    f2.store.updatePiece(f2.run.id, 'stream-rows', { state: 'in_review', roundsUsed: RUN_LIMITS.maxReviewRounds });
     await f2.tick();
     const reviewer2 = f2.store.activeSession(f2.run.id, 'reviewer', 'stream-rows')!;
     f2.store.updateLocalTurn(reviewer2.id, { status: 'completed', endedAt: f2.clock.now });
@@ -1179,7 +1178,7 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
     });
     f.store.updatePiece(f.run.id, 'stream-rows', {
       state: 'in_review',
-      roundsUsed: runLimits.maxReviewRounds,
+      roundsUsed: RUN_LIMITS.maxReviewRounds,
     });
     f.fakePorts.state.checkRuns.set(planHeadSha, [
       { name: 'Unit tests', status: 'completed', conclusion: 'failure', url: 'https://github.com/org/repo/actions/runs/2' },
@@ -1614,7 +1613,7 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
       status: 'completed',
       failureCategory: 'validation',
     });
-    expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
+    expect(f.store.activityEvents(f.run.id).some((e) => e.sdkType === 'supervisor.validation_error')).toBe(true);
   });
 
   it('wires phase agent, bundledScripts, toolContext on implement/review/fix and surfaces AGENT_QUESTION errorNote on needs_attention', async () => {

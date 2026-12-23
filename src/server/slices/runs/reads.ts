@@ -1,7 +1,5 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
-import type { RunActivityDto, RunActivityEventDto, RunActivityQueryDto, RunDetailDto, RunQueryDto, RunsDto, RunsOverviewDto, RunsOverviewQueryDto } from '../../../shared/slices/runs/schemas.js';
-import type { ActiveSessionSummary, StatisticsDto } from '../../../shared/slices/tasks/schemas.js';
+import type { RunActivityDto, RunActivityEventDto, RunActivityQueryDto, RunDetailDto, RunRowDto, RunsOverviewDto, RunsOverviewQueryDto } from '../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { ActivityEventBus, ActivityStreamMessage } from './activity/bus.js';
@@ -18,9 +16,9 @@ import { pieceOfActiveRun } from './capabilities.js';
 import {
   ACTIVITY_REPLAY_PAGE_SIZE,
   DEFAULT_ACTIVITY_PAGE_LIMIT,
-  DEFAULT_RUNS_LIST_LIMIT,
   DETAIL_ACTIVITY_LIMIT,
   MAX_ACTIVITY_PAGE_LIMIT,
+  RUN_LIMITS,
 } from './constants.js';
 import {
   buildControlRoomRun,
@@ -37,26 +35,22 @@ import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
 import type { RunEffects } from './store/run-effects.js';
 import type { RequestKind, RunStore } from './store/store.js';
-import {
-  runLimits,
-  type ActivityRecord,
-  type AgentTaskState,
-  type LocalTurnRecord,
-  type PieceBlocker,
-  type PieceRecord,
-  type RevisionRecord,
-  type RoundRecord,
-  type RunRecord,
-  type RunState,
-  type SessionRecord,
-  type SessionRole,
+import type {
+  ActivityRecord,
+  AgentTaskState,
+  LocalTurnRecord,
+  PieceBlocker,
+  PieceRecord,
+  RevisionRecord,
+  RoundRecord,
+  RunRecord,
+  RunState,
+  SessionRecord,
+  SessionRole,
 } from './types.js';
 import { durableUsage, totalUsage } from './usage.js';
 
 type Detail = RunDetailDto;
-type Row = RunsDto['items'][number];
-type Session = ActiveSessionSummary['sessions'][number];
-type Cursor = { createdAt: number; id: string };
 
 /** Describes why an issue cannot start a new run and links to the requester's active run when visible. */
 export interface IssueRun {
@@ -65,26 +59,16 @@ export interface IssueRun {
 }
 
 const MAX_FINDINGS = 20;
-const EVERY_RUN = Number.MAX_SAFE_INTEGER;
 const ISSUE_NUMBER_PATTERN = /^[1-9][0-9]*$/;
 const NEEDS_REQUESTER_STATES = new Set<RunState>(['needs_attention', 'needs_auth', 'needs_recovery']);
 const OPEN_ROUNDS = new Set(['reviewing', 'posted']);
 const LIVE_AGENT_STATES = new Set<AgentTaskState>(['queued', 'in_progress']);
-const SESSION_STATES = new Map<AgentTaskState, Session['state']>([
-  ['queued', 'queued'],
-  ['in_progress', 'running'],
-  ['waiting_for_user', 'waiting_input'],
-]);
 const FAILED_ROLES: Partial<Record<PieceBlocker, SessionRole>> = {
   implementer_failed: 'implementer',
   reviewer_failed: 'reviewer',
 };
 const WAIT_NOTES = new Set<string>(Object.values(gateNotes));
 const INFORMATIONAL_NOTES = new Set<string>([pieceNotes.planChanged, pieceNotes.reviewChangedCode]);
-const APPROVAL_BLOCKERS: Partial<Record<PieceBlocker, 'checks_approval' | 'deployment_approval'>> = {
-  workflow_approval: 'checks_approval',
-  deployment_approval: 'deployment_approval',
-};
 const OPERATION_KINDS: Partial<Record<RequestKind, OperationDto['kind']>> = {
   plan_decision: 'plan_decision',
   action: 'run_action',
@@ -177,8 +161,8 @@ function creditUsage(
     usage: SessionRecord['usage'];
     aggregateUsage: SessionRecord['usage'];
   }[],
-): Row['usage'] {
-  const usage: Row['usage'] = { measured: null, unmeasuredSessions: 0 };
+): RunRowDto['usage'] {
+  const usage: RunRowDto['usage'] = { measured: null, unmeasuredSessions: 0 };
   const unmeasured = new Set<string>();
   for (const session of sessions) {
     if (session.usage?.aiCredits == null) unmeasured.add(session.session.id);
@@ -288,13 +272,6 @@ function sessionView(
   };
 }
 
-function issueOf(run: RunRecord, piece: PieceRecord | undefined) {
-  if (piece === undefined || piece.issueNumber === null || piece.issueUrl === null) {
-    return { workItemKey: run.workItemKey, title: run.title, issueUrl: run.issueUrl };
-  }
-  return { workItemKey: String(piece.issueNumber), title: piece.title, issueUrl: piece.issueUrl };
-}
-
 /** Dependencies required to construct {@link createRunReads}. */
 export interface RunReadsDeps {
   localTarget?(connectionId: string, requester: Requester): string | undefined;
@@ -303,40 +280,20 @@ export interface RunReadsDeps {
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
   connections?(requester: Requester): ConnectionsDto;
   activityBus?: ActivityEventBus;
-  cursorKey: Uint8Array;
   now?: () => number;
 }
 
-/** Builds authenticated read projections for `runs` list, detail, activity, overview, active sessions, and statistics. */
+/** Builds authenticated read projections for `runs` detail, activity, pulse, overview, issue links, and operations. */
 export function createRunReads(deps: RunReadsDeps) {
-  const { store, cursorKey, now = Date.now } = deps;
-  const mac = (encoded: string) => createHmac('sha256', cursorKey).update(`runs.${encoded}`).digest();
-
-  function encode({ createdAt, id }: RunRecord): string {
-    const encoded = Buffer.from(JSON.stringify({ createdAt, id })).toString('base64url');
-    return `${encoded}.${mac(encoded).toString('base64url')}`;
-  }
-
-  function decode(cursor: string | undefined): Cursor | null {
-    if (cursor === undefined) return null;
-    const [encoded, signature, extra] = cursor.split('.');
-    if (!encoded || !signature || extra !== undefined) throw new ApiFailure('INVALID_REQUEST');
-    const given = Buffer.from(signature, 'base64url');
-    const expected = mac(encoded);
-    if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
-      throw new ApiFailure('INVALID_REQUEST');
-    }
-    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Cursor;
-  }
-
+  const { store, now = Date.now } = deps;
   const visible = (requester: Requester, run: RunRecord | undefined): run is RunRecord =>
     run !== undefined && run.requesterId === requester.id && deps.access(run.connectionId, requester) !== 'denied';
   const visibleRuns = (requester: Requester, active: boolean) =>
     store
-      .runs(requester.id, { active }, null, EVERY_RUN)
+      .runs(requester.id, { active })
       .filter((run) => deps.access(run.connectionId, requester) === 'valid');
 
-  function ownershipView(run: RunRecord): NonNullable<Row['ownership']> {
+  function ownershipView(run: RunRecord): NonNullable<RunRowDto['ownership']> {
     return {
       syncMode: run.syncMode,
       deviceId: run.ownerDeviceId,
@@ -350,8 +307,8 @@ export function createRunReads(deps: RunReadsDeps) {
     pieces: readonly PieceRecord[],
     sessions: readonly SessionRecord[],
     costs: readonly ReturnType<RunStore['costCheckpoints']>[number][],
-  ): Row {
-    const pieceCounts: Row['pieceCounts'] = {};
+  ): RunRowDto {
+    const pieceCounts: RunRowDto['pieceCounts'] = {};
     for (const { state } of pieces) pieceCounts[state] = (pieceCounts[state] ?? 0) + 1;
     return {
       runId: run.id,
@@ -403,7 +360,7 @@ export function createRunReads(deps: RunReadsDeps) {
           : { number: piece.prNumber, url: piece.prUrl, headSha: piece.headSha },
       checks: piece.checks,
       checkCounts: passed === null || total === null ? null : { passed, total },
-      round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
+      round: Math.min(RUN_LIMITS.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
       openFindings: piece.openFindings,
       review: reviewView(rounds),
       blockerNote: blockerNote(piece, sessions, rounds, latestNote, localTurns),
@@ -419,19 +376,6 @@ export function createRunReads(deps: RunReadsDeps) {
   }
 
   return {
-    list(requester: Requester, connectionId: string, query: RunQueryDto): RunsDto {
-      if (deps.access(connectionId, requester) === 'denied') throw new ApiFailure('NOT_FOUND');
-      const limit = Number(query.limit ?? DEFAULT_RUNS_LIST_LIMIT);
-      const runs = store.runs(requester.id, { connectionId, active: true }, decode(query.cursor), limit + 1);
-      const page = runs.slice(0, limit);
-      const last = page.at(-1);
-      return {
-        items: page.map((run) =>
-          row(run, store.pieces(run.id), store.sessions(run.id), store.costCheckpoints(run.id)),
-        ),
-        nextCursor: runs.length > limit && last ? encode(last) : null,
-      };
-    },
     detail(requester: Requester, runId: string): Detail {
       const run = store.run(runId);
       if (!visible(requester, run)) throw new ApiFailure('NOT_FOUND');
@@ -511,7 +455,7 @@ export function createRunReads(deps: RunReadsDeps) {
           decidedAt: rev.decidedAt === null ? null : iso(rev.decidedAt),
           createdAt: iso(rev.createdAt),
         })),
-        revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
+        revisionsLeft: RUN_LIMITS.maxPlanRevisions - revisions.length,
         pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs, localTurns)),
         sessions: sessions.map((session) => sessionView(run, session, localTurns.get(session.id))),
         costs: costs.map(({ session, usage, source }) => ({
@@ -780,88 +724,6 @@ export function createRunReads(deps: RunReadsDeps) {
       const kind = OPERATION_KINDS[request.kind];
       if (kind === undefined || !visible(requester, store.run(request.runId))) return undefined;
       return { id: operationId, kind, state: 'completed', problemCode: null };
-    },
-    activeSessions(requester: Requester): Session[] {
-      const approvals: Session[] = [];
-      const working: Session[] = [];
-      for (const run of visibleRuns(requester, true)) {
-        const ofRun = { repoId: run.repoId, connectionId: run.connectionId };
-        const owner = (pieceId: string | null, role: SessionRole) => ({
-          kind: 'run' as const,
-          runId: run.id,
-          pieceId,
-          role,
-        });
-        const awaiting = run.state === 'awaiting_approval';
-        const plannerShown =
-          !awaiting && (run.state !== 'needs_attention' || run.attentionCode === 'PLANNER_WAITING');
-        if (awaiting) {
-          approvals.push({
-            sessionId: `${run.id}:plan`,
-            owner: owner(null, 'planner'),
-            ...ofRun,
-            ...issueOf(run, undefined),
-            state: 'waiting_input',
-            blocker: 'plan_approval',
-          });
-        }
-        const pieces = store.pieces(run.id);
-        const sessions = store.sessions(run.id);
-        const replaced = new Set<string>();
-        for (const piece of pieces) {
-          const blocker = piece.blocker === null ? undefined : APPROVAL_BLOCKERS[piece.blocker];
-          if (blocker === undefined) continue;
-          const implementer = sessions.findLast(
-            (session) => session.role === 'implementer' && session.pieceId === piece.pieceId,
-          );
-          if (implementer) replaced.add(implementer.id);
-          working.push({
-            sessionId: `${run.id}:${piece.pieceId}:checks`,
-            owner: owner(piece.pieceId, 'implementer'),
-            ...ofRun,
-            ...issueOf(run, piece),
-            state: 'waiting_input',
-            blocker,
-          });
-        }
-        for (const session of sessions) {
-          const shown =
-            session.active && !replaced.has(session.id) && (session.role !== 'planner' || plannerShown);
-          const state =
-            shown && session.providerState !== null ? SESSION_STATES.get(session.providerState) : undefined;
-          if (state === undefined) continue;
-          const piece = pieces.find(({ pieceId }) => pieceId === session.pieceId);
-          working.push({
-            sessionId: session.id,
-            owner: owner(session.pieceId, session.role),
-            ...ofRun,
-            ...issueOf(run, piece),
-            state,
-            blocker: state === 'waiting_input' ? 'agent_waiting' : null,
-          });
-        }
-      }
-      return [...approvals, ...working];
-    },
-    statistics(requester: Requester): NonNullable<StatisticsDto['runs']> {
-      const runs = visibleRuns(requester, false);
-      let deliveredPrs = 0;
-      for (const run of runs) {
-        const mergedPieces = store.pieces(run.id).filter(({ state }) => state === 'merged').length;
-        if (mergedPieces > 0) {
-          deliveredPrs += mergedPieces;
-        } else if (run.state === 'completed') {
-          deliveredPrs += 1;
-        }
-      }
-      return {
-        active: runs.filter(({ state }) => !isTerminal(state)).length,
-        completed: runs.filter(({ state }) => state === 'completed').length,
-        deliveredPrs,
-        usage: totalUsage(
-          runs.flatMap((run) => durableUsage(store.sessions(run.id), store.costCheckpoints(run.id))),
-        ),
-      };
     },
   };
 }

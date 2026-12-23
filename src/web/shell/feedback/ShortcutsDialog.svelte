@@ -12,7 +12,7 @@
   const pageKeys = $derived.by(() => {
     const hints: [action: string, primary: string, alternative?: string][] = [];
     if (!route) return hints;
-    const { page, view } = route;
+    const { page } = route;
     if (mode !== 'off') {
       if (page === 'issues') hints.push(['New work item', key('N'), key('C')], ['Sync issues', key('S')]);
       if (page === 'pull-requests') hints.push(['Sync pull requests', key('S')]);
@@ -21,10 +21,10 @@
     }
 
     // List navigation is scoped to a focused row, not the single-key policy.
-    if (['overview', 'runs', 'issues', 'pull-requests', 'workbench', 'active-sessions'].includes(page)) {
+    if (['overview', 'runs', 'issues', 'pull-requests'].includes(page)) {
       hints.push(['Move between rows', 'J', 'K'], ['Open the row', 'Enter']);
       if (page === 'runs') hints.push(['Clear run selection', 'Esc']);
-      else if (page !== 'overview' && view !== 'pull-requests') {
+      else if (page !== 'overview') {
         hints.push(['Toggle row details', 'Space'], ['Close row details', 'Esc']);
       }
     }
@@ -32,7 +32,7 @@
       hints.push(['Create or save (editor only)', submitKeyLabel],
         ['Bold or italic (Markdown only)', primaryKeyLabel('B'), primaryKeyLabel('I')],
         ['Insert link (Markdown only)', primaryKeyLabel('K')]);
-    } else if (page === 'run-detail' || view === 'runs') {
+    } else if (page === 'run-detail') {
       hints.push(['Submit feedback (editor only)', submitKeyLabel]);
     } else if (['jobs', 'agents', 'plugins', 'skills', 'mcp-servers'].includes(page)) {
       hints.push(['Save (editor only)', primaryKeyLabel('S')]);

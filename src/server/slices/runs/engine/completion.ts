@@ -4,7 +4,6 @@ import { domainOperation } from '../../../core/telemetry/domain.js';
 import { captureCost, costObservationMarker } from '../costs.js';
 import { lostAccess, refusal, RunStopping } from '../effects-runner.js';
 import { classifyMergeability, conflictEvidenceCurrent } from '../github/mergeability.js';
-import { isAdaptableApprovedPlan } from '../instructions/plan-v2.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../pull-checks.js';
 import {
   resolveWorkspacePath,
@@ -16,7 +15,7 @@ import {
 } from '../runtimes/github-managed/copilot-sessions.js';
 import { verifiedSessionUrl } from '../session-url.js';
 import { isTerminal, isVisualEvidenceSession } from '../states.js';
-import { localSessionEventRetentionMs } from '../store/store.js';
+import { ACTIVITY_EVENT_RETENTION_MS } from '../store/store.js';
 import {
   RunAccessLost,
   type EffectKind,
@@ -44,7 +43,7 @@ import type {
   MergeRunResult,
 } from './types.js';
 
-/** Creates workspace cleanup, console-event retention sweeps, and interrupted-run recovery helpers. */
+/** Creates workspace cleanup, activity-event retention sweeps, and interrupted-run recovery helpers. */
 export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
   const { store, effects, local, now } = state;
   let lastEventPurgeAt = -Infinity;
@@ -61,15 +60,15 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
     }
   }
 
-  function purgeExpiredConsoleEvents(force = false): void {
+  function purgeExpiredActivityEvents(force = false): void {
     const current = now();
     if (!force && current - lastEventPurgeAt < EVENT_PURGE_INTERVAL_MS) return;
     lastEventPurgeAt = current;
-    store.pruneOldActivityEvents(current - localSessionEventRetentionMs);
+    store.pruneOldActivityEvents(current - ACTIVITY_EVENT_RETENTION_MS);
   }
 
   async function sweepExpiredWorkspaces(): Promise<void> {
-    purgeExpiredConsoleEvents();
+    purgeExpiredActivityEvents();
     if (!local) return;
     for (const ws of store.expiredWorkspaces(now())) {
       await cleanupWorkspace(ws.runId);
@@ -96,7 +95,7 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
 
   function recoverInterrupted(): void {
     effects.recoverInterrupted();
-    purgeExpiredConsoleEvents(true);
+    purgeExpiredActivityEvents(true);
     if (local) {
       const orphaned = store
         .activeLocalTurns()
@@ -160,31 +159,6 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
         }
       }
       void sweepExpiredWorkspaces();
-    }
-    for (const run of store.incompatiblePlanRuns()) {
-      if (run.workMode !== 'github_managed') continue;
-      const pieces = store.pieces(run.id);
-      if (pieces.length === 0) continue;
-      const approved = store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
-      if (!approved || !isAdaptableApprovedPlan(approved)) continue;
-      const pieceIds = new Set(approved.pieces.map(({ id }) => id));
-      if (!pieces.every(({ pieceId }) => pieceIds.has(pieceId))) continue;
-      let resumed = false;
-      store.atomic(() => {
-        if (
-          store.transition(run.id, ['needs_attention'], 'working', {
-            attentionCode: null,
-            attentionNote: null,
-          })
-        ) {
-          store.addActivity(run.id, 'note', 'Resumed legacy plan run');
-          store.schedule(run.id, now());
-          resumed = true;
-        }
-      });
-      if (resumed) {
-        state.onRunChanged?.(run.id, { urgent: true, stateChanged: true, versionBumped: true });
-      }
     }
   }
 

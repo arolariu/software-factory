@@ -1,16 +1,14 @@
 import type { RunPullFileDto } from '../../../shared/slices/runs/schemas.js';
-import {
+import type {
   EFFECT_KINDS,
   LOCAL_FAILURE_CATEGORIES,
   LOCAL_PASS_KINDS,
-  LOCAL_SESSION_EVENT_KINDS,
   LOCAL_TURN_STATUSES,
   PIECE_BLOCKERS,
   PIECE_STATES,
-  RUN_LIMITS,
+  RUN_ATTENTION_CODES,
   RUN_STATES,
   RUN_WORK_MODES,
-  TERMINAL_RUN_STATES,
   WORKSPACE_STATES,
 } from './constants.js';
 import type { LocalAuthor } from './runtimes/factory-managed/context.js';
@@ -38,31 +36,17 @@ export {
 } from './activity/types.js';
 export type { RawSdkEvent, SdkEventNormalizer } from './activity/normalize.js';
 
-/** Backward-compatible camelCase alias for {@link RUN_LIMITS}. */
-export const runLimits = RUN_LIMITS;
-/** Backward-compatible camelCase alias for {@link RUN_WORK_MODES}. */
-export const workModes = RUN_WORK_MODES;
-export type WorkMode = (typeof workModes)[number];
+export type WorkMode = (typeof RUN_WORK_MODES)[number];
 export type RunSyncMode = 'owned' | 'mirrored';
-/** Backward-compatible camelCase alias for {@link RUN_STATES}. */
-export const runStates = RUN_STATES;
-export type RunState = (typeof runStates)[number];
-/** Backward-compatible camelCase alias for {@link TERMINAL_RUN_STATES}. */
-export const terminalRunStates: readonly RunState[] = TERMINAL_RUN_STATES;
-/** Backward-compatible camelCase alias for {@link PIECE_STATES}. */
-export const pieceStates = PIECE_STATES;
-export type PieceState = (typeof pieceStates)[number];
-/** Backward-compatible camelCase alias for {@link PIECE_BLOCKERS}. */
-export const pieceBlockers = PIECE_BLOCKERS;
-export type PieceBlocker = (typeof pieceBlockers)[number];
+export type RunState = (typeof RUN_STATES)[number];
+/** Every reason the server itself records; a snapshot or an older build can still carry another one. */
+export type RunAttentionCode = (typeof RUN_ATTENTION_CODES)[number];
+export type PieceState = (typeof PIECE_STATES)[number];
+export type PieceBlocker = (typeof PIECE_BLOCKERS)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
-/** Backward-compatible camelCase alias for {@link EFFECT_KINDS}. */
-export const effectKinds = EFFECT_KINDS;
-export type EffectKind = (typeof effectKinds)[number];
+export type EffectKind = (typeof EFFECT_KINDS)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
-/** Backward-compatible camelCase alias for {@link WORKSPACE_STATES}. */
-export const workspaceStates = WORKSPACE_STATES;
-export type WorkspaceState = (typeof workspaceStates)[number];
+export type WorkspaceState = (typeof WORKSPACE_STATES)[number];
 
 export interface WorkspaceRecord {
   runId: string;
@@ -77,33 +61,14 @@ export interface WorkspaceRecord {
   updatedAt: number;
 }
 
-/** Backward-compatible camelCase alias for {@link LOCAL_PASS_KINDS}. */
-export const localPassKinds = LOCAL_PASS_KINDS;
-export type LocalPassKind = (typeof localPassKinds)[number];
-/** Backward-compatible camelCase alias for {@link LOCAL_TURN_STATUSES}. */
-export const localTurnStatuses = LOCAL_TURN_STATUSES;
-export type LocalTurnStatus = (typeof localTurnStatuses)[number];
-/** Backward-compatible camelCase alias for {@link LOCAL_FAILURE_CATEGORIES}. */
-export const localFailureCategories = LOCAL_FAILURE_CATEGORIES;
-export type LocalFailureCategory = (typeof localFailureCategories)[number];
+export type LocalPassKind = (typeof LOCAL_PASS_KINDS)[number];
+export type LocalTurnStatus = (typeof LOCAL_TURN_STATUSES)[number];
+export type LocalFailureCategory = (typeof LOCAL_FAILURE_CATEGORIES)[number];
 
 export interface LocalTurnStatusTransition {
   status: string;
   at: number;
   note?: string;
-}
-
-/** Backward-compatible camelCase alias for {@link LOCAL_SESSION_EVENT_KINDS}. */
-export const localSessionEventKinds = LOCAL_SESSION_EVENT_KINDS;
-export type LocalSessionEventKind = (typeof localSessionEventKinds)[number];
-
-export interface LocalSessionEventRecord {
-  seq: number;
-  runId: string;
-  sessionRowId: string;
-  kind: LocalSessionEventKind;
-  payload: Record<string, unknown>;
-  occurredAt: number;
 }
 
 export interface LocalTurnRecord {
@@ -156,20 +121,20 @@ export interface PlanPiece {
   id: string;
   title: string;
   scope: string;
-  targetPaths?: string[];
+  targetPaths: string[];
   acceptanceChecks: string[];
-  verification?: string[];
+  verification: string[];
   dependsOn: string[];
-  visualEvidenceRequired?: boolean;
+  visualEvidenceRequired: boolean;
 }
 export interface Plan {
-  schemaVersion?: 2;
-  issueNumber?: number;
+  schemaVersion: 2;
+  issueNumber: number;
   summary: string;
-  goal?: string;
-  nonGoals?: string[];
-  constraints?: string[];
-  risks?: PlanRisk[];
+  goal: string;
+  nonGoals: string[];
+  constraints: string[];
+  risks: PlanRisk[];
   pieces: PlanPiece[];
 }
 export interface CriterionCheck {
@@ -186,12 +151,12 @@ export interface Finding {
   suggestion: string;
 }
 export interface Verdict {
-  schemaVersion?: 2;
-  pieceId?: string;
-  round?: number;
-  headSha?: string;
+  schemaVersion: 2;
+  pieceId: string;
+  round: number;
+  headSha: string;
   verdict: 'approve' | 'changes_requested';
-  criteriaChecks?: CriterionCheck[];
+  criteriaChecks: CriterionCheck[];
   findings: Finding[];
 }
 export interface ModelChoice {
@@ -497,16 +462,6 @@ export interface AgentTask {
   model?: string | null;
   hasSessionDetail?: boolean;
 }
-export interface ActivityEvent {
-  kind: 'turn_started' | 'turn_ended' | 'tool';
-  label: string;
-  at: number;
-}
-export type TurnRead =
-  | { status: 'missing' }
-  | { status: 'pending'; activity: ActivityEvent[] }
-  | { status: 'ended'; text: string; activity: ActivityEvent[]; usage: SessionUsage | null };
-
 export type CopilotReviewProblem =
   | 'ACTOR_FLAGGED'
   | 'ACCESS_DENIED'
@@ -598,28 +553,9 @@ export interface AgentTasksPort {
   tasksSince(creatorId: string, since: number): Promise<AgentTask[]>;
 }
 
-/** Optional SDK session port driving interactive multi-turn agent passes on a target branch. */
-export interface SessionPort {
-  start(
-    input: {
-      sessionId: string;
-      branch: string;
-      model: string;
-      reasoningEffort: string | null;
-      prompt: string;
-      turnId: string;
-    },
-    signal?: AbortSignal,
-  ): Promise<{ sessionUrl: string | null }>;
-  send(input: { sessionId: string; prompt: string; turnId: string }, signal?: AbortSignal): Promise<void>;
-  readTurn(input: { sessionId: string; turnId: string }, signal?: AbortSignal): Promise<TurnRead>;
-  readUsage?(sessionId: string, signal?: AbortSignal): Promise<SessionUsage | null>;
-}
-
 export interface RunPorts {
   github: GitHubPort;
   tasks: AgentTasksPort;
-  sessions?: SessionPort;
 }
 
 /** A host-approved repository transport. The agent never sees the original path. */

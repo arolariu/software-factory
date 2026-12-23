@@ -4,7 +4,7 @@ import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.j
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
 import { createEffectsRunner } from './effects-runner.js';
-import { createFakePorts, seedRun } from './fake-ports.js';
+import { createFakePorts, seedRun, planOf } from './fake-ports.js';
 import type { PhaseContext } from './phase.js';
 import {
   approveHeldRuns,
@@ -109,10 +109,10 @@ it('reports unreadable work items, stale pulls, renamed UI files, parent-inherit
   pull.files = [{ path: 'src/app.ts', previousPath: null }];
 
   // 5. Piece with UI title inherits parent issue labels (both with labels array and undefined labels).
-  const plan: Plan = {
+  const plan: Plan = planOf({
     summary: 'Add dark mode dialog.',
     pieces: [{ id: 'p1', title: 'Add dark mode modal', scope: 'Modal styling.', acceptanceChecks: ['Works'], dependsOn: [] }],
-  };
+  });
   ctx.store.createPieces(ctx.run.id, plan);
   ctx.store.updatePiece(ctx.run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
   ports.state.issues.push({ ...savedIssue, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43', labels: [] });
@@ -134,10 +134,10 @@ it('reports unreadable work items, stale pulls, renamed UI files, parent-inherit
 
 it('records zero successes on a piece when all its checks were skipped or neutral', async () => {
   const { ctx, ports } = fixture();
-  ctx.store.createPieces(ctx.run.id, {
+  ctx.store.createPieces(ctx.run.id, planOf({
     summary: 'Checks test.',
     pieces: [{ id: 'p1', title: 'Task', scope: 'Do work.', acceptanceChecks: ['Done'], dependsOn: [] }],
-  });
+  }));
   const pull = ports.state.pulls[0]!;
   ports.state.checkRuns.set(pull.headSha, [
     { name: 'optional', status: 'completed', conclusion: 'skipped', url: null },
@@ -149,10 +149,10 @@ it('records zero successes on a piece when all its checks were skipped or neutra
 
 it('records, preserves, and clears approval gates in readChecks()', async () => {
   const { ctx, ports } = fixture();
-  const plan: Plan = {
+  const plan: Plan = planOf({
     summary: 'Checks test.',
     pieces: [{ id: 'p1', title: 'Task', scope: 'Do work.', acceptanceChecks: ['Done'], dependsOn: [] }],
-  };
+  });
   ctx.store.createPieces(ctx.run.id, plan);
   const pull = ports.state.pulls[0]!;
 

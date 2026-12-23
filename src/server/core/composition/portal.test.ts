@@ -9,245 +9,32 @@ import { buildArtifactManifest, RUN_METADATA_SCHEMA_PATH } from '../../../shared
 import { getBranchMetadataSchemaArtifacts } from '../../../shared/slices/artifacts/branch-metadata.js';
 import type { DraftedIssueFieldDto, IssueCreatedDto, IssuesSnapshotDto } from '../../../shared/slices/issues/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
-import type { TaskOptionsDto } from '../../../shared/slices/tasks/schemas.js';
 import { buildApp } from '../app.js';
 import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
-import { createArtifactVisualUploader, createConfiguredPortal, openIdentityPortal } from './portal.js';
+import { createArtifactVisualUploader, createConfiguredPortal } from './portal.js';
+import { openIdentityPortal } from './portal.test-helper.js';
 import { openManagementRuntime } from './management-runtime.js';
-import { cloudTrialOrigin, type StartClaim } from '../../slices/tasks/module.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
+import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import type { TeamRunSettings } from '../../slices/settings/types.js';
 import { createRunEffects } from '../../slices/runs/store/run-effects.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
-import { createArtifactBranchStore, createArtifactEffectStore } from '../../slices/artifacts/module.js';
+import { createArtifactBranchStore, createArtifactEffectStore, createMetadataStore } from '../../slices/artifacts/module.js';
 import type { Plan, WorkMode } from '../../slices/runs/types.js';
 import type { CatalogInspection } from '../../slices/identity/copilot-catalog.js';
 import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
   type WorkItemDrafter, type WorkItemFieldDrafter,
 } from '../../slices/issues/module.js';
+import { planOf } from '../../slices/runs/fake-ports.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
 
 const origin = 'https://factory.example';
 
-it('binds staged cloud dispatch to both real stored grants and the approved immutable repository', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-cloud-admission-'));
-  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
-  mkdirSync(join(root, 'assets'));
-  writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
-  const registry = createRegistry([{
-    hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true,
-  }]);
-  const ownerId = '42';
-  const repoId = '91';
-  const repoUrl = 'https://github.com/me/disposable';
-  let upstreamAccount = 42;
-  let upstreamRepo = 91;
-  let upstreamName = 'disposable';
-  let upstreamTaskCreator = 42;
-  let upstreamTerminalAt: string | undefined;
-  let deferredStatus: Promise<Response> | undefined;
-  const statusReads = vi.fn();
-  const transport = vi.fn<typeof fetch>(async (url, init) => {
-    const bearer = new Headers(init?.headers).get('authorization');
-    const path = new URL(String(url)).pathname;
-    expect(['Bearer ghu_repository', 'Bearer ghu_copilot']).toContain(bearer);
-    if (path === '/user') {
-      expect(bearer).toBe('Bearer ghu_copilot');
-      return Response.json({ id: upstreamAccount, login: 'me' });
-    }
-    if (path === '/repos/me/disposable') {
-      return Response.json({
-        id: bearer === 'Bearer ghu_copilot' ? upstreamRepo : 91,
-        name: bearer === 'Bearer ghu_copilot' ? upstreamName : 'disposable',
-        owner: { id: 42, login: 'me' },
-      });
-    }
-    if (path === '/user/installations') return Response.json({ installations: [{
-      id: 13, account: { id: 42 }, permissions: { issues: 'read', pull_requests: 'read' },
-    }] });
-    if (path === '/user/installations/13/repositories') return Response.json({ repositories: [{ id: 91 }, { id: 92 }] });
-    const remote = /^\/agents\/repos\/me\/disposable\/tasks\/([a-f0-9-]+)$/.exec(path)?.[1];
-    if (remote) {
-      expect(bearer).toBe('Bearer ghu_copilot');
-      statusReads(remote);
-      if (deferredStatus) return deferredStatus;
-      return Response.json({
-        id: remote, html_url: `https://github.com/me/disposable/copilot/tasks/${remote}`, state: 'completed',
-        creator_type: 'user', creator: { id: upstreamTaskCreator }, owner: { id: 42 }, repository: { id: 91 },
-        sessions: [{
-          id: remote, task_id: remote, user: { id: 42 }, owner: { id: 42 }, repository: { id: 91 },
-          usage: { type: 'premium_requests', amount: 0.125 }, prompt: 'Private provider transcript',
-          state: 'completed', ...(upstreamTerminalAt && { completed_at: upstreamTerminalAt }),
-        }],
-      });
-    }
-    expect(bearer).toBe('Bearer ghu_repository');
-    if (path.endsWith('/comments')) return Response.json([]);
-    expect(path).toBe('/repositories/91/issues/17');
-    return Response.json({
-      number: 17, state: 'open', title: 'Update docs', user: null, body: 'Private fixture must not appear in the prompt',
-      assignees: [], created_at: '2026-11-26T22:00:00.000Z', updated_at: '2026-11-26T22:00:00.000Z',
-    });
-  });
-  const probe = vi.fn(async (_token: string, request: { requestedSessionId: string }) => ({
-    sessionId: request.requestedSessionId, sessionUrl: `https://github.com/copilot/tasks/${request.requestedSessionId}`,
-    usage: { nanoAiu: 0, premiumRequests: 0.125 },
-  }));
-  const inspect = vi.fn(async (_token: string) => ({
-    models: [{ id: 'm1', name: 'Approved model', policy: 'enabled', reasoning: ['low', 'high'], defaultReasoning: 'high' }],
-    quota: [],
-    credits: null,
-  }));
-  const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, inspect, { approvedTarget: { repoId, ownerId }, probe });
-  const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
-  try {
-    const identity = auth.identity;
-    const pre = identity.csrf(undefined).sessionId!;
-    const tokens = (purpose: string) => ({ accessToken: `ghu_${purpose}`, refreshToken: null, expiresAt: null });
-    const person = (purpose: string) => ({ subject: ownerId, label: 'me', avatarUrl: null, tokens: tokens(purpose) });
-    const signIn = identity.selectAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, pre, null);
-    const signed = identity.persistAuthorization(pre, signIn.pending, signIn.registration, person('portal')).sessionId!;
-    const principal = identity.resolveRequester(signed)!;
-    const connect = identity.selectAuthorization('github', { intent: 'connect', repositoryUrl: repoUrl }, signed, principal);
-    identity.persistAuthorization(signed, connect.pending, connect.registration, {
-      ...person('repository'), repo: { id: repoId, scope: ownerId, name: 'disposable', host: 'github.com', url: repoUrl },
-    });
-    const link = identity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed, principal);
-    identity.persistAuthorization(signed, link.pending, link.registration, person('copilot'));
-    const account = identity.copilotAccounts(principal).items[0]!;
-    const connection = identity.connections(principal).items[0]!;
-    const headers = { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken };
-    const optionsUrl = `/api/connections/${connection.id}/task-options`;
-    expect((await server.inject({ url: optionsUrl, headers })).json().launch.available).toBe(false);
-    identity.setDefaultCopilotAccount(principal, account.id);
-    expect((await server.inject({ url: optionsUrl, headers })).json().launch.available).toBe(true);
-    expect(transport).not.toHaveBeenCalled();
-    expect(inspect).not.toHaveBeenCalled();
-    expect((await server.inject({ url: `${optionsUrl}?includeModels=1`, headers })).json().models).toEqual({
-      availability: { available: true }, items: [{ id: 'm1', name: 'Approved model', supportedEfforts: ['low', 'high'] }],
-    });
-    expect(inspect).toHaveBeenCalledExactlyOnceWith('ghu_copilot');
-    const requestTask = () => server.inject({ method: 'POST', url: `/api/connections/${connection.id}/tasks`, headers,
-      payload: { startRequestId: 'once', workItemKey: '17', copilotAccountId: account.id, overrides: { model: 'm1', reasoningEffort: 'high' } } });
-    upstreamAccount = 43;
-    expect((await requestTask()).json().code).toBe('ACCESS_UNVERIFIED');
-    upstreamAccount = 42;
-    upstreamRepo = 92;
-    expect((await requestTask()).json().code).toBe('ACCESS_UNVERIFIED');
-    upstreamRepo = 91;
-    upstreamName = 'moved';
-    expect((await requestTask()).json().code).toBe('ACCESS_UNVERIFIED');
-    upstreamName = 'disposable';
-    expect(data.prepare('SELECT count(*) AS n FROM tasks').get()).toEqual({ n: 0 });
-    transport.mockClear();
-    inspect.mockClear();
-    const accepted = await requestTask();
-    expect(accepted.statusCode).toBe(202);
-    expect(probe).not.toHaveBeenCalled();
-    const location = String(accepted.headers.location);
-    const statusPath = `${location}/cloud-status`;
-    expect((await server.inject({ url: statusPath, headers })).json()).toEqual({ state: null });
-    auth.start();
-    await vi.waitFor(async () => {
-      expect((await server.inject({ url: location, headers })).json()).toMatchObject({
-        task: { state: 'running' }, sdkUsage: { nanoAiu: 0, premiumRequests: 0.125 },
-        sessionUrl: expect.stringMatching(/^https:\/\/github\.com\/copilot\/tasks\/[a-f0-9-]+$/),
-        cloudStatusAvailable: true,
-      });
-    }, { timeout: 3000 });
-    expect(transport.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/user')).toHaveLength(2);
-    expect(transport.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/repositories/91/issues/17')).toHaveLength(2);
-    expect(inspect).toHaveBeenCalledTimes(2);
-    expect((await server.inject({ url: `/api/connections/${connection.id}/issues/17`, headers })).json()).toMatchObject({
-      issue: { taskId: accepted.json().taskId, launch: { available: false } },
-    });
-    expect(statusReads).not.toHaveBeenCalled();
-    expect((await server.inject(statusPath)).statusCode).toBe(401);
-    expect((await server.inject({ url: '/api/tasks/unrelated/cloud-status', headers })).statusCode).toBe(404);
-    const checked = await server.inject({ url: statusPath, headers });
-    expect(checked.json()).toEqual({ state: 'completed', usage: { unit: 'premium_requests', amount: 0.125 } });
-    expect(checked.headers['cache-control']).toBe('no-store');
-    expect(statusReads).toHaveBeenCalledExactlyOnceWith(probe.mock.calls[0]?.[1].requestedSessionId);
-    const record = (requestHeaders = headers, expectedState = 'completed') => server.inject({
-      method: 'POST', url: `${location}/record-cloud-outcome`, headers: requestHeaders, payload: { expectedState },
-    });
-    expect((await record({ ...headers, origin: 'https://other.example' })).statusCode).toBe(403);
-    expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
-    upstreamTaskCreator = 43;
-    expect((await server.inject({ url: statusPath, headers })).json()).toEqual({ state: null });
-    expect((await server.inject({ url: location, headers })).json().task.state).toBe('running');
-    const pending = Promise.withResolvers<Response>();
-    deferredStatus = pending.promise;
-    const inFlight = record().then((response) => response);
-    await vi.waitFor(() => expect(statusReads).toHaveBeenCalledTimes(4));
-    data.prepare('UPDATE delegated_grants SET revoked_at=1 WHERE id=?').run(account.id);
-    const id = probe.mock.calls[0]?.[1].requestedSessionId;
-    pending.resolve(Response.json({
-      id, html_url: `https://github.com/me/disposable/copilot/tasks/${id}`, state: 'completed',
-      creator_type: 'user', creator: { id: 42 }, owner: { id: 42 }, repository: { id: 91 },
-      sessions: [{ id, task_id: id, user: { id: 42 }, owner: { id: 42 }, repository: { id: 91 },
-        state: 'completed', completed_at: new Date().toISOString() }],
-    }));
-    expect((await inFlight).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
-    expect((await server.inject({ url: statusPath, headers })).json()).toEqual({ state: null });
-    expect(statusReads).toHaveBeenCalledTimes(4);
-    expect((await server.inject({ url: location, headers })).json().task.state).toBe('running');
-    data.prepare('UPDATE delegated_grants SET revoked_at=NULL WHERE id=?').run(account.id);
-    deferredStatus = undefined;
-    upstreamTaskCreator = 42;
-    upstreamTerminalAt = '2000-01-01T00:00:00Z';
-    expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
-    upstreamTerminalAt = '2099-01-01T00:00:00Z';
-    expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
-    upstreamTerminalAt = new Date().toISOString();
-    expect((await server.inject({ url: statusPath, headers })).json()).toMatchObject({ recordableOutcome: 'completed' });
-    expect((await server.inject({ url: location, headers })).json().task.state).toBe('running');
-    expect((await record(headers, 'failed')).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
-    const taskId = accepted.json().taskId as string;
-    data.prepare(`INSERT INTO task_controls(id,task_id,request_id,request_hash,binding_hash,kind,state)
-      VALUES ('pending-stop',?,'once','hash','binding','stop','needs_recovery')`).run(taskId);
-    expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
-    data.exec("DELETE FROM task_controls WHERE id='pending-stop'");
-    // A concurrent grant revocation right as the immediate transaction begins is rejected.
-    const originalTransaction = data.transaction.bind(data);
-    vi.spyOn(data, 'transaction').mockImplementationOnce(((fn: (...args: unknown[]) => unknown) => {
-      const wrapped = originalTransaction((...args: unknown[]) => {
-        data.prepare('UPDATE delegated_grants SET revoked_at=1 WHERE id=?').run(account.id);
-        return fn(...args);
-      });
-      return wrapped;
-    }) as typeof data.transaction);
-    expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
-    data.prepare('UPDATE delegated_grants SET revoked_at=NULL WHERE id=?').run(account.id);
-    expect((await record()).json()).toEqual({ state: 'completed' });
-    expect((await record()).json()).toEqual({ state: 'completed' });
-    upstreamTerminalAt = new Date(Date.parse(upstreamTerminalAt) - 1).toISOString();
-    expect((await record()).json().code).toBe('TASK_OUTCOME_UNVERIFIED');
-    expect((await server.inject({ url: location, headers })).json()).toMatchObject({
-      task: { state: 'completed' }, sdkUsage: { nanoAiu: 0, premiumRequests: 0.125 },
-    });
-    expect((await server.inject({ url: '/api/active-sessions', headers })).json().sessions).toEqual([]);
-    expect(data.prepare('SELECT archived_at FROM tasks WHERE id=?').get(taskId)).toEqual({ archived_at: null });
-    expect(probe).toHaveBeenCalledOnce();
-    expect(probe.mock.calls[0]?.[0]).toBe('ghu_copilot');
-    expect(probe.mock.calls[0]?.[1]).toMatchObject({
-      expectedLogin: 'me', repository: { owner: 'me', name: 'disposable' }, model: 'm1', reasoningEffort: 'high',
-    });
-    expect(JSON.stringify(probe.mock.calls[0]?.[1])).not.toContain('Private fixture');
-  } finally {
-    await server.close();
-    await auth.close();
-    data.close();
-    rmSync(root, { recursive: true });
-  }
-});
-
-it.each([false, true])('signs in, connects and syncs through the app (supervised runtime supplied: %s)', async (enabled) => {
+it('signs in, connects and syncs through the app', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-live-composition-'));
   const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
@@ -273,23 +60,7 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     .mockResolvedValueOnce(Response.json({ repositories: [{ id: 91 }] }))
     .mockResolvedValueOnce(Response.json({ id: 91, name: 'repo', owner: { id: 13, login: 'org' }, permissions: { push: false } }))
     .mockResolvedValueOnce(new Response('', { status: 404 }));
-  const authorize = vi.fn(async () => {
-    const stored = data.prepare<[], {
-      connectionId: string; repoId: string; identityId: string; generation: number;
-    }>('SELECT id AS connectionId,repo_id AS repoId,identity_id AS identityId,generation FROM repo_connections').get();
-    return stored && { ...stored, scope: 'github.com:13:91' };
-  });
-  const launch = vi.fn(async (claim: Readonly<StartClaim>) => ({
-    claim, sessionId: 'fixture-launch',
-    usage: { aiCreditsStatus: 'complete', totalNanoAiu: 10 },
-  }));
-  const unavailable = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } as const;
-  const taskOptions: TaskOptionsDto = {
-    copilotAccountId: 'approved-account', launch: { available: true }, featureBranch: unavailable,
-    models: { availability: unavailable, items: [] },
-  };
-  const describe = vi.fn(() => taskOptions);
-  const auth = openIdentityPortal(data, root, { configFile, keyFile }, transport, enabled ? { authorize, launch, describe } : undefined);
+  const auth = openIdentityPortal(data, root, { configFile, keyFile }, transport);
   const server = await buildApp({
     db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal,
   });
@@ -319,57 +90,14 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     const repo = (await server.inject({ url: '/api/connections', headers: { cookie } })).json().items[0];
     expect(repo.repositoryUrl).toBe('https://github.com/org/repo');
     const headers = { cookie, origin, 'x-csrf-token': signedCsrf };
-    const options = await server.inject({ url: `/api/connections/${repo.id}/task-options`, headers });
-    expect(options.statusCode).toBe(enabled ? 200 : 503);
-    if (enabled) expect(options.json()).toEqual(taskOptions);
-    expect((await server.inject({ url: '/api/connections/unknown/task-options', headers })).statusCode)
-      .toBe(enabled ? 404 : 503);
-    expect(describe).toHaveBeenCalledTimes(enabled ? 1 : 0);
-    const stored = data.prepare<[string], { id: string; repo_id: string; user_id: string; identity_id: string }>(
-      'SELECT id,repo_id,user_id,identity_id FROM repo_connections WHERE id=?',
-    ).get(repo.id);
-    if (!stored) throw new Error('Missing fixture connection');
-    data.prepare(`INSERT INTO tasks (id,connection_id,repo_id,requester_id,repo_identity_id,copilot_identity_id,work_item_key,
-      start_request_id,runtime_kind,runtime_scope,sdk_session_id,state,created_at,updated_at)
-      VALUES ('fixture-task',?,?,?,?,?,'11','fixture-request','github_cloud','fixture','fixture-session','waiting_input',0,1)`)
-      .run(stored.id, stored.repo_id, stored.user_id, stored.identity_id, stored.identity_id);
-    data.exec(`INSERT INTO task_observations (task_id,title,session_state,observed_at,question_id,question_text)
-      VALUES ('fixture-task','Review tests','waiting_input',${Date.now()},'question-one','Which suite?')`);
-    expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toMatchObject({
-      sessions: [{
-        sessionId: 'fixture-task', owner: { kind: 'task', taskId: 'fixture-task' }, title: 'Review tests', state: 'waiting_input',
-      }],
-    });
-    expect((await server.inject({ url: '/api/tasks/fixture-task', headers })).json()).toMatchObject({
-      pendingQuestion: { id: 'question-one', text: 'Which suite?' },
-    });
-    expect((await server.inject({ url: '/api/statistics', headers })).json()).toMatchObject({
-      activeTasks: 1, credits: { measured: null, unmeasuredTasks: 1 },
-    });
-    expect((await server.inject('/api/tasks/fixture-task')).statusCode).toBe(401);
-    if (!enabled) expect((await server.inject({ url: '/api/tasks/fixture-task/cloud-status', headers })).json().code)
-      .toBe('CAPABILITY_UNAVAILABLE');
-    if (!enabled) expect((await server.inject({ method: 'POST', url: '/api/tasks/fixture-task/record-cloud-outcome', headers,
-      payload: { expectedState: 'completed' } })).json().code)
-      .toBe('CAPABILITY_UNAVAILABLE');
     await vi.waitFor(() => expect(transport).toHaveBeenCalledTimes(9));
-    const attempt = (repoId: string, requestHeaders = headers) => server.inject({
-      method: 'POST', url: `/api/connections/${repoId}/tasks`, headers: requestHeaders,
-      payload: { workItemKey: '1', copilotAccountId: 'not-configured', startRequestId: 'request-one' },
-    });
-    expect((await attempt(repo.id, { ...headers, origin: 'https://other.example' })).statusCode).toBe(403);
-    expect((await attempt('unknown')).json().code).toBe('NOT_FOUND');
-    expect(authorize).not.toHaveBeenCalled();
-    const launched = await attempt(repo.id);
-    if (enabled) {
-      expect(launched.statusCode).toBe(202);
-      expect((await attempt(repo.id)).json()).toEqual(launched.json());
-      expect(launch).not.toHaveBeenCalled();
-    } else {
-      expect(launched.json().code).toBe('CAPABILITY_UNAVAILABLE');
+    const gated = async (repoId: string, action: string) => (await server.inject({
+      method: 'POST', url: `/api/connections/${repoId}/${action}`, headers, payload: { confirmed: true },
+    })).json().code;
+    for (const action of ['remove', 'issues/42/close']) {
+      expect(await gated('unknown', action), action).toBe('NOT_FOUND');
+      expect(await gated(repo.id, action), action).toBe('CAPABILITY_UNAVAILABLE');
     }
-    expect((await server.inject({ method: 'POST', url: '/api/tasks/unknown/archive', headers, payload: { confirmed: true } }))
-      .json().code).toBe('NOT_FOUND');
     const issues = await server.inject({ url: `/api/connections/${repo.id}/issues?state=open`, headers });
     expect(issues.json().freshness).toBe('not_synced');
     const accepted = await server.inject({ method: 'POST', url: `/api/connections/${repo.id}/sync`, headers });
@@ -387,16 +115,6 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
       .mockResolvedValueOnce(Response.json({ id: 91, name: 'repo', owner: { id: 13, login: 'org' }, permissions: { push: false } }))
       .mockResolvedValueOnce(new Response('', { status: 404 }));
     auth.start();
-    if (enabled) {
-      const location = launched.headers.location;
-      if (typeof location !== 'string') throw new Error('Missing task receipt');
-      await vi.waitFor(async () => {
-        expect((await server.inject({ url: location, headers })).json()).toMatchObject({
-          task: { state: 'running' }, sdkUsage: { nanoAiu: 10, premiumRequests: null },
-        });
-      }, { timeout: 3000 });
-      expect(launch).toHaveBeenCalledTimes(1);
-    }
     await vi.waitFor(async () => {
       expect((await server.inject({ url: receipt, headers })).json().state).toBe('completed');
     }, { timeout: 3000 });
@@ -409,7 +127,7 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
       created_at: '2026-11-26T22:00:00.000Z', updated_at: '2026-11-26T22:00:00.000Z',
     })).mockResolvedValueOnce(Response.json([]));
     const issueResponse = await server.inject({ url: `/api/connections/${repo.id}/issues/42`, headers });
-    expect(issueResponse.json()).toMatchObject({ issue: { launch: { available: enabled } } });
+    expect(issueResponse.json()).toMatchObject({ issue: { launch: { available: false } } });
 
     transport.mockResolvedValueOnce(new Response('', { status: 502 }));
     const outage = await server.inject({ method: 'POST', url: `/api/connections/${repo.id}/sync`, headers });
@@ -427,10 +145,6 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
     await vi.waitFor(async () => {
       expect((await server.inject({ url: `/api/connections/${repo.id}/issues?state=open`, headers })).json().code).toBe('ACCESS_DENIED');
     }, { timeout: 3000 });
-    if (enabled) {
-      expect((await server.inject({ url: `/api/connections/${repo.id}/task-options`, headers })).json().code)
-        .toBe('ACCESS_DENIED');
-    }
   } finally {
     await server.close();
     await auth.close();
@@ -439,10 +153,10 @@ it.each([false, true])('signs in, connects and syncs through the app (supervised
   }
 });
 
-const teamRunPlan: Plan = {
+const teamRunPlan: Plan = planOf({
   summary: 'Document startup.',
   pieces: [{ id: 'p1', title: 'Startup docs', scope: 'README', acceptanceChecks: ['Docs build'], dependsOn: [] }],
-};
+});
 
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
@@ -472,7 +186,7 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     });
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, inspectCopilot, undefined, { settings, workspacesRoot: join(root, 'workspaces') }, undefined, draft, fieldDraft);
+    randomBytes(32), transport, inspectCopilot, { settings, workspacesRoot: join(root, 'workspaces') }, undefined, draft, fieldDraft);
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
@@ -695,13 +409,13 @@ it('names the run on issue rows and details where runs are offered, and reads ru
   const world = await teamRunPortal(() => settings);
   try {
     const { server, headers, connection, seed, store, data } = world;
-    const runs = `/api/connections/${connection.id}/runs?state=active`;
+    const overview = async () => (await server.inject({ url: '/api/runs', headers })).json();
     const issue = async (number = 17) =>
       (await server.inject({ url: `/api/connections/${connection.id}/issues/${number}`, headers })).json().issue;
     // The last Sync listed #17, #57 and #60 as open.
     const listed = [17, 57, 60].map((key) => ({
       key: String(key), title: `Issue ${key}`, url: `https://github.com/me/disposable/issues/${key}`, state: 'open', author: null,
-      createdAt: '2026-11-26T22:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+      createdAt: '2026-11-26T22:00:00.000Z', assignees: [], revision: null, linkedPr: null,
       launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     }));
     data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(connection.id, 'work_items', connection.generation, 'r1', Date.now());
@@ -710,13 +424,10 @@ it('names the run on issue rows and details where runs are offered, and reads ru
     const rows = async () => (await server.inject({ url: `/api/connections/${connection.id}/issues?state=open`, headers })).json().items;
     expect(await issue()).not.toHaveProperty('run');
     expect(await rows()).toEqual(listed);
-    const refused = await server.inject({ url: runs, headers });
-    expect(refused.statusCode).toBe(409);
-    expect(refused.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
     settings = { mode: 'all' };
     expect(await issue()).toMatchObject({ key: '17', state: 'open', run: null });
     expect(await issue(19)).toMatchObject({ key: '19', state: 'closed', run: null });
-    expect((await server.inject({ url: runs, headers })).json()).toEqual({ items: [], nextCursor: null });
+    expect((await overview()).runs).toEqual([]);
     const runId = seed(17);
     store.createPieces(runId, teamRunPlan);
     store.updatePiece(runId, 'p1', { issueNumber: 57, issueId: 'I_57', issueUrl: 'https://github.com/me/disposable/issues/57' });
@@ -729,28 +440,17 @@ it('names the run on issue rows and details where runs are offered, and reads ru
     ]);
     store.appendRevision(runId, teamRunPlan);
     store.transition(runId, ['planning'], 'awaiting_approval');
-    const planApproval = {
-      sessionId: `${runId}:plan`, owner: { kind: 'run', runId, pieceId: null, role: 'planner' }, connectionId: connection.id,
-      repoId: connection.repoId, workItemKey: '17', title: 'Update docs', issueUrl: 'https://github.com/me/disposable/issues/17',
-      state: 'waiting_input', blocker: 'plan_approval',
-    };
-    const repository = { id: connection.repoId, name: 'disposable', provider: 'github' };
-    expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toEqual({
-      repositories: [repository], unchecked: [], sessions: [planApproval],
-    });
-    expect((await server.inject({ url: '/api/statistics', headers })).json()).toMatchObject({
-      activeTasks: 0, runs: { active: 1, completed: 0, deliveredPrs: 0, usage: { aiCredits: null, premiumRequests: null, unmeasuredSessions: 0 } },
-    });
+    const repository = { id: connection.repoId, connectionId: connection.id, name: 'disposable', provider: 'github' };
+    const awaitingApproval = { repositories: [repository], unchecked: [], runs: [{ runId, state: 'awaiting_approval' }] };
+    expect(await overview()).toMatchObject({ ...awaitingApproval, summary: { runsInFlight: 1, needsYouRuns: 1 } });
     // Turned off, runs still name the requester's own run on its issues, and nothing else.
     settings = { mode: 'off' };
     expect(await issue()).toMatchObject(parent);
     expect((await rows())[2]).toEqual(free);
-    expect((await server.inject({ url: runs, headers })).json()).toMatchObject({ items: [{ runId, state: 'awaiting_approval' }] });
-    // Task summaries leave out a connection being removed; its runs still show, so Active Sessions names their repository.
+    expect(await overview()).toMatchObject(awaitingApproval);
+    // A connection being removed still shows its runs and names their repository.
     data.prepare('UPDATE repo_connections SET removal_requested_at=? WHERE id=?').run(Date.now(), connection.id);
-    expect((await server.inject({ url: '/api/active-sessions', headers })).json()).toEqual({
-      repositories: [repository], unchecked: [], sessions: [planApproval],
-    });
+    expect(await overview()).toMatchObject(awaitingApproval);
     const decided = await server.inject({
       method: 'POST', url: `/api/runs/${runId}/plan-decisions`, headers, payload: { requestId: 'decision-1', revision: 1, decision: 'reject' },
     });
@@ -771,15 +471,15 @@ it("checks a lapsed repository's access and brings it back", async () => {
     const read = async (url: string) => (await server.inject({ url, headers })).json();
     data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(connection.id);
     expect((await read('/api/connections')).items).toMatchObject([{ id: connection.id, access: 'unchecked' }]);
-    expect(await read('/api/active-sessions')).toEqual({
-      repositories: [], sessions: [],
+    expect(await read('/api/runs')).toMatchObject({
+      repositories: [], runs: [],
       unchecked: [{ id: connection.repoId, connectionId: connection.id, name: 'disposable', provider: 'github' }],
     });
     const checked = await server.inject({ method: 'POST', url: '/api/access-checks', headers, payload: {} });
     expect(checked.statusCode).toBe(200);
     expect(checked.json().items).toMatchObject([{ id: connection.id, access: 'checked' }]);
-    expect(await read('/api/active-sessions')).toEqual({
-      repositories: [{ id: connection.repoId, name: 'disposable', provider: 'github' }], unchecked: [], sessions: [],
+    expect(await read('/api/runs')).toMatchObject({
+      repositories: [{ id: connection.repoId, connectionId: connection.id, name: 'disposable', provider: 'github' }], unchecked: [], runs: [],
     });
   } finally {
     await world.close();
@@ -799,11 +499,11 @@ it('advances team runs on the worker loop', async () => {
     expect(stopOperation.json()).toEqual({ id: stop.json().operationId, kind: 'stop_run', state: 'completed', problemCode: null });
     const effects = createRunEffects(data);
     const interrupted = effects.reserve({
-      runId: stopping, pieceId: null, kind: 'create_session', subject: 'session:planner', generation: connection.generation,
+      runId: stopping, pieceId: null, kind: 'post_comment', subject: 'comment:plan', generation: connection.generation,
     });
     effects.begin(interrupted.id);
     auth.start();
-    expect(effects.find(stopping, 'create_session', 'session:planner')?.state).toBe('uncertain');
+    expect(effects.find(stopping, 'post_comment', 'comment:plan')?.state).toBe('uncertain');
     await vi.waitFor(() => {
       expect(store.run(stopping)).toMatchObject({ state: 'stopped' });
       expect(store.run(gone)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });
@@ -831,17 +531,10 @@ it('advances team runs on the worker loop', async () => {
   }
 });
 
-it('serves team runs with the owner setting in management mode, and not in the cloud trial', async () => {
-  const roots = [mkdtempSync(join(tmpdir(), 'factory-team-runs-managed-')), mkdtempSync(join(tmpdir(), 'factory-team-runs-trial-'))];
-  const [managedData, trialData] = roots.map((root) => openMigratedFileTestDb(join(root, 'factory.sqlite'))) as [
-    ReturnType<typeof openMigratedFileTestDb>,
-    ReturnType<typeof openMigratedFileTestDb>,
-  ];
-  const managed = openManagementRuntime(managedData, roots[0]!, { publicOrigin: origin, githubClientId: 'factory-client' });
-  const trial = openManagementRuntime(trialData, roots[1]!, {
-    publicOrigin: cloudTrialOrigin, githubClientId: 'factory-client',
-    inspectCopilot: async () => ({ models: [], quota: [], credits: null }),
-  }, fetch, { repoId: '63', ownerId: '42' });
+it('serves team runs with the owner setting in management mode', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-managed-'));
+  const managedData = openMigratedFileTestDb(join(root, 'factory.sqlite'));
+  const managed = openManagementRuntime(managedData, root, { publicOrigin: origin, githubClientId: 'factory-client' });
   try {
     const runs = managed.portal?.slices.runs;
     if (!runs) throw new Error('Management mode serves no team runs.');
@@ -850,13 +543,10 @@ it('serves team runs with the owner setting in management mode, and not in the c
     await expect(Promise.resolve().then(() => runs.options(someone, 'unknown', {}))).rejects.toMatchObject({ code: 'NOT_FOUND' });
     managedData.prepare("INSERT INTO management_settings (singleton,version,repository_enabled,team_runs) VALUES (1,1,1,'off')").run();
     expect((await runs.options(someone, 'unknown', {})).start).toEqual({ available: false, reasonCode: 'RUNS_DISABLED' });
-    expect(trial.portal?.slices.runs).toBeUndefined();
   } finally {
     await managed.close();
-    await trial.close();
     managedData.close();
-    trialData.close();
-    for (const root of roots) rmSync(root, { recursive: true });
+    rmSync(root, { recursive: true });
   }
 });
 
@@ -1292,26 +982,7 @@ it('revalidates connection generation and authorization at issue write dispatch 
   }
 }, 15_000);
 
-it('rejects missing or unreadable identity configuration and credential key files on startup', () => {
-  const root = mkdtempSync(join(tmpdir(), 'factory-portal-files-'));
-  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
-  try {
-    expect(() => openIdentityPortal(data, root, { configFile: join(root, 'missing.json'), keyFile: join(root, 'missing.key') }))
-      .toThrow('Identity configuration is missing or invalid.');
-    const configFile = join(root, 'config.json');
-    const app = (id: string) => ({ id, clientId: id, secret: 'local-fixture' });
-    writeFileSync(configFile, JSON.stringify({
-      publicOrigin: origin, github: [{ hostname: 'github.com', label: 'GitHub', registrations: { portal: app('portal'), repository: app('repo') } }],
-    }));
-    expect(() => openIdentityPortal(data, root, { configFile, keyFile: join(root, 'missing.key') }))
-      .toThrow('Credential encryption key is missing or unreadable.');
-  } finally {
-    data.close();
-    rmSync(root, { recursive: true });
-  }
-});
-
-it('verifies multi-provider connections, enforces host guards on task options and issue creation, and drafts issues safely', async () => {
+it('verifies multi-provider connections, enforces host guards on issue creation, and drafts issues safely', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-multi-'));
   const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
@@ -1333,14 +1004,9 @@ it('verifies multi-provider connections, enforces host guards on task options an
     return { field: 'assignees' as const, value: [...ctx.assignees] };
   });
   const unavailable = { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } as const;
-  const describe = vi.fn((): TaskOptionsDto => ({
-    copilotAccountId: 'acc', launch: { available: true }, featureBranch: unavailable,
-    models: { availability: unavailable, items: [] },
-  }));
   const auth = createConfiguredPortal(
     data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), transport, undefined, { authorize: async () => undefined, launch: async () => { throw new Error('unused'); }, describe },
-    undefined, undefined, draftWorkItem, draftWorkItemField,
+    randomBytes(32), transport, undefined, undefined, undefined, draftWorkItem, draftWorkItemField,
   );
   const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   try {
@@ -1379,9 +1045,6 @@ it('verifies multi-provider connections, enforces host guards on task options an
     const adoConn = conns.find((c) => c.provider === 'azure_devops')!;
     const headers = { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken };
 
-    // taskOptions rejects non-github.com hosts and unverified github.com grants
-    expect((await server.inject({ url: `/api/connections/${gheConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
-    expect((await server.inject({ url: `/api/connections/${adoConn.id}/task-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
     expect((await server.inject({ url: `/api/connections/${adoConn.id}/issue-create-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
     data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
     const adoArtifacts = await server.inject({
@@ -1392,9 +1055,8 @@ it('verifies multi-provider connections, enforces host guards on task options an
     transport.mockResolvedValueOnce(Response.json([{ name: 'ghe-label' }]));
     expect((await server.inject({ url: `/api/connections/${gheConn.id}/issue-create-options`, headers })).json()).toEqual({ labels: ['ghe-label'], hasMore: false });
     data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(ghConn.id);
-    expect((await server.inject({ url: `/api/connections/${ghConn.id}/task-options`, headers })).json().code).toBe('ACCESS_UNVERIFIED');
 
-    // withTask leaves open issues on non-github.com hosts without task launch
+    // Open issues on non-github.com hosts can't launch agent work
     transport.mockResolvedValueOnce(Response.json({
       number: 7, state: 'open', title: 'GHE open', user: null, body: '', assignees: [],
       created_at: '2026-12-01T00:00:00Z', updated_at: '2026-12-01T00:00:00Z',
@@ -1469,7 +1131,7 @@ it('verifies multi-provider connections, enforces host guards on task options an
     data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(ghConn.id, 'work_items', 1, 'r1', Date.now());
     data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)').run(
       ghConn.id, 'work_items', 'open', 0,
-      JSON.stringify({ key: '1', title: 'Existing issue', url: `${ghUrl}/issues/1`, state: 'open', author: null, createdAt: '2026-12-01T00:00:00Z', assignees: [], revision: null, taskId: null, linkedPr: null, launch: unavailable }),
+      JSON.stringify({ key: '1', title: 'Existing issue', url: `${ghUrl}/issues/1`, state: 'open', author: null, createdAt: '2026-12-01T00:00:00Z', assignees: [], revision: null, linkedPr: null, launch: unavailable }),
     );
     transport.mockResolvedValueOnce(Response.json({ notAnArray: true }));
     const d2 = await server.inject({
@@ -1540,7 +1202,7 @@ it('verifies multi-provider connections, enforces host guards on task options an
   }
 });
 
-it('returns null cloud status when the Copilot token cannot be read, and skips overlapping sync ticks while logging launcher errors', async () => {
+it('skips overlapping sync ticks and logs sync worker failures', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-worker-'));
   const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true }]);
@@ -1548,7 +1210,7 @@ it('returns null cloud status when the Copilot token cannot be read, and skips o
   const fetcher = vi.fn<typeof fetch>(async () => pendingFetch.promise);
   const auth = createConfiguredPortal(
     data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
-    randomBytes(32), fetcher, undefined, { approvedTarget: { repoId: '91', ownerId: '42' } },
+    randomBytes(32), fetcher,
   );
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   try {
@@ -1565,21 +1227,9 @@ it('returns null cloud status when the Copilot token cannot be read, and skips o
     identity.persistAuthorization(signed, connect.pending, connect.registration, {
       ...person('ghu_repo'), repo: { id: '91', scope: '42', name: 'disposable', host: 'github.com', url: repoUrl },
     });
-    const link = identity.selectAuthorization('github', { intent: 'link_copilot', hostId: 'github.com' }, signed, principal);
-    // Non-ghu token so copilotLaunchAccount succeeds while readCopilotToken rejects with COPILOT_REAUTH_REQUIRED
-    identity.persistAuthorization(signed, link.pending, link.registration, person('unsupported_token'));
     const conn = identity.repositoryContext(identity.connections(principal).items[0]!.id, principal)!;
-    const account = identity.copilotAccounts(principal).items[0]!;
-    data.prepare(`INSERT INTO tasks (id,connection_id,repo_id,requester_id,repo_identity_id,copilot_identity_id,work_item_key,
-      start_request_id,runtime_kind,runtime_scope,sdk_session_id,state,session_url,created_at,updated_at)
-      VALUES ('t1',?,?,?,?,?,'1','req1','github_cloud','scope','sess1','running','https://github.com/copilot/tasks/sess1',0,1)`)
-      .run(conn.id, conn.repoId, principal.id, conn.identityId, conn.identityId);
-    data.prepare('INSERT INTO task_starts (task_id,request_hash,connection_generation,copilot_account_id) VALUES (?,?,?,?)')
-      .run('t1', 'hash', conn.generation, account.id);
 
-    expect(await auth.portal.slices.tasks.cloudStatus!(principal, 't1')).toEqual({ state: null });
-
-    // Queue a sync so running stays active across two worker ticks, then close DB to trigger launcher error logging.
+    // Queue a sync so running stays active across two worker ticks, then close DB to trigger sync error logging.
     auth.portal.slices.repositories.sync(principal, conn.id);
     vi.useFakeTimers();
     auth.start();
@@ -1596,7 +1246,7 @@ it('returns null cloud status when the Copilot token cannot be read, and skips o
     expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
       severityText: 'ERROR',
       body: 'OPERATION_FAILED',
-      attributes: expect.objectContaining({ 'error.code': 'SUPERVISED_TASK_WORKER_FAILED' }),
+      attributes: expect.objectContaining({ 'error.code': 'REPOSITORY_SYNC_WORKER_FAILED' }),
     }));
     logs.disable();
   } finally {
@@ -2317,27 +1967,9 @@ it('resolves the claimed management_owner instead of an earlier legacy user row 
       await authRevoked.close();
     }
 
-    // 4. In legacy non-management mode (no management_owner row), legacy_portal_claims selects the claimed user.
-    data.prepare('DELETE FROM management_owner').run();
-    const ownerIdentityRow = data.prepare<[string], { id: string }>(
-      "SELECT id FROM identities WHERE user_id=? AND issuer='portal:github.com' LIMIT 1",
-    ).get(ownerPrincipal.id)!;
-    data.prepare('INSERT INTO legacy_portal_claims (identity_id) VALUES (?)').run(ownerIdentityRow.id);
-    const authLegacyClaim = createConfiguredPortal(data, { origin, registry }, openVault(), randomBytes(32), transport);
-    try {
-      authLegacyClaim.start();
-      await vi.waitFor(() => {
-        expect(requestedRepos).toContain('/repos/owner/active-repo');
-      });
-      expect(requestedRepos).not.toContain('/repos/legacy/old-repo');
-    } finally {
-      await authLegacyClaim.close();
-    }
-
-    // 5. In legacy mode without legacy_portal_claims and >1 users, a single active portal grant disambiguates;
+    // 4. Without a management_owner and with >1 users, a single active portal grant disambiguates;
     //    when 2 active portal grants exist, resolver returns null instead of guessing.
-    data.prepare('DELETE FROM legacy_portal_claims').run();
-    requestedRepos.length = 0;
+    data.prepare('DELETE FROM management_owner').run();
     const authSingleActiveGrant = createConfiguredPortal(data, { origin, registry }, openVault(), randomBytes(32), transport);
     try {
       authSingleActiveGrant.start();
@@ -3343,7 +2975,7 @@ it('hydrates cross-device runs across portal views, skips invalid sibling blobs,
       VALUES (?, 'work_items', 'open', 0, ?)
     `).run(connection.id, JSON.stringify({
       key: '88', title: 'Cross-device mirrored run', url: 'https://github.com/me/disposable/issues/88',
-      state: 'open', author: null, createdAt: recentIso, assignees: [], revision: null, taskId: null, linkedPr: null,
+      state: 'open', author: null, createdAt: recentIso, assignees: [], revision: null, linkedPr: null,
       launch: { available: true },
     }));
 
@@ -5013,6 +4645,9 @@ it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned e
       ownerDeviceId: 'device-remote-c',
       ownerDeviceName: 'Remote-Desktop',
     });
+    expect(createArtifactBranchStore(data).get(connection.id)).toMatchObject({
+      lastFactoryCommitSha: head3, lastHydratedCommitSha: head3,
+    });
   } finally {
     await world.close();
   }
@@ -5202,6 +4837,7 @@ it('verifies signed owner commit provenance before stepping down a locally owned
 
     // 2. Unsigned higher-epoch commit does NOT step down owned run, preserves local state/outbox, does not sync blob, flags branch drifted.
     commitProvenance = 'unsigned';
+    createArtifactBranchStore(data).advanceHead(connection.id, { commitSha: head2 });
     expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head2)).toEqual({
       workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1,
     });
@@ -5270,6 +4906,62 @@ it('verifies signed owner commit provenance before stepping down a locally owned
   }
 }, 15_000);
 
+/** What another device publishes after taking the run over: the next ownership epoch, waiting for the same merge. */
+function takeoverSnapshot({ runId, issue, headSha, workMode, mixed = false }: {
+  runId: string; issue: number; headSha: string; workMode: WorkMode; mixed?: boolean;
+}): Buffer {
+  const nowIso = new Date().toISOString();
+  return Buffer.from(JSON.stringify({
+    schemaVersion: 1,
+    kind: 'software-factory-run',
+    runId,
+    provider: 'github',
+    repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
+    ownership: {
+      deviceId: 'device-remote-b',
+      deviceName: 'Remote-Mac',
+      epoch: 2,
+      claimedAt: nowIso,
+      lastHeartbeatAt: nowIso,
+    },
+    snapshotVersion: 2,
+    updatedAt: nowIso,
+    createdAt: nowIso,
+    requester: { login: 'me', githubId: '42' },
+    workItem: {
+      key: String(issue),
+      parentIssueNumber: issue,
+      title: 'Lagging hydration merge run',
+      issueUrl: `https://github.com/me/disposable/issues/${issue}`,
+    },
+    config: {
+      workMode,
+      customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null },
+      implementer: { model: 'auto', reasoningEffort: null },
+      reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
+      merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: {
+      state: 'ready_for_review',
+      resumeState: null,
+      attentionCode: null,
+      attentionNote: null,
+      pendingFeedback: null,
+      planCorrectionUsed: false,
+      pull: { number: issue, url: `https://github.com/me/disposable/pull/${issue}`, headSha, draft: false },
+    },
+    revisions: [], pieces: [], sessions: mixed ? [{
+      id: 'planner-session', pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
+      reasoningEffort: null, sessionId: null, sessionUrl: null, headSha: null, pendingTurnId: null,
+      providerState: null, observedAt: null, active: false, usageSource: null, usage: null,
+      createdAt: nowIso, updatedAt: nowIso,
+    }] : [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  }), 'utf8');
+}
+
 it.each(['schema', 'runtime', 'mixed sessions', 'prior drift', 'provider', 'missing blob'] as const)('blocks rejected %s hydration until a repaired branch is verified and ownership steps down', async (conflict) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, server, connection, headers, transport, principal: requester } = world;
@@ -5311,55 +5003,7 @@ it.each(['schema', 'runtime', 'mixed sessions', 'prior drift', 'provider', 'miss
 
     const nowIso = new Date().toISOString();
     const disputed = conflict === 'runtime' || conflict === 'mixed sessions' || conflict === 'prior drift';
-    const makeTakeover = (workMode: WorkMode, mixed = false) => Buffer.from(JSON.stringify({
-      schemaVersion: 1,
-      kind: 'software-factory-run',
-      runId,
-      provider: 'github',
-      repository: { repositoryId: '91', owner: 'me', name: 'disposable', defaultBranch: 'main' },
-      ownership: {
-        deviceId: 'device-remote-b',
-        deviceName: 'Remote-Mac',
-        epoch: 2,
-        claimedAt: nowIso,
-        lastHeartbeatAt: nowIso,
-      },
-      snapshotVersion: 2,
-      updatedAt: nowIso,
-      createdAt: nowIso,
-      requester: { login: 'me', githubId: '42' },
-      workItem: {
-        key: '401',
-        parentIssueNumber: 401,
-        title: 'Lagging hydration merge run',
-        issueUrl: 'https://github.com/me/disposable/issues/401',
-      },
-      config: {
-        workMode,
-        customInstructions: null,
-        planner: { model: 'gpt-5', reasoningEffort: null },
-        implementer: { model: 'auto', reasoningEffort: null },
-        reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false },
-        merger: { model: 'gpt-5', reasoningEffort: null },
-        conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
-      },
-      status: {
-        state: 'ready_for_review',
-        resumeState: null,
-        attentionCode: null,
-        attentionNote: null,
-        pendingFeedback: null,
-        planCorrectionUsed: false,
-        pull: { number: 401, url: 'https://github.com/me/disposable/pull/401', headSha, draft: false },
-      },
-      revisions: [], pieces: [], sessions: mixed ? [{
-        id: 'planner-session', pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'gpt-5',
-        reasoningEffort: null, sessionId: null, sessionUrl: null, headSha: null, pendingTurnId: null,
-        providerState: null, observedAt: null, active: false, usageSource: null, usage: null,
-        createdAt: nowIso, updatedAt: nowIso,
-      }] : [], reviewRounds: [], costCheckpoints: [],
-      conflictStage: null, conflictAttempts: [], effects: [], activity: [],
-    }), 'utf8');
+    const makeTakeover = (workMode: WorkMode, mixed = false) => takeoverSnapshot({ runId, issue: 401, headSha, workMode, mixed });
     const gitBlobSha = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
     let takeoverBytes = makeTakeover(disputed && conflict !== 'mixed sessions' ? 'factory_managed' : 'github_managed', conflict === 'mixed sessions');
     let takeoverSha = gitBlobSha(takeoverBytes);
@@ -5599,6 +5243,304 @@ it.each(['schema', 'runtime', 'mixed sessions', 'prior drift', 'provider', 'miss
     expect(data.prepare(
       'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
     ).get(connection.id)).toEqual({ last_hydrated_commit_sha: currentHead });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it.each([
+  { unreadable: 'work item', head: 'known' }, { unreadable: 'work item', head: 'moved' },
+  { unreadable: 'run', head: 'known' }, { unreadable: 'run', head: 'moved' },
+  { unreadable: 'work item', head: 'overtaken' },
+] as const)('advances, stops and merges runs only if no run on the branch is unreadable (unreadable $unreadable, $head head)', async ({ unreadable, head }) => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { data, server, connection, headers, transport, store, principal: requester, auth } = world;
+  try {
+    const headSha = 'a'.repeat(40);
+    const seedReady = (issue: number) => {
+      const runId = world.seed(issue, 'github_managed');
+      store.setPull(runId, { number: issue, url: `https://github.com/me/disposable/pull/${issue}`, headSha, draft: false });
+      store.transition(runId, ['planning'], 'ready_for_review');
+      store.startConflictStage(runId, headSha);
+      store.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: headSha });
+      return runId;
+    };
+    const merging = seedReady(501);
+    const watching = seedReady(502);
+    const stopping = world.seed(503, 'github_managed');
+
+    const [commit1, commit2, commit3] = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)] as const;
+    const known = head === 'known' ? commit2 : commit1;
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, ?, ?, ?)
+    `).run(connection.id, requester.id, commit1, known, commit1, known, `"${known}"`, Date.now(), Date.now());
+
+    const manifest = Buffer.from(JSON.stringify(buildArtifactManifest({
+      ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: new Date().toISOString(),
+    })));
+    const manifestSha = createHash('sha1').update(`blob ${manifest.length}\0`).update(manifest).digest('hex');
+    const path = unreadable === 'run' ? 'runs/run-elsewhere.json' : 'work-items/900.json';
+    const mergeCalls: string[] = [];
+    let overtake = head === 'overtaken';
+    transport.mockImplementation(async (href, init) => {
+      const { pathname } = new URL(String(href));
+      const route = pathname.replace('/repos/me/disposable', '');
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (route === '') return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      if (route.startsWith('/git/ref/heads/')) {
+        const etag = `"${commit2}"`;
+        return new Headers(init?.headers).get('if-none-match') === etag
+          ? new Response(null, { status: 304, headers: { etag } })
+          : Response.json({ object: { sha: commit2 } }, { headers: { etag } });
+      }
+      if (route === '/contents/manifest.json') return Response.json({ type: 'file', sha: manifestSha });
+      if (route === `/git/blobs/${manifestSha}`) {
+        return Response.json({ sha: manifestSha, size: manifest.length, encoding: 'base64', content: manifest.toString('base64') });
+      }
+      if (route === `/git/blobs/${'e'.repeat(40)}` && overtake) {
+        // Jobs Sync records a newer head, whose runs nobody has read, while this one is hydrated.
+        overtake = false;
+        createArtifactBranchStore(data).advanceHead(connection.id, { commitSha: commit3 });
+      }
+      if (route.startsWith('/git/commits/')) return Response.json({ tree: { sha: '9'.repeat(40) }, parents: [{ sha: commit1 }] });
+      if (route === `/compare/${commit1}...${commit2}`) {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, total_commits: 1, base_commit: { sha: commit1 },
+          commits: [{
+            sha: commit2, parents: [{ sha: commit1 }], author: { id: 42 }, committer: { id: 42 },
+            commit: { verification: { verified: true } },
+          }],
+          files: [{ filename: 'attachments/550e8400-e29b-41d4-a716-446655440000.png', status: 'added', sha: 'd'.repeat(40) }],
+        });
+      }
+      if (route === `/git/trees/${'9'.repeat(40)}`) {
+        return Response.json({ truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestSha }] });
+      }
+      if (route.startsWith('/git/trees/')) {
+        return Response.json({ truncated: false, tree: [{ path, type: 'blob', sha: 'e'.repeat(40), size: 100 }] });
+      }
+      const pull = /^\/pulls\/(\d+)$/.exec(route)?.[1];
+      if (pull) {
+        return Response.json({
+          number: Number(pull), html_url: `https://github.com/me/disposable/pull/${pull}`, title: `PR #${pull}`, body: 'Done',
+          state: pull === '502' ? 'closed' : 'open', draft: false, merged: pull === '502', mergeable: true, mergeable_state: 'clean',
+          base: { ref: 'main', sha: 'b'.repeat(40) }, head: { ref: `branch-${pull}`, sha: headSha, repo: { id: 91 } },
+        });
+      }
+      const issue = /^\/issues\/(\d+)$/.exec(route)?.[1];
+      if (issue && method === 'GET') {
+        return Response.json({
+          number: Number(issue), id: 500, html_url: `https://github.com/me/disposable/issues/${issue}`, state: 'open',
+          title: 'Update docs', body: '', labels: [], user: { login: 'me' }, assignees: [], created_at: new Date().toISOString(),
+        });
+      }
+      if (/^\/pulls\/\d+\/files$/.test(route)) return Response.json([{ filename: 'src/server/a.ts' }]);
+      if (route.endsWith('/merge') && method === 'PUT') {
+        mergeCalls.push(route);
+        return Response.json({ merged: true, sha: '9'.repeat(40) });
+      }
+      return new Response('', { status: 404 });
+    });
+    const post = (runId: string, action: string, payload?: object) => server.inject({
+      method: 'POST', url: `/api/runs/${runId}/${action}`, headers, ...(payload && { payload }),
+    });
+
+    const merged = await post(merging, 'merge', { requestId: 'req-unreadable', method: 'squash', expectedHeadSha: headSha });
+    if (unreadable === 'run' || head === 'overtaken') {
+      expect(merged.json().code).toBe('TEMPORARILY_UNAVAILABLE');
+      expect(mergeCalls).toEqual([]);
+      expect(store.run(merging)?.state).toBe('ready_for_review');
+      if (head === 'overtaken') return;
+      expect((await post(stopping, 'stop', { confirmed: true })).statusCode).toBe(202);
+      expect((await post(stopping, 'refresh')).statusCode).toBe(503);
+      expect((await post(watching, 'refresh')).statusCode).toBe(503);
+      expect(store.run(stopping)?.state).toBe('stopping');
+      expect(store.run(watching)?.state).toBe('ready_for_review');
+      return;
+    }
+    expect(merged.statusCode).toBe(200);
+    expect(mergeCalls).toEqual(['/pulls/501/merge']);
+    expect((await post(stopping, 'stop', { confirmed: true })).statusCode).toBe(202);
+    expect((await post(stopping, 'refresh')).json().run.state).toBe('stopped');
+    expect((await post(watching, 'refresh')).json().run.state).toBe('completed');
+    // The head stays unhydrated, so polls keep looking for the work item.
+    expect(createArtifactBranchStore(data).get(connection.id)).toMatchObject({
+      state: 'ready', lastFactoryCommitSha: commit2, lastHydratedCommitSha: commit1,
+    });
+    expect(await auth.metadataSync.refreshConnection(requester, connection.id)).toMatchObject({
+      unreadableWorkItems: { headSha: commit2, repositoryPaths: [path] },
+    });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it.each(['a newer head with a takeover', 'a dispute'])('does not merge when %s lands while ownership is checked', async (change) => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { data, server, connection, headers, transport, store, principal: requester, auth } = world;
+  try {
+    const headSha = 'a'.repeat(40);
+    const runId = world.seed(601, 'github_managed');
+    store.setPull(runId, { number: 601, url: 'https://github.com/me/disposable/pull/601', headSha, draft: false });
+    store.transition(runId, ['planning'], 'ready_for_review');
+    store.startConflictStage(runId, headSha);
+    store.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: headSha });
+    const disputed = change === 'a dispute';
+    const [root, older, newer] = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)] as const;
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, ?, ?, ?)
+    `).run(connection.id, requester.id, root, older, disputed ? older : root, older, `"${older}"`, Date.now(), Date.now());
+
+    const takeover = takeoverSnapshot({ runId, issue: 601, headSha, workMode: 'github_managed' });
+    const takeoverSha = createHash('sha1').update(`blob ${takeover.length}\0`).update(takeover).digest('hex');
+    const branches = createArtifactBranchStore(data);
+    const mergeCalls: string[] = [];
+    let remote: string = older;
+    transport.mockImplementation(async (href, init) => {
+      const { pathname } = new URL(String(href));
+      const route = pathname.replace('/repos/me/disposable', '');
+      if (route === '') return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      if (route.startsWith('/git/ref/heads/')) {
+        const etag = `"${remote}"`;
+        if (disputed) branches.markDrifted(connection.id, { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: newer });
+        return new Headers(init?.headers).get('if-none-match') === etag
+          ? new Response(null, { status: 304, headers: { etag } })
+          : Response.json({ object: { sha: remote } }, { headers: { etag } });
+      }
+      if (route === `/git/trees/${older}`) {
+        // A concurrent refresh records the takeover's commit while the older head is still being read.
+        remote = newer;
+        branches.advanceHead(connection.id, { commitSha: newer, etag: `"${newer}"` });
+        return Response.json({ truncated: false, tree: [] });
+      }
+      if (route === `/git/trees/${newer}`) {
+        return Response.json({
+          truncated: false, tree: [{ path: `runs/${runId}.json`, type: 'blob', sha: takeoverSha, size: takeover.length }],
+        });
+      }
+      if (route === `/git/blobs/${takeoverSha}`) {
+        return Response.json({ sha: takeoverSha, size: takeover.length, encoding: 'base64', content: takeover.toString('base64') });
+      }
+      if (route === `/contents/runs/${runId}.json`) return Response.json({ type: 'file', sha: takeoverSha });
+      if (route === '/commits') {
+        return Response.json([{
+          sha: newer, author: { id: 42, login: 'me' }, committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified: true, reason: 'valid' } },
+        }]);
+      }
+      if (route === '/pulls/601') {
+        return Response.json({
+          number: 601, html_url: 'https://github.com/me/disposable/pull/601', title: 'PR #601', body: 'Done',
+          state: 'open', draft: false, merged: false, mergeable: true, mergeable_state: 'clean',
+          base: { ref: 'main', sha: 'b'.repeat(40) }, head: { ref: 'branch-601', sha: headSha, repo: { id: 91 } },
+        });
+      }
+      if (route === '/pulls/601/files') return Response.json([{ filename: 'src/server/a.ts' }]);
+      if (route.endsWith('/merge')) {
+        mergeCalls.push(route);
+        return Response.json({ merged: true, sha: '9'.repeat(40) });
+      }
+      return new Response('', { status: 404 });
+    });
+    const merge = (requestId: string) => server.inject({
+      method: 'POST', url: `/api/runs/${runId}/merge`, headers, payload: { requestId, method: 'squash', expectedHeadSha: headSha },
+    });
+
+    const unverified = await merge('req-older-head');
+    expect(mergeCalls).toEqual([]);
+    expect([unverified.statusCode, unverified.json().code]).toEqual([503, 'TEMPORARILY_UNAVAILABLE']);
+    expect(store.run(runId)).toMatchObject({ syncMode: 'owned', state: 'ready_for_review' });
+    if (disputed) return;
+    expect(branches.get(connection.id)?.lastFactoryCommitSha).toBe(newer);
+    expect(branches.get(connection.id)?.lastHydratedCommitSha).not.toBe(newer);
+
+    await auth.metadataSync.pollBranches();
+    expect(branches.get(connection.id)?.lastHydratedCommitSha).toBe(newer);
+    expect(store.run(runId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    expect((await merge('req-newer-head')).json().code).toBe('RUN_MIRRORED');
+    expect(mergeCalls).toEqual([]);
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
+it.each([
+  { older: 'a verified takeover', owned: true, verified: true },
+  { older: 'an unverified takeover', owned: true, verified: false },
+  { older: 'an older version of a mirrored run', owned: false, verified: true },
+])('applies nothing from $older when a newer head is recorded while it is read', async ({ owned, verified }) => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { data, connection, transport, store, principal: requester, auth } = world;
+  try {
+    const headSha = 'a'.repeat(40);
+    const runId = owned ? world.seed(602, 'github_managed') : 'run-mirrored-602';
+    const [root, older, newer] = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)] as const;
+    const at = Date.now();
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, ?, ?, ?)
+    `).run(connection.id, requester.id, root, older, root, older, `"${older}"`, at, at);
+    const takeover = takeoverSnapshot({ runId, issue: 602, headSha, workMode: 'github_managed' });
+    const { ownership, ...snapshot } = JSON.parse(takeover.toString('utf8'));
+    // The newer head holds either the owner's own run again, or a later version from the other device.
+    const restored = Buffer.from(JSON.stringify({
+      ...snapshot, snapshotVersion: 3, status: { ...snapshot.status, state: 'working' },
+      ownership: owned ? { ...ownership, deviceId: createFactoryInstanceStore(data).get().instanceId, epoch: 1 } : ownership,
+    }), 'utf8');
+    const shaOf = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const blobs = new Map([takeover, restored].map((bytes) => [shaOf(bytes), bytes]));
+    const branches = createArtifactBranchStore(data);
+    let hydratingNewer: Promise<unknown> | undefined;
+    const replaceHead = () => {
+      // As in the product, reads of the newer head wait until this request has released the repository.
+      branches.advanceHead(connection.id, { commitSha: newer, etag: `"${newer}"` });
+      hydratingNewer ??= auth.metadataSync.hydrateConnection(requester, connection.id, newer);
+    };
+    transport.mockImplementation(async (href) => {
+      const route = new URL(String(href)).pathname.replace('/repos/me/disposable', '');
+      if (route === '') return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      const tree = { [`/git/trees/${older}`]: takeover, [`/git/trees/${newer}`]: restored }[route];
+      if (tree) return Response.json({
+        truncated: false, tree: [{ path: `runs/${runId}.json`, type: 'blob', sha: shaOf(tree), size: tree.length }],
+      });
+      const bytes = route.startsWith('/git/blobs/') && blobs.get(route.slice('/git/blobs/'.length));
+      if (bytes) {
+        if (!owned && bytes === takeover) replaceHead();
+        return Response.json({ sha: shaOf(bytes), size: bytes.length, encoding: 'base64', content: bytes.toString('base64') });
+      }
+      if (route === `/contents/runs/${runId}.json`) return Response.json({ type: 'file', sha: shaOf(takeover) });
+      if (route === '/commits') {
+        replaceHead();
+        return Response.json([{
+          sha: older, author: { id: 42, login: 'me' }, committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified, reason: verified ? 'valid' : 'unsigned' } },
+        }]);
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const before = store.run(runId);
+    const late = auth.metadataSync.hydrateConnection(requester, connection.id, older).then((result) => ({ result, run: store.run(runId) }));
+    expect(await late).toEqual({
+      result: { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0, superseded: true }, run: before,
+    });
+    await hydratingNewer;
+    expect(store.run(runId)).toMatchObject(owned
+      ? { syncMode: 'owned', ownershipEpoch: 1, state: before!.state, snapshotVersion: before!.snapshotVersion }
+      : { syncMode: 'mirrored', ownershipEpoch: 2, state: 'working', snapshotVersion: 3 });
+    expect(branches.get(connection.id)).toMatchObject({ state: 'ready', lastHydratedCommitSha: newer });
+    expect(branches.ownershipHolds(connection.id).size).toBe(0);
+    expect(createMetadataStore(data).listSyncedBlobs(connection.id).get(`runs/${runId}.json`)).toMatchObject({
+      blobSha: shaOf(restored), commitSha: newer,
+    });
   } finally {
     await world.close();
   }
@@ -5908,7 +5850,7 @@ it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry 
     expect(graphqlCalls).toBe(1);
     expect(runStore.getTakeoverIntent(rRetryId)).toBeUndefined();
 
-    // 2. Second lost-response takeover is reconciled purely by background hydrateConnection()!
+    // 2. Second lost-response takeover is reconciled purely by a background refresh!
     const hydratePayload = {
       requestId: 'req-lost-bg-hydrate', expectedEpoch: 1, expectedBlobSha: rHydrateSha, copilotAccountId, intent: 'resume',
     };
@@ -5920,7 +5862,7 @@ it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry 
     expect(runStore.run(rHydrateId)?.syncMode).toBe('mirrored');
     expect(runStore.getTakeoverIntent(rHydrateId)).toBeDefined();
 
-    await auth.metadataSync.hydrateConnection(requester, connection.id, headSha);
+    await auth.metadataSync.refreshConnection(requester, connection.id);
     expect(graphqlCalls).toBe(2);
     expect(runStore.run(rHydrateId)).toMatchObject({
       syncMode: 'owned', ownershipEpoch: 2, copilotAccountId,

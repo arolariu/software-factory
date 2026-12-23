@@ -1,10 +1,11 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
+import { RECONCILE_DELAY_MS } from '../../constants.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
-import { createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
-import { createFakePorts, seedRun } from '../../fake-ports.js';
+import { createEffectsRunner } from '../../effects-runner.js';
+import { createFakePorts, seedRun, planOf } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import type { PhaseContext } from '../../phase.js';
 import type { Plan } from '../../types.js';
@@ -13,13 +14,13 @@ import { autoModel, mention, reserve, type Posted } from './mentions.js';
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Stream rows, then page them.',
   pieces: [
     { id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] },
     { id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.', acceptanceChecks: ['Pages hold 100 rows'], dependsOn: ['p1'] },
   ],
-};
+});
 const implement = (attempt: number) =>
   ({ role: 'implementer', pieceId: 'p1', subject: `mention:implement:p1:${attempt}`, body: '@copilot Implement piece p1.' }) as const;
 const rowOf = (posted: Posted) => (posted as Exclude<Posted, { status: 'pending' }>).row;
@@ -139,7 +140,7 @@ it('keeps a mention that may have been posted when a session starts', async () =
   clock.now += 5_000;
   ports.copilot.newTask(43, 'in_progress');
   expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(ctx())).resolves.toEqual([]);
   expect(await mention(ctx(), pull, request)).toEqual({ status: 'sent', row });
   expect(store.sessions(run.id)).toEqual([row]);
@@ -163,7 +164,7 @@ it('repeats a pending mention from the same row without posting twice', async ()
   expect(await mention(ctx(), pull, request)).toEqual({ status: 'pending' });
 
   // Reconciliation finds its marker on the pull request, and the mention is sent from the same row.
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(ctx())).resolves.toEqual([]);
   expect(await mention(ctx(), pull, request)).toEqual({ status: 'sent', row });
   expect(store.sessions(run.id)).toEqual([row]);

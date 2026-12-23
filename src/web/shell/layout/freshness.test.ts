@@ -31,24 +31,14 @@ const otherDayIso = new Date(2026, 10, 28, 12, 52, 0).toISOString();
 const clockPattern = /^\d{2}:\d{2}$/;
 const dayClockPattern = /^[A-Z][a-z]{2} \d{1,2}, \d{2}:\d{2}$/;
 
-it('formats read and synced on the same local day', () => {
-  const read = freshnessLabel({ kind: 'read', at: sameDayIso }, now);
-  expect(read.lead).toBe('Read at');
-  expect(read.time).toMatch(clockPattern);
-  expect(read.iso).toBe(sameDayIso);
-
+it('formats synced on the same local day', () => {
   const synced = freshnessLabel({ kind: 'synced', at: sameDayIso }, now);
   expect(synced.lead).toBe('Synced at');
   expect(synced.time).toMatch(clockPattern);
   expect(synced.iso).toBe(sameDayIso);
 });
 
-it('formats read and synced on another local day', () => {
-  const read = freshnessLabel({ kind: 'read', at: otherDayIso }, now);
-  expect(read.lead).toBe('Read');
-  expect(read.time).toMatch(dayClockPattern);
-  expect(read.iso).toBe(otherDayIso);
-
+it('formats synced on another local day', () => {
   const synced = freshnessLabel({ kind: 'synced', at: otherDayIso }, now);
   expect(synced.lead).toBe('Synced');
   expect(synced.time).toMatch(dayClockPattern);
@@ -70,12 +60,11 @@ it('formats stale on the same day and another day', () => {
 it('formats unavailable and invalid timestamps without inventing a time', () => {
   expect(freshnessLabel({ kind: 'unavailable' }, now)).toEqual({ lead: 'Unavailable', time: null, iso: null });
   expect(freshnessLabel({ kind: 'syncing' }, now)).toEqual({ lead: 'Syncing', time: null, iso: null });
-  expect(freshnessLabel({ kind: 'read', at: 'not-a-date' }, now)).toEqual({ lead: 'Read', time: null, iso: null });
   expect(freshnessLabel({ kind: 'synced', at: 'not-a-date' }, now)).toEqual({ lead: 'Synced', time: null, iso: null });
   expect(freshnessLabel({ kind: 'stale', since: 'not-a-date' }, now)).toEqual({ lead: 'Stale', time: null, iso: null });
 });
 
-it('renders Freshness component states for null, unavailable, stale, and read', async () => {
+it('renders Freshness component states for null, unavailable, and stale', async () => {
   await page.viewport(1080, 720);
   target = document.createElement('div');
   document.body.append(target);

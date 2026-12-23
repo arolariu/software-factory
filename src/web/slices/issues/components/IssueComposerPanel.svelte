@@ -14,7 +14,7 @@
   import CharacterCount from './CharacterCount.svelte';
   import AiDraftDiffPanel from './AiDraftDiffPanel.svelte';
   import CustomRunDialog from '../../runs/components/CustomRunDialog.svelte';
-  import type { Connection } from '../../workbench/scope-sync.js';
+  import type { Connection } from '../../../shell/queue/scope-sync.js';
   import AiAssistance from '../AiAssistance.svelte';
   import {
     fetchIssueCreateOptions, runTracedFieldDraft, runTracedIssueCreate, runTracedWholeDraft,

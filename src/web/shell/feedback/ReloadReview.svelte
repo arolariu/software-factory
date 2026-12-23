@@ -31,7 +31,7 @@
       <ul>
         {#each links as { id, label } (id)}
           {@const here = route.page === id || (id === 'runs' && route.page === 'run-detail')}
-          {@const href = here ? '#workspace' : railHref(id, { scope: shell.scope, connections: [], lastConnectionId: null })}
+          {@const href = here ? '#workspace' : railHref(id, { scope: shell.scope })}
           <li>
             {#if reasons.length && !here}
               <button type="button" disabled>{label}</button>

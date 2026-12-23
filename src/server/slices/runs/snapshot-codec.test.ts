@@ -11,12 +11,14 @@ import type {
   ConflictAttemptRecord,
   ConflictStageRecord,
   EffectRecord,
+  Plan,
   RevisionRecord,
   RoundRecord,
   RunCostCheckpoint,
   RunRecord,
   SessionRecord,
 } from './types.js';
+import { planOf, verdictOf } from './fake-ports.js';
 
 const instance: FactoryInstanceIdentity = {
   instanceId: 'device-uuid-1',
@@ -461,12 +463,12 @@ describe('serializeRunSnapshot', () => {
         decision: rev === 2 ? 'approve' : rev === 1 ? 'request_changes' : null,
         decidedAt: rev === 3 ? null : 1_700_000_020_000,
         feedback: rev === 1 ? 'Please revise' : null,
-        plan: {
+        plan: planOf({
           schemaVersion: 2,
           summary: bigSummary,
           goal: bigGoal,
           pieces: bigPieces,
-        },
+        }),
       }),
     );
     const activity: ActivityRecord[] = Array.from({ length: 100 }, (_, i) => ({
@@ -521,7 +523,7 @@ describe('serializeRunSnapshot', () => {
         decision: rev === 2 ? 'approve' : rev === 1 ? 'request_changes' : null,
         decidedAt: rev === 3 ? null : 1_700_000_020_000,
         feedback: rev === 1 ? 'F'.repeat(3_500) : null,
-        plan: {
+        plan: planOf({
           schemaVersion: 2,
           summary: `Rev-${rev}-${'S'.repeat(38_000)}`,
           goal: bigGoal,
@@ -529,7 +531,7 @@ describe('serializeRunSnapshot', () => {
           constraints: Array.from({ length: 10 }, () => 'R'.repeat(1_000)),
           risks: Array.from({ length: 10 }, () => ({ risk: 'X'.repeat(500), mitigation: 'M'.repeat(500) })),
           pieces: hugePieces,
-        },
+        }),
       }),
     );
     const verboseFindings = Array.from({ length: 20 }, (_, i) => ({
@@ -624,12 +626,12 @@ describe('serializeRunSnapshot', () => {
     expect(compacted.snapshot.costCheckpoints).toHaveLength(1);
     expect(compacted.snapshot.effects.map((e) => e.id)).toEqual(['eff-confirmed', 'eff-uncertain']);
 
-    // Exercises compactPlan when optional plan/piece fields are absent and when multiple revisions are moderately sized (keeps optionals while clipping acceptanceChecks)
+    // Two moderately sized revisions fit, so nothing is shortened.
     const mediumRevisions: RevisionRecord[] = [1, 2].map((rev) =>
       makeRevision({
         revision: rev,
         decision: rev === 1 ? 'approve' : null,
-        plan: {
+        plan: planOf({
           schemaVersion: 2,
           summary: `Medium-${rev}-${'S'.repeat(30_000)}`,
           goal: 'Short goal',
@@ -645,7 +647,7 @@ describe('serializeRunSnapshot', () => {
             verification: ['npm test'],
             dependsOn: [],
           })),
-        },
+        }),
       }),
     );
     const medium = serializeRunSnapshot({
@@ -669,13 +671,12 @@ describe('serializeRunSnapshot', () => {
     });
     expect(medium.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
 
-    // Compacting a huge plan without optional fields exercises the undefined optional-field branches
+    // A v1 plan too large to upgrade is published without the fields it lacks, and is shortened like any other.
     const bareOversizedRevisions: RevisionRecord[] = [1, 2, 3].map((rev) =>
       makeRevision({
         revision: rev,
         decision: rev === 2 ? 'approve' : null,
         plan: {
-          schemaVersion: 2,
           summary: 'B'.repeat(39_000),
           pieces: Array.from({ length: 18 }, (_, i) => ({
             id: `b${i + 1}`,
@@ -684,7 +685,7 @@ describe('serializeRunSnapshot', () => {
             acceptanceChecks: Array.from({ length: 8 }, () => 'C'.repeat(1_800)),
             dependsOn: [],
           })),
-        },
+        } as unknown as Plan,
       }),
     );
     const bareCompacted = serializeRunSnapshot({
@@ -702,6 +703,7 @@ describe('serializeRunSnapshot', () => {
       now: 1_700_000_200_000,
     });
     expect(bareCompacted.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(bareCompacted.snapshot.revisions[0]?.plan).not.toHaveProperty('schemaVersion');
     expect(compacted.snapshot.reviewRounds.some((r) => r.pieceId === 'p1' && r.attempt === 2 && r.verdict?.verdict === 'approve')).toBe(true);
   });
 
@@ -909,14 +911,14 @@ describe('serializeRunSnapshot', () => {
     });
     const session = makeSession();
     const round = makeRound({
-      verdict: {
+      verdict: verdictOf({
         schemaVersion: 2,
         pieceId: 'p1',
         round: 1,
         headSha: 'deadbeef0123456789abcdef0123456789abcdef',
         verdict: 'approve',
         findings: [],
-      },
+      }),
     });
     const checkpoint = makeCostCheckpoint();
     const conflictStage = makeConflictStage();
@@ -988,7 +990,7 @@ describe('serializeRunSnapshot', () => {
       decision: revision === 2 ? 'approve' : null,
       decidedAt: revision === 2 ? 1_700_000_020_000 : null,
       feedback: null,
-      plan: {
+      plan: planOf({
         schemaVersion: 2,
         issueNumber: 42,
         summary: almostFullSummary,
@@ -1001,7 +1003,7 @@ describe('serializeRunSnapshot', () => {
           dependsOn: [],
           visualEvidenceRequired: true,
         })),
-      },
+      }),
     });
     // Measure exact size of 2 big revisions and pad extra acceptanceChecks so 0 activity is ~80 bytes under 512 KiB.
     const padRevChecks = (revs: RevisionRecord[]): RevisionRecord[] => {
@@ -1093,7 +1095,7 @@ describe('serializeRunSnapshot', () => {
     ]);
     expect(droppedCriteria.snapshot.reviewRounds.find((r) => r.pieceId === 'p7')?.verdict).toBeNull();
 
-    // Stage 2b: Latest rounds have huge finding summaries/suggestions (no criteriaChecks) -> clip_findings succeeds.
+    // Stage 2b: Latest rounds have huge finding summaries/suggestions, so dropping their one small criteria check is not enough -> clip_findings succeeds.
     const longFindings = Array.from({ length: 40 }, (_, i) => ({
       severity: 'medium' as const,
       path: `src/f-${i}.ts`,
@@ -1103,14 +1105,14 @@ describe('serializeRunSnapshot', () => {
     const clipFindingsRounds: RoundRecord[] = Array.from({ length: 4 }, (_, idx) => makeRound({
       pieceId: `p${idx + 1}`,
       attempt: 1,
-      verdict: {
+      verdict: verdictOf({
         schemaVersion: 2,
         pieceId: `p${idx + 1}`,
         round: 1,
         headSha: 'a'.repeat(40),
         verdict: 'changes_requested',
         findings: longFindings,
-      },
+      }),
     }));
     const clippedFindings = serializeRunSnapshot({
       run,
@@ -1140,14 +1142,14 @@ describe('serializeRunSnapshot', () => {
     const clearAllRounds: RoundRecord[] = Array.from({ length: 15 }, (_, idx) => makeRound({
       pieceId: `p${idx + 1}`,
       attempt: 1,
-      verdict: {
+      verdict: verdictOf({
         schemaVersion: 2,
         pieceId: `p${idx + 1}`,
         round: 1,
         headSha: 'a'.repeat(40),
         verdict: 'changes_requested',
         findings: hugeFindings,
-      },
+      }),
     }));
     const clearedAll = serializeRunSnapshot({
       run,
@@ -1378,7 +1380,7 @@ describe('serializeRunSnapshot', () => {
             dependsOn: p.dependsOn,
             ...(p.visualEvidenceRequired !== undefined && { visualEvidenceRequired: p.visualEvidenceRequired }),
           })),
-        },
+        } as unknown as Plan,
         feedback: null,
       })),
       pieces: extremePieces.map((p) => ({ ...p, scope: 'S'.repeat(256), acceptanceChecks: [], retryGuidance: null })),
@@ -1506,7 +1508,7 @@ describe('serializeRunSnapshot', () => {
       }),
     ).toEqual(snapshot);
     const jsonText = bytes.toString('utf8');
-    for (const localOnlyKey of ['localSessionEvents', 'errorDetail', 'lastOutputExcerpt', 'statusHistory']) {
+    for (const localOnlyKey of ['errorDetail', 'lastOutputExcerpt', 'statusHistory']) {
       expect(jsonText).not.toContain(localOnlyKey);
     }
   });

@@ -1,8 +1,5 @@
-import type { RunDetailDto, RunsDto } from '../../../shared/slices/runs/schemas.js';
+import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import { isWorkMode, WORK_MODE_LABELS } from './constants.js';
-
-/** Backward-compatible camelCase alias for {@link WORK_MODE_LABELS}. */
-export const workModeLabel = WORK_MODE_LABELS;
 
 export const teamRunsSettingsHref = '/settings#runtimes';
 
@@ -39,7 +36,6 @@ const REASONS = new Map(
     CONNECTION_REMOVED: 'The repository was disconnected. Reconnect it in Settings.',
     GENERATION_ADVANCED: 'The repository was reconnected. Refresh and check your access.',
     CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
-    CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
     MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
     MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
     INVALID_RUN_OPTIONS: 'The run options were rejected. Reload options and check the selected models.',
@@ -88,8 +84,17 @@ const REASONS = new Map(
     CONFLICT_RESOLUTION_WAITING:
       'Copilot is waiting for input on the conflict-resolution task. Continue on GitHub.',
     PULL_HEAD_INVALID: 'The recorded pull-request head is invalid. Check the pull request on GitHub.',
+    PLANNER_WAITING: 'The planner is asking you something. Answer on GitHub.',
+    PLAN_INVALID: 'Copilot wrote a plan that could not be used. Retry planning.',
+    PLANNING_FAILED: 'Planning did not finish. Retry planning.',
+    PLAN_UNCHANGED: "Copilot didn't change the plan. Retry planning.",
+    PIECES_BLOCKED: 'A piece needs attention before the run can continue.',
+    PULL_CLOSED: 'The pull request was closed without merging.',
+    EFFECT_UNCERTAIN: "Software Factory couldn't confirm a change on GitHub. Recheck the run.",
+    ISSUE_GONE: 'The issue no longer exists.',
+    REPOSITORY_GONE: 'The repository is no longer available.',
     PLAN_INCOMPATIBLE:
-      'This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.',
+      "This run's approved plan can't be read. Stop this run and start a new run to replan.",
     VISUAL_EVIDENCE_INVALID: 'Frontend pull request needs before and after screenshots.',
     GIT_UNAVAILABLE: 'Git (2.38 or newer) is not available on the factory host.',
     LOCAL_SESSION_TIMEOUT: 'The local Copilot SDK session timed out.',
@@ -145,13 +150,20 @@ const MERGE_REASONS = new Map(
   }),
 );
 
-const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-const counted = (count: number, one: string, many: string) =>
-  `${amount.format(count)} ${count === 1 ? one : many}`;
-
 /** Maps an API reason/problem `code` to actionable owner-facing copy. */
 export function reasonText(code: string, fallback = 'Unavailable · reason not recognized'): string {
   return REASONS.get(code) ?? fallback;
+}
+
+/**
+ * Explains why an issue without a run cannot start one. A row that offers no run carries the generic
+ * `CAPABILITY_UNAVAILABLE` code: the issue is closed, Team runs are off, or no runtime supports the repository.
+ */
+export function issueLaunchText(state: string, reasonCode: string): string {
+  if (reasonCode !== 'CAPABILITY_UNAVAILABLE') return reasonText(reasonCode);
+  return state === 'closed'
+    ? reasonText('ISSUE_CLOSED')
+    : 'To start a run, turn on Team runs in Settings and use a GitHub.com or Classic Git repository.';
 }
 
 /** Maps a merge-specific API problem `code` to actionable owner-facing copy. */
@@ -195,12 +207,4 @@ export function pullStatus(
   if (state === 'needs_attention' && attentionCode === 'PULL_CLOSED') return 'Closed';
   if (state === 'ready_for_review' && draft === false) return 'Ready for review';
   return 'Draft';
-}
-
-/** Formats measured AI credits and unmeasured session counts without treating missing measurements as zero. */
-export function usageText(usage: RunsDto['items'][number]['usage']): string {
-  const sessions = counted(usage.unmeasuredSessions, 'session', 'sessions');
-  if (usage.measured === null) return `Usage not measured (${sessions})`;
-  const measured = counted(usage.measured, 'credit', 'credits');
-  return usage.unmeasuredSessions ? `${measured} (${sessions} not measured)` : measured;
 }

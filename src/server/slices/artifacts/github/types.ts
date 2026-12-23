@@ -128,6 +128,12 @@ export interface FastForwardDelta {
 export interface PutMetadataFile {
   repositoryPath: string;
   bytes: Buffer;
+  /**
+   * The blob last recorded for this path, set only when this record's version is already published. It usually holds that
+   * version, but hydration also records snapshots it ignored or that were edited elsewhere. While the branch still has it,
+   * the file counts as unchanged.
+   */
+  publishedBlobSha?: string;
 }
 
 /** Input payload for batched metadata commits via `putMetadataBatch`. */
@@ -218,6 +224,8 @@ export interface ArtifactGitHubService {
   listMetadataTree(requester: Requester, connectionId: string, commitSha: string): Promise<MetadataTreeEntry[]>;
   readBlobBySha(requester: Requester, connectionId: string, blobSha: string, maxBytes: number): Promise<Buffer | null>;
   checkRefHead(requester: Requester, connectionId: string): Promise<RefHeadCheckResult>;
+  /** Whether the branch at `headSha` still has a v1 manifest or a run schema from an earlier release. */
+  isFormatOutdated(requester: Requester, connectionId: string, headSha: string): Promise<boolean>;
   inspectFileCommitProvenance(
     requester: Requester,
     connectionId: string,

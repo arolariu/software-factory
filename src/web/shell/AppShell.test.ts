@@ -20,7 +20,6 @@ const signedOut: Reply = () => new Response(null, { status: 401 });
 beforeEach(async () => {
   originalUrl = location.href;
   originalTitle = document.title;
-  sessionStorage.removeItem('factory.last-workbench');
   sessionStorage.removeItem('factory.scope');
   shortcuts.set('on');
   localStorage.removeItem(shortcutStorageKey);
@@ -36,7 +35,6 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   history.replaceState(null, '', originalUrl);
   document.title = originalTitle;
-  sessionStorage.removeItem('factory.last-workbench');
   sessionStorage.removeItem('factory.scope');
   shortcuts.set('on');
   localStorage.removeItem(shortcutStorageKey);
@@ -85,13 +83,9 @@ it.each([
   ['/issues/brainstorming/board.1', 'Brainstorming', 'Brainstorm'],
   ['/pull-requests', 'Pull requests', 'Pull requests'],
   ['/insights', 'Insights', 'Insights'],
-  ['/connections/r.1/pull-requests?state=active', 'Pull requests', 'Pull requests'],
-  ['/connections/r.1/runs', 'Runs', 'Active runs'],
-  ['/active-sessions', 'Runs', 'Active Sessions'],
   ['/information', 'Information', 'Information'],
   ['/jobs', 'Jobs', 'Jobs'],
   ['/settings/plugins', 'Plugins', 'Plugins'],
-  ['/statistics', 'Insights', 'Insights'],
   ['/setup', 'Settings', 'Settings'],
   ['/settings/copilot', 'Settings', 'Settings'],
   ['/settings/agents', 'Agents', 'Agents'],
@@ -127,8 +121,8 @@ it('restores scroll on return and keeps it out of history and web storage', asyn
 });
 
 it('moves between pages without reloading', async () => {
-  const wire = show('/active-sessions');
-  await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();
+  const wire = show('/runs');
+  await expect.element(page.getByRole('heading', { name: 'Runs', exact: true })).toBeVisible();
   expect(document.activeElement).not.toBe(main());
   await railLink('Insights').click();
   await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
@@ -137,14 +131,14 @@ it('moves between pages without reloading', async () => {
   expect(document.title).toBe('Insights · Software Factory');
   expect(document.activeElement).toBe(main());
   history.back();
-  await expect.element(page.getByRole('heading', { name: 'Active Sessions', exact: true })).toBeVisible();
-  expect(location.pathname).toBe('/active-sessions');
+  await expect.element(page.getByRole('heading', { name: 'Runs', exact: true })).toBeVisible();
+  expect(location.pathname).toBe('/runs');
   expect(current()).toEqual(['Runs']);
   expect(reads(wire, '/api/build')).toBe(1);
 });
 
 it('keeps the toast host outside the route tree while navigating', async () => {
-  show('/active-sessions');
+  show('/runs');
   await expect.element(page.getByRole('region', { name: 'Notifications' })).toBeInTheDocument();
   const host = target.querySelector('[aria-label="Notifications"]');
   expect(host?.parentElement).toBe(target.querySelector('.shell'));
@@ -175,26 +169,6 @@ it('opens Information as a read-only page with active navigation', async () => {
   await expect.element(page.getByRole('heading', { name: /Factory-managed plans locally/ })).toBeVisible();
   expect(location.search).toBe('?record=factory-direct');
   expect(current()).toEqual(['Information']);
-});
-
-it("follows the workbench's own view links", async () => {
-  const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected' };
-  const wire = show('/connections/r.1/issues?state=open', undefined, (url) => {
-    if (url === '/api/connections' || url === '/api/access-checks') return Response.json({ items: [repo] });
-    if (/^\/api\/connections\/r\.1\/runs\?/.test(url)) return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
-    return Response.json({ items: [], fetchedAt: builtAt, freshness: 'current', nextCursor: null });
-  });
-  await expect.element(railLink('Issues')).toHaveAttribute('aria-current', 'page');
-  const pulls = page.getByRole('link', { name: 'Active PRs' });
-  await expect.element(pulls).toBeVisible();
-  const connectionReads = reads(wire, '/api/connections');
-  await pulls.click();
-  await expect.element(railLink('Pull requests')).toHaveAttribute('aria-current', 'page');
-  expect(current()).toEqual(['Pull requests']);
-  expect(`${location.pathname}${location.search}`).toBe('/connections/r.1/pull-requests?state=active');
-  expect(document.title).toBe('Pull requests · Software Factory');
-  // The workbench stays mounted, so it doesn't read its connections again.
-  expect(reads(wire, '/api/connections')).toBe(connectionReads);
 });
 
 it('shows the missing page on unknown routes', async () => {
@@ -261,17 +235,17 @@ it('leaves modified, targeted, download, same-page, server and other-origin link
     event.preventDefault();
   };
   const clicks: [Record<string, string>, MouseEventInit][] = [
-    [{ href: '/statistics' }, { ctrlKey: true }],
-    [{ href: '/statistics' }, { metaKey: true }],
-    [{ href: '/statistics' }, { shiftKey: true }],
-    [{ href: '/statistics' }, { altKey: true }],
-    [{ href: '/statistics' }, { button: 1 }],
-    [{ href: '/statistics', target: '_blank' }, {}],
-    [{ href: '/statistics', download: '' }, {}],
+    [{ href: '/insights' }, { ctrlKey: true }],
+    [{ href: '/insights' }, { metaKey: true }],
+    [{ href: '/insights' }, { shiftKey: true }],
+    [{ href: '/insights' }, { altKey: true }],
+    [{ href: '/insights' }, { button: 1 }],
+    [{ href: '/insights', target: '_blank' }, {}],
+    [{ href: '/insights', download: '' }, {}],
     [{ href: '/api/build' }, {}],
     [{ href: '/auth/github/callback' }, {}],
     [{ href: '/assets/index.js' }, {}],
-    [{ href: 'https://elsewhere.invalid/statistics' }, {}],
+    [{ href: 'https://elsewhere.invalid/insights' }, {}],
     [{ href: 'http://[' }, {}],
   ];
   const failures: unknown[] = [];
@@ -389,12 +363,12 @@ async function choose(name: string) {
 }
 
 it('narrows to ?repo= and remembers it', async () => {
-  show('/statistics?repo=rb', undefined, connected());
+  show('/insights?repo=rb', undefined, connected());
   await expect.poll(scopeLabel).toBe('contoso/web-portal');
   await expect.poll(() => sessionStorage.getItem('factory.scope')).toBe('rb');
   await expect.element(railLink('Runs')).toHaveAttribute('href', '/runs?repo=rb');
   await expect.element(railLink('Issues')).toHaveAttribute('href', '/issues?repo=rb');
-  expect(where()).toBe('/statistics?repo=rb');
+  expect(where()).toBe('/insights?repo=rb');
 });
 
 it('discloses Brainstorming under Issues without navigating and preserves the repository on either link', async () => {
@@ -475,31 +449,31 @@ it.each(['issues', 'pull-requests'])('keeps focus with the owner on a slow %s re
 
 it('falls back to All for an unknown ?repo=, with a notice', async () => {
   sessionStorage.setItem('factory.scope', 'ra');
-  show('/statistics?repo=nope', undefined, connected());
+  show('/insights?repo=nope', undefined, connected());
   const notice = page.getByText(unknownRepository, { exact: true });
   await expect.element(notice).toBeVisible();
   expect(notice.element().matches('main > p.notice[role="status"]')).toBe(true);
-  expect(where()).toBe('/statistics');
+  expect(where()).toBe('/insights');
   expect(sessionStorage.getItem('factory.scope')).toBeNull();
   expect(scopeLabel()).toBe('All repositories');
   await railLink('Runs').click();
   await expect.element(page.getByRole('heading', { name: 'Runs', exact: true })).toBeVisible();
   await expect.element(notice).not.toBeInTheDocument();
   const shared = document.createElement('a');
-  shared.href = '/statistics?repo=nope';
+  shared.href = '/insights?repo=nope';
   shared.textContent = 'A shared link';
   main()?.append(shared);
   await page.elementLocator(shared).click();
   await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
   await expect.element(notice).toBeVisible();
-  expect(where()).toBe('/statistics');
+  expect(where()).toBe('/insights');
 });
 
 it('applies the remembered scope to a link without ?repo=', async () => {
   sessionStorage.setItem('factory.scope', 'rb');
   const entries = history.length;
-  show('/statistics', undefined, connected());
-  await expect.poll(where).toBe('/statistics?repo=rb');
+  show('/insights', undefined, connected());
+  await expect.poll(where).toBe('/insights?repo=rb');
   expect(scopeLabel()).toBe('contoso/web-portal');
   // The canonical address replaces the entry it corrects.
   expect(history.length).toBe(entries);
@@ -507,109 +481,51 @@ it('applies the remembered scope to a link without ?repo=', async () => {
 
 it("drops a remembered repository that's gone, silently", async () => {
   sessionStorage.setItem('factory.scope', 'gone');
-  const wire = show('/statistics', undefined, connected());
+  const wire = show('/insights', undefined, connected());
   await expect.poll(() => sessionStorage.getItem('factory.scope')).toBeNull();
   expect(reads(wire, '/api/connections')).toBe(1);
   expect(scopeLabel()).toBe('All repositories');
-  expect(where()).toBe('/statistics');
+  expect(where()).toBe('/insights');
   await expect.element(railLink('Runs')).toHaveAttribute('href', '/runs');
   expect(page.getByText(unknownRepository).elements()).toEqual([]);
 });
 
-it('moves the workbench when the scope changes, keeping its view', async () => {
-  const wire = show('/connections/a/pull-requests?state=closed', undefined, connected());
-  const tabs = page.getByRole('navigation', { name: 'Repositories' });
-  await expect.element(tabs).toBeVisible();
-  await choose('contoso/web-portal · GitHub');
-  await expect.poll(where).toBe('/connections/b%3A1/pull-requests?state=closed');
-  await expect.poll(scopeLabel).toBe('contoso/web-portal');
-  expect(sessionStorage.getItem('factory.scope')).toBe('rb');
-  await vi.waitFor(() => expect(reads(wire, '/api/connections/b%3A1/pull-requests?state=closed')).toBe(1));
-  await expect.element(page.getByText('web-portal only', { exact: true })).toBeVisible();
-  await expect.element(tabs).not.toBeInTheDocument();
-  await choose('All repositories');
-  await expect.element(tabs).toBeVisible();
-  expect(where()).toBe('/connections/b%3A1/pull-requests?state=closed');
-  expect(sessionStorage.getItem('factory.scope')).toBeNull();
-  await expect.element(page.getByText('All repositories · showing web-portal', { exact: true })).toBeVisible();
-});
-
-it('follows a workbench path into another repository while narrowed', async () => {
-  sessionStorage.setItem('factory.scope', 'ra');
-  show('/connections/b%3A1/issues?state=open', undefined, connected());
-  await expect.poll(scopeLabel).toBe('contoso/web-portal');
-  await expect.poll(() => sessionStorage.getItem('factory.scope')).toBe('rb');
-  expect(where()).toBe('/connections/b%3A1/issues?state=open');
-});
-
-it("restores the workbench's repository and the scope with Back", async () => {
-  sessionStorage.setItem('factory.scope', 'ra');
-  show('/connections/a/issues?state=open', undefined, connected());
-  await expect.element(page.getByText('catalog-api only', { exact: true })).toBeVisible();
-  await choose('contoso/web-portal · GitHub');
-  await expect.poll(where).toBe('/connections/b%3A1/issues?state=open');
-  await expect.element(page.getByText('web-portal only', { exact: true })).toBeVisible();
-  history.back();
-  await expect.poll(where).toBe('/connections/a/issues?state=open');
-  await expect.poll(scopeLabel).toBe('contoso/catalog-api');
-  await expect.element(page.getByText('catalog-api only', { exact: true })).toBeVisible();
-  expect(sessionStorage.getItem('factory.scope')).toBe('ra');
-});
-
 it('restores the scope with Back', async () => {
-  show('/statistics?repo=ra', undefined, connected());
+  show('/insights?repo=ra', undefined, connected());
   await expect.poll(scopeLabel).toBe('contoso/catalog-api');
   await choose('contoso/web-portal · GitHub');
-  await expect.poll(where).toBe('/statistics?repo=rb');
+  await expect.poll(where).toBe('/insights?repo=rb');
   await expect.poll(scopeLabel).toBe('contoso/web-portal');
   history.back();
-  await expect.poll(where).toBe('/statistics?repo=ra');
+  await expect.poll(where).toBe('/insights?repo=ra');
   await expect.poll(scopeLabel).toBe('contoso/catalog-api');
   expect(sessionStorage.getItem('factory.scope')).toBe('ra');
   await choose('All repositories');
-  await expect.poll(where).toBe('/statistics');
+  await expect.poll(where).toBe('/insights');
   expect(scopeLabel()).toBe('All repositories');
 });
 
 it('brings All back with Back, and the repository with Forward', async () => {
-  show('/statistics', undefined, connected());
+  show('/insights', undefined, connected());
   await expect.element(railLink('Issues')).toHaveAttribute('href', '/issues');
   await choose('contoso/web-portal · GitHub');
-  await expect.poll(where).toBe('/statistics?repo=rb');
+  await expect.poll(where).toBe('/insights?repo=rb');
   await expect.poll(scopeLabel).toBe('contoso/web-portal');
   history.back();
   await expect.poll(scopeLabel).toBe('All repositories');
-  expect(where()).toBe('/statistics');
+  expect(where()).toBe('/insights');
   expect(sessionStorage.getItem('factory.scope')).toBeNull();
   history.forward();
   await expect.poll(scopeLabel).toBe('contoso/web-portal');
-  expect(where()).toBe('/statistics?repo=rb');
+  expect(where()).toBe('/insights?repo=rb');
   expect(sessionStorage.getItem('factory.scope')).toBe('rb');
-});
-
-it('brings back All on a workbench page seen under All', async () => {
-  show('/connections/a/issues?state=open', undefined, connected());
-  const tabs = page.getByRole('navigation', { name: 'Repositories' });
-  await expect.element(tabs).toBeVisible();
-  await expect.element(railLink('Issues')).toHaveAttribute('href', '/issues');
-  await railLink('Insights').click();
-  await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
-  await choose('contoso/web-portal · GitHub');
-  await expect.poll(where).toBe('/insights?repo=rb');
-  history.back();
-  await expect.poll(where).toBe('/insights');
-  history.back();
-  await expect.poll(where).toBe('/connections/a/issues?state=open');
-  await expect.element(tabs).toBeVisible();
-  await expect.element(page.getByText('All repositories · showing catalog-api', { exact: true })).toBeVisible();
-  expect(scopeLabel()).toBe('All repositories');
 });
 
 it('keeps the narrow-window rail open while the scope settles', async () => {
   await page.viewport(700, 720);
   const reply = connected();
   let answer: (response: Response) => void = () => {};
-  show('/statistics', undefined, (url) => url === '/api/connections' ? new Promise<Response>((resolve) => { answer = resolve; }) : reply(url));
+  show('/insights', undefined, (url) => url === '/api/connections' ? new Promise<Response>((resolve) => { answer = resolve; }) : reply(url));
   const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
   const insights = page.getByRole('link', { name: 'Insights', includeHidden: true });
   await menu.click();
@@ -630,33 +546,33 @@ it('remembers a scope chosen on a page the scope does not narrow', async () => {
 });
 
 it('stays usable signed out', async () => {
-  show('/statistics?repo=x');
+  show('/insights?repo=x');
   await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
   await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
   await expect.element(picker()).toBeVisible();
   expect(picker().getByRole('button').elements().map((button) => button.textContent?.trim())).toEqual(['All repositories']);
   expect(picker().getByRole('link').elements().map((link) => link.textContent?.trim())).toEqual(['Connect a repository']);
   expect(page.getByText(unknownRepository).elements()).toEqual([]);
-  expect(where()).toBe('/statistics?repo=x');
+  expect(where()).toBe('/insights?repo=x');
 });
 
 it('stays usable when reading connections fails without 401', async () => {
-  show('/statistics?repo=x', undefined, () => new Response(null, { status: 503 }));
+  show('/insights?repo=x', undefined, () => new Response(null, { status: 503 }));
   await expect.element(page.getByRole('heading', { name: 'Insights', exact: true })).toBeVisible();
   await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
   await expect.element(picker()).toBeVisible();
   expect(picker().getByRole('button').elements().map((button) => button.textContent?.trim())).toEqual(['All repositories']);
   expect(picker().getByRole('link').elements().map((link) => link.textContent?.trim())).toEqual(['Connect a repository']);
   expect(page.getByText(unknownRepository).elements()).toEqual([]);
-  expect(where()).toBe('/statistics?repo=x');
+  expect(where()).toBe('/insights?repo=x');
 });
 
 it('clears the unknown-repository notice on scope change and same-page Back', async () => {
-  show('/statistics?repo=ra', undefined, connected());
+  show('/insights?repo=ra', undefined, connected());
   await expect.poll(scopeLabel).toBe('contoso/catalog-api');
   // Navigate to an unknown ?repo= on the same page.
   const link = document.createElement('a');
-  link.href = '/statistics?repo=nope';
+  link.href = '/insights?repo=nope';
   target.append(link);
   link.click();
   link.remove();
@@ -666,7 +582,7 @@ it('clears the unknown-repository notice on scope change and same-page Back', as
   expect(page.getByText(unknownRepository).elements()).toEqual([]);
   // Return to an unknown ?repo=, then go Back to the earlier valid entry.
   const link2 = document.createElement('a');
-  link2.href = '/statistics?repo=nope';
+  link2.href = '/insights?repo=nope';
   target.append(link2);
   link2.click();
   link2.remove();
@@ -678,16 +594,16 @@ it('clears the unknown-repository notice on scope change and same-page Back', as
 
 it('closes the narrow-window rail across the 768px breakpoint and restores focus to Menu on same-page Back', async () => {
   await page.viewport(700, 720);
-  show('/statistics?repo=ra', undefined, connected());
+  show('/insights?repo=ra', undefined, connected());
   await expect.poll(scopeLabel).toBe('contoso/catalog-api');
   await choose('contoso/web-portal · GitHub');
-  await expect.poll(where).toBe('/statistics?repo=rb');
+  await expect.poll(where).toBe('/insights?repo=rb');
   const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
   const overview = page.getByRole('link', { name: 'Overview', includeHidden: true });
   await menu.click();
   await expect.element(overview).toHaveFocus();
   history.back();
-  await expect.poll(where).toBe('/statistics?repo=ra');
+  await expect.poll(where).toBe('/insights?repo=ra');
   await expect.element(overview).not.toBeVisible();
   await expect.element(menu).toHaveFocus();
   await menu.click();
@@ -699,19 +615,12 @@ it('closes the narrow-window rail across the 768px breakpoint and restores focus
   await expect.element(overview).not.toBeVisible();
 });
 
-it('rewrites legacy ?repository= on Active Sessions to ?repo=', async () => {
-  show('/active-sessions?repository=rb', undefined, connected());
-  await expect.poll(where).toBe('/active-sessions?repo=rb');
-  await expect.poll(scopeLabel).toBe('contoso/web-portal');
-  expect(sessionStorage.getItem('factory.scope')).toBe('rb');
-});
-
 it('checks access on load and every 10 minutes', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   try {
     const posts: string[] = [];
     const reply = connected();
-    show('/statistics', undefined, (url, init?: RequestInit) => {
+    show('/insights', undefined, (url, init?: RequestInit) => {
       if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
       if (url === '/api/access-checks') {
         posts.push(String(init?.body ?? ''));
@@ -727,31 +636,31 @@ it('checks access on load and every 10 minutes', async () => {
   }
 });
 
-it('refreshes Active Sessions when a check changes access', async () => {
+const runsRead = (repositories: object[], unchecked: object[] = []) => Response.json({
+  days: 30, repositories, unchecked, runs: [], summary: {},
+});
+
+it('refreshes Runs when a check changes access', async () => {
   let checks = 0;
-  let sessionReads = 0;
-  const uncheckedCatalog = { ...catalog, access: 'unchecked' };
-  show('/active-sessions', undefined, (url) => {
-    if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog, portal] });
+  let runReads = 0;
+  show('/runs', undefined, (url) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...catalog, access: 'unchecked' }, portal] });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url === '/api/access-checks') {
       checks += 1;
       return Response.json({ items: [catalog, portal] });
     }
-    if (url === '/api/active-sessions') {
-      sessionReads += 1;
-      return Response.json({
-        repositories: sessionReads === 1 ? [{ id: 'rb', name: 'web-portal', provider: 'github' }]
-          : [{ id: 'ra', name: 'catalog-api', provider: 'github' }, { id: 'rb', name: 'web-portal', provider: 'github' }],
-        unchecked: sessionReads === 1 ? [{ id: 'ra', connectionId: 'a', name: 'catalog-api', provider: 'github' }] : [],
-        sessions: [],
-      });
+    if (url === '/api/runs?range=30d') {
+      runReads += 1;
+      const listed = [{ id: 'rb', connectionId: 'b:1', name: 'web-portal', provider: 'github' }];
+      const other = { id: 'ra', connectionId: 'a', name: 'catalog-api', provider: 'github' };
+      return runReads === 1 ? runsRead(listed, [other]) : runsRead([other, ...listed]);
     }
     return new Response(null, { status: 401 });
   });
   await vi.waitFor(() => expect(checks).toBe(1));
-  await vi.waitFor(() => expect(sessionReads).toBe(2));
-  await expect.element(page.getByText('All repositories', { exact: true }).first()).toBeVisible();
+  await vi.waitFor(() => expect(runReads).toBe(2));
+  await expect.element(page.getByText(/^Showing 1 of 2/)).not.toBeInTheDocument();
 });
 
 it('stops checking when signed out and leaves connections intact after a failed check', async () => {
@@ -759,7 +668,7 @@ it('stops checking when signed out and leaves connections intact after a failed 
   try {
     let posts = 0;
     const reply = connected();
-    show('/statistics', undefined, (url) => {
+    show('/insights', undefined, (url) => {
       if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
       if (url === '/api/access-checks') {
         posts += 1;
@@ -779,10 +688,46 @@ it('stops checking when signed out and leaves connections intact after a failed 
   }
 });
 
+it('forgets the listed repositories when a refresh finds the session expired', async () => {
+  let expired = false;
+  show('/settings', undefined, (url) => {
+    if (url === '/api/connections' && expired) return new Response(null, { status: 401 });
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
+    if (url === '/api/settings/instance') return Response.json({
+      version: 3, repositoryEnabled: true, copilotEnabled: true, teamRuns: 'off', visualEvidenceEnabled: false, deviceLabel: 'Host',
+    });
+    if (url === '/api/copilot/accounts') return Response.json({
+      items: [{ id: 'work', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'verified' }], defaultAccountId: null,
+    });
+    if (url === '/api/copilot/accounts/default') { expired = true; return new Response(null, { status: 204 }); }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return Response.json({ items: [catalog, portal] });
+    return connected()(url);
+  });
+  const trigger = page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!);
+  await trigger.click();
+  await expect.element(picker().getByRole('button', { name: 'contoso/web-portal · GitHub', exact: true })).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await page.getByRole('button', { name: 'Use work as default' }).click();
+  await vi.waitFor(() => expect(expired).toBe(true));
+  await trigger.click();
+  await expect.poll(() => picker().getByRole('button').elements().map((button) => button.textContent?.trim())).toEqual(['All repositories']);
+});
+
+it('opens the shortcut reference from a link to it on the current Settings page', async () => {
+  show('/settings');
+  const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect.element(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  expect(dialog.query()).toBeNull();
+  location.hash = 'keyboard-shortcuts';
+  await expect.element(dialog).toBeVisible();
+});
+
 it('checks one connection from the repository picker', async () => {
   const bodies: string[] = [];
   const uncheckedCatalog = { ...catalog, access: 'unchecked' };
-  show('/statistics', undefined, (url, init?: RequestInit) => {
+  show('/insights', undefined, (url, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog, portal] });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url === '/api/access-checks') {
@@ -874,15 +819,15 @@ it('check remaining survives a queue remount', async () => {
   let inFlight = 0, peakConcurrent = 0;
   const writes: string[] = [];
   const checks: string[] = [];
-  show('/active-sessions', undefined, async (url, init) => {
+  show('/runs', undefined, async (url, init) => {
     if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
     if (url === '/api/connections') return Response.json({ items });
-    if (url === '/api/active-sessions') {
+    if (url === '/api/runs?range=30d') {
       const repositories = items.filter((item) => item.access === 'checked');
       const unchecked = items.filter((item) => item.access === 'unchecked')
         .map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
       if (duplicate) unchecked.push(unchecked[0]!);
-      return Response.json({ repositories, unchecked, sessions: [] });
+      return runsRead(repositories, unchecked);
     }
     if (url === '/api/auth/csrf') {
       if (holdManual) { holdManual = false; return manual.promise; }
@@ -1229,96 +1174,6 @@ it.each(['history', 'published'])('retires private brainstorm %s and the old dra
   await expect.element(page.getByText(/No brainstorms yet/)).toBeVisible();
 });
 
-it.each([
-  ['uncertain', 'before'], ['refused', 'before'], ['reconnected', 'before'],
-  ['uncertain', 'during'], ['refused', 'during'], ['reconnected', 'during'],
-] as const)('rechecks Workbench starts after the shell loses verification: %s %s reload', async (outcome, timing) => {
-  const poll = Promise.withResolvers<Response>();
-  const reply = Promise.withResolvers<Response>(), reload = Promise.withResolvers<Response>();
-  let reloading = false;
-  let repo = { ...catalog, generation: 1 };
-  const issue = {
-    key: '42', title: 'Update inventory', state: 'open', url: `${catalog.repositoryUrl}/issues/42`,
-    author: null, createdAt: builtAt, assignees: [], run: null, launch: { available: true },
-  };
-  const starts: string[] = [];
-  show('/connections/a/issues', undefined, (url, init) => {
-    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
-    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
-    if (url === '/api/access-checks') return init?.body === '{}' ? poll.promise : Response.json({ items: [repo] });
-    if (url === '/api/connections' && timing === 'during' && repo.access === 'unchecked') {
-      reloading = true;
-      return reload.promise;
-    }
-    if (url.endsWith('/issues?state=open')) return repo.access === 'checked'
-      ? Response.json({ freshness: 'current', fetchedAt: builtAt, items: [issue], nextCursor: null })
-      : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
-    if (url.endsWith('/issues/42')) return Response.json({
-      issue, description: { format: 'text', content: 'Details' }, comments: { items: [], nextCursor: null },
-    });
-    if (url.endsWith('/run-options')) return Response.json({
-      start: { available: true }, copilotAccountId: 'account',
-      workModes: { github_managed: { available: true }, factory_managed: { available: true } },
-      models: { availability: { available: true }, items: [
-        { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: [], workModes: ['github_managed'] },
-      ] },
-      defaults: { workMode: 'github_managed', planner: { model: 'gpt-5' } },
-    });
-    if (url.endsWith('/runs') && init?.method === 'POST') {
-      starts.push(String(init.body));
-      if (timing === 'during' && starts.length === 1) return reply.promise;
-      if (outcome === 'refused') return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
-      return starts.length === 1 ? new Response(null, { status: 500 }) : Response.json({ runId: 'original', state: 'planning' }, { status: 202 });
-    }
-    return connected([repo])(url, init);
-  });
-  const title = page.getByRole('button', { name: issue.title });
-  const start = page.getByRole('button', { name: 'Start run', exact: true });
-  const retry = page.getByRole('button', { name: 'Retry start' });
-  await title.click();
-  await start.click();
-  if (timing === 'during') await expect.poll(() => starts.length).toBe(1);
-  else if (outcome === 'refused') await expect.element(title).not.toBeInTheDocument();
-  else await expect.element(retry).toBeVisible();
-  repo = { ...repo, access: 'unchecked' };
-  poll.resolve(Response.json({ items: [repo] }));
-  if (timing === 'during') {
-    await expect.poll(() => reloading).toBe(true);
-    const unverified = Response.json({ code: 'ACCESS_UNVERIFIED' }, {
-      status: 503, ...(outcome !== 'refused' && { headers: { 'X-Effect-State': 'uncertain' } }),
-    });
-    reply.resolve(unverified);
-    await expect.poll(() => unverified.bodyUsed).toBe(true);
-    expect(start.query()).toBeNull();
-    expect(retry.query()).toBeNull();
-    reload.resolve(Response.json({ items: [repo] }));
-  }
-  await expect.element(page.getByText(/could not be verified.*Sync/)).toBeVisible();
-  expect(retry.query()).toBeNull();
-  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
-  const restore = picker().getByRole('button', { name: 'Check access to contoso/catalog-api' });
-  await expect.element(restore).toBeVisible();
-  repo = { ...repo, access: 'checked', generation: outcome === 'reconnected' ? 2 : 1 };
-  await restore.click();
-  await expect.element(restore).not.toBeInTheDocument();
-  await userEvent.keyboard('{Escape}');
-  await title.click();
-  await expect.element(page.getByText('Details', { exact: true })).toBeVisible();
-  expect(starts).toHaveLength(1);
-  if (outcome === 'reconnected') {
-    await expect.element(start).toBeEnabled();
-    expect(retry.query()).toBeNull();
-  } else if (outcome === 'refused') {
-    expect(start.query()).toBeNull();
-    await expect.element(page.getByRole('button', { name: 'Check repository access' })).toBeVisible();
-  } else {
-    expect(retry.query()).not.toBeNull();
-    await retry.click();
-    await expect.element(page.getByRole('link', { name: 'View run' })).toBeVisible();
-    expect(starts).toEqual([starts[0], starts[0]]);
-  }
-});
-
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {
   const check = Promise.withResolvers<Response>();
   let items = [catalog, portal];
@@ -1624,16 +1479,14 @@ it('ignores a pending manual access check when Settings refreshes to a different
   expect(checkSignal?.aborted).toBe(true);
 });
 
-it('shows freshness in the top bar for Active Sessions, marks Stale on failed refresh, and omits it on Settings', async () => {
+it('shows freshness in the top bar for Runs, marks Stale on failed refresh, and omits it on Settings', async () => {
   let reads = 0;
-  show('/active-sessions', undefined, (url) => {
-    if (url === '/api/active-sessions') {
-      return reads++ === 0 ? Response.json({ repositories: [], unchecked: [], sessions: [] }) : new Response(null, { status: 503 });
-    }
+  show('/runs', undefined, (url) => {
+    if (url === '/api/runs?range=30d') return reads++ === 0 ? runsRead([]) : new Response(null, { status: 503 });
     return new Response(null, { status: 401 });
   });
   const header = page.getByRole('banner');
-  await expect.element(header.getByText('Read at', { exact: true })).toBeVisible();
+  await expect.element(header.getByText('Synced at', { exact: true })).toBeVisible();
   const time = target.querySelector('header time');
   expect(time?.getAttribute('title')).toMatch(/ UTC$/);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
@@ -2179,7 +2032,7 @@ it('switches density on the live workspace and expands the rail from the palette
 it('keeps a long repository name inside 320 CSS px', async () => {
   await page.viewport(320, 640);
   const name = 'catalog'.repeat(9).slice(0, 60);
-  show('/statistics?repo=rl', undefined, connected([{ ...catalog, id: 'l', repoId: 'rl', name, repositoryUrl: `https://github.com/contoso/${name}` }]));
+  show('/insights?repo=rl', undefined, connected([{ ...catalog, id: 'l', repoId: 'rl', name, repositoryUrl: `https://github.com/contoso/${name}` }]));
   await expect.poll(scopeLabel).toBe(`contoso/${name}`);
   expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(320);
   await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
@@ -2490,27 +2343,20 @@ it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and
   await expect.element(page.getByText('Settings saved.')).not.toBeInTheDocument();
 });
 
-it('handles workbench scope switches without ?state=, non-Escape on credits tooltip, blurred narrow rail back, and signed-out summary timer', async () => {
-  // Workbench scope switch without ?state= query param
-  show('/connections/a/pull-requests', undefined, connected());
-  await expect.element(page.getByRole('navigation', { name: 'Repositories' })).toBeVisible();
-  await choose('contoso/web-portal · GitHub');
-  await expect.poll(where).toBe('/connections/b%3A1/pull-requests');
-  await unmount(app!);
-
+it('handles non-Escape on credits tooltip, blurred narrow rail back, and signed-out summary timer', async () => {
   // Narrow-window rail closes on Back without moving focus to Menu when focus was blurred outside #rail
   await page.viewport(700, 720);
-  show('/statistics?repo=ra', undefined, connected());
+  show('/insights?repo=ra', undefined, connected());
   await expect.poll(scopeLabel).toBe('contoso/catalog-api');
   await choose('contoso/web-portal · GitHub');
-  await expect.poll(where).toBe('/statistics?repo=rb');
+  await expect.poll(where).toBe('/insights?repo=rb');
   const menu = page.getByRole('button', { name: 'Menu', includeHidden: true });
   const overview = page.getByRole('link', { name: 'Overview', includeHidden: true });
   await menu.click();
   await expect.element(overview).toHaveFocus();
   (document.activeElement as HTMLElement).blur();
   history.back();
-  await expect.poll(where).toBe('/statistics?repo=ra');
+  await expect.poll(where).toBe('/insights?repo=ra');
   await expect.element(overview).not.toBeVisible();
   expect(document.activeElement).not.toBe(menu.element());
   await unmount(app!);
@@ -2552,7 +2398,7 @@ it('handles malformed or failing session, summary, skills, MCP, access-check, an
   // Rejecting summary and catalog reads, non-array background & manual access checks, and manual check 503/401
   const uncheckedCatalog = { ...catalog, access: 'unchecked' };
   let accessCall = 0;
-  show('/statistics', undefined, (url) => {
+  show('/insights', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog] });
     if (url === '/api/run-pulse' || url === '/api/settings/skills?archived=false' || url === '/api/settings/mcp-servers?archived=false') {
       return Promise.reject(new Error('offline'));

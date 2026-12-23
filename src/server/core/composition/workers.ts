@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import { onlyUnreadableWorkItems } from '../../slices/artifacts/module.js';
 import { untilAborted } from '../../slices/issues/module.js';
 import type { RunRecord } from '../../slices/runs/types.js';
 import { JOBS_TICK_INTERVAL_MS, WORKER_TICK_INTERVAL_MS } from '../constants.js';
@@ -40,8 +41,8 @@ export function createPortalWorkerContext(fetcher: typeof fetch = fetch): Portal
 }
 
 /**
- * Resolves the single Factory owner principal (`management_owner`, `legacy_portal_claims`, or
- * unambiguous single-user legacy grant) for background scheduled-job execution.
+ * Resolves the single Factory owner principal (`management_owner`, the only user, or the only
+ * user with an active portal grant) for background scheduled-job execution.
  */
 export function resolvePortalOwnerRequester(db: SQLite.Database): Requester | null {
   if (!db.open) return null;
@@ -57,10 +58,6 @@ export function resolvePortalOwnerRequester(db: SQLite.Database): Requester | nu
     ).get(managed.registration_id, managed.provider, `portal:${managed.host}`, managed.subject);
     return owner ? { id: owner.id } : null;
   }
-  const legacy = db.prepare<[], { id: string }>(
-    'SELECT i.user_id AS id FROM legacy_portal_claims c JOIN identities i ON i.id = c.identity_id ORDER BY c.rowid ASC LIMIT 1',
-  ).get();
-  if (legacy) return { id: legacy.id };
   const users = db.prepare<[], { id: string }>('SELECT id FROM users ORDER BY rowid ASC LIMIT 2').all();
   if (users.length === 1) return { id: users[0]!.id };
   if (users.length > 1) {
@@ -74,7 +71,7 @@ export function resolvePortalOwnerRequester(db: SQLite.Database): Requester | nu
 
 /**
  * Supervises portal startup recovery, artifact-branch initialization/hydration tasks, pre-write
- * run ownership verification, recurring worker ticks (`runs`, `tasks`, `repositories`, `jobs`),
+ * run ownership verification, recurring worker ticks (`runs`, `repositories`, `jobs`),
  * and deterministic drain on shutdown.
  */
 export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorkers {
@@ -85,7 +82,6 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
   let timer: ReturnType<typeof setInterval> | undefined;
   let jobsTimer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> | undefined;
-  let launching: Promise<void> | undefined;
   let advancing: Promise<void> | undefined;
   let hydrating: Promise<void> | undefined;
   let jobsRecovering: Promise<void> | undefined;
@@ -136,6 +132,8 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
       if (!status || status.state !== 'ready') return 'owned';
       const previousHead = artifactBranches.getForUser(run.connectionId, run.requesterId)?.lastFactoryCommitSha;
       const check = await runScoped(() => artifactGitHub.checkRefHead(requester, run.connectionId));
+      // A dispute can be recorded while the check waits for the repository.
+      if (artifactBranches.getForUser(run.connectionId, run.requesterId)?.state === 'drifted') return 'unverified';
       const teamRuns = deps.getRuns();
       if (check.status === 'not_modified') {
         const latestBranch = artifactBranches.getForUser(run.connectionId, run.requesterId);
@@ -153,7 +151,8 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
           const hydratedBranch = artifactBranches.getForUser(run.connectionId, run.requesterId);
           if (
             !hydration || hydration.schemaRejected || hydratedBranch?.state !== 'ready' ||
-            hydratedBranch.lastHydratedCommitSha !== latestBranch.lastFactoryCommitSha
+            (hydratedBranch.lastHydratedCommitSha !== hydratedBranch.lastFactoryCommitSha &&
+              !onlyUnreadableWorkItems(artifactBranches, run.connectionId, run.requesterId, hydration))
           ) return 'unverified';
         }
         return 'owned';
@@ -174,7 +173,8 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
           !refreshed || refreshed.hydration?.schemaRejected || refreshedBranch?.state !== 'ready' ||
           !refreshedBranch.lastFactoryCommitSha || refreshedBranch.lastFactoryCommitSha === previousHead ||
           refreshedBranch.observedHeadSha !== refreshedBranch.lastFactoryCommitSha ||
-          refreshedBranch.lastFactoryCommitSha !== refreshedBranch.lastHydratedCommitSha
+          (refreshedBranch.lastFactoryCommitSha !== refreshedBranch.lastHydratedCommitSha &&
+            !onlyUnreadableWorkItems(artifactBranches, run.connectionId, run.requesterId, refreshed.hydration))
         ) return 'unverified';
         return 'owned';
       }
@@ -221,13 +221,11 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
     verifyOwnershipBeforeWrite,
     start() {
       if (timer || context.signal.aborted) return;
-      const tasksModule = deps.getTasks();
       const teamRuns = deps.getRuns();
       const jobsModule = deps.getJobs();
       factoryInstance.get();
       repositories.recoverInterrupted();
       deps.getIssues().brainstorms.recoverInterrupted();
-      tasksModule.recoverInterrupted();
       teamRuns?.recoverInterrupted();
       try { metadataSync.enqueueWorkItemBackfill(); }
       catch { recordSafeFailure('WORK_ITEM_METADATA_BACKFILL_FAILED'); }
@@ -256,11 +254,6 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
         }).unref();
       }
       timer = setInterval(() => {
-        if (tasksModule.hasLauncher && !launching) {
-          launching = context.runWithSignal(context.signal, () => tasksModule.runNext(context.signal)!)
-            .catch(() => { recordSafeFailure('SUPERVISED_TASK_WORKER_FAILED'); })
-            .finally(() => { launching = undefined; });
-        }
         if (teamRuns && !advancing) {
           advancing = context.runWithSignal(context.signal, () => teamRuns.runNext(context.signal))
             .catch(() => { recordSafeFailure('TEAM_RUN_WORKER_FAILED'); })
@@ -286,7 +279,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
       const teamRuns = deps.getRuns();
       const jobsModule = deps.getJobs();
       await Promise.all([
-        jobsModule.close(), deps.getIssues().brainstorms.close(), running, launching, advancing, hydrating,
+        jobsModule.close(), deps.getIssues().brainstorms.close(), running, advancing, hydrating,
         jobsRecovering, jobsTicking, metadataSync.stop(), ...pendingArtifactInits,
       ]);
       await teamRuns?.close?.();

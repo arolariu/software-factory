@@ -9,7 +9,7 @@ import type {
   RunOptionsDto,
   RunPullDto,
   RunPullFileDto,
-  RunsDto,
+  RunRowDto,
   RunsOverviewDto,
   TakeoverPreviewDto,
 } from '../../../shared/slices/runs/schemas.js';
@@ -39,7 +39,7 @@ const noRunDefaults: RunDefaultsDto = {
   mergerModel: null,
 };
 
-const sampleRunRow: RunsDto['items'][number] = {
+const sampleRunRow: RunRowDto = {
   runId: 'run:1',
   workItemKey: '42',
   title: 'Sample run',
@@ -145,7 +145,6 @@ function makePort(overrides: Partial<RunRoutesPort> = {}): RunRoutesPort {
   return {
     options: vi.fn(() => sampleOptions),
     start: vi.fn((): RunAcceptedDto => ({ runId: 'run:1', state: 'planning' })),
-    list: vi.fn((): RunsDto => ({ items: [sampleRunRow], nextCursor: null })),
     detail: vi.fn((): RunDetailDto => sampleDetail),
     decide: vi.fn(() => ({ operationId: 'decision-1' })),
     act: vi.fn(() => ({ operationId: 'action-1' })),
@@ -233,7 +232,6 @@ describe('registerRunRoutes', () => {
 
     const baseChecks: InjectOptions[] = [
       { method: 'GET', url: '/api/connections/c/run-options' },
-      { method: 'GET', url: '/api/connections/c/runs?state=active' },
       { method: 'GET', url: '/api/runs' },
       { method: 'GET', url: '/api/runs/run%3A1' },
       { method: 'GET', url: '/api/copilot/run-defaults' },
@@ -387,9 +385,7 @@ describe('registerRunRoutes', () => {
     expect((await app.inject({ url: '/api/connections/c/run-options', headers: authHeaders })).statusCode).toBe(200);
     expect((await app.inject({ url: '/api/connections/c/run-options?refresh=1', headers: authHeaders })).json()).toEqual(sampleOptions);
     expect((await app.inject({ url: '/api/connections/c/run-options?refresh=invalid', headers: authHeaders })).statusCode).toBe(400);
-    expect((await app.inject({ url: '/api/connections/c/runs?state=active', headers: authHeaders })).statusCode).toBe(
-      200,
-    );
+    expect((await app.inject({ url: '/api/connections/c/runs', headers: authHeaders })).statusCode).toBe(404);
     expect((await app.inject({ url: '/api/runs?range=7d', headers: authHeaders })).json()).toEqual(sampleOverview);
     expect((await app.inject({ url: '/api/runs/run%3A1', headers: authHeaders })).json()).toEqual(sampleDetail);
     expect((await app.inject({ url: '/api/runs/run-1/activity', headers: authHeaders })).statusCode).toBe(200);

@@ -1,6 +1,3 @@
-import { createHmac } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
@@ -10,14 +7,12 @@ import {
   createArtifactVisualUploader,
 } from '../../slices/artifacts/module.js';
 import {
-  assertCanStartWithoutVault,
   createCopilotCatalog,
   createIdentity,
   createOAuthTransport,
-  openApplicationVault,
-  parseIdentityConfig,
   type CatalogInspection,
   type CredentialVault,
+  type Registry,
 } from '../../slices/identity/module.js';
 import { createInsightsModule } from '../../slices/insights/module.js';
 import {
@@ -44,20 +39,10 @@ import {
   type RunsOptions,
 } from '../../slices/runs/module.js';
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
-import { createTasksModule } from '../../slices/tasks/module.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubRest } from '../provider/github-rest.js';
-import {
-  CREDENTIAL_VAULT_FILENAME,
-  DEFAULT_GITHUB_API_ORIGIN,
-  INVALID_CREDENTIAL_KEY_MESSAGE,
-  INVALID_IDENTITY_CONFIG_MESSAGE,
-  REPOSITORY_CURSORS_HMAC_DOMAIN,
-} from './constants.js';
+import { DEFAULT_GITHUB_API_ORIGIN } from './constants.js';
 import type {
-  GatedEffect,
-  IdentityFiles,
-  PortalLaunchOptions,
   PortalOptions,
   PortalSlicePorts,
 } from './types.js';
@@ -65,58 +50,21 @@ import { createPortalWorkerContext, createPortalWorkers, type PortalWorkers } fr
 
 export {
   createArtifactVisualUploader,
-  type IdentityFiles,
-  type PortalLaunchOptions,
   type PortalOptions,
   type PortalSlicePorts,
 };
 
 /**
- * Opens legacy file-configured identity mode (`configFile` + `keyFile`) and composes the portal.
- */
-export function openIdentityPortal(
-  db: SQLite.Database,
-  dataDir: string,
-  files: IdentityFiles,
-  fetcher: typeof fetch = fetch,
-  launch?: PortalLaunchOptions,
-) {
-  let setup: ReturnType<typeof parseIdentityConfig>;
-  try {
-    setup = parseIdentityConfig(JSON.parse(readFileSync(files.configFile, 'utf8')) as unknown);
-  } catch {
-    throw new Error(INVALID_IDENTITY_CONFIG_MESSAGE);
-  }
-  let key: Buffer;
-  try {
-    key = readFileSync(files.keyFile);
-  } catch {
-    assertCanStartWithoutVault(db);
-    throw new Error(INVALID_CREDENTIAL_KEY_MESSAGE);
-  }
-  const cursorKey = createHmac('sha256', key).update(REPOSITORY_CURSORS_HMAC_DOMAIN).digest();
-  const vault = (() => {
-    try {
-      return openApplicationVault(db, join(dataDir, CREDENTIAL_VAULT_FILENAME), key);
-    } finally {
-      key.fill(0);
-    }
-  })();
-  return createConfiguredPortal(db, setup, vault, cursorKey, fetcher, undefined, launch);
-}
-
-/**
  * Composes every server vertical slice (`identity`, `artifacts`, `repositories`, `pull-requests`,
- * `issues`, `tasks`, `runs`, `insights`, `jobs`) and their background worker supervisor.
+ * `issues`, `runs`, `insights`, `jobs`) and their background worker supervisor.
  */
 export function createConfiguredPortal(
   db: SQLite.Database,
-  setup: ReturnType<typeof parseIdentityConfig> & { localSelections?: ReturnType<typeof createLocalSelections> },
+  setup: { origin: string; registry: Registry; localSelections?: ReturnType<typeof createLocalSelections> },
   vault: CredentialVault,
   cursorKey: Buffer,
   fetcher: typeof fetch = fetch,
   inspectCopilot?: CatalogInspection,
-  launch?: PortalLaunchOptions,
   runs?: RunsOptions,
   automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy,
   draftWorkItem?: WorkItemDrafter,
@@ -164,7 +112,6 @@ export function createConfiguredPortal(
 
   const factoryInstance = createFactoryInstanceStore(db);
   let teamRuns: ReturnType<typeof createRuns> | undefined;
-  let tasksModule!: ReturnType<typeof createTasksModule>;
   let jobsModule!: ReturnType<typeof createJobsModule>;
   let workers!: PortalWorkers;
 
@@ -202,8 +149,10 @@ export function createConfiguredPortal(
       onRunSnapshotSynced: (runId, blobSha, syncedVersion) => {
         teamRuns?.markSnapshotSynced(runId, blobSha, syncedVersion);
       },
+      isRunPublished: (runId) => teamRuns?.isRunPublished(runId) ?? false,
+      newestOwnedRun: (connectionId, userId) => teamRuns?.newestOwnedRun(connectionId, userId),
       ownsRun: (requester, connection, runId) => teamRuns?.ownedEpoch(runId, requester.id, connection) !== undefined,
-      runHydrator: async (requester, connection, snapshot, blobSha, headSha, disputed) => {
+      runHydrator: async (requester, connection, snapshot, blobSha, headSha, disputed, isCurrent) => {
         const runConnection = identity.repositoryContext(connection.id, requester);
         if (!teamRuns || !runConnection) return disputed ? 'untrusted_ownership_change' : 'ignored';
         const verifyOwner = disputed || teamRuns.wouldStepDownOwnedRun({
@@ -227,6 +176,7 @@ export function createConfiguredPortal(
             return 'untrusted_ownership_change';
           }
         }
+        if (!isCurrent()) return 'superseded';
         const outcome = teamRuns.hydrateRunSnapshot({
           snapshot,
           blobSha,
@@ -317,7 +267,6 @@ export function createConfiguredPortal(
     metadataSync,
     repositories,
     checkAccess,
-    getTasks: () => tasksModule,
     getRuns: () => teamRuns,
     getJobs: () => jobsModule,
     getIssues: () => issuesModule,
@@ -360,66 +309,14 @@ export function createConfiguredPortal(
       })
     : undefined;
 
-  tasksModule = createTasksModule({
-    db,
-    cursorKey,
-    identity,
-    fetcher: request,
-    resolveRuns: () => teamRuns,
-    ...(launch && {
-      launch:
-        'approvedTarget' in launch
-          ? {
-              approvedTarget: launch.approvedTarget,
-              ...(launch.probe && { probe: launch.probe }),
-              async verify(connection, account, requester) {
-                const registration = setup.registry.registration('github.com', 'copilot');
-                const token = await identity.readCopilotToken(account.id, requester);
-                const [copilot] = await Promise.all([
-                  transport.verifyIdentity(
-                    registration,
-                    { accessToken: token, refreshToken: null, expiresAt: null },
-                    connection.target,
-                  ),
-                  verifyConnection(connection, requester),
-                ]);
-                const { host, scope, name } = connection.target;
-                const matchingUrl = `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
-                if (
-                  copilot.subject !== account.subject ||
-                  copilot.repo?.id !== connection.repositoryId ||
-                  copilot.repo.scope !== connection.scope ||
-                  copilot.repo.url !== matchingUrl
-                ) {
-                  throw new ApiFailure('ACCESS_UNVERIFIED');
-                }
-                return { token, login: scope };
-              },
-              async issue(id, key, requester) {
-                return (await repositories.issue(requester, id, key, { limit: '1' })).issue;
-              },
-              ...(catalog && {
-                async models(requester: Requester, accountId: string) {
-                  return (await catalog(requester, accountId)).models;
-                },
-              }),
-            }
-          : launch,
-    }),
-  });
-
   const disabled = (): never => {
     throw new ApiFailure('CAPABILITY_UNAVAILABLE');
   };
 
-  function authorizeEffect(requester: Requester, effect: GatedEffect): void {
-    if (
-      !('connectionId' in effect) ||
-      !identity.connections(requester).items.some(({ id }) => id === effect.connectionId)
-    ) {
+  function authorizeEffect(requester: Requester, connectionId: string): void {
+    if (!identity.connections(requester).items.some(({ id }) => id === connectionId)) {
       throw new ApiFailure('NOT_FOUND');
     }
-    if (effect.kind === 'start' && tasksModule.hasLauncher) return;
     disabled();
   }
 
@@ -452,10 +349,7 @@ export function createConfiguredPortal(
     draftWorkItem,
     draftWorkItemField,
     decorateIssueRow: (requester, connectionId, row) => withRuns(requester, connectionId)(row),
-    decorateIssueDetailRow: (requester, connectionId, key, row) =>
-      tasksModule.decorateIssueDetailRow(requester, connectionId, key, row),
-    authorizeClose: (requester, connectionId, workItemKey) =>
-      authorizeEffect(requester, { kind: 'close', connectionId, workItemKey }),
+    authorizeClose: authorizeEffect,
     closeIssue: disabled,
   });
 
@@ -570,8 +464,7 @@ export function createConfiguredPortal(
         sync: (requester, id, options?: { provisionArtifactBranch?: boolean }) =>
           repositoriesModule.sync(requester, id, options),
         read: repositoriesModule.read,
-        authorizeRemove: (requester, connectionId) =>
-          authorizeEffect(requester, { kind: 'remove', connectionId }),
+        authorizeRemove: authorizeEffect,
         remove: disabled,
       },
       ...(teamRuns && {
@@ -582,17 +475,6 @@ export function createConfiguredPortal(
         pullRequests: pullRequestsModule.pullRequests,
       },
       issues: issuesModule.routesPort,
-      tasks: {
-        ...tasksModule.port,
-        authorizeStart: (requester, connectionId, input) =>
-          authorizeEffect(requester, { kind: 'start', connectionId, input }),
-        authorizeInput: (requester, taskId) =>
-          authorizeEffect(requester, { kind: 'input', taskId }),
-        input: disabled,
-        authorizeArchive: (requester, taskId) =>
-          authorizeEffect(requester, { kind: 'archive', taskId }),
-        archive: disabled,
-      },
       ...(teamRuns && { runs: teamRuns.port }),
       ...(insightsModule && { insights: insightsModule.port }),
       jobs: jobsModule.port,

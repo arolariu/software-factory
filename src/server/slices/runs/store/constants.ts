@@ -1,10 +1,7 @@
 import { ACTIVITY_CATEGORIES, type RunState } from '../types.js';
 
-/** Retention window (`30` days) for `run_local_session_events` and debug/trace `run_activity_events` on terminal runs. */
-export const LOCAL_SESSION_EVENT_RETENTION_MS = 30 * 86_400_000;
-
-/** Backward-compatible camelCase alias for {@link LOCAL_SESSION_EVENT_RETENTION_MS}. */
-export const localSessionEventRetentionMs = LOCAL_SESSION_EVENT_RETENTION_MS;
+/** Retention window (`30` days) for debug/trace `run_activity_events` on terminal runs. */
+export const ACTIVITY_EVENT_RETENTION_MS = 30 * 86_400_000;
 
 /** SQL `WHERE` predicate matching all non-terminal run states. */
 export const NONTERMINAL_RUN_SQL = "state NOT IN ('completed','rejected','stopped','failed')";
@@ -61,8 +58,8 @@ export const MAX_LOCAL_PROMPT_SUMMARY_CHARS = 500;
 /** Maximum character length for `run_local_turns.last_output_excerpt` (`1,000`). */
 export const MAX_LOCAL_OUTPUT_EXCERPT_CHARS = 1_000;
 
-/** Default page limit (`200`) for `localSessionEvents` and `activityEvents`. */
+/** Default page limit (`200`) for `activityEvents`. */
 export const DEFAULT_EVENT_PAGE_LIMIT = 200;
 
-/** Maximum page limit (`501`) for `localSessionEvents` and `activityEvents` (`500` items + lookahead). */
+/** Maximum page limit (`501`) for `activityEvents` (`500` items + lookahead). */
 export const MAX_EVENT_PAGE_LIMIT = 501;

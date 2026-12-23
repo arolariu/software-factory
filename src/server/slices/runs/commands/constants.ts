@@ -1,6 +1,7 @@
 import type { FileCommitProvenanceReason } from '../../artifacts/module.js';
+import { RUN_STATES } from '../constants.js';
 import { isTerminal } from '../states.js';
-import { runStates, type RunState } from '../types.js';
+import type { RunState } from '../types.js';
 
 /** Heartbeat freshness window (`5` minutes) within which a remote device is flagged as potentially still active. */
 export const LIVE_HEARTBEAT_WINDOW_MS = 5 * 60_000;
@@ -27,7 +28,7 @@ export const RESUMABLE_RUN_STATES: ReadonlySet<RunState> = new Set<RunState>([
 ]);
 
 /** Non-terminal run states eligible for owner-initiated `stop` transitions. */
-export const NONTERMINAL_RUN_STATES: readonly RunState[] = runStates.filter((state) => !isTerminal(state));
+export const NONTERMINAL_RUN_STATES: readonly RunState[] = RUN_STATES.filter((state) => !isTerminal(state));
 
 /** Maximum combined character length (`4,000`) for accumulated planner retry feedback. */
 export const MAX_PLANNING_FEEDBACK_CHARS = 4_000;

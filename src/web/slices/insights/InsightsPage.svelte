@@ -17,13 +17,13 @@
   import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
+  import { scopeContextLabel } from '../../shell/queue/scope-sync.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { triggerDownload } from '../../shell/ui/download.js';
   import ErrorBoundary from '../../shell/ui/ErrorBoundary.svelte';
   import { timeRangeLabel, timeRanges } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
-  import { scopeContextLabel } from '../workbench/scope-sync.js';
   import InsightsAnalytics from './components/InsightsAnalytics.svelte';
   import InsightsRunsDrawer from './components/InsightsRunsDrawer.svelte';
   import { attributionTables, summaryToCsv } from './export-data.js';

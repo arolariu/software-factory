@@ -78,25 +78,24 @@ export class RunDraft {
   }
 }
 
-/** Replace a legacy destination without leaking a selected file or document. */
+/** Address of `tab` in this run's URL, without the previous fragment. */
 export function runTabUrl(url: URL, tab: TabId): string {
   const next = new URL(url);
-  next.searchParams.delete('tab');
   next.hash = tab === 'overview' ? '' : tab;
   return `${next.pathname}${next.search}${next.hash}`;
 }
 
-/** Resolves the initial `RunDetailPage` tab from `url` query/hash fragments. */
+/** Resolves the initial `RunDetailPage` tab from the fragment of `url`. */
 export function runDestination(url: URL): TabId {
-  return runHashDestination(url.hash, url.searchParams.get('tab')) ?? 'overview';
+  return runHashDestination(url.hash) ?? 'overview';
 }
 
-/** No fragment means Overview. Ignore unrelated fragments; the legacy query applies at startup only. */
-export function runHashDestination(hash: string, legacyTab?: string | null): TabId | undefined {
+/** No fragment means Overview. Ignore unrelated fragments. */
+export function runHashDestination(hash: string): TabId | undefined {
   if (/^#piece-\d+$/.test(hash)) return 'pieces';
   if (/^#session-.+/.test(hash)) return 'sessions';
   if (hash === '#pending-plan') return 'plan';
-  const destination = legacyTab ?? (hash ? hash.slice(1) : 'overview');
+  const destination = hash ? hash.slice(1) : 'overview';
   return runTabs.find((tab) => tab === destination);
 }
 
@@ -108,8 +107,7 @@ const PENDING_COPIES: Partial<Record<PendingItem['type'], string>> = {
     'Workflow changes on this pull request require your approval on GitHub before CI runs.',
   deployment_approval: 'A deployment environment gate is waiting for approval on GitHub.',
   pull_closed: "The run's pull request was closed without merging, so the run cannot continue.",
-  plan_incompatible:
-    'This run was approved with an incompatible legacy plan schema, so it cannot continue.',
+  plan_incompatible: "This run's approved plan can't be read, so it cannot continue.",
   runs_disabled: 'Team runs are currently turned off in Factory settings.',
   reconnect: 'Reconnect your GitHub or Copilot authorization in Settings to resume this run.',
 };

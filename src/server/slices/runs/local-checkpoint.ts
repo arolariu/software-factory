@@ -13,7 +13,7 @@ import type { LocalGitConnector } from '../repo-connectors/module.js';
 import { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
 import { projectRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
 import type { RunStore } from './store/store.js';
-import type { RevisionRecord, RunRecord } from './types.js';
+import type { RunRecord } from './types.js';
 
 function invalid(): never {
   throw new ApiFailure('LOCAL_GIT_DRIFT');
@@ -59,7 +59,7 @@ export function restoreLocalHistory(summary: LocalCheckpoint, entries: readonly 
   const plans = records.filter((r) => r.kind === 'plan').sort((a, b) => a.revision - b.revision);
   const decisions = records.filter((r) => r.kind === 'decision');
   if (decisions.some((d) => d.headSha !== plans[d.revision - 1]?.headSha)) invalid();
-  const revisions: RevisionRecord[] = plans.map(({ runId, revision, plan, headSha, outsideFiles, createdAt }, index) => {
+  const revisions = plans.map(({ runId, revision, plan, headSha, outsideFiles, createdAt }, index) => {
     if (revision !== index + 1 || (plan.issueNumber !== undefined && plan.issueNumber !== Number(summary.issueKey))) invalid();
     const decision = decisions.find((item) => item.revision === revision);
     if (index < plans.length - 1 && decision?.decision !== 'request_changes') invalid();

@@ -2,7 +2,7 @@ import SQLite from 'better-sqlite3';
 import { expect, it, onTestFinished } from 'vitest';
 import { migrate } from '../../core/persistence/migrations.js';
 import { sha256Hex } from '../../core/security/digest.js';
-import { seedRun } from './fake-ports.js';
+import { seedRun, planOf, verdictOf } from './fake-ports.js';
 import { buildLocalCheckpoint, encodeCheckpoint, historyEntry, restoreLocalHistory } from './local-checkpoint.js';
 import { verifyLocalRecovery } from './local-recovery.js';
 import { planV2Example } from './instructions/plan-v2.js';
@@ -20,8 +20,8 @@ function fixture() {
   const run = seedRun(db, store, { providerRepoId: '30595cad-8d2e-4511-99ea-688cdf2c052a',
     issueUrl: '/issues?repo=repo&issue=42', ownerDeviceId: 'origin' });
   db.exec("UPDATE repositories SET provider='local_git' WHERE id='repo'");
-  const plan: Plan = { summary: 'Document the result', pieces: [{ id: 'guide', title: 'Guide',
-    scope: 'Document', acceptanceChecks: ['Examples'], dependsOn: [] }] };
+  const plan: Plan = planOf({ summary: 'Document the result', pieces: [{ id: 'guide', title: 'Guide',
+    scope: 'Document', acceptanceChecks: ['Examples'], dependsOn: [] }] });
   const headSha = 'a'.repeat(40);
   const input = () => ({
     run: store.run(run.id)!, revisions: store.revisions(run.id), pieces: store.pieces(run.id),
@@ -46,9 +46,9 @@ it('retains every decision and superseded verdict across coalescing and a writer
     const reviewer = store.addSession({ runId, pieceId: 'guide', role: 'reviewer', workMode: 'factory_managed',
       model: 'model', reasoningEffort: null, sessionId: `private-session-${i}`, headSha, pendingTurnId: null });
     const round = store.addRound({ runId, pieceId: 'guide', headSha, reviewerSession: reviewer.id });
-    const verdict: Verdict = { verdict: 'changes_requested', round: i, pieceId: 'guide', headSha,
+    const verdict: Verdict = verdictOf({ verdict: 'changes_requested', round: i, pieceId: 'guide', headSha,
       findings: Array.from({ length: 9 }, () => ({ severity: 'medium', path: 'README.md',
-        summary: `Missing ${i}: ${'a'.repeat(1800)}`, suggestion: 'b'.repeat(1800) })) };
+        summary: `Missing ${i}: ${'a'.repeat(1800)}`, suggestion: 'b'.repeat(1800) })) });
     const documentSha = i.toString(16).padStart(40, '0');
     store.setPull(runId, { number: 1, url: `/runs/${runId}`, headSha: documentSha });
     store.updateRound(runId, 'guide', round.attempt, { verdict, state: 'posted' });
@@ -119,7 +119,7 @@ it('rolls back plan, decision and review writes without their corresponding publ
   const reviewer = store.addSession({ runId, pieceId: 'guide', role: 'reviewer', workMode: 'factory_managed',
     model: 'model', reasoningEffort: null, sessionId: null, headSha, pendingTurnId: null });
   store.addRound({ runId, pieceId: 'guide', headSha, reviewerSession: reviewer.id });
-  expect(() => store.updateRound(runId, 'guide', 1, { verdict: { verdict: 'approve', findings: [] }, state: 'posted' }))
+  expect(() => store.updateRound(runId, 'guide', 1, { verdict: verdictOf({ verdict: 'approve', findings: [] }), state: 'posted' }))
     .toThrow('LOCAL_GIT_CHANGED');
   expect(store.rounds(runId, 'guide')[0]).toMatchObject({ verdict: null, state: 'reviewing' });
   expect(store.localHistory(runId)).toHaveLength(1);
@@ -339,6 +339,6 @@ it('requires proof of each interrupted external effect, never a generic claim of
   await expect(verifyLocalRecovery(host, archive)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
   pull.body = marker(runId, subject);
   expect((await verifyLocalRecovery(host, archive)).pendingEffects).toBe(1);
-  snapshot.effects = [{ ...effect, state: 'failed' }, { ...effect, state: 'uncertain', kind: 'create_session' }];
+  snapshot.effects = [{ ...effect, state: 'failed' }, { ...effect, state: 'uncertain', kind: 'post_comment' }];
   await expect(verifyLocalRecovery(host, archive)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
 });

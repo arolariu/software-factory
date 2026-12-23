@@ -6,6 +6,9 @@ import type { LocalToolContextInput } from '../factory-tools.js';
 import type { GuardPermissionRequest, GuardPermissionResult } from '../permission-guard/guard.js';
 import type { LocalSdkTool } from '../windows-shell-tool.js';
 
+/** Event kinds the supervisor itself records in unified run activity, alongside normalized SDK events. */
+export type SupervisorEventKind = 'status' | 'prompt' | 'permission' | 'retry' | 'usage' | 'error';
+
 /** Raw Copilot SDK `SessionEvent` emitted by a `LocalSdkSession`. */
 export interface LocalSdkEvent {
   id?: string;
@@ -114,7 +117,7 @@ export interface LocalSessionSupervisor {
 export interface LocalSessionSupervisorOptions {
   store: RunStore;
   createClient?: LocalClientFactory;
-  activityIngest?: ActivityIngestPort;
+  activityIngest: ActivityIngestPort;
   maxConcurrent?: number | (() => number);
   turnTimeoutMs?: number;
   stallTimeoutMs?: number;
@@ -123,7 +126,6 @@ export interface LocalSessionSupervisorOptions {
   retryBackoffMs?: readonly number[];
   maxConsecutiveToolFailures?: number;
   maxConsecutivePermissionDenials?: number;
-  maxEventsPerTurn?: number;
   platform?: NodeJS.Platform;
   log?: (entry: Record<string, unknown>) => void;
   now?: () => number;

@@ -31,7 +31,6 @@ const sampleIssue = {
   createdAt: '2026-12-16T00:00:00.000Z',
   assignees: [samplePerson],
   revision: 'rev-1',
-  taskId: null,
   linkedPr: { key: '84', url: 'https://github.com/contoso/api/pull/84' },
   launch: { available: true as const },
   run: { runId: 'run-1', relation: 'parent' as const },

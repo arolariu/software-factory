@@ -18,7 +18,6 @@ import {
   INSIGHTS_STAGE_ORDER,
   MODEL_COLOR_PALETTE,
   PROVIDER_DISPLAY_NAMES,
-  RUNTIME_COLORS,
   RUNTIME_DISPLAY_NAMES,
   STAGE_COLORS,
   STAGE_DISPLAY_NAMES,
@@ -56,19 +55,6 @@ export interface InsightsFilter {
   state?: string;
 }
 
-/** Backward-compatible alias for {@link PROVIDER_DISPLAY_NAMES}. */
-export const providerNames = PROVIDER_DISPLAY_NAMES;
-/** Backward-compatible alias for {@link STAGE_DISPLAY_NAMES}. */
-export const stageNames = STAGE_DISPLAY_NAMES;
-/** Backward-compatible alias for {@link STAGE_SHORT_NAMES}. */
-export const stageShortNames = STAGE_SHORT_NAMES;
-/** Backward-compatible alias for {@link STAGE_COLORS}. */
-export const stageColors = STAGE_COLORS;
-/** Backward-compatible alias for {@link RUNTIME_DISPLAY_NAMES}. */
-export const runtimeNames = RUNTIME_DISPLAY_NAMES;
-/** Backward-compatible alias for {@link RUNTIME_COLORS}. */
-export const runtimeColors = RUNTIME_COLORS;
-
 type Flow = Pick<
   InsightsSummary['modelStages'][number],
   'stage' | 'model' | 'credits' | 'sessions' | 'runs' | 'unmeasuredSessions'
@@ -78,7 +64,7 @@ type Flow = Pick<
 export function providerFlows(rows: readonly Flow[]): Flow[] {
   const groups = new Map<string, Flow>();
   for (const row of rows) {
-    const model = providerNames[modelProvider(row.model)]!;
+    const model = PROVIDER_DISPLAY_NAMES[modelProvider(row.model)]!;
     const key = `${row.stage}:${model}`;
     const group = groups.get(key) ?? {
       model,
@@ -447,16 +433,16 @@ export function filterChips(filter: InsightsFilter, summary: InsightsSummary) {
   const chips: { dimension: FilterDimension; label: string; value: string }[] = [];
   if (filter.timeLabel) chips.push({ dimension: 'time', label: 'Time', value: filter.timeLabel });
   if (filter.provider) {
-    chips.push({ dimension: 'provider', label: 'Provider', value: providerNames[filter.provider]! });
+    chips.push({ dimension: 'provider', label: 'Provider', value: PROVIDER_DISPLAY_NAMES[filter.provider]! });
   }
   if (filter.model) chips.push({ dimension: 'model', label: 'Model', value: filter.model });
   if (filter.stage) {
-    chips.push({ dimension: 'stage', label: 'Stage', value: stageNames[filter.stage] ?? filter.stage });
+    chips.push({ dimension: 'stage', label: 'Stage', value: STAGE_DISPLAY_NAMES[filter.stage] ?? filter.stage });
   }
   const bucket = summary.costBuckets.find((entry) => entry.id === filter.bucket);
   if (bucket) chips.push({ dimension: 'bucket', label: 'Cost', value: bucket.label });
   if (filter.workMode) {
-    chips.push({ dimension: 'workMode', label: 'Runtime', value: runtimeNames[filter.workMode]! });
+    chips.push({ dimension: 'workMode', label: 'Runtime', value: RUNTIME_DISPLAY_NAMES[filter.workMode]! });
   }
   if (filter.state) {
     chips.push({ dimension: 'state', label: 'Outcome', value: outcomeTone(filter.state).label });
@@ -513,7 +499,7 @@ export function contributionRows(
   if (lens === 'stages') {
     const stages = excludeUnknown ? (summary.attributedStages ?? []) : summary.stages;
     return stages.map((aggregate) => {
-      const label = stageNames[aggregate.stage] ?? aggregate.stage;
+      const label = STAGE_DISPLAY_NAMES[aggregate.stage] ?? aggregate.stage;
       return {
         id: `stage:${aggregate.stage}`,
         label,
@@ -636,8 +622,8 @@ export function buildSankeyLayout(
         id: `stage:${stage}`,
         dim: 'stage' as const,
         key: stage,
-        label: stageShortNames[stage] ?? stage,
-        color: stageColors[stage] ?? '#5a6a8a',
+        label: STAGE_SHORT_NAMES[stage] ?? stage,
+        color: STAGE_COLORS[stage] ?? '#5a6a8a',
         isUnknown: stage === 'unknown',
         ...tot,
       };

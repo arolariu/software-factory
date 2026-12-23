@@ -39,7 +39,6 @@ const sampleIssue = {
   createdAt: '2026-12-16T00:00:00.000Z',
   assignees: [],
   revision: 'rev-1',
-  taskId: null,
   linkedPr: null,
   launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
   createdInFactory: true,
@@ -606,7 +605,6 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         },
         isVisualEvidenceEnabled: () => true,
         decorateIssueRow: (_req, _cid, row) => ({ ...row, run: null }),
-        decorateIssueDetailRow: (_req, _cid, _key, row) => ({ ...row, taskId: 'task-1' }),
         draftWorkItem: async (_tok, ctx) => ({
           title: `Drafted: ${ctx.input.prompt}`,
           body: '## Summary\nReady',
@@ -616,7 +614,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       });
 
       expect(module.issues(requester, 'c1', { state: 'open' }).items?.[0]?.run).toBeNull();
-      expect((await module.issue(requester, 'c1', '42', {})).issue.taskId).toBe('task-1');
+      expect((await module.issue(requester, 'c1', '42', {})).issue.run).toBeNull();
       expect(
         await module.updateIssue(requester, 'c1', '42', {
           requestId: 'r1',

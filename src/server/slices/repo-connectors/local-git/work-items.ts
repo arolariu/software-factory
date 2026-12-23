@@ -45,7 +45,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
       key: item.key, title: item.title, url: `/issues?repo=${repoId}&issue=${item.key}`,
       state: item.closedAt ? 'closed' : 'open', ...(item.closedAt && { closeReason: 'completed' }),
       revision: String(item.revision), createdAt: item.createdAt, author: null, assignees: [],
-      taskId: null, createdInFactory: true, launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
+      createdInFactory: true, launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
       linkedPr: pull ? { key: pull.key, url: `/runs/${pull.runId}` } : null,
     };
   }

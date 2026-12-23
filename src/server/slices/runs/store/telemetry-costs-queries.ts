@@ -6,8 +6,6 @@ import {
   type ActivityEventRecord,
   type ActivityLevel,
   type ActivityLevelCounts,
-  type LocalSessionEventKind,
-  type LocalSessionEventRecord,
   type LocalTurnRecord,
   type NewActivityEvent,
   type NewRunCostCheckpoint,
@@ -33,7 +31,6 @@ import {
   serializeAgentList,
   toActivityEvent,
   toCostCheckpoint,
-  toLocalSessionEvent,
   toLocalTurn,
   toRun,
   toSession,
@@ -42,10 +39,8 @@ import {
   type InsightsMaterial,
   type InsightsRow,
   type InsightsScope,
-  type LocalSessionEventRow,
   type LocalTurnPatch,
   type LocalTurnRow,
-  type NewLocalSessionEvent,
   type NewLocalTurn,
   type RunRow,
   type RunStoreContext,
@@ -184,40 +179,8 @@ export function createTelemetryAndCostsQueries(
     agent_package=?,agent_name=?,agent_skills_json=?,agent_scripts_json=?,
     started_at=?,ended_at=?,heartbeat_at=?,updated_at=?
     WHERE session_row_id=?`);
-  const insertLocalSessionEvent = db.prepare<
-    [string, string, LocalSessionEventKind, string, number],
-    LocalSessionEventRow
-  >(
-    `INSERT INTO run_local_session_events (run_id,session_row_id,kind,payload_json,occurred_at)
-      VALUES (?,?,?,?,?) RETURNING *`,
-  );
-  const countLocalSessionEventsRow = db.prepare<[string], { total: number }>(
-    'SELECT COUNT(*) AS total FROM run_local_session_events WHERE session_row_id=?',
-  );
-  const countRunFindingsRow = db.prepare<[string, string], { total: number }>(`SELECT (
-      (SELECT COUNT(*) FROM run_local_session_events WHERE run_id=? AND kind='status' AND json_extract(payload_json, '$.toolName')='report_finding')
-      + (SELECT COUNT(*) FROM run_activity_events WHERE run_id=? AND sdk_type='supervisor.status' AND json_extract(payload_json, '$.toolName')='report_finding')
-    ) AS total`);
-  const localSessionEventsByRun = db.prepare<[string, number, number], LocalSessionEventRow>(
-    'SELECT * FROM run_local_session_events WHERE run_id=? AND seq>? ORDER BY seq ASC LIMIT ?',
-  );
-  const localSessionEventsBySession = db.prepare<
-    [string, string, number, number],
-    LocalSessionEventRow
-  >(
-    'SELECT * FROM run_local_session_events WHERE run_id=? AND session_row_id=? AND seq>? ORDER BY seq ASC LIMIT ?',
-  );
-  const localSessionEventsTailByRun = db.prepare<[string, number, number], LocalSessionEventRow>(
-    'SELECT * FROM run_local_session_events WHERE run_id=? AND seq<? ORDER BY seq DESC LIMIT ?',
-  );
-  const localSessionEventsTailBySession = db.prepare<
-    [string, string, number, number],
-    LocalSessionEventRow
-  >(
-    'SELECT * FROM run_local_session_events WHERE run_id=? AND session_row_id=? AND seq<? ORDER BY seq DESC LIMIT ?',
-  );
-  const purgeExpiredLocalSessionEventsStmt = db.prepare<[number]>(
-    "DELETE FROM run_local_session_events WHERE run_id IN (SELECT id FROM runs WHERE state IN ('completed', 'rejected', 'stopped', 'failed') AND updated_at<=?)",
+  const countRunFindingsRow = db.prepare<[string], { total: number }>(
+    "SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND sdk_type='supervisor.status' AND json_extract(payload_json, '$.toolName')='report_finding'",
   );
   const countActivityEventsBySessionEventStmt = db.prepare<
     [string, string, string],
@@ -237,10 +200,6 @@ export function createTelemetryAndCostsQueries(
     WHERE level >= 4 AND run_id IN (
       SELECT id FROM runs WHERE state IN ('completed', 'rejected', 'stopped', 'failed') AND updated_at <= ?
     )`);
-  const pruneOldActivityEventsTxn = db.transaction((olderThanMs: number): number =>
-    pruneOldActivityEventsStmt.run(olderThanMs).changes +
-    purgeExpiredLocalSessionEventsStmt.run(olderThanMs).changes,
-  );
 
   const upsertCostCheckpointTxn = db.transaction((checkpoint: NewRunCostCheckpoint): boolean => {
     const marker = checkpoint.observationMarker;
@@ -425,39 +384,6 @@ export function createTelemetryAndCostsQueries(
       return (runId === undefined ? activeLocalTurnRows.all() : activeLocalTurnRowsByRun.all(runId)).map(toLocalTurn);
     },
     updateLocalTurn: updateLocalTurn.immediate,
-    appendLocalSessionEvent(input: NewLocalSessionEvent): LocalSessionEventRecord {
-      const at = input.occurredAt ?? now();
-      const json = JSON.stringify(input.payload);
-      return toLocalSessionEvent(
-        insertLocalSessionEvent.get(input.runId, input.sessionRowId, input.kind, json, at) as LocalSessionEventRow,
-      );
-    },
-    countLocalSessionEvents(sessionRowId: string): number {
-      return countLocalSessionEventsRow.get(sessionRowId)?.total ?? 0;
-    },
-    localSessionEvents(
-      runId: string,
-      options?: { sessionRowId?: string; afterSeq?: number; beforeSeq?: number; tail?: boolean; limit?: number },
-    ): LocalSessionEventRecord[] {
-      const limit = Math.min(MAX_EVENT_PAGE_LIMIT, Math.max(1, options?.limit ?? DEFAULT_EVENT_PAGE_LIMIT));
-      if (options?.tail || options?.beforeSeq !== undefined) {
-        const beforeSeq = options.beforeSeq ?? Number.MAX_SAFE_INTEGER;
-        const descRows =
-          options.sessionRowId === undefined
-            ? localSessionEventsTailByRun.all(runId, beforeSeq, limit)
-            : localSessionEventsTailBySession.all(runId, options.sessionRowId, beforeSeq, limit);
-        return descRows.reverse().map(toLocalSessionEvent);
-      }
-      const afterSeq = options?.afterSeq ?? 0;
-      const rows =
-        options?.sessionRowId === undefined
-          ? localSessionEventsByRun.all(runId, afterSeq, limit)
-          : localSessionEventsBySession.all(runId, options.sessionRowId, afterSeq, limit);
-      return rows.map(toLocalSessionEvent);
-    },
-    purgeExpiredLocalSessionEvents(cutoffAt: number): number {
-      return purgeExpiredLocalSessionEventsStmt.run(cutoffAt).changes;
-    },
     appendActivityEvent(input: NewActivityEvent): ActivityEventRecord | null {
       const at = input.occurredAt ?? now();
       const row = insertActivityEvent.get(
@@ -540,9 +466,11 @@ export function createTelemetryAndCostsQueries(
       if (!Number.isSafeInteger(limit) || limit <= 0) return [];
       return pendingActivityFinalizationRows.all(limit).map(toRun);
     },
-    pruneOldActivityEvents: pruneOldActivityEventsTxn.immediate,
+    pruneOldActivityEvents(olderThanMs: number): number {
+      return pruneOldActivityEventsStmt.run(olderThanMs).changes;
+    },
     countRunFindings(runId: string): number {
-      return countRunFindingsRow.get(runId, runId)?.total ?? 0;
+      return countRunFindingsRow.get(runId)?.total ?? 0;
     },
   };
 }

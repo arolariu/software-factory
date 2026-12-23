@@ -16,7 +16,6 @@ try {
     requestId: 'smoke-start', accountId: 'smoke-account', agents: 20,
     primary: { model: 'smoke-model' }, seed: { title: 'Restore a discussion' },
   };
-  const legacy = { ...start, requestId: 'legacy-start', agents: 5 };
   switch (process.argv[2]) {
     case 'seed': {
       const { DEFAULT_GITHUB_CLIENT_ID } = await import(new URL('core/constants.js', server).href) as typeof import('../constants.js');
@@ -43,13 +42,6 @@ try {
       assert.ok(round);
       assert.ok(boards.record(round, { kind: 'proposal', peer: 20, text: 'Check recovery.' }));
       assert.ok(boards.record(round, { kind: 'progress', peer: 1, stage: 'propose', status: 'working' }));
-      const previous = boards.start(binding, legacy);
-      const proposals = boards.beginRound(binding, previous.id);
-      assert.ok(proposals);
-      for (let peer = 1; peer <= 5; peer++) {
-        assert.ok(boards.record(proposals, { kind: 'proposal', peer, text: 'Agree on v2.' }));
-      }
-      assert.ok(boards.record(proposals, { kind: 'pause', problem: 'DRAFT_TIMEOUT' }));
       break;
     }
     case 'check': {
@@ -67,14 +59,8 @@ try {
       assert.equal(board.recovery, 'retry');
       assert.equal(board.posts.at(-1)?.peer, 20);
       assert.equal(board.publication, null);
-      const previous = boards.replay(binding, null, legacy);
-      assert.ok(previous);
-      const old = boards.read(binding, previous.id);
-      assert.equal(old.state, 'paused');
-      assert.equal(old.recovery, 'review_saved');
-      assert.equal(boards.preview(binding, previous.id, { digest: 'context', verified: true }).normal, 6);
-      assert.equal(old.votes.length, 0);
-      assert.equal(old.current, null);
+      assert.equal(board.votes.length, 0);
+      assert.equal(board.current, null);
       assert.equal(db.prepare('SELECT count(*) FROM issue_brainstorm_publications').pluck().get(), 0);
       assert.deepEqual(db.pragma('foreign_key_check'), []);
       break;

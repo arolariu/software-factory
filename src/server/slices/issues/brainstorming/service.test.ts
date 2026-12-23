@@ -5,7 +5,8 @@ import { createSessionGuards } from '../../../core/http/guards.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { createRouteRegistrar } from '../../../core/http/route-builder.js';
 import { createSseSessionRegistry } from '../../../core/http/sse-registry.js';
-import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb, openTestDbAtVersion } from '../../../core/persistence/test-db.test-helper.js';
 import * as telemetry from '../../../core/telemetry/errors.js';
 import type {
   BrainstormNoticeDto, BrainstormRecoveryDto, DraftContextSource, StartBrainstormDto,
@@ -15,6 +16,7 @@ import type { WorkerFactory } from './pool.js';
 import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormService } from './service.js';
 import { registerBrainstormRoutes } from './routes.js';
+import { addOldRound } from './old-round.test-helper.js';
 import { createBrainstormStore } from './store.js';
 
 const owner = { id: 'owner' };
@@ -27,8 +29,7 @@ const effortTeam = { ...input, primary: { model: 'gpt-5', reasoningEffort: 'high
 function recoveryCommand({ action, planId, attempt }: BrainstormRecoveryDto, expectedSequence: number, requestId: string) {
   return { action, planId, attempt, expectedSequence, requestId };
 }
-function setup(workerFactory?: WorkerFactory) {
-  const db = openMigratedTestDb();
+function setup(workerFactory?: WorkerFactory, db = openMigratedTestDb()) {
   const store = createBrainstormStore(db);
   const wait = Promise.withResolvers<void>();
   const control = {
@@ -103,7 +104,8 @@ function setup(workerFactory?: WorkerFactory) {
 }
 
 it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only the reviewed steps after a timeout (%s)', async mode => {
-  const { service, control, store, wait } = setup();
+  const db = mode === 'legacy' ? openTestDbAtVersion(55) : openMigratedTestDb();
+  const { service, control, store, wait } = setup(undefined, db);
   const team = { ...input, agents: 5 };
   const binding = { ownerId: owner.id, connectionId: 'c', generation: 1, repositoryId: '9', provider: 'github' } as const;
   let id: string;
@@ -111,17 +113,12 @@ it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only th
   if (mode === 'unverified') control.missingContext.push('recent_issues');
   if (mode === 'legacy') {
     id = store.start(binding, team).id;
-    const first = store.beginRound(binding, id)!;
-    store.record(first, { kind: 'candidate', peer: 1, summary: 'First draft', draft: { title: 'Export', body: 'One page.', labels: [] } });
-    for (let peer = 1; peer <= 5; peer++) {
-      store.record(first, { kind: 'vote', peer, version: 1, verdict: 'agree', explanation: 'First version.' });
-    }
+    addOldRound(db, id, { draft: { title: 'Export', body: 'One page.', labels: [] }, votes: [1, 2, 3, 4, 5], state: 'ready' });
     store.command(binding, id, {
       action: 'refine', text: 'Include all pages', requestId: 'refine', expectedSequence: store.read(binding, id).sequence,
     });
-    const key = store.beginRound(binding, id)!;
-    for (let peer = 1; peer <= 5; peer++) store.record(key, { kind: 'proposal', text: 'Agree on v2', peer });
-    store.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+    addOldRound(db, id, { proposals: [1, 2, 3, 4, 5], state: 'paused' });
+    migrate(db);
   } else {
     if (mode === 'group') control.timeoutPeers = new Set([2, 4]);
     else control.timeoutWriter = true;
@@ -155,6 +152,10 @@ it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only th
   if (mode === 'group') expect(control.stages.slice(0, 2).sort()).toEqual(['review:2','review:4']);
   const version = mode === 'legacy' ? 2 : 1;
   expect(read()).toMatchObject({ round: version, current: { version }, decisionBasis: 'idea' });
+  if (mode === 'legacy') {
+    const history = service.history(owner, 'c', id).items;
+    expect(history.map(item => [item.round, item.basis, item.votes.length])).toEqual([[2, 'idea', 5], [1, 'draft', 5]]);
+  }
 });
 
 it.each([

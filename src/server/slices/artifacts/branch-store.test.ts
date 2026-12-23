@@ -488,8 +488,9 @@ describe('artifact-branch-store', () => {
   it('retains every disputed run through restart, partial verification and stale hydration', () => {
     const { db, store } = fixture();
     store.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
-    store.markReady('conn-1', { lastFactoryCommitSha: sha('2'), observedHeadSha: sha('2') });
+    store.markReady('conn-1', { lastFactoryCommitSha: sha('1'), observedHeadSha: sha('1') });
     store.markHydrated('conn-1', sha('1'));
+    store.markReady('conn-1', { lastFactoryCommitSha: sha('2'), observedHeadSha: sha('2') });
     const paths = ['runs/first.json', 'runs/second.json'];
     for (const disputedRunPath of paths) {
       store.markDrifted('conn-1', { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: sha('2'), disputedRunPath });
@@ -504,6 +505,18 @@ describe('artifact-branch-store', () => {
       state: 'ready', reasonCode: null, lastHydratedCommitSha: sha('3'),
     });
     expect(reopened.markReady('conn-1', { lastFactoryCommitSha: sha('4'), observedHeadSha: sha('4') })?.state).toBe('ready');
+  });
+
+  it('ignores a late hydration of an older head, before and after the current head is hydrated', () => {
+    const { store } = fixture();
+    store.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
+    store.markReady('conn-1', { lastFactoryCommitSha: sha('1'), observedHeadSha: sha('1') });
+    store.advanceHead('conn-1', { commitSha: sha('2') });
+    expect(store.markHydrated('conn-1', sha('1'))).toBeUndefined();
+    expect(store.get('conn-1')?.lastHydratedCommitSha).toBeNull();
+    store.markHydrated('conn-1', sha('2'));
+    expect(store.markHydrated('conn-1', sha('1'))).toBeUndefined();
+    expect(store.get('conn-1')?.lastHydratedCommitSha).toBe(sha('2'));
   });
 
   it('markHydrated persists lastHydratedCommitSha independently from lastFactoryCommitSha and validates SHAs', () => {

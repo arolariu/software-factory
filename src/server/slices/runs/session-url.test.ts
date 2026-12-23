@@ -23,6 +23,7 @@ it('rejects another repository, another session, extra path segments and missing
     ['task-1', 'https://github.com/org/repo/pull/61/copilot/tasks/task-1'],
     ['task-1', 'https://github.com/org/repo/copilot/tasks/task-1/logs'],
     ['session-1', 'https://github.com/copilot/tasks/session-1/'],
+    ['invalid/id', 'https://github.com/copilot/tasks/invalid%2Fid'],
     ['task-1', 'https://example.com/org/repo/copilot/tasks/task-1'],
     ['task-1', 'http://github.com/org/repo/copilot/tasks/task-1'],
     ['task-1', null],

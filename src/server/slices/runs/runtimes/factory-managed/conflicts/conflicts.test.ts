@@ -4,10 +4,12 @@ import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../../../core/persistence/test-db.test-helper.js';
+import { createActivityEventBus } from '../../../activity/bus.js';
+import { createActivityIngest } from '../../../activity/ingest.js';
 import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
-import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from '../../../fake-ports.js';
 import type { PhaseContext } from '../../../phase.js';
 import { visualEvidenceAttention } from '../../../pull-checks.js';
 import { visualEvidenceSubjectPrefix } from '../../../states.js';
@@ -56,7 +58,7 @@ const validPng = Buffer.from(
   'hex',
 );
 
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Add button styling and fix parser.',
   pieces: [
     {
@@ -67,7 +69,7 @@ const plan: Plan = {
       dependsOn: [],
     },
   ],
-};
+});
 
 const forbiddenCall = (name: string) => () => {
   throw new Error(`FORBIDDEN_GITHUB_CODING_AGENT_CALL: ${name}`);
@@ -103,12 +105,6 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
     tasks: {
       task: forbiddenCall('tasks.task'),
       tasksSince: forbiddenCall('tasks.tasksSince'),
-    },
-    sessions: {
-      start: forbiddenCall('sessions.start'),
-      send: forbiddenCall('sessions.send'),
-      readTurn: forbiddenCall('sessions.readTurn'),
-      readUsage: forbiddenCall('sessions.readUsage'),
     },
   };
 }
@@ -268,6 +264,7 @@ function fixture(options: {
     if (patch.files !== undefined) existing.changedFiles = patch.files.length;
   };
 
+  const activityIngest = createActivityIngest({ store, bus: createActivityEventBus(), now });
   const ctx = (overrideVisual?: boolean, signal?: AbortSignal): LocalPhaseContext => {
     const latestRun = store.run(run.id)!;
     const visualEvidenceEnabled = overrideVisual ?? options.visualEvidenceEnabled;
@@ -279,6 +276,7 @@ function fixture(options: {
       },
       store,
       effects: runner,
+      activityIngest,
       now,
       newId: () => 'id-1',
       signal,
@@ -2441,7 +2439,7 @@ describe('Task 8 review regression tests', () => {
     expect(launch.promptSummary).toBeTruthy();
     expect(launch.prepareRetry).toBeUndefined();
 
-    // Resolver completes with remaining conflict markers -> records failureCategory = 'validation' + console error event
+    // Resolver completes with remaining conflict markers -> records failureCategory = 'validation' + validation activity event
     const resolver = f.store.activeSession(f.run.id, 'resolver', null)!;
     f.liveSessions.delete(resolver.id);
     f.store.updateLocalTurn(resolver.id, { status: 'completed', endedAt: f.clock.now });
@@ -2453,7 +2451,7 @@ describe('Task 8 review regression tests', () => {
       failureCategory: 'validation',
       errorCode: 'CONFLICT_MARKERS_PRESENT',
     });
-    expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
+    expect(f.store.activityEvents(f.run.id).some((e) => e.sdkType === 'supervisor.validation_error')).toBe(true);
   });
 
   it('wires factory-merger/factory-implementer agents, bundledScripts, toolContext, and surfaces AGENT_QUESTION immediately in needs_attention', async () => {

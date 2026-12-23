@@ -117,6 +117,12 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
 - 2026-12-18: Accepted [ADR 0036](0036-serve-a-static-sveltekit-portal-from-fastify.md)
   adds SvelteKit route composition and web entry files to points 3 and 8,
   retaining the existing shell and feature slices.
+- 2026-12-22: The `tasks` slice in point 4 and the `workbench` view slice in point 5
+  no longer exist. Their pages (`/active-sessions` and `/connections/...`) and endpoints have no
+  redirects. The queue helpers that the work pages share live in
+  [`src/web/shell/queue/`](../../src/web/shell/queue/) and follow point 8. The Copilot usage
+  reader is in [`src/server/core/copilot/`](../../src/server/core/copilot/). The development
+  trials are gone, so point 10 has no trial exception.
 
 ## References
 

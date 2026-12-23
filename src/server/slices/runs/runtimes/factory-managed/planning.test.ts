@@ -2,7 +2,6 @@ import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../core/http/problems.js';
-import { type PlanV2 } from '../../instructions/plan-v2.js';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../store/store.js';
@@ -10,7 +9,7 @@ import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import type { PhaseContext } from '../../phase.js';
-import type { PullFile, RunPorts } from '../../types.js';
+import type { Plan, PullFile, RunPorts } from '../../types.js';
 import {
   commitSubject,
   pullMarkerSubject,
@@ -32,7 +31,7 @@ afterEach(() => {
 });
 
 const fence = '```';
-const planV2: PlanV2 = {
+const planV2: Plan = {
   schemaVersion: 2,
   issueNumber: 42,
   summary: 'Stream CSV rows incrementally, then expose paged API results.',
@@ -54,7 +53,7 @@ const planV2: PlanV2 = {
   ],
 };
 
-const revisedPlanV2: PlanV2 = {
+const revisedPlanV2: Plan = {
   ...planV2,
   summary: 'Stream CSV rows incrementally with configurable batch size.',
 };
@@ -124,12 +123,6 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
     tasks: {
       task: forbiddenCall('tasks.task'),
       tasksSince: forbiddenCall('tasks.tasksSince'),
-    },
-    sessions: {
-      start: forbiddenCall('sessions.start'),
-      send: forbiddenCall('sessions.send'),
-      readTurn: forbiddenCall('sessions.readTurn'),
-      readUsage: forbiddenCall('sessions.readUsage'),
     },
   };
 }
@@ -455,7 +448,6 @@ describe('factoryPlanning', () => {
     // Zero GitHub coding-agent API calls.
     expect(fakePorts.calls.every((call) =>
       !call.startsWith('tasks.') &&
-      !call.startsWith('sessions.') &&
       call !== 'github.assignCopilot' &&
       call !== 'github.unassignCopilot' &&
       call !== 'github.requestCopilotReview' &&
@@ -1127,7 +1119,7 @@ describe('factoryPlanning', () => {
         errorCode: 'PLAN_INVALID',
       });
 
-      // Complete planner_fix still missing plan.md -> holds PLAN_INVALID with local wording + validation telemetry + console error event
+      // Complete planner_fix still missing plan.md -> holds PLAN_INVALID with local wording + validation telemetry + validation activity event
       const s2 = f.planner()!;
       f.mockSup.liveIds.delete(s2.id);
       f.store.updateLocalTurn(s2.id, { status: 'completed', endedAt: f.clock.now });
@@ -1145,7 +1137,6 @@ describe('factoryPlanning', () => {
         errorCode: 'PLAN_INVALID',
       });
       expect(f.store.activityEvents(f.run.id, { minLevel: 'error' }).some((e) => e.sdkType === 'supervisor.validation_error')).toBe(true);
-      expect(f.store.localSessionEvents(f.run.id)).toEqual([]);
       expect(published.length).toBeGreaterThan(0);
 
       // Thread 9 regression: WORKSPACE_ESCAPE from ensureDirectory holds WORKSPACE_ERROR and retains workspace

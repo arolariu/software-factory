@@ -29,7 +29,7 @@ import {
   type SyncConnectionsResult,
   type SyncProgress,
   type TruncatedSnapshot,
-} from '../workbench/scope-sync.js';
+} from '../../shell/queue/scope-sync.js';
 import {
   BASE64_ENCODE_CHUNK_BYTES,
   COMPOSER_PROMPT_MAX_LENGTH,
@@ -393,13 +393,12 @@ export async function launchPendingIssueRun(
 export async function runTracedPendingStart(
   pending: PendingRunStart,
   execute: (traceContext: Context) => Promise<void>,
-  component = 'IssuesPage',
 ): Promise<void> {
   try {
     await trackAction(
       'ui.action.run.launch',
       {
-        'ui.component': component,
+        'ui.component': 'IssuesPage',
         'connection.id': pending.connection.id,
         ...(pending.launch ? { 'run.mode': pending.launch.workMode } : {}),
       },

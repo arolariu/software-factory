@@ -7,13 +7,11 @@ import {
   id,
   names,
   nullable,
-  page,
-  pagination,
   reasonCodeSchema as reasonCode,
   strictObject,
   urlSchema as url,
 } from '../../core/schemas.js';
-import { WithheldRepositorySchema } from '../tasks/schemas.js';
+import { WithheldRepositorySchema } from '../repositories/schemas.js';
 import {
   ACTIVITY_LIMIT_PATTERN,
   ACTIVITY_SEQ_PATTERN,
@@ -183,7 +181,7 @@ export const RunOwnershipSchema = object({
 });
 export type RunOwnershipDto = Static<typeof RunOwnershipSchema>;
 
-/** Summary row schema for `GET /api/connections/:id/runs`. */
+/** Run summary schema, returned as `run` inside `GET /api/runs/:id`. */
 export const RunRowSchema = object({
   runId: id,
   workItemKey: id,
@@ -353,14 +351,6 @@ export const RunAcceptedResponse = object({
   state: Type.Literal('planning'),
 });
 export type RunAcceptedDto = Static<typeof RunAcceptedResponse>;
-
-/** Query-string schema for `GET /api/connections/:id/runs`. */
-export const RunQuery = object({ state: Type.Literal('active'), ...pagination });
-export type RunQueryDto = Static<typeof RunQuery>;
-
-/** Paginated response schema for `GET /api/connections/:id/runs`. */
-export const RunsResponse = page(RunRowSchema);
-export type RunsDto = Static<typeof RunsResponse>;
 
 /** Query-string schema for `GET /api/runs/overview`. */
 export const RunsOverviewQuery = object({
@@ -819,9 +809,7 @@ export const RunSchemas = {
   runOptions: RunOptionsResponse,
   startRun: StartRunRequest,
   runAccepted: RunAcceptedResponse,
-  runQuery: RunQuery,
   runsOverviewQuery: RunsOverviewQuery,
-  runs: RunsResponse,
   runsOverview: RunsOverviewResponse,
   runPulse: RunPulseResponse,
   runDetail: RunDetailResponse,
