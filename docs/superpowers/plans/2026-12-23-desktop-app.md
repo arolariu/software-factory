@@ -1436,7 +1436,8 @@ Three small reads that only touch the database, because they run every five seco
   - "Invalid desktop readiness" already maps to "The Software Factory installation is incomplete".
   - The watching thread only parses and passes messages on. It must never wait for the window: Node writes to
     pipes synchronously on macOS and Linux, so a full pipe would freeze the server.
-  - Log an unknown type once per start, and each skipped line with its reason, not its text.
+  - Log an unknown type once per start, escaped and cut to 64 characters, because it's the sender's own text. Log each
+    skipped line with its reason, not its text.
 
 - [ ] **Step 4: Run and commit**
 
@@ -2278,6 +2279,7 @@ Sign out and restart: you're not.
 
   Run: `rust -p factory-desktop-app` and `ui src/web/shell/desktop.test.ts`. Expected: FAIL, then PASS. The steps are 50,
   67, 75, 80, 90, 100, 110, 125, 150, 175 and 200. Apply the saved zoom when the window opens and after each page load.
+  Refuse a request body above 4 KiB with 413, the way the storage route limits its own.
 
 - [ ] **Step 3: Commit** `feat(desktop): zoom and quit from the page`
 

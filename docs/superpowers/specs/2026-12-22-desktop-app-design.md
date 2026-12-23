@@ -350,15 +350,18 @@ A bad message never stops the app, the server or the page.
   current messages, messages from an imagined later version 1, and messages to
   refuse. It lives under `src`, because the container build runs the TypeScript
   tests without `src-tauri`.
-- The TypeScript tests check that every current sample fits its schema exactly, and
-  that every field and value in the schemas appears in a sample.
+- The TypeScript tests check that every current sample fits its schema exactly, that
+  every field and value in the schemas appears in a sample, and that every optional
+  field is also missing from one.
 - The Rust tests read every current sample into its type and write it back
   unchanged. A field that Rust doesn't know would be lost, and the test would fail.
 - Both sides accept the later samples and refuse the bad ones.
 
 So a field added in one language fails the tests until the samples and the other
-language have it too. Senders are strict: a message is checked against its schema
-before it goes out. Receivers are tolerant, as in the table above.
+language have it too. Senders are strict: the server checks a message against its
+schema before it goes out, and Rust builds one from types that can't hold another shape.
+Rust doesn't check lengths, because the page reads tolerantly. Receivers are tolerant,
+as in the table above.
 
 The settings file on disk has its own version, because it outlives app updates. The
 app keeps fields it doesn't know when it saves. If it can't read the file, it uses
