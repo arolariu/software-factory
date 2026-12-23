@@ -183,4 +183,11 @@ Use an imperative title and the [pull request template](.github/PULL_REQUEST_TEM
 Open the PR against `main`, name affected decisions, and include commands actually
 run and their outcomes and anything unverified. Every PR runs the server tests,
 the portal tests, and a build with the E2E tests. GitHub doesn't start them while
-the PR has a merge conflict. Desktop packages are built only on pushes to `main`.
+the PR has a merge conflict.
+
+The [desktop workflow](.github/workflows/desktop-ci.yml) runs on pushes to `main`
+and on demand. Opening a PR doesn't start it. Before you merge a desktop change,
+push its branch and run `gh workflow run desktop-ci.yml --ref <branch>`. You need
+write access. GitHub offers a manual run only once the `workflow_dispatch` trigger
+is on `main`. The workflow builds the Windows, macOS and Linux packages when
+`checks` passes, even if `coverage` fails.
