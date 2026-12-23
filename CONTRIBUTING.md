@@ -87,9 +87,11 @@ runtime. Server tests isolate each file and prebundle TypeBox. The
 promise-based delays with one event-loop turn. Use
 `vi.unmock('node:timers/promises')` in suites that need real process deadlines.
 Don't give a single test its own time limit: the shared limits are there to
-catch a hang, not to measure speed. Portal tests load
-[Selawik](src/web/shell/test-fonts.test-helper.ts) in place of Segoe UI, so text
-wraps the same on every machine.
+catch a hang, not to measure speed. Files that mostly run Git set five minutes
+for the whole file, and the Classic Git and brainstorming E2E tests set 150
+seconds. Portal tests load [Selawik](src/web/shell/test-fonts.test-helper.ts) in
+place of Segoe UI, so ordinary text wraps the same on every machine. Monospace
+text and symbols such as ≥ still use the machine's own fonts.
 
 `npm test` uses [the test TypeScript project](tsconfig.test.json) and needs
 neither a build nor generated SvelteKit types. Playwright starts a separate
