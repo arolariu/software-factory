@@ -93,7 +93,6 @@
     "src/shared/slices/artifacts/branch-metadata.ts#parseBranchMetadataSchemaArtifact": ["src/shared/slices/artifacts/branch-metadata.ts"]
   },
   "unused-export": {
-    "AccessCheckPorts": ["src/server/slices/repositories/access-checks.ts"],
     "ActivityIngestDeps": ["src/server/slices/runs/activity/ingest.ts"],
     "ActivityIngestStore": ["src/server/slices/runs/activity/ingest.ts"],
     "ActivityLevelCountUpdate": ["src/web/slices/runs/activity-client.ts"],
@@ -109,7 +108,6 @@
     "CopilotReviewProblem": ["src/server/slices/runs/types.ts"],
     "CreateRunsDeps": ["src/server/slices/runs/module.ts"],
     "CriterionCheck": ["src/server/slices/runs/types.ts"],
-    "CursorCodec": ["src/server/slices/repositories/cursors.ts"],
     "DecisionsAndActionsDeps": ["src/server/slices/runs/commands/decisions-and-actions.ts"],
     "DiffLineKind": ["src/web/slices/runs/diff-lines.ts"],
     "ExtractedFields": ["src/server/slices/runs/activity/payload-extractors.ts"],
@@ -148,8 +146,6 @@
     "RecordedFindingInput": ["src/server/slices/runs/runtimes/factory-managed/factory-tools.ts"],
     "RecordedFindingOutcome": ["src/server/slices/runs/runtimes/factory-managed/factory-tools.ts"],
     "RemoteRunSnapshot": ["src/server/slices/runs/commands/merge-and-takeover.ts"],
-    "RepositoriesModule": ["src/server/slices/repositories/module.ts"],
-    "RepositoriesModuleOptions": ["src/server/slices/repositories/module.ts"],
     "RunActivityStreamRouteOptions": ["src/server/slices/runs/activity-stream-route.ts"],
     "RunArtifactsPort": ["src/server/slices/runs/module.ts"],
     "RunBranchSyncDeps": ["src/server/slices/runs/snapshot-hydrator.ts"],

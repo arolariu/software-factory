@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ApiFailure } from '../../core/http/problems.js';
 
 /** HMAC-signed cursor encoder/decoder binding pagination tokens to `(scope, revision, position)`. */
-export interface CursorCodec {
+interface CursorCodec {
   /** Encodes `(scope, revision, position)` into a tamper-evident `base64url.hmac` cursor token. */
   encode(scope: string, revision: string, position: number | string): string;
   /** Verifies and decodes `input` against `scope` and `revision`, throwing `SNAPSHOT_CHANGED` on mismatch. */

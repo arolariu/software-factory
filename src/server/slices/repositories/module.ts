@@ -8,7 +8,7 @@ import type {
 } from '../../../shared/slices/repositories/schemas.js';
 import type { MetadataStore } from '../artifacts/module.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { createAccessChecks, recentCheck, type AccessCheckPorts } from './access-checks.js';
+import { createAccessChecks, recentCheck } from './access-checks.js';
 import { createRepositoryProvider } from './adapters.js';
 import { numeric } from './client.js';
 import { PORTAL_DOC_DEADLINE_MS } from './constants.js';
@@ -16,7 +16,7 @@ export {
   DOC_MAX_DEPTH, DOC_MAX_EXCERPT_CHARACTERS, DOC_MAX_FILE_BYTES, DOC_MAX_FILES, DOC_MAX_TOTAL_BYTES,
   DOC_MAX_TREE_ENTRIES, DOC_HEADING_MAX_LENGTH,
 } from './constants.js';
-import { createCursorCodec, type CursorCodec } from './cursors.js';
+import { createCursorCodec } from './cursors.js';
 import {
   createGitHubDocumentation,
   type GitHubDocumentationOptions,
@@ -66,9 +66,7 @@ export {
   recentCheck,
   selectRepositoryDocumentation,
   validateIssueChanges,
-  type AccessCheckPorts,
   type ArtifactBranchSyncHooks,
-  type CursorCodec,
   type GitHubDocumentationOptions,
   type GitHubDocumentationService,
   type GitHubDocumentationSource,
@@ -90,7 +88,7 @@ export {
 };
 
 /** Configuration dependencies required to construct {@link createRepositoriesModule}. */
-export interface RepositoriesModuleOptions {
+interface RepositoriesModuleOptions {
   readonly db: SQLite.Database;
   readonly cursorKey: Uint8Array;
   readonly fetcher?: typeof fetch | undefined;
@@ -119,7 +117,7 @@ export interface RepositoriesModuleOptions {
 }
 
 /** Composed `repositories` vertical slice module surface. */
-export interface RepositoriesModule {
+interface RepositoriesModule {
   readonly service: RepositoryService;
   readonly documentation: GitHubDocumentationService;
   readonly routesPort: RepositoryRoutesPort;

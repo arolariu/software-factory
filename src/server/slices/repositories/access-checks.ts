@@ -13,7 +13,7 @@ import type { BoundRepositoryAccess as RepositoryAccess } from './types.js';
 export const recentCheck = RECENT_ACCESS_CHECK_MS;
 
 /** Dependencies injected into {@link createAccessChecks}. */
-export interface AccessCheckPorts {
+interface AccessCheckPorts {
   connections(requester: Requester): ConnectionsDto;
   resolve(id: string, requester: Requester): RepositoryAccess | undefined;
   checkedAt(id: string, requester: Requester): number | null;
