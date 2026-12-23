@@ -17,7 +17,7 @@ const require = createRequire(import.meta.url);
 const packageVersion = (require('../../../../package.json') as { version?: unknown }).version;
 
 /** Per-signal exporter mode parsed from `OTEL_{TRACES,METRICS,LOGS}_EXPORTER`. */
-export type SignalExporter = 'otlp' | 'console' | 'none';
+type SignalExporter = 'otlp' | 'console' | 'none';
 
 /** Wire transport protocol parsed from `OTEL_EXPORTER_OTLP_*_PROTOCOL`. */
 export type OtlpProtocol = 'grpc' | 'http/json' | 'http/protobuf';

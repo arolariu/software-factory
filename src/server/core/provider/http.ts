@@ -12,7 +12,7 @@ import {
 } from './constants.js';
 
 /** Canonical upstream provider identifier recorded in telemetry attributes. */
-export type ProviderName = 'github' | 'azure_devops' | 'mcp';
+type ProviderName = 'github' | 'azure_devops' | 'mcp';
 
 const httpsUrlRegex = new RegExp(HTTPS_URL_PATTERN);
 

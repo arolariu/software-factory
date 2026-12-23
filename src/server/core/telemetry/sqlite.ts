@@ -33,7 +33,7 @@ function isSqliteError(error: unknown): boolean {
 export type DbInstance = 'factory' | 'vault';
 
 /** Bounded SQL statement verb classification emitted on `db.operation` telemetry attributes. */
-export type DbOperation = 'select' | 'insert' | 'update' | 'delete' | 'pragma' | 'other';
+type DbOperation = 'select' | 'insert' | 'update' | 'delete' | 'pragma' | 'other';
 type InternalDbOperation = DbOperation | 'tx' | 'backup';
 
 const instrumentedDatabases = new WeakSet<object>();

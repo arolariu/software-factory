@@ -18,17 +18,17 @@ function checkSchema(schema: TSchema, value: unknown): boolean {
 }
 
 /** HTTP methods supported by {@link RouteRegistrar.route}. */
-export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 /** Fastify request typed from TypeBox `params`, `querystring`, and `body` schemas. */
-export type TypedFastifyRequest<
+type TypedFastifyRequest<
   P extends TSchema = typeof EmptySchema,
   Q extends TSchema = typeof EmptySchema,
   B extends TSchema = typeof EmptySchema,
 > = FastifyRequest<{ Params: Static<P>; Querystring: Static<Q>; Body: Static<B> }>;
 
 /** Schema and payload-limit configuration for a single route registered via {@link RouteRegistrar.route}. */
-export interface RouteParts<
+interface RouteParts<
   P extends TSchema = typeof EmptySchema,
   Q extends TSchema = typeof EmptySchema,
   B extends TSchema = typeof EmptySchema,
@@ -46,7 +46,7 @@ export interface RouteParts<
 }
 
 /** Route handler signature receiving a TypeBox-validated request and Fastify reply. */
-export type RouteHandler<
+type RouteHandler<
   P extends TSchema = typeof EmptySchema,
   Q extends TSchema = typeof EmptySchema,
   B extends TSchema = typeof EmptySchema,

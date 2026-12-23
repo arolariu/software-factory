@@ -25,7 +25,7 @@ import {
 } from './http.js';
 
 /** Supported `X-GitHub-Api-Version` calendar identifiers. */
-export type ApiVersion = '2022-11-28' | '2026-03-10';
+type ApiVersion = '2022-11-28' | '2026-03-10';
 
 /** URL query-parameter dictionary supporting scalar and repeated values. */
 export type Query = Record<string, string | number | readonly (string | number)[]>;
@@ -55,7 +55,7 @@ export interface GitHubRest {
 }
 
 /** Configuration options for {@link createGitHubRest}. */
-export interface GitHubRestOptions {
+interface GitHubRestOptions {
   /** OAuth/App access token (hashed via SHA-256 for per-token write spacing; never logged). */
   readonly token: string;
   /** Fetch implementation used for HTTP transport. */

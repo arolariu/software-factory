@@ -21,7 +21,7 @@ import {
 } from './constants.js';
 
 /** Safety resource limits enforced when unpacking untrusted ZIP archives. */
-export interface ZipLimits {
+interface ZipLimits {
   /** Maximum compressed archive size in bytes. */
   maxArchiveBytes: number;
   /** Maximum count of regular file entries. */

@@ -11,7 +11,7 @@ import { sanitizeAttributes } from './sanitize.js';
 export { DOMAIN_OPERATIONS, DOMAIN_TELEMETRY_SCOPE };
 
 /** Bounded domain operation name recorded on spans and `factory.domain.*` metrics. */
-export type DomainOperation = (typeof DOMAIN_OPERATIONS)[number];
+type DomainOperation = (typeof DOMAIN_OPERATIONS)[number];
 
 const failedSpans = new WeakSet<object>();
 const activeGitHubJobExecuteSpans = new WeakSet<object>();

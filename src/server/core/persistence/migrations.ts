@@ -15,7 +15,7 @@ import {
 } from './constants.js';
 
 /** Ordered SQLite migration step definition applied atomically by {@link migrate}. */
-export interface Migration {
+interface Migration {
   readonly version: number;
   readonly sql: string;
   readonly after?: (db: SQLite.Database) => void;

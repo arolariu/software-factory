@@ -68,7 +68,7 @@ export interface TelemetrySinkFs {
 }
 
 /** Capacity, rotation, and filesystem options for {@link createTelemetrySink}. */
-export interface TelemetrySinkOptions {
+interface TelemetrySinkOptions {
   ringCapacity?: number | undefined;
   maxFileBytes?: number | undefined;
   maxPendingFileLines?: number | undefined;

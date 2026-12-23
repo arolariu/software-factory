@@ -72,7 +72,7 @@ export function recordSafeFailure(
 }
 
 /** Minimal `process`-like emitter interface supporting uncaught error listeners. */
-export interface ProcessErrorEvents {
+interface ProcessErrorEvents {
   on(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
   on(event: 'uncaughtException', listener: (error: Error) => void): unknown;
   off(event: 'unhandledRejection', listener: (reason: unknown) => void): unknown;
@@ -80,7 +80,7 @@ export interface ProcessErrorEvents {
 }
 
 /** Optional termination and stderr hooks for {@link installProcessErrorLogging}. */
-export interface ProcessErrorHandlers {
+interface ProcessErrorHandlers {
   terminate?: ((reasonCode: string) => void) | undefined;
   stderr?: Pick<NodeJS.WriteStream, 'write'> | undefined;
 }

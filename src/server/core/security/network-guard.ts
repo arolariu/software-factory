@@ -46,7 +46,7 @@ export class ListingFailure extends Error {
 }
 
 /** Optional transport overrides for unit-testing {@link createGuardedTransport} without live DNS or TLS sockets. */
-export interface GuardedTransportDeps {
+interface GuardedTransportDeps {
   readonly request?: typeof https.request;
   readonly lookup?: typeof dns.lookup;
   readonly isAllowed?: (address: string) => boolean;

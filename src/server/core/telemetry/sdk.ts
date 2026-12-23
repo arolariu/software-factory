@@ -159,7 +159,7 @@ function createAlwaysOnParentBasedSampler(): Sampler {
 }
 
 /** Dependency-injection overrides for deterministic testing of {@link startBackendTelemetry}. */
-export interface BackendTelemetryOverrides {
+interface BackendTelemetryOverrides {
   sink?: TelemetrySink;
   spanProcessors?: SpanProcessor[];
   metricReaders?: IMetricReader[];

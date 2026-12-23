@@ -43,7 +43,7 @@ export type RuntimeFactory<R extends Runtime> = (options: RuntimeOptions) => Pro
  * What the access check and the catalog use of the `@github/copilot-sdk` `CopilotClient`.
  * Agent and skill generation share `GenerationClient` in `generation.ts`. Other callers that open sessions declare their own client.
  */
-export interface CopilotRuntime extends Runtime {
+interface CopilotRuntime extends Runtime {
   rpc: {
     account: {
       getQuota(input: Record<never, never>): Promise<unknown>;

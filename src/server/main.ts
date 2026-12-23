@@ -64,7 +64,7 @@ interface StartupOptions {
 }
 
 /** Optional telemetry and stdio stream overrides supplied to {@link runCli}. */
-export interface CliRuntimeOptions {
+interface CliRuntimeOptions {
   telemetry?: BackendTelemetry;
   stdout?: TelemetryStdoutStream;
   stderr?: Pick<NodeJS.WriteStream, 'write'>;

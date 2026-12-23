@@ -20,9 +20,6 @@ import {
   createBrowserMetricAggregator,
   forwardBrowserRecordsToOtlp,
   sanitizeBrowserIngestRecord,
-  type BrowserMetricAggregator,
-  type BrowserOtlpExporters,
-  type BrowserOtlpServiceConfig,
 } from './browser-ingest.js';
 import {
   extractSpanError,
@@ -55,9 +52,6 @@ export {
   sanitizeSpanId,
   sanitizeTraceId,
   sanitizeUnit,
-  type BrowserMetricAggregator,
-  type BrowserOtlpExporters,
-  type BrowserOtlpServiceConfig,
 };
 
 type SpanExportCallback = Parameters<SpanExporter['export']>[1];
