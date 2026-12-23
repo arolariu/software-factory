@@ -368,6 +368,8 @@ describe('scanTypeViolations', () => {
       ['a spread property', 'class Store { read(): unknown { return { ...JSON.parse(x) }; } }'],
       ['a spread element', 'function read(): unknown { return [...JSON.parse(x)]; }'],
       ['satisfies', 'function read() { const v = JSON.parse(x) satisfies unknown; take(v); }'],
+      ['a cast of a call by string', "function read() { return JSON['parse'](x) as T; }"],
+      ['a cast of a call by constant', "function read() { const key = 'parse'; return JSON[key](x) as T; }"],
       ['a callback', 'function read() { return [x].map(JSON.parse); }'],
       ['an anonymous function', 'function read() { return [x].map((v) => JSON.parse(v) as T); }'],
     ])('reports %s', (_name, source) => {
@@ -378,6 +380,23 @@ describe('scanTypeViolations', () => {
         subject: 'src/server/a.ts#read',
         locations: ['src/server/a.ts:4'],
         message: expect.stringContaining('Assign it to `unknown`'),
+      }]);
+    });
+
+    it.each([
+      ['by name', 'function read(): unknown { const { parse } = JSON; return parse(x); }'],
+      ['under another name', 'function read(): unknown { const { stringify, parse: load } = JSON; return [load(x), stringify(x)]; }'],
+      ['by string', "function read(): unknown { const { 'parse': load } = JSON; return load(x); }"],
+      ['inside another pattern', 'function read(): unknown { const { JSON: { parse } } = globalThis; return parse(x); }'],
+      ['in a parameter', 'function read({ parse } = JSON): unknown { return parse(x); }'],
+      ['in an assignment', 'function read(): unknown { let parse; ({ parse } = JSON); return parse(x); }'],
+      ['in an assignment under another name', 'function read(): unknown { let load; ({ parse: load } = JSON); return load(x); }'],
+    ])('reports parse taken from JSON %s, whatever its results are used for', (_name, source) => {
+      expect(scan({ 'src/server/a.ts': `${prelude}${source}\nexport {};` })).toEqual([{
+        rule: 'unchecked-json',
+        subject: 'src/server/a.ts#read',
+        locations: ['src/server/a.ts:4'],
+        message: `\`parse\` is taken from \`JSON\`, which hides its calls from this check. Call \`JSON.parse\` directly and assign the result to \`unknown\`, or add an exception with a reason to ${exceptionsFile}.`,
       }]);
     });
 
@@ -394,6 +413,15 @@ describe('scanTypeViolations', () => {
           'JSON.parse(x);',
           'if (x) x && JSON.parse(x);',
           'export const f = Date.parse(x);',
+          "export const i: unknown = JSON['parse'](x);",
+          "export const j = JSON['stringify'](x);",
+          'const { stringify } = JSON; stringify(x);',
+          'const { parse } = Date; parse(x);',
+          'export const k = { parse: (text: string) => text };',
+          "export const l = k['parse'](x) as string;",
+          'export const m = ({ parse: load }: typeof k) => load(x);',
+          'export const n: JSON = { parse, stringify, [Symbol.toStringTag]: "JSON" };',
+          'let load; ({ parse: load } = k); load(x);',
           'export const g = (x ? JSON.parse(x) : null) as unknown;',
           'export const h: unknown = JSON.parse(x) ?? {};',
         ].join('\n')}`,

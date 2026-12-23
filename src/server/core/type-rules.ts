@@ -412,9 +412,26 @@ function enclosingFunction(node: ts.Node): string {
   return 'module';
 }
 
-function isJsonParse(checker: ts.TypeChecker, node: ts.Node): node is ts.PropertyAccessExpression {
-  return ts.isPropertyAccessExpression(node) && node.name.text === 'parse' &&
-    checker.getTypeAtLocation(node.expression).symbol?.name === 'JSON';
+function isJsonObject(checker: ts.TypeChecker, node: ts.Node): boolean {
+  return checker.getTypeAtLocation(node).symbol?.name === 'JSON';
+}
+
+/** Recognizes `JSON.parse` and `JSON['parse']`. */
+function isJsonParse(checker: ts.TypeChecker, node: ts.Node): boolean {
+  if (ts.isPropertyAccessExpression(node)) return node.name.text === 'parse' && isJsonObject(checker, node.expression);
+  if (!ts.isElementAccessExpression(node)) return false;
+  const key = checker.getTypeAtLocation(node.argumentExpression);
+  return key.isStringLiteral() && key.value === 'parse' && isJsonObject(checker, node.expression);
+}
+
+/** Recognizes `parse` in `const { parse } = JSON` and `({ parse } = JSON)`, also when it gets another name. */
+function isParseTakenFromJson(checker: ts.TypeChecker, node: ts.Node): boolean {
+  if (!ts.isBindingElement(node) && !ts.isPropertyAssignment(node) && !ts.isShorthandPropertyAssignment(node)) return false;
+  const key = (ts.isBindingElement(node) && node.propertyName) || node.name;
+  if (!(ts.isIdentifier(key) || ts.isStringLiteralLike(key)) || key.text !== 'parse') return false;
+  if (ts.isBindingElement(node)) return isJsonObject(checker, node.parent);
+  const assignment = node.parent.parent;
+  return ts.isBinaryExpression(assignment) && assignment.left === node.parent && isJsonObject(checker, assignment.right);
 }
 
 function findUncheckedJson(project: Project): TypeViolation[] {
@@ -423,14 +440,18 @@ function findUncheckedJson(project: Project): TypeViolation[] {
     const path = toDisplayPath(project.rootDir, file.fileName);
     if (!/^src\/(?:server|shared)\//.test(path)) continue;
     walk(file, (node) => {
-      if (!isJsonParse(project.checker, node)) return;
+      const isTaken = isParseTakenFromJson(project.checker, node);
+      if (!isTaken && !isJsonParse(project.checker, node)) return;
       const isCall = ts.isCallExpression(node.parent) && node.parent.expression === node;
       if (isCall && isTreatedAsUnknown(project.checker, node.parent)) return;
+      const problem = isTaken
+        ? '`parse` is taken from `JSON`, which hides its calls from this check. Call `JSON.parse` directly and assign the result to `unknown`'
+        : '`JSON.parse` returns unchecked data. Assign it to `unknown` and check it before giving it a type';
       violations.push({
         rule: 'unchecked-json',
         subject: `${path}#${enclosingFunction(node)}`,
         locations: [locate(project, node)],
-        message: `\`JSON.parse\` returns unchecked data. Assign it to \`unknown\` and check it before giving it a type, ${OR_EXCEPTION}.`,
+        message: `${problem}, ${OR_EXCEPTION}.`,
       });
     });
   }
@@ -484,7 +505,7 @@ function exceptionProblem({ files, reason }: TypeRuleException, violation: TypeV
  * - Comments in those files are found without recognizing regex literals. One that contains `/*` can hide the imports
  *   after it, so a used type is reported as unused. One that contains a backtick can keep a commented import,
  *   so an unused type passes.
- * - `unchecked-json` does not see `JSON['parse']`, a destructured `parse`, or a cast in a later statement.
+ * - `unchecked-json` does not see a cast in a later statement.
  * - Two reads in one function have the same subject and file, so replacing an accepted read with a new one is not noticed.
  */
 export function scanTypeViolations(options: {
