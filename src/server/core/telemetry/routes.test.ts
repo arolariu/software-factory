@@ -891,7 +891,7 @@ describe('GET /api/telemetry/stream', () => {
     expect(result.body).toContain('"event":"EVT_THREE"');
   });
 
-  it('tracks active /api/telemetry/stream connections in sseRegistry so closeForSession closes only the targeted session stream and closeAll closes remaining streams', { timeout: 15_000 }, async () => {
+  it('tracks active /api/telemetry/stream connections in sseRegistry so closeForSession closes only the targeted session stream and closeAll closes remaining streams', async () => {
     const { app, db, telemetry, sseRegistry } = await createClaimedFixture();
     seedClaimedOwner(db, 'owner-session-2', 'csrf-owner-2');
 
@@ -1093,7 +1093,7 @@ describe('GET /api/telemetry/stream', () => {
     expect(body).toContain('"event":"DRAIN_EVENT"');
   });
 
-  it('drains active SSE clients promptly via preClose when app.close() is called without manual closeAllStreams()', { timeout: 15_000 }, async () => {
+  it('drains active SSE clients promptly via preClose when app.close() is called without manual closeAllStreams()', async () => {
     const { app, telemetry } = await createClaimedFixture();
     telemetry.sink.write({
       signal: 'log',
@@ -1221,7 +1221,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     expect(afterNormal.some((m) => m.descriptor.name === 'http.server.request.active')).toBe(true);
   });
 
-  it('delivers live spans on unfiltered GET /api/telemetry/stream with zero recursive sqlite.select.portal_sessions feedback spans', { timeout: 15_000 }, async () => {
+  it('delivers live spans on unfiltered GET /api/telemetry/stream with zero recursive sqlite.select.portal_sessions feedback spans', async () => {
     const telemetry = startBackendTelemetry({
       NODE_ENV: 'production',
       OTEL_TRACES_SAMPLER: 'always_on',
@@ -1509,7 +1509,7 @@ describe('PR #147 review thread regressions', () => {
     expect(denied.json().code).toBe('ACCESS_DENIED');
   });
 
-  it('revalidates authorization before each replayed SSE record so revocation mid-stalled-replay drops remaining buffered records', { timeout: 15_000 }, async () => {
+  it('revalidates authorization before each replayed SSE record so revocation mid-stalled-replay drops remaining buffered records', async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-replay-revoke-'));
     const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
@@ -1579,7 +1579,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).not.toContain('REPLAY_STALL_3');
   });
 
-  it('delivers a synchronous burst of 350 records completely on a fast SSE stream without closing', { timeout: 15_000 }, async () => {
+  it('delivers a synchronous burst of 350 records completely on a fast SSE stream without closing', async () => {
     const { app, telemetry } = await createClaimedFixture();
     const address = await app.listen({ host: '127.0.0.1', port: 0 });
 
@@ -1627,7 +1627,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).toContain('"event":"BURST_350"');
   });
 
-  it('closes a genuinely stalled SSE client cleanly once ring eviction overtakes lastSentSeq', { timeout: 15_000 }, async () => {
+  it('closes a genuinely stalled SSE client cleanly once ring eviction overtakes lastSentSeq', async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-ring-lag-'));
     const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
@@ -1713,7 +1713,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).not.toContain('LAG_EVENT_6');
   });
 
-  it('resets effectiveAfterSeq to 0 when Last-Event-ID exceeds sink.lastSeq() after a server restart', { timeout: 15_000 }, async () => {
+  it('resets effectiveAfterSeq to 0 when Last-Event-ID exceeds sink.lastSeq() after a server restart', async () => {
     const { app, telemetry } = await createClaimedFixture();
     for (const event of ['RESTART_1', 'RESTART_2', 'RESTART_3']) {
       telemetry.sink.write({
@@ -1774,7 +1774,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).toContain('"event":"RESTART_4"');
   });
 
-  it('replays all >500 matching ring-buffer records seamlessly before live tail when ?limit is omitted', { timeout: 10_000 }, async () => {
+  it('replays all >500 matching ring-buffer records seamlessly before live tail when ?limit is omitted', async () => {
     const { app, telemetry } = await createClaimedFixture();
     for (let i = 1; i <= 600; i += 1) {
       telemetry.sink.write({
@@ -1837,7 +1837,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).toContain('"event":"BULK_601"');
   });
 
-  it('detects lag and closes cleanly when a live stream on an empty ring receives an initial synchronous burst exceeding ring capacity', { timeout: 15_000 }, async () => {
+  it('detects lag and closes cleanly when a live stream on an empty ring receives an initial synchronous burst exceeding ring capacity', async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-empty-ring-lag-'));
     const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
@@ -1896,7 +1896,7 @@ describe('PR #147 review thread regressions', () => {
     expect(body).not.toContain('EMPTY_BURST_10');
   });
 
-  it('keeps a filtered live stream (?signal=log) open and delivers new matching logs after more than ringCapacity unrelated trace records', { timeout: 15_000 }, async () => {
+  it('keeps a filtered live stream (?signal=log) open and delivers new matching logs after more than ringCapacity unrelated trace records', async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-filtered-ring-'));
     const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);

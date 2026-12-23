@@ -28,6 +28,9 @@ const baseURL = externalBaseUrl || `http://127.0.0.1:${resolvePlaywrightPort()}`
 export default defineConfig({
   testDir: './src/web',
   testMatch: '**/*.e2e.test.ts',
+  timeout: 60_000,
+  // A stray test.only would otherwise turn the check green after one test.
+  forbidOnly: !!process.env['CI'],
   use: {
     baseURL,
     viewport: { width: 1080, height: 720 },

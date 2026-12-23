@@ -9,6 +9,9 @@ import { createLocalMerger, mergeTree } from './merge.js';
 import { createLocalSource } from './source.js';
 import { jsonEntry } from './tracker.js';
 
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
+
 async function ready(conflict = false) {
   const fixture = await connectedFixture();
   const { initial, git, binding, connector } = fixture;
@@ -58,7 +61,7 @@ it('refuses a clean or linked checkout, then merges both reviewed tips once with
   db.prepare("UPDATE local_git_operations SET state='prepared' WHERE intended_head=?").run(artifact);
   db.prepare('UPDATE local_git_bindings SET head=?').run(git('rev-parse', `${artifact}^`));
   expect((await connector.verify(connectionId, owner)).head).toBe(artifact);
-}, 90_000);
+});
 
 it('identifies the exact integrated commit, not a deleted run branch or a lookalike change', async () => {
   const { git, candidate, merger, head } = await ready();
@@ -69,7 +72,7 @@ it('identifies the exact integrated commit, not a deleted run branch or a lookal
   expect(await merger.observeIntegration(candidate)).toBe('unknown');
   git('merge', '-q', '--no-ff', '-m', 'manual', head);
   expect(await merger.observeIntegration(candidate)).toBe('merged');
-}, 60_000);
+});
 
 it('holds off a competing git checkout during the last ref update', async () => {
   const { git, merger, candidate, initial } = await ready();
@@ -90,7 +93,7 @@ it('holds off a competing git checkout during the last ref update', async () => 
     git('checkout', '-q', 'main');
     expect(git('status', '--porcelain')).toBe('');
   } finally { spy.mockRestore(); }
-}, 60_000);
+});
 
 it('aborts publication if a new linked checkout registers after the initial occupancy check', async () => {
   const { git, merger, candidate, initial, base, binding } = await ready();
@@ -110,7 +113,7 @@ it('aborts publication if a new linked checkout registers after the initial occu
   expect(git('rev-parse', binding.artifactBranch)).toBe(tracker);
   git('worktree', 'remove', linked);
   expect((await merger.merge(candidate, 'register')).sha).toBe(git('rev-parse', 'main'));
-}, 75_000);
+});
 
 it('rejects a conflict without writing a merge or altering the index', async () => {
   const { git, root, candidate, merger } = await ready(true);
@@ -119,7 +122,7 @@ it('rejects a conflict without writing a merge or altering the index', async () 
   await expect(merger.merge(candidate, 'conflicts')).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   expect(git('rev-parse', 'main')).toBe(candidate.baseSha);
   expect(readFileSync(join(root, '.git', 'index'))).toEqual(index);
-}, 60_000);
+});
 
 it('refuses a preview and merge when Git cannot represent the complete file comparison as UTF-8', async () => {
   const { git, candidate, merger, initial, binding, connector } = await ready();
@@ -146,7 +149,7 @@ it('refuses a preview and merge when Git cannot represent the complete file comp
   await expect(merger.pin({ ...candidate, headSha: head })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   expect(await tracker.currentHead()).toBe(tip);
   expect(git('rev-parse', 'main')).toBe(initial);
-}, 60_000);
+});
 
 it('refuses a dirty checkout and a concurrent switch after preparing the transaction without blocking later writes', async () => {
   const { git, root, db, merger, candidate, initial, binding } = await ready();
@@ -164,7 +167,7 @@ it('refuses a dirty checkout and a concurrent switch after preparing the transac
   expect(readFileSync(file, 'utf8')).toBe('not ready');
   expect(git('rev-parse', binding.artifactBranch)).toBe(old);
   expect(db.prepare("SELECT 1 FROM local_git_operations WHERE state='prepared'").get()).toBeUndefined();
-}, 60_000);
+});
 
 it('records a manual fast-forward only once and rejects rewritten evidence', async () => {
   const { git, merger, candidate, binding, head, initial } = await ready();
@@ -179,7 +182,7 @@ it('records a manual fast-forward only once and rejects rewritten evidence', asy
   git('checkout', '-q', '--detach');
   git('branch', '-f', 'main', initial);
   await expect(merger.observeIntegration(candidate)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
-}, 60_000);
+});
 
 it('refuses changed targets and ownership epochs before moving any branch', async () => {
   const { git, candidate, merger } = await ready();
@@ -193,4 +196,4 @@ it('refuses changed targets and ownership epochs before moving any branch', asyn
   expect(await merger.observeIntegration(candidate)).toBe('open');
   git('branch', '-d', 'main');
   expect(await merger.observeIntegration(candidate)).toBe('unknown');
-}, 60_000);
+});

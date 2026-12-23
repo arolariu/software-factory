@@ -189,7 +189,6 @@ test('correlates browser UI action and HTTP spans with server Fastify route and 
   page,
   context,
 }) => {
-  test.setTimeout(60_000);
   const port = await allocatePort();
   const origin = `http://127.0.0.1:${port}`;
   const dataDir = mkdtempSync(join(tmpdir(), 'sf-playwright-telemetry-e2e-'));

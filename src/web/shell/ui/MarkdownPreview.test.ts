@@ -138,6 +138,11 @@ it('synchronizes actual-size scrolling as a proportion of each image overflow', 
     expect(ratio(left)).toBeGreaterThan(0);
     expect(ratio(right)).toBeCloseTo(ratio(left), 2);
   });
+  // The arrow key scrolls smoothly. Moving the other image early would add the rest of that scroll.
+  for (let still = 0, last = -1; still < 5; last = left.scrollLeft) {
+    await new Promise(requestAnimationFrame);
+    still = left.scrollLeft === last ? still + 1 : 0;
+  }
   right.scrollLeft = (right.scrollWidth - right.clientWidth) / 2;
   await vi.waitFor(() => expect(ratio(left)).toBeCloseTo(0.5, 2));
   const position = left.scrollLeft;

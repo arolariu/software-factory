@@ -1,10 +1,13 @@
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createLocalGitConnector } from './connector.js';
 import { createLocalConnectionRecords } from '../../identity/module.js';
 import { connectedFixture, localFixture } from './fixtures.js';
 import { createLocalSelections } from './selection.js';
 import { jsonEntry } from './tracker.js';
+
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 it('keeps stable identity and alias across a move, and does not replace its pinned lineage with a different copy', async () => {
   const { db, connector, owner, connectionId, initial, base, binding, git, root } = await connectedFixture();
@@ -21,7 +24,7 @@ it('keeps stable identity and alias across a move, and does not replace its pinn
   await expect(connector.connectLocal(owner, reconnect)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
   expect((await connector.workItems(connectionId, owner).issue(item.key, 1, null)).issue.title).toBe('Keep me');
   expect(connector.requireBinding(connectionId, owner).generation).toBe(1);
-}, 60_000);
+});
 
 it('uses a stable fallback artifact locator without a login and rejects a different directory at selection time', async () => {
   const { db, data, root, git, initial } = await localFixture();
@@ -39,7 +42,7 @@ it('uses a stable fallback artifact locator without a login and rejects a differ
   db.prepare('UPDATE local_git_selections SET fs_identity=? WHERE id=?').run('old', next);
   await expect(selections.resolve('owner', { selectionId: next })).rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
   expect(git('rev-parse', 'HEAD')).toBe(initial);
-}, 45_000);
+});
 
 it('does not adopt a tracker grafted onto project history or an unrelated branch receipt', async () => {
   const { git, binding, initial, root, owner, connector } = await connectedFixture();
@@ -61,7 +64,7 @@ it('does not adopt a tracker grafted onto project history or an unrelated branch
   await expect(adopt(tip)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
   expect(fresh.list(owner)).toEqual([]);
   expect(git('rev-parse', binding.artifactBranch)).toBe(tip);
-}, 60_000);
+});
 
 it('refuses an indirect target before creating a tracker, and rechecks changed Git configuration before writes', async () => {
   const { git, data, root, db, initial } = await localFixture();
@@ -81,7 +84,7 @@ it('refuses an indirect target before creating a tracker, and rechecks changed G
   await expect(connector.verify(connectionId, owner)).rejects.toMatchObject({ code: 'LOCAL_GIT_UNSAFE' });
   await expect(items.create({ title: 'Blocked', requestId: 'changed' })).rejects.toMatchObject({ code: 'LOCAL_GIT_UNSAFE' });
   expect(git('show-ref')).toBe(before);
-}, 60_000);
+});
 
 it('does not initialize the artifact ref if the target changes after the last inspection', async () => {
   const { git, db, data, root, initial } = await localFixture();
@@ -97,7 +100,7 @@ it('does not initialize the artifact ref if the target changes after the last in
   expect(git('rev-parse', 'main')).toBe(next);
   expect(git('branch', '--format=%(refname:short)')).toBe('main');
   expect(connector.list({ id: 'owner' })).toEqual([]);
-}, 30_000);
+});
 
 it('will not adopt a tracker with missing issue records, counter rollback, or an unreferenced history entry', async () => {
   const fixture = await connectedFixture();
@@ -123,7 +126,7 @@ it('will not adopt a tracker with missing issue records, counter rollback, or an
   await importCopy();
   await tracker.publish(await tracker.currentHead(), 'orphan', [jsonEntry('history/absent/plans/1.json', {})]);
   await importCopy();
-}, 90_000);
+});
 
 it('binds the approved tips once, without an OAuth grant, and reconnects only to the same tracker', async () => {
   const { db, git, data, root, initial } = await localFixture();
@@ -174,7 +177,7 @@ it('binds the approved tips once, without an OAuth grant, and reconnects only to
     code: 'CONNECTION_ACCOUNT_CONFLICT',
   });
   expect(git('show-ref')).toBe(refs);
-}, 60_000);
+});
 
 it('holds writes when a local target or tracker disappears and never reinitializes it on reconnect', async () => {
   const { owner, connector, binding, git, initial, connectionId, root } = await connectedFixture();
@@ -199,4 +202,4 @@ it('holds writes when a local target or tracker disappears and never reinitializ
   git('branch', 'software-factory-artifacts-second', external);
   const selectionId = await connector.selections.stageLocalSelection(owner.id, root);
   await expect(connector.selections.resolve(owner.id, { selectionId })).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
-}, 65_000);
+});

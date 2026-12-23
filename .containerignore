@@ -884,6 +884,9 @@ src/web/shell/**
 !src/web/shell/shell-pulse.svelte.ts
 !src/web/shell/shell-pulse.test-helper.ts
 !src/web/shell/shell-pulse.test.ts
+!src/web/shell/test-fonts.test-helper.ts
+!src/web/shell/test-resize.test-helper.ts
+!src/web/shell/test-resize.test.ts
 !src/web/shell/feedback/
 src/web/shell/feedback/**
 !src/web/shell/feedback/CommandPalette.svelte

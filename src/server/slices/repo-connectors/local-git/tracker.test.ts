@@ -1,11 +1,14 @@
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { LocalCounters } from '../../../../shared/slices/artifacts/local-records.js';
 import { connectedFixture, localFixture } from './fixtures.js';
 import { assertUnoccupied, branchRef, commitRefs, isAncestor } from './refs.js';
 import { createLocalGitStore } from './store.js';
 import { createTracker, initialRecords, jsonEntry, readRecord, trackerPaths } from './tracker.js';
+
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 it('creates an orphan, reconciles a lost response and never changes the checkout', async () => {
   const { db, git, root, repo, initial } = await localFixture();
@@ -27,7 +30,7 @@ it('creates an orphan, reconciles a lost response and never changes the checkout
   expect(readFileSync(join(root, '.git', 'index'))).toEqual(index);
   expect(readFileSync(join(root, 'README.md'), 'utf8')).toBe('not committed');
   await expect(tracker.publish(null, 'different', entries)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
-}, 30_000);
+});
 
 it('refuses occupied, symbolic and stale refs and does not partially apply a batch', async () => {
   const { repo, git, initial } = await localFixture();
@@ -44,7 +47,7 @@ it('refuses occupied, symbolic and stale refs and does not partially apply a bat
   ])).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
   expect(git('rev-parse', 'other')).toBe(initial);
   expect(git('rev-parse', 'HEAD')).toBe(initial);
-}, 30_000);
+});
 
 it('reconciles a prepared branch publication only when every written ref agrees with the receipt', async () => {
   const { db, git, binding, connector, owner, initial, connectionId } = await connectedFixture();
@@ -83,7 +86,7 @@ it('reconciles a prepared branch publication only when every written ref agrees 
   await tracker.reconcile();
   expect(await tracker.currentHead()).toBe(result.head);
   expect(store.operation(owner.id, 'push')?.state).toBe('confirmed');
-}, 90_000);
+});
 
 it('cannot reserve a write after its owner disconnects during preparation', async () => {
   const { db, connector, owner, connectionId, binding, root, git, initial } = await connectedFixture();
@@ -99,7 +102,7 @@ it('cannot reserve a write after its owner disconnects during preparation', asyn
     selectionId: await connector.selections.stageLocalSelection(owner.id, root) });
   expect(result.connectionId).toBe(connectionId);
   expect((await connector.workItems(connectionId, owner).create({ title: 'After reconnect', requestId: 'new' })).key).toBe('1');
-}, 60_000);
+});
 
 it('refuses destructive record rewrites and malformed trees, and deduplicates identical bytes', async () => {
   const { git, binding, connector, db, initial } = await connectedFixture();
@@ -126,7 +129,7 @@ it('refuses destructive record rewrites and malformed trees, and deduplicates id
   await expect(trackerPaths(binding, git('rev-parse', 'HEAD'))).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
   const malformed = await tracker.publish(tip, 'broken-json', [{ path: 'local/counters.json', bytes: Buffer.from('{') }]);
   await expect(tracker.readTracker(malformed)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
-}, 75_000);
+});
 
 it('keeps Git locks intact and refuses invalid, non-fast-forward and ambiguous worktree updates', async () => {
   const { git, repo, initial } = await localFixture();
@@ -155,4 +158,4 @@ it('keeps Git locks intact and refuses invalid, non-fast-forward and ambiguous w
   writeFileSync(join(linked, 'partial'), 'not a worktree');
   await expect(assertUnoccupied(repo, ['create'])).rejects.toMatchObject({ code: 'LOCAL_GIT_UNSAFE' });
   expect(git('rev-parse', 'work')).toBe(next);
-}, 45_000);
+});

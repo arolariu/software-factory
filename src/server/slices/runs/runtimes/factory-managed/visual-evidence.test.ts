@@ -947,7 +947,7 @@ describe('publishStagedVisualEvidence', () => {
       expect(res3.status).toBe('failed');
       expect(existsSync(f.stagingPath)).toBe(false);
     }
-  }, 15_000);
+  });
 
   it('preserves staging dir on pending update_pull_body until retry publishes or fails, and cleans up on refused and RunStopping', async () => {
     // 1. Deferred (RATE_LIMITED) -> pending + scheduled, staging preserved, then retry publishes and cleans up

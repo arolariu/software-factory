@@ -2072,32 +2072,47 @@ it('discovers and retires new decisions while hidden through the same summary ti
   } finally { visibility.mockRestore(); hidden.mockRestore(); }
 });
 
-it('shows top-bar needs-you and weekly credits pills plus rail counts, and clears scope when opening needs-you', async () => {
-  show('/overview?repo=rb', undefined, (url) => {
-    if (url === '/api/connections') return Response.json({ items: [catalog, portal] });
-    if (url === '/api/settings/skills?archived=false') return Response.json({ items: Array(20).fill({}), nextCursor: 'more' });
-    if (url === '/api/settings/plugins?archived=false') return Response.json({
-      items: [{ needsSecret: false }, { needsSecret: true }, { needsSecret: true }], nextCursor: 'more',
-    });
-    if (url === '/api/settings/mcp-servers?archived=false') return Response.json({ items: [{ name: 'm1' }], nextCursor: null });
-    if (url === '/api/run-pulse') return Response.json({ repositories: [], uncheckedIds: [], uncheckedCount: 0, runs: [], summary: {
-      runsInFlight: 3, needsYouRuns: 2, needsYouHasDecision: true, credits: { measured: 46.2, unmeasuredSessions: 1 },
-    } });
-    if (url.startsWith('/api/runs')) {
-      return Response.json({
-        days: 7, repositories: [], unchecked: [], runs: [],
-        summary: {
-          runsInFlight: 3, activeSessions: 1, needsYouRuns: 2, needsYouHasDecision: true, oldestWaitAt: null,
-          prsOpened: 2, prsMerged: 1, prsClosedUnmerged: 0,
-          credits: { measured: 46.2, unmeasuredSessions: 1, premiumRequests: 2 },
-          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
-          dailyCredits: [], dailyRunsInFlight: [], models: [],
-          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
-        },
-      });
-    }
-    return new Response(null, { status: 401 });
+const busyShell = (needsYouRuns: number, measured: number, uncheckedCount = 0) => (url: string): Response => {
+  if (url === '/api/connections') return Response.json({ items: [catalog, portal] });
+  if (url === '/api/settings/skills?archived=false') return Response.json({ items: Array(20).fill({}), nextCursor: 'more' });
+  if (url === '/api/settings/plugins?archived=false') return Response.json({
+    items: [{ needsSecret: false }, { needsSecret: true }, { needsSecret: true }], nextCursor: 'more',
   });
+  if (url === '/api/settings/mcp-servers?archived=false') return Response.json({ items: [{ name: 'm1' }], nextCursor: null });
+  if (url === '/api/run-pulse') return Response.json({
+    repositories: [], uncheckedIds: Array.from({ length: uncheckedCount }, (_, i) => `unchecked-${i}`), uncheckedCount, runs: [], summary: {
+      runsInFlight: 3, needsYouRuns, needsYouHasDecision: true, credits: { measured, unmeasuredSessions: 1 },
+    },
+  });
+  if (url.startsWith('/api/runs')) {
+    return Response.json({
+      days: 7, repositories: [], unchecked: [], runs: [],
+      summary: {
+        runsInFlight: 3, activeSessions: 1, needsYouRuns, needsYouHasDecision: true, oldestWaitAt: null,
+        prsOpened: 2, prsMerged: 1, prsClosedUnmerged: 0,
+        credits: { measured, unmeasuredSessions: 1, premiumRequests: 2 },
+        medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
+        dailyCredits: [], dailyRunsInFlight: [], models: [],
+        friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
+      },
+    });
+  }
+  return new Response(null, { status: 401 });
+};
+
+it('keeps the phone header on two lines when its counts grow', async () => {
+  const busy = busyShell(128, 1146.2, 1);
+  show('/overview?repo=rb', undefined, (url) => url === '/api/me'
+    ? Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] }) : busy(url));
+  await expect.element(page.getByRole('button', { name: 'Account: Owner' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: '≥ 128 need you', exact: true })).toBeVisible();
+  await page.viewport(360, 780);
+  expect(target.querySelector('header')!.getBoundingClientRect().height).toBeLessThanOrEqual(84);
+  await expect.element(page.getByRole('link', { name: '≥ 1,146.2 AI credits this week', exact: true })).toBeVisible();
+});
+
+it('shows top-bar needs-you and weekly credits pills plus rail counts, and clears scope when opening needs-you', async () => {
+  show('/overview?repo=rb', undefined, busyShell(2, 46.2));
   const pill = page.getByRole('button', { name: '2 need you', exact: true });
   await expect.element(pill).toBeVisible();
   await expect.element(rail().getByRole('link', { name: /Plugins.*2\+ needing secret/ })).toBeVisible();

@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { createRuns } from '../../runs/module.js';
 import { marker } from '../../runs/instructions/shared-instructions.js';
 import { createRunStore } from '../../runs/store/store.js';
@@ -11,6 +11,9 @@ import { createLocalSelections } from './selection.js';
 import { createRunEffects } from '../../runs/store/run-effects.js';
 import { jsonEntry } from './tracker.js';
 import { planOf } from '../../runs/fake-ports.js';
+
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 function runService({ db, connector, data }: Pick<Awaited<ReturnType<typeof connectedFixture>>, 'db' | 'connector' | 'data'>) {
   const launches: LocalTurnLaunch[] = [];
@@ -84,7 +87,7 @@ it('distinguishes a blocked first checkpoint from refused admission and settles 
   const receipt = await runs.port.start(owner, connectionId, input);
   expect(receipt).toEqual({ runId: items[0]!.runId, state: 'planning' });
   expect((await connector.checkpoints(binding).read(receipt.runId)).snapshot.status.state).toBe('planning');
-}, 90_000);
+});
 
 it('resumes the original run only on the newly confirmed binding after a repository move', async () => {
   const fixture = await connectedFixture();
@@ -110,7 +113,7 @@ it('resumes the original run only on the newly confirmed binding after a reposit
   expect(service.store.run(runId)).toMatchObject({ state: 'planning', connectionGeneration: 2, ownershipEpoch: 1 });
   expect(service.launches).toHaveLength(1);
   expect(await connector.workItems(connectionId, owner).issues()).toHaveLength(1);
-}, 90_000);
+});
 
 it('fences stale checkpoint writers and refuses to replace, drop or replay earlier history', async () => {
   const fixture = await connectedFixture();
@@ -143,7 +146,7 @@ it('fences stale checkpoint writers and refuses to replace, drop or replay earli
     .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
   expect(git('rev-parse', binding.artifactBranch)).toBe(headSha);
   expect((await checkpoints.read(runId)).history).toEqual(history);
-}, 90_000);
+});
 
 it('reconciles an acknowledged Git checkpoint when startup has already advanced the local version', async () => {
   const fixture = await connectedFixture();
@@ -178,7 +181,7 @@ it('reconciles an acknowledged Git checkpoint when startup has already advanced 
     summary: { ...newer, snapshotVersion: version + 2 }, history: [],
   }))).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
   expect(git('rev-parse', binding.artifactBranch)).toBe(foreign);
-}, 90_000);
+});
 
 it('retries the initial planner from the base when the private checkout has never published a branch', async () => {
   const fixture = await connectedFixture();
@@ -198,7 +201,7 @@ it('retries the initial planner from the base when the private checkout has neve
   expect(launches.map((turn) => turn.passKind)).toEqual(['planner_initial', 'planner_initial']);
   expect(store.run(runId)).toMatchObject({ state: 'planning', pull: null });
   expect(await items.pullRequests()).toEqual([]);
-}, 90_000);
+});
 
 it('plans from the issue revision in the first checkpoint rather than a later edit or closure', async () => {
   const fixture = await connectedFixture();
@@ -218,7 +221,7 @@ it('plans from the issue revision in the first checkpoint rather than a later ed
   expect(launches[0]?.prompt.includes('Change the output')).toBe(false);
   expect((await connector.checkpoints(binding).read(runId)).snapshot.issueRevision).toBe(2);
   expect((await items.issue('1', 1, null)).issue).toMatchObject({ title: 'Different scope', state: 'closed' });
-}, 75_000);
+});
 
 it('verifies superseded evidence publications in Git before permitting retirement', async () => {
   const fixture = await connectedFixture();
@@ -252,7 +255,7 @@ it('verifies superseded evidence publications in Git before permitting retiremen
     expectedBlobSha: preview.snapshotBlobSha, local: { confirmed: true, targetSha, runSha, artifactHead } });
   expect(copy.store.run(runId)?.state).toBe('stopped');
   expect(copy.launches).toHaveLength(0);
-}, 150_000);
+});
 
 it('rejects imported snapshots that point outside their issue, pull, branch or history', async () => {
   const fixture = await connectedFixture();
@@ -304,7 +307,7 @@ it('rejects imported snapshots that point outside their issue, pull, branch or h
   unlinkSync(join(root, 'history', runId, 'plans', '1.json'));
   await expectDrift();
   expect(git('rev-parse', binding.artifactBranch)).toBe(headSha);
-}, 120_000);
+});
 
 it('runs a local plan in a private clone with no repository token or upstream', async () => {
   const fixture = await connectedFixture();
@@ -427,7 +430,7 @@ it('runs a local plan in a private clone with no repository token or upstream', 
   expect(restored.store.rounds(runId, 'p1')[0]?.verdict).toEqual(verdict);
   expect(restored.store.run(runId)?.pull?.url).toBe(`/runs/${runId}`);
   await expect(restored.runs.port.takeoverPreview!(owner, runId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
-}, 300_000);
+});
 
 it('imports an inert interrupted run, fences stale claims, reconciles one lost claim and retires explicitly', async () => {
   const fixture = await connectedFixture();
@@ -532,4 +535,4 @@ it('imports an inert interrupted run, fences stale claims, reconciles one lost c
     local: { ...local, artifactHead: proven } });
   expect(createRunEffects(uncertain.db).find(runId, 'push_branch', originalSubject)?.state).toBe('confirmed');
   expect(uncertain.launches).toHaveLength(0);
-}, 300_000);
+});

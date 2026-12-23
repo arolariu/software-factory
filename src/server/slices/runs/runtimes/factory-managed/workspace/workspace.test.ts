@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it, type OnTestFinishedHandler } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, type OnTestFinishedHandler, vi } from 'vitest';
 import { nullHooksPath, runGit, type GitAuth, type GitRunner } from '../git-exec.js';
 import {
   assertValidRemoteUrl,
@@ -19,6 +19,9 @@ import {
   runBranchName,
   type GitWorkspacePort,
 } from './workspace.js';
+
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 const testAuth: GitAuth = { username: 'x-access-token', token: 'ghs_test_token_unused_for_bare_remote' };
 const authorEnv = {
@@ -158,7 +161,7 @@ describe('runBranchName', () => {
   });
 });
 
-describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
+describe.concurrent('createGitWorkspacePort', () => {
   it('stops before checkout when local refs change during refresh or the workspace was replaced', async ({ onTestFinished }) => {
     const { initialSha, port, seedDir, workspacesRoot } = createRepoFixture(onTestFinished);
     const runId = 'local_12345678';
