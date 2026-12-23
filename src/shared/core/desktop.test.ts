@@ -29,7 +29,8 @@ const Fragment = Type.Object({
 });
 
 const Samples = strictObject({
-  // What is sent today. Every type, field and listed value is in one of these.
+  // What is sent today. Every type, field and listed value is in one of these. Every optional field is left out of one,
+  // so a reader that insists on it fails its tests.
   current: Type.Array(Message),
   // What a newer version 1 might send. A reader takes what it knows ("read") or skips a type it doesn't know ("skipped").
   later: Type.Array(strictObject({ means: Type.Enum(['read', 'skipped']), message: Message })),
@@ -101,6 +102,25 @@ function sampledPaths(messages: readonly Static<typeof Message>[]): Set<string> 
   return paths;
 }
 
+/** Lists the optional fields that no message leaves out, written like {@link definedPaths} does. */
+function neverLeftOut(types: Readonly<Record<string, TSchema>>, messages: readonly Static<typeof Message>[]): string[] {
+  const list = (schema: TSchema, path: string, values: readonly unknown[]): string[] => {
+    if (Type.IsArray(schema)) return list(schema.items, `${path}[]`, values.flat());
+    if (Type.IsUnion(schema)) return schema.anyOf.flatMap((option) => list(option, path, values));
+    if (!Type.IsObject(schema)) return [];
+    // Objects of another union option don't count. They lack the field because they can't have it.
+    const objects = values.filter((value) => Value.Check(schema, value));
+    return Object.entries(schema.properties).flatMap(([name, field]) => {
+      const having = objects.filter((object) => Object.hasOwn(object, name));
+      const always = Type.IsOptional(field) && having.length === objects.length;
+      const inside = list(field, `${path}.${name}`, having.map((object) => object[name]));
+      return always ? [`${path}.${name}`, ...inside] : inside;
+    });
+  };
+  return Object.entries(types).flatMap(([type, schema]) =>
+    list(schema, type, messages.filter((message) => message.type === type).map(({ data }) => data)));
+}
+
 describe('desktop message contract', () => {
   const ended: DesktopEnded = {
     id: 'run:9c', kind: 'run', outcome: 'failed', label: 'Run failed', title: 'Add CSV export',
@@ -131,6 +151,10 @@ describe('desktop message contract', () => {
   it.each(channels)('shows every %s field and value in a current sample', (channel) => {
     const sampled = sampledPaths(samples[channel].current);
     expect(definedPaths(DESKTOP_MESSAGES[channel]).filter((path) => !sampled.has(path))).toEqual([]);
+  });
+
+  it.each(channels)('has a current %s sample without each optional field', (channel) => {
+    expect(neverLeftOut(DESKTOP_MESSAGES[channel], samples[channel].current)).toEqual([]);
   });
 
   it.each(channels)('has later %s samples that today can read or skip, but not send', (channel) => {
@@ -262,5 +286,20 @@ describe('desktop message contract', () => {
     for (const unlisted of [Type.Null(), Type.Object({ open: Type.String() })]) {
       expect(() => list(unlisted)).toThrow('Can\'t list what type.field allows.');
     }
+  });
+
+  it('notices an optional field that no sample leaves out, in an object, a list and a union', () => {
+    const note = Type.Optional(Type.String());
+    const type = strictObject({
+      note,
+      list: Type.Array(strictObject({ id: Type.Integer(), note })),
+      either: Type.Union([strictObject({ a: Type.Boolean(), note }), strictObject({ b: Type.Boolean() })]),
+    });
+    const check = (...current: Static<typeof type>[]) =>
+      neverLeftOut({ type }, current.map((data) => ({ v: DESKTOP_MESSAGE_VERSION, type: 'type', data })));
+    const full = { note: 'x', list: [{ id: 1, note: 'x' }], either: { a: true, note: 'x' } };
+    // The other option can't have a note, so it doesn't show that this one can do without.
+    expect(check(full, { ...full, either: { b: true } })).toEqual(['type.note', 'type.list[].note', 'type.either.note']);
+    expect(check(full, { list: [{ id: 1, note: 'x' }, { id: 2 }], either: { a: true } })).toEqual([]);
   });
 });
