@@ -53,7 +53,7 @@ references above.
 | Repository-backed storage | [Metadata sync and ownership](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-10-branch-metadata-sync-design.md) · [Scheduled jobs](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md) |
 | Code structure | [Type consolidation: checking stored JSON](superpowers/specs/2026-12-22-type-consolidation-design.md) |
 | Owner libraries | [Plugins portal](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-13-plugins-portal-and-store-design.md) · [Library and execution boundaries](superpowers/specs/2026-12-21-two-runtime-execution-design.md) |
-| Desktop | [Standalone desktop app](superpowers/specs/2026-12-22-desktop-app-design.md), proposed |
+| Desktop | [Standalone desktop app](superpowers/specs/2026-12-22-desktop-app-design.md), approved but not built |
 
 - [Consolidated grants](superpowers/specs/2026-11-29-identity-and-tokens-design.md),
   [Azure DevOps connectors](superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md),

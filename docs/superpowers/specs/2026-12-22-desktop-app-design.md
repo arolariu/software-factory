@@ -1,6 +1,7 @@
 # Standalone desktop app
 
-**Status:** Proposed, 2026-12-22. Waiting for the owner's approval.
+**Status:** Approved by the owner, 2026-12-23. Not built yet. The owner asked for one
+addition, the [message contract](#the-message-contract).
 
 Someone installs Software Factory and never opens a browser. The app supplies
 what the browser used to, plus what only a desktop app can: notifications, a
@@ -42,6 +43,8 @@ Tauri 2.12.6 and wry 0.57.4 sources, so reproduce each one before fixing it.
   their own limit.
 - The operating system draws the title bar.
 - The server tells the app what's happening (approach 1 below).
+- Messages between TypeScript and Rust are versioned, concretely defined and built
+  to grow.
 - The desktop workflow gets a manual trigger, run on the branch before each step
   merges. Pull requests still don't start it. This relaxes #130, which left only
   pushes to `main`.
@@ -290,23 +293,117 @@ flowchart LR
 The proxy keeps its port, and therefore the page's address, when the server
 restarts. Only the server's port and channel token change behind it.
 
+### The message contract
+
+TypeScript and Rust exchange messages in five places. One versioned contract covers
+all of them:
+
+| Where | From | To | Messages |
+|---|---|---|---|
+| The server's output pipe | Server (TypeScript) | App (Rust) | `status`, `ended` |
+| Approved actions | Server (TypeScript) | App (Rust) | `settings.read`, `settings.write`, `reveal` |
+| Window requests | Page (TypeScript) | App (Rust) | `zoom`, `quit` |
+| Results | App (Rust) | Page (TypeScript) | `settings`, `zoomed`, `done` |
+| Page events | App (Rust) | Page (TypeScript) | `host`, `open`, `saved`, `saveFailed` |
+
+Every message has the same outer shape, so the outside and the contents can grow
+separately:
+
+```json
+{"v":1,"type":"open","data":{"href":"/runs/3f#pending-plan"}}
+```
+
+**How it grows**
+
+- Version 1 can gain optional fields, message types, and values in lists that are
+  marked open below. Nothing else.
+- Version 2 is needed to rename, remove or retype a field, to make one required, or
+  to change what one means.
+- The version belongs to the contract. It isn't the app's release number.
+- The app and its server ship together, so they speak one version and never
+  negotiate. The server sends a `status` straight after `ready`. If that first
+  message is missing or has another version, the start fails with the existing
+  "installation is incomplete" message.
+
+**When something unexpected arrives**
+
+| What arrives | What the receiver does |
+|---|---|
+| An unknown field | Ignores it |
+| An unknown message type | Skips the message and logs the type once |
+| An unknown `kind` | Shows the item with the text and link it carries |
+| An unknown `outcome` | Treats it as `finished`, with the text and link it carries |
+| A malformed or oversized message | Skips it, logs that it did, and keeps reading |
+
+A bad message never stops the app, the server or the page.
+
+**How both languages stay in step**
+
+- TypeBox schemas in `src/shared/core` are the definition, because the server and
+  the portal both load them. Rust mirrors them in one small crate that the
+  supervisor and the app share.
+- One samples file sits beside the schemas, and both test suites read it. It holds
+  current messages, messages from an imagined later version 1, and messages to
+  refuse. It lives under `src`, because the container build runs the TypeScript
+  tests without `src-tauri`.
+- The TypeScript tests check that every current sample fits its schema exactly, and
+  that every field and value in the schemas appears in a sample.
+- The Rust tests read every current sample into its type and write it back
+  unchanged. A field that Rust doesn't know would be lost, and the test would fail.
+- Both sides accept the later samples and refuse the bad ones.
+
+So a field added in one language fails the tests until the samples and the other
+language have it too. Senders are strict: a message is checked against its schema
+before it goes out. Receivers are tolerant, as in the table above.
+
+The settings file on disk has its own version, because it outlives app updates. The
+app keeps fields it doesn't know when it saves. If it can't read the file, it uses
+the defaults and keeps the old file beside the new one.
+
 ### Status messages
 
 The server's output pipe already carries its start-up lines: `key`, `error <code>`
-and `ready <port>`. After `ready`, the server writes one JSON object per line. The
-app never replies on it. Stopping still works by closing the server's input.
+and `ready <port>`. After `ready`, the server writes one message per line. The app
+never replies on it. Stopping still works by closing the server's input.
 
 ```json
-{"v":1,"type":"status","signedIn":true,"waiting":[{"id":"run:3f:plan","kind":"run","decision":true,"label":"Plan approval","title":"Fix login timeout","place":"acme/web-portal #214","href":"/runs/3f#pending-plan"}],"waitingTotal":1,"inProgress":1,"localSessions":1}
-{"v":1,"type":"ended","id":"run:9c","kind":"run","outcome":"failed","title":"Add CSV export","place":"acme/web-portal #198","href":"/runs/9c"}
+{"v":1,"type":"status","data":{"signedIn":true,"waiting":[{"id":"run:3f:plan","kind":"run","decision":true,"label":"Plan approval","title":"Fix login timeout","place":"acme/web-portal #214","href":"/runs/3f#pending-plan","listHref":"/overview"}],"waitingTotal":1,"inProgress":1,"localSessions":1}}
+{"v":1,"type":"ended","data":{"id":"run:9c","kind":"run","outcome":"failed","label":"Run failed","title":"Add CSV export","place":"acme/web-portal #198","href":"/runs/9c"}}
 ```
 
+| `status` field | Type | Meaning |
+|---|---|---|
+| `signedIn` | True or false | The owner has a live session |
+| `waiting` | Up to 20 items | Decisions first, then oldest first |
+| `waitingTotal` | Whole number | Every waiting item, including any past the 20 |
+| `inProgress` | Whole number | Runs under way that aren't waiting for you |
+| `localSessions` | Whole number | Local sessions running now |
+
+| Item field | Type | Meaning |
+|---|---|---|
+| `id` | Text, up to 320 | Stays the same while the same request waits, so the app can tell what's new |
+| `kind` | `run`, `job` or `discussion`; open | What sort of thing it is |
+| `decision` | True or false | A decision rather than an action. Sets the badge color. |
+| `label` | Text, up to 80 | What it needs, in the portal's words |
+| `title` | Text, up to 120 | Its title |
+| `place` | Text, up to 200 | Its repository and number |
+| `href` | Portal path, up to 1,024 | The page it opens |
+| `listHref` | Portal path, up to 256 | The page that lists items like it |
+
+`ended` has the same fields as an item, without `decision` and `listHref`. It adds
+`outcome`, an open list with `failed` and `finished`.
+
+The server writes all the words. The app only decides when and where to show them,
+so a new kind of item works without changing the app.
+
 - The server recomputes `status` from its own database every 5 seconds and writes
-  it only when it changed. It makes no network calls for this. Use a light read:
-  the [run pulse](../../../src/server/slices/runs/pulse.ts) also totals a week of
-  usage.
-- `waiting` has at most 20 items, decisions first and then oldest first.
-  `waitingTotal` is the full number.
+  it when it changed. It makes no network calls for this. Use a light read: the
+  [run pulse](../../../src/server/slices/runs/pulse.ts) also totals a week of usage.
+- It repeats the current status every minute, so one skipped line can't leave the
+  tray out of date. If the app falls behind, the server keeps only the newest status
+  instead of queueing old ones.
+- A line can be up to 256 KiB. The largest status allowed today is about 60 KB, so
+  there's room to grow.
 - Use each run's first [pending item](../../../src/server/slices/runs/control-room.ts),
   so labels and links match the portal.
 - Include an item unless access to its repository is denied, which is the run
@@ -316,15 +413,13 @@ app never replies on it. Stopping still works by closing the server's input.
 - `ended` is written once, when a run or job ends while the server is running.
 - Signed out, `waiting` is empty, and `waitingTotal` and `inProgress` are 0.
   `localSessions` stays accurate, because quitting and staying awake depend on it.
-- The app ignores a line that is over 64 KiB, malformed or of an unknown type, and
-  logs that it did.
 - **Signed in** means the owner has a live session. The
   [existing owner lookup](../../../src/server/core/composition/workers.ts) checks
   only the GitHub grant, which outlives signing out, so check the session as well.
 
 This crosses the runs, jobs and issues slices, so the code that gathers it belongs
 in [composition](../../../src/server/core/composition/), with a small read in each
-slice. Keep one file of sample messages and test both languages against it.
+slice.
 
 ### Actions from the page
 
@@ -336,10 +431,16 @@ Actions use `/api/desktop/*`, which exists only in the desktop app:
 3. The proxy never passes that answer to the page. It performs the action and
    replies with the result. Any other answer goes through unchanged.
 
-| Route | Action |
-|---|---|
-| `GET` and `PUT /api/desktop/settings` | Read or change the settings above; also returns the version and data folder |
-| `POST /api/desktop/reveal` | Show a run's workspace, a saved file, the data folder or the logs |
+| Route | Message to the app | Data |
+|---|---|---|
+| `GET /api/desktop/settings` | `settings.read` | None |
+| `PUT /api/desktop/settings` | `settings.write` | Only the settings that change |
+| `POST /api/desktop/reveal` | `reveal` | `target`: `workspace` with its `path`, `saved` with its `id`, `data` or `logs` |
+
+Both settings routes return `settings`: every setting, the app's version and the data
+folder. `reveal` returns `done`. If an action fails, the page gets the server's
+[usual error format](../../../src/server/core/http/problems.ts), so the portal
+handles it like any other failed request.
 
 The server resolves a workspace from the run's ID with the
 [existing path guard](../../../src/server/slices/runs/runtimes/factory-managed/context.ts).
@@ -347,22 +448,28 @@ The page never sends a path. A saved file is named by an ID the app gave the pag
 
 Zoom and quit have to work before sign-in, and neither can do harm. The proxy
 handles those itself, as it does [portal storage](../../../src-tauri/app/src/storage.rs),
-for requests that carry the window's proof cookie.
+for requests that carry the window's proof cookie. `zoom` has a `step` of `in`, `out`
+or `reset`, and returns `zoomed` with the new `percent`. `quit` has no data and
+returns `done`.
 
 ### Messages to the page
 
-The app's existing start-up script also tells the portal it's in the desktop app
-and on which system. After that, the app sends the page browser events to open a
-page or announce a saved file. Events that arrive before the portal is listening
-wait for it. Opening a page uses the portal's own navigation, so its checks for
-unsaved work apply.
+| Event | Data | When |
+|---|---|---|
+| `host` | `platform`: `windows`, `macos` or `linux` | Before the portal loads, from the app's existing start-up script |
+| `open` | `href` | A tray item or notification was chosen, or a link asked for a new tab |
+| `saved` | `id` and `name` | A file finished saving |
+| `saveFailed` | `name` | A file couldn't be saved |
+
+The app sends these as browser events. Any that arrive before the portal is
+listening wait for it. Opening a page uses the portal's own navigation, so its checks
+for unsaved work apply.
 
 All of this lives behind one module in [the portal shell](../../../src/web/shell/).
 In a browser it reports that there is no desktop app, and nothing else in the
 portal needs to know.
 
 Jobs needs a new link that selects a job. Today its page has no address for one.
-
 ### Tauri
 
 Move from 2.12.6 to 2.13.1, with exact pins and the latest 2.x releases at build
@@ -427,9 +534,11 @@ second, and the server ready within 2 seconds.
 
 ## Testing
 
-- **Rust:** message parsing and limits, what triggers a notification, restart
-  timing, the tray list and title, settings with a damaged file, connecting and
-  disconnecting the proxy, and that an approved action never reaches the page.
+- **Both languages:** the shared samples for the message contract, including the
+  later and the bad ones, and the largest allowed status.
+- **Rust:** what triggers a notification, restart timing, the tray list and title,
+  settings with a damaged, older or newer file, connecting and disconnecting the
+  proxy, and that an approved action never reaches the page.
 - **Server:** status for signed in, signed out, denied access, job drafts and
   discussions; writing only on change; the desktop routes and their absence when
   hosted; both session lifetimes.
@@ -462,7 +571,8 @@ workflow on the branch before merging each one.
    let packaging run when only coverage fails, without weakening the coverage
    gates. #175 changes the same coverage command, so land it first if it will land.
 2. Tauri 2.13.1, a separate development identifier, one running copy, remembered
-   window, file drop, portal links and the title.
+   window, file drop, portal links and the title. Portal links are the first use of
+   the message contract, so its schemas, crate, samples and tests start here.
 3. Start screen, early proxy, restarts and the log.
 4. The bundled server.
 5. Status messages, tray, badge, notifications and the job link.
@@ -482,7 +592,8 @@ workflow on the branch before merging each one.
   [trust](../../architecture/diagrams/t1-trust-boundaries-and-data-flows.md)
   diagrams, the [threat model](../../architecture/threat-model.md) and the
   [data model](../../architecture/data-model.md): the status pipe, desktop actions,
-  saved sessions, the settings file and the log.
+  saved sessions, the settings file and the log. The architecture guide explains how
+  to add a message or start a new version.
 - [Operations](../../operations.md#desktop), the
   [contributor guide](../../../CONTRIBUTING.md), the
   [product brief](../../../PRODUCT.md) and the [glossary](../../../GLOSSARY.md).
