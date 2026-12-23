@@ -1,6 +1,6 @@
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { AuthorizationIntent } from '../../../shared/slices/identity/schemas.js';
-import type { TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
+import type { FlowStatus, TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
 import type { HttpSessionGuards } from '../../core/http/guards.js';
 import type { BackendTelemetry } from '../../core/telemetry/sdk.js';
 import type {
@@ -122,10 +122,7 @@ export interface SettingsRoutesOptions {
           expiresAt: number;
           browserInstructions: { url: 'https://github.com/login/device'; userCode: string };
         } | null;
-        status(
-          sessionId: string,
-          id: string,
-        ): { state: 'pending' | 'ready' | 'complete' | 'cancelled' | 'expired' | 'failed' };
+        status(sessionId: string, id: string): FlowStatus;
         cancel(sessionId: string, id: string): void;
         complete(
           sessionId: string,

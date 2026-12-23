@@ -1,3 +1,4 @@
+import type { MCP_TRANSPORTS } from '../../../shared/slices/mcp-servers/constants.js';
 import type { DeclaredToolDto } from '../../../shared/slices/mcp-servers/schemas.js';
 import { skillNameRegex as skillNamePattern } from '../../../shared/slices/skills/skill-name.js';
 import {
@@ -10,7 +11,7 @@ import {
 } from './constants.js';
 
 /** Supported MCP server transport kind (`local`, `http`, or `sse`). */
-export type Transport = 'local' | 'http' | 'sse';
+export type Transport = (typeof MCP_TRANSPORTS)[number];
 
 /** Normalized stdio command, argument, and environment configuration for a `local` MCP server. */
 export interface LocalSettings {
