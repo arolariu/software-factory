@@ -1,3 +1,4 @@
+import { RUN_SESSION_ROLES } from '../../../shared/slices/runs/constants.js';
 import { MAX_PIECE_REVIEW_ROUNDS, RUN_DETAIL_TABS } from './constants.js';
 import { pullStatus } from './labels.js';
 import type { ConflictRetryPending } from './detail-actions.js';
@@ -437,7 +438,6 @@ export function roleCostBreakdown(
   costs?: RunDetail['costs'],
   totals?: RunDetail['costTotals'],
 ) {
-  const roles = ['planner', 'implementer', 'reviewer', 'resolver'] as const;
   const deduped =
     costs === undefined
       ? dedupeTaskSessions(sessions).map((session) => ({
@@ -447,7 +447,7 @@ export function roleCostBreakdown(
           premiumRequests: session.usage?.premiumRequests ?? null,
         }))
       : costs;
-  const rows = roles.map((role) => {
+  const rows = RUN_SESSION_ROLES.map((role) => {
     const matching = sessions.filter((s) => s.role === role);
     const counted = deduped.filter((s) => s.role === role);
     let credits: number | null = null;

@@ -3,7 +3,7 @@ import { readCopilotUsage } from '../../../../../core/copilot/usage.js';
 import { ApiFailure } from '../../../../../core/http/problems.js';
 import { recordCircuitBreak, recordPermissionDecision } from '../../../../../core/telemetry/domain.js';
 import type { RunStore } from '../../../store/store.js';
-import type { LocalPassKind, SessionUsage } from '../../../types.js';
+import type { LocalPassKind, SessionRole, SessionUsage } from '../../../types.js';
 import { buildPhaseSessionAgentConfig } from '../agent-binding.js';
 import {
   createLocalFactoryTools,
@@ -84,9 +84,7 @@ export function buildStrippedEnv(
 }
 
 /** Maps a `LocalPassKind` to its canonical `SessionRole`. */
-export function roleForPass(
-  passKind: LocalPassKind,
-): 'planner' | 'implementer' | 'reviewer' | 'resolver' {
+export function roleForPass(passKind: LocalPassKind): SessionRole {
   if (passKind.startsWith('planner_')) return 'planner';
   if (passKind === 'review_piece') return 'reviewer';
   if (passKind === 'resolve_conflicts' || passKind === 'fix_visual_evidence') return 'resolver';

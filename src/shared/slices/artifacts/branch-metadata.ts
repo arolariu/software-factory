@@ -66,6 +66,9 @@ const positiveInt = Type.Integer({ minimum: 1 });
 const nonNegativeNumber = Type.Number({ minimum: 0 });
 
 const workModeSchema = Type.Enum(RUN_WORK_MODES);
+// These lists are part of the published schemas, so adding or reordering a value changes what is written to
+// artifact branches. Existing branches then stop loading unless the earlier schema is still accepted:
+// follow the steps in the failure of the 'pins the published' tests in artifact-github.test.ts.
 const runStateSchema = names(...RUN_STATES);
 const pieceStateSchema = names(...PIECE_STATES);
 const pieceBlockerSchema = names(...PIECE_BLOCKERS);

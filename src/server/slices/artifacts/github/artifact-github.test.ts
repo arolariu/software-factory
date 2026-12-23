@@ -3425,6 +3425,38 @@ describe('artifact-github', { timeout: 30_000 }, () => {
     },
   ];
 
+  it.each([
+    {
+      path: 'runs/schema.json',
+      pin: '23d17897d554b7abbac310018463070a4daeb9c55de7acc1f8492344e2a58eee',
+      steps: [
+        'Branches that hold the old schema stop loading unless it stays accepted. Before you update this pin:',
+        '1. Save the schema from before your change as src/server/slices/artifacts/<version>-run-schema.test.json and add it to .containerignore.',
+        '2. Add sha256Hex(canonicalJson(old schema)) to PREVIOUS_RUN_SCHEMA_SHA256 in manifest-ops.ts. That is not the old pin, which hashes the raw bytes.',
+        '3. Test that the old schema is accepted, like previousRunSchemas in this file.',
+        'Then set the pin to the received hash.',
+      ],
+    },
+    {
+      path: 'work-items/schema.json',
+      pin: 'b5ad0672414e66c323a7bc964c7ff569c74bd81b0adb416f085439aeb452bcd8',
+      steps: [
+        'Branches that hold the old schema stop loading, and no earlier work-items schema can be accepted yet.',
+        'Before you update this pin, make compilePublishedSchema and isFormatOutdatedAt in manifest-ops.ts recognize the old schema, as they do for runs, with a fixture and a test.',
+        'Then set the pin to the received hash.',
+      ],
+    },
+  ])('pins the published $path', async ({ path, pin, steps }) => {
+    const f = createFixture();
+    await f.service.ensureBranch(alice, 'conn-1');
+    const { commitSha } = await f.service.putMetadataBatch(alice, 'conn-1', {
+      files: [{ repositoryPath: 'work-items/42.json', bytes: Buffer.from(JSON.stringify(sampleWorkItemMetadata('42'))) }],
+      commitMessage: 'Sync work item',
+    });
+    const written = f.blobs.get(f.commits.get(commitSha)!.files.get(path)!)!;
+    expect(sha256(written), [`${path} changed.`, ...steps].join('\n')).toBe(pin);
+  });
+
   it.each(previousRunSchemas)('recognizes $version schema values but validates runs against only the current contract', ({ version, retired, enumOf }) => {
     const previous = readRunSchema(version);
     const validate = compilePublishedSchema('runs/schema.json', Buffer.concat([previous, Buffer.from('\n')]));
