@@ -1,15 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { ApiFailure } from '../../../core/http/problems.js';
-import {
-  runLimits,
-  terminalRunStates,
-  type ActivityKind,
-  type ActivityRecord,
-  type PullRef,
-  type RunRecord,
-  type RunState,
-  type WorkspaceRecord,
-} from '../types.js';
+import { RUN_LIMITS } from '../constants.js';
+import { isTerminal } from '../states.js';
+import type { ActivityKind, ActivityRecord, PullRef, RunRecord, RunState, WorkspaceRecord } from '../types.js';
 import {
   BLOCKED_RUN_STATES,
   MAX_STORE_EVENT_ID_CHARS,
@@ -177,7 +170,7 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       note: string | null = null,
     ) => {
       const current = load(runId);
-      if (current && !terminalRunStates.includes(current.state)) {
+      if (current && !isTerminal(current.state)) {
         move(current, to, { attentionCode: code, attentionNote: note });
       }
     },
@@ -296,8 +289,8 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
         reviewerSameFamily: Number(reviewer.sameFamily),
         mergerModel: merger.model,
         mergerEffort: merger.reasoningEffort,
-        conflictMaxAttempts: runLimits.maxConflictAttempts,
-        conflictStageMs: runLimits.conflictStageMs,
+        conflictMaxAttempts: RUN_LIMITS.maxConflictAttempts,
+        conflictStageMs: RUN_LIMITS.conflictStageMs,
         at: now(),
       });
       if (inserted.changes === 0) throw new ApiFailure('RUN_ALREADY_ACTIVE');

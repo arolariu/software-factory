@@ -5,7 +5,7 @@ import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildArtifactManifest } from '../../shared/slices/artifacts/manifest.js';
-import { costBuckets } from '../../shared/slices/insights/analytics.js';
+import { COST_BUCKETS } from '../../shared/slices/insights/constants.js';
 import { buildApp } from '../../server/core/app.js';
 import { createConfiguredPortal } from '../../server/core/composition/portal.js';
 import { openCredentialVault } from '../../server/slices/identity/credentials.js';
@@ -211,7 +211,7 @@ async function reviewedQueue(page: Page, measured = 0) {
         range: url.searchParams.get('range'), repositories: overview.repositories, unchecked: [], totals: aggregate,
         models: [{ model: 'gpt-5', ...aggregate }], stages: [{ stage: 'implementation', ...aggregate }],
         modelStages: [{ model: 'gpt-5', stage: 'implementation', ...aggregate }],
-        costBuckets: costBuckets.map((bucket, i) => ({ ...bucket, runs: i ? 0 : 1, credits: 0 })),
+        costBuckets: COST_BUCKETS.map((bucket, i) => ({ ...bucket, runs: i ? 0 : 1, credits: 0 })),
       });
       case '/api/insights/runs': return json({
         items: [{

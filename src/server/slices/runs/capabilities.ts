@@ -8,13 +8,13 @@ import type {
 import { ApiFailure } from '../../core/http/problems.js';
 import type { BoundRepositoryAccess as RepositoryAccess } from '../repositories/types.js';
 import type { TeamRunSettings } from '../settings/types.js';
-import { CAPABILITY_PROBE_LIFETIME_MS } from './constants.js';
+import { CAPABILITY_PROBE_LIFETIME_MS, RUN_LIMITS, RUN_WORK_MODES } from './constants.js';
 import { marker } from './instructions/shared-instructions.js';
 import { modelFamily, pickReviewer } from './models.js';
 import { probeGit as defaultProbeGit, type GitProbeResult } from './runtimes/factory-managed/git-exec.js';
 import type { NewRun, RunDefaults } from './store/store.js';
 import {
-  RunAccessLost, runLimits, workModes, type GitHubPort, type ModelChoice, type PieceRecord, type RunPorts, type WorkMode,
+  RunAccessLost, type GitHubPort, type ModelChoice, type PieceRecord, type RunPorts, type WorkMode,
 } from './types.js';
 
 export interface CatalogModel { id: string; name: string; supportedEfforts: string[]; enabled: boolean }
@@ -61,17 +61,17 @@ const granted = (permissions: Readonly<Record<string, string>>, name: string, le
 const onGitHubCom = (connection: RepositoryAccess) => connection.provider === 'github' && connection.target.host === 'github.com';
 function supportedModes(connection: RunConnection): readonly WorkMode[] {
   if ('runModes' in connection) return connection.runModes;
-  return onGitHubCom(connection) ? workModes : [];
+  return onGitHubCom(connection) ? RUN_WORK_MODES : [];
 }
 const issueNumber = /^[1-9][0-9]*$/;
 
-function closed({ accountId, reason, supported = workModes }: Refusal): Options {
+function closed({ accountId, reason, supported = RUN_WORK_MODES }: Refusal): Options {
   const refused = unavailable(reason);
   const forMode = (mode: WorkMode) => supported.includes(mode) ? refused : unavailable('PLATFORM_UNSUPPORTED');
   return {
     copilotAccountId: accountId, start: refused,
     workModes: { github_managed: forMode('github_managed'), factory_managed: forMode('factory_managed') },
-    models: { availability: refused, items: [] }, defaults: null, limits: { ...runLimits },
+    models: { availability: refused, items: [] }, defaults: null, limits: { ...RUN_LIMITS },
   };
 }
 
@@ -256,8 +256,8 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     };
     const enabled = items.map(({ id }) => id);
     const implementer = enabled.find((id) => id === saved?.implementerModel) ?? enabled[0];
-    const workMode = workModes.find((mode) => mode === saved?.workMode && modes[mode].available)
-      ?? workModes.find((mode) => modes[mode].available);
+    const workMode = RUN_WORK_MODES.find((mode) => mode === saved?.workMode && modes[mode].available)
+      ?? RUN_WORK_MODES.find((mode) => modes[mode].available);
     const start = githubManaged === null || factoryManaged === null
       ? available
       : unavailable(githubManaged === 'MODE_DISABLED' || githubManaged === 'PLATFORM_UNSUPPORTED'
@@ -270,7 +270,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         reviewer: { model: reviewerFor(implementer, enabled, saved) },
         merger: { model: mergerFor(workMode === 'github_managed' ? 'auto' : implementer, enabled, saved) },
       },
-      limits: { ...runLimits },
+      limits: { ...RUN_LIMITS },
     };
   }
 
@@ -284,7 +284,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         probes.delete(probeKey(requester, connectionId, input.copilotAccountId));
         return new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [{ field: 'workMode', code }]);
       }
-      const workMode = workModes.find((mode) => mode === input.workMode);
+      const workMode = RUN_WORK_MODES.find((mode) => mode === input.workMode);
       if (!workMode) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const offer = await check(requester, connectionId, { copilotAccountId: input.copilotAccountId },
         workMode, input.expectedConnectionGeneration);

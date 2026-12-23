@@ -78,25 +78,24 @@ export class RunDraft {
   }
 }
 
-/** Replace a legacy destination without leaking a selected file or document. */
+/** Address of `tab` in this run's URL, without the previous fragment. */
 export function runTabUrl(url: URL, tab: TabId): string {
   const next = new URL(url);
-  next.searchParams.delete('tab');
   next.hash = tab === 'overview' ? '' : tab;
   return `${next.pathname}${next.search}${next.hash}`;
 }
 
-/** Resolves the initial `RunDetailPage` tab from `url` query/hash fragments. */
+/** Resolves the initial `RunDetailPage` tab from the fragment of `url`. */
 export function runDestination(url: URL): TabId {
-  return runHashDestination(url.hash, url.searchParams.get('tab')) ?? 'overview';
+  return runHashDestination(url.hash) ?? 'overview';
 }
 
-/** No fragment means Overview. Ignore unrelated fragments; the legacy query applies at startup only. */
-export function runHashDestination(hash: string, legacyTab?: string | null): TabId | undefined {
+/** No fragment means Overview. Ignore unrelated fragments. */
+export function runHashDestination(hash: string): TabId | undefined {
   if (/^#piece-\d+$/.test(hash)) return 'pieces';
   if (/^#session-.+/.test(hash)) return 'sessions';
   if (hash === '#pending-plan') return 'plan';
-  const destination = legacyTab ?? (hash ? hash.slice(1) : 'overview');
+  const destination = hash ? hash.slice(1) : 'overview';
   return runTabs.find((tab) => tab === destination);
 }
 

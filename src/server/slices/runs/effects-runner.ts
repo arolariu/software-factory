@@ -8,12 +8,13 @@ import {
   MARKER_LOOKBACK_WINDOW_MS,
   MAX_UNCERTAIN_ATTEMPTS,
   RECONCILE_DELAY_MS,
+  TERMINAL_RUN_STATES,
 } from './constants.js';
 import { isCopilotLogin } from './evidence.js';
 import { marker } from './instructions/shared-instructions.js';
 import type { PhaseContext } from './phase.js';
 import {
-  RunAccessLost, terminalRunStates, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort,
+  RunAccessLost, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort,
   type RunState,
 } from './types.js';
 
@@ -40,9 +41,7 @@ export class RunStopping extends Error {
   }
 }
 
-export { COPILOT_REVIEW_WAIT_MS as copilotReviewWaitMs, RECONCILE_DELAY_MS as reconcileDelayMs };
-
-const haltedStates = new Set<RunState>([...terminalRunStates, 'stopping']);
+const haltedStates = new Set<RunState>([...TERMINAL_RUN_STATES, 'stopping']);
 const refusals = new Set<string>(['ACCESS_DENIED', 'NOT_FOUND', 'INVALID_REQUEST', 'CAPABILITY_UNAVAILABLE']);
 const rejectedGrants = new Set<string>(['AUTH_REQUIRED', 'COPILOT_REAUTH_REQUIRED']);
 // A read refused like this means the run's grants no longer act for its requester.

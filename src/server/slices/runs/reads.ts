@@ -18,6 +18,7 @@ import {
   DEFAULT_ACTIVITY_PAGE_LIMIT,
   DETAIL_ACTIVITY_LIMIT,
   MAX_ACTIVITY_PAGE_LIMIT,
+  RUN_LIMITS,
 } from './constants.js';
 import {
   buildControlRoomRun,
@@ -34,19 +35,18 @@ import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
 import type { RunEffects } from './store/run-effects.js';
 import type { RequestKind, RunStore } from './store/store.js';
-import {
-  runLimits,
-  type ActivityRecord,
-  type AgentTaskState,
-  type LocalTurnRecord,
-  type PieceBlocker,
-  type PieceRecord,
-  type RevisionRecord,
-  type RoundRecord,
-  type RunRecord,
-  type RunState,
-  type SessionRecord,
-  type SessionRole,
+import type {
+  ActivityRecord,
+  AgentTaskState,
+  LocalTurnRecord,
+  PieceBlocker,
+  PieceRecord,
+  RevisionRecord,
+  RoundRecord,
+  RunRecord,
+  RunState,
+  SessionRecord,
+  SessionRole,
 } from './types.js';
 import { durableUsage, totalUsage } from './usage.js';
 
@@ -361,7 +361,7 @@ export function createRunReads(deps: RunReadsDeps) {
           : { number: piece.prNumber, url: piece.prUrl, headSha: piece.headSha },
       checks: piece.checks,
       checkCounts: passed === null || total === null ? null : { passed, total },
-      round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
+      round: Math.min(RUN_LIMITS.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
       openFindings: piece.openFindings,
       review: reviewView(rounds),
       blockerNote: blockerNote(piece, sessions, rounds, latestNote, localTurns),
@@ -456,7 +456,7 @@ export function createRunReads(deps: RunReadsDeps) {
           decidedAt: rev.decidedAt === null ? null : iso(rev.decidedAt),
           createdAt: iso(rev.createdAt),
         })),
-        revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
+        revisionsLeft: RUN_LIMITS.maxPlanRevisions - revisions.length,
         pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs, localTurns)),
         sessions: sessions.map((session) => sessionView(run, session, localTurns.get(session.id))),
         costs: costs.map(({ session, usage, source }) => ({

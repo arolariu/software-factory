@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../../core/http/problems.js';
+import { RUN_LIMITS } from '../../../constants.js';
 import type { PlanV2 } from '../../../instructions/plan-v2.js';
 import { verdictProblemNote, type VerdictV2 } from '../../../instructions/verdict-v2.js';
 import { openMigratedTestDb } from '../../../../../core/persistence/test-db.test-helper.js';
@@ -16,7 +17,7 @@ import { reviewPath } from '../../github-managed/documents.js';
 import { upgradeStoredRuns, type LegacyPlan } from '../../../legacy-upgrade.js';
 import { pieceInstructionContext, pieceNotes } from '../../../piece-context.js';
 import type { PhaseContext } from '../../../phase.js';
-import { runLimits, type Plan, type PullFile, type PullInfo, type RunPorts } from '../../../types.js';
+import type { Plan, PullFile, PullInfo, RunPorts } from '../../../types.js';
 import { commitSubject, workspaceRetentionMs, type LocalPhaseContext } from '../context.js';
 import { toPullRequestHostPort } from '../host-port.js';
 import * as localInstructions from '../instructions/builders.js';
@@ -953,7 +954,7 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
 
     // Case 2: roundsUsed >= maxReviewRounds -> marks piece ready with openFindings: null and reviewChangedCode note.
     const f2 = fixture();
-    f2.store.updatePiece(f2.run.id, 'stream-rows', { state: 'in_review', roundsUsed: runLimits.maxReviewRounds });
+    f2.store.updatePiece(f2.run.id, 'stream-rows', { state: 'in_review', roundsUsed: RUN_LIMITS.maxReviewRounds });
     await f2.tick();
     const reviewer2 = f2.store.activeSession(f2.run.id, 'reviewer', 'stream-rows')!;
     f2.store.updateLocalTurn(reviewer2.id, { status: 'completed', endedAt: f2.clock.now });
@@ -1184,7 +1185,7 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
     });
     f.store.updatePiece(f.run.id, 'stream-rows', {
       state: 'in_review',
-      roundsUsed: runLimits.maxReviewRounds,
+      roundsUsed: RUN_LIMITS.maxReviewRounds,
     });
     f.fakePorts.state.checkRuns.set(planHeadSha, [
       { name: 'Unit tests', status: 'completed', conclusion: 'failure', url: 'https://github.com/org/repo/actions/runs/2' },

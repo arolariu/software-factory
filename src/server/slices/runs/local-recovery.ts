@@ -6,6 +6,7 @@ import type { LocalGitConnector } from '../repo-connectors/module.js';
 import type { FactoryInstanceStore } from '../settings/module.js';
 import type { AccessIdentity } from './access.js';
 import type { RunTakeoverPort } from './commands/commands.js';
+import { RUN_LIMITS } from './constants.js';
 import type { RunEngine } from './engine/types.js';
 import { validatePlanDocuments } from './instructions/plan-v2.js';
 import { marker } from './instructions/shared-instructions.js';
@@ -14,7 +15,7 @@ import { restoreLocalHistory } from './local-checkpoint.js';
 import { documentPaths, reviewPath } from './runtimes/github-managed/documents.js';
 import { hydrateLocalRun } from './snapshot-hydrator.js';
 import type { RunStore } from './store/store.js';
-import { runLimits, type GitHubPort, type RunRecord } from './types.js';
+import type { GitHubPort, RunRecord } from './types.js';
 
 function unavailable(): never {
   throw new ApiFailure('TAKEOVER_UNAVAILABLE');
@@ -32,10 +33,10 @@ export async function verifyLocalRecovery(
   const targetSha = (await host.branch(targetRef))?.sha;
   const runSha = (await host.branch(runRef))?.sha ?? null;
   if (!targetSha || !await host.hasCommit(snapshot.baseSha) ||
-    snapshot.config.conflictLimits.maxAttempts > runLimits.maxConflictAttempts ||
-    snapshot.config.conflictLimits.timeoutMs > runLimits.conflictStageMs ||
+    snapshot.config.conflictLimits.maxAttempts > RUN_LIMITS.maxConflictAttempts ||
+    snapshot.config.conflictLimits.timeoutMs > RUN_LIMITS.conflictStageMs ||
     (conflictStage && conflictStage.maxAttempts > snapshot.config.conflictLimits.maxAttempts) ||
-    revisions.length > runLimits.maxPlanRevisions) unavailable();
+    revisions.length > RUN_LIMITS.maxPlanRevisions) unavailable();
   const contains = async (tip: string, commit: string) => {
     if (!/^[0-9a-f]{40}$/.test(commit) || !await host.hasCommit(commit)) return false;
     const relation = await host.compareAncestry(commit, tip);

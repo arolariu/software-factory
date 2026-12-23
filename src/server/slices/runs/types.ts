@@ -1,15 +1,13 @@
 import type { RunPullFileDto } from '../../../shared/slices/runs/schemas.js';
-import {
+import type {
   EFFECT_KINDS,
   LOCAL_FAILURE_CATEGORIES,
   LOCAL_PASS_KINDS,
   LOCAL_TURN_STATUSES,
   PIECE_BLOCKERS,
   PIECE_STATES,
-  RUN_LIMITS,
   RUN_STATES,
   RUN_WORK_MODES,
-  TERMINAL_RUN_STATES,
   WORKSPACE_STATES,
 } from './constants.js';
 import type { LocalAuthor } from './runtimes/factory-managed/context.js';
@@ -37,31 +35,15 @@ export {
 } from './activity/types.js';
 export type { RawSdkEvent, SdkEventNormalizer } from './activity/normalize.js';
 
-/** Backward-compatible camelCase alias for {@link RUN_LIMITS}. */
-export const runLimits = RUN_LIMITS;
-/** Backward-compatible camelCase alias for {@link RUN_WORK_MODES}. */
-export const workModes = RUN_WORK_MODES;
-export type WorkMode = (typeof workModes)[number];
+export type WorkMode = (typeof RUN_WORK_MODES)[number];
 export type RunSyncMode = 'owned' | 'mirrored';
-/** Backward-compatible camelCase alias for {@link RUN_STATES}. */
-export const runStates = RUN_STATES;
-export type RunState = (typeof runStates)[number];
-/** Backward-compatible camelCase alias for {@link TERMINAL_RUN_STATES}. */
-export const terminalRunStates: readonly RunState[] = TERMINAL_RUN_STATES;
-/** Backward-compatible camelCase alias for {@link PIECE_STATES}. */
-export const pieceStates = PIECE_STATES;
-export type PieceState = (typeof pieceStates)[number];
-/** Backward-compatible camelCase alias for {@link PIECE_BLOCKERS}. */
-export const pieceBlockers = PIECE_BLOCKERS;
-export type PieceBlocker = (typeof pieceBlockers)[number];
+export type RunState = (typeof RUN_STATES)[number];
+export type PieceState = (typeof PIECE_STATES)[number];
+export type PieceBlocker = (typeof PIECE_BLOCKERS)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
-/** Backward-compatible camelCase alias for {@link EFFECT_KINDS}. */
-export const effectKinds = EFFECT_KINDS;
-export type EffectKind = (typeof effectKinds)[number];
+export type EffectKind = (typeof EFFECT_KINDS)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
-/** Backward-compatible camelCase alias for {@link WORKSPACE_STATES}. */
-export const workspaceStates = WORKSPACE_STATES;
-export type WorkspaceState = (typeof workspaceStates)[number];
+export type WorkspaceState = (typeof WORKSPACE_STATES)[number];
 
 export interface WorkspaceRecord {
   runId: string;
@@ -76,15 +58,9 @@ export interface WorkspaceRecord {
   updatedAt: number;
 }
 
-/** Backward-compatible camelCase alias for {@link LOCAL_PASS_KINDS}. */
-export const localPassKinds = LOCAL_PASS_KINDS;
-export type LocalPassKind = (typeof localPassKinds)[number];
-/** Backward-compatible camelCase alias for {@link LOCAL_TURN_STATUSES}. */
-export const localTurnStatuses = LOCAL_TURN_STATUSES;
-export type LocalTurnStatus = (typeof localTurnStatuses)[number];
-/** Backward-compatible camelCase alias for {@link LOCAL_FAILURE_CATEGORIES}. */
-export const localFailureCategories = LOCAL_FAILURE_CATEGORIES;
-export type LocalFailureCategory = (typeof localFailureCategories)[number];
+export type LocalPassKind = (typeof LOCAL_PASS_KINDS)[number];
+export type LocalTurnStatus = (typeof LOCAL_TURN_STATUSES)[number];
+export type LocalFailureCategory = (typeof LOCAL_FAILURE_CATEGORIES)[number];
 
 export interface LocalTurnStatusTransition {
   status: string;

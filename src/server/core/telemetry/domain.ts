@@ -9,10 +9,6 @@ import { logEvent } from './logger.js';
 import { sanitizeAttributes } from './sanitize.js';
 
 export { DOMAIN_OPERATIONS, DOMAIN_TELEMETRY_SCOPE };
-/** Backward-compatible camelCase alias for {@link DOMAIN_TELEMETRY_SCOPE}. */
-export const domainScope = DOMAIN_TELEMETRY_SCOPE;
-/** Backward-compatible camelCase alias for {@link DOMAIN_OPERATIONS}. */
-export const domainOperations = DOMAIN_OPERATIONS;
 
 /** Bounded domain operation name recorded on spans and `factory.domain.*` metrics. */
 export type DomainOperation = (typeof DOMAIN_OPERATIONS)[number];

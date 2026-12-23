@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
+import { RUN_STATES } from './constants.js';
 import { deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
-import { runStates, type PieceBlocker, type PieceRecord, type RevisionRecord, type RunRecord, type RunState } from './types.js';
+import type { PieceBlocker, PieceRecord, RevisionRecord, RunRecord, RunState } from './types.js';
 import { planOf } from './fake-ports.js';
 
 const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord => ({
@@ -33,7 +34,7 @@ const failedReview = piece('p2', { state: 'in_review', prNumber: 61, blocker: 'r
 const uncertainPiece = piece('p3', { state: 'in_review', prNumber: 62, blocker: 'effect_uncertain' });
 
 it('treats only completed, rejected, stopped and failed runs as terminal', () => {
-  expect(runStates.filter(isTerminal)).toEqual(['completed', 'rejected', 'stopped', 'failed']);
+  expect(RUN_STATES.filter(isTerminal)).toEqual(['completed', 'rejected', 'stopped', 'failed']);
 });
 
 it('completes when every piece is merged or closed', () => {

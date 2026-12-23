@@ -15,8 +15,8 @@ import { resolvePhaseAgent } from '../agent-binding.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
-  defaultLocalTurnTimeoutMs,
-  defaultMaxConcurrentLocalSessions,
+  DEFAULT_LOCAL_TURN_TIMEOUT_MS,
+  DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
   fitConsolePayload,
   sanitizeConsoleExtra,
   type LocalClientFactory,
@@ -271,8 +271,8 @@ async function waitFor(predicate: () => boolean, timeoutMs = 3_000): Promise<voi
 
 describe('createLocalSessionSupervisor', () => {
   it('exports default concurrency and timeout constants', () => {
-    expect(defaultMaxConcurrentLocalSessions).toBe(2);
-    expect(defaultLocalTurnTimeoutMs).toBe(1_800_000);
+    expect(DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS).toBe(2);
+    expect(DEFAULT_LOCAL_TURN_TIMEOUT_MS).toBe(1_800_000);
   });
 
   it('runs turns asynchronously, strips child env, logs category-only deduplicated activity, captures SDK costs, cleans up, and wakes the run', async () => {

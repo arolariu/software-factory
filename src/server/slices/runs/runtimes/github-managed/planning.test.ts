@@ -1,9 +1,10 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
+import { RECONCILE_DELAY_MS } from '../../constants.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../store/store.js';
-import { createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
+import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, seedRun } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import { planProblemNote, validatePlanDocuments, type PlanV2 } from '../../instructions/plan-v2.js';
@@ -210,7 +211,7 @@ it('assigns Copilot only once its unassignment is confirmed', async () => {
   await tick();
   expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:1')).toMatchObject({ state: 'uncertain' });
   // Reconciliation confirms it, and the next tick assigns Copilot.
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(ctx())).resolves.toEqual([]);
   await tick();
   expect(ports.calls).toEqual(['github.issue', 'github.unassignCopilot', 'github.issue', 'github.assignCopilot']);
@@ -227,7 +228,7 @@ it("never unassigns Copilot from the run's own assignment", async () => {
   await tick();
   expect(effects.find(run.id, 'assign_copilot', 'assign:plan:1')).toMatchObject({ state: 'uncertain' });
   // Reconciliation confirms it, and later ticks look for Copilot's pull request.
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(ctx())).resolves.toEqual([]);
   await tick();
   clock.now += 30_000;
@@ -663,7 +664,7 @@ it('names the problem at the head in a pending plan fix, and never withdraws one
   expect(planner()).toMatchObject({ pendingTurnId: subject });
 
   // Reconciliation finds the request on the pull request, and the plan is read once its session ends.
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(ctx())).resolves.toEqual([]);
   await work(taskId);
   expect(posted(subject)).toHaveLength(1);

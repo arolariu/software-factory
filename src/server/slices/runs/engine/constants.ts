@@ -1,11 +1,7 @@
 import type { ApiFailure } from '../../../core/http/problems.js';
+import { RUN_STATES } from '../constants.js';
 import { isTerminal } from '../states.js';
-import {
-  runStates,
-  type AccessLostCode,
-  type AgentTaskState,
-  type RunState,
-} from '../types.js';
+import type { AccessLostCode, AgentTaskState, RunState } from '../types.js';
 
 /** Worker polling intervals in milliseconds across active, waiting, auth-blocked, and parked runs. */
 export const POLL_MS = {
@@ -14,9 +10,6 @@ export const POLL_MS = {
   auth: 60_000,
   parked: 60_000,
 } as const;
-
-/** Backward-compatible camelCase alias for {@link POLL_MS}. */
-export const pollMs = POLL_MS;
 
 /** Maximum automatic local-workspace retry attempts (`3`) before holding on `WORKSPACE_ERROR`. */
 export const LOCAL_WORKSPACE_MAX_RETRIES = 3;
@@ -49,7 +42,7 @@ export const EVENT_PURGE_INTERVAL_MS = 3_600_000;
 export const STEPPED_DOWN_ABORT = Symbol('run_stepped_down');
 
 /** All non-terminal run states. */
-export const LIVE_RUN_STATES: readonly RunState[] = runStates.filter((state) => !isTerminal(state));
+export const LIVE_RUN_STATES: readonly RunState[] = RUN_STATES.filter((state) => !isTerminal(state));
 
 /** Non-terminal states that can be held on owner attention/auth/recovery (excludes `stopping`). */
 export const BLOCKABLE_RUN_STATES: readonly RunState[] = LIVE_RUN_STATES.filter(

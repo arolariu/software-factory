@@ -11,6 +11,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { createFactoryInstanceStore } from '../settings/instance.js';
 import type { TeamRunSettings } from '../settings/types.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
+import { RECONCILE_DELAY_MS } from './constants.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
 import {
@@ -21,8 +22,7 @@ import {
   type PutMetadataBatchInput,
 } from '../artifacts/module.js';
 import type { RunConnection } from './capabilities.js';
-import { reconcileDelayMs } from './effects-runner.js';
-import { pollMs } from './engine/engine.js';
+import { POLL_MS } from './engine/engine.js';
 import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from './fake-ports.js';
 import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions/supervisor.js';
@@ -220,7 +220,7 @@ async function awaitingApproval(world: ReturnType<typeof fixture>) {
   if (!launched) throw new Error('The local planner did not start.');
   const store = createRunStore(db, () => clock.now);
   store.updateLocalTurn(launched.sessionRowId, { status: 'completed', endedAt: clock.now });
-  clock.now += pollMs.active;
+  clock.now += POLL_MS.active;
   await runs.runNext();
   return runId;
 }
@@ -421,7 +421,7 @@ it('holds active runs while team runs are off for them, and resumes them once th
   expect(enqueued).toEqual([]);
 
   state.settings = offered;
-  clock.now += pollMs.parked;
+  clock.now += POLL_MS.parked;
   await runs.runNext();
   expect((await runs.port.detail(alice, factory)).run.state).toBe('planning');
   expect(enqueued).toHaveLength(1);
@@ -522,7 +522,7 @@ it('re-implements a failed factory-managed piece with retry guidance on the next
   const store = createRunStore(db, () => clock.now);
   store.updatePiece(runId, 'p1', { state: 'implementing', blocker: 'implementer_failed' });
   await runs.port.act(alice, runId, { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1', guidance: 'Add unit tests' });
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await runs.runNext();
   const [piece] = (await runs.port.detail(alice, runId)).pieces;
   expect(piece).toMatchObject({ id: 'p1', state: 'implementing', blocker: null });
@@ -1098,7 +1098,7 @@ it('records owner device on start, publishes urgent milestones, skips no-op tick
 
   // Subsequent no-op poll tick while waiting for Copilot PR -> enqueues NOTHING!
   enqueued.length = 0;
-  clock.now += pollMs.active;
+  clock.now += POLL_MS.active;
   await runs.runNext();
   expect(enqueued).toEqual([]);
 
@@ -1110,13 +1110,13 @@ it('records owner device on start, publishes urgent milestones, skips no-op tick
       'docs/plans/issue-42/adr.md': adrMarkdown,
     },
   });
-  clock.now += pollMs.active;
+  clock.now += POLL_MS.active;
   await runs.runNext(); // links task + PR (state still planning while task is in_progress)
   expect(store.run(runId)?.state).toBe('planning');
 
   enqueued.length = 0;
   ports.copilot.task(plannerTaskId, 'completed');
-  clock.now += pollMs.active;
+  clock.now += POLL_MS.active;
   await runs.runNext();
   expect(enqueued).toEqual([expect.objectContaining({ runId, urgent: true })]);
   expect(store.run(runId)?.state).toBe('awaiting_approval');

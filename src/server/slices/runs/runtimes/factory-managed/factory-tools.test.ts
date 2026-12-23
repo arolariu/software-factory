@@ -2,10 +2,11 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { LOCAL_PASS_KINDS } from '../../constants.js';
 import { planV2Example } from '../../instructions/plan-v2.js';
 import { verdictV2Example } from '../../instructions/verdict-v2.js';
 import { documentPaths, reviewPath } from '../github-managed/documents.js';
-import { localPassKinds, type LocalPassKind } from '../../types.js';
+import type { LocalPassKind } from '../../types.js';
 import type { SupervisorEventKind } from './sessions/types.js';
 import {
   createLocalFactoryTools,
@@ -217,7 +218,7 @@ describe('createLocalFactoryTools', () => {
       review_piece: 'reviewer',
       resolve_conflicts: 'merger',
     };
-    for (const passKind of localPassKinds) {
+    for (const passKind of LOCAL_PASS_KINDS) {
       expect(factoryToolRoleForPass(passKind)).toBe(expectedPassRoles[passKind]);
     }
   });

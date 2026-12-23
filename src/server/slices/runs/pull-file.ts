@@ -9,8 +9,6 @@ import type { PullFile, PullInfo } from './types.js';
 
 type Evidence = RunPullFileDto['source'];
 const maxBytes = MAX_PULL_FILE_PREVIEW_BYTES;
-/** Backward-compatible camelCase alias for {@link MAX_LIVE_PULL_FILES}. */
-export const maxLiveFiles = MAX_LIVE_PULL_FILES;
 
 /** Computes the opaque SHA-256 snapshot digest binding a PR's `baseRef` and `baseSha`. */
 export function baseSnapshotFor(pull: PullInfo): string {
@@ -22,9 +20,9 @@ export function fileIdFor(pull: PullInfo, file: PullFile): string {
   return sha256Hex(JSON.stringify([pull.number, pull.baseRef, pull.baseSha, pull.headSha, file.path, file.previousPath]));
 }
 
-/** Resolves a verified pull-request file entry by `fileId` within the first `maxLiveFiles` items. */
+/** Resolves a verified pull-request file entry by `fileId` within the first `MAX_LIVE_PULL_FILES` items. */
 export function reviewedFile<T extends PullFile>(pull: PullInfo, files: readonly T[], fileId: string): T {
-  const page = files.slice(0, maxLiveFiles);
+  const page = files.slice(0, MAX_LIVE_PULL_FILES);
   const file = page.find((entry) => fileIdFor(pull, entry) === fileId);
   if (!file || !isSafeRepoRelativePath(file.path) || file.path.split('/').includes('') ||
       page.some((other) => other !== file && other.path === file.path)) throw new ApiFailure('NOT_FOUND');

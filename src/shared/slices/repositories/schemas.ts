@@ -122,6 +122,3 @@ export type OperationAcceptedDto = Static<typeof OperationAcceptedResponse>;
 
 /** Static wire type for `GET /api/operations/:id` responses. */
 export type OperationDto = Static<typeof OperationResponse>;
-
-/** Alias preserving legacy `OperationView` naming across callers. */
-export type OperationView = OperationDto;

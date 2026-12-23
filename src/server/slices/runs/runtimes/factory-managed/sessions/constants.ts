@@ -2,38 +2,24 @@ import { MAX_CONSOLE_INLINE_CHARS } from '../../../../../core/security/activity-
 
 /** Default maximum concurrent factory-managed local Copilot SDK sessions (`2`). */
 export const DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS = 2;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS}. */
-export const defaultMaxConcurrentLocalSessions = DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS;
 
 /** Default overall wall-clock timeout (`30` minutes) for a single local session turn. */
 export const DEFAULT_LOCAL_TURN_TIMEOUT_MS = 1_800_000;
-/** Backward-compatible camelCase alias for {@link DEFAULT_LOCAL_TURN_TIMEOUT_MS}. */
-export const defaultLocalTurnTimeoutMs = DEFAULT_LOCAL_TURN_TIMEOUT_MS;
 
 /** Default inactivity stall timeout (`5` minutes) for a running local session turn. */
 export const DEFAULT_LOCAL_STALL_TIMEOUT_MS = 300_000;
-/** Backward-compatible camelCase alias for {@link DEFAULT_LOCAL_STALL_TIMEOUT_MS}. */
-export const defaultLocalStallTimeoutMs = DEFAULT_LOCAL_STALL_TIMEOUT_MS;
 
 /** Default maximum transient startup/transport retries per local session turn (`2`). */
 export const DEFAULT_MAX_TRANSIENT_RETRIES = 2;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_TRANSIENT_RETRIES}. */
-export const defaultMaxTransientRetries = DEFAULT_MAX_TRANSIENT_RETRIES;
 
 /** Default exponential backoff delays (`[5_000, 15_000]` ms) between transient retries. */
 export const DEFAULT_RETRY_BACKOFF_MS: readonly number[] = [5_000, 15_000];
-/** Backward-compatible camelCase alias for {@link DEFAULT_RETRY_BACKOFF_MS}. */
-export const defaultRetryBackoffMs = DEFAULT_RETRY_BACKOFF_MS;
 
 /** Default consecutive tool-failure circuit-breaker threshold (`5`). */
 export const DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES = 5;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES}. */
-export const defaultMaxConsecutiveToolFailures = DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES;
 
 /** Default consecutive permission-denial circuit-breaker threshold (`5`). */
 export const DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS = 5;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS}. */
-export const defaultMaxConsecutivePermissionDenials = DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS;
 
 /** Bounded teardown timeout (`5` seconds) when disconnecting or force-stopping an SDK client. */
 export const CLEANUP_TIMEOUT_MS = 5_000;

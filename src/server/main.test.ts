@@ -7,7 +7,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runCli, startServer, verifyContainerData } from './main.js';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { openDatabase } from './core/persistence/open.js';
-import { migrate, migrations, schemaVersion } from './core/persistence/migrations.js';
+import { migrate, migrations, SCHEMA_VERSION } from './core/persistence/migrations.js';
 import { openMigratedFileTestDb } from './core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from './slices/identity/credentials.js';
 import { createRegistry } from './slices/identity/github-hosts.js';
@@ -56,7 +56,7 @@ it('migrates before listening and releases the database on shutdown', async () =
   await expect(fetch(`${server.address}/healthz`)).rejects.toThrow();
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
   try {
-    expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
+    expect(db.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
   } finally {
     db.close();
   }
@@ -73,7 +73,7 @@ it('rejects an invalid port, a file data location, and an ephemeral container lo
 
 it('refuses a version marker with a missing schema before binding a port', async () => {
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  db.pragma(`user_version = ${schemaVersion}`);
+  db.pragma(`user_version = ${SCHEMA_VERSION}`);
   db.close();
   await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('required schema objects');
 });
@@ -157,7 +157,7 @@ it.each(['missing', 'zero-byte', 'same-key replacement'])('refuses a %s hosted v
   }
   const upgraded = openDatabase(appPath);
   try {
-    expect(upgraded.pragma('user_version', { simple: true })).toBe(schemaVersion);
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
     expect(upgraded.prepare('SELECT vault_ref FROM mcp_server_secrets').pluck().all()).toEqual([ref]);
     expect(upgraded.prepare('SELECT 1 FROM identity_retired_credentials').get()).toBeUndefined();
   } finally { upgraded.close(); }
@@ -185,7 +185,7 @@ it.each(['missing', 'unreadable'])('reports v53 cleanup recovery when the hosted
   expect(existsSync(keyPath)).toBe(failure === 'unreadable');
   const upgraded = openDatabase(appPath);
   try {
-    expect(upgraded.pragma('user_version', { simple: true })).toBe(schemaVersion);
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
     expect(upgraded.prepare('SELECT credential_ref FROM identity_retired_credentials').pluck().all()).toEqual([retired]);
   } finally { upgraded.close(); }
   const retained = openCredentialVault(vaultPath, nativeKey(), true);
@@ -219,7 +219,7 @@ it.each(['missing', 'empty', 'unmarked', 'wrong key', 'same key', 'same key host
   await expect(startServer(options).then((server) => server.close())).rejects.toThrow(/vault|credential/i);
   const upgraded = openDatabase(appPath);
   try {
-    expect(upgraded.pragma('user_version', { simple: true })).toBe(schemaVersion);
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
     expect(upgraded.prepare('SELECT credential_ref FROM identity_retired_credentials').pluck().all()).toEqual([retired]);
   } finally { upgraded.close(); }
   if (failure === 'missing') expect(existsSync(vaultPath)).toBe(false);
@@ -259,7 +259,7 @@ it('fails startup on interrupted v53 vault cleanup and retries before serving ev
   await expect(failed).rejects.not.toHaveProperty('cause.message', 'private cleanup detail');
   const upgraded = openDatabase(appPath);
   try {
-    expect(upgraded.pragma('user_version', { simple: true })).toBe(schemaVersion);
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(SCHEMA_VERSION);
     expect(upgraded.prepare('SELECT credential_ref FROM identity_retired_credentials').pluck().all()).toEqual([retired]);
   } finally { upgraded.close(); }
   const recovered = openDatabase(vaultPath);
@@ -599,7 +599,7 @@ it('backs up both factory.sqlite and credentials.sqlite before applying pending 
 
   const backups = readdirSync(join(dataDir, 'backups'));
   expect(backups).toHaveLength(1);
-  expect(backups[0]).toMatch(new RegExp(`^pre-migration-v12-to-v${schemaVersion}-`));
+  expect(backups[0]).toMatch(new RegExp(`^pre-migration-v12-to-v${SCHEMA_VERSION}-`));
   const backupDir = join(dataDir, 'backups', backups[0]!);
   expect(existsSync(join(backupDir, 'factory.sqlite'))).toBe(true);
   expect(existsSync(join(backupDir, 'credentials.sqlite'))).toBe(true);

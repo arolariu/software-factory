@@ -1,18 +1,23 @@
-import {
-  analyticsTimeWindowSpecs, type AnalyticsTimeRange,
-} from '../../../shared/slices/insights/analytics.js';
-import { DAY_MS, HOUR_MS } from '../../../shared/slices/insights/constants.js';
+import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
+import { ANALYTICS_TIME_WINDOW_SPECS, DAY_MS, HOUR_MS } from '../../../shared/slices/insights/constants.js';
 import type {
   RunsOverviewDto,
   RunsOverviewQueryDto,
 } from '../../../shared/slices/runs/schemas.js';
-import { VISUAL_EVIDENCE_ATTENTION_CODE } from './constants.js';
+import { RUN_LIMITS, VISUAL_EVIDENCE_ATTENTION_CODE } from './constants.js';
 import { pieceNotes } from './piece-context.js';
 import { verifiedSessionUrl } from './session-url.js';
 import { isTerminal, runActions } from './states.js';
-import {
-  runLimits, type ActivityRecord, type AgentTaskState, type PieceRecord, type RevisionRecord, type RoundRecord,
-  type ConflictStageRecord, type RunRecord, type SessionRecord, type RunCostCheckpoint,
+import type {
+  ActivityRecord,
+  AgentTaskState,
+  PieceRecord,
+  RevisionRecord,
+  RoundRecord,
+  ConflictStageRecord,
+  RunRecord,
+  SessionRecord,
+  RunCostCheckpoint,
 } from './types.js';
 import { durableUsage } from './usage.js';
 
@@ -95,8 +100,8 @@ function buildBuckets(spec: RangeSpec, now: number) {
 /** Resolves a `RunsOverviewQueryDto` into its canonical time range and bucket specification. */
 export function resolveTimeRange(query: RunsOverviewQueryDto): { range: TimeRange; spec: RangeSpec } {
   const candidate = query.range as TimeRange | undefined;
-  const range: TimeRange = candidate && candidate in analyticsTimeWindowSpecs ? candidate : (query.days === '30' ? '30d' : '7d');
-  return { range, spec: analyticsTimeWindowSpecs[range] };
+  const range: TimeRange = candidate && candidate in ANALYTICS_TIME_WINDOW_SPECS ? candidate : (query.days === '30' ? '30d' : '7d');
+  return { range, spec: ANALYTICS_TIME_WINDOW_SPECS[range] };
 }
 
 /** Derives the summary pull-request status (`draft`, `ready`, `merged`, `closed`) for a run card. */
@@ -472,12 +477,12 @@ export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
       blocker: piece.blocker,
       checks: piece.checks,
       checkCounts: passed === null || total === null ? null : { passed, total },
-      round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
+      round: Math.min(RUN_LIMITS.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
       openFindings: piece.openFindings,
     };
   });
   const hasFailedChecks = pieceViews.some((piece) => piece.checks === 'failed');
-  const usedAllReviewRounds = pieces.some((piece) => piece.roundsUsed >= runLimits.maxReviewRounds);
+  const usedAllReviewRounds = pieces.some((piece) => piece.roundsUsed >= RUN_LIMITS.maxReviewRounds);
   const liveSessions = sessions.filter(({ active, providerState }) =>
     active && providerState !== null && liveStates.has(providerState)).length;
   return {
@@ -528,7 +533,7 @@ function median(values: readonly number[]): number | null {
 }
 
 export function periodStart(range: TimeRange, now: number): number {
-  const spec = analyticsTimeWindowSpecs[range];
+  const spec = ANALYTICS_TIME_WINDOW_SPECS[range];
   return buildBuckets(spec, now)[0]?.start ?? now - spec.windowMs;
 }
 
@@ -565,7 +570,7 @@ export function summarizeControlRoom(
   now: number,
 ): ControlRoomSummary {
   const range: TimeRange = typeof rangeOrDays === 'number' ? (rangeOrDays === 30 ? '30d' : '7d') : rangeOrDays;
-  const spec = analyticsTimeWindowSpecs[range];
+  const spec = ANALYTICS_TIME_WINDOW_SPECS[range];
   const buckets = buildBuckets(spec, now);
   const cutoff = buckets[0]?.start ?? (now - spec.windowMs);
 

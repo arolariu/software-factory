@@ -814,11 +814,11 @@ it('wraps long paths in plan feedback at 320 px without changing copyable whites
   expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
 });
 
-it('ignores unrelated fragments but follows run tabs and anchors after a legacy startup link', async () => {
+it('opens Overview for a tab query, ignores unrelated fragments and follows run tabs and anchors', async () => {
   history.replaceState(null, '', '/runs/run-43?tab=plan');
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
   instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
-  await expect.element(page.getByRole('tab', { name: 'Plan', selected: true })).toBeVisible();
+  await expect.element(page.getByRole('tab', { name: 'Overview', selected: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Files' }).click();
   const follow = async (hash: string, tab: string) => {
     history.replaceState(history.state, '', hash);

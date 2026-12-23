@@ -1,11 +1,15 @@
-import { VISUAL_EVIDENCE_ATTENTION_CODE, VISUAL_EVIDENCE_PREFIX } from './constants.js';
-import {
-  runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
-  type RunState, type SessionRecord,
+import { RUN_LIMITS, TERMINAL_RUN_STATES, VISUAL_EVIDENCE_ATTENTION_CODE, VISUAL_EVIDENCE_PREFIX } from './constants.js';
+import type {
+  PieceBlocker,
+  PieceRecord,
+  PieceState,
+  RevisionRecord,
+  RunRecord,
+  RunState,
+  SessionRecord,
 } from './types.js';
 
 export type Availability = { available: true } | { available: false; reasonCode: string };
-export { VISUAL_EVIDENCE_PREFIX as visualEvidencePrefix };
 /** Builds the visual-evidence mention subject prefix for `pullNumber`. */
 export const visualEvidenceSubjectPrefix = (pullNumber: number) => `${VISUAL_EVIDENCE_PREFIX}${pullNumber}:`;
 /** Returns `true` when `session` is an active visual-evidence resolver session. */
@@ -17,7 +21,7 @@ export function isVisualEvidenceSession(
       || (session.pendingTurnId?.startsWith(VISUAL_EVIDENCE_PREFIX) ?? false));
 }
 
-const terminal = new Set<RunState>(terminalRunStates);
+const terminal = new Set<RunState>(TERMINAL_RUN_STATES);
 const progressing = new Set<PieceState>(['pending', 'filed', 'implementing', 'in_review', 'revising']);
 const planningAttention = new Set<string | null>([
   'PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING', 'PLAN_UNCHANGED',
@@ -88,7 +92,7 @@ export function runActions(input: {
     && !workspacePlanning;
   return {
     approve: availability(ended, mirrored, awaiting),
-    requestChanges: availability(ended, mirrored, awaiting, check(latestRevision < runLimits.maxPlanRevisions, 'REVISION_LIMIT')),
+    requestChanges: availability(ended, mirrored, awaiting, check(latestRevision < RUN_LIMITS.maxPlanRevisions, 'REVISION_LIMIT')),
     reject: availability(ended, mirrored, awaiting),
     retryPlanning: availability(halted, mirrored, check(
       run.state === 'needs_attention' && (planningAttention.has(run.attentionCode) || transferredPlanning || workspacePlanning),

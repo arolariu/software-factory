@@ -20,7 +20,7 @@ import {
   SUPPORTED_CONTAINER_FILESYSTEMS,
 } from './core/constants.js';
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
-import { hasCurrentSchema, isBlockedUpgrade, migrate, schemaVersion } from './core/persistence/migrations.js';
+import { hasCurrentSchema, isBlockedUpgrade, migrate, SCHEMA_VERSION } from './core/persistence/migrations.js';
 import { openDatabase } from './core/persistence/open.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
 import { logEvent } from './core/telemetry/logger.js';
@@ -225,12 +225,12 @@ export async function startServer(options: StartupOptions) {
       const opened = openDatabase(join(dataDir, 'factory.sqlite'));
       db = opened;
       const currentVersion = db.pragma('user_version', { simple: true }) as number;
-      if (currentVersion > 0 && currentVersion < schemaVersion) {
+      if (currentVersion > 0 && currentVersion < SCHEMA_VERSION) {
         await withSpan('db.pre_migration_backup', {
           'db.system': 'sqlite',
           'db.operation': 'backup',
         }, async () => {
-          const backupDir = join(dataDir, 'backups', `pre-migration-v${currentVersion}-to-v${schemaVersion}-${Date.now()}`);
+          const backupDir = join(dataDir, 'backups', `pre-migration-v${currentVersion}-to-v${SCHEMA_VERSION}-${Date.now()}`);
           mkdirSync(backupDir, { recursive: true, mode: 0o700 });
           await opened.backup(join(backupDir, 'factory.sqlite'));
           const vaultFile = join(dataDir, 'credentials.sqlite');

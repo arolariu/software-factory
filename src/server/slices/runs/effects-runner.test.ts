@@ -2,9 +2,10 @@ import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
+import { RECONCILE_DELAY_MS } from './constants.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
-import { copilotReviewSubject, createEffectsRunner, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
+import { copilotReviewSubject, createEffectsRunner, describeEffect, RunStopping } from './effects-runner.js';
 import { createFakePorts, seedRun, type FakePull, planOf } from './fake-ports.js';
 import { createGitHubPort } from './github/github-port.js';
 import { createGitHubRest } from '../../core/provider/github-rest.js';
@@ -52,7 +53,7 @@ function fixture(mode: WorkMode = 'factory_managed') {
     await expect(runner.perform(ctx, input, act)).resolves.toMatchObject({ status: 'uncertain' });
   }
   async function settleLater() {
-    clock.now += reconcileDelayMs;
+    clock.now += RECONCILE_DELAY_MS;
     await expect(runner.settle(ctx)).resolves.toEqual([]);
   }
   // Files the plan's pieces as issues #43 and #44.
@@ -245,7 +246,7 @@ it('leaves a lookup that the worker aborted to the engine', async () => {
   const { ctx, runner, ports, clock, find, postComment } = fixture();
   ports.fault('github.createComment', 'lose');
   await runner.perform(ctx, commentInput, postComment);
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   const worker = new AbortController();
   ports.state.signal = worker.signal;
   ports.fault('github.findCommentByMarker', 'hang');
@@ -284,7 +285,7 @@ it("reconciles a GitHub-managed comment by its marker on the run's pull request"
   await uncertain('github.createComment', true, input, act);
   const lookup = vi.spyOn(ports.github, 'findCommentByMarker');
 
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(pulled)).resolves.toEqual([]);
   expect(lookup).toHaveBeenCalledExactlyOnceWith(50, marker(run.id, input.subject), 700_000);
   expect(find('post_comment', input.subject)).toMatchObject({ state: 'confirmed', providerRef: '9001' });
@@ -309,7 +310,7 @@ it('reconciles one native Copilot review request by pull request and head SHA', 
 
   ports.fault('github.requestCopilotReview', 'lose');
   await expect(runner.perform(pulled, input, act)).resolves.toMatchObject({ status: 'uncertain' });
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(pulled)).resolves.toEqual([]);
   expect(find('request_copilot_review', subject)).toMatchObject({
     state: 'confirmed', providerRef: 'RR_fake_1', attempts: 1,
@@ -331,7 +332,7 @@ it('releases an uncertain native review request when no review exists for its he
     const requested = await ports.github.requestCopilotReview({ pullNumber: 50 });
     throw new Error(`Unexpected ${requested.status}`);
   });
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(ctx)).resolves.toEqual([]);
   expect(find('request_copilot_review', subject)).toMatchObject({ state: 'reserved', attempts: 1, providerRef: null });
 });
@@ -381,7 +382,7 @@ it('leaves an uncertain comment unresolved until a complete search of the commen
   const github = createGitHubPort({ rest: createGitHubRest({ token: 'ghu_search', fetcher }), owner: 'org', name: 'repo', repoId: '7' });
   const searching = { ...ctx, ports: { ...ports, github } };
 
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(searching)).resolves.toEqual([expect.objectContaining({ subject: 'comment:plan', state: 'uncertain' })]);
   expect(find('post_comment', 'comment:plan')).toMatchObject({ state: 'uncertain', attempts: 1 });
   expect(fetcher).toHaveBeenCalledTimes(10);
@@ -407,7 +408,7 @@ it('reports unknown when the lookup fails', async () => {
   effects.begin(orphan.id);
   effects.uncertain(orphan.id, 'PROVIDER_ERROR');
 
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   ports.fault('github.findCommentByMarker', 'refuse', 'TEMPORARILY_UNAVAILABLE');
   await expect(runner.settle(ctx)).resolves.toEqual([
     expect.objectContaining({ subject: 'comment:decision:1', state: 'uncertain' }), expect.objectContaining({ id: orphan.id }),
@@ -421,7 +422,7 @@ it('keeps an effect uncertain while its lookup is rate limited or its grants no 
   const { ctx, runner, ports, clock, find, postComment } = fixture();
   ports.fault('github.createComment', 'lose');
   await runner.perform(ctx, commentInput, postComment);
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   ports.fault('github.findCommentByMarker', 'rate_limit');
   await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 5 });
   ports.fault('github.findCommentByMarker', 'reauth');
@@ -450,7 +451,7 @@ it("clears a piece's effect_uncertain blocker once none of its effects is unreso
   store.updatePiece(run.id, 'p2', { blocker: 'reviewer_failed' });
 
   // p1's second effect is confirmed, but its first stays unknown, so p1 stays blocked; p2 keeps its other blocker.
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
   await expect(runner.settle(ctx)).resolves.toEqual([expect.objectContaining({ subject: 'assign:p1:1' })]);
   expect([find('assign_copilot', 'assign:p1:2')?.state, find('assign_copilot', 'assign:p2:1')?.state]).toEqual(['confirmed', 'confirmed']);
@@ -609,12 +610,12 @@ it('handles malformed, pending-without-ref, skipped, and run-wide expired Copilo
     .mockResolvedValueOnce({ status: 'retry', reason: 'RATE_LIMITED', retryAfter: 10 })
     .mockResolvedValueOnce({ status: 'skipped', reason: 'UNAVAILABLE' });
 
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(ctx)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
   expect(observeSpy).toHaveBeenCalledTimes(2);
   expect(find('request_copilot_review', pendingSubject)).toMatchObject({ state: 'confirmed', providerRef: 'pending' });
 
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   const remaining = await runner.settle(ctx);
   expect(remaining.map((row) => row.subject)).toEqual(['bad:0:', skippedSubject]);
   clock.now += 1_800_000;
@@ -805,7 +806,7 @@ it('rejects perform() and settle() with RunStopping without reserving or dispatc
   // 3. Stepping down mid-settle lookup throws RunStopping and does not mutate the mirrored run
   const f3 = fixture();
   await f3.uncertain('github.createComment', true, commentInput, f3.postComment);
-  f3.clock.now += reconcileDelayMs;
+  f3.clock.now += RECONCILE_DELAY_MS;
   vi.spyOn(f3.ports.github, 'findCommentByMarker').mockImplementationOnce(async () => {
     f3.store.hydrateMirroredRun({
       run: { ...f3.run, ownershipEpoch: f3.run.ownershipEpoch + 1, ownerDeviceId: 'other-device', ownerDeviceName: 'Other' },

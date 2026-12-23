@@ -163,9 +163,6 @@ export const migrations: readonly Migration[] = [
 /** Current SQLite `user_version` schema revision. */
 export const SCHEMA_VERSION = migrations.length;
 
-/** Backward-compatible camelCase alias for {@link SCHEMA_VERSION}. */
-export const schemaVersion = SCHEMA_VERSION;
-
 /** Distinguish the named upgrade guards from unrelated SQLite constraint failures. */
 export function isBlockedUpgrade(error: unknown): boolean {
   return error instanceof SQLite.SqliteError && error.code === 'SQLITE_CONSTRAINT_CHECK'

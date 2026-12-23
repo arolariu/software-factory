@@ -1,6 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../../../shared/core/schemas.js';
+import { RUN_LIMITS } from '../../constants.js';
 import {
   renderInstruction,
   type InstructionBlueprint,
@@ -24,7 +25,6 @@ import {
   type ValidationDiagnostic,
 } from '../../instructions/primitives.js';
 import { verdictV2Example, verdictV2Limits } from '../../instructions/verdict-v2.js';
-import { runLimits } from '../../types.js';
 import { documentPaths } from './documents.js';
 
 const bareMention = /@(?!\u200b)/;
@@ -260,7 +260,7 @@ const implementPieceSpecSchema = strictObject({
   piecePosition: piecePositionSchema,
   pieceProgress: Type.Array(pieceProgressItemSchema, {
     minItems: 1,
-    maxItems: runLimits.maxPieces,
+    maxItems: RUN_LIMITS.maxPieces,
   }),
   retryGuidance: optionalTextSchema,
   customInstructions: optionalTextSchema,
@@ -283,7 +283,7 @@ const reviewPieceSpecSchema = strictObject({
   piecePosition: piecePositionSchema,
   pieceProgress: Type.Array(pieceProgressItemSchema, {
     minItems: 1,
-    maxItems: runLimits.maxPieces,
+    maxItems: RUN_LIMITS.maxPieces,
   }),
   customInstructions: optionalTextSchema,
 });

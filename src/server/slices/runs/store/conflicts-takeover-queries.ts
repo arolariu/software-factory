@@ -1,8 +1,7 @@
 import { ApiFailure } from '../../../core/http/problems.js';
 import { buildLifecycleActivityEvent } from '../activity/lifecycle.js';
-import {
-  terminalRunStates, type ConflictAttemptRecord, type ConflictStageRecord, type PieceRecord, type RunRecord, type RunState,
-} from '../types.js';
+import { isTerminal } from '../states.js';
+import type { ConflictAttemptRecord, ConflictStageRecord, PieceRecord, RunRecord, RunState } from '../types.js';
 import { MAX_ACTIVITY_LABEL_CHARS, RESUMABLE_RUN_STATES } from './constants.js';
 import {
   clip, stateLabel, toConflictAttempt, toConflictStage, type ClaimTakeoverPatch, type ConflictAttemptPatch,
@@ -344,7 +343,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
         ),
       );
     }
-    if (terminalRunStates.includes(run.state)) {
+    if (isTerminal(run.state)) {
       const marked = markActivityFinalizedStmt.run(run.updatedAt, run.id).changes === 1;
       if (marked) afterCommit(() => ctx.getActivityBus()?.notifyFinalized(run.id, run.state));
     }

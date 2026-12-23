@@ -11,7 +11,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from 'vite
 import { ATTACHMENT_MAX_BYTES } from '../../../shared/slices/artifacts/attachments.js';
 import type { ArtifactBranchStatus } from '../../../shared/slices/artifacts/schemas.js';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
-import { costBuckets } from '../../../shared/slices/insights/analytics.js';
+import { COST_BUCKETS } from '../../../shared/slices/insights/constants.js';
 import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
 import type { DraftIssueDto, DraftIssueFieldDto } from '../../../shared/slices/issues/schemas.js';
 import type { OperationDto } from '../../../shared/slices/repositories/schemas.js';
@@ -48,7 +48,7 @@ it('validates and authorizes Insights reads', async () => {
     totals: { runs: 0, measuredRuns: 0, sessions: 0, credits: null, averageCreditsPerRun: null,
       premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 },
     models: [], stages: [], modelStages: [],
-    costBuckets: costBuckets.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })),
+    costBuckets: COST_BUCKETS.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })),
   })) as unknown as InsightsRoutesPort['insights'];
   const insightsRuns = vi.fn((): InsightsRunsDto => ({ items: [], nextCursor: null }));
   const serverApp = await server({ ...fixtures(), runs: runFixtures(), insights: { insights, insightsRuns } });

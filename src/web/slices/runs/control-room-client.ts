@@ -1,8 +1,8 @@
 import { context, type Context } from '@opentelemetry/api';
+import { ANALYTICS_TIME_WINDOWS } from '../../../shared/slices/insights/constants.js';
 import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import {
   analyticsTimeWindowLabel,
-  analyticsTimeWindows,
 } from '../../../shared/slices/insights/analytics.js';
 import { readPortal } from '../../shell/http/client.js';
 import type { Read } from '../../shell/http/pending.js';
@@ -46,12 +46,12 @@ export function mirroredDeviceLabel(ownership: RunOwnership | undefined): string
 }
 
 /** Ordered time-range options shared across Overview, Runs, and Insights. */
-export const timeRanges: readonly { id: TimeRange; label: string }[] = analyticsTimeWindows;
+export const timeRanges: readonly { id: TimeRange; label: string }[] = ANALYTICS_TIME_WINDOWS;
 
 /** Returns the human-readable label for `range`. */
 export function timeRangeLabel(range: TimeRange): string {
   return (
-    analyticsTimeWindows.find((window) => window.id === range)?.label ??
+    ANALYTICS_TIME_WINDOWS.find((window) => window.id === range)?.label ??
     analyticsTimeWindowLabel('7d')
   );
 }

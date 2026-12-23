@@ -1,15 +1,24 @@
 import { createHash } from 'node:crypto';
+import { COPILOT_REVIEW_WAIT_MS, RUN_LIMITS } from '../../constants.js';
 import { currentPiece, holdIncompatiblePlan, pieceInstructionContext, pieceNotes } from '../../piece-context.js';
 import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../store/store.js';
-import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../../effects-runner.js';
+import { copilotReviewSubject, proceed } from '../../effects-runner.js';
 import { decisionComment } from '../../instructions/shared-instructions.js';
 import type { Phase, PhaseContext } from '../../phase.js';
 import { gates, readChecks, type Checks } from '../../pull-checks.js';
 import { nextReviewStep, normalizeFailingChecks } from '../../review-policy.js';
-import {
-  runLimits, type CopilotReviewFeedback, type PieceBlocker, type PieceRecord, type PullInfo, type PullRef, type RevisionRecord,
-  type RoundRecord, type RunRecord, type SessionRecord, type Verdict,
+import type {
+  CopilotReviewFeedback,
+  PieceBlocker,
+  PieceRecord,
+  PullInfo,
+  PullRef,
+  RevisionRecord,
+  RoundRecord,
+  RunRecord,
+  SessionRecord,
+  Verdict,
 } from '../../types.js';
 import { progressOf, type Progress } from './copilot-sessions.js';
 import { classifyChanges, previousReviewPath, readVerdict, reviewPath } from './documents.js';
@@ -188,7 +197,7 @@ async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullIn
     ...(prev !== null && { previousReviewPath: prev }),
     round: attempt,
     fixRoundsUsed: piece.roundsUsed,
-    maxFixRounds: runLimits.maxReviewRounds,
+    maxFixRounds: RUN_LIMITS.maxReviewRounds,
     keepDraft: pull.draft,
     visualEvidence: ctx.visualEvidenceEnabled !== false,
     piece: context.piece,
@@ -221,7 +230,7 @@ async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullIn
 // With none left, the piece is ready with a note, its findings unknown, and this round doesn't count.
 function useUpRound(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, row: SessionRecord, pull: PullInfo): void {
   const { run, store } = ctx;
-  const left = piece.roundsUsed < runLimits.maxReviewRounds;
+  const left = piece.roundsUsed < RUN_LIMITS.maxReviewRounds;
   store.atomic(() => {
     retire(ctx, row);
     recordHead(ctx, pull);
@@ -461,7 +470,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
   if (stored.apiReviewStatus === 'skipped' ||
     (stored.apiReviewStatus === 'completed' && stored.apiReviewFindingCount === 0)) return false;
   const startedAt = stored.apiReviewRequestedAt ?? ctx.now();
-  if (stored.apiReviewStatus !== 'completed' && ctx.now() - startedAt >= copilotReviewWaitMs) {
+  if (stored.apiReviewStatus !== 'completed' && ctx.now() - startedAt >= COPILOT_REVIEW_WAIT_MS) {
     return skipApiReview(ctx, piece, stored, 'TIMEOUT');
   }
   const subject = copilotReviewSubject(pull.number, headSha);
@@ -474,7 +483,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
     throw new ApiFailure('RATE_LIMITED', result.retryAfter);
   });
   if (requested.status === 'deferred') {
-    const deadline = startedAt + copilotReviewWaitMs;
+    const deadline = startedAt + COPILOT_REVIEW_WAIT_MS;
     store.schedule(run.id, Math.min(ctx.now() + requested.retryAfter * 1_000, deadline));
     return true;
   }
@@ -497,20 +506,20 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
     });
   } catch (error) {
     if (!(error instanceof ApiFailure) || error.code !== 'RATE_LIMITED') throw error;
-    if (ctx.now() - startedAt >= copilotReviewWaitMs) {
+    if (ctx.now() - startedAt >= COPILOT_REVIEW_WAIT_MS) {
       return skipApiReview(ctx, piece, stored, 'TIMEOUT');
     }
-    const deadline = startedAt + copilotReviewWaitMs;
+    const deadline = startedAt + COPILOT_REVIEW_WAIT_MS;
     store.schedule(run.id, Math.min(ctx.now() + (error.retryAfter ?? 60) * 1_000, deadline));
     return true;
   }
   if ((observed.status === 'pending' || observed.status === 'absent' || observed.status === 'retry') &&
-    ctx.now() - startedAt >= copilotReviewWaitMs) {
+    ctx.now() - startedAt >= COPILOT_REVIEW_WAIT_MS) {
     return skipApiReview(ctx, piece, stored, 'TIMEOUT');
   }
   if (observed.status === 'pending' || observed.status === 'absent') return true;
   if (observed.status === 'retry') {
-    const deadline = startedAt + copilotReviewWaitMs;
+    const deadline = startedAt + COPILOT_REVIEW_WAIT_MS;
     store.schedule(run.id, Math.min(ctx.now() + (observed.retryAfter ?? 60) * 1_000, deadline));
     return true;
   }
@@ -550,7 +559,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
     return false;
   }
   const current = store.rounds(run.id, piece.pieceId).find(({ attempt }) => attempt === round.attempt) as Reviewed;
-  if (piece.roundsUsed >= runLimits.maxReviewRounds) {
+  if (piece.roundsUsed >= RUN_LIMITS.maxReviewRounds) {
     const checks = await readChecks(ctx, piece, pull);
     const currentPull = await github.pull(pull.number);
     if (currentPull === null || currentPull.state !== 'open') return true;

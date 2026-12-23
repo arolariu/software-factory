@@ -1,6 +1,6 @@
-import { CHECKS_WAIT_MS } from './constants.js';
+import { CHECKS_WAIT_MS, RUN_LIMITS } from './constants.js';
 import type { Checks } from './pull-checks.js';
-import { runLimits, type ChecksState, type Verdict } from './types.js';
+import type { ChecksState, Verdict } from './types.js';
 
 const maxCheckNameChars = 300;
 const maxCheckUrlChars = 2_000;
@@ -24,7 +24,7 @@ export function nextReviewStep(input: {
 }): 'ready' | 'wait_for_checks' | 'follow_up' | 'ready_with_findings' {
   const { verdict, checks, roundsUsed, checksWaitStartedAt, now } = input;
   if (verdict === 'changes_requested' || checks === 'failed') {
-    return roundsUsed < runLimits.maxReviewRounds ? 'follow_up' : 'ready_with_findings';
+    return roundsUsed < RUN_LIMITS.maxReviewRounds ? 'follow_up' : 'ready_with_findings';
   }
   if (checks === 'awaiting_approval') return 'wait_for_checks';
   if (checks === 'pending' && (checksWaitStartedAt === null || now - checksWaitStartedAt < CHECKS_WAIT_MS)) return 'wait_for_checks';

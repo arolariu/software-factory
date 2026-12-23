@@ -1,5 +1,6 @@
 import Type, { type Static } from 'typebox';
 import { strictObject } from '../../../../../../shared/core/schemas.js';
+import { RUN_LIMITS } from '../../../constants.js';
 import type { InstructionBlueprint, TransportProfile } from '../../../instructions/blueprint.js';
 import {
   planProblemNote,
@@ -16,7 +17,7 @@ import {
   type ValidationDiagnostic,
 } from '../../../instructions/primitives.js';
 import { verdictV2Limits } from '../../../instructions/verdict-v2.js';
-import { runLimits, type Finding } from '../../../types.js';
+import type { Finding } from '../../../types.js';
 import { documentPaths } from '../../github-managed/documents.js';
 
 const SAFE_AUTOLINK_URL = /^https?:\/\/[^\s\x00-\x1f\x7f`"'<>\\]+$/;
@@ -199,7 +200,7 @@ const implementPieceSpecSchema = strictObject({
   piece: planPieceSpecSchema,
   planContext: planContextSpecSchema,
   piecePosition: piecePositionSchema,
-  pieceProgress: Type.Array(pieceProgressItemSchema, { minItems: 1, maxItems: runLimits.maxPieces }),
+  pieceProgress: Type.Array(pieceProgressItemSchema, { minItems: 1, maxItems: RUN_LIMITS.maxPieces }),
   retryGuidance: optionalTextSchema,
   customInstructions: optionalTextSchema,
 });
@@ -219,7 +220,7 @@ const reviewPieceSpecSchema = strictObject({
   piece: planPieceSpecSchema,
   planContext: planContextSpecSchema,
   piecePosition: piecePositionSchema,
-  pieceProgress: Type.Array(pieceProgressItemSchema, { minItems: 1, maxItems: runLimits.maxPieces }),
+  pieceProgress: Type.Array(pieceProgressItemSchema, { minItems: 1, maxItems: RUN_LIMITS.maxPieces }),
   retryGuidance: optionalTextSchema,
   customInstructions: optionalTextSchema,
 });

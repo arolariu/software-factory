@@ -41,13 +41,13 @@ import { createRunPullReads } from './pull-reads.js';
 import type { LocalGitConnector } from '../repo-connectors/module.js';
 export { documentPaths } from './runtimes/github-managed/documents.js';
 export { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
-export { fileIdFor, maxLiveFiles, previewBytes, reviewedFile } from './pull-file.js';
+export { fileIdFor, previewBytes, reviewedFile } from './pull-file.js';
 export { MAX_PULL_FILE_PREVIEW_BYTES } from './constants.js';
 import { createRunReads } from './reads.js';
 import type { RunRoutesPort } from './routes.js';
 import {
   createLocalSessionSupervisor,
-  defaultMaxConcurrentLocalSessions,
+  DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
   type LocalClientFactory,
   type LocalSessionSupervisor,
 } from './runtimes/factory-managed/sessions/supervisor.js';
@@ -165,7 +165,7 @@ export function createRuns(deps: CreateRunsDeps) {
       ? createLocalSessionSupervisor({
           store,
           activityIngest,
-          maxConcurrent: () => options.settings().factoryManagedMaxConcurrent ?? defaultMaxConcurrentLocalSessions,
+          maxConcurrent: () => options.settings().factoryManagedMaxConcurrent ?? DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
           now,
           ...deps.localSessionOptions,
         })

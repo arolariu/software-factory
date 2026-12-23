@@ -7,15 +7,13 @@
   import { exportCoverage, runsToCsv } from '../export-data.js';
   import { plural } from '../../../shell/queue/scope-sync.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
-  import { INSIGHTS_DRAWER_INITIAL_HEIGHT_PX } from '../constants.js';
+  import { INSIGHTS_DRAWER_INITIAL_HEIGHT_PX, RUNTIME_DISPLAY_NAMES, STAGE_DISPLAY_NAMES } from '../constants.js';
   import RunComparison from './RunComparison.svelte';
   import {
     formatCredits,
     formatCreditsCompact,
     formatValue,
     outcomeTone,
-    runtimeNames,
-    stageNames,
     withoutFilter,
     type filterChips,
     type FilterDimension,
@@ -113,7 +111,7 @@
   const totalLoadedUnmeasured = $derived(orderedItems.reduce((sum, r) => sum + (r.selection?.unmeasuredSessions ?? 0), 0));
 
   function stageLabel(stage: string): string {
-    return stageNames[stage] ?? stage;
+    return STAGE_DISPLAY_NAMES[stage] ?? stage;
   }
 
   function changeDimension(dimension: keyof InsightsFilter, event: Event) {
@@ -192,7 +190,7 @@
           <label for={`${uid}-runtime`}>Filter runtime</label>
           <select id={`${uid}-runtime`} value={filter.workMode ?? ''} onchange={(event) => changeDimension('workMode', event)}>
             <option value="">All runtimes</option>
-            {#each Object.entries(runtimeNames) as [mode, name]}<option value={mode}>{name}</option>{/each}
+            {#each Object.entries(RUNTIME_DISPLAY_NAMES) as [mode, name]}<option value={mode}>{name}</option>{/each}
           </select>
         </div>
         <div class="filter-field">
@@ -330,7 +328,7 @@
               {#if expandedRun === run.runId}
                 <tr><td colspan="7">
                   <div class="run-row-meta">
-                    {#if run.workMode}<strong>{runtimeNames[run.workMode]}</strong>{/if}
+                    {#if run.workMode}<strong>{RUNTIME_DISPLAY_NAMES[run.workMode]}</strong>{/if}
                     <span>{`${run.unmeasuredSessions} unmeasured in range`}</span>
                     {#each run.selection?.byModelStage ?? [] as seg}
                       <span>{`${seg.model} · ${stageLabel(seg.stage)} · ${plural(seg.sessions, 'session', 'sessions')} · ${formatCredits(seg.credits, seg.unmeasuredSessions)} credits`}</span>

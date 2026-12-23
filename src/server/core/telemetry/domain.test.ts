@@ -12,7 +12,7 @@ import {
 import { recordSafeFailure } from './errors.js';
 import {
   domainOperation,
-  domainOperations,
+  DOMAIN_OPERATIONS,
   domainSyncOperation,
   markActiveDomainFailure,
   observeLocalSessions,
@@ -398,27 +398,27 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
   const stopSched = observeScheduler(() => ({ queued: 1, inFlight: 1 }));
   const stopSched2 = observeScheduler(() => ({ queued: 2, inFlight: 0 }));
   try {
-    expect(domainOperations).toContain('artifact_branch.cas');
-    expect(domainOperations).toContain('effect.reserve');
-    expect(domainOperations).toContain('effect.perform');
-    expect(domainOperations).toContain('effect.confirm');
-    expect(domainOperations).toContain('job.tick');
-    expect(domainOperations).toContain('job.draft_publish');
-    expect(domainOperations).toContain('job.sync');
-    expect(domainOperations).toContain('capability.operation');
-    expect(domainOperations).toContain('mcp.list_tools');
-    expect(domainOperations).toContain('capability.ai_generate');
-    expect(domainOperations).toContain('auth.oauth');
-    expect(domainOperations).toContain('auth.device_flow');
-    expect(domainOperations).toContain('copilot.catalog');
-    expect(domainOperations).toContain('work_item.draft');
-    expect(domainOperations).toContain('work_item.draft_field');
-    expect(domainOperations).toContain('repo.sync');
-    expect(domainOperations).toContain('repo.access_check');
-    expect(domainOperations).toContain('metadata.sync');
-    expect(domainOperations).toContain('attachment.upload');
-    expect(domainOperations).toContain('attachment.recheck');
-    expect(domainOperations).toContain('desktop.sidecar.ipc');
+    expect(DOMAIN_OPERATIONS).toContain('artifact_branch.cas');
+    expect(DOMAIN_OPERATIONS).toContain('effect.reserve');
+    expect(DOMAIN_OPERATIONS).toContain('effect.perform');
+    expect(DOMAIN_OPERATIONS).toContain('effect.confirm');
+    expect(DOMAIN_OPERATIONS).toContain('job.tick');
+    expect(DOMAIN_OPERATIONS).toContain('job.draft_publish');
+    expect(DOMAIN_OPERATIONS).toContain('job.sync');
+    expect(DOMAIN_OPERATIONS).toContain('capability.operation');
+    expect(DOMAIN_OPERATIONS).toContain('mcp.list_tools');
+    expect(DOMAIN_OPERATIONS).toContain('capability.ai_generate');
+    expect(DOMAIN_OPERATIONS).toContain('auth.oauth');
+    expect(DOMAIN_OPERATIONS).toContain('auth.device_flow');
+    expect(DOMAIN_OPERATIONS).toContain('copilot.catalog');
+    expect(DOMAIN_OPERATIONS).toContain('work_item.draft');
+    expect(DOMAIN_OPERATIONS).toContain('work_item.draft_field');
+    expect(DOMAIN_OPERATIONS).toContain('repo.sync');
+    expect(DOMAIN_OPERATIONS).toContain('repo.access_check');
+    expect(DOMAIN_OPERATIONS).toContain('metadata.sync');
+    expect(DOMAIN_OPERATIONS).toContain('attachment.upload');
+    expect(DOMAIN_OPERATIONS).toContain('attachment.recheck');
+    expect(DOMAIN_OPERATIONS).toContain('desktop.sidecar.ipc');
 
     recordEffectOutcome('post_comment', 'needs_recovery');
     recordEffectOutcome('merge_pull', 'abandoned');

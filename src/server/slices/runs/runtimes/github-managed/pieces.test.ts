@@ -7,7 +7,7 @@ import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import type { RunCapabilities } from '../../capabilities.js';
 import { createRunCommands } from '../../commands/commands.js';
-import { copilotReviewWaitMs, createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
+import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, planOf, seedRun, verdictOf } from '../../fake-ports.js';
 import { decisionComment, marker } from '../../instructions/shared-instructions.js';
 import type { PlanPieceV2, PlanV2 } from '../../instructions/plan-v2.js';
@@ -15,11 +15,9 @@ import { verdictProblemNote, type VerdictV2 } from '../../instructions/verdict-v
 import { upgradeStoredRuns, type LegacyPlan } from '../../legacy-upgrade.js';
 import type { PhaseContext } from '../../phase.js';
 import { gateNotes } from '../../pull-checks.js';
-import { CHECKS_WAIT_MS } from '../../constants.js';
+import { CHECKS_WAIT_MS, COPILOT_REVIEW_WAIT_MS, RECONCILE_DELAY_MS, RUN_LIMITS } from '../../constants.js';
 import { totalUsage } from '../../usage.js';
-import {
-  runLimits, type CheckRun, type Finding, type PieceRecord, type Plan, type Verdict, type WorkflowRunInfo,
-} from '../../types.js';
+import type { CheckRun, Finding, PieceRecord, Plan, Verdict, WorkflowRunInfo } from '../../types.js';
 import { takeUpMs } from './copilot-sessions.js';
 import { reviewPath } from './documents.js';
 import * as ghInstructions from './instructions.js';
@@ -282,7 +280,7 @@ it('asks for a review once the implement session changed files', async () => {
   expect(posted(subject)).toEqual([
     `${renderText({
       pass: 'review_piece', issueNumber: 42, baseBranch: 'main', headSha: head(), reviewPath: path,
-      round: 1, fixRoundsUsed: 0, maxFixRounds: runLimits.maxReviewRounds, keepDraft: true, visualEvidence: true,
+      round: 1, fixRoundsUsed: 0, maxFixRounds: RUN_LIMITS.maxReviewRounds, keepDraft: true, visualEvidence: true,
       piece: pieceA, planContext, piecePosition: { index: 1, total: 2 }, pieceProgress: initialProgressA,
       customInstructions: null,
     })}\n\n${marker(run.id, subject)}`,
@@ -572,7 +570,7 @@ it('reconciles an uncertain API remediation exactly once even when its session m
   await tick();
   expect(posted(subject)).toHaveLength(1);
   ports.copilot.commit(43, { 'src/a.ts': 'export const a = 2;' });
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   const restarted = createEffectsRunner({ effects, store, now: () => clock.now });
   await restarted.settle({ ...ctx(), effects: restarted });
   await tick();
@@ -799,7 +797,7 @@ it('leaves API findings open when the shared review limit is exhausted', async (
   const { run, store, ports, tick, piece, rounds, notes, implemented, reviewed } = fixture();
   await implemented();
   await reviewed(approved);
-  store.updatePiece(run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
+  store.updatePiece(run.id, 'a', { roundsUsed: RUN_LIMITS.maxReviewRounds });
   vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
     ports.state.copilotReviews.push({
       pullNumber, headSha: ports.state.pulls[0]!.headSha, providerRef: 'RR_limit', state: 'completed', findings,
@@ -807,7 +805,7 @@ it('leaves API findings open when the shared review limit is exhausted', async (
     return { status: 'pending', providerRef: 'RR_limit' };
   });
   await tick();
-  expect(piece()).toMatchObject({ state: 'ready', openFindings: findings.length, roundsUsed: runLimits.maxReviewRounds });
+  expect(piece()).toMatchObject({ state: 'ready', openFindings: findings.length, roundsUsed: RUN_LIMITS.maxReviewRounds });
   expect(rounds()[0]).toMatchObject({ state: 'concluded', apiReviewStatus: 'completed', counted: false });
   expect(notes().flat()).toContain('Copilot remediation: skipped (review round limit)');
 });
@@ -850,10 +848,10 @@ it('fails open after an API review timeout and after definitive unavailable outc
     await tick();
     if (outcome !== 'NO_QUOTA') {
       if (outcome === 'RATE_LIMITED' || outcome === 'PROVIDER_ERROR') clock.now += 5_000;
-      else clock.now += copilotReviewWaitMs;
+      else clock.now += COPILOT_REVIEW_WAIT_MS;
       await tick();
       if (outcome === 'RATE_LIMITED' || outcome === 'PROVIDER_ERROR') {
-        clock.now += copilotReviewWaitMs;
+        clock.now += COPILOT_REVIEW_WAIT_MS;
         await tick();
       }
     }
@@ -873,11 +871,11 @@ it('honors provider backoff for deferred API review requests without exceeding t
   expect(current().nextPollAt).toBe(clock.now + 120_000);
 
   const startedAt = clock.now;
-  clock.now = startedAt + copilotReviewWaitMs - 30_000;
+  clock.now = startedAt + COPILOT_REVIEW_WAIT_MS - 30_000;
   vi.mocked(ports.github.requestCopilotReview).mockImplementation(async () =>
     ({ status: 'retry', reason: 'PROVIDER_ERROR' }));
   await tick();
-  expect(current().nextPollAt).toBe(startedAt + copilotReviewWaitMs);
+  expect(current().nextPollAt).toBe(startedAt + COPILOT_REVIEW_WAIT_MS);
 });
 
 it('honors observation backoff without exceeding the API review timeout', async () => {
@@ -892,10 +890,10 @@ it('honors observation backoff without exceeding the API review timeout', async 
   });
   await tick();
   const startedAt = clock.now;
-  clock.now = startedAt + copilotReviewWaitMs - 45_000;
+  clock.now = startedAt + COPILOT_REVIEW_WAIT_MS - 45_000;
   vi.spyOn(ports.github, 'observeCopilotReview').mockRejectedValueOnce(new ApiFailure('RATE_LIMITED', 120));
   await tick();
-  expect(current().nextPollAt).toBe(startedAt + copilotReviewWaitMs);
+  expect(current().nextPollAt).toBe(startedAt + COPILOT_REVIEW_WAIT_MS);
 });
 
 it('fails open when observing the API review fails', async () => {
@@ -955,7 +953,7 @@ it('asks Copilot to fix the findings with a round left, then reviews again', asy
   expect(posted('mention:review:a:2')).toEqual([
     `${renderText({
       pass: 'review_piece', issueNumber: 42, baseBranch: 'main', headSha: head(), reviewPath: path,
-      previousReviewPath: reviewPath(42, 'a', 1), round: 2, fixRoundsUsed: 1, maxFixRounds: runLimits.maxReviewRounds,
+      previousReviewPath: reviewPath(42, 'a', 1), round: 2, fixRoundsUsed: 1, maxFixRounds: RUN_LIMITS.maxReviewRounds,
       keepDraft: true, visualEvidence: true, piece: pieceA, planContext, piecePosition: { index: 1, total: 2 },
       pieceProgress: initialProgressA, customInstructions: null,
     })}\n\n${marker(run.id, 'mention:review:a:2')}`,
@@ -1121,9 +1119,9 @@ it('uses up the round when the review also changed code', async () => {
   const { run, store, current, piece, rounds, row, head, notes, implemented, step } = fixture();
   await implemented();
   // The piece has no review round left.
-  store.updatePiece(run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
+  store.updatePiece(run.id, 'a', { roundsUsed: RUN_LIMITS.maxReviewRounds });
   await step({ [reviewPath(42, 'a', 1)]: reviewFile(makeVerdict(approved, 'a', 1, head())), 'src/a.ts': 'export const a = 0;' });
-  expect(piece()).toMatchObject({ state: 'ready', roundsUsed: runLimits.maxReviewRounds, openFindings: null, blocker: null });
+  expect(piece()).toMatchObject({ state: 'ready', roundsUsed: RUN_LIMITS.maxReviewRounds, openFindings: null, blocker: null });
   expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'discarded', counted: false, verdict: null })]);
   expect(notes()).toEqual([[pieceNotes.reviewChangedCode, 'a']]);
   expect(row('reviewer')).toBeUndefined();
@@ -1179,7 +1177,7 @@ it('follows a fix that may have been posted when the head moves, and drops one n
   clock.now += 30_000;
   const session = ports.copilot.newTask(43, 'in_progress');
   ports.copilot.commit(43, { 'src/a.ts': 'export const a = 2;' });
-  clock.now += reconcileDelayMs;
+  clock.now += RECONCILE_DELAY_MS;
   await expect(runner.settle(ctx())).resolves.toEqual([]);
   await tick();
   expect(posted('mention:fix:a:1')).toHaveLength(1);
@@ -1573,7 +1571,7 @@ it('handles API review observation timeouts, retry responses, stale refs, closed
   await rateTimeout.implemented();
   await rateTimeout.reviewed(approved);
   vi.spyOn(rateTimeout.ports.github, 'observeCopilotReview').mockImplementationOnce(async () => {
-    rateTimeout.clock.now += copilotReviewWaitMs;
+    rateTimeout.clock.now += COPILOT_REVIEW_WAIT_MS;
     throw new ApiFailure('RATE_LIMITED', 30);
   });
   await rateTimeout.tick();
@@ -1584,7 +1582,7 @@ it('handles API review observation timeouts, retry responses, stale refs, closed
   await pendingTimeout.implemented();
   await pendingTimeout.reviewed(approved);
   vi.spyOn(pendingTimeout.ports.github, 'observeCopilotReview').mockImplementationOnce(async ({ headSha }) => {
-    pendingTimeout.clock.now += copilotReviewWaitMs;
+    pendingTimeout.clock.now += COPILOT_REVIEW_WAIT_MS;
     return { status: 'pending', headSha, providerRef: 'RR_late' };
   });
   await pendingTimeout.tick();
@@ -1649,7 +1647,7 @@ it('handles API review observation timeouts, retry responses, stale refs, closed
     const limitCase = fixture();
     await limitCase.implemented();
     await limitCase.reviewed(approved);
-    limitCase.store.updatePiece(limitCase.run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
+    limitCase.store.updatePiece(limitCase.run.id, 'a', { roundsUsed: RUN_LIMITS.maxReviewRounds });
     vi.mocked(limitCase.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
       limitCase.ports.state.copilotReviews.push({
         pullNumber, headSha: limitCase.head(), providerRef: `RR_lim_${mode}`, state: 'completed', findings,
@@ -1702,7 +1700,7 @@ it('handles legacy completed API review rounds with null apiReviewFindingCount s
     await f.implemented();
     await f.reviewed(approved);
     const h = f.head();
-    if (mode === 'limit') f.store.updatePiece(f.run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
+    if (mode === 'limit') f.store.updatePiece(f.run.id, 'a', { roundsUsed: RUN_LIMITS.maxReviewRounds });
     f.store.updateRound(f.run.id, 'a', 1, {
       apiReviewStatus: 'completed', apiReviewHeadSha: h, apiReviewProviderRef: `RR_null_${mode}`,
       apiReviewFindingCount: null, apiReviewRequestedAt: f.clock.now,
@@ -2160,7 +2158,7 @@ it('rebinds a deferred unattempted review reservation to the live head while pre
   attempted.ports.copilot.commit(43, { 'src/a.ts': 'export const rows = 3;' });
   const newerHead = attempted.head();
   expect(newerHead).not.toBe(attemptedHead);
-  attempted.clock.now += reconcileDelayMs;
+  attempted.clock.now += RECONCILE_DELAY_MS;
   await attempted.runner.settle(attempted.ctx());
   await attempted.tick();
 

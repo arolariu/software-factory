@@ -5,6 +5,7 @@ import type { StartRunDto } from '../../../../shared/slices/runs/schemas.js';
 import { RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import { RUN_LIMITS } from '../constants.js';
 import { createRunEffects } from '../store/run-effects.js';
 import { createRunStore, type NewRun, type RunStore } from '../store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
@@ -12,7 +13,7 @@ import { createActivityIngest } from '../activity/ingest.js';
 import type { RunCapabilities } from '../capabilities.js';
 import { createRunCommands } from './commands.js';
 import { pieceActions, runActions } from '../states.js';
-import { runLimits, type Plan, type WorkMode } from '../types.js';
+import type { Plan, WorkMode } from '../types.js';
 import { planOf } from '../fake-ports.js';
 
 const databases: SQLite.Database[] = [];
@@ -509,7 +510,7 @@ it('rechecks a failed conflict stage without exceeding its copied attempt limit'
   expect(store.run(runId)).toMatchObject({ state: 'resolving_conflicts', attentionCode: null, nextPollAt: clock.now });
   expect(store.conflictStage(runId)).toMatchObject({
     outcome: 'running', attempts: 3, expectedHeadSha: 'head-1', expectedBaseSha: null, problemCode: null,
-    manualRecheck: true, deadlineAt: clock.now + runLimits.conflictStageMs,
+    manualRecheck: true, deadlineAt: clock.now + RUN_LIMITS.conflictStageMs,
   });
 });
 

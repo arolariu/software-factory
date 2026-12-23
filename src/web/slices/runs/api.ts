@@ -5,8 +5,7 @@ import type { OperationAcceptedDto } from '../../../shared/slices/repositories/s
 import type { MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunOptionsQueryDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
 import { accessProblem, PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { RunLaunch } from './types.js';
-import { isWorkMode } from './constants.js';
-import { workModeLabel } from './labels.js';
+import { isWorkMode, WORK_MODE_LABELS } from './constants.js';
 
 export { isWorkMode, type RunLaunch };
 
@@ -177,7 +176,7 @@ export function launchFacts(input: RunLaunch, options: RunOptionsDto): readonly 
   const describe = (choice: RunLaunch['planner']) => choice
     ? choice.model + (choice.reasoningEffort ? ` (${choice.reasoningEffort} effort)` : '') : 'Not specified';
   const facts = [
-    { label: 'Runtime', value: isWorkMode(input.workMode) ? workModeLabel[input.workMode] : input.workMode },
+    { label: 'Runtime', value: isWorkMode(input.workMode) ? WORK_MODE_LABELS[input.workMode] : input.workMode },
     { label: 'Planner', value: describe(input.planner) },
   ];
   for (const [role, label] of [['implementer', 'Implementer'], ['reviewer', 'Reviewer'], ['merger', 'Conflict resolution']] as const) {

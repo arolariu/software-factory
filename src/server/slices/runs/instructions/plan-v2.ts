@@ -1,8 +1,8 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../../shared/core/schemas.js';
-import { MAX_JSON_BLOCK_BYTES } from '../constants.js';
-import { runLimits, type Plan, type PlanPiece } from '../types.js';
+import { MAX_JSON_BLOCK_BYTES, RUN_LIMITS } from '../constants.js';
+import type { Plan, PlanPiece } from '../types.js';
 import {
   extractMarkdownHeadings,
   formatTypeBoxDiagnostics,
@@ -51,7 +51,7 @@ export const planV2Limits = {
   maxRiskChars: 300,
   maxMitigationChars: 500,
   minPieces: 1,
-  maxPieces: runLimits.maxPieces,
+  maxPieces: RUN_LIMITS.maxPieces,
   maxPieceTitleChars: 120,
   maxPieceScopeChars: 2_000,
   minTargetPaths: 1,
@@ -62,7 +62,7 @@ export const planV2Limits = {
   minVerificationSteps: 1,
   maxVerificationSteps: 6,
   maxVerificationChars: 300,
-  maxDependsOn: runLimits.maxPieces - 1,
+  maxDependsOn: RUN_LIMITS.maxPieces - 1,
 } as const;
 
 /** Required level-2 Markdown section headings for `plan.md`. */

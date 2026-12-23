@@ -1274,7 +1274,6 @@ src/web/slices/skills/components/**
 !scripts/
 scripts/**
 !scripts/build-artifacts.mjs
-!scripts/build-artifacts.sh
 !scripts/desktop-targets.json
 !scripts/healthcheck.sh
 !scripts/package-desktop-sidecar.sh

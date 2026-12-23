@@ -1,9 +1,6 @@
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import { isWorkMode, WORK_MODE_LABELS } from './constants.js';
 
-/** Backward-compatible camelCase alias for {@link WORK_MODE_LABELS}. */
-export const workModeLabel = WORK_MODE_LABELS;
-
 export const teamRunsSettingsHref = '/settings#runtimes';
 
 export function prerequisiteHref(code: string): string | null {

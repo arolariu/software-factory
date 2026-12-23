@@ -5,10 +5,10 @@ import {
   recordSessionFinished,
 } from '../../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
+import { RECONCILE_DELAY_MS } from '../constants.js';
 import {
   describeEffect,
   lostAccess,
-  reconcileDelayMs,
   retryAfterSeconds,
   RunStopping,
 } from '../effects-runner.js';
@@ -383,7 +383,7 @@ export function createReconcileHelpers(
           : undefined;
       if (awaitingMergeReconcile) {
         unconfirmed(run, awaitingMergeReconcile);
-        store.schedule(run.id, awaitingMergeReconcile.updatedAt + reconcileDelayMs);
+        store.schedule(run.id, awaitingMergeReconcile.updatedAt + RECONCILE_DELAY_MS);
         return false;
       }
       if (isRunPlannerHeld(run)) {
@@ -425,7 +425,7 @@ export function createReconcileHelpers(
       if (!(await settled(opened.ctx))) return undefined;
       const waiting = effects
         .unsettled(run.id)
-        .some(({ state: effState, updatedAt }) => effState !== 'failed' && now() - updatedAt < reconcileDelayMs);
+        .some(({ state: effState, updatedAt }) => effState !== 'failed' && now() - updatedAt < RECONCILE_DELAY_MS);
       if (run.state !== 'stopping' && waiting) return undefined;
       store.advanceGeneration(run.id, generation);
       return { ...opened, settled: true };
@@ -456,7 +456,7 @@ export function createReconcileHelpers(
       if (!(await settled(ctx))) return undefined;
       const waiting = effects
         .unsettled(run.id)
-        .some(({ state: effState, updatedAt }) => effState !== 'failed' && now() - updatedAt < reconcileDelayMs);
+        .some(({ state: effState, updatedAt }) => effState !== 'failed' && now() - updatedAt < RECONCILE_DELAY_MS);
       if (waiting) return undefined;
       store.advanceGeneration(run.id, generation);
       return { ctx, settled: true };

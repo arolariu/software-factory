@@ -1,9 +1,8 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../shared/core/schemas.js';
-import { MAX_JSON_BLOCK_BYTES } from './constants.js';
+import { MAX_JSON_BLOCK_BYTES, RUN_LIMITS } from './constants.js';
 import { lastJsonBlock } from './instructions/primitives.js';
-import { runLimits } from './types.js';
 
 export { lastJsonBlock } from './instructions/primitives.js';
 export type { PlanDocumentProblem } from './instructions/plan-v2.js';
@@ -48,7 +47,7 @@ function readBlock(json: string): { ok: true; block: Static<typeof replyBlock> }
   const { pieces } = value;
   const ids = new Set(pieces.map((piece) => piece.id));
   if (ids.size < pieces.length) return fail('PLAN_SCHEMA_INVALID');
-  if (pieces.length < 1 || pieces.length > runLimits.maxPieces) return fail('PLAN_PIECE_COUNT');
+  if (pieces.length < 1 || pieces.length > RUN_LIMITS.maxPieces) return fail('PLAN_PIECE_COUNT');
   const validDependencies = pieces.every(({ id, dependsOn }) =>
     new Set(dependsOn).size === dependsOn.length && dependsOn.every((other) => other !== id && ids.has(other)));
   if (!validDependencies) return fail('PLAN_DEPENDENCY_INVALID');

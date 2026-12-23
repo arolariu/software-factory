@@ -27,7 +27,6 @@ import {
   FINALIZATION_MAX_PROVIDER_DRAINS_PER_TICK,
   LOCAL_WORKSPACE_MAX_RETRIES,
   POLL_MS,
-  pollMs,
   STEPPED_DOWN_ABORT,
 } from './constants.js';
 import { createDispatchHelpers } from './dispatch.js';
@@ -46,7 +45,6 @@ import type {
 export {
   LOCAL_WORKSPACE_MAX_RETRIES,
   POLL_MS,
-  pollMs,
   type LocalEngineDeps,
   type MergeRunInput,
   type MergeRunResult,

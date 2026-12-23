@@ -5,7 +5,8 @@
   import { accessProblem, requestVersion } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
-  import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
+  import { WORK_MODE_LABELS } from '../constants.js';
+  import { prerequisiteHref, reasonText } from '../labels.js';
   import { confirmedRunId, defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, runStartRefusal, runStartRetryHint, startRun } from '../api.js';
   import type { RunLaunch, RunLaunchControl } from '../types.js';
 
@@ -25,8 +26,8 @@
   const starts = requestVersion();
   const fieldId = $props.id();
   const modes = [
-    ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
-    ['factory_managed', `${workModeLabel.factory_managed} (local SDK)`],
+    ['github_managed', `${WORK_MODE_LABELS.github_managed} (@copilot)`],
+    ['factory_managed', `${WORK_MODE_LABELS.factory_managed} (local SDK)`],
   ] as const;
   let options = $state<Options>();
   const supportedModes = $derived(modes.filter(([mode]) => {

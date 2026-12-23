@@ -1,6 +1,7 @@
 <script lang="ts">
   import { keyboardScroll } from '../../../shell/ui/keys.js';
-  import { formatCredits, formatValue, stageNames, type InsightsRun } from '../model.js';
+  import { STAGE_DISPLAY_NAMES } from '../constants.js';
+  import { formatCredits, formatValue, type InsightsRun } from '../model.js';
 
   const { left, right, onClear }: { left: InsightsRun; right: InsightsRun; onClear: () => void } = $props();
   type Reading = Pick<InsightsRun, 'credits' | 'unmeasuredSessions' | 'sessions'>;
@@ -55,7 +56,7 @@
           {#each [left, right] as run}
             <td>
               {#each run.selection?.byModelStage ?? [] as entry}
-                <div>{entry.model} · {stageNames[entry.stage] ?? entry.stage}</div>
+                <div>{entry.model} · {STAGE_DISPLAY_NAMES[entry.stage] ?? entry.stage}</div>
                 {@render value(entry)}
               {:else}Unavailable{/each}
             </td>

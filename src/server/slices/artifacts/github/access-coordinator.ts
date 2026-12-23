@@ -2,7 +2,7 @@ import { trace, type Span } from '@opentelemetry/api';
 import type { Requester } from '../../../../shared/core/types.js';
 import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { domainScope } from '../../../core/telemetry/domain.js';
+import { DOMAIN_TELEMETRY_SCOPE } from '../../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
 import { isGitHubName } from '../../identity/module.js';
@@ -44,7 +44,7 @@ export async function withArtifactCasSpan<T>(
   connectionId: string,
   work: (span: Span) => Promise<T>,
 ): Promise<T> {
-  return trace.getTracer(domainScope).startActiveSpan(
+  return trace.getTracer(DOMAIN_TELEMETRY_SCOPE).startActiveSpan(
     'artifact_branch.cas',
     {
       attributes: {

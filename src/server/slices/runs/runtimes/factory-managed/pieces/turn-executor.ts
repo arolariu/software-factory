@@ -1,3 +1,4 @@
+import { RUN_LIMITS } from '../../../constants.js';
 import { proceed, refusal } from '../../../effects-runner.js';
 import {
   holdIncompatiblePlan,
@@ -9,15 +10,14 @@ import {
 import type { Checks } from '../../../pull-checks.js';
 import { normalizeFailingChecks } from '../../../review-policy.js';
 import type { PiecePatch } from '../../../store/store.js';
-import {
-  runLimits,
-  type PieceRecord,
-  type PullInfo,
-  type RoundRecord,
-  type RunRecord,
-  type SessionRecord,
-  type SessionRole,
-  type Verdict,
+import type {
+  PieceRecord,
+  PullInfo,
+  RoundRecord,
+  RunRecord,
+  SessionRecord,
+  SessionRole,
+  Verdict,
 } from '../../../types.js';
 import { classifyChanges, previousReviewPath, reviewPath } from '../../github-managed/documents.js';
 import { resolvePhaseAgent, type ResolvedPhaseAgent } from '../agent-binding.js';
@@ -538,7 +538,7 @@ export async function requestReview(
     ...(prev !== null && { previousReviewPath: prev }),
     round: attempt,
     fixRoundsUsed: piece.roundsUsed,
-    maxFixRounds: runLimits.maxReviewRounds,
+    maxFixRounds: RUN_LIMITS.maxReviewRounds,
     visualEvidence: ctx.visualEvidenceEnabled !== false,
     piece: context.piece,
     planContext: context.planContext,
