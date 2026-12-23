@@ -96,11 +96,13 @@ proposes a shared event catalog.
 
 - 2026-12-22: Five effect kinds are retired: `create_session`, `resume_session`,
   `create_issue`, `link_sub_issue` and `add_dependency`. No current code reserves them, and
-  snapshots that contain them are rejected. Migration v56 deletes their settled rows. It
-  blocks the upgrade while one is `reserved`, `in_flight` or `uncertain`, because the write may
-  have changed GitHub and nothing could check it afterwards (rule 13). The SQL constraint
-  still lists the five kinds. Scheduled jobs keep their own effects and still look up issues
-  by marker ([ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md)).
+  snapshots that contain them are rejected. Migration v56 blocks the upgrade only while one
+  is `in_flight` or `uncertain` on an owned, unfinished run: the write may have changed GitHub
+  and nothing could check it afterwards (rule 13), but the previous version can still settle it
+  or stop the run. Otherwise v56 deletes every row of these kinds. That includes `reserved` ones,
+  which were never sent, and those of finished runs and mirrored copies, which are never picked
+  up again. The SQL constraint still lists the five kinds. Scheduled jobs keep their own effects
+  and still look up issues by marker ([ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md)).
 
 ## References
 
