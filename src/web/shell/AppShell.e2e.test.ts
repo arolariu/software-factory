@@ -25,6 +25,16 @@ async function fitsEachWidth(page: Page, name: string) {
   }
 }
 
+/** Holds the next page's code until released, which keeps the loading message up. */
+async function holdNextPage(page: Page) {
+  const release = Promise.withResolvers<void>();
+  await page.route('**/assets/immutable/nodes/*.js', async (route) => {
+    await release.promise;
+    await route.continue();
+  });
+  return release.resolve;
+}
+
 test('serves the signed-out shell at a direct link without fixtures or horizontal overflow', async ({ page }) => {
   const response = await page.goto('/issues');
   expect(response?.status()).toBe(200);
@@ -610,15 +620,11 @@ test('opening work elsewhere preserves my queue', async ({ page }) => {
   expect(await page.evaluate(() => scrollY)).toBe(48);
   await expect(link).toBeInViewport({ ratio: 1 });
   // A page that takes over 150 ms to load shows a message, which must not move this one.
-  const release = Promise.withResolvers<void>();
-  await page.route('**/assets/immutable/nodes/*.js', async (route) => {
-    await release.promise;
-    await route.continue();
-  });
+  const showNextPage = await holdNextPage(page);
   await page.keyboard.press('Enter');
-  await expect(page.getByText('Loading view…')).toBeInViewport();
+  await expect(page.getByText('Loading view…')).toBeInViewport({ ratio: 1 });
   expect(await page.evaluate(() => scrollY)).toBe(48);
-  release.resolve();
+  showNextPage();
   await expect(page).toHaveURL(/\/runs\/run-42#pending-run-recovery$/);
   await expect(page.getByRole('heading', { level: 1, name: /Check manifest/ })).toBeVisible();
   await page.goBack();
@@ -693,7 +699,17 @@ test('reopens the selected Insights contributions when returning from a run', as
   await page.goto('/insights?repo=r1');
   await page.getByRole('button', { name: 'Drill into model gpt-5' }).click();
   const trigger = page.getByRole('link', { name: /Check manifest/ });
+  const showNextPage = await holdNextPage(page);
   await trigger.press('Enter');
+  const loading = page.getByText('Loading view…');
+  await expect(loading).toBeInViewport({ ratio: 1 });
+  // The filter bar sticks to the same place. The message lets clicks through, so make it hittable to see what's on top.
+  expect(await loading.evaluate((message) => {
+    message.style.pointerEvents = 'auto';
+    const { left, top, width, height } = message.getBoundingClientRect();
+    return document.elementFromPoint(left + width / 2, top + height / 2) === message;
+  })).toBe(true);
+  showNextPage();
   await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
   await page.goBack();
   await expect(page.getByRole('button', { name: 'Remove model filter gpt-5' })).toBeVisible();

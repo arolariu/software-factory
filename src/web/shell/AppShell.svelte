@@ -720,9 +720,9 @@
     font-size: var(--text-label); box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
   }
   .guide strong { grid-column: 1 / -1; }
-  /* Takes no space: the current page's scroll position is saved while this shows. */
+  /* Takes no space: the current page's scroll position is saved while this shows. Sits above the Insights filter bar (15). */
   .loading {
-    position: fixed; z-index: 4; inset-inline: 0; inset-block-start: var(--space-5); margin-inline: auto;
+    position: fixed; z-index: 16; inset-inline: 0; inset-block-start: var(--space-5); margin-inline: auto;
     inline-size: max-content; padding: var(--space-2) var(--space-4); pointer-events: none;
     box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
   }
