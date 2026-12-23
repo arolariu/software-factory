@@ -8,6 +8,9 @@ import { createRegistry } from '../../slices/identity/module.js';
 import { localFixture } from '../../slices/repo-connectors/local-git/fixtures.js';
 import { openManagementRuntime } from './management-runtime.js';
 
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
+
 it('publishes, edits, discusses and closes issues through the authenticated local connection', async () => {
   const { db, data, root, initial, git } = await localFixture();
   const origin = 'https://factory.example';
@@ -120,4 +123,4 @@ it('publishes, edits, discusses and closes issues through the authenticated loca
   expect(open.body).not.toContain(root);
   management.disconnectRepository!(connectionId, { id: 'owner' });
   expect((await app.inject({ url: receipt.url, headers })).statusCode).toBe(404);
-}, 90_000);
+});

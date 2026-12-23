@@ -173,7 +173,7 @@ describe('tooling scripts', () => {
     ]);
   });
 
-  it('starts an isolated unclaimed server from source without a production build', { timeout: 40_000 }, async ({ signal }) => {
+  it('starts an isolated unclaimed server from source without a production build', async ({ signal }) => {
     const { startPlaywrightWebServer } = await webServerLauncher();
     const probe = createServer().listen(0, '127.0.0.1');
     await once(probe, 'listening');

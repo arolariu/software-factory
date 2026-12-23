@@ -2,8 +2,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { inspectLocalRepository, verifyTarget } from './repository.js';
+
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 const root = mkdtempSync(join(tmpdir(), 'factory-local-root-'));
 const project = join(root, 'project with spaces');
@@ -34,7 +37,7 @@ beforeAll(() => {
 
 afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
 
-describe('inspecting a host-approved local Git directory', { timeout: 30_000 }, () => {
+describe('inspecting a host-approved local Git directory', () => {
   it('reads the committed branch without refreshing or replacing dirty files or the index', async () => {
     const index = join(project, '.git', 'index');
     writeFileSync(join(project, 'sample.txt'), 'private edit');

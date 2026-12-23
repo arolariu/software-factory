@@ -1,11 +1,14 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { createArtifactAttachmentService, createArtifactEffectStore, createArtifactVisualUploader } from '../../artifacts/module.js';
 import { fileIdFor } from '../../runs/pull-file.js';
 import { connectedFixture } from './fixtures.js';
 import { createLocalSource } from './source.js';
+
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 it('reads committed documentation and previews a renamed file only at the reviewed tips', async () => {
   const { root, initial, binding, git } = await connectedFixture();
@@ -50,7 +53,7 @@ it('reads committed documentation and previews a renamed file only at the review
   expect((await source.previewPullFile(merged, key)).source).toMatchObject({ state: 'text' });
   await expect(source.previewPullFile({ ...merged, mergeCommitSha: sibling }, key))
     .rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
-}, 60_000);
+});
 
 it('bounds documentation and omits non-Markdown, invalid, deep and oversized entries', async () => {
   const { root, git, connector, connectionId, owner, binding } = await connectedFixture();
@@ -83,7 +86,7 @@ it('bounds documentation and omits non-Markdown, invalid, deep and oversized ent
   git('checkout', '-q', '--detach');
   git('branch', '-d', 'main');
   await expect(connector.documentation(connectionId, owner)).rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
-}, 60_000);
+});
 
 it('never serves a non-image Git blob or publishes a run checkpoint via the media port', async () => {
   const { connector, binding, connectionId, owner, git } = await connectedFixture();
@@ -97,7 +100,7 @@ it('never serves a non-image Git blob or publishes a run checkpoint via the medi
   const blob = git('rev-parse', `${head}:${path}`);
   await expect(connector.image(owner, binding.repositoryId, head, blob, `${sha256Hex(bytes.toString())}.png`))
     .rejects.toMatchObject({ code: 'ATTACHMENT_INVALID_IMAGE' });
-}, 45_000);
+});
 
 it('pins validated images to the local tracker and refuses another owner or a changed digest', async () => {
   const { db, connector, owner, connectionId, binding, initial } = await connectedFixture();
@@ -128,7 +131,7 @@ it('pins validated images to the local tracker and refuses another owner or a ch
   expect((await connector.image(owner, binding.repositoryId, commit!, blob!, file!)).mime).toBe('image/png');
   db.prepare('UPDATE artifact_effects SET content_digest=? WHERE id=?').run('b'.repeat(64), receipt.id);
   await expect(service.preview(owner, connectionId, receipt.id)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
-}, 60_000);
+});
 
 it('reconciles a lost image confirmation and allows cancelling only a separate unconfirmed effect', async () => {
   const { db, git, connectionId, binding, owner, connector } = await connectedFixture();
@@ -156,7 +159,7 @@ it('reconciles a lost image confirmation and allows cancelling only a separate u
   expect(effects.get(interrupted.id)?.state).toBe('abandoned');
   expect(effects.getAttachmentBatch(owner.id, connectionId, second.batchId)?.state).toBe('abandoned');
   expect(git('rev-parse', binding.artifactBranch)).toBe(published);
-}, 90_000);
+});
 
 it('releases an unpublished image batch and confirms it exactly once after a lost issue acknowledgement', async () => {
   const { db, git, connectionId, binding, owner, connector } = await connectedFixture();
@@ -187,4 +190,4 @@ it('releases an unpublished image batch and confirms it exactly once after a los
   expect(effects.get(receipt.id)?.referenceUrl).toBe(replay.url);
   expect(await items.issues()).toMatchObject([{ key: '1', title: 'Compare' }]);
   expect(git('rev-parse', binding.artifactBranch)).toBe(published);
-}, 90_000);
+});

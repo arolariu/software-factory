@@ -21,7 +21,7 @@ beforeAll(async () => {
 });
 
 describe('check-merge-state.mjs', () => {
-  it('clean mode passes on clean matching heads and fails on moved head, dirty files, or conflict markers', { timeout: 30_000 }, async ({ onTestFinished }) => {
+  it('clean mode passes on clean matching heads and fails on moved head, dirty files, or conflict markers', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     mkdirSync(join(dir, 'src'), { recursive: true });
     writeFileSync(join(dir, 'src', 'app.txt'), 'line 1\nbase\n', 'utf8');
@@ -137,7 +137,7 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  describe('active merge with an inherited workflow change', { timeout: 30_000 }, () => {
+  describe('active merge with an inherited workflow change', () => {
     let conflict: Awaited<ReturnType<typeof createGitTemplate>>;
     let headSha: string;
     let baseSha: string;
@@ -252,7 +252,7 @@ describe('check-merge-state.mjs', () => {
     expect(invalidLengthSha.json).toMatchObject({ ok: false });
   });
 
-  it('fails closed when git inspection commands fail (e.g., corrupt index)', { timeout: 30_000 }, async ({ onTestFinished }) => {
+  it('fails closed when git inspection commands fail (e.g., corrupt index)', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'file.txt'), 'clean\n', 'utf8');
     await gitAsync(dir, ['add', '.']);
@@ -292,7 +292,7 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  it('ignores Setext ======= headings in clean Markdown files while catching diff3 ||||||| markers', { timeout: 30_000 }, async ({ onTestFinished }) => {
+  it('ignores Setext ======= headings in clean Markdown files while catching diff3 ||||||| markers', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(
       join(dir, 'README.md'),

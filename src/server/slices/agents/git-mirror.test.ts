@@ -7,7 +7,7 @@ import { AGENT_GIT_BRANCH } from '../../../shared/slices/agents/constants.js';
 import { createAgentGitMirror } from './git-mirror.js';
 
 describe('agent-git', () => {
-  it('commits agent definitions on the software-factory/agents branch and deletes cleanly', { timeout: 15_000 }, () => {
+  it('commits agent definitions on the software-factory/agents branch and deletes cleanly', () => {
     const dir = mkdtempSync(join(tmpdir(), 'factory-agent-git-'));
     try {
       const mirror = createAgentGitMirror(dir);

@@ -664,7 +664,7 @@ it('creates a GitHub issue with neutralized text, shared rate-limit handling, an
   } finally {
     await world.close();
   }
-}, 10_000);
+});
 
 it('binds private repository attachment receipts before publishing an issue', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -869,7 +869,7 @@ it('uploads, previews and publishes a receipt through the private repository bou
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('revalidates connection generation and authorization at issue write dispatch and reconciles uncertain/concurrent batch publications', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -980,7 +980,7 @@ it('revalidates connection generation and authorization at issue write dispatch 
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('verifies multi-provider connections, enforces host guards on issue creation, and drafts issues safely', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-multi-'));
@@ -1793,7 +1793,7 @@ it('serves artifact branch lifecycle routes (get, initialize, recheck, acknowled
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('exposes jobs port and getArtifactBranchDrift on portal and runs startup recovery, 30s tick, and clean shutdown', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -2672,7 +2672,7 @@ it('does not block acknowledgeArtifactBranchDrift on remote hydration and tracks
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('still returns 201 from createIssue when recordCreatedWorkItem throws, without logging secrets or issue text', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -3157,7 +3157,7 @@ it('hydrates cross-device runs across portal views, skips invalid sibling blobs,
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('guards owned runs with pre-write conditional ETag checks, steps down automatically on takeover, cancels outbox, and fails open on branch outages', async () => {
   const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -3555,7 +3555,7 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
     warnSpy.mockRestore();
     await world.close();
   }
-}, 15_000);
+});
 
 it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover with CAS commit, and non-deadlocking duplicate collision stop (Review Focus #5)', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -3902,7 +3902,7 @@ it('serves lazy provenance takeover-preview (Review Focus #1), explicit takeover
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('handles GraphQL 422 onFastForward conflict without deadlocking and rejects TOCTOU expectedHeadSha mismatch with 409 RUN_STATE_CHANGED', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -4150,7 +4150,7 @@ it('handles GraphQL 422 onFastForward conflict without deadlocking and rejects T
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('hydrates intervening remote run takeovers after putArtifact fast-forwards so ETag checks never miss step-downs', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -4398,7 +4398,7 @@ it('hydrates intervening remote run takeovers after putArtifact fast-forwards so
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned epoch 2 while stepping down remotely taken-over r2', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -4651,7 +4651,7 @@ it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned e
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('verifies signed owner commit provenance before stepping down a locally owned run and avoids /commits calls on normal mirror hydration', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -4904,7 +4904,7 @@ it('verifies signed owner commit provenance before stepping down a locally owned
     warnSpy.mockRestore();
     await world.close();
   }
-}, 15_000);
+});
 
 /** What another device publishes after taking the run over: the next ownership epoch, waiting for the same merge. */
 function takeoverSnapshot({ runId, issue, headSha, workMode, mixed = false }: {
@@ -5246,7 +5246,7 @@ it.each(['schema', 'runtime', 'mixed sessions', 'prior drift', 'provider', 'miss
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it.each([
   { unreadable: 'work item', head: 'known' }, { unreadable: 'work item', head: 'moved' },
@@ -5376,7 +5376,7 @@ it.each([
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it.each(['a newer head with a takeover', 'a dispute'])('does not merge when %s lands while ownership is checked', async (change) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -5468,7 +5468,7 @@ it.each(['a newer head with a takeover', 'a dispute'])('does not merge when %s l
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it.each([
   { older: 'a verified takeover', owned: true, verified: true },
@@ -5544,7 +5544,7 @@ it.each([
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup backfill with a %s head while waiting to write', async (head) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -5642,7 +5642,7 @@ it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup back
   } finally {
     await world.close();
   }
-}, 15_000);
+});
 
 it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry and background hydrateConnection with zero extra epoch bumps', async () => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
@@ -5899,5 +5899,5 @@ it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry 
   } finally {
     await world.close();
   }
-}, 30_000);
+});
 

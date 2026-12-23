@@ -21,7 +21,7 @@ beforeAll(async () => {
 });
 
 describe('check-merge-state.mjs', () => {
-  it('detects .git/hooks and .git/config tampering in check-merge-state.mjs', { timeout: 30_000 }, async ({ onTestFinished }) => {
+  it('detects .git/hooks and .git/config tampering in check-merge-state.mjs', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'file.txt'), 'clean\n', 'utf8');
     await gitAsync(dir, ['add', '.']);
@@ -75,7 +75,7 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  it('requires MERGE_HEAD and rejects rebase state in active-merge mode', { timeout: 30_000 }, async ({ onTestFinished }) => {
+  it('requires MERGE_HEAD and rejects rebase state in active-merge mode', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'file.txt'), 'base\n', 'utf8');
     await gitAsync(dir, ['add', '.']);
@@ -106,7 +106,7 @@ describe('check-merge-state.mjs', () => {
     );
   });
 
-  it('scopes conflict-marker scans to relevant files and fails closed on unreadable candidates while allowing deletions', { timeout: 30_000 }, async ({ onTestFinished }) => {
+  it('scopes conflict-marker scans to relevant files and fails closed on unreadable candidates while allowing deletions', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     mkdirSync(join(dir, 'fixtures'), { recursive: true });
     // Pre-existing fixture file with example conflict markers.
@@ -193,7 +193,7 @@ describe('check-merge-state.mjs', () => {
     expect(testedUnreadable || process.platform === 'win32').toBe(true);
   });
 
-  it('verifies MERGE_HEAD independently against --expected-base and excludes unchanged MERGE_HEAD-inherited fixtures in active-merge mode', { timeout: 30_000 }, async ({ onTestFinished }) => {
+  it('verifies MERGE_HEAD independently against --expected-base and excludes unchanged MERGE_HEAD-inherited fixtures in active-merge mode', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'app.txt'), 'base v1\n', 'utf8');
     await gitAsync(dir, ['add', '.']);
@@ -263,7 +263,7 @@ describe('check-merge-state.mjs', () => {
     expect(baseV1).toBeTruthy();
   });
 
-  describe('clean mode with a base workflow change', { timeout: 30_000 }, () => {
+  describe('clean mode with a base workflow change', () => {
     let branches: Awaited<ReturnType<typeof createGitTemplate>>;
     let preSyncHead: string;
     let baseSha: string;
@@ -320,7 +320,7 @@ describe('check-merge-state.mjs', () => {
     });
   });
 
-  it('rejects untouched binary and modify/delete conflicts in active-merge mode until explicitly staged', { timeout: 30_000 }, async ({ onTestFinished }) => {
+  it('rejects untouched binary and modify/delete conflicts in active-merge mode until explicitly staged', async ({ onTestFinished }) => {
     const dir = cloneTempGitDir(emptyMainTemplate.root, 'factory-check-merge-state-', onTestFinished);
     writeFileSync(join(dir, 'icon.bin'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01]));
     writeFileSync(join(dir, 'legacy.txt'), 'original\n', 'utf8');

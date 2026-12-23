@@ -1,12 +1,15 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createRunAccess } from '../../runs/access.js';
 import { seedRun } from '../../runs/fake-ports.js';
 import { createGitWorkspacePort, runBranchName } from '../../runs/runtimes/factory-managed/workspace/workspace.js';
 import { createRunStore } from '../../runs/store/store.js';
 import { connectedFixture } from './fixtures.js';
 import { jsonEntry } from './tracker.js';
+
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 async function fixture() {
   const setup = await connectedFixture();
@@ -58,7 +61,7 @@ it('separates local Git access from inference reauthorization and leaves an exis
   await expect(transport.refresh(workspacePath, 'main')).rejects.toMatchObject({ code: 'LOCAL_GIT_UNSAFE' });
   connector.disconnect(connectionId, owner);
   await expect(review.gitAuth()).rejects.toMatchObject({ code: 'CONNECTION_REMOVED' });
-}, 65_000);
+});
 
 it('will not publish work into a different repository, through a changed clone or over an occupied name', async () => {
   const { run, host, connector, connectionId, data, owner, transport, input, workspace, git, initial, root } = await fixture();
@@ -92,7 +95,7 @@ it('will not publish work into a different repository, through a changed clone o
     .rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
   expect(readFileSync(join(docs, 'plan.md'), 'utf8')).toBe('Owned by the project');
   expect(await host.branch(input.branchName)).toBeNull();
-}, 90_000);
+});
 
 it('binds a PR to the published branch, recovers it by name and rejects deletion or replacement', async () => {
   const { connector, connectionId, owner, git, initial, binding, pull, publish, host, run } = await fixture();
@@ -134,7 +137,7 @@ it('binds a PR to the published branch, recovers it by name and rejects deletion
   ]);
   await expect(host.updatePull(pr.number, { body: 'Too late' })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   await expect(host.findPullByHead(pull)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
-}, 120_000);
+});
 
 it('aborts a local clone if the original branch changes and refuses non-descendant publications', async () => {
   const { run, git, initial, input, workspace, transport, data, binding, connector, owner, connectionId, pull } = await fixture();
@@ -160,4 +163,4 @@ it('aborts a local clone if the original branch changes and refuses non-descenda
   git('checkout', '-q', '--detach');
   git('branch', '-d', 'main');
   await expect(workspace.ensureWorkspace(input)).rejects.toThrow('Target branch is missing');
-}, 90_000);
+});

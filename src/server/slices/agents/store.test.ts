@@ -77,7 +77,7 @@ describe('agent-store', () => {
     }
   });
 
-  it('supports create, inspect, versioned edit, duplicate from default, delete, and real git branch commits', { timeout: 15_000 }, () => {
+  it('supports create, inspect, versioned edit, duplicate from default, delete, and real git branch commits', () => {
     const db = setupDb();
     const dir = mkdtempSync(join(tmpdir(), 'factory-agent-store-'));
     let now = 1_700_000_000_000;
