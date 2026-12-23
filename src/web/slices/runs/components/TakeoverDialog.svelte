@@ -9,7 +9,6 @@
   import { reasonText, workModeText } from '../labels.js';
   import { readCopilotAccounts, readTakeoverPreview, takeoverRun } from '../api.js';
 
-  type RunDetail = RunDetailDto;
   type TakeoverPreview = TakeoverPreviewDto;
   type CopilotAccount = CopilotAccountsDto['items'][number];
 
@@ -17,7 +16,7 @@
     open?: boolean;
     runId: string;
     lifetime: AbortSignal;
-    onTakenOver: (detail: RunDetail) => void;
+    onTakenOver: (detail: RunDetailDto) => void;
   } = $props();
 
   const fieldId = $props.id();

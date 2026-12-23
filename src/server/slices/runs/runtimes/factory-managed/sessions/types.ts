@@ -1,3 +1,5 @@
+import type { RuntimeOptions } from '../../../../../core/copilot/runtime.js';
+import type { RawSdkEvent } from '../../../activity/sdk-catalog.js';
 import type { ActivityIngestPort } from '../../../activity/types.js';
 import type { RunStore } from '../../../store/store.js';
 import type { LocalFailureCategory, LocalPassKind } from '../../../types.js';
@@ -9,53 +11,14 @@ import type { LocalSdkTool } from '../windows-shell-tool.js';
 /** Event kinds the supervisor itself records in unified run activity, alongside normalized SDK events. */
 export type SupervisorEventKind = 'status' | 'prompt' | 'permission' | 'retry' | 'usage' | 'error';
 
-/** Raw Copilot SDK `SessionEvent` emitted by a `LocalSdkSession`. */
-export interface LocalSdkEvent {
-  id?: string;
-  parentId?: string | null;
-  type: string;
-  agentId?: string;
-  timestamp?: string;
-  ephemeral?: boolean;
-  data?: {
-    parentToolCallId?: string;
-    toolCallId?: string;
-    toolName?: string;
-    turnId?: string;
-    success?: boolean;
-    content?: unknown;
-    arguments?: unknown;
-    input?: unknown;
-    command?: unknown;
-    path?: unknown;
-    result?: unknown;
-    error?: unknown;
-    toolRequests?: readonly unknown[];
-    chunkCount?: number;
-    chunkIndex?: number;
-    [key: string]: unknown;
-  };
-}
-
 /** Minimal Copilot SDK session contract consumed by the local session supervisor. */
 export interface LocalSdkSession {
   sessionId: string;
-  on(handler: (event: LocalSdkEvent) => void): () => void;
+  on(handler: (event: RawSdkEvent) => void): () => void;
   sendAndWait(input: { prompt: string }, timeoutMs?: number): Promise<unknown>;
   abort(): Promise<void>;
   disconnect(): Promise<void>;
   rpc: { usage: { getMetrics(): Promise<unknown> } };
-}
-
-/** Options passed to `CopilotClient` when spawning an isolated factory-managed SDK child process. */
-export interface LocalSdkClientOptions {
-  gitHubToken: string;
-  useLoggedInUser: false;
-  mode: 'empty';
-  workingDirectory: string;
-  baseDirectory: string;
-  env: NodeJS.ProcessEnv;
-  logLevel: 'none';
 }
 
 /** Session creation config enforcing local-only phase agents, zero MCP servers, and workspace permission guard. */
@@ -85,7 +48,7 @@ export interface LocalSdkClient {
 }
 
 /** Factory creating a {@link LocalSdkClient} for a single attempt. */
-export type LocalClientFactory = (options: LocalSdkClientOptions) => Promise<LocalSdkClient>;
+export type LocalClientFactory = (options: RuntimeOptions) => Promise<LocalSdkClient>;
 
 /** Enqueue payload describing a single factory-managed local SDK turn. */
 export interface LocalTurnLaunch {

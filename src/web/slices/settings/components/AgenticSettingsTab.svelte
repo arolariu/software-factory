@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { ModelRole } from '../../../../shared/slices/runs/constants.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
+  import type { RunDefaultsDto } from '../../../../shared/slices/runs/schemas.js';
   import { WORK_MODE_LABELS } from '../../runs/constants.js';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import { tabKeys } from '../../../shell/ui/keys.js';
@@ -13,7 +14,7 @@
     SETTINGS_PHASE_TABS,
     SETTINGS_SPLIT_MIN_WIDTH_PX,
   } from '../constants.js';
-  import type { CatalogModel, RunDefaults, RunModelsState } from '../types.js';
+  import type { CatalogModel, RunModelsState } from '../types.js';
 
   let {
     active,
@@ -42,7 +43,7 @@
     busy: boolean;
     runDefaultsStatus: 'hidden' | 'failed' | 'ready';
     runDefaultsDirty: boolean;
-    savedRunDefaults: RunDefaults | null;
+    savedRunDefaults: RunDefaultsDto | null;
     phase: ModelRole;
     phaseWidth: number;
     runWorkMode: string;

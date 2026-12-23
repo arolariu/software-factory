@@ -4,6 +4,7 @@ import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
+import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import { DISPLAY_KEYS } from '../../shell/constants.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
@@ -13,7 +14,6 @@ import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { preferences } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { openRunActivityStream } from './activity-client.js';
-import type { RunDetail } from './control-room-client.js';
 import RunDetailPage from './RunDetailPage.svelte';
 import '../../portal.css';
 
@@ -43,7 +43,7 @@ afterEach(async () => {
 const ok = { available: true as const };
 const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
 
-const sampleDetail: RunDetail = {
+const sampleDetail: RunDetailDto = {
   run: {
     runId: 'run-43', workItemKey: '43', title: 'Retry stalled imports',
     issueUrl: 'https://github.com/contoso/catalog-api/issues/43',
@@ -226,7 +226,7 @@ it('links the current pull request beside the unchanged issue action only when a
   await expect.element(page.getByRole('link', { name: 'Open issue' })).toHaveAttribute('href', sampleDetail.run.issueUrl);
 });
 
-function actionableDetail(): RunDetail {
+function actionableDetail(): RunDetailDto {
   const plan = sampleDetail.pendingItems![0]!;
   const action = { ...plan, kind: 'action' as const };
   return {
@@ -444,7 +444,7 @@ it('submits guided conflict re-launches and disables the form while the request 
   const posts: { url: string; body: unknown }[] = [];
   let release: (() => void) | undefined;
   const held = new Promise<void>((resolve) => { release = resolve; });
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention' },
     attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: 'Resolver failed.' },
@@ -489,7 +489,7 @@ it('holds conflict re-launch through delayed and failed refreshes and hides conf
   let reads = 0;
   const posts: string[] = [];
   const reportFreshness = vi.fn();
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention' },
     attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
@@ -526,7 +526,7 @@ it('holds conflict re-launch through delayed and failed refreshes and hides conf
 });
 
 it('rewrites generic conflict recheck copy when conflict recovery replaces recheck', async () => {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention' },
     attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
@@ -547,7 +547,7 @@ it('rewrites generic conflict recheck copy when conflict recovery replaces reche
 });
 
 it('restores unsent conflict instructions for the same attempt only and protects a lost receipt on remount', async () => {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
     attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Check failed' }, pendingItems: [],
     actions: { ...sampleDetail.actions, retryConflicts: ok },
@@ -607,7 +607,7 @@ it('restores unsent conflict instructions for the same attempt only and protects
 });
 
 it('replays an unconfirmed conflict request with the same guidance and request id', async () => {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention' },
     attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
@@ -646,7 +646,7 @@ it('replays an unconfirmed conflict request with the same guidance and request i
 });
 
 it('offers recheck for an invalid pull head', async () => {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention' },
     attention: { code: 'PULL_HEAD_INVALID', note: 'Invalid head.' },
@@ -674,7 +674,7 @@ it('offers recheck for an invalid pull head', async () => {
 });
 
 it('shows Visual evidence needed with Recheck and Retry with Copilot buttons', async () => {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention' },
     attention: { code: 'VISUAL_EVIDENCE_INVALID', note: 'Frontend work must include a "## Before and after" section.' },
@@ -705,7 +705,7 @@ it('shows Visual evidence needed with Recheck and Retry with Copilot buttons', a
 });
 
 it('allows editing again after a confirmed conflict retry rejection', async () => {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention' },
     attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' },
@@ -727,7 +727,7 @@ it('allows editing again after a confirmed conflict retry rejection', async () =
 });
 
 it('displays the durable premium total without attributing unknown stage costs', async () => {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     costs: [
       { sessionId: 's1', role: 'planner', pieceId: null, aiCredits: 1.2, premiumRequests: 1, source: 'tasks_api' },
@@ -742,7 +742,7 @@ it('displays the durable premium total without attributing unknown stage costs',
 });
 
 it('counts a session with a measured checkpoint and a missing checkpoint only once', async () => {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     costs: [
       { sessionId: 's1', role: 'planner', pieceId: null, aiCredits: 1.2, premiumRequests: 1, source: 'tasks_api' },
@@ -979,7 +979,7 @@ it.each(['resolved', 'revised'])('releases a parked decision when a refreshed ru
 });
 
 it.each(['refresh', 'remount'])('keeps pending retries across a plan revision on %s', async (change) => {
-  let detail: RunDetail = {
+  let detail: RunDetailDto = {
     ...sampleDetail, pull: null, run: { ...sampleDetail.run, workMode: 'factory_managed' },
     pendingItems: [...sampleDetail.pendingItems!, {
       id: 'retry-p2', kind: 'action', type: 'retry_piece', label: 'Retry telemetry', detail: 'Timed out',
@@ -1203,7 +1203,7 @@ it('opens on Overview without overwriting a deliberate tab and preserves review 
 });
 
 it('shows read-only notice and hides mutating controls on an active mirrored run', async () => {
-  const mirroredDetail: RunDetail = {
+  const mirroredDetail: RunDetailDto = {
     ...sampleDetail,
     ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
     run: {
@@ -1290,7 +1290,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   const posts: { url: string; body: unknown }[] = [];
   let failPost = true;
   const { meta: _omittedMeta, ...withoutMeta } = sampleDetail;
-  const actionDetail: RunDetail = {
+  const actionDetail: RunDetailDto = {
     ...withoutMeta,
     run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed', usage: { measured: null, unmeasuredSessions: 0 } },
     pull: null,
@@ -1972,7 +1972,7 @@ it.each(['head', 'base'])('revokes the shared merge decision when a file reports
   const second = 'b'.repeat(40);
   let advanced = false;
   const requests: URLSearchParams[] = [];
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'ready_for_review' },
     pendingItems: [{ ...sampleDetail.pendingItems![0]!, type: 'merge_ready' }],
@@ -2029,7 +2029,7 @@ it.each(['head', 'base'])('revokes the shared merge decision when a file reports
 
 it.each(['base change', 'failed detail', 'unchanged'])('rechecks merge consent after CSRF across a poll: %s', async (change) => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail, run: { ...sampleDetail.run, state: 'ready_for_review' },
     pendingItems: [{ ...sampleDetail.pendingItems![0]!, id: 'merge', type: 'merge_ready' }],
     actions: { ...sampleDetail.actions, merge: ok },
@@ -2067,7 +2067,7 @@ it.each(['base change', 'failed detail', 'unchanged'])('rechecks merge consent a
 
 it.each([['completed', 'Merged'], ['needs_attention', 'Closed']] as const)(
   'shows the recorded %s outcome in the header and station without authorizing a merge', async (state, label) => {
-    const detail: RunDetail = {
+    const detail: RunDetailDto = {
       ...sampleDetail, run: { ...sampleDetail.run, state }, pendingItems: [],
       attention: state === 'needs_attention' ? { code: 'PULL_CLOSED', note: null } : null,
     };
@@ -2081,7 +2081,7 @@ it.each([['completed', 'Merged'], ['needs_attention', 'Closed']] as const)(
 );
 
 it('distinguishes a pending merge decision from blocked or missing live evidence', async () => {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail, run: { ...sampleDetail.run, state: 'ready_for_review' },
     pull: { ...sampleDetail.pull!, draft: false },
     pendingItems: [{ ...sampleDetail.pendingItems![0]!, id: 'merge', type: 'merge_ready', label: 'Ready to merge' }],
@@ -2268,7 +2268,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   let merged = false;
   let staleOnce = true;
   let mergePayload: unknown = null;
-  const readyDetail: RunDetail = {
+  const readyDetail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'ready_for_review' },
     pendingItems: [{
@@ -2427,7 +2427,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
 
 it('supports retrying a failed piece with additional context, skipping a failed piece, grouping checks, and rendering Mermaid diagrams', async () => {
   const posts: { url: string; body: unknown }[] = [];
-  const failedDetail: RunDetail = {
+  const failedDetail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention' },
     pieces: [
@@ -2537,7 +2537,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
   // 1. Empty pieces still defaults to Overview, Pieces shows empty state, plan_approval hides unavailable actions & docs,
   //    identical revisions omit diff summary, and livePull without diffStats or docs renders cleanly
   const samePieces = [{ id: 'p1', title: 'Same', scope: 'same', acceptanceChecks: [], dependsOn: [] }];
-  const emptyPiecesDetail: RunDetail = {
+  const emptyPiecesDetail: RunDetailDto = {
     ...sampleDetail,
     pieces: [],
     plan: { ...sampleDetail.plan!, documents: null, outsideFiles: 0, pieces: samePieces },
@@ -2577,7 +2577,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
   // 2. Plan approval with outsideFiles + pull: null, whitespace-only feedback submit guard, disabled retry_piece/retry_review cards,
   //    piece expanded with empty acceptanceChecks, and truncated livePull without plan.documents or files
   const posts: string[] = [];
-  const edgeDetail: RunDetail = {
+  const edgeDetail: RunDetailDto = {
     ...sampleDetail,
     pull: null,
     plan: { ...sampleDetail.plan!, documents: null, outsideFiles: 1, pieces: samePieces },
@@ -2667,7 +2667,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
 
 it('shows Local SDK badges for factory_managed sessions without URLs and supports conflict, visual evidence, planning retry, and merge', async () => {
   const posts: { url: string; body: unknown }[] = [];
-  const factoryDetail: RunDetail = {
+  const factoryDetail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed' },
     attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed after local conflict resolution.' },
@@ -2753,7 +2753,7 @@ it('offers Take over on this device on an active mirrored run and collision reso
   const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>().mockResolvedValue(false);
   const posts: { url: string; body: unknown }[] = [];
   let ownedAfterTakeover = false;
-  const mirroredCollisionDetail: RunDetail = {
+  const mirroredCollisionDetail: RunDetailDto = {
     ...sampleDetail,
     ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
     duplicateCollisionRunId: 'run-local-2',
@@ -2764,7 +2764,7 @@ it('offers Take over on this device on an active mirrored run and collision reso
       ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
     },
   };
-  const ownedDetail: RunDetail = {
+  const ownedDetail: RunDetailDto = {
     ...sampleDetail,
     ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Home-PC', epoch: 3 },
     duplicateCollisionRunId: null,
@@ -2834,7 +2834,7 @@ it('offers Take over on this device on an active mirrored run and collision reso
 });
 
 function detailCollision() {
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     ...sampleDetail,
     ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
     duplicateCollisionRunId: 'run-remote-1',
@@ -3100,7 +3100,7 @@ it('drops local duplicate consent if the current stop action becomes unavailable
 
 it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRANSFERRED pending items', async () => {
   const posts: unknown[] = [];
-  const planningDetail: RunDetail = {
+  const planningDetail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed' },
     attention: { code: 'LOCAL_SESSION_TRANSFERRED', note: null },
@@ -3144,7 +3144,7 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
 });
 
-const plannerHold = (code: string, note: string | null, workMode: 'github_managed' | 'factory_managed'): RunDetail => ({
+const plannerHold = (code: string, note: string | null, workMode: 'github_managed' | 'factory_managed'): RunDetailDto => ({
   ...sampleDetail,
   run: { ...sampleDetail.run, state: 'needs_attention', workMode },
   plan: null, revisions: [], pieces: [],
@@ -3160,7 +3160,7 @@ const plannerHold = (code: string, note: string | null, workMode: 'github_manage
   }],
 });
 
-function serveHeldRun(detail: RunDetail) {
+function serveHeldRun(detail: RunDetailDto) {
   const posts: unknown[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
@@ -3214,7 +3214,7 @@ it('renders unified Activity tab without Console tab, expandable local Sessions 
   }
   vi.stubGlobal('EventSource', StubEventSource);
 
-  const factoryDetail: RunDetail = {
+  const factoryDetail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'planning', workMode: 'factory_managed' },
     pull: null,
@@ -3341,7 +3341,7 @@ it('renders loaded agent chip and Details attribution rows (Agent, Skills, Scrip
     lastOutputExcerpt: null,
     statusHistory: [{ status: 'completed', at: '2026-12-13T10:02:00.000Z' }],
   };
-  const attributedDetail: RunDetail = {
+  const attributedDetail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'working', workMode: 'factory_managed' },
     pull: null,
@@ -3463,7 +3463,7 @@ it('renders loaded agent chip and Details attribution rows (Agent, Skills, Scrip
 
 it('submits optional owner guidance on retry_planning, retry_review, and retry_visual_evidence for factory_managed runs and omits those inputs for github_managed runs', async () => {
   const sentBodies: Array<Record<string, unknown>> = [];
-  const currentDetail: RunDetail = {
+  const currentDetail: RunDetailDto = {
     ...sampleDetail,
     run: { ...sampleDetail.run, state: 'needs_attention', workMode: 'factory_managed' },
     pull: null,
@@ -3582,7 +3582,7 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
 
   // GitHub-managed runs must NOT render unsupported guidance textareas for retry_planning/retry_visual_evidence/retry_review
   await unmount(instance);
-  const ghDetail: RunDetail = {
+  const ghDetail: RunDetailDto = {
     ...currentDetail,
     run: { ...currentDetail.run, workMode: 'github_managed' },
   };
@@ -3637,7 +3637,7 @@ it('emits ui.sse.activity lifecycle spans, malformed frame warning log, and Conf
     }
   }
 
-  const conflictDetail: RunDetail = {
+  const conflictDetail: RunDetailDto = {
     ...sampleDetail, run: { ...sampleDetail.run, runId: 'run-99', state: 'needs_attention' },
     attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: null }, pendingItems: [],
     actions: { ...sampleDetail.actions, retryConflicts: ok },

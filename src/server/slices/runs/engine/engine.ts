@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { MergeRunDto } from '../../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { createEffectsRunner, RunStopping } from '../effects-runner.js';
@@ -36,7 +37,6 @@ import type {
   LocalEngineDeps,
   LocalPhase,
   LocalPhaseName,
-  MergeRunInput,
   MergeRunResult,
   RunEngine,
   RunEngineDeps,
@@ -46,7 +46,6 @@ export {
   LOCAL_WORKSPACE_MAX_RETRIES,
   POLL_MS,
   type LocalEngineDeps,
-  type MergeRunInput,
   type MergeRunResult,
   type RunEngine,
   type RunEngineDeps,
@@ -318,7 +317,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
         );
       });
     },
-    mergeRun(requesterId: string, runId: string, input: MergeRunInput, signal?: AbortSignal) {
+    mergeRun(requesterId: string, runId: string, input: MergeRunDto, signal?: AbortSignal) {
       return serialize(() =>
         domainOperation(
           'merge.execute',

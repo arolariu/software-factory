@@ -1,15 +1,16 @@
 import { SvelteSet } from 'svelte/reactivity';
+import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import { accessProblem, PortalReadError, requestVersion } from '../../shell/http/client.js';
 import { readRunPull } from './api.js';
-import type { LivePull, RunDetail } from './types.js';
+import type { LivePull } from './types.js';
 
 export function createReviewedPull(
   runId: string,
-  changed: (before: LivePull | null, after: LivePull | null, detail: RunDetail) => void,
+  changed: (before: LivePull | null, after: LivePull | null, detail: RunDetailDto) => void,
 ) {
   const reads = requestVersion();
   let request: AbortController | undefined;
-  let source: RunDetail | undefined;
+  let source: RunDetailDto | undefined;
   let pull = $state.raw<LivePull | null>(null);
   let error = $state('');
   let change = $state('');
@@ -25,7 +26,7 @@ export function createReviewedPull(
     }
   }
 
-  function verifyViewed(detail: RunDetail, next: LivePull) {
+  function verifyViewed(detail: RunDetailDto, next: LivePull) {
     const owner = detail.ownership ?? detail.run.ownership;
     const revision = JSON.stringify([detail.meta?.repoId, owner?.deviceId, owner?.epoch, owner?.syncMode,
       next.number, next.baseSnapshot, next.baseRef, next.baseSha, next.headSha]);
@@ -60,7 +61,7 @@ export function createReviewedPull(
     suspend();
   }
 
-  async function read(detail: RunDetail, signal: AbortSignal, connection: object) {
+  async function read(detail: RunDetailDto, signal: AbortSignal, connection: object) {
     if (signal.aborted) return;
     if (binding !== connection) viewed.clear();
     binding = connection;

@@ -1,6 +1,11 @@
 import type { ActivityCategory, ActivityLevelName, ActivityStatus, RuntimeSource } from '../../../shared/slices/runs/constants.js';
-import type { RunActivityEventDto, RunDetailDto, RunPullDto, RunsOverviewDto, StartRunDto } from '../../../shared/slices/runs/schemas.js';
-import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
+import type {
+  ControlRoomRunDto,
+  RunActivityEventDto,
+  RunDetailDto,
+  RunPullDto,
+  StartRunDto,
+} from '../../../shared/slices/runs/schemas.js';
 import type { RUN_DETAIL_TABS } from './constants.js';
 
 /** Launch configuration before the queue binds a request ID, issue and connection. */
@@ -15,32 +20,14 @@ export interface RunLaunchControl {
   retry(): void;
 }
 
-/** Cross-repository runs overview DTO returned by `GET /api/runs`. */
-export type RunsOverview = RunsOverviewDto;
-
-/** Time-range filter identifier shared across Overview, Runs, and Insights. */
-export type TimeRange = AnalyticsTimeRange;
-
-/** Enriched run summary row inside `RunsOverview['runs']`. */
-export type ControlRoomRun = RunsOverview['runs'][number];
-
 /** Cross-device run ownership metadata (`owned` vs `mirrored`). */
-export type RunOwnership = NonNullable<ControlRoomRun['ownership']>;
+export type RunOwnership = NonNullable<ControlRoomRunDto['ownership']>;
 
-/** Actionable owner decision or recovery item on a run. */
-export type PendingItem = ControlRoomRun['pendingItems'][number];
+/** Single piece entry on `RunDetailDto['pieces']`. */
+export type Piece = RunDetailDto['pieces'][number];
 
-/** Pipeline stage identifier for a run card. */
-export type RunStage = ControlRoomRun['stage'];
-
-/** Full run detail DTO returned by `GET /api/runs/:id`. */
-export type RunDetail = RunDetailDto;
-
-/** Single piece entry on `RunDetail['pieces']`. */
-export type Piece = RunDetail['pieces'][number];
-
-/** Single plan revision entry on `RunDetail['revisions']`. */
-export type Revision = NonNullable<RunDetail['revisions']>[number];
+/** Single plan revision entry on `RunDetailDto['revisions']`. */
+export type Revision = NonNullable<RunDetailDto['revisions']>[number];
 
 /** Live GitHub pull-request inspection DTO inside `GET /api/runs/:id/pull`. */
 export type LivePull = NonNullable<RunPullDto['pull']>;

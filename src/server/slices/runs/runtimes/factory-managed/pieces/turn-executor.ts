@@ -37,16 +37,9 @@ import {
 import type { LocalToolContextInput } from '../factory-tools.js';
 import { renderLocalInstruction } from '../instructions/builders.js';
 import { publishStagedVisualEvidence } from '../visual-evidence.js';
-import { runBranchName } from '../workspace/workspace.js';
+import { runBranchName, type WorkspaceSnapshot } from '../workspace/workspace.js';
 
 export type ReviewedRound = RoundRecord & { verdict: Verdict };
-
-export interface WorkspaceSnapshot {
-  branchName: string;
-  relativePath: string;
-  baseSha: string;
-  headSha: string;
-}
 
 /** Patch clearing `attentionCode` and `attentionNote` on run state transitions. */
 export const CLEARED_ATTENTION = { attentionCode: null, attentionNote: null } as const;

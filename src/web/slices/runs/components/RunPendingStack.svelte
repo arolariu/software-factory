@@ -7,14 +7,11 @@
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
   import { plural } from '../../../shell/queue/scope-sync.js';
-  import {
-    pendingFamily,
-    type PendingItem,
-    type RunDetail,
-  } from '../control-room-client.js';
+  import { pendingFamily } from '../control-room-client.js';
   import { teamRunsSettingsHref } from '../labels.js';
   import { pendingCopy, skipImpact, type LivePull, type Piece } from '../model.js';
   import type { MergeMethod } from '../../../../shared/slices/runs/constants.js';
+  import type { PendingItemDto, RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import RunMergeDialog from './RunMergeDialog.svelte';
 
   let {
@@ -45,7 +42,7 @@
     onConfirmMerge,
   }: {
     uid: string;
-    detail: RunDetail;
+    detail: RunDetailDto;
     livePull: LivePull | null;
     mirrored: boolean;
     busy: boolean;
@@ -82,7 +79,7 @@
   const run = $derived(detail.run);
   let cancelSkip = $state<HTMLButtonElement>();
   $effect(() => { if (confirmingSkipPieceId) cancelSkip?.focus(); });
-  const pendingItems: readonly PendingItem[] = $derived(detail.pendingItems ?? []);
+  const pendingItems: readonly PendingItemDto[] = $derived(detail.pendingItems ?? []);
   function insert(id: string, reference: string) {
     const field = document.getElementById(id);
     if (!(field instanceof HTMLTextAreaElement) || field.disabled) return;

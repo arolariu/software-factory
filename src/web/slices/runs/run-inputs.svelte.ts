@@ -1,9 +1,10 @@
 import { onMount, untrack } from 'svelte';
+import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { ShellPorts } from '../../shell/context.js';
-import { isRunTerminal, type RunDetail } from './control-room-client.js';
+import { isRunTerminal } from './control-room-client.js';
 import { RunDraft } from './model.js';
 
-function conflictKey(detail: RunDetail) {
+function conflictKey(detail: RunDetailDto) {
   const owner = detail.ownership ?? detail.run.ownership;
   const latest = detail.conflictAttempts?.toSorted((a, b) => b.attempt - a.attempt)[0];
   const stage = detail.conflictStage;
@@ -12,7 +13,7 @@ function conflictKey(detail: RunDetail) {
     stage?.expectedBaseSha, stage?.expectedHeadSha, latest?.expectedBaseSha, latest?.expectedHeadSha]);
 }
 
-export function createRunInputs(shell: ShellPorts, runId: string, current: () => RunDetail | null) {
+export function createRunInputs(shell: ShellPorts, runId: string, current: () => RunDetailDto | null) {
   const key = `run-feedback:${runId}`;
   const detail = $derived(current());
   const connection = $derived(detail?.meta?.connectionId);

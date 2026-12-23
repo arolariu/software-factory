@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ControlRoomRun } from '../runs/control-room-client.js';
+import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
 import type { Connection } from '../../shell/queue/scope-sync.js';
 import { logIssuesSnapshotFailures } from './api.js';
 import { draftParts } from './edit-values.js';
@@ -86,7 +86,7 @@ it('orders two mirrored attempts the same way whichever is listed first', () => 
   const attempt = (runId: string) => ({
     runId, connectionId: 'c1', repoId: 'r1', repoName: 'contoso/api', workItemKey: '10', state: 'working',
     ownership: { syncMode: 'mirrored', deviceId: runId, deviceName: runId, epoch: 1 },
-  }) as unknown as ControlRoomRun;
+  }) as unknown as ControlRoomRunDto;
   const [a, b] = [attempt('run-a'), attempt('run-b')];
   for (const runs of [[a, b], [b, a]]) {
     expect(computeDuplicateRunCollisions(runs, [connA]).map(({ first, second }) => [first.runId, second.runId])).toEqual([['run-a', 'run-b']]);
@@ -332,12 +332,12 @@ describe('issues web slice pure view-model helpers', () => {
       workItemKey: '10',
       state: 'working',
       ownership: { syncMode: 'owned', deviceId: 'd1', deviceName: 'Laptop', epoch: 1 },
-    } as unknown as ControlRoomRun;
+    } as unknown as ControlRoomRunDto;
     const remoteRun = {
       ...localRun,
       runId: 'run-remote',
       ownership: { syncMode: 'mirrored', deviceId: 'd2', deviceName: 'Desktop', epoch: 2 },
-    } as unknown as ControlRoomRun;
+    } as unknown as ControlRoomRunDto;
     expect(computeDuplicateRunCollisions([localRun, remoteRun], [connA])).toHaveLength(1);
   });
 

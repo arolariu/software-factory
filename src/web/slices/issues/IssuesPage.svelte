@@ -10,7 +10,8 @@
   import type { Context } from '@opentelemetry/api';
   import { untrack } from 'svelte';
   import type { IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
-  import { readRunsOverview, type RunsOverview } from '../runs/control-room-client.js';
+  import type { RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
+  import { readRunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import type { CollisionGuard } from '../runs/stop-review.js';
   import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
@@ -163,7 +164,7 @@
   });
   const brainstormTargets = $derived(session.brainstormTargets);
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
-  let runSnapshot = $state.raw<{ access: NonNullable<typeof loader.currentAccess>; data: RunsOverview }>();
+  let runSnapshot = $state.raw<{ access: NonNullable<typeof loader.currentAccess>; data: RunsOverviewDto }>();
   const overview = $derived(runSnapshot && runSnapshot.access === loader.currentAccess ? runSnapshot.data : null);
   $effect(() => {
     const access = loader.data?.episode === currentEpisode ? loader.currentAccess : undefined;

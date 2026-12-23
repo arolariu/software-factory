@@ -10,10 +10,8 @@ import {
   ISSUE_CREATE_LABELS_MAX_ITEMS,
   ISSUE_LABEL_MAX_LENGTH,
 } from '../../../shared/slices/issues/constants.js';
-import {
-  isRunTerminal,
-  type ControlRoomRun,
-} from '../runs/control-room-client.js';
+import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
+import { isRunTerminal } from '../runs/control-room-client.js';
 import { collisionModes } from '../runs/stop-review.js';
 import {
   splitScopeConnections,
@@ -382,11 +380,11 @@ export function buildCreatedIssueDetail(
 
 /** Offer a stop only for an unambiguous pair in the same checked repository. */
 export function computeDuplicateRunCollisions(
-  overviewRuns: readonly ControlRoomRun[],
+  overviewRuns: readonly ControlRoomRunDto[],
   checkedConnections: readonly Connection[],
 ): DuplicateRunCollision[] {
   const checked = new Map(checkedConnections.map((connection) => [connection.id, connection.repoId]));
-  const grouped = new Map<string, ControlRoomRun[]>();
+  const grouped = new Map<string, ControlRoomRunDto[]>();
   for (const run of overviewRuns) {
     if (checked.get(run.connectionId) !== run.repoId || isRunTerminal(run.state) || run.state === 'stopping') {
       continue;

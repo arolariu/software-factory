@@ -5,11 +5,11 @@ import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
+import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
 import AppShell from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { BROWSER_TRACER_NAME, getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
-import type { ControlRoomRun } from '../runs/control-room-client.js';
 import { launchPendingIssueRun } from './api.js';
 import IssuesPage from './IssuesPage.svelte';
 import { connections, labelChoices, reactiveComposerState, sampleIssue, runOptions } from './work-pages.test-helper.js';
@@ -2199,7 +2199,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
 });
 
 function issueCollision() {
-  const first: ControlRoomRun = {
+  const first: ControlRoomRunDto = {
     runId: 'run-local-2', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api',
     workItemKey: '42', title: sampleIssue.title, issueUrl: sampleIssue.url,
     state: 'working', workMode: 'github_managed', stage: 'build',
@@ -2209,7 +2209,7 @@ function issueCollision() {
     createdAt: '2026-12-10T10:00:00.000Z', updatedAt: '2026-12-10T10:05:00.000Z',
     ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Home-PC', epoch: 1 },
   };
-  const second: ControlRoomRun = {
+  const second: ControlRoomRunDto = {
     ...first, runId: 'run-remote-1',
     ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
   };

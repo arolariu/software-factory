@@ -12,6 +12,7 @@ import type {
   SetupStatus,
   UpdateInstanceSettings,
 } from '../../../shared/slices/settings/schemas.js';
+import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
 import { accessProblem, readOwner, readPortal } from '../../shell/http/client.js';
 import { resolveRead, type Outcome } from '../../shell/http/pending.js';
 import { supersedeGet } from '../../shell/http/shared-get.js';
@@ -19,7 +20,7 @@ import type { SessionReads } from '../../shell/session.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { MANAGEMENT_TELEMETRY_COMPONENT } from './constants.js';
-import type { ArtifactBranchAction, DeviceApprovalFlow, RunDefaults, SettingsSnapshot } from './types.js';
+import type { ArtifactBranchAction, DeviceApprovalFlow, SettingsSnapshot } from './types.js';
 
 export async function readSettings(session: SessionReads, signal: AbortSignal): Promise<SettingsSnapshot> {
   signal.throwIfAborted();
@@ -284,7 +285,7 @@ export const inspectCopilotAccountCatalog = (
 export async function fetchRunDefaults(
   signal: AbortSignal,
   traceContext?: Context,
-): Promise<RunDefaults | 'unsupported'> {
+): Promise<RunDefaultsDto | 'unsupported'> {
   const response = await tracedFetch(
     '/api/copilot/run-defaults',
     { signal },
@@ -292,7 +293,7 @@ export async function fetchRunDefaults(
   );
   if (response.status === 409) return 'unsupported';
   if (!response.ok) throw new Error(`Factory request failed (${response.status}).`);
-  return (await response.json()) as RunDefaults;
+  return (await response.json()) as RunDefaultsDto;
 }
 
 /** Saves `PUT /api/copilot/run-defaults`. */
@@ -307,7 +308,7 @@ export const saveRunDefaultsRequest = (
   signal: AbortSignal,
   traceContext?: Context,
 ) =>
-  mutateSettingsJson<RunDefaults>(
+  mutateSettingsJson<RunDefaultsDto>(
     '/api/copilot/run-defaults',
     'PUT',
     signal,

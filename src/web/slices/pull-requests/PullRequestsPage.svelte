@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
   import type { fetchScopedPullsSnapshot, PullRow, PullsData, ScopedPull } from './api.js';
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
@@ -14,7 +15,7 @@
 
 <script lang="ts">
   import {
-    checkBreakdown, formatCreditsCompact, isMirroredRun, isRunTerminal, mirroredDeviceLabel, pendingFamily, readRunsOverview, resolvePullRequestRun, type ControlRoomRun,
+    checkBreakdown, formatCreditsCompact, isMirroredRun, isRunTerminal, mirroredDeviceLabel, pendingFamily, readRunsOverview, resolvePullRequestRun,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { useShell } from '../../shell/context.js';
@@ -76,7 +77,7 @@
   let loadingMore = $state(false);
   let rowsOverride = $state<ScopedPull[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
-  let runs = $state<ControlRoomRun[]>([]);
+  let runs = $state<ControlRoomRunDto[]>([]);
   let runsRead: Promise<void> | null = null;
   let lookup: AbortController | undefined;
   const pages = requestVersion();
@@ -165,7 +166,7 @@
     const q = query.trim().toLowerCase();
     return !q || `#${item.key} ${item.title} ${item.sourceBranch} ${item.targetBranch} ${connection.name}`.toLowerCase().includes(q);
   }));
-  function priority(run: ControlRoomRun | null | undefined) {
+  function priority(run: ControlRoomRunDto | null | undefined) {
     return !run || isRunTerminal(run.state) ? 0 : run.pendingItems?.length ? 2 : 1;
   }
   const ordered = $derived(sort === 'default' ? matching : matching.toSorted((a, b) => {

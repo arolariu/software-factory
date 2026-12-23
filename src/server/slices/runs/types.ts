@@ -384,6 +384,13 @@ export interface IssueInfo extends IssueRef {
   assigneeLogins: string[];
   labels?: string[];
 }
+
+/** What a runtime found when it watched the run's pull request. */
+export type Watched =
+  | { status: 'none' }
+  | { status: 'open'; pull: PullInfo }
+  | { status: 'settled'; merged: boolean };
+
 export interface PullInfo {
   number: number;
   url: string;

@@ -1,4 +1,4 @@
-import type { MergeMethod } from '../../../../shared/slices/runs/constants.js';
+import type { MergeRunDto } from '../../../../shared/slices/runs/schemas.js';
 import type { ActivityIngestPort } from '../activity/types.js';
 import type { EffectsRunner } from '../effects-runner.js';
 import type { Phase, PhaseContext } from '../phase.js';
@@ -16,15 +16,6 @@ export interface LocalEngineDeps {
   supervisor: LocalSessionSupervisor;
   workspacesRoot: string;
   visualUploader?: VisualEvidenceUploader | null;
-}
-
-/** Input payload for `engine.mergeRun(...)`. */
-export interface MergeRunInput {
-  requestId: string;
-  method: MergeMethod;
-  expectedHeadSha: string;
-  expectedBaseSha?: string;
-  expectedEpoch?: number;
 }
 
 /** Result returned by `engine.mergeRun(...)`. */
@@ -101,7 +92,7 @@ export interface RunEngine {
   mergeRun(
     requesterId: string,
     runId: string,
-    input: MergeRunInput,
+    input: MergeRunDto,
     signal?: AbortSignal,
   ): Promise<MergeRunResult>;
   advanceFinalizations(signal?: AbortSignal): Promise<void>;

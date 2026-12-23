@@ -1,6 +1,6 @@
 import type { CreateIssueDto, DraftedIssueDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
-import type { ControlRoomRun } from '../runs/control-room-client.js';
+import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
 import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
 import type {
   Connection,
@@ -119,8 +119,8 @@ export interface AutomaticSyncFailureEntry {
 /** Active attempts on the same issue. An owned attempt comes first; both can be mirrors. */
 export interface DuplicateRunCollision {
   key: string;
-  first: ControlRoomRun;
-  second: ControlRoomRun;
+  first: ControlRoomRunDto;
+  second: ControlRoomRunDto;
 }
 
 /** Scoped status banner note displayed after Sync, issue creation, or issue update. */

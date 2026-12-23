@@ -63,6 +63,7 @@ const pieceBlocker = names(...PIECE_BLOCKERS);
 const agentState = names(...RUN_AGENT_STATES);
 const sessionRole = names(...RUN_SESSION_ROLES);
 const runStage = names(...RUN_STAGES);
+export type RunStageDto = Static<typeof runStage>;
 const checkState = names(...RUN_CHECK_STATES);
 const pullState = names(...RUN_PULL_STATES);
 const modelName = Type.String({ minLength: 1, maxLength: RUN_MODEL_NAME_MAX_LENGTH });
@@ -128,6 +129,7 @@ const pendingItem = object({
   actionLabel: nonempty,
   externalUrl: nullable(Type.Union([url, localIssueLink, localReviewLink])),
 });
+export type PendingItemDto = Static<typeof pendingItem>;
 
 const conflictStage = object({
   outcome: names('skipped', 'running', 'resolved', 'failed'),

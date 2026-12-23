@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
+import type { RunDefaultsDto } from '../../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import type { PieceRecord, RunRecord, WorkMode } from '../types.js';
 import { NONTERMINAL_RUN_SQL } from './constants.js';
@@ -10,7 +11,6 @@ import {
   type PieceRow,
   type Receipt,
   type RequestKind,
-  type RunDefaults,
   type RunRow,
   type RunStoreContext,
   type RunTakeoverIntent,
@@ -123,7 +123,7 @@ export function createDefaultsAndRequestQueries(ctx: RunStoreContext) {
       const row = requestByOperation.get(operationId);
       return row && { requesterId: row.requester_id, kind: row.kind, runId: row.run_id };
     },
-    runDefaults(userId: string): RunDefaults | undefined {
+    runDefaults(userId: string): RunDefaultsDto | undefined {
       const row = defaultsRow.get(userId);
       return (
         row && {
@@ -135,7 +135,7 @@ export function createDefaultsAndRequestQueries(ctx: RunStoreContext) {
         }
       );
     },
-    saveRunDefaults(userId: string, defaults: RunDefaults): void {
+    saveRunDefaults(userId: string, defaults: RunDefaultsDto): void {
       const mergerModel =
         defaults.mergerModel === undefined
           ? (defaultsRow.get(userId)?.merger_model ?? null)

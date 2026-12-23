@@ -1,4 +1,5 @@
 import { addAbortListener } from 'node:events';
+import type { RuntimeOptions } from '../../../../../core/copilot/runtime.js';
 import { readCopilotUsage } from '../../../../../core/copilot/usage.js';
 import { ApiFailure } from '../../../../../core/http/problems.js';
 import { recordCircuitBreak, recordPermissionDecision } from '../../../../../core/telemetry/domain.js';
@@ -39,7 +40,6 @@ import type {
   ClassifiedFailure,
   LocalClientFactory,
   LocalSdkClient,
-  LocalSdkClientOptions,
   LocalSdkSession,
   LocalSdkSessionConfig,
   LocalTurnLaunch,
@@ -50,7 +50,7 @@ import type {
 export const createDefaultLocalClient: LocalClientFactory = async (options) => {
   const packageName: string = '@github/copilot-sdk';
   const { CopilotClient } = (await import(packageName)) as {
-    CopilotClient: new (options: LocalSdkClientOptions) => LocalSdkClient;
+    CopilotClient: new (options: RuntimeOptions) => LocalSdkClient;
   };
   return new CopilotClient(options);
 };

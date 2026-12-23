@@ -1,4 +1,5 @@
 import { createHmac } from 'node:crypto';
+import type { MergeRunDto } from '../../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { captureCost, costObservationMarker } from '../costs.js';
@@ -39,7 +40,6 @@ import type {
   EngineActivityCursor,
   EngineSharedState,
   FinalizationRetryState,
-  MergeRunInput,
   MergeRunResult,
 } from './types.js';
 
@@ -540,7 +540,7 @@ export function createCompletionHelpers(
   async function executeMerge(
     requesterId: string,
     runId: string,
-    input: MergeRunInput,
+    input: MergeRunDto,
     signal: AbortSignal | undefined,
   ): Promise<MergeRunResult> {
     const confirmation = input.expectedBaseSha === undefined && input.expectedEpoch === undefined

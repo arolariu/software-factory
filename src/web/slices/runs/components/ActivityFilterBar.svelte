@@ -1,10 +1,9 @@
 <script lang="ts">
-  import type { RunActivityDto } from '../../../../shared/slices/runs/schemas.js';
+  import type { RunActivityDto, RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import {
     ACTIVITY_CATEGORY_OPTIONS,
     ACTIVITY_LEVEL_OPTIONS,
   } from '../constants.js';
-  import type { RunDetail } from '../control-room-client.js';
   import { passKindText } from '../labels.js';
   import type { ActivityCategory, ActivityLevelName } from '../../../../shared/slices/runs/constants.js';
 
@@ -36,8 +35,8 @@
     collapsed?: boolean;
     viewMode?: 'timeline' | 'raw';
     levelCounts: LevelCounts;
-    sessions: RunDetail['sessions'];
-    pieces: RunDetail['pieces'];
+    sessions: RunDetailDto['sessions'];
+    pieces: RunDetailDto['pieces'];
     activeSessionFilter: string | null;
     minLevel?: ActivityLevelName;
     selectedCategories?: ActivityCategory[];
@@ -62,7 +61,7 @@
     pieceFilter = value === '' ? null : value;
   }
 
-  function formatSessionOption(s: RunDetail['sessions'][number]): string {
+  function formatSessionOption(s: RunDetailDto['sessions'][number]): string {
     const base = s.local?.passKind ? passKindText(s.local.passKind) : s.role;
     const agent = s.local?.agentName?.trim();
     const withAgent = agent ? `${base} · ${agent}` : base;

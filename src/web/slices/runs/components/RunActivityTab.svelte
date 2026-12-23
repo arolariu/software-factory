@@ -5,7 +5,7 @@
   import ActivitySearch from './ActivitySearch.svelte';
   import ErrorBoundary from '../../../shell/ui/ErrorBoundary.svelte';
   import type { ActivityLevelName } from '../../../../shared/slices/runs/constants.js';
-  import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
+  import type { RunActivityDto, RunActivityEventDto, RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import {
     openRunActivityStream,
@@ -26,7 +26,6 @@
     MIRRORED_ACTIVITY_POLL_INTERVAL_MS,
     TERMINAL_RUN_STATE_SET,
   } from '../constants.js';
-  import type { RunDetail } from '../control-room-client.js';
   import ActivityEventTree from './ActivityEventTree.svelte';
   import ActivityFilterBar from './ActivityFilterBar.svelte';
 
@@ -53,8 +52,8 @@
     runState: string;
     workMode: string;
     mirrored?: boolean;
-    pieces: RunDetail['pieces'];
-    sessions: RunDetail['sessions'];
+    pieces: RunDetailDto['pieces'];
+    sessions: RunDetailDto['sessions'];
     selectedSessionId?: string | null;
     onSelectSession?: (id: string | null) => void;
     maxEvents?: number;

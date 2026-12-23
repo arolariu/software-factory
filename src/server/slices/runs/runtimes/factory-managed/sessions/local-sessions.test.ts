@@ -5,11 +5,13 @@ import { context, logs, metrics, propagation, ROOT_CONTEXT, trace } from '@opent
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { RuntimeOptions } from '../../../../../core/copilot/runtime.js';
 import { ApiFailure } from '../../../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../../../core/persistence/test-db.test-helper.js';
 import { createRunStore, type NewRun, type RunStore } from '../../../store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../../../activity/bus.js';
 import { createActivityIngest } from '../../../activity/ingest.js';
+import type { RawSdkEvent } from '../../../activity/sdk-catalog.js';
 import { startBackendTelemetry } from '../../../../../core/telemetry/sdk.js';
 import { resolvePhaseAgent } from '../agent-binding.js';
 import {
@@ -21,8 +23,6 @@ import {
   sanitizeConsoleExtra,
   type LocalClientFactory,
   type LocalSdkClient,
-  type LocalSdkClientOptions,
-  type LocalSdkEvent,
   type LocalSdkSession,
   type LocalSdkSessionConfig,
   type LocalTurnLaunch,
@@ -157,13 +157,13 @@ function seedTurn(
 
 interface FakeSessionHandle {
   sessionId: string;
-  emit(event: LocalSdkEvent): void;
+  emit(event: RawSdkEvent): void;
   finish(value?: unknown): void;
   fail(error: unknown): void;
   aborted: boolean;
   disconnected: boolean;
   forceStopped: boolean;
-  clientOptions: LocalSdkClientOptions;
+  clientOptions: RuntimeOptions;
   sessionConfig: LocalSdkSessionConfig;
   sendPrompt: string | null;
   sendTimeoutMs: number | undefined;
@@ -191,7 +191,7 @@ function createFakeClientFactory(options: {
       async createSession(sessionConfig) {
         fakeSessionCounter += 1;
         const sessionId = `sdk-session-${fakeSessionCounter}`;
-        const listeners = new Set<(event: LocalSdkEvent) => void>();
+        const listeners = new Set<(event: RawSdkEvent) => void>();
         const pending = Promise.withResolvers<unknown>();
 
         const handle: FakeSessionHandle = {

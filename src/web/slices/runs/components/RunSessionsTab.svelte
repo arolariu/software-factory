@@ -3,7 +3,7 @@
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
   import { creditText } from '../../../shell/ui/units.js';
-  import type { RunDetail } from '../control-room-client.js';
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import { failureCategoryText, formatDurationMs, passKindText } from '../labels.js';
 
   let {
@@ -13,7 +13,7 @@
     onInspectSession,
   }: {
     workMode: string;
-    sortedSessions: RunDetail['sessions'];
+    sortedSessions: RunDetailDto['sessions'];
     expandedSessionId?: string | null;
     onInspectSession: (sessionRowId: string) => void;
   } = $props();

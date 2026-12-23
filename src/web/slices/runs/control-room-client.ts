@@ -3,30 +3,18 @@ import { ANALYTICS_TIME_WINDOWS } from '../../../shared/slices/insights/constant
 import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import {
   analyticsTimeWindowLabel,
+  type AnalyticsTimeRange,
 } from '../../../shared/slices/insights/analytics.js';
+import type { ControlRoomRunDto, PendingItemDto, RunsOverviewDto, RunStageDto } from '../../../shared/slices/runs/schemas.js';
 import { readPortal } from '../../shell/http/client.js';
 import type { Read } from '../../shell/http/pending.js';
 import { creditText } from '../../shell/ui/units.js';
 import { PIPELINE_STAGES, TERMINAL_RUN_STATE_SET } from './constants.js';
 import { teamRunsSettingsHref } from './labels.js';
-import type {
-  ControlRoomRun,
-  PendingItem,
-  RunDetail,
-  RunOwnership,
-  RunsOverview,
-  RunStage,
-  TimeRange,
-} from './types.js';
+import type { RunOwnership } from './types.js';
 
 export type {
-  ControlRoomRun,
-  PendingItem,
-  RunDetail,
   RunOwnership,
-  RunsOverview,
-  RunStage,
-  TimeRange,
 };
 
 type PullRequestRow = NonNullable<PullRequestsResponseDto['items']>[number];
@@ -34,7 +22,7 @@ type PullRequestRow = NonNullable<PullRequestsResponseDto['items']>[number];
 /** Returns `true` when `ownership` indicates a live cross-device mirrored run. */
 export function isMirroredRun(
   ownership: RunOwnership | undefined,
-  state?: ControlRoomRun['state'],
+  state?: ControlRoomRunDto['state'],
 ): boolean {
   return ownership?.syncMode === 'mirrored' && (state === undefined || !isRunTerminal(state));
 }
@@ -46,10 +34,10 @@ export function mirroredDeviceLabel(ownership: RunOwnership | undefined): string
 }
 
 /** Ordered time-range options shared across Overview, Runs, and Insights. */
-export const timeRanges: readonly { id: TimeRange; label: string }[] = ANALYTICS_TIME_WINDOWS;
+export const timeRanges: readonly { id: AnalyticsTimeRange; label: string }[] = ANALYTICS_TIME_WINDOWS;
 
 /** Returns the human-readable label for `range`. */
-export function timeRangeLabel(range: TimeRange): string {
+export function timeRangeLabel(range: AnalyticsTimeRange): string {
   return (
     ANALYTICS_TIME_WINDOWS.find((window) => window.id === range)?.label ??
     analyticsTimeWindowLabel('7d')
@@ -58,18 +46,18 @@ export function timeRangeLabel(range: TimeRange): string {
 
 /** Fetches the cross-repository runs overview (`GET /api/runs?range=...`). */
 export function readRunsOverview(
-  range: TimeRange,
+  range: AnalyticsTimeRange,
   signal: AbortSignal,
   repoId: string | null = null,
   traceContext?: Context,
-): Promise<RunsOverview> {
+): Promise<RunsOverviewDto> {
   const parentCtx = traceContext ?? context.active();
   const params = new URLSearchParams({ range });
   if (repoId) params.set('repoId', repoId);
-  return readPortal<RunsOverview>(`/api/runs?${params}`, signal, undefined, parentCtx);
+  return readPortal<RunsOverviewDto>(`/api/runs?${params}`, signal, undefined, parentCtx);
 }
 
-export function readOverview(range: TimeRange, scope: string | null): Read<RunsOverview> {
+export function readOverview(range: AnalyticsTimeRange, scope: string | null): Read<RunsOverviewDto> {
   return (signal) => readRunsOverview(range, signal, scope);
 }
 
@@ -88,8 +76,8 @@ function normalizedPullUrl(value: string): string {
 export function resolvePullRequestRun(
   connectionId: string,
   pull: Pick<PullRequestRow, 'key' | 'url'>,
-  runs: readonly ControlRoomRun[],
-): ControlRoomRun | null {
+  runs: readonly ControlRoomRunDto[],
+): ControlRoomRunDto | null {
   const scoped = runs.filter((run) => run.connectionId === connectionId && run.pull !== null);
   const pullUrl = normalizedPullUrl(pull.url);
   const matches = scoped.filter(
@@ -106,22 +94,22 @@ export function resolvePullRequestRun(
 }
 
 /** Ordered active pipeline stages (excluding `held` and `done`). */
-export const pipelineStages: readonly { id: Exclude<RunStage, 'held' | 'done'>; label: string }[] =
+export const pipelineStages: readonly { id: Exclude<RunStageDto, 'held' | 'done'>; label: string }[] =
   PIPELINE_STAGES;
 
 /** Ordered stage filter pills including `held`. */
 export const activeStages = [...pipelineStages, { id: 'held', label: 'Held' }] as const;
 
 /** Counts non-terminal runs per active pipeline stage. */
-export function stageOccupancy(runs: readonly ControlRoomRun[]): ReadonlyMap<RunStage, number> {
-  const counts = new Map<RunStage, number>(activeStages.map(({ id }) => [id, 0]));
+export function stageOccupancy(runs: readonly ControlRoomRunDto[]): ReadonlyMap<RunStageDto, number> {
+  const counts = new Map<RunStageDto, number>(activeStages.map(({ id }) => [id, 0]));
   for (const { state, stage } of runs) {
     if (stage !== 'done' && !isRunTerminal(state)) counts.set(stage, counts.get(stage)! + 1);
   }
   return counts;
 }
 
-const STAGE_NAMES: Record<RunStage, string> = {
+const STAGE_NAMES: Record<RunStageDto, string> = {
   plan: 'Planning',
   approve: 'Plan approval',
   build: 'Building',
@@ -132,7 +120,7 @@ const STAGE_NAMES: Record<RunStage, string> = {
   done: 'Finished',
 };
 
-const PULL_NAMES: Record<NonNullable<ControlRoomRun['pull']>['status'], string> = {
+const PULL_NAMES: Record<NonNullable<ControlRoomRunDto['pull']>['status'], string> = {
   draft: 'draft',
   ready: 'ready',
   merged: 'merged',
@@ -150,7 +138,7 @@ export function pullStatusChip(status: string): string {
 }
 
 /** Formats conflict-resolution stage metadata into a status phrase, or `null` when absent. */
-export function conflictStageLabel(stage: ControlRoomRun['conflictStage']): string | null {
+export function conflictStageLabel(stage: ControlRoomRunDto['conflictStage']): string | null {
   if (!stage) return null;
   if (stage.outcome === 'skipped') return 'Conflicts skipped';
   if (stage.outcome === 'resolved') return 'Conflicts resolved';
@@ -172,11 +160,11 @@ export function formatCreditsCompact(usage: {
 }
 
 /** Returns `true` when `state` is terminal (`completed`, `rejected`, `stopped`, `failed`). */
-export const isRunTerminal = (state: ControlRoomRun['state']): boolean =>
+export const isRunTerminal = (state: ControlRoomRunDto['state']): boolean =>
   TERMINAL_RUN_STATE_SET.has(state);
 
 /** Computes a completion-proximity score so runs closest to done sort first. */
-export function runProgressRank(run: ControlRoomRun): number {
+export function runProgressRank(run: ControlRoomRunDto): number {
   if (run.state === 'ready_for_review' || run.state === 'waiting_for_merge') return 500;
   if (run.state === 'resolving_conflicts') return 450;
   if (run.pieces.length > 0) {
@@ -189,7 +177,7 @@ export function runProgressRank(run: ControlRoomRun): number {
 }
 
 /** Recorded piece counts cannot distinguish skipped or neutral checks from pending work. */
-export function checkBreakdown(run: ControlRoomRun): string {
+export function checkBreakdown(run: ControlRoomRunDto): string {
   const pieces = run.pieces.map(({ ordinal, checkCounts, checks }) => {
     const count = checkCounts ? `${checkCounts.passed}/${checkCounts.total} passed` : 'No count reported';
     const status = checks === 'failed' ? ' · Failed' : checks === 'pending' ? ' · Pending'
@@ -201,13 +189,13 @@ export function checkBreakdown(run: ControlRoomRun): string {
 
 /** Actionable owner-queue entry pairing a run with its pending item and target destination. */
 export interface PendingQueueEntry {
-  run: ControlRoomRun;
-  item: PendingItem;
+  run: ControlRoomRunDto;
+  item: PendingItemDto;
   href: string;
   external: boolean;
 }
 
-export function oldestPendingAt(run: ControlRoomRun): string | null {
+export function oldestPendingAt(run: ControlRoomRunDto): string | null {
   let oldest: string | null = null;
   let earliest = Infinity;
   for (const { since } of run.pendingItems) {
@@ -218,7 +206,7 @@ export function oldestPendingAt(run: ControlRoomRun): string | null {
 }
 
 /** Flattens and orders pending owner items across `runs` (decisions first, then oldest wait). */
-export function pendingQueue(runs: readonly ControlRoomRun[]): PendingQueueEntry[] {
+export function pendingQueue(runs: readonly ControlRoomRunDto[]): PendingQueueEntry[] {
   const entries: PendingQueueEntry[] = [];
   for (const run of runs) {
     for (const item of run.pendingItems) {
@@ -233,8 +221,8 @@ export function pendingQueue(runs: readonly ControlRoomRun[]): PendingQueueEntry
 
 /** Resolves the navigation `href` and `external` flag for a pending item on `run`. */
 export function runPendingHref(
-  run: ControlRoomRun,
-  item: PendingItem,
+  run: ControlRoomRunDto,
+  item: PendingItemDto,
 ): { href: string; external: boolean } {
   if (item.externalUrl !== null) return { href: item.externalUrl, external: true };
   if (item.type === 'runs_disabled') return { href: teamRunsSettingsHref, external: false };
@@ -246,7 +234,7 @@ export function runPendingHref(
 }
 
 /** Filters `overview` to `scope` while reporting runs needing attention in other repositories. */
-export function scopeOverview(overview: RunsOverview, scope: string | null) {
+export function scopeOverview(overview: RunsOverviewDto, scope: string | null) {
   if (scope === null) {
     return {
       runs: overview.runs,

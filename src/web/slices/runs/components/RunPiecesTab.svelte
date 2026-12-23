@@ -2,7 +2,7 @@
   import { pieceStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { MAX_PIECE_REVIEW_ROUNDS } from '../constants.js';
-  import type { RunDetail } from '../control-room-client.js';
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import { pieceChecksText, pieceCreditsText, type LivePull, type Piece } from '../model.js';
   import { findingJump, type FileJump } from '../file-position.js';
 
@@ -16,7 +16,7 @@
     confirmingSkipPieceId = $bindable<string | null>(null),
     onPieceCommand,
   }: {
-    detail: RunDetail;
+    detail: RunDetailDto;
     livePull: LivePull | null;
     onInspect: (path: string, location?: FileJump) => void;
     mirrored: boolean;

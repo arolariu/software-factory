@@ -1,6 +1,5 @@
 import type SQLite from 'better-sqlite3';
 import type { ActivityCategory, ActivityStatus, RuntimeSource } from '../../../../shared/slices/runs/constants.js';
-import type { RunDefaultsDto } from '../../../../shared/slices/runs/schemas.js';
 import type {
   ActivityEventInput,
   ActivityEventRecord,
@@ -135,7 +134,6 @@ export type LocalTurnPatch = Partial<Pick<
   | 'retryCount' | 'toolCallCount' | 'failedToolCount' | 'promptSummary' | 'lastOutputExcerpt' | 'statusHistory'
   | 'agentPackage' | 'agentName' | 'startedAt' | 'endedAt' | 'heartbeatAt'
 >> & { agentSkills?: readonly string[]; agentScripts?: readonly string[] };
-export type RunDefaults = RunDefaultsDto;
 export type { InsightsMaterial, InsightsPosition, InsightsScope, NewRunCostCheckpoint };
 
 export type RunRow = {

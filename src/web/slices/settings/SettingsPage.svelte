@@ -5,6 +5,7 @@
   import type { ModelRole } from '../../../shared/slices/runs/constants.js';
   import { DEFAULT_FACTORY_MANAGED_CONCURRENT } from '../../../shared/slices/settings/constants.js';
   import type { FlowStatus, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
+  import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { readCopilotCatalog, requestVersion } from '../../shell/http/client.js';
   import type { Pending } from '../../shell/http/pending.js';
@@ -31,7 +32,7 @@
   } from './constants.js';
   import type {
     ArtifactBranchAction, CatalogModel, CopilotCatalogInspection, DeviceApprovalFlow,
-    RunDefaults, RunModelsState, RuntimeTab, SettingsSnapshot,
+    RunModelsState, RuntimeTab, SettingsSnapshot,
   } from './types.js';
 
   const shell = useShell();
@@ -54,7 +55,7 @@
   let defaultCopilotAccount = $state<string | null>(null);
   let catalog = $state<CopilotCatalogInspection>();
   let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
-  let savedRunDefaults = $state<RunDefaults | null>(null);
+  let savedRunDefaults = $state<RunDefaultsDto | null>(null);
   let runWorkMode = $state('');
   let plannerModel = $state(''), implementerModel = $state('');
   let reviewerModel = $state(''), mergerModel = $state('');
@@ -164,7 +165,7 @@
     shell.reportDeviceLabel?.(current.deviceLabel);
   }
 
-  function showRunDefaults(defaults: RunDefaults) {
+  function showRunDefaults(defaults: RunDefaultsDto) {
     savedRunDefaults = defaults;
     stagedModelNote = '';
     runWorkMode = defaults.workMode ?? '';

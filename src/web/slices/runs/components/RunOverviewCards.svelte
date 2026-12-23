@@ -2,7 +2,7 @@
   import { pieceStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
-  import type { RunDetail } from '../control-room-client.js';
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import {
     checkBadgeFamily,
     groupPullChecks,
@@ -20,7 +20,7 @@
     onSelectPiece,
   }: {
     uid: string;
-    detail: RunDetail;
+    detail: RunDetailDto;
     livePull: LivePull | null;
     showScopeSummary: boolean;
     onSelectTab: (tab: TabId) => void;

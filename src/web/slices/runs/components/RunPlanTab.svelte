@@ -3,7 +3,7 @@
   import PlanRevisionDiff from './PlanRevisionDiff.svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
-  import type { RunDetail } from '../control-room-client.js';
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import {
     availableDocs,
     livePullDocText,
@@ -19,7 +19,7 @@
     comparison = $bindable(),
     activeDoc = $bindable<'plan' | 'adr'>('plan'),
   }: {
-    detail: RunDetail;
+    detail: RunDetailDto;
     revisions: readonly Revision[];
     livePull: LivePull | null;
     comparison?: number | undefined;

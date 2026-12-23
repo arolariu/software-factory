@@ -8,7 +8,7 @@ import { createDrafts, shellContext } from '../../shell/context.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { shortcuts, shortcutStorageKey } from '../../shell/ui/preferences.svelte.js';
-import type { RunsOverview } from './control-room-client.js';
+import type { RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
 import RunsPage from './RunsPage.svelte';
 import '../../portal.css';
 
@@ -30,7 +30,7 @@ afterEach(async () => {
   target.remove();
 });
 
-const overview: RunsOverview = {
+const overview: RunsOverviewDto = {
   days: 30,
   repositories: [{ id: 'r1', connectionId: 'c1', name: 'contoso/catalog-api', provider: 'github' }],
   unchecked: [],
@@ -193,7 +193,7 @@ it('selects a visible range, toggles the focused row with X and clears with Esca
 const button = (name: string) => page.getByRole('button', { name, exact: true });
 
 function stopQueue(...keys: string[]) {
-  const data: RunsOverview = structuredClone({
+  const data: RunsOverviewDto = structuredClone({
     ...overview,
     runs: keys.map((workItemKey) => ({ ...overview.runs[0]!, runId: `run-${workItemKey}`, workItemKey })),
   });
@@ -680,7 +680,7 @@ it('keeps queue bookmarks independent across repository switches and clears unre
   history.replaceState(null, '', '/runs?repo=r1');
   const first = overview.runs[0]!;
   const second = { ...first, runId: 'run-2', repoId: 'r2', connectionId: 'c2', workItemKey: '82', title: 'Check package' };
-  const repositories: RunsOverview['repositories'] = [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'contoso/site', provider: 'github' }];
+  const repositories: RunsOverviewDto['repositories'] = [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'contoso/site', provider: 'github' }];
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
     if (url === '/api/connections') return Response.json({ items: repositories.map((repo) => ({
@@ -796,7 +796,7 @@ it('shows only pulse links still waiting in the latest Runs read, even when the 
   const pulse = createShellPulse();
   const waiting = overview.runs[0]!;
   const local = { ...waiting, repoId: 'r2', connectionId: 'c2', repoName: 'shop', runId: 'local', title: 'Check taxes' };
-  const data: RunsOverview = {
+  const data: RunsOverviewDto = {
     ...overview, repositories: [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'shop', provider: 'github' }],
     unchecked: [{ id: 'r3', connectionId: 'c3', name: 'other', provider: 'github' }], runs: [waiting, local],
     summary: { ...overview.summary, runsInFlight: 2, needsYouRuns: 2 },
@@ -819,7 +819,7 @@ it('shows only pulse links still waiting in the latest Runs read, even when the 
 });
 
 it('renders empty state, external pending actions, action buttons, +N more, ready/working/waiting groups, and cross-scope notices', async () => {
-  const multi: RunsOverview = {
+  const multi: RunsOverviewDto = {
     ...overview,
     unchecked: [{ id: 'ru', connectionId: 'cu', name: 'contoso/unchecked', provider: 'github' }],
     repositories: [
@@ -917,7 +917,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
 });
 
 it('keeps completed status primary and labels a waiting merge after a skipped conflict stage', async () => {
-  const completed: RunsOverview = {
+  const completed: RunsOverviewDto = {
     ...overview,
     runs: [
       {
@@ -948,7 +948,7 @@ it('keeps completed status primary and labels a waiting merge after a skipped co
 });
 
 it('renders Active on <deviceName> badge and disables bulk selection for active mirrored runs', async () => {
-  const mirroredOverview: RunsOverview = {
+  const mirroredOverview: RunsOverviewDto = {
     ...overview,
     runs: [
       {
@@ -977,7 +977,7 @@ it('renders Active on <deviceName> badge and disables bulk selection for active 
 });
 
 it('prunes selectedIds when a selected run becomes mirrored or terminal on reload', async () => {
-  const twoOwned: RunsOverview = {
+  const twoOwned: RunsOverviewDto = {
     ...overview,
     runs: [
       overview.runs[0]!,
@@ -989,7 +989,7 @@ it('prunes selectedIds when a selected run becomes mirrored or terminal on reloa
       },
     ],
   };
-  const afterRefresh: RunsOverview = {
+  const afterRefresh: RunsOverviewDto = {
     ...overview,
     runs: [
       {
