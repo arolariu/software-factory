@@ -654,7 +654,7 @@
       <Freshness {freshness} />
       {#if runsSummary}
         <ShellActivity summary={runsSummary} unchecked={pulse.unchecked} insights={hrefs.insights}
-          creditsLabel={`${formatCreditsCompact(runsSummary.credits)} AI credits this week`} onAttention={openNeedsYou} />
+          creditsLabel={`${formatCreditsCompact(runsSummary.credits)} AI credits`} onAttention={openNeedsYou} />
       {/if}
       <AccountMenu {me} {copilot} {deviceLabel} onSignOut={signOut} />
     {/snippet}

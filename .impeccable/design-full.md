@@ -225,7 +225,7 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ## Layout
 
-The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail with a flexible workspace. Its [top bar](../src/web/shell/layout/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**.
+The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail with a flexible workspace. Its [top bar](../src/web/shell/layout/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**. At 640px and below, hide "this week" in the credits label but keep it in the accessible name.
 
 In [Overview](surfaces/src-web-slices-overview-overviewpage-svelte.md), put the next decision and its evidence beside the remaining requests and work in progress. Place current stage counts and the three reporting panels below. The [Runs stage map](surfaces/src-web-slices-runs-runspage-svelte.md) shows position, not a promise that earlier checks passed.
 
