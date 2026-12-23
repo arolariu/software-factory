@@ -10,7 +10,7 @@
 
 **Spec:** [Standalone desktop app](../specs/2026-12-22-desktop-app-design.md)
 
-**Status:** Waiting for the owner's review. Nothing is built.
+**Status:** Approved on 23 December 2026, to be built subagent-driven. Starts once PR #178 is merged. Nothing is built.
 
 | Part | Tasks | What works afterwards |
 |---|---|---|
@@ -26,9 +26,10 @@
 
 ## Before you start
 
-- **Rebase when PR #178 merges.** Every name below exists on `main` at `ebc1d4ad3` and on
-  that branch at `146325008`. It edits 33 of the same files, removes the `launch`
-  argument of `createConfiguredPortal`, and renames `schemaVersion` to `SCHEMA_VERSION`.
+- **Start once PR #178 is merged,** as the owner asked. Rebase onto it first, then check the
+  names below again. Each exists on `main` at `ebc1d4ad3` and on that branch at `146325008`.
+  The PR edits 33 of the same files, removes the `launch` argument of
+  `createConfiguredPortal`, and renames `schemaVersion` to `SCHEMA_VERSION`.
 - **Leave the flaky tests to the build-gate project,** which is being designed separately. It
   covers test fonts, worker counts and time limits. Task 1 only stops coverage from blocking
   packages, so the `coverage` job can stay red until that project lands. PR #175 changes the
