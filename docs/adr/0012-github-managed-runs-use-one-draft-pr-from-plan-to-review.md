@@ -94,6 +94,24 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 
 - [S5 · GitHub-managed run](../architecture/diagrams/s5-github-managed-run.md) · [M2 · GitHub agent-task states](../architecture/diagrams/m2-github-agent-task-states.md)
 
+## Amendments
+
+- 2026-12-22, owner decision: plan v2 and verdict v2 are the only formats a run uses, on
+  both runtimes. [Startup, hydration and Classic Git history reads](../../src/server/slices/runs/legacy-upgrade.ts)
+  convert earlier plans and verdicts without asking.
+  - The approval, feedback, commits and dates do not change. Fields that v1 did not record
+    get neutral values: `targetPaths` is `**`, verification repeats up to six acceptance
+    checks, and the risk entry says that none were recorded. Missing criteria results stay empty.
+  - An owned GitHub-managed run that waited only because its plan was v1 resumes. No other
+    run changes state.
+  - Exception: a v2 plan that was shortened to fit a large snapshot can be viewed but never
+    run, because the approved limits are missing. After a takeover its run stops at
+    `PLAN_INCOMPATIBLE`.
+  - Exception: a plan or verdict that would exceed the 40,000-character storage limit after
+    conversion stays as it is.
+  - Text marked `legacy_free_text_redacted` stays out of the published snapshot, and
+    committed Classic Git history files do not change.
+
 ## References
 
 - [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)

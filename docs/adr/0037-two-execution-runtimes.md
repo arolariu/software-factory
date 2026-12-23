@@ -63,6 +63,19 @@ of execution. Managing a definition is not permission to run it.
 - A later factory-managed customization design must explicitly amend rule 4
   and describe tool authority, version selection and the host trust boundary.
 
+## Amendments
+
+- 2026-12-22, owner decision: the factory upgrades old artifact branches by itself. It still
+  recognizes a v1 manifest and the exact v53 and v54 run schemas, and validates every run
+  record against the current schema.
+  - After GitHub confirms the head, an outdated branch gets one queued record: the newest
+    owned run, or else the newest work item. That ordinary metadata write replaces the
+    manifest and schemas.
+  - Only a branch that is ready, fully hydrated and free of an ownership hold qualifies. A
+    drifted or held branch, or one without a known record, is left alone.
+  - An installation on an older version reports drift after the upgrade and stops writing, so
+    [upgrade installations that share a branch together](../operations.md#upgrade-or-roll-back).
+
 ## References
 
 - [Two-runtime design](../superpowers/specs/2026-12-21-two-runtime-execution-design.md)

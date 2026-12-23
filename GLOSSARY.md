@@ -61,7 +61,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 
 | Term | Meaning |
 |---|---|
-| **Run** | One attempt to resolve a work item on one runtime. Earlier single-session **tasks** still have their own records and development trials. |
+| **Run** | One attempt to resolve a work item on one runtime. |
 | **Plan** | The proposed approach, pieces, dependencies and acceptance checks. Both runtimes plan before implementation. |
 | **Plan revision**, **plan commit** | A version of the plan presented for an owner decision, and the PR head that identifies it. |
 | **Plan files** | `docs/plans/issue-<number>/plan.md` and `adr.md` in the target repository. These are run artifacts, not numbered architecture decisions of Software Factory. |

@@ -90,10 +90,14 @@ another installation shortened to fit the size limit. Hydration
 [fills the missing fields](../../../src/server/slices/runs/legacy-upgrade.ts)
 instead of rejecting the snapshot, so neither puts a branch on hold. A
 shortened v2 plan can be shown but not run: after a takeover its run stops at
-`PLAN_INCOMPATIBLE`, because the approved constraints are missing. Startup
-upgrades stored records in the same way, and the backfill then publishes each
-changed run once. It still omits the text that `legacy_free_text_redacted` hides.
-Classic Git history files never change; older records are upgraded when read.
+`PLAN_INCOMPATIBLE`, because the approved constraints are missing.
+
+Startup upgrades stored v1 plans and older verdicts, on owned and mirrored
+runs. It leaves a stored v2 plan that was shortened as it is. The backfill then
+publishes each changed run that this installation owns, once. A mirrored run is
+published only by its owner. The backfill still omits the text that
+`legacy_free_text_redacted` hides. Classic Git history files never change;
+older records are upgraded when read.
 
 The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
 can advance past an added `workers/<id>/meta-<revision>.json` from a previous
@@ -105,10 +109,14 @@ previous run schemas. It queues one known record, and the
 replaces the manifest and schemas in the same commit, even if the record is
 unchanged. If the branch is already current and still holds that version of the
 record, the write completes without a commit, even though a new run snapshot
-would carry a later heartbeat. Each head is checked once per process, so further polls neither queue
-more work nor shorten a failed write's backoff. A drifted, held or partly
-hydrated branch is never upgraded. Neither is a branch without a known record;
-its first write uses the current format.
+would carry a later heartbeat. Each head is checked once per process, so
+further polls neither queue more work nor shorten a failed write's backoff. A
+drifted, held or partly hydrated branch is never upgraded. Neither is a branch
+without a known record; its first write uses the current format.
+
+An installation on an older version does not know the newer schema. It reports
+drift and stops writing until it is upgraded too.
+[Upgrade installations that share a branch together](../../operations.md#upgrade-or-roll-back).
 
 An installation must not force-push through drift. Inspect the diff before
 acknowledging it. Adopting a higher ownership epoch can make a previously queued

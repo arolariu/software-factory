@@ -377,7 +377,7 @@ export function runPendingItems(
       id: 'plan-incompatible',
       kind: 'action',
       type: 'plan_incompatible',
-      label: 'Incompatible plan schema',
+      label: "The approved plan can't be read",
       detail: run.attentionNote ?? 'Stop this run and start a new run to replan.',
       pieceId: null,
       pieceOrdinal: null,

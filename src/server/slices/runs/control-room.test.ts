@@ -386,7 +386,7 @@ it('derives every pending item variant cleanly and sorts decisions before action
   });
   expect(runPendingItems(store.run(r2)!, [], [], [])).toMatchObject([{
     id: 'plan-incompatible', kind: 'action', type: 'plan_incompatible',
-    label: 'Incompatible plan schema', detail: 'Legacy plan cannot continue.', actionLabel: 'Stop run',
+    label: "The approved plan can't be read", detail: 'Legacy plan cannot continue.', actionLabel: 'Stop run',
   }]);
   store.transition(r2, ['needs_attention'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: null });
   expect(runPendingItems(store.run(r2)!, [], [], [])).toMatchObject([{

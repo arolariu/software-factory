@@ -70,12 +70,15 @@ Classic Git can return `409 LOCAL_GIT_CHECKED_OUT` while publishing a
 checkpoint after admission. `X-Effect-State: uncertain` distinguishes this
 from a refusal. **Retry start** uses the original inputs and request ID, not
 new defaults. A CSRF failure before receipt lookup cannot settle an earlier
-request. Issues and Workbench retain the attempt while its row is collapsed.
-Workbench also retains it through a temporary **unchecked** result for the
-same connection. Restore access before retrying. A refusal instead requires
-a new runtime choice; checking access never selects a replacement. If
-**Reload options** loses access verification, Workbench remembers that
-requirement even after the panel closes. A missing `run` does not hide
+request. Issues keeps the attempt while its row is collapsed and while a
+refresh still reports the connection as checked. It drops an unconfirmed
+start or a refusal when access is **unchecked** or lost, or when the
+connection changes. The server may already have accepted a dropped start.
+Restore access, sync and look for its run before starting another; an issue
+with an active run refuses a second one. A refusal requires a new runtime
+choice; checking access never selects a replacement. If **Reload options**
+loses access verification, Issues remembers that requirement after the panel
+closes, while the connection stays checked. A missing `run` does not hide
 the **Open settings** link for a Team runs refusal.
 
 The portal sends `expectedConnectionGeneration` on starts and retries when

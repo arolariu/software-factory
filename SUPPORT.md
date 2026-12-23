@@ -18,9 +18,10 @@ below. Use [local setup](README.md#quick-start) for a checkout and
 ## Runs and jobs
 
 **Start run is missing.** Expand an open GitHub.com issue and check for an
-existing run. If you see “Task launch is unavailable for this issue,” check
-**Team runs** in **Settings → Managed Runtimes → GitHub**. Choose
-**Factory-managed only** or **All runtimes** and select **Save team runs**.
+existing run. If there is none, check **Team runs** in
+**Settings → Managed Runtimes → GitHub**. Choose
+**Factory-managed only** or **All runtimes**, select **Save team runs** and
+sync the issues.
 
 **Start run is disabled.** Open **Configure run** to see the reason for
 each runtime. Verify the default Copilot account and [installation permissions](docs/architecture/runtime-capability-matrix.md#admission-and-defaults).

@@ -109,10 +109,9 @@ This [CLI check](../src/server/slices/identity/copilot-access.ts) uses a fresh
 device approval and reports authentication and model counts, not a subscription
 name. It sends no prompt. The production container omits this CLI.
 
-The team-run proof wrapper executes its TypeScript entrypoint directly
-from `src/` by default (pass `--dist` or set `FACTORY_USE_DIST=1` to run
-compiled `dist/` files). The standalone access check above is also linked from
-the [setup guide](../README.md#check-copilot-access).
+This wrapper and the team-run one below execute TypeScript directly from
+`src/` by default. Pass `--dist` or set `FACTORY_USE_DIST=1` to run the
+compiled `dist/` files.
 
 For the following proofs, install the app on the disposable repository and
 replace the example owner, name and immutable numeric IDs.

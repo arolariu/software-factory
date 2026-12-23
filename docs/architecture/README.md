@@ -16,10 +16,10 @@ shared schema does not by itself make a capability available.
 ## From the browser to the server
 
 - SvelteKit resolves [file-based routes](../../src/web/routes/) in the browser.
-  A [reroute hook](../../src/web/hooks.ts) keeps old links such as `/statistics`
-  working without redirecting. [Parameter matchers](../../src/web/params.ts)
-  check run IDs and workbench paths before loading a page. The separate
-  `/api/statistics` endpoint still serves task and run summaries.
+  A [reroute hook](../../src/web/hooks.ts) maps short addresses such as `/setup`
+  to their page without redirecting. [Parameter matchers](../../src/web/params.ts)
+  check run and brainstorm IDs before loading a page. Any other address shows
+  **Page not found**.
 - The [root layout](../../src/web/routes/+layout.svelte) keeps one
   [AppShell](../../src/web/shell/AppShell.svelte) around the current page.
   Its [loader](../../src/web/routes/+layout.ts) starts build, owner, account and
@@ -34,8 +34,7 @@ shared schema does not by itself make a capability available.
 - [Settings](../../src/web/slices/settings/api.ts) can reuse the initial layout
   reads once. Later visits read fresh account and connection data. A failed
   lookup offers a retry without hiding a usable sign-in or unrelated controls.
-  The repository workbench keeps its Active runs check across list refreshes
-  but cancels it on access loss. Jobs distinguishes an unavailable list from
+  Jobs distinguishes an unavailable list from
   an authorized empty list; retrying the read does not run Sync.
 - The [scope picker](../../src/web/shell/layout/ScopePicker.svelte) shows runs
   needing the owner and runs in flight separately. An unchecked repository or an
@@ -75,9 +74,9 @@ shared schema does not by itself make a capability available.
   retires all buffers; a failed or malformed account read does not.
   Losing repository access or observing a new connection generation retires
   that connection's drafts, private views and shared queue snapshots without
-  remounting unrelated settings editors. A temporary **unchecked** result
-  closes Workbench details but keeps a dispatched run request or refusal
-  for the same owner and connection. It does not authorize a retry.
+  remounting unrelated settings editors. An **unchecked** result counts as
+  lost access. It also drops an unconfirmed run start, and a later check
+  does not bring that start back.
   See the [portal map](diagrams/x1-portal-sitemap.md).
 - [Shell banners](../../src/web/shell/layout/ShellBanners.svelte) put recovery
   for an unconfirmed write first, then connection health, then build updates.
@@ -195,8 +194,8 @@ GitHub approval. Sign-in, repository access and Copilot linking have **separate 
 The [desktop supervisor](diagrams/d1-deployment.md) supplies the native setup
 and vault-key channel. When an existing application database has neither a
 vault nor a native key, the sidecar checks for credential references under
-the instance lock before requesting a new key. The normal CLI rejects legacy
-file-configured identity.
+the instance lock before requesting a new key. The CLI reads no identity
+configuration file.
 
 The shared [repository URL inspector](../../src/shared/slices/repo-connectors/url-parser.ts)
 recognizes GitHub.com, single-label GHE cloud hosts and complete Azure DevOps Services
@@ -355,15 +354,14 @@ This also applies [after publishing an issue](diagrams/s4-draft-and-publish-a-wo
 an unavailable offer or refused start leaves **New work item** available.
 If a filter hides the issue or its row is collapsed, the checked repository
 gets a notice with the reason and an action to reveal the issue. The portal
-clears filters only on request. Issues and Workbench [keep the command](../../src/web/slices/issues/run-starts.svelte.ts)
-outside the expanded row. They check the owner and connection after fetching
-CSRF, link a late receipt and retain an unconfirmed request for exact retry.
-In Issues and Workbench, only a current page containing the issue can replace
+clears filters only on request. Issues [keeps the command](../../src/web/slices/issues/run-starts.svelte.ts)
+outside the expanded row. It checks the owner and connection after fetching
+CSRF, links a late receipt and retains an unconfirmed request for exact retry
+while access stays checked. Only a current page containing the issue can replace
 a receipt that existed when the read began. An older **Sync** or **Load more**
 response cannot erase a later confirmation. Even a row retained across a
 partial poll shows that confirmation. A pending issue edit preserves the
-saved fields, not an old run offer. An open Workbench panel uses the
-refreshed row even if its earlier detail read finishes last.
+saved fields, not an old run offer.
 If Sync exposes an issue before its publication reply arrives, a later row
 start takes precedence even after a filter change or a cancelled CSRF read.
 The delayed reply cannot revive the original choice. A failed access refresh

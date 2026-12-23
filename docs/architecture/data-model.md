@@ -15,7 +15,7 @@ directly.
 
 | Responsibility | Tables in `factory.sqlite` |
 |---|---|
-| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults`, `legacy_portal_claims` |
+| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults` |
 | Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
 | [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
 | [Linked authorization](../../src/server/slices/identity/linked-authorization.ts) | `identity_linked_flows` |
@@ -96,9 +96,9 @@ operation. A proven refusal permits a new approval, not an automatic retry.
 
 On [recovery](diagrams/m3-draft-states.md) an interrupted discussion pauses.
 In-flight steps retain a usage gap. An explicit retry validates the reviewed
-plan against the current sequence, context and attempt. Changed or unverifiable context or a
-legacy round without a fingerprint requires fresh verdicts. No free-text
-post becomes a ballot on upgrade.
+plan against the current sequence, context and attempt. Changed or unverifiable context
+requires fresh verdicts. A round saved before checkpoints has an empty context
+digest, which counts as unverifiable. No free-text post becomes a ballot on upgrade.
 An undispatched reservation returns to ready; a dispatched, unconfirmed create
 is uncertain. The [service](../../src/server/slices/issues/brainstorming/service.ts)
 checks on startup and hourly, pruning at most 50 boards per transaction and
@@ -114,6 +114,11 @@ expire. Protect backups separately: pruning the database does not edit them.
 - `one_active_run_per_issue` applies to an **owned** run on `(repo_id, work_item_key)`,
   excluding `stopping` and terminal states. Mirrored rows can coexist. Only one plan
   revision per run can have decision `approve`.
+- `run_plan_revisions` and `run_review_rounds` hold plans and verdicts in the
+  [v2 formats](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents).
+  Startup [rewrites older ones](../../src/server/slices/runs/legacy-upgrade.ts)
+  in one transaction per run. If a run fails, it stays unchanged, the log records
+  `RUN_UPGRADE_FAILED` with its ID, and the next start tries again.
 - `run_requests` records command receipts. Before a start receipt exists,
   [overlapping starts](../../src/server/slices/runs/commands/start.ts) share one
   admission only if the owner, request ID and fingerprint match. A refusal
@@ -145,10 +150,13 @@ It has **repository visibility**, not vault privacy. It can contain:
 | `workers/` | Reserved by both manifest versions. [Owner-verified sync](diagrams/s13-artifact-sync.md) can pass historical additions without reading or publishing their contents. |
 
 The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the
-previously published run schema by its complete JSON value, ignoring whitespace
+run schemas published by v53 and v54 by their complete JSON value, ignoring whitespace
 and object key order but not array order. This exception is read-only. The
-current validator checks both run and session modes. Normal metadata writes publish the current schema.
-Upgrade cooperating installations together: older builds can reject it.
+current validator checks both run and session modes. Every metadata write also brings the
+manifest and schemas up to date. An idle branch in an older format
+[gets one such write automatically](diagrams/s13-artifact-sync.md).
+[Upgrade installations that share a branch together](../operations.md#upgrade-or-roll-back):
+older builds report the newer schema as drift.
 
 For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
 stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
@@ -242,7 +250,7 @@ The upgrade rejects a mismatch even when both modes are supported, rather
 than rewriting history or leaving a run that cannot be published.
 Incompatible work or unresolved writes block the transaction, leaving the prior version intact.
 Only a pending write can be reconciled and retried. Unsupported run or job
-history requires the [previous build](../operations.md#recovery-and-backups).
+history requires the [previous build](../operations.md#upgrade-or-roll-back).
 
 The migration removes tool listings only for the retired built-in server.
 It keeps owner and plugin listings in place: the [MCP store](../../src/server/slices/mcp-servers/store.ts)
@@ -283,16 +291,25 @@ GitHub reports no change. If an earlier build recorded drift on the verified
 head without recording the disputed paths, Sync checks that head first.
 
 [Version 56](../../src/server/core/persistence/migrations/20261222210000-core-retire-legacy-tasks-and-console-events.sql)
-drops the single-session task tables and the pre-v41 console events, which v41
-copied to `run_activity_events`. It also deletes settled `run_effects` of the
-retired multi-PR kinds and removes `taskId` from cached issues and saved edit
-results. A multi-PR write that is `reserved`, `in_flight` or `uncertain` blocks
-the upgrade before any change, because this build can no longer look up its
-outcome. The database then stays at v55. Settle the write with a v55 build and
-retry. An installation that started below v55 has already committed the earlier
-steps, so its old build needs a
-[pre-migration backup](../operations.md#recovery-and-backups).
-The `run_effects` constraint still lists the retired kinds.
+first checks for multi-PR writes. One that is `reserved`, `in_flight` or
+`uncertain` blocks the upgrade before any change, because this build cannot look
+up its outcome. The database then stays at v55. Settle the write with a v55
+build and retry. An installation that started below v55 has already committed the
+earlier steps, so its old build needs a
+[pre-migration backup](../operations.md#upgrade-or-roll-back). Otherwise v56:
+
+- deletes settled `run_effects` of the kinds `create_session`, `resume_session`,
+  `create_issue`, `link_sub_issue` and `add_dependency`. The table constraint
+  still lists them;
+- removes `taskId` from cached issues and saved edit results;
+- gives a paused, discussing or archived brainstorm round without a checkpoint
+  one with an empty context digest, and records its saved proposals as steps. It
+  skips a round that already has a draft or that later guidance replaced;
+- turns each `legacy_portal_claims` row into the portal identity it stood for.
+  An existing portal identity keeps its user;
+- drops the single-session task tables, `legacy_portal_claims` and
+  `run_local_session_events`. Version 41 copied those console events to
+  `run_activity_events`.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.

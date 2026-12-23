@@ -35,9 +35,9 @@ stateDiagram-v2
   board for another attempt.
 - A writer timeout leaves the prior draft intact. Once the previous workers
   have stopped, a confirmed retry with verified, unchanged context finishes
-  missing steps only. Changed or unverifiable context or a
-  complete legacy proposal set needs new verdicts. A legacy draft with
-  unanimous version votes stays ready. See [recovery costs](../../operations.md#recover-a-paused-brainstorm).
+  missing steps only. Changed or unverifiable context needs new verdicts. So
+  does a round saved before checkpoints, because nobody recorded its context.
+  An older draft with unanimous version votes stays ready. See [recovery costs](../../operations.md#recover-a-paused-brainstorm).
 - The owner can return through **Issues > Brainstorming** in the rail or
   the **Brainstorms** button on the Issues page.
   The original connection generation must still have access. Leaving a view or pausing

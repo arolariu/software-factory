@@ -157,7 +157,7 @@ sequenceDiagram
         Owner->>Portal: Reload options without starting work
         Portal-->>Owner: Require a fresh runtime choice
       else Start sent but unconfirmed, including a failed Classic Git checkpoint
-        Portal->>Portal: Keep the command in Issues or Workbench even if the row closes
+        Portal->>Portal: Keep the command in Issues while access stays checked, even if the row closes
         Portal-->>Owner: Offer the exact retry only with current access to the same connection
       else Run confirmed
         Factory-->>Portal: Link the run even if the row is collapsed

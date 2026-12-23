@@ -59,7 +59,8 @@ profile or grant does not transfer historical work to its replacement.
 The [brainstorm scope](../data-model.md#work-item-brainstorming) is a logical
 binding to the original connection generation, not a cascading foreign key.
 An idea verdict is a submitted review step linked to its post. Earlier
-version-bound ballots are not migrated into review steps.
+version-bound ballots stay in `issue_brainstorm_votes`; no upgrade turns them
+into review steps.
 Linked intents pin the original session and profile generation without a cascading
 session foreign key; their device codes and checkpointed tokens remain in the vault.
 The [data model](../data-model.md) lists the other tables, branch namespaces and

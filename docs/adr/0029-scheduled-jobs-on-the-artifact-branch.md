@@ -75,6 +75,9 @@ The factory's architecture already establishes the governing constraints:
 ## Amendments
 
 - 2026-12-10: Proposed alongside the scheduled-jobs implementation and end-to-end verification suite.
+- 2026-12-22, implementation note on rule 4: the one permitted change to `manifest.json` is
+  the v1 to v2 upgrade. [ADR 0037](0037-two-execution-runtimes.md#amendments) records when an
+  installation makes it.
 
 ## References
 

@@ -626,7 +626,7 @@ describe('serializeRunSnapshot', () => {
     expect(compacted.snapshot.costCheckpoints).toHaveLength(1);
     expect(compacted.snapshot.effects.map((e) => e.id)).toEqual(['eff-confirmed', 'eff-uncertain']);
 
-    // Exercises compactPlan when optional plan/piece fields are absent and when multiple revisions are moderately sized (keeps optionals while clipping acceptanceChecks)
+    // Two moderately sized revisions fit, so nothing is shortened.
     const mediumRevisions: RevisionRecord[] = [1, 2].map((rev) =>
       makeRevision({
         revision: rev,
@@ -671,13 +671,12 @@ describe('serializeRunSnapshot', () => {
     });
     expect(medium.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
 
-    // Compacting a huge plan without optional fields exercises the undefined optional-field branches
+    // A v1 plan too large to upgrade is published without the fields it lacks, and is shortened like any other.
     const bareOversizedRevisions: RevisionRecord[] = [1, 2, 3].map((rev) =>
       makeRevision({
         revision: rev,
         decision: rev === 2 ? 'approve' : null,
-        plan: planOf({
-          schemaVersion: 2,
+        plan: {
           summary: 'B'.repeat(39_000),
           pieces: Array.from({ length: 18 }, (_, i) => ({
             id: `b${i + 1}`,
@@ -686,7 +685,7 @@ describe('serializeRunSnapshot', () => {
             acceptanceChecks: Array.from({ length: 8 }, () => 'C'.repeat(1_800)),
             dependsOn: [],
           })),
-        }),
+        } as unknown as Plan,
       }),
     );
     const bareCompacted = serializeRunSnapshot({
@@ -704,6 +703,7 @@ describe('serializeRunSnapshot', () => {
       now: 1_700_000_200_000,
     });
     expect(bareCompacted.bytes.length).toBeLessThanOrEqual(RUN_SNAPSHOT_MAX_BYTES);
+    expect(bareCompacted.snapshot.revisions[0]?.plan).not.toHaveProperty('schemaVersion');
     expect(compacted.snapshot.reviewRounds.some((r) => r.pieceId === 'p1' && r.attempt === 2 && r.verdict?.verdict === 'approve')).toBe(true);
   });
 
@@ -1095,7 +1095,7 @@ describe('serializeRunSnapshot', () => {
     ]);
     expect(droppedCriteria.snapshot.reviewRounds.find((r) => r.pieceId === 'p7')?.verdict).toBeNull();
 
-    // Stage 2b: Latest rounds have huge finding summaries/suggestions (no criteriaChecks) -> clip_findings succeeds.
+    // Stage 2b: Latest rounds have huge finding summaries/suggestions, so dropping their one small criteria check is not enough -> clip_findings succeeds.
     const longFindings = Array.from({ length: 40 }, (_, i) => ({
       severity: 'medium' as const,
       path: `src/f-${i}.ts`,

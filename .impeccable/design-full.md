@@ -127,11 +127,7 @@ components:
     typography: "{typography.question-label}"
     rounded: "{rounded.flag}"
     padding: "0 8px"
-  attention-strip:
-    backgroundColor: "{colors.quiet-surface}"
-    rounded: "{rounded.surface}"
-    padding: ".65rem 12px"
-  session-filter-selected:
+  filter-selected:
     backgroundColor: "{colors.violet-selection}"
     textColor: "{colors.action-hover}"
     rounded: "{rounded.control}"
@@ -284,10 +280,9 @@ The [run ledger](surfaces/src-web-slices-runs-rundetailpage-svelte.md) keeps the
 
 Use the [pane divider](../src/web/shell/layout/PaneDivider.svelte) between a register and an editor or above pinned [Jobs output](surfaces/src-web-slices-jobs-jobspage-svelte.md) and the [Insights evidence grid](surfaces/src-web-slices-insights-insightspage-svelte.md). Drag or use the corresponding arrows in 8px steps. Home and End reach the limits; Enter or a double-click resets the divider. Stack narrow panes and keep the controls that restore hidden content reachable. Scroll wide code, tables and charts locally by keyboard.
 
-### Session Attention and Freshness
+### Freshness
 
-- **Attention strip:** One quiet, ruled group of count buttons. Show **Needs your answer**, **Reconnect required**, and **Needs recovery** in that order. Amber flags only a nonzero pending question count; violet marks the selected filter. Keep reconnect and recovery neutral and explicit in text.
-- **Freshness:** Put the last successful read beside **Refresh**. During an initial read, withhold the count. Show a neutral, bordered notice when data is stale or unavailable. Use **Retry** after an initial failure; never substitute an empty list or zero count for a failed read. Fresh reads with no matches and fresh reads with no sessions use distinct text.
+- Put the last successful read beside **Refresh**. During an initial read, withhold the count. Show a neutral, bordered notice when data is stale or unavailable. Use **Retry** after an initial failure; never substitute an empty list or zero count for a failed read. Fresh reads with no matches and fresh reads with no records use distinct text.
 
 ## Do's and Don'ts
 

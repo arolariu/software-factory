@@ -274,7 +274,8 @@ text activity and recap fully usable without canvas and at narrow widths.
   then write. Five valid saved proposals cost six normal turns to finish
   (five verdicts and one writer), not eleven. Never promote free-form
   agreement. If the legacy proposal set is incomplete or ambiguous, explain
-  why a fresh round is necessary.
+  why a fresh round is necessary. ([ADR 0035](../../adr/0035-work-item-brainstorms-use-a-private-message-board.md#amendments)
+  now lets recovery finish an incomplete set.)
 - Owner actions use existing receipt, sequence and binding checks. Approval
   requires the current candidate, unchanged guidance, applicable unanimous
   evidence, and explicit owner confirmation. Preserve connector preflight,

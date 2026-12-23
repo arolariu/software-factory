@@ -91,6 +91,14 @@ and [schema diagram](../architecture/diagrams/e1-data-model.md).
   keeps serial names through `014` and assigns explicit versions to later timestamped SQL.
   The ledger in ADR 0021 is still proposed. See the [actual retention and backup rules](../architecture/data-model.md)
   and [ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md) for job storage.
+- 2026-12-22, implementation note: migration v56 drops `run_local_session_events`,
+  the single-session task tables and `legacy_portal_claims`. Local session events are
+  kept only in `run_activity_events`, under the retention in
+  [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md) rule 21. The legacy configured mode
+  and its mounted key are gone
+  ([ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)). Startup
+  copies both databases before it migrates;
+  [rolling back](../operations.md#upgrade-or-roll-back) means restoring that pair.
 
 Proposed with Waves 2 and 3. They take effect when the ADRs they cite are accepted.
 

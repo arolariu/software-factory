@@ -61,7 +61,6 @@ Combine the portal, list and go-to shortcuts with the
 On, Require Alt or Off. Keep the palette and list keys available, restore
 focus on close and retain the browser preference.
 
-Keep the existing sign-in, setup, connection workbench and not-found
-flows. Apply the same record, spacing, keyboard and recovery conventions.
+Keep the existing sign-in, setup and not-found flows. Apply the same record, spacing, keyboard and recovery conventions.
 Use real data. Verification includes long names, zoom, reduced motion,
 keyboard interaction and resizing at 1440, 1080, 616 and 390 CSS pixels.
