@@ -13,7 +13,10 @@ export interface TypeViolation {
    * Further violations of a rule with the same subject end in ` (2)`, ` (3)` and so on.
    */
   readonly subject: string;
-  /** `file:line` of every definition or call involved, relative to `rootDir`. */
+  /**
+   * `file:line` of every definition or call involved, relative to `rootDir`.
+   * Violations with a numbered subject each list the locations of the whole group.
+   */
   readonly locations: readonly string[];
   /** Actionable description that names the fix. */
   readonly message: string;
@@ -23,12 +26,16 @@ export interface TypeViolation {
 export interface TypeRuleException {
   readonly rule: TypeRuleId;
   readonly subject: string;
+  /** Every file of the violation, relative to `rootDir`. In other files the exception does not apply. */
+  readonly files: readonly string[];
+  /** Must not be blank. */
   readonly reason: string;
 }
 
 type TypeDeclaration = ts.InterfaceDeclaration | ts.TypeAliasDeclaration | ts.ClassDeclaration;
 
 interface ExportedType {
+  /** Name other files import, which can differ from the name of the declaration. */
   readonly name: string;
   readonly symbol: ts.Symbol;
   readonly declaration: TypeDeclaration;
@@ -46,7 +53,7 @@ interface Project {
 }
 
 const EXCEPTIONS_FILE = 'src/server/core/type-rules.exceptions.ts';
-const OR_EXCEPTION = 'or add an exception with a reason';
+const OR_EXCEPTION = `or add an exception with a reason to ${EXCEPTIONS_FILE}`;
 const MIN_SHAPE_FIELDS = 3;
 const REPOSITORY_ROOT = resolve(import.meta.dirname, '../../..');
 
@@ -57,6 +64,11 @@ const byCodeUnit = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0
 const keyOf = ({ rule, subject }: TypeViolation | TypeRuleException): string => `${rule} ${subject}`;
 
 const joinNames = (...names: readonly string[]): string => [...names].sort(byCodeUnit).join(' = ');
+
+/** Returns the files of a violation, sorted and without line numbers. */
+export function filesOf({ locations }: TypeViolation): string[] {
+  return [...new Set(locations.map((location) => location.replace(/:\d+$/, '')))].sort(byCodeUnit);
+}
 
 function toDisplayPath(rootDir: string, fileName: string): string {
   return relative(rootDir, fileName).replaceAll('\\', '/');
@@ -123,18 +135,30 @@ function loadProject(rootDir: string): Project {
     for (const exported of exportsOf(checker, file)) {
       const symbol = resolveAlias(checker, exported);
       const declaration = symbol.declarations?.find(isTypeDeclaration);
-      if (declaration?.getSourceFile() === file) types.set(symbol, { name: symbol.name, symbol, declaration });
+      if (declaration?.getSourceFile() !== file) continue;
+      if (exported.name === symbol.name || !types.has(symbol)) types.set(symbol, { name: exported.name, symbol, declaration });
     }
   }
   return { rootDir, checker, files, types, textFiles: fileNames.filter((name) => !isProduction(name)) };
 }
 
-/** Resolves the relative imports of a Svelte component or test to production source files. */
-function importedFiles(fileName: string, text: string, files: ReadonlyMap<string, ts.SourceFile>): ts.SourceFile[] {
-  return [...text.matchAll(/\b(?:from|import)\s*\(?\s*['"](\.[^'"]+)['"]/g)].flatMap(([, specifier]) => {
-    const file = files.get(resolve(dirname(fileName), specifier!.replace(/\.js$/, '.ts')));
-    return file === undefined ? [] : [file];
-  });
+/** Lists the names a Svelte component or test takes from each module, as `[specifier, name]`. */
+function namesFromText(text: string): (readonly [specifier: string, name: string])[] {
+  const names: (readonly [string, string])[] = [];
+  for (const [, clause, specifier] of text.matchAll(/\b(?:import|export)\b((?:\{[^}]*\}|[^'";{])*?)\bfrom\s*['"](\.[^'"]+)['"]/g)) {
+    for (const [, list] of clause!.matchAll(/\{([^}]*)\}/g)) {
+      for (const [name] of list!.replaceAll(/\bas\s+[\w$]+/g, '').matchAll(/[\w$]+/g)) names.push([specifier!, name]);
+    }
+    const namespace = /\*\s*as\s+([\w$]+)/.exec(clause!)?.[1];
+    if (namespace === undefined) continue;
+    for (const [, left, name] of text.matchAll(/([\w$]+)\.([\w$]+)/g)) {
+      if (left === namespace) names.push([specifier!, name!]);
+    }
+  }
+  for (const [, specifier, name] of text.matchAll(/\bimport\(\s*['"](\.[^'"]+)['"]\s*\)\s*\.\s*([\w$]+)/g)) {
+    names.push([specifier!, name!]);
+  }
+  return names;
 }
 
 function findUsedTypes(project: Project): ReadonlySet<ts.Symbol> {
@@ -156,12 +180,11 @@ function findUsedTypes(project: Project): ReadonlySet<ts.Symbol> {
 
   const filesByName = new Map(files.map((file) => [resolve(file.fileName), file]));
   for (const fileName of textFiles) {
-    const text = readFileSync(fileName, 'utf8');
-    const words = new Set(text.match(/[\w$]+/g));
-    for (const imported of importedFiles(fileName, text, filesByName)) {
-      for (const symbol of exportsOf(checker, imported)) {
-        if (words.has(symbol.name)) used.add(resolveAlias(checker, symbol));
-      }
+    for (const [specifier, name] of namesFromText(readFileSync(fileName, 'utf8'))) {
+      const imported = filesByName.get(resolve(dirname(fileName), specifier.replace(/\.js$/, '.ts')));
+      const module = imported && checker.getSymbolAtLocation(imported);
+      const symbol = module && checker.tryGetMemberInModuleExports(name, module);
+      if (symbol) used.add(resolveAlias(checker, symbol));
     }
   }
   return used;
@@ -227,11 +250,16 @@ function findRenames(project: Project): { violations: TypeViolation[]; renamed: 
     const symbol = checker.getSymbolAtLocation(reference);
     const original = symbol && types.get(resolveAlias(checker, symbol));
     if (original === undefined) return false;
+    const path = toDisplayPath(project.rootDir, original.declaration.getSourceFile().fileName);
+    const isPrivateName = original.name === name.getText() && original.declaration.getSourceFile() === name.getSourceFile();
+    const originalName = isPrivateName ? original.symbol.name : original.name;
     violations.push({
       rule: 'renamed-type',
-      subject: joinNames(name.getText(), original.name),
+      subject: joinNames(name.getText(), originalName),
       locations: [locate(project, name), locate(project, original.declaration)],
-      message: `\`${name.getText()}\` only renames \`${original.name}\`. Use \`${original.name}\` from ${toDisplayPath(project.rootDir, original.declaration.getSourceFile().fileName)}, ${OR_EXCEPTION}.`,
+      message: isPrivateName
+        ? `\`${originalName}\` is private and exported only as \`${original.name}\`. Rename its declaration to \`${original.name}\` and export that, ${OR_EXCEPTION}.`
+        : `\`${name.getText()}\` only renames \`${originalName}\`. Use \`${originalName}\` from ${path}, ${OR_EXCEPTION}.`,
     });
     return true;
   }
@@ -310,11 +338,17 @@ function isUnknown(type: ts.Type | undefined): boolean {
   return type !== undefined && (type.flags & ts.TypeFlags.Unknown) !== 0;
 }
 
+const PASS_THROUGH_OPERATORS = new Set([
+  ts.SyntaxKind.QuestionQuestionToken, ts.SyntaxKind.BarBarToken, ts.SyntaxKind.AmpersandAmpersandToken,
+]);
+
+/** Returns the outermost expression that can have `node` itself as its value. */
 function skipWrappers(node: ts.Expression): ts.Expression {
   const { parent } = node;
-  return ts.isParenthesizedExpression(parent) || ts.isSatisfiesExpression(parent) || ts.isNonNullExpression(parent)
-    ? skipWrappers(parent)
-    : node;
+  const passesThrough = ts.isParenthesizedExpression(parent) || ts.isSatisfiesExpression(parent) || ts.isNonNullExpression(parent) ||
+    (ts.isConditionalExpression(parent) && parent.condition !== node) ||
+    (ts.isBinaryExpression(parent) && PASS_THROUGH_OPERATORS.has(parent.operatorToken.kind));
+  return passesThrough ? skipWrappers(parent as ts.Expression) : node;
 }
 
 /** Decides whether a value from `JSON.parse` is discarded or first treated as `unknown`. */
@@ -378,14 +412,29 @@ function sortViolations(violations: readonly TypeViolation[]): TypeViolation[] {
   return violations.toSorted((a, b) => byCodeUnit(a.rule, b.rule) || byCodeUnit(a.subject, b.subject));
 }
 
-/** Numbers violations that would share a rule and subject, so that every extra copy or read counts. */
+/**
+ * Numbers violations that would share a rule and subject, so that every extra copy or read counts.
+ * The numbers follow source order, not age, so each violation lists the locations of the whole group.
+ */
 function numberSubjects(violations: readonly TypeViolation[]): TypeViolation[] {
-  const seen = new Map<string, number>();
-  return violations.map((violation) => {
-    const count = (seen.get(keyOf(violation)) ?? 0) + 1;
-    seen.set(keyOf(violation), count);
-    return count === 1 ? violation : { ...violation, subject: `${violation.subject} (${count})` };
+  return [...Map.groupBy(violations, keyOf).values()].flatMap((group) => {
+    if (group.length === 1) return group;
+    const locations = [...new Set(group.flatMap((violation) => violation.locations))];
+    return group.map((violation, index) => ({
+      ...violation,
+      subject: index === 0 ? violation.subject : `${violation.subject} (${index + 1})`,
+      locations,
+      message: `${violation.message} ${group.length} violations share this subject. Some may already be accepted: check every location and fix the new one.`,
+    }));
   });
+}
+
+/** Explains why an exception does not apply to the violation with its rule and subject. */
+function exceptionProblem({ files, reason }: TypeRuleException, violation: TypeViolation): string | undefined {
+  if (reason.trim() === '') return `Its exception in ${EXCEPTIONS_FILE} has no reason.`;
+  return [...files].sort(byCodeUnit).join() === filesOf(violation).join()
+    ? undefined
+    : `Its exception in ${EXCEPTIONS_FILE} is for ${files.join(', ')}.`;
 }
 
 /**
@@ -397,7 +446,12 @@ function numberSubjects(violations: readonly TypeViolation[]): TypeViolation[] {
  * 4. `renamed-type`: a type only gives an exported type another name.
  * 5. `unchecked-json`: server or shared code uses `JSON.parse` as anything but `unknown`.
  *
- * Exceptions remove the violation with the same rule and subject. One that matches nothing is itself a violation.
+ * Exceptions remove the violation with the same rule, subject and files. One that matches nothing is itself a violation.
+ *
+ * Limits:
+ * - A type imported from a `.svelte` file is `any` here, and types exported by a Svelte module script are outside every rule.
+ * - `unchecked-json` does not see `JSON['parse']`, a destructured `parse`, or a cast in a later statement.
+ * - Two reads in one function have the same subject and file, so replacing an accepted read with a new one is not noticed.
  */
 export function scanTypeViolations(options: {
   rootDir: string;
@@ -414,7 +468,13 @@ export function scanTypeViolations(options: {
   ]);
 
   const exceptions = new Map((options.exceptions ?? []).map((exception) => [keyOf(exception), exception]));
-  const remaining = found.filter((violation) => !exceptions.delete(keyOf(violation)));
+  const remaining = found.flatMap((violation) => {
+    const exception = exceptions.get(keyOf(violation));
+    if (exception === undefined) return [violation];
+    exceptions.delete(keyOf(violation));
+    const problem = exceptionProblem(exception, violation);
+    return problem === undefined ? [] : [{ ...violation, message: `${violation.message} ${problem}` }];
+  });
   const stale = [...exceptions.values()].map(({ rule, subject }): TypeViolation => ({
     rule,
     subject,

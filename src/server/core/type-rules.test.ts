@@ -4,9 +4,10 @@ import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { afterEach, describe, expect, it } from 'vitest';
-import { scanTypeViolations, type TypeRuleException, type TypeRuleId, type TypeViolation } from './type-rules.js';
+import { filesOf, scanTypeViolations, type TypeRuleException, type TypeRuleId, type TypeViolation } from './type-rules.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
+const exceptionsFile = 'src/server/core/type-rules.exceptions.ts';
 
 // The first scan parses the TypeScript libraries, which is slow with coverage and other test files running.
 describe('scanTypeViolations', { timeout: 60_000 }, () => {
@@ -105,7 +106,7 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
         rule: 'duplicate-shape',
         subject: 'A = B',
         locations: ['src/server/a.ts:1', 'src/server/b.ts:1'],
-        message: '`B` has the same fields as `A`. Use `A` from src/server/a.ts, or add an exception with a reason.',
+        message: '`B` has the same fields as `A`. Use `A` from src/server/a.ts, or add an exception with a reason to src/server/core/type-rules.exceptions.ts.',
       }]);
     });
 
@@ -155,7 +156,7 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
       expect(scan({
         'src/web/a.ts': 'export type InSvelte = string;\nexport type InTest = string;\nexport type Renamed = string;\nexport type Inline = string;\n',
         'src/web/A.svelte': "<script lang=\"ts\">\n  import type { InSvelte } from './a.js';\n  let items = $state<Map<string, InSvelte>>();\n</script>\n",
-        'src/web/a.test.ts': "import type { InTest } from './a.js';\n",
+        'src/web/a.test.ts': "import type {\n  // This one isn't used elsewhere.\n  InTest,\n} from './a.js';\n",
         'src/web/b.ts': "import type { Renamed as Local } from './a.js';\nexport const b: Local = '';\nexport const c: import('./a.js').Inline = '';\n",
       })).toEqual([]);
     });
@@ -174,6 +175,22 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
         },
         expect.objectContaining({ rule: 'unused-export', subject: 'Passed', locations: ['src/server/a.ts:3'] }),
       ]);
+    });
+
+    it('accepts a use through a namespace or an inline import in a test', () => {
+      expect(scan({
+        'src/server/a.ts': 'export type Spaced = string;\nexport type Inline = string;\n',
+        'src/server/a.test.ts': "import * as a from './a.js';\nlet b: a.Spaced;\nlet c: import('./a.js').Inline;\n",
+      })).toEqual([]);
+    });
+
+    it('reports a type whose name only appears as a word in files that import something else from its module', () => {
+      const a = 'export type Held = string;\nexport const a: Held = "";\n';
+      expect(summarize(scan({
+        'src/web/a.ts': a,
+        'src/web/A.svelte': "<script lang=\"ts\">\n  import { a } from './a.js';\n</script>\n<p>Held {a}</p>\n",
+        'src/web/a.test.ts': "import { a as Held } from './a.js';\nimport * as all from './a.js';\n// Held\n",
+      }))).toEqual(['unused-export: Held']);
     });
 
     it('ignores classes and framework declaration files', () => {
@@ -204,7 +221,7 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
         rule: 'renamed-type',
         subject: 'A = B',
         locations: [expect.stringMatching(/^src\/server\/b\.ts:\d$/), 'src/server/a.ts:1'],
-        message: '`B` only renames `A`. Use `A` from src/server/a.ts, or add an exception with a reason.',
+        message: `\`B\` only renames \`A\`. Use \`A\` from src/server/a.ts, or add an exception with a reason to ${exceptionsFile}.`,
       }]);
     });
 
@@ -214,6 +231,31 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
         'src/server/b.ts': "import type { A, C } from './a.js';\nexport type B<T> = A<T>;\ntype D = C;\nexport const d: D = '';\n",
         ...using({ B: 'b' }),
       }))).toEqual(['renamed-type: A = B', 'renamed-type: C = D']);
+    });
+
+    it('names the original when a type of the same name renames it', () => {
+      const [, violation] = scan({
+        'src/server/a.ts': 'export type Thing = string;\n',
+        'src/server/b.ts': "import type { Thing as Other } from './a.js';\nexport type Thing = Other;\n",
+        'src/server/b.test.ts': "import type { Thing } from './b.js';\n",
+      });
+
+      expect(violation).toMatchObject({ rule: 'renamed-type', subject: 'Thing = Thing' });
+      expect(violation!.message).toContain('Use `Thing` from src/server/a.ts');
+    });
+
+    it('suggests renaming a private declaration that is exported under another name', () => {
+      const violations = scan({
+        'src/server/a.ts': 'interface Hidden { a: string }\nexport { type Hidden as Shown };\n',
+        'src/server/b.ts': "import type * as a from './a.js';\nexport const b: a.Shown = { a: '' };\n",
+      });
+
+      expect(violations).toEqual([{
+        rule: 'renamed-type',
+        subject: 'Hidden = Shown',
+        locations: ['src/server/a.ts:2', 'src/server/a.ts:1'],
+        message: `\`Hidden\` is private and exported only as \`Shown\`. Rename its declaration to \`Shown\` and export that, or add an exception with a reason to ${exceptionsFile}.`,
+      }]);
     });
 
     it('allows types that add something to another type', () => {
@@ -241,6 +283,10 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
     it.each([
       ['a cast', 'function read() { return JSON.parse(x) as T; }'],
       ['a cast through unknown', 'function read() { return JSON.parse(x) as unknown as T; }'],
+      ['a cast of a conditional through unknown', 'function read() { return (x ? JSON.parse(x) : null) as unknown as T; }'],
+      ['a cast of a default through unknown', 'function read() { return (JSON.parse(x) ?? {}) as unknown as T; }'],
+      ['a cast around a checked branch', 'function read() { return (x ? (JSON.parse(x) as unknown) : null) as T; }'],
+      ['a conditional spread', 'function read(): unknown { return { ...(x ? JSON.parse(x) : {}) }; }'],
       ['a typed variable', 'function read() { const v: T = JSON.parse(x); return v; }'],
       ['an untyped variable', 'const read = () => { const v = JSON.parse(x); take(v); };'],
       ['a property access', 'function read() { return JSON.parse(x).length; }'],
@@ -273,7 +319,10 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
           'e = JSON.parse(x);',
           'take(JSON.parse(x)); take(e);',
           'JSON.parse(x);',
+          'if (x) x && JSON.parse(x);',
           'export const f = Date.parse(x);',
+          'export const g = (x ? JSON.parse(x) : null) as unknown;',
+          'export const h: unknown = JSON.parse(x) ?? {};',
         ].join('\n')}`,
       })).toEqual([]);
     });
@@ -298,20 +347,44 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
     });
   });
 
+  describe('several violations with one subject', () => {
+    it('gives each of them every location when a new read is added above an accepted one', () => {
+      const violations = scan({
+        'src/server/a.ts': 'declare const x: string;\nexport function read() {\n  const added = JSON.parse(x);\n  return [added, JSON.parse(x).accepted];\n}\n',
+      }, [{ rule: 'unchecked-json', subject: 'src/server/a.ts#read', files: ['src/server/a.ts'], reason: 'Checked elsewhere.' }]);
+
+      expect(violations).toEqual([{
+        rule: 'unchecked-json',
+        subject: 'src/server/a.ts#read (2)',
+        locations: ['src/server/a.ts:3', 'src/server/a.ts:4'],
+        message: expect.stringMatching(/2 violations share this subject.*Some may already be accepted.*fix the new one/),
+      }]);
+    });
+
+    it('gives each of them every location when a new type sorts before an accepted one', () => {
+      const violations = scan(
+        { 'src/server/a.ts': 'type Options = Date;\nexport type { Options };\n', 'src/server/z.ts': '\nexport type Options = string;\n' },
+      ).filter(({ rule }) => rule === 'unused-export');
+
+      expect(violations.map(({ subject, locations }) => ({ subject, locations }))).toEqual([
+        { subject: 'Options', locations: ['src/server/a.ts:1', 'src/server/z.ts:2'] },
+        { subject: 'Options (2)', locations: ['src/server/a.ts:1', 'src/server/z.ts:2'] },
+      ]);
+    });
+  });
+
   describe('exceptions', () => {
     const files = { 'src/server/a.ts': 'export type A = string;\nexport type B = number;\n' };
+    const exceptA: TypeRuleException = { rule: 'unused-export', subject: 'A', files: ['src/server/a.ts'], reason: 'Used by a script.' };
 
     it('accepts a listed violation and nothing else', () => {
-      const violations = scan(files, [{ rule: 'unused-export', subject: 'A', reason: 'Used by a script.' }]);
+      const violations = scan(files, [exceptA]);
 
       expect(summarize(violations)).toEqual(['unused-export: B']);
     });
 
     it('reports an exception that matches nothing', () => {
-      const violations = scan(
-        { ...files, ...using({ A: 'a', B: 'a' }) },
-        [{ rule: 'unused-export', subject: 'A', reason: 'Used by a script.' }],
-      );
+      const violations = scan({ ...files, ...using({ A: 'a', B: 'a' }) }, [exceptA]);
 
       expect(violations).toEqual([{
         rule: 'unused-export',
@@ -320,14 +393,49 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
         message: 'The unused-export exception for `A` matches nothing. Delete it from src/server/core/type-rules.exceptions.ts.',
       }]);
     });
+
+    it.each([
+      ['lists another file', { ...exceptA, files: ['src/server/old.ts'] }, `Its exception in ${exceptionsFile} is for src/server/old.ts.`],
+      ['has a blank reason', { ...exceptA, reason: ' ' }, `Its exception in ${exceptionsFile} has no reason.`],
+    ])('does not apply an exception that %s', (_name, exception, problem) => {
+      const violations = scan({ 'src/server/a.ts': 'export type A = string;\n' }, [exception]);
+
+      expect(violations).toEqual([{
+        rule: 'unused-export', subject: 'A', locations: ['src/server/a.ts:1'], message: expect.stringContaining(problem),
+      }]);
+    });
   });
 });
 
 describe('repository types', () => {
-  /** Known violations by rule and subject. The files are a guide for the reader and are not compared. */
-  const baseline = JSON.parse(
-    readFileSync(resolve(import.meta.dirname, 'type-rules.baseline.test.json'), 'utf8'),
-  ) as Record<TypeRuleId, Record<string, string[]>>;
+  /** Files of the known violations, by rule and subject. */
+  type Baseline = Partial<Record<TypeRuleId, Record<string, string[]>>>;
+
+  /** Lists what is new, what was fixed, and which known subjects are now in other files. */
+  function compare(violations: readonly TypeViolation[], baseline: Baseline) {
+    const known = new Map<string, string>(Object.entries(baseline).flatMap(([rule, subjects]) =>
+      Object.entries(subjects).map(([subject, files]) => [`${rule}: ${subject}`, files.join(', ')] as const)));
+    const added: string[] = [];
+    const moved: string[] = [];
+    const found = violations.map((violation) => {
+      const entry = `${violation.rule}: ${violation.subject}`;
+      const files = filesOf(violation).join(', ');
+      if (!known.has(entry)) added.push(`${entry}: ${violation.message} (${violation.locations.join(', ')})`);
+      else if (known.get(entry) !== files) moved.push(`${entry}: ${known.get(entry)} -> ${files}`);
+      return entry;
+    });
+    return { added, moved, fixed: [...known.keys()].filter((entry) => !found.includes(entry)), found, known: [...known.keys()] };
+  }
+
+  it('does not let a baseline entry cover the same subject in another file', () => {
+    const violation: TypeViolation = { rule: 'unused-export', subject: 'Options', locations: ['src/b.ts:4'], message: 'Unused.' };
+
+    expect(compare([violation], { 'unused-export': { Options: ['src/a.ts'], Gone: ['src/a.ts'] } })).toMatchObject({
+      added: [], moved: ['unused-export: Options: src/a.ts -> src/b.ts'], fixed: ['unused-export: Gone'],
+    });
+    expect(compare([violation], { 'unused-export': { Options: ['src/b.ts'] } })).toMatchObject({ added: [], moved: [], fixed: [] });
+    expect(compare([violation], {})).toMatchObject({ added: ['unused-export: Options: Unused. (src/b.ts:4)'], moved: [] });
+  });
 
   /** Scans in a separate process: coverage makes the compiler several times slower, and a long scan would block this worker. */
   async function scanRepository(): Promise<TypeViolation[]> {
@@ -344,17 +452,14 @@ describe('repository types', () => {
   }
 
   it('has exactly the violations in the baseline', async () => {
-    const violations = await scanRepository();
-    const label = (rule: string, subject: string) => `${rule}: ${subject}`;
-    const known = Object.entries(baseline).flatMap(([rule, subjects]) => Object.keys(subjects).map((subject) => label(rule, subject)));
-    const found = violations.map(({ rule, subject }) => label(rule, subject));
+    const baseline = JSON.parse(
+      readFileSync(resolve(import.meta.dirname, 'type-rules.baseline.test.json'), 'utf8'),
+    ) as Baseline;
+    const { added, moved, fixed, found, known } = compare(await scanRepository(), baseline);
 
-    const added = violations
-      .filter(({ rule, subject }) => !known.includes(label(rule, subject)))
-      .map(({ rule, subject, message, locations }) => `${label(rule, subject)}: ${message} (${locations.join(', ')})`);
-    const fixed = known.filter((entry) => !found.includes(entry));
     expect(added, 'New violations. Fix them; do not add them to the baseline').toEqual([]);
     expect(fixed, 'Fixed violations. Delete them from type-rules.baseline.test.json').toEqual([]);
+    expect(moved, 'Known subjects in other files. Fix any file that is new; remove files that are fixed from the baseline').toEqual([]);
     expect(known, 'The baseline is not sorted').toEqual(found);
   }, 120_000);
 });
