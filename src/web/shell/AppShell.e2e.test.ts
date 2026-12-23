@@ -739,6 +739,8 @@ for (const queue of ['issues', 'pull-requests']) {
       await route.fallback();
     });
     await page.goBack();
+    // The portal focuses the page it shows, so wait for the queue before moving focus elsewhere.
+    await expect(closed).toBeVisible();
     const palette = page.getByRole('button', { name: 'Go to a page or repository' });
     await palette.focus();
     release.resolve();
