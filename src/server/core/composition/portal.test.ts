@@ -412,7 +412,7 @@ it('names the run on issue rows and details where runs are offered, and reads ru
     // The last Sync listed #17, #57 and #60 as open.
     const listed = [17, 57, 60].map((key) => ({
       key: String(key), title: `Issue ${key}`, url: `https://github.com/me/disposable/issues/${key}`, state: 'open', author: null,
-      createdAt: '2026-11-26T22:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+      createdAt: '2026-11-26T22:00:00.000Z', assignees: [], revision: null, linkedPr: null,
       launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     }));
     data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(connection.id, 'work_items', connection.generation, 'r1', Date.now());
@@ -1147,7 +1147,7 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(ghConn.id, 'work_items', 1, 'r1', Date.now());
     data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)').run(
       ghConn.id, 'work_items', 'open', 0,
-      JSON.stringify({ key: '1', title: 'Existing issue', url: `${ghUrl}/issues/1`, state: 'open', author: null, createdAt: '2026-12-01T00:00:00Z', assignees: [], revision: null, taskId: null, linkedPr: null, launch: unavailable }),
+      JSON.stringify({ key: '1', title: 'Existing issue', url: `${ghUrl}/issues/1`, state: 'open', author: null, createdAt: '2026-12-01T00:00:00Z', assignees: [], revision: null, linkedPr: null, launch: unavailable }),
     );
     transport.mockResolvedValueOnce(Response.json({ notAnArray: true }));
     const d2 = await server.inject({
@@ -3009,7 +3009,7 @@ it('hydrates cross-device runs across portal views, skips invalid sibling blobs,
       VALUES (?, 'work_items', 'open', 0, ?)
     `).run(connection.id, JSON.stringify({
       key: '88', title: 'Cross-device mirrored run', url: 'https://github.com/me/disposable/issues/88',
-      state: 'open', author: null, createdAt: recentIso, assignees: [], revision: null, taskId: null, linkedPr: null,
+      state: 'open', author: null, createdAt: recentIso, assignees: [], revision: null, linkedPr: null,
       launch: { available: true },
     }));
 

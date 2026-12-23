@@ -1104,7 +1104,7 @@ it('wraps RunLaunch start in ui.action.run.launch linked to child POST /api/conn
     const issue: IssueDetailDto['issue'] = {
       key: '42', title: 'Secret internal title should not leak', url: 'https://github.com/org/repo/issues/42',
       state: 'open', author: null, createdAt: '2026-11-28T10:00:00.000Z', assignees: [],
-      revision: null, taskId: null, linkedPr: null, launch: { available: true }, run: null,
+      revision: null, linkedPr: null, launch: { available: true }, run: null,
     };
     const onStarted = vi.fn();
     instance = mount(RunLaunch, {

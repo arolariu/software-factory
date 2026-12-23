@@ -352,7 +352,7 @@ describe('SQLite foundation', () => {
 
   it('rejects readiness if a required schema object is missing despite the current version', async () => {
     migrate(db);
-    db.exec('DROP INDEX one_active_task_per_repo_item');
+    db.exec('DROP INDEX one_active_run_per_issue');
     expect((await (await makeApp()).inject('/healthz')).statusCode).toBe(503);
   });
 

@@ -351,7 +351,6 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
             .filter((a) => a.id !== undefined && typeof a.login === 'string')
             .map((a) => ({ id: String(a.id), displayName: a.login as string })),
           revision: typeof raw.updated_at === 'string' ? raw.updated_at : raw.created_at,
-          taskId: null,
           linkedPr: null,
           launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
           createdInFactory: true,

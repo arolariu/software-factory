@@ -13,7 +13,7 @@ afterEach(async () => { if (component) await unmount(component); component = und
 
 const issue = {
   key: '42', title: 'Original', state: 'open', url: 'https://github.com/acme/repo/issues/42',
-  author: null, createdAt: '2026-12-01T00:00:00Z', assignees: [], revision: 'r1', taskId: null,
+  author: null, createdAt: '2026-12-01T00:00:00Z', assignees: [], revision: 'r1',
   linkedPr: null, launch: { available: false, reasonCode: 'UNAVAILABLE' },
 };
 const detail = {

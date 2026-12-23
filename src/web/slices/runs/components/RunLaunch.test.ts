@@ -36,7 +36,7 @@ afterEach(async () => {
 
 const issue: IssueDetailDto['issue'] = {
   key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
-  createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+  createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, linkedPr: null,
   launch: { available: true }, run: null,
 };
 const available = { available: true } as const;

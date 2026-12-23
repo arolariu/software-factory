@@ -67,7 +67,7 @@ it('creates only the current two-mode schema on fresh installs', () => {
     expect(db.prepare("SELECT name FROM pragma_table_info('runs') WHERE name='runner_id'").get()).toBeUndefined();
     expect(db.prepare(`SELECT name FROM sqlite_schema WHERE type='table'
       AND (name GLOB 'byoc_*' OR name GLOB 'runner*' OR name LIKE '%loadout%')`).all()).toEqual([]);
-    expect(db.pragma('user_version', { simple: true })).toBe(55);
+    expect(db.pragma('user_version', { simple: true })).toBe(56);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.pragma('foreign_key_check')).toEqual([]);
     db.exec('DROP TABLE identity_retired_credentials');
@@ -203,6 +203,102 @@ it.each([
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='identity_retired_credentials'").all()).toEqual([]);
   } finally { db.close(); }
 });
+
+const RETIRED_TABLES = [
+  'task_start_options', 'task_starts', 'task_observations', 'task_controls', 'task_sdk_usage', 'tasks',
+  'run_local_session_events',
+] as const;
+const RETIRED_EFFECT_KINDS = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency'] as const;
+const UNSETTLED_EFFECT_STATES = ['reserved', 'in_flight', 'uncertain'] as const;
+
+/** A v55 installation with a row in every table v56 drops. */
+function v55Installation() {
+  const db = previousInstallation();
+  migrate(db, migrations.slice(0, 55));
+  db.exec(`
+    INSERT INTO tasks (id,connection_id,repo_id,requester_id,repo_identity_id,copilot_identity_id,work_item_key,
+      start_request_id,runtime_kind,runtime_scope,state,created_at,updated_at)
+      VALUES ('task','c','r','u','i','i','7','start','github_cloud','org/repo','completed',1,1);
+    INSERT INTO task_starts VALUES ('task','hash',1,'account');
+    INSERT INTO task_start_options VALUES ('task','model',NULL);
+    INSERT INTO task_observations (task_id,session_state) VALUES ('task','completed');
+    INSERT INTO task_controls VALUES ('control','task','stop','hash','binding','stop',NULL,'confirmed');
+    INSERT INTO task_sdk_usage VALUES ('task','session','org/repo','account',1,1,1,NULL);
+    INSERT INTO run_local_session_events (run_id,session_row_id,kind,payload_json,occurred_at)
+      VALUES ('run','session','status','{}',1);
+  `);
+  return db;
+}
+
+function insertEffect(db: SQLite.Database, kind: string, state: string) {
+  db.prepare(`INSERT INTO run_effects (id,run_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
+    VALUES (?,'run',?,?,?,?,1,1,1,1)`)
+    .run(`${kind}:${state}`, kind, state, state, state === 'confirmed' ? 'ref' : null);
+}
+
+function contents(db: SQLite.Database, tables?: readonly string[]) {
+  const names = tables ?? db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").pluck().all();
+  return Object.fromEntries(names.map((name) => [name, db.prepare(`SELECT * FROM "${name}"`).all()]));
+}
+
+it('v56 drops retired tables and cleans cached issues', () => {
+  const db = v55Installation();
+  const kept = ['runs', 'run_sessions', 'run_activity_events'];
+  try {
+    db.exec(`
+      INSERT INTO repository_sources VALUES ('c','work_items',1,'rev',1,0), ('c','pull_requests',1,'rev',1,0);
+      INSERT INTO repository_rows VALUES ('c','work_items','open',0,'{"key":"7","taskId":null}'),
+        ('c','work_items','closed',0,'{"key":"8","taskId":"old"}'), ('c','pull_requests','open',0,'{"key":"9","taskId":"kept"}');
+      INSERT INTO repository_issue_updates VALUES
+        ('done','u','c','7','done','hash',1,'confirmed','ref','{"issue":{"key":"7","taskId":null}}',NULL,1,1),
+        ('lost','u','c','7','lost','hash',1,'uncertain',NULL,NULL,'PROVIDER_ERROR',1,1);
+    `);
+    const before = contents(db, kept);
+    migrate(db);
+    expect(db.pragma('user_version', { simple: true })).toBe(56);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+    const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'").pluck().all();
+    for (const name of RETIRED_TABLES) expect(tables).not.toContain(name);
+    expect(db.prepare('SELECT payload FROM repository_rows ORDER BY source DESC, view_state DESC').pluck().all())
+      .toEqual(['{"key":"7"}', '{"key":"8"}', '{"key":"9","taskId":"kept"}']);
+    expect(db.prepare('SELECT id, state, result_json FROM repository_issue_updates ORDER BY id').all()).toEqual([
+      { id: 'done', state: 'confirmed', result_json: '{"issue":{"key":"7"}}' },
+      { id: 'lost', state: 'uncertain', result_json: null },
+    ]);
+    expect(contents(db, kept)).toEqual(before);
+  } finally { db.close(); }
+});
+
+it('v56 drops old tasks and settled multi-PR effects', () => {
+  const db = v55Installation();
+  try {
+    for (const kind of RETIRED_EFFECT_KINDS) for (const state of ['confirmed', 'failed']) insertEffect(db, kind, state);
+    insertEffect(db, 'post_comment', 'uncertain');
+    const live = db.prepare("SELECT * FROM run_effects WHERE kind='post_comment'").all();
+    migrate(db);
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='tasks'").all()).toEqual([]);
+    expect(db.prepare('SELECT * FROM run_effects').all()).toEqual(live);
+  } finally { db.close(); }
+});
+
+it.each(RETIRED_EFFECT_KINDS.flatMap((kind) => UNSETTLED_EFFECT_STATES.map((state) => [kind, state] as const)))(
+  'v56 leaves v55 untouched until the previous version settles %s (%s)', (kind, state) => {
+    const db = v55Installation();
+    try {
+      insertEffect(db, kind, state);
+      const schema = db.prepare('SELECT * FROM sqlite_schema');
+      const before = { schema: schema.all(), rows: contents(db) };
+      expect(() => migrate(db)).toThrow(/Upgrade blocked: .*previous version/);
+      expect(db.pragma('user_version', { simple: true })).toBe(55);
+      expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+      expect({ schema: schema.all(), rows: contents(db) }).toEqual(before);
+      db.exec("UPDATE run_effects SET state='failed'");
+      migrate(db);
+      expect(hasCurrentSchema(db)).toBe(true);
+    } finally { db.close(); }
+  },
+);
 
 it('rejects migration gaps and downgrades without overwriting the existing version', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factory-migration-'));
@@ -799,10 +895,7 @@ it('migration 37 adds local session telemetry columns and run_local_session_even
       INSERT INTO run_local_turns (session_row_id,run_id,pass_kind,base_sha,status,created_at,updated_at)
         VALUES ('s1','run-1','planner_initial','${'a'.repeat(40)}','running',1,1);
     `);
-    expect(hasCurrentSchema(db)).toBe(false);
-    migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
-    expect(hasCurrentSchema(db)).toBe(true);
+    migrate(db, migrations.slice(0, 37));
 
     expect(db.prepare(`SELECT failure_category, error_detail, exit_code, exit_signal, retry_count, tool_call_count,
       failed_tool_count, prompt_summary, last_output_excerpt, status_history_json
@@ -874,7 +967,6 @@ it('upgrades the prior hosted schema without changing the owner or shared-app re
       subject: '42', registration_id: 'previous-shared-app',
     });
     expect(db.prepare('SELECT version,repository_enabled FROM management_settings').get()).toEqual({ version: 9, repository_enabled: 0 });
-    expect(db.prepare('SELECT count(*) AS n FROM task_starts').get()).toEqual({ n: 0 });
   } finally { db.close(); rmSync(directory, { recursive: true }); }
 });
 

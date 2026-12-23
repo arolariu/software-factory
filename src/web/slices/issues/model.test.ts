@@ -67,7 +67,6 @@ const baseIssue: IssueRow = {
   createdAt: '2026-12-16T00:00:00.000Z',
   assignees: [],
   revision: 'rev-1',
-  taskId: null,
   linkedPr: null,
   launch: { available: true },
   run: null,

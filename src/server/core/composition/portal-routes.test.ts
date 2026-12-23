@@ -155,7 +155,7 @@ it('serves real Insights pages without exposing another requester', async () => 
 });
 const issue = {
   key: '42', title: 'Sample', url: 'https://github.com/org/repo/issues/42', state: 'open' as 'open' | 'closed',
-  author: null, createdAt: '2026-11-26T21:32:00Z', assignees: [], revision: 'head-1', taskId: null,
+  author: null, createdAt: '2026-11-26T21:32:00Z', assignees: [], revision: 'head-1',
   linkedPr: null, launch: { available: false as const, reasonCode: 'UNVERIFIED' },
 };
 let directory: string;
@@ -826,7 +826,7 @@ it('serves POST /api/connections/:id/issues with auth, CSRF, validation, and 201
     issue: {
       key: '32', title: 'Test issue', url: 'https://github.com/org/repo/issues/32', state: 'open' as const,
       author: { id: '42', displayName: 'me' }, createdAt: '2026-12-03T10:00:00.000Z', assignees: [],
-      revision: '2026-12-03T10:00:00.000Z', taskId: null, linkedPr: null,
+      revision: '2026-12-03T10:00:00.000Z', linkedPr: null,
       launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
     },
     description: { format: 'markdown' as const, content: 'Details' },

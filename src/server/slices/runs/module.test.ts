@@ -440,7 +440,7 @@ it("names an issue's run and closes Start run on it, and leaves issues alone whe
   const { runs, state, db, clock } = world;
   const row = (key: string) => ({
     key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const, author: null,
-    createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+    createdAt: '2026-11-28T10:00:00.000Z', assignees: [], revision: null, linkedPr: null,
     launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
   });
   expect(runs.issueRows(alice, 'conn')(row('42'))).toEqual(row('42'));
@@ -1478,7 +1478,7 @@ it('refreshes mirrored runs read-only via metadataSync, rejects mirrored merge, 
   const annotate = runs.issueRows(alice, 'conn');
   expect(annotate({
     key: '42', title: 'Issue 42', url: 'https://github.com/org/repo/issues/42', state: 'open', author: null,
-    createdAt: new Date(clock.now).toISOString(), assignees: [], revision: null, taskId: null, linkedPr: null,
+    createdAt: new Date(clock.now).toISOString(), assignees: [], revision: null, linkedPr: null,
     launch: { available: true },
   })).toMatchObject({
     run: { runId: mirroredId, relation: 'parent' },

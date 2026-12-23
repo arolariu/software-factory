@@ -5,8 +5,11 @@ import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
+import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { IssuesSnapshotResponse } from '../../../shared/slices/issues/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
+import { migrate, migrations } from '../../core/persistence/migrations.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
@@ -20,7 +23,7 @@ import type { RepositoryAccess, RepositoryProvider } from './provider.js';
 const requester = { id: 'user' };
 const row = (key: string) => ({
   key, title: `Issue ${key}`, url: `https://github.com/org/repo/issues/${key}`, state: 'open' as const,
-  author: null, createdAt: '2026-11-27T00:00:00Z', assignees: [], revision: null, taskId: null, linkedPr: null,
+  author: null, createdAt: '2026-11-27T00:00:00Z', assignees: [], revision: null, linkedPr: null,
   launch: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' },
 });
 const connection: RepositoryAccess = {
@@ -45,13 +48,17 @@ const normalizeWorkItemChanges = vi.fn<NonNullable<RepositoryProvider['normalize
 const updateWorkItem = vi.fn<NonNullable<RepositoryProvider['updateWorkItem']>>();
 const findUpdatedWorkItem = vi.fn<NonNullable<RepositoryProvider['findUpdatedWorkItem']>>();
 
-beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'factory-sync-'));
-  db = openMigratedFileTestDb(join(root, 'db.sqlite'));
+function seedConnection() {
   db.exec(`INSERT INTO users VALUES ('user');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','user','github','github.com','42');
     INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url) VALUES ('repo','github','github.com','16','17','https://github.com/org/repo');
     INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','user','identity',0);`);
+}
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'factory-sync-'));
+  db = openMigratedFileTestDb(join(root, 'db.sqlite'));
+  seedConnection();
   current = { ...connection };
   grant = 'valid';
   clock = 1_800_000_000_000;
@@ -220,6 +227,22 @@ function service(provider = () => ({
     issueUpdates: createIssueUpdates(db, () => clock),
   });
 }
+
+it('serves issues cached before v56 without another sync', () => {
+  db.close();
+  db = openDatabase(join(root, 'v55.sqlite'));
+  migrate(db, migrations.slice(0, 55));
+  seedConnection();
+  db.prepare("INSERT INTO repository_sources VALUES ('conn','work_items',1,'rev',?,0)").run(clock);
+  db.prepare("INSERT INTO repository_rows VALUES ('conn','work_items','open',0,?)")
+    .run(JSON.stringify({ ...row('1'), taskId: null }));
+  migrate(db);
+
+  const cached = service().issues(requester, 'conn', { state: 'open' });
+
+  expect(cached).toMatchObject({ freshness: 'current', items: [row('1')] });
+  expect(Value.Check(IssuesSnapshotResponse, cached)).toBe(true);
+});
 
 it('defaults automatic Sync to enabled with a positive cooldown and accepts explicit configuration', () => {
   expect(parseRepositoryAutoSyncPolicy({})).toEqual(defaultRepositoryAutoSyncPolicy);

@@ -9,7 +9,7 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v55`**) and registered SQL are the source of truth for columns, constraints and
+**`v56`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
@@ -28,11 +28,10 @@ directly.
 | [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_ownership_holds`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
 | [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs`, `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
 | Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events`, `run_cost_checkpoints` |
-| Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_session_events`, `run_local_history` |
+| Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_history` |
 | [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
 | [Agent](../../src/server/slices/agents/), [skill](../../src/server/slices/skills/) and [plugin](../../src/server/slices/plugins/) stores | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
 | [MCP definitions](../../src/server/slices/mcp-servers/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings` |
-| Single-session tasks (retired, no longer read or written) | `tasks`, `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` |
 
 The vault contains `credential_entries`, `vault_marker` and, after the first
 credential retirement, `credential_deletion_receipts`. It has its own lifecycle
@@ -128,7 +127,7 @@ expire. Protect backups separately: pruning the database does not edit them.
   (`engine`, `github_managed`, `factory_managed`) and optional source version for
   deduplication. Its sequence is not a gapless counter per run. The server notifies
   listeners after commit.
-- The [engine](../../src/server/slices/runs/engine/engine.ts) prunes local session events and activity
+- The [engine](../../src/server/slices/runs/engine/engine.ts) prunes activity
   events at level 4 or higher for terminal runs last updated at least 30 days ago.
   This is not a general expiry policy for run history or cost checkpoints.
 
@@ -282,6 +281,17 @@ upgrade clears only the hydration watermark, preserving the Git head, ETag
 and outbox. The next poll or queued run write rechecks that head even if
 GitHub reports no change. If an earlier build recorded drift on the verified
 head without recording the disputed paths, Sync checks that head first.
+
+[Version 56](../../src/server/core/persistence/migrations/20261222210000-core-retire-legacy-tasks-and-console-events.sql)
+drops the single-session task tables and the pre-v41 console events, which v41
+copied to `run_activity_events`. It also deletes settled `run_effects` of the
+retired multi-PR kinds and removes `taskId` from cached issues and saved edit
+results. A multi-PR write that is `reserved`, `in_flight` or `uncertain` blocks
+the upgrade before any change, because this build can no longer look up its
+outcome. The database then stays at v55. Settle the write with a v55 build and
+retry. An installation that started below v55 has already committed the earlier
+steps, so its old build needs the [pre-migration backup](#files-and-backups).
+The `run_effects` constraint still lists the retired kinds.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.

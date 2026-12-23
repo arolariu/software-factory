@@ -85,7 +85,6 @@ export const IssueRowSchema = strictObject({
   createdAt: at,
   assignees: Type.Array(IdentityPersonSchema),
   revision: nullable(id),
-  taskId: nullable(id),
   linkedPr: nullable(IssueLinkedPrSchema),
   launch: availability,
   run: Type.Optional(nullable(IssueRunSchema)),

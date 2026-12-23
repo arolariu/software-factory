@@ -176,7 +176,7 @@ async function reviewedQueue(page: Page, measured = 0) {
   };
   const issue = {
     key: '42', title: run.title, url: run.issueUrl, state: 'open', createdAt: at, author: null,
-    assignees: [], revision: 'rev-1', taskId: null, linkedPr: null, run: { runId: run.runId, relation: 'parent' },
+    assignees: [], revision: 'rev-1', linkedPr: null, run: { runId: run.runId, relation: 'parent' },
     launch: { available: false, reasonCode: 'RUN_ALREADY_ACTIVE' },
   };
   const path = `src/${'manifest-'.repeat(12)}check.ts`;
@@ -1360,7 +1360,6 @@ test('hydrates a Factory-created work item and mirrored active run across device
             createdAt: '2026-12-10T09:00:00.000Z',
             assignees: [],
             revision: 'rev-1',
-            taskId: null,
             linkedPr: null,
             launch: { available: false, reasonCode: 'NOT_APPLICABLE' },
           }),
