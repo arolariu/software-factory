@@ -268,7 +268,7 @@ export function runPendingItems(
       kind: 'decision',
       type: 'question',
       label: 'Question',
-      detail: 'Planner is waiting on GitHub',
+      detail: 'Planning continues after you answer on GitHub',
       pieceId: null,
       pieceOrdinal: null,
       since: iso(run.updatedAt),
@@ -439,21 +439,18 @@ export function runPendingItems(
       externalUrl: null,
     });
   } else if (run.state === 'needs_attention') {
-    // Any other hold still lists what the server allows, unless a piece item already offers the recheck.
-    const { retryPlanning, recheck } = runActions({ run, revisions, pieces });
-    const retry = retryPlanning.available;
-    if (retry || (recheck.available && !items.some((item) => item.type === 'recheck'))) {
-      const label = retry ? 'Retry planning' : 'Recheck';
+    // Any other hold that allows a planning retry lists it. Every hold that allows a recheck has its own item above.
+    if (runActions({ run, revisions, pieces }).retryPlanning.available) {
       items.push({
-        id: retry ? 'retry-planning' : 'run-recheck',
+        id: 'retry-planning',
         kind: 'action',
-        type: retry ? 'retry_planning' : 'recheck',
-        label,
-        detail: run.attentionNote ?? (retry ? 'Planning needs a retry' : 'The run needs a recheck'),
+        type: 'retry_planning',
+        label: 'Retry planning',
+        detail: run.attentionNote ?? 'Planning needs a retry',
         pieceId: null,
         pieceOrdinal: null,
         since: iso(run.updatedAt),
-        actionLabel: label,
+        actionLabel: 'Retry planning',
         externalUrl: null,
       });
     }

@@ -282,9 +282,6 @@
                 <span>{item.actionLabel}</span>
                 <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
               </a>
-              {#if !mirrored && item.id === 'planner-question' && detail.actions.retryPlanning.available}
-                <button type="button" onclick={() => onRunCommand('retry_planning', item.id, '')} disabled={busy}>Retry planning</button>
-              {/if}
             {:else if !mirrored && item.type === 'retry_planning' && detail.actions.retryPlanning.available}
               {#if detail.run.workMode === 'factory_managed'}
                 <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); if (!busy) onRunCommand('retry_planning', item.id); }}>

@@ -506,7 +506,7 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
   store.updateSession(pSess.id, { sessionUrl: plannerUrl });
   store.transition(rAtt, ['planning'], 'needs_attention', { attentionCode: 'PLANNER_WAITING' });
   expect(runPendingItems(store.run(rAtt)!, [], [], store.sessions(rAtt))).toMatchObject([
-    { type: 'question', externalUrl: plannerUrl },
+    { type: 'question', detail: 'Planning continues after you answer on GitHub', actionLabel: 'Open in GitHub', externalUrl: plannerUrl },
   ]);
 
   store.transition(rAtt, ['needs_attention'], 'needs_attention', { attentionCode: 'PLAN_INVALID' });
@@ -710,19 +710,23 @@ function heldRuns(code: RunAttentionCode) {
     })));
 }
 
+// The one action the server allows but the page leaves out on purpose. A retry keeps the waiting planner session, so the next
+// tick holds the run again. Planning continues by itself once the owner answers on GitHub, which is what the item opens.
+const deliberatelyNotOffered: Partial<Record<RunAttentionCode, string[]>> = { PLANNER_WAITING: ['retryPlanning'] };
+
 it.each(RUN_ATTENTION_CODES)('offers every run action the server allows while a run is held by %s', (code) => {
   for (const { held, actions, items } of heldRuns(code)) {
     const recheck = items.some(({ type }) => type === 'recheck');
     // The conflict panel takes the place of Recheck, and shows whenever a conflict retry is allowed.
     const panel = code.startsWith('CONFLICT_') && actions.retryConflicts.available;
     const offered = {
-      retryPlanning: items.some(({ id, type }) => type === 'retry_planning' || id === 'planner-question'),
+      retryPlanning: items.some(({ type }) => type === 'retry_planning'),
       recheck: code.startsWith('CONFLICT_') ? panel : recheck,
       retryConflicts: panel,
       retryVisualEvidence: recheck && items.some(({ id }) => id === 'visual-evidence'),
     };
     const missing = (Object.keys(offered) as (keyof typeof offered)[]).filter((action) => actions[action].available && !offered[action]);
-    expect(missing, held).toEqual([]);
+    expect(missing, held).toEqual(deliberatelyNotOffered[code] ?? []);
     expect(items.filter(({ pieceId }) => pieceId === null).length, held).toBeLessThanOrEqual(1);
   }
 });
