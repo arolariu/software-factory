@@ -339,6 +339,6 @@ it('requires proof of each interrupted external effect, never a generic claim of
   await expect(verifyLocalRecovery(host, archive)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
   pull.body = marker(runId, subject);
   expect((await verifyLocalRecovery(host, archive)).pendingEffects).toBe(1);
-  snapshot.effects = [{ ...effect, state: 'failed' }, { ...effect, state: 'uncertain', kind: 'create_session' }];
+  snapshot.effects = [{ ...effect, state: 'failed' }, { ...effect, state: 'uncertain', kind: 'post_comment' }];
   await expect(verifyLocalRecovery(host, archive)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
 });

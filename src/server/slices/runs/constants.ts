@@ -24,11 +24,6 @@ export {
 
 /** External provider effect kinds recorded in the `run_effects` idempotency ledger. */
 export const EFFECT_KINDS = [
-  'create_session',
-  'resume_session',
-  'create_issue',
-  'link_sub_issue',
-  'add_dependency',
   'post_comment',
   'assign_copilot',
   'unassign_copilot',

@@ -52,8 +52,11 @@ import type {
   VerifiedManifest,
 } from './types.js';
 
-// Pin the complete v53 schema by JSON value, not by the formatting of its Git blob.
-const V53_CANONICAL_RUN_SCHEMA_SHA256 = 'dc625f586cbdea01988a81fa68b4bea1599b0618860c149833ae4af9c9727cfd';
+// Pin each complete previous schema by JSON value, not by the formatting of its Git blob.
+const PREVIOUS_RUN_SCHEMA_SHA256: ReadonlySet<string> = new Set([
+  'dc625f586cbdea01988a81fa68b4bea1599b0618860c149833ae4af9c9727cfd', // v53
+  'b2a12b8a267490e5f201422c0815efad4096a6a7c31d1c83bb25ef2022c29d16', // v54
+]);
 const schemaDecoder = new TextDecoder('utf-8', { fatal: true });
 
 export function compilePublishedSchema(path: string, bytes: Buffer): (rawText: string) => boolean {
@@ -63,7 +66,7 @@ export function compilePublishedSchema(path: string, bytes: Buffer): (rawText: s
     if (!bytes.equals(current.bytes)) {
       const document: unknown = JSON.parse(schemaDecoder.decode(bytes));
       if (nestedDeeperThan(document, 64)) throw new TypeError('Invalid run schema depth.');
-      if (sha256Hex(canonicalJson(document)) === V53_CANONICAL_RUN_SCHEMA_SHA256) {
+      if (PREVIOUS_RUN_SCHEMA_SHA256.has(sha256Hex(canonicalJson(document)))) {
         return compileBranchMetadataSchemaArtifact(path, current.bytes);
       }
     }

@@ -3403,14 +3403,36 @@ describe('artifact-github', { timeout: 30_000 }, () => {
     };
   }
 
-  it('recognizes v53 schema values but validates runs against only the current contract', () => {
-    const previous = readFileSync(new URL('../v53-run-schema.test.json', import.meta.url));
+  const readRunSchema = (version: string) =>
+    readFileSync(new URL(`../${version}-run-schema.test.json`, import.meta.url));
+  type RunSnapshotSample = ReturnType<typeof sampleRunSnapshot>;
+  const previousRunSchemas = [
+    {
+      version: 'v53',
+      retired: (run: RunSnapshotSample) => ({ ...run, config: { ...run.config, workMode: 'byoc' } }),
+      enumOf: (schema: any): string[] => schema.properties.config.properties.workMode.enum,
+    },
+    {
+      version: 'v54',
+      retired: (run: RunSnapshotSample) => ({
+        ...run,
+        effects: [{
+          id: 'effect-1', pieceId: null, kind: 'create_issue', subject: 'issue:p1', state: 'confirmed', providerRef: '1#2',
+          problemCode: null, attempts: 1, reservedAt: '2026-12-10T10:00:00.000Z', updatedAt: '2026-12-10T10:00:00.000Z',
+        }],
+      }),
+      enumOf: (schema: any): string[] => schema.properties.effects.items.properties.kind.enum,
+    },
+  ];
+
+  it.each(previousRunSchemas)('recognizes $version schema values but validates runs against only the current contract', ({ version, retired, enumOf }) => {
+    const previous = readRunSchema(version);
     const validate = compilePublishedSchema('runs/schema.json', Buffer.concat([previous, Buffer.from('\n')]));
     const run = sampleRunSnapshot('r1');
     expect(validate(JSON.stringify(run))).toBe(true);
-    expect(validate(JSON.stringify({ ...run, config: { ...run.config, workMode: 'byoc' } }))).toBe(false);
+    expect(validate(JSON.stringify(retired(run)))).toBe(false);
     const altered = JSON.parse(previous.toString('utf8'));
-    altered.properties.config.properties.workMode.enum.reverse();
+    enumOf(altered).reverse();
     expect(() => compilePublishedSchema('runs/schema.json', Buffer.from(JSON.stringify(altered)))).toThrow();
     expect(() => compilePublishedSchema('work-items/schema.json', previous)).toThrow();
     expect(() => compilePublishedSchema('runs/schema.json', Buffer.from([0xff]))).toThrow();
@@ -3420,10 +3442,11 @@ describe('artifact-github', { timeout: 30_000 }, () => {
     ]))).toThrow();
   });
 
-  it.each(['original', 'reordered'])('reads a previous run schema without authorizing a wider contract or migrating on read (%s)', async (format) => {
+  it.each(previousRunSchemas.flatMap((schema) => ['original', 'reordered'].map((format) => ({ ...schema, format }))))(
+    'reads the $version run schema without authorizing a wider contract or migrating on read ($format)', async ({ version, format, enumOf }) => {
     const f = createFixture();
     await f.service.ensureBranch(alice, 'conn-1');
-    const fixture = readFileSync(new URL('../v53-run-schema.test.json', import.meta.url));
+    const fixture = readRunSchema(version);
     const previous = format === 'original' ? fixture : Buffer.from(JSON.stringify(
       JSON.parse(fixture.toString('utf8')),
       (_, value) => value && typeof value === 'object' && !Array.isArray(value)
@@ -3445,7 +3468,7 @@ describe('artifact-github', { timeout: 30_000 }, () => {
     expect(f.blobs.get(blob)).not.toEqual(previous);
 
     const altered = JSON.parse(previous.toString('utf8'));
-    altered.properties.config.properties.workMode.enum.push('other');
+    enumOf(altered).push('other');
     f.pushCommit(branchName, { [schema.repositoryPath]: JSON.stringify(altered) },
       { verified: true, authorId: 1, committerLogin: 'web-flow' });
     expect((await f.service.syncBranch(alice, 'conn-1')).state).toBe('drifted');

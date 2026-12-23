@@ -465,21 +465,21 @@ it('keeps the planner when planning is retried while it waits for the requester'
 it('recheck releases failed effects and resumes the run', () => {
   const { clock, store, effects, commands } = fixture();
   const runId = working(store);
-  const reserve = (kind: 'create_issue' | 'post_comment', subject: string) => {
-    const effect = effects.reserve({ runId, pieceId: null, kind, subject, generation: 1 });
+  const reserve = (subject: string) => {
+    const effect = effects.reserve({ runId, pieceId: null, kind: 'post_comment', subject, generation: 1 });
     effects.begin(effect.id);
     return effect.id;
   };
-  const failed = reserve('create_issue', 'issue:p2');
+  const failed = reserve('comment:decision:1');
   effects.fail(failed, 'ACCESS_DENIED');
-  const uncertain = reserve('post_comment', 'comment:plan');
+  const uncertain = reserve('comment:plan');
   effects.uncertain(uncertain, 'PROVIDER_ERROR');
   store.updatePiece(runId, 'p1', { blocker: 'effect_uncertain' });
-  store.block(runId, 'needs_recovery', 'EFFECT_FAILED', 'GitHub refused: create issue for piece p2');
+  store.block(runId, 'needs_recovery', 'EFFECT_FAILED', 'GitHub refused: post comment');
   clock.now = 4_000;
 
   commands.act(alice, runId, { requestId: 'action-1', action: 'recheck' });
-  expect(effects.find(runId, 'create_issue', 'issue:p2')).toMatchObject({ state: 'reserved', problemCode: null });
+  expect(effects.find(runId, 'post_comment', 'comment:decision:1')).toMatchObject({ state: 'reserved', problemCode: null });
   expect(effects.find(runId, 'post_comment', 'comment:plan')).toMatchObject({ state: 'uncertain', problemCode: 'PROVIDER_ERROR' });
   expect(store.pieces(runId)[0]?.blocker).toBeNull();
   expect(store.run(runId)).toMatchObject({ state: 'working', attentionCode: null, attentionNote: null, nextPollAt: 4_000 });

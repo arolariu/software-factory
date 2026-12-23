@@ -79,7 +79,6 @@ const agentTaskStateSchema = names(
 const costSourceSchema = names('tasks_api', 'sdk');
 const costStageSchema = names('planning', 'implementation', 'review', 'merge_conflict_solving');
 const effectKindSchema = names(
-  'create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency',
   'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run',
   'request_copilot_review', 'mark_ready', 'merge_pull',
   'push_branch', 'create_pull', 'update_pull_body',

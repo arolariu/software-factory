@@ -613,10 +613,10 @@ it('opens runs with the requester grants when no access is given', async () => {
     merger: { model: 'gpt-5', reasoningEffort: null },
   });
   const effects = createRunEffects(db, () => clock.now);
-  const effect = effects.reserve({ runId, pieceId: null, kind: 'create_issue', subject: 'issue:p1', generation: 1 });
+  const effect = effects.reserve({ runId, pieceId: null, kind: 'post_comment', subject: 'comment:plan', generation: 1 });
   effects.begin(effect.id);
   runs.recoverInterrupted();
-  expect(effects.find(runId, 'create_issue', 'issue:p1')?.state).toBe('uncertain');
+  expect(effects.find(runId, 'post_comment', 'comment:plan')?.state).toBe('uncertain');
   await runs.runNext();
   expect(await runs.port.detail(alice, runId)).toMatchObject({
     run: { state: 'needs_auth' }, attention: { code: 'ACCOUNT_CHANGED', note: null },

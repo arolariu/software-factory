@@ -496,11 +496,11 @@ it('advances team runs on the worker loop', async () => {
     expect(stopOperation.json()).toEqual({ id: stop.json().operationId, kind: 'stop_run', state: 'completed', problemCode: null });
     const effects = createRunEffects(data);
     const interrupted = effects.reserve({
-      runId: stopping, pieceId: null, kind: 'create_session', subject: 'session:planner', generation: connection.generation,
+      runId: stopping, pieceId: null, kind: 'post_comment', subject: 'comment:plan', generation: connection.generation,
     });
     effects.begin(interrupted.id);
     auth.start();
-    expect(effects.find(stopping, 'create_session', 'session:planner')?.state).toBe('uncertain');
+    expect(effects.find(stopping, 'post_comment', 'comment:plan')?.state).toBe('uncertain');
     await vi.waitFor(() => {
       expect(store.run(stopping)).toMatchObject({ state: 'stopped' });
       expect(store.run(gone)).toMatchObject({ state: 'failed', attentionCode: 'ISSUE_GONE' });

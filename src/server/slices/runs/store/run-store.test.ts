@@ -1295,7 +1295,7 @@ function makeHydratedBundle(runId: string, patch: {
     pieces: includeChildren ? [{
       runId, pieceId: 'p1', ordinal: 1, title: 'Piece 1', scope: 'Scope 1',
       acceptanceChecks: ['tests pass'], dependsOn: [], state: 'in_review', blocker: null,
-      issueNumber: 101, issueId: 'I_101', issueUrl: 'https://github.com/org/repo/issues/101',
+      issueNumber: 101, issueId: 'IC_101', issueUrl: 'https://github.com/org/repo/issues/101',
       prNumber: 102, prUrl: 'https://github.com/org/repo/pull/102', headSha: 'head-p1', headRef: 'feat/p1',
       roundsUsed: 1, openFindings: 1, checks: 'passed', checksPassed: 3, checksTotal: 3,
       checksWaitStartedAt: 1_600, assignedAt: 1_400, attempts: 1, retryGuidance: 'Watch edge cases.',
@@ -1343,8 +1343,8 @@ function makeHydratedBundle(runId: string, patch: {
     }] : [],
     effects: includeChildren ? [
       {
-        id: `${runId}-eff-1`, pieceId: 'p1', kind: 'create_issue', subject: 'piece:p1',
-        state: 'confirmed', providerRef: 'I_101', problemCode: null, attempts: 1, reservedAt: 1_300, updatedAt: 1_350,
+        id: `${runId}-eff-1`, pieceId: 'p1', kind: 'post_comment', subject: 'comment:p1',
+        state: 'confirmed', providerRef: 'IC_101', problemCode: null, attempts: 1, reservedAt: 1_300, updatedAt: 1_350,
       },
       {
         id: `${runId}-eff-2`, pieceId: 'p1', kind: 'post_comment', subject: 'review:p1:1',
@@ -1436,7 +1436,7 @@ it('hydrateMirroredRun atomically upserts all 10 tables, ignores stale snapshots
   expect(store.conflictStage('run-remote-1')).toMatchObject({ outcome: 'running', attempts: 1 });
   expect(store.conflictAttempts('run-remote-1')).toHaveLength(1);
   // in_flight effect was mapped to uncertain on hydration; confirmed stayed confirmed
-  expect(effects.find('run-remote-1', 'create_issue', 'piece:p1')).toMatchObject({ state: 'confirmed', providerRef: 'I_101' });
+  expect(effects.find('run-remote-1', 'post_comment', 'comment:p1')).toMatchObject({ state: 'confirmed', providerRef: 'IC_101' });
   expect(effects.find('run-remote-1', 'post_comment', 'review:p1:1')).toMatchObject({ state: 'uncertain', providerRef: null });
   expect(store.activity('run-remote-1', 10).map((a) => a.label)).toEqual(['Review started', 'Working']);
 

@@ -41,8 +41,6 @@ import {
   LIVE_RUN_STATES,
   LOCAL_FS_ERROR_CODES,
   LOCAL_WORKSPACE_MAX_RETRIES,
-  PLANNER_SESSION_EFFECTS,
-  PLANNER_WAIT_MS,
   POLL_MS,
 } from './constants.js';
 import type { EngineSharedState, OpenedRunContext, RunChangeFingerprint } from './types.js';
@@ -368,13 +366,7 @@ export function createReconcileHelpers(
       for (const { pieceId } of unknown) {
         if (pieceId !== null) store.updatePiece(run.id, pieceId, { blocker: 'effect_uncertain' });
       }
-      const runWide = unknown.filter(({ pieceId }) => pieceId === null);
-      const lapsed = runWide.filter(
-        ({ kind, reservedAt }) =>
-          PLANNER_SESSION_EFFECTS.has(kind) && now() - reservedAt >= PLANNER_WAIT_MS,
-      );
-      for (const effect of lapsed) runner.abandon(effect);
-      const blocking = runWide.find((effect) => !lapsed.includes(effect));
+      const blocking = unknown.find(({ pieceId }) => pieceId === null);
       if (blocking) {
         unconfirmed(run, blocking);
         return false;

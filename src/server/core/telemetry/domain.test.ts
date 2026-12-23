@@ -420,7 +420,7 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
     expect(domainOperations).toContain('attachment.recheck');
     expect(domainOperations).toContain('desktop.sidecar.ipc');
 
-    recordEffectOutcome('create_issue', 'needs_recovery');
+    recordEffectOutcome('post_comment', 'needs_recovery');
     recordEffectOutcome('merge_pull', 'abandoned');
     recordActivityEvent('tool', 'info', 'factory_managed');
     recordActivityTierCapped('trace', 'factory_managed');
@@ -510,7 +510,7 @@ it('records normalized SafeErrorInfo from thrown errors instead of opaque DOMAIN
   }
   try {
     await expect(
-      domainOperation('effect.perform', { 'run.id': 'run-err-1', 'effect.kind': 'create_issue' }, async () => {
+      domainOperation('effect.perform', { 'run.id': 'run-err-1', 'effect.kind': 'post_comment' }, async () => {
         throw new CustomDomainError();
       }),
     ).rejects.toThrow(CustomDomainError);
@@ -553,7 +553,7 @@ it('records domainSyncOperation spans, metrics, and logFailure=false error handl
     instrumentations: [],
   });
   try {
-    expect(domainSyncOperation('effect.reserve', { 'run.id': 'run-sync-1', 'effect.kind': 'create_issue' }, () => 42)).toBe(42);
+    expect(domainSyncOperation('effect.reserve', { 'run.id': 'run-sync-1', 'effect.kind': 'post_comment' }, () => 42)).toBe(42);
     expect(() => domainSyncOperation('capability.operation', { 'agent.id': 'agent-1' }, () => {
       throw Object.assign(new Error('secret'), { code: 'INVALID_AGENT' });
     }, false)).toThrow();
@@ -616,7 +616,7 @@ it('marks domain operations as failed when recordSafeFailure is called on the ac
       recordSafeFailure('REPOSITORY_ACCESS_CHECK_FAILED');
       markActiveDomainFailure();
     });
-    domainSyncOperation('effect.reserve', { 'effect.kind': 'create_issue' }, () => {
+    domainSyncOperation('effect.reserve', { 'effect.kind': 'post_comment' }, () => {
       recordSafeFailure('EFFECT_RESERVE_ERROR');
     });
 

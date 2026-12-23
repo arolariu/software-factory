@@ -194,9 +194,9 @@ it('blocks needs_auth when the grant is revoked and resumes after reconnect', as
 it('reconciles in-flight effects before advancing the generation', async () => {
   const { engine, store, effects, ports, open, clock, phases, run } = fixture();
   approve(store, run.id);
-  const effect = effects.reserve({ runId: run.id, pieceId: null, kind: 'create_issue', subject: 'issue:p1', generation: 1 });
+  const effect = effects.reserve({ runId: run.id, pieceId: null, kind: 'post_comment', subject: 'comment:plan', generation: 1 });
   effects.begin(effect.id);
-  await ports.github.createIssue({ title: 'Page cursor encoding', body: marker(run.id, 'issue:p1') });
+  await ports.github.createComment(42, marker(run.id, 'comment:plan'));
   const generations: number[] = [];
   open.mockImplementation(async (opened) => {
     generations.push(opened.connectionGeneration);
@@ -207,13 +207,13 @@ it('reconciles in-flight effects before advancing the generation', async () => {
   clock.now += 9_999;
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'working', connectionGeneration: 1 });
-  expect(effects.find(run.id, 'create_issue', 'issue:p1')?.state).toBe('in_flight');
+  expect(effects.find(run.id, 'post_comment', 'comment:plan')?.state).toBe('in_flight');
   expect(phases.githubPieces).not.toHaveBeenCalled();
 
   clock.now += pollMs.active;
   await engine.runNext();
-  expect(effects.find(run.id, 'create_issue', 'issue:p1')).toMatchObject({
-    state: 'confirmed', providerRef: '100043#43', connectionGeneration: 1,
+  expect(effects.find(run.id, 'post_comment', 'comment:plan')).toMatchObject({
+    state: 'confirmed', providerRef: '9001', connectionGeneration: 1,
   });
   expect(store.run(run.id)?.connectionGeneration).toBe(2);
   expect(phases.githubPieces).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
@@ -328,13 +328,13 @@ it('stops a run from needs_recovery without bouncing back while its effects stay
   approve(store, run.id);
   store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
   runningPlanner(store, ports, run.id, 'session-1');
-  uncertain(effects, run.id, null, 'create_issue', 'issue:p2');
+  uncertain(effects, run.id, null, 'push_branch', 'push:factory/issue-42:abc');
   clock.now += 5_000;
   // These two are due for reconciliation only once the run is stopping.
   uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
   uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
   await ports.github.createComment(42, `Plan\n\n${marker(run.id, 'comment:plan')}`);
-  for (let lookup = 0; lookup < 3; lookup += 1) ports.fault('github.findIssueByMarker', 'refuse', 'PROVIDER_ERROR');
+  for (let lookup = 0; lookup < 3; lookup += 1) ports.fault('github.branch', 'refuse', 'PROVIDER_ERROR');
   for (let lookup = 0; lookup < 2; lookup += 1) ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
   clock.now += 5_000;
   await engine.runNext();
@@ -349,7 +349,7 @@ it('stops a run from needs_recovery without bouncing back while its effects stay
   expect(store.pieces(run.id).map(({ blocker }) => blocker)).toEqual([null, null]);
   expect(effects.find(run.id, 'post_comment', 'comment:plan')).toMatchObject({ state: 'confirmed', providerRef: '9001' });
   expect(effects.unsettled(run.id).map(({ subject, state }) => [subject, state])).toEqual([
-    ['issue:p2', 'uncertain'], ['assign:p1:1', 'uncertain'],
+    ['push:factory/issue-42:abc', 'uncertain'], ['assign:p1:1', 'uncertain'],
   ]);
 
   ports.state.tasks[0]!.state = 'completed';
@@ -359,7 +359,7 @@ it('stops a run from needs_recovery without bouncing back while its effects stay
   expect(store.sessions(run.id).map(({ active }) => active)).toEqual([false]);
   expect(store.activity(run.id, 10).filter(({ kind }) => kind === 'state').map(({ label }) => label))
     .toEqual(['Stopped', 'Stopping', 'Needs recovery', 'Working']);
-  expect(ports.calls.filter((call) => call === 'github.findIssueByMarker')).toHaveLength(3);
+  expect(ports.calls.filter((call) => call === 'github.branch')).toHaveLength(3);
 });
 
 it('ends a stopping run that loses its access and deactivates its sessions', async () => {
@@ -402,16 +402,16 @@ it('advances the generation of a stopping run without waiting for uncertain effe
 it('blocks needs_recovery naming an effect that cannot be reconciled', async () => {
   const { engine, store, effects, ports, clock, phases, run } = fixture();
   approve(store, run.id);
-  uncertain(effects, run.id, null, 'create_issue', 'issue:p2');
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
   clock.now += reconcileDelayMs;
-  ports.fault('github.findIssueByMarker', 'refuse', 'PROVIDER_ERROR');
+  ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
 
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({
     state: 'needs_recovery', resumeState: 'working', attentionCode: 'EFFECT_UNCERTAIN',
-    attentionNote: "Couldn't confirm: create issue for piece p2",
+    attentionNote: "Couldn't confirm: post comment",
   });
-  expect(effects.find(run.id, 'create_issue', 'issue:p2')?.state).toBe('uncertain');
+  expect(effects.find(run.id, 'post_comment', 'comment:plan')?.state).toBe('uncertain');
   expect(phases.githubPieces).not.toHaveBeenCalled();
 });
 
@@ -526,18 +526,18 @@ it('leaves a working run as it was when the worker stops during a lookup', async
   const log = vi.spyOn(console, 'error').mockImplementation(() => {});
   const { engine, store, effects, ports, clock, phases, run } = fixture();
   approve(store, run.id);
-  uncertain(effects, run.id, null, 'create_issue', 'issue:p1');
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
   clock.now += reconcileDelayMs;
   const worker = new AbortController();
   ports.state.signal = worker.signal;
-  ports.fault('github.findIssueByMarker', 'hang');
+  ports.fault('github.findCommentByMarker', 'hang');
   const running = engine.runNext(worker.signal);
-  await vi.waitFor(() => expect(ports.calls).toContain('github.findIssueByMarker'));
+  await vi.waitFor(() => expect(ports.calls).toContain('github.findCommentByMarker'));
   worker.abort();
   await running;
   expect(log).not.toHaveBeenCalled();
   expect(store.run(run.id)).toMatchObject({ state: 'working', attentionCode: null });
-  expect(effects.find(run.id, 'create_issue', 'issue:p1')?.state).toBe('uncertain');
+  expect(effects.find(run.id, 'post_comment', 'comment:plan')?.state).toBe('uncertain');
   expect(phases.githubPieces).not.toHaveBeenCalled();
 });
 
@@ -551,46 +551,39 @@ it('resumes a run that was awaiting approval and watches its pull request', asyn
   expect(phases.githubWatch).toHaveBeenCalledOnce();
 });
 
-it('holds a run in needs_recovery on a run-wide uncertain effect and abandons a lapsed planner session effect', async () => {
+it('polls a planning run held on a run-wide uncertain effect until its outcome is known', async () => {
   const { engine, store, effects, ports, clock, run } = fixture();
-  const planner = store.addSession({
-    runId: run.id, pieceId: null, role: 'planner', workMode: 'github_managed', model: 'gpt-5', reasoningEffort: null,
-    sessionId: 'session-1', headSha: null, pendingTurnId: 'turn-1',
-  });
-  const subject = `session:${planner.id}`;
-  uncertain(effects, run.id, null, 'create_session', subject);
-  const reservedAt = clock.now;
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
 
   // Held in needs_recovery while unknown, polling at parked cadence.
   clock.now += reconcileDelayMs;
-  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
+  ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({
-    state: 'needs_recovery', resumeState: 'planning', attentionCode: 'EFFECT_UNCERTAIN', attentionNote: "Couldn't confirm: create session",
+    state: 'needs_recovery', resumeState: 'planning', attentionCode: 'EFFECT_UNCERTAIN', attentionNote: "Couldn't confirm: post comment",
   });
   const rows = store.activity(run.id, 20);
-  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
-  clock.now += pollMs.parked;
+  ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
+  clock.now += 24 * 60 * 60_000;
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'needs_recovery', nextPollAt: clock.now + pollMs.parked });
   expect(store.activity(run.id, 20)).toEqual(rows);
+  expect(effects.find(run.id, 'post_comment', 'comment:plan')?.state).toBe('uncertain');
 
-  // After 10 minutes, the planner session effect is abandoned and the run resumes planning.
-  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
-  clock.now = reservedAt + 600_000;
-  store.schedule(run.id, clock.now);
+  await ports.github.createComment(42, marker(run.id, 'comment:plan'));
+  clock.now += pollMs.parked;
   await engine.runNext();
-  expect(effects.find(run.id, 'create_session', subject)).toMatchObject({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+  expect(effects.find(run.id, 'post_comment', 'comment:plan')).toMatchObject({ state: 'confirmed', providerRef: '9001' });
   expect(store.run(run.id)?.state).toBe('planning');
   expect(stateRows(store, run.id)).toEqual(['Planning', 'Needs recovery']);
 });
 
-it('never polls a run held on a non-planner run-wide effect, nor abandons it', async () => {
+it('never polls a working run held on a run-wide effect, nor abandons it', async () => {
   const { engine, store, effects, ports, open, clock, run } = fixture();
   approve(store, run.id);
-  uncertain(effects, run.id, null, 'create_issue', 'issue:p1');
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
   clock.now += reconcileDelayMs;
-  ports.fault('github.findIssueByMarker', 'refuse', 'PROVIDER_ERROR');
+  ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'needs_recovery', resumeState: 'working', attentionCode: 'EFFECT_UNCERTAIN' });
 
@@ -602,42 +595,35 @@ it('never polls a run held on a non-planner run-wide effect, nor abandons it', a
   // As Recheck does: the run resumes at once and, while the write's outcome stays unknown, is held on it again.
   store.resume(run.id);
   store.schedule(run.id, clock.now);
-  ports.fault('github.findIssueByMarker', 'refuse', 'PROVIDER_ERROR');
+  ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({
-    state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN', attentionNote: "Couldn't confirm: create issue for piece p1",
+    state: 'needs_recovery', attentionCode: 'EFFECT_UNCERTAIN', attentionNote: "Couldn't confirm: post comment",
   });
-  expect(effects.find(run.id, 'create_issue', 'issue:p1')?.state).toBe('uncertain');
+  expect(effects.find(run.id, 'post_comment', 'comment:plan')?.state).toBe('uncertain');
 });
 
-it("never abandons a piece's session effect, however long it stays unknown", async () => {
+it('blocks only the piece whose own effect stays unknown', async () => {
   const { engine, store, effects, ports, clock, run } = fixture();
   work(store, run.id, ['implementing', 'blocked']);
-  const row = store.addSession({
-    runId: run.id, pieceId: 'p1', role: 'implementer', workMode: 'github_managed', model: 'gpt-5', reasoningEffort: null,
-    sessionId: 'session-1', headSha: null, pendingTurnId: 'turn-1',
-  });
-  uncertain(effects, run.id, 'p1', 'create_session', `session:${row.id}`);
-  clock.now += 600_000;
-  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
+  uncertain(effects, run.id, 'p1', 'approve_workflow_run', 'approve:901:abc');
+  clock.now += 24 * 60 * 60_000;
+  ports.fault('github.workflowRuns', 'refuse', 'PROVIDER_ERROR');
   await engine.runNext();
-  expect(effects.find(run.id, 'create_session', `session:${row.id}`)?.state).toBe('uncertain');
+  expect(effects.find(run.id, 'approve_workflow_run', 'approve:901:abc')?.state).toBe('uncertain');
+  expect(store.run(run.id)?.state).toBe('working');
   expect(store.pieces(run.id).map(({ blocker }) => blocker)).toEqual(['effect_uncertain', null]);
 });
 
-it('lets a stop that lands while a run held on its planner is settled win', async () => {
+it('lets a stop that lands while a held planning run is settled win', async () => {
   const { engine, store, effects, ports, clock, run } = fixture();
-  const planner = store.addSession({
-    runId: run.id, pieceId: null, role: 'planner', workMode: 'github_managed', model: 'gpt-5', reasoningEffort: null,
-    sessionId: 'session-1', headSha: null, pendingTurnId: 'turn-1',
-  });
-  uncertain(effects, run.id, null, 'create_session', `session:${planner.id}`);
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
   clock.now += reconcileDelayMs;
-  ports.fault('tasks.task', 'refuse', 'PROVIDER_ERROR');
+  ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
   await engine.runNext();
   expect(store.run(run.id)?.state).toBe('needs_recovery');
 
-  vi.spyOn(ports.tasks, 'task').mockImplementationOnce(async () => {
+  vi.spyOn(ports.github, 'findCommentByMarker').mockImplementationOnce(async () => {
     store.transition(run.id, ['needs_recovery'], 'stopping');
     throw new ApiFailure('PROVIDER_ERROR');
   });
@@ -652,23 +638,23 @@ it('never blocks a run that was stopped while a lookup hung', async () => {
   approve(store, run.id);
   store.updatePiece(run.id, 'p1', { issueNumber: 43, issueId: '100043', issueUrl: 'https://github.com/org/repo/issues/43' });
   runningPlanner(store, ports, run.id, 'session-1');
-  uncertain(effects, run.id, null, 'create_issue', 'issue:p2');
+  uncertain(effects, run.id, null, 'post_comment', 'comment:plan');
   uncertain(effects, run.id, 'p1', 'assign_copilot', 'assign:p1:1');
   clock.now += reconcileDelayMs;
   const lookup = new AbortController();
   ports.state.signal = lookup.signal;
-  ports.fault('github.findIssueByMarker', 'hang');
+  ports.fault('github.findCommentByMarker', 'hang');
   ports.fault('github.issue', 'refuse', 'PROVIDER_ERROR');
 
   const running = engine.runNext();
-  await vi.waitFor(() => expect(ports.calls).toContain('github.findIssueByMarker'));
+  await vi.waitFor(() => expect(ports.calls).toContain('github.findCommentByMarker'));
   // The requester stops the run while the tick awaits the lookup.
   store.transition(run.id, ['working'], 'stopping');
   lookup.abort();
   await running;
   expect(store.run(run.id)).toMatchObject({ state: 'stopping', attentionCode: null });
   expect(store.pieces(run.id).map(({ blocker }) => blocker)).toEqual([null, null]);
-  expect(ports.calls).toEqual(['github.findIssueByMarker', 'github.issue', 'tasks.task']);
+  expect(ports.calls).toEqual(['github.findCommentByMarker', 'github.issue', 'tasks.task']);
 
   // An access loss that names no new generation doesn't block it either.
   open.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED'));
@@ -2053,7 +2039,7 @@ it('exercises openRepository merge paths, generation reconnects, mark_ready fail
   expect(store.sessions(r1.run.id).find((s) => s.id === activeSess.id)?.active).toBe(false);
 
   // 2. openRepository handles non-GENERATION_ADVANCED RunAccessLost, clean GENERATION_ADVANCED reconnect,
-  //    waiting unsettled effect, and unknown session effects via repoPorts stubs.
+  //    waiting unsettled effect, and an effect whose outcome stays unknown.
   const r2 = makeReadyRun(43, false);
   openRepository.mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
   await expect(engine.mergeRun('alice', r2.run.id, {
@@ -2068,21 +2054,14 @@ it('exercises openRepository merge paths, generation reconnects, mark_ready fail
     requestId: 'm-repo-wait', method: 'squash', expectedHeadSha: r2.pull.headSha,
   })).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
 
-  // GENERATION_ADVANCED past reconcileDelayMs with unsettled create_session + resume_session effects ->
-  // repoPorts.tasks.task and repoPorts.sessions.readTurn reject with CAPABILITY_UNAVAILABLE so settle holds the run.
-  const s2 = store.addSession({
-    runId: r2.run.id, pieceId: null, role: 'planner', workMode: 'factory_managed',
-    model: 'gpt-5', reasoningEffort: null, sessionId: 'sess-2', headSha: null, pendingTurnId: 'turn-2',
-  });
-  effects.abandon(effects.find(r2.run.id, 'post_comment', 'comment:wait')!.id, 'PROVIDER_ERROR');
-  uncertain(effects, r2.run.id, null, 'create_session', `session:${s2.id}`);
-  uncertain(effects, r2.run.id, null, 'resume_session', `turn:${s2.id}:turn-2`);
+  // Past reconcileDelayMs, an effect whose outcome stays unknown holds the run.
+  ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
   clock.now += reconcileDelayMs;
   openRepository.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
   await expect(engine.mergeRun('alice', r2.run.id, {
     requestId: 'm-repo-unsettled', method: 'squash', expectedHeadSha: r2.pull.headSha,
   })).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
-  // Abandon those effects, resume, and verify clean GENERATION_ADVANCED advances generation and merges.
+  // Abandon that effect, resume, and verify clean GENERATION_ADVANCED advances generation and merges.
   for (const eff of effects.unsettled(r2.run.id)) effects.abandon(eff.id, 'PROVIDER_ERROR');
   store.resume(r2.run.id);
   openRepository.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
@@ -3307,7 +3286,7 @@ it('cancels in-flight work on step-down mid-open and mid-phase read, blocking ef
   const readThenAct: Phase = async (ctx) => {
     phaseSignal = ctx.signal;
     await readGate.promise;
-    await ctx.effects.perform(ctx, { pieceId: null, kind: 'create_issue', subject: 'issue:p1' }, effectAct);
+    await ctx.effects.perform(ctx, { pieceId: null, kind: 'post_comment', subject: 'comment:plan' }, effectAct);
   };
   const openOk = vi.fn<RunAccess['open']>(async () => ports);
   const engineB = createRunEngine({
