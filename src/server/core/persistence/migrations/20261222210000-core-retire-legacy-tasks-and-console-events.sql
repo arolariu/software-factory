@@ -1,11 +1,15 @@
 -- Refuse before changing anything. Later builds cannot reconcile these kinds, so a write
--- with an unknown outcome would be lost.
+-- with an unknown outcome would be lost. Block only while the previous version can still
+-- settle it: it no longer picks up finished runs or mirrored copies, and a reserved write
+-- never started.
 CREATE TEMP TABLE retired_effect_checks (
   ok INTEGER CONSTRAINT "Upgrade blocked: reconcile multi-PR writes with the previous version" CHECK (ok)
 );
-INSERT INTO retired_effect_checks SELECT NOT EXISTS (SELECT 1 FROM run_effects
-  WHERE kind IN ('create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency')
-    AND state IN ('reserved', 'in_flight', 'uncertain'));
+INSERT INTO retired_effect_checks SELECT NOT EXISTS (
+  SELECT 1 FROM run_effects e JOIN runs r ON r.id = e.run_id
+  WHERE e.kind IN ('create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency')
+    AND e.state IN ('in_flight', 'uncertain')
+    AND r.sync_mode = 'owned' AND r.state NOT IN ('completed', 'rejected', 'stopped', 'failed'));
 DROP TABLE retired_effect_checks;
 
 -- A published snapshot of these runs can hold the effects deleted below, and is then rejected.

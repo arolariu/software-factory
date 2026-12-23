@@ -293,14 +293,16 @@ GitHub reports no change. If an earlier build recorded drift on the verified
 head without recording the disputed paths, Sync checks that head first.
 
 [Version 56](../../src/server/core/persistence/migrations/20261222210000-core-retire-legacy-tasks-and-console-events.sql)
-first checks for multi-PR writes. One that is `reserved`, `in_flight` or
-`uncertain` blocks the upgrade before any change, because this build cannot look
-up its outcome. The database then stays at v55. Settle the write with a v55
-build and retry. An installation that started below v55 has already committed the
-earlier steps, so its old build needs a
-[pre-migration backup](../operations.md#upgrade-or-roll-back). Otherwise v56:
+first checks for multi-PR writes. One that is `in_flight` or `uncertain` blocks
+the upgrade before any change if this installation owns the run and the run is
+unfinished, because this build cannot look up its outcome. The database then
+stays at v55. Settle the write or stop the run with a v55 build, then retry.
+Finished runs and mirrored copies do not block, since the old build no longer
+picks them up either. Neither does a `reserved` write, which never started. An
+installation that started below v55 has already committed the earlier steps, so
+its old build needs a [pre-migration backup](../operations.md#upgrade-or-roll-back). Otherwise v56:
 
-- deletes settled `run_effects` of the kinds `create_session`, `resume_session`,
+- deletes `run_effects` of the kinds `create_session`, `resume_session`,
   `create_issue`, `link_sub_issue` and `add_dependency`. The table constraint
   still lists them. Each owned run that had one gets a new snapshot version, so
   startup publishes it again without them;

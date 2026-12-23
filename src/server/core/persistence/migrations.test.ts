@@ -209,7 +209,7 @@ const RETIRED_TABLES = [
   'run_local_session_events',
 ] as const;
 const RETIRED_EFFECT_KINDS = ['create_session', 'resume_session', 'create_issue', 'link_sub_issue', 'add_dependency'] as const;
-const UNSETTLED_EFFECT_STATES = ['reserved', 'in_flight', 'uncertain'] as const;
+const UNKNOWN_EFFECT_STATES = ['in_flight', 'uncertain'] as const;
 
 /** A v55 installation with a row in every table v56 drops. */
 function v55Installation() {
@@ -303,28 +303,49 @@ it('v56 raises the snapshot version once for each owned run whose retired effect
   } finally { db.close(); }
 });
 
-it.each(RETIRED_EFFECT_KINDS.flatMap((kind) => UNSETTLED_EFFECT_STATES.map((state) => [kind, state] as const)))(
-  'v56 leaves v55 untouched until the previous version settles %s (%s)', (kind, state) => {
-    const db = v55Installation();
-    try {
-      insertEffect(db, kind, state);
-      const schema = db.prepare('SELECT * FROM sqlite_schema');
-      const before = { schema: schema.all(), rows: contents(db) };
-      expect(() => migrate(db)).toThrow(/Upgrade blocked: .*previous version/);
-      expect(() => migrate(db)).toThrow(expect.toSatisfy(isBlockedUpgrade));
-      expect(db.pragma('user_version', { simple: true })).toBe(55);
-      expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
-      expect({ schema: schema.all(), rows: contents(db) }).toEqual(before);
-      db.exec("UPDATE run_effects SET state='failed'");
-      migrate(db);
-      expect(hasCurrentSchema(db)).toBe(true);
-    } finally { db.close(); }
-  },
-);
+it.each(RETIRED_EFFECT_KINDS.flatMap((kind) => UNKNOWN_EFFECT_STATES.flatMap((state) => ([
+  [kind, state, 'the write is settled', "UPDATE run_effects SET state='failed'"],
+  [kind, state, 'the run is stopped', "UPDATE runs SET state='stopped'"],
+] as const))))('v56 leaves v55 untouched while an unfinished run has %s (%s), until %s', (kind, state, _, resolve) => {
+  const db = v55Installation();
+  try {
+    db.exec("UPDATE runs SET state='working', snapshot_version=4");
+    insertEffect(db, kind, state);
+    const schema = db.prepare('SELECT * FROM sqlite_schema');
+    const before = { schema: schema.all(), rows: contents(db) };
+    expect(() => migrate(db)).toThrow(/Upgrade blocked: .*previous version/);
+    expect(() => migrate(db)).toThrow(expect.toSatisfy(isBlockedUpgrade));
+    expect(db.pragma('user_version', { simple: true })).toBe(55);
+    expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect({ schema: schema.all(), rows: contents(db) }).toEqual(before);
+    db.exec(resolve);
+    migrate(db);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.prepare('SELECT id FROM run_effects').all()).toEqual([]);
+    expect(db.prepare('SELECT snapshot_version FROM runs').pluck().get()).toBe(5);
+  } finally { db.close(); }
+});
+
+it.each([
+  ...SQL_TERMINAL_RUN_STATES.map((state) => ['owned', state, UNKNOWN_EFFECT_STATES, 5] as const),
+  ['mirrored', 'completed', UNKNOWN_EFFECT_STATES, 4],
+  ['mirrored', 'working', UNKNOWN_EFFECT_STATES, 4],
+  ['owned', 'working', ['reserved'], 5],
+] as const)('v56 deletes writes nobody can settle: %s %s run, %j', (mode, runState, effectStates, version) => {
+  const db = v55Installation();
+  try {
+    db.prepare('UPDATE runs SET sync_mode=?, state=?, snapshot_version=4').run(mode, runState);
+    for (const kind of RETIRED_EFFECT_KINDS) for (const state of effectStates) insertEffect(db, kind, state);
+    migrate(db);
+    expect(db.prepare('SELECT id FROM run_effects').all()).toEqual([]);
+    expect(db.prepare('SELECT state, snapshot_version FROM runs').get()).toEqual({ state: runState, snapshot_version: version });
+  } finally { db.close(); }
+});
 
 it('stops a v53 upgrade at v55 with the unsettled effect kept, where the v53 build cannot open it', () => {
   const db = previousInstallation();
   try {
+    db.exec("UPDATE runs SET state='working'");
     insertEffect(db, 'create_issue', 'uncertain');
     const effects = db.prepare('SELECT * FROM run_effects');
     const before = effects.all();

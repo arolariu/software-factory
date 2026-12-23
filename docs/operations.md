@@ -461,7 +461,7 @@ Listing a server's tools does not authorize any session to invoke them.
 | Runs held only because their plan was in the first format | GitHub-managed runs resume. No other run changes state. |
 | Unfinished brainstorm rounds without a checkpoint | [Recovery](#recover-a-paused-brainstorm) offers their saved proposals. A round that has a draft or was replaced by later guidance stays as it is. |
 | Sign-in claims from file-configured identity | Become portal identities for the same user. |
-| Single-session tasks, old console events and settled multi-PR writes | Deleted. The backup still has them. Console events were already copied to **Activity**. |
+| Single-session tasks, old console events and multi-PR writes | Deleted. The backup still has them. Console events were already copied to **Activity**. |
 | Artifact branches with an older manifest or run schema | Upgraded by one metadata commit once the factory next checks the idle branch, usually within a few minutes. |
 
 A plan that was shortened to fit a very large run snapshot can be viewed but
@@ -477,8 +477,10 @@ drift from the older version: its next write could put the old format back.
 a version change. There are two causes:
 
 - **A pending write has an unknown outcome.** It may have changed GitHub, and
-  the new version cannot check it. For v56 this is a write from an old multi-PR
-  run. Reconcile it in the previous version and retry.
+  the new version cannot check it. For v56 this is a write from an unfinished
+  multi-PR run on this installation. Reconcile it, or stop the run, in the
+  previous version and retry. Finished runs and runs from other installations
+  do not block.
 - **Run or job history is unsupported** (upgrades from below v54). This includes
   an inactive session whose runtime differs from its parent run. Stopping runs
   or deleting jobs does not remove that history. Keep using the previous version.
