@@ -9,12 +9,14 @@ import { RunActivityResponse, RunDetailResponse, RunsOverviewResponse, type RunA
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from './store/store.js';
+import { upgradeStoredRuns } from './legacy-upgrade.js';
 import { pieceNotes } from './piece-context.js';
 import { gateNotes } from './pull-checks.js';
 import { createRunReads } from './reads.js';
 import { captureCost } from './costs.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import type { Plan, RunAccess, SessionRecord } from './types.js';
+import { planOf, verdictOf } from './fake-ports.js';
 
 const databases: SQLite.Database[] = [];
 const directories: string[] = [];
@@ -25,14 +27,14 @@ afterEach(() => {
 });
 
 const alice = { id: 'alice' };
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
     { id: 'p1', title: 'Page cursor encoding', scope: 'import cursor', acceptanceChecks: ['tests over 10k rows'], dependsOn: [] },
     { id: 'p2', title: 'Docs for large imports', scope: 'docs', acceptanceChecks: [], dependsOn: ['p1'] },
   ],
-};
-const revised: Plan = { summary: 'Encode the cursor only.', pieces: plan.pieces.slice(0, 1) };
+});
+const revised: Plan = planOf({ summary: 'Encode the cursor only.', pieces: plan.pieces.slice(0, 1) });
 const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
   copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
@@ -158,6 +160,9 @@ it("relates issues to their repository's nonterminal runs, and names only the re
   expect(reads.issueRuns(alice, 'conn', 'repo')('57')).toBeNull();
 });
 
+const shownPieces = ({ pieces }: Pick<Plan, 'pieces'>) => pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
+  ({ id, title, scope, acceptanceChecks, dependsOn }));
+
 it('shows the latest and previous plan revisions', () => {
   const { store, reads, create } = fixture();
   const runId = create(42, 1_000);
@@ -181,8 +186,8 @@ it('shows the latest and previous plan revisions', () => {
     implementer: { model: 'gpt-5', reasoningEffort: 'high' },
     reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false },
     attention: null,
-    plan: { revision: 2, summary: 'Encode the cursor only.', pieces: revised.pieces, decision: null, feedback: null },
-    previousPlan: { revision: 1, summary: plan.summary, pieces: plan.pieces, decision: 'request_changes', feedback: 'Drop the docs piece.' },
+    plan: { revision: 2, summary: 'Encode the cursor only.', pieces: shownPieces(revised), decision: null, feedback: null },
+    previousPlan: { revision: 1, summary: plan.summary, pieces: shownPieces(plan), decision: 'request_changes', feedback: 'Drop the docs piece.' },
     revisionsLeft: 1,
     actions: {
       approve: { available: true }, requestChanges: { available: true }, reject: { available: true },
@@ -268,7 +273,7 @@ it("shows a piece's check counts, its latest verdict with up to 20 findings, and
     severity: 'low' as const, path: `src/file-${index}.ts`, ...(index === 0 && { line: 7 }), summary: `Finding ${index}`,
     suggestion: 'Fix it.',
   }));
-  store.updateRound(runId, 'p1', 1, { state: 'concluded', verdict: { verdict: 'changes_requested', findings } });
+  store.updateRound(runId, 'p1', 1, { state: 'concluded', verdict: verdictOf({ verdict: 'changes_requested', findings }) });
   // A later round that hasn't reached a verdict yet leaves the latest one in place.
   store.addRound({ runId, pieceId: 'p1', headSha: 'def456', reviewerSession: reviewer.id });
   const pieces = () => reads.detail(alice, runId).pieces;
@@ -297,6 +302,32 @@ it("shows a piece's check counts, its latest verdict with up to 20 findings, and
   });
   store.updatePiece(runId, 'p1', { blocker: 'workflow_approval' });
   expect(pieces()[0]?.blockerNote).toBeNull();
+});
+
+it('still shows the plan and verdicts of a completed v1 run after an upgrade, without check results', () => {
+  const { db, store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  const reviewer = store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
+  store.addRound({ runId, pieceId: 'p1', headSha: 'abc123', reviewerSession: reviewer.id });
+  store.updateRound(runId, 'p1', 1, { state: 'concluded' });
+  store.transition(runId, ['working'], 'completed');
+  const legacyPlan = {
+    summary: 'Encode the cursor.',
+    pieces: shownPieces(plan).map((piece) => ({ ...piece, acceptanceChecks: ['tests over 10k rows'] })),
+  };
+  const finding = { severity: 'low', path: 'src/cursor.ts', summary: 'Name the cursor.' };
+  db.prepare('UPDATE run_plan_revisions SET plan_json=? WHERE run_id=?').run(JSON.stringify(legacyPlan), runId);
+  db.prepare('UPDATE run_review_rounds SET verdict_json=? WHERE run_id=?')
+    .run(JSON.stringify({ verdict: 'changes_requested', findings: [{ ...finding, suggestion: 'Rename it.' }] }), runId);
+  const before = reads.detail(alice, runId);
+
+  expect(upgradeStoredRuns(store, () => 9_000)).toEqual({ plans: 1, verdicts: 1, resumed: 0 });
+  const detail = reads.detail(alice, runId);
+  expect(detail).toEqual(before);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
+  expect(detail).toMatchObject({ run: { state: 'completed' }, plan: { ...legacyPlan, decision: 'approve' } });
+  expect(detail.pieces[0]!.review).toEqual({ verdict: 'changes_requested', findings: [finding] });
 });
 
 it("explains a failure only with a note about that failure, never with a wait's note or another session's", () => {
@@ -932,10 +963,10 @@ it('projects the full unclipped AGENT_QUESTION errorNote into piece.blockerNote 
 it('populates sessions[].local telemetry on detail() for factory_managed runs, omits it for github_managed, and serves filtered paginated runActivity snapshots', () => {
   const { store, reads, create } = fixture();
   const localRunId = create(42, 1_000, { workMode: 'factory_managed' });
-  store.createPieces(localRunId, {
+  store.createPieces(localRunId, planOf({
     summary: 'Plan',
     pieces: [{ id: 'p1', title: 'Piece 1', scope: 's', acceptanceChecks: ['a'], dependsOn: [] }],
-  });
+  }));
   const localSess = store.addSession({
     ...session(localRunId, null, 'planner', 'sdk-local-1'),
     workMode: 'factory_managed',

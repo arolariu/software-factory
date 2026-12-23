@@ -22,7 +22,7 @@ import {
 import type { RunConnection } from './capabilities.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { pollMs } from './engine/engine.js';
-import { createFakePorts, fakeBaseMainSha, seedRun } from './fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from './fake-ports.js';
 import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions/supervisor.js';
 import type { GitWorkspacePort } from './runtimes/factory-managed/workspace/workspace.js';
@@ -1023,7 +1023,7 @@ function syncFixture(extra?: { activityBus?: import('./activity/bus.js').Activit
     credits: null,
   }));
   const access = { open: async () => ports, forRequester: async () => ports };
-  const runs = createRuns({
+  const start = () => createRuns({
     db,
     options: { settings: () => offered },
     fetcher: vi.fn<typeof fetch>(),
@@ -1036,8 +1036,9 @@ function syncFixture(extra?: { activityBus?: import('./activity/bus.js').Activit
     ...(extra?.activityBus ? { activityBus: extra.activityBus } : {}),
     now: () => clock.now,
   });
+  const runs = start();
   const store = createRunStore(db, () => clock.now);
-  return { db, clock, ports, instance, metadataStore, metadataSync, enqueued, workItemRunChanges, runs, store };
+  return { db, clock, ports, instance, metadataStore, metadataSync, enqueued, workItemRunChanges, runs, start, store };
 }
 
 it('records owner device on start, publishes urgent milestones, skips no-op ticks, and coalesces routine cost updates to >= 60s', async () => {
@@ -1190,6 +1191,48 @@ it('records owner device on start, publishes urgent milestones, skips no-op tick
   await runs.port.merge!(alice, mergeRunId, { requestId: 'merge-99', method: 'squash', expectedHeadSha: pull.headSha });
   expect(store.run(mergeRunId)?.state).toBe('completed');
   expect(enqueued).toEqual([expect.objectContaining({ runId: mergeRunId, urgent: true })]);
+});
+
+it('upgrades old runs before it returns, and publishes them without text hidden from the branch', () => {
+  const { db, start, store, metadataSync, enqueued, workItemRunChanges, clock } = syncFixture();
+  const legacyPlan = { summary: plan.summary, pieces: plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
+    ({ id, title, scope, acceptanceChecks, dependsOn })) };
+  const oldRun = (issue: number, attentionCode: string) => {
+    const { id } = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: issue, customInstructions: 'PRIVATE instructions' });
+    store.appendRevision(id, plan);
+    store.decideRevision(id, 1, 'request_changes', 'PRIVATE feedback');
+    store.appendRevision(id, plan);
+    store.decideRevision(id, 2, 'approve', null);
+    store.createPieces(id, plan);
+    store.updatePiece(id, 'p1', { retryGuidance: 'PRIVATE guidance' });
+    store.transition(id, ['planning'], 'working');
+    store.transition(id, ['working'], 'needs_attention', { attentionCode, pendingFeedback: 'PRIVATE pending' });
+    db.prepare('UPDATE run_plan_revisions SET plan_json=? WHERE run_id=?').run(JSON.stringify(legacyPlan), id);
+    db.prepare('UPDATE runs SET legacy_free_text_redacted=1 WHERE id=?').run(id);
+    store.markSnapshotSynced(id, 'a'.repeat(40));
+    return id;
+  };
+  const parked = oldRun(42, 'PIECES_BLOCKED');
+  const incompatible = oldRun(43, 'PLAN_INCOMPATIBLE');
+  const { snapshotVersion } = store.run(parked)!;
+
+  clock.now += 5_000;
+  const runs = start();
+  expect(store.run(parked)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'PIECES_BLOCKED', snapshotVersion: snapshotVersion + 1, legacyFreeTextRedacted: true,
+  });
+  // A resumed run is announced at once, as any other state change.
+  expect(store.run(incompatible)).toMatchObject({ state: 'working', attentionCode: null, nextPollAt: clock.now });
+  expect(enqueued).toMatchObject([{ runId: incompatible, urgent: true, snapshotVersion: store.run(incompatible)!.snapshotVersion }]);
+  expect(workItemRunChanges).toEqual([{ connectionId: 'conn', userId: 'alice', workItemKey: '43' }]);
+
+  expect(runs.enqueueStartupBackfill()).toBe(2);
+  expect(metadataSync.enqueueRunSnapshot).toHaveBeenCalledWith('conn', 'alice', parked, snapshotVersion + 1, { urgent: false });
+  for (const id of [parked, incompatible]) {
+    const { snapshot, bytes } = runs.serializeRunForBranch(id)!;
+    expect(snapshot.revisions.map((rev) => rev.plan.schemaVersion)).toEqual([2, 2]);
+    expect(bytes.toString()).not.toContain('PRIVATE');
+  }
 });
 
 it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced or mirrored runs', () => {
@@ -2031,10 +2074,10 @@ it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPo
   // Seed two owned runs on same timestamp to test listWorkItemRuns parent + piece + tie-break sorting
   const rA = seedRun(db, store, { parentIssueNumber: 42, workItemKey: '42' }).id;
   const rB = seedRun(db, store, { parentIssueNumber: 43, workItemKey: '43' }).id;
-  store.createPieces(rB, {
+  store.createPieces(rB, planOf({
     summary: 's',
     pieces: [{ id: 'p1', title: 'P1', scope: 's', acceptanceChecks: [], dependsOn: [] }],
-  });
+  }));
   store.updatePiece(rB, 'p1', { issueNumber: 42, issueId: 'I_42' });
 
   // Seed a mirrored run for takeoverPort read/validate/commit branches
@@ -2484,10 +2527,10 @@ it('exposes activity and activityStream on runs.port for both factory_managed an
     merger: { model: 'gpt-5', reasoningEffort: null },
   });
   store.transition(ghRunId, ['planning'], 'awaiting_approval', { attentionCode: null, attentionNote: null });
-  store.appendRevision(ghRunId, {
+  store.appendRevision(ghRunId, planOf({
     summary: 's',
     pieces: [{ id: 'p1', title: 'P1', scope: 's', acceptanceChecks: ['a'], dependsOn: [] }],
-  }, { headSha: 'b'.repeat(40), outsideFiles: 0 });
+  }), { headSha: 'b'.repeat(40), outsideFiles: 0 });
   const ghStream = await runs.port.activityStream!(alice, ghRunId, { minLevel: 'info' });
   expect(ghStream.live).toBe(true);
   expect(ghStream.finalized).toBe(false);

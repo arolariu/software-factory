@@ -11,18 +11,19 @@ import { migrate } from '../../../core/persistence/migrations.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './run-effects.js';
 import { createRunStore, type HydratedRunBundle, type NewRun, type NewSession } from './store.js';
+import { planOf, verdictOf } from '../fake-ports.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) if (db.open) db.close(); });
 
 const uuid = /^[0-9a-f-]{36}$/;
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
     { id: 'p1', title: 'Page cursor encoding', scope: 'import cursor', acceptanceChecks: ['tests over 10k rows'], dependsOn: [] },
     { id: 'p2', title: 'Docs for large imports', scope: 'docs', acceptanceChecks: [], dependsOn: ['p1'] },
   ],
-};
+});
 const newRun = (issue = 42, patch: Partial<NewRun> = {}): NewRun => ({
   requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
   copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
@@ -598,8 +599,8 @@ it('updates a piece only from the expected states', () => {
     headRef: null, roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
     assignedAt: null, attempts: 0, retryGuidance: null, updatedAt: 1_000,
   };
-  expect(store.pieces(runId)).toEqual(plan.pieces.map(({ id, ...piece }, index) => ({
-    runId, pieceId: id, ordinal: index + 1, ...piece, ...pending,
+  expect(store.pieces(runId)).toEqual(plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }, index) => ({
+    runId, pieceId: id, ordinal: index + 1, title, scope, acceptanceChecks, dependsOn, ...pending,
   })));
 
   clock.now = 2_000;
@@ -743,10 +744,10 @@ it('numbers review attempts per piece', () => {
   });
 
   clock.now = 2_000;
-  const verdict: Verdict = {
+  const verdict: Verdict = verdictOf({
     verdict: 'changes_requested',
     findings: [{ severity: 'high', path: 'src/cursor.ts', line: 12, summary: 'Off by one', suggestion: 'Use <=' }],
-  };
+  });
   const posted = { state: 'followed_up', counted: true, verdict, commentId: 'IC_1', followUpRef: 'IC_2' } as const;
   store.updateRound(runId, 'p1', 1, posted);
   const apiReview = {
@@ -969,22 +970,6 @@ it('streams insight materials in scoped order with deduplicated connections and 
     repoId: 'repo',
     after: { connectionId: 'conn', repoId: 'repo', id: firstRun },
   })]).toEqual([]);
-});
-
-it('lists only needs_attention runs held on PLAN_INCOMPATIBLE', () => {
-  const { store } = fixture();
-  const held = store.createRun(newRun(51));
-  store.transition(held, ['planning'], 'working');
-  store.transition(held, ['working'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy.' });
-
-  const otherAttention = store.createRun(newRun(52));
-  store.transition(otherAttention, ['planning'], 'needs_attention', { attentionCode: 'PLAN_INVALID', attentionNote: 'Bad.' });
-
-  const stopped = store.createRun(newRun(53));
-  store.transition(stopped, ['planning'], 'needs_attention', { attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy.' });
-  store.transition(stopped, ['needs_attention'], 'stopped');
-
-  expect(store.incompatiblePlanRuns().map(({ id }) => id)).toEqual([held]);
 });
 
 it('persists run workspaces, supports upsert/update, and finds expired retained workspaces', () => {
@@ -1321,7 +1306,7 @@ function makeHydratedBundle(runId: string, patch: {
     reviewRounds: includeChildren ? [{
       runId, pieceId: 'p1', attempt: 1, headSha: 'head-p1', reviewerSession: reviewerSessionId,
       state: 'posted', counted: true,
-      verdict: { verdict: 'changes_requested', findings: [{ severity: 'medium', path: 'a.ts', summary: 'Fix', suggestion: 'Do X' }] },
+      verdict: verdictOf({ verdict: 'changes_requested', findings: [{ severity: 'medium', path: 'a.ts', summary: 'Fix', suggestion: 'Do X' }] }),
       commentId: 'IC_1', followUpRef: null, apiReviewStatus: 'completed', apiReviewHeadSha: 'head-p1',
       apiReviewProviderRef: 'RR_1', apiReviewRequestedAt: 1_750, apiReviewCompletedAt: 1_800,
       apiReviewReason: null, apiReviewFindingCount: 1, createdAt: 1_700, updatedAt: 1_800,
@@ -2212,10 +2197,10 @@ it('records every checks rerun transition and publishes atomic projections only 
   expect(published).toEqual([]);
 
   // Checks rerun on same headSha: passed -> pending -> failed -> pending -> passed
-  store.createPieces(runId, {
+  store.createPieces(runId, planOf({
     summary: 'Goal',
     pieces: [{ id: 'p1', title: 'P1', scope: 'S', acceptanceChecks: [], dependsOn: [] }],
-  });
+  }));
   for (const [checks, passed, total] of [
     ['passed', 2, 2],
     ['pending', 0, 2],

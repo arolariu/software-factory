@@ -3,14 +3,14 @@ import Value from 'typebox/value';
 import { strictObject } from '../../../shared/core/schemas.js';
 import { MAX_JSON_BLOCK_BYTES } from './constants.js';
 import { lastJsonBlock } from './instructions/primitives.js';
-import { runLimits, type Plan, type PlanPiece } from './types.js';
+import { runLimits } from './types.js';
 
 export { lastJsonBlock } from './instructions/primitives.js';
 export type { PlanDocumentProblem } from './instructions/plan-v2.js';
 
 export type PlanProblem = 'NO_PLAN_BLOCK' | 'PLAN_TOO_LARGE' | 'PLAN_JSON_INVALID' | 'PLAN_SCHEMA_INVALID' | 'PLAN_PIECE_COUNT'
   | 'PLAN_DEPENDENCY_INVALID' | 'PLAN_CYCLE' | 'SUMMARY_MISSING' | 'SUMMARY_TOO_LONG';
-type PlanResult = { ok: true; plan: Plan } | { ok: false; reason: PlanProblem; summary: string };
+type PlanResult = { ok: true; plan: { summary: string; pieces: ReplyPiece[] } } | { ok: false; reason: PlanProblem; summary: string };
 
 const bounded = (maxLength: number) => Type.String({ minLength: 1, maxLength });
 const summaryText = bounded(4_000);
@@ -21,10 +21,12 @@ const pieceList = Type.Array(strictObject({
   acceptanceChecks: Type.Array(bounded(300), { minItems: 1, maxItems: 8 }),
   dependsOn: Type.Array(Type.String()),
 }));
+/** The keys a planner's reply gives each piece. */
+export type ReplyPiece = Static<typeof pieceList>[number];
 // A planner's reply puts its summary before the block.
 const replyBlock = strictObject({ pieces: pieceList });
 
-function hasCycle(pieces: readonly PlanPiece[]) {
+function hasCycle(pieces: readonly ReplyPiece[]) {
   const settled = new Set<string>();
   for (let pass = 0; pass < pieces.length; pass += 1) {
     for (const piece of pieces) if (piece.dependsOn.every((id) => settled.has(id))) settled.add(piece.id);

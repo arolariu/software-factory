@@ -85,6 +85,14 @@ watermark and rechecks disputed paths even if their blob IDs are unchanged.
 If the tree lists a run but the blob cannot be read, the factory retries
 hydration even when the next poll reports an unchanged head.
 
+Snapshots can hold plans and verdicts from an older version, or ones that
+another installation shortened to fit the size limit. Hydration
+[fills the missing fields](../../../src/server/slices/runs/legacy-upgrade.ts)
+instead of rejecting the snapshot, so neither puts a branch on hold. Startup
+upgrades stored records in the same way, and the backfill then publishes each
+changed run once. It still omits the text that `legacy_free_text_redacted` hides.
+Classic Git history files never change; older records are upgraded when read.
+
 The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
 can advance past an added `workers/<id>/meta-<revision>.json` from a previous
 release. An edit, deletion or unverified addition still causes drift.

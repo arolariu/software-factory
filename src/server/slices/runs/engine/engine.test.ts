@@ -17,7 +17,7 @@ import { GitExecError } from '../runtimes/factory-managed/git-exec.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
 import { createActivityIngest } from '../activity/ingest.js';
 import { captureCost } from '../costs.js';
-import { createFakePorts, fakeBaseMainSha, seedRun, type FakePorts } from '../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, type FakePorts, planOf, verdictOf } from '../fake-ports.js';
 import { reviewPath } from '../runtimes/github-managed/documents.js';
 import { githubConflicts } from '../runtimes/github-managed/conflicts.js';
 import * as ghInstructions from '../runtimes/github-managed/instructions.js';
@@ -45,13 +45,13 @@ afterEach(() => {
 });
 
 type PhaseName = 'githubPlanning' | 'githubPieces' | 'githubConflicts' | 'githubWatch';
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
     { id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [] },
     { id: 'p2', title: 'Docs for large imports', scope: 'Document the cursor.', acceptanceChecks: ['Docs name it'], dependsOn: ['p1'] },
   ],
-};
+});
 const unused = () => Promise.reject(new Error('The engine tests inject their phases.'));
 const task = (id: string, state: AgentTask['state']): AgentTask => ({
   id, state, createdAt: 0, updatedAt: 0, creatorId: '14', pullNumbers: [], url: null, usage: null, error: null,
@@ -849,7 +849,7 @@ function remediationFixture() {
   });
   store.updateSession(reviewer.id, { active: false });
   const round = store.addRound({ runId: run.id, pieceId: 'p1', headSha: pull.headSha, reviewerSession: reviewer.id });
-  store.updateRound(run.id, 'p1', round.attempt, { state: 'posted', verdict: { verdict: 'approve', findings: [] } });
+  store.updateRound(run.id, 'p1', round.attempt, { state: 'posted', verdict: verdictOf({ verdict: 'approve', findings: [] }) });
   const decision = effects.reserve({
     runId: run.id, pieceId: null, kind: 'post_comment', subject: 'comment:decision:1', generation: 1,
   });
@@ -2447,91 +2447,6 @@ it('passes customInstructions, baseBranch, planDirectory, keepDraft to fix_visua
   expect(store.run(ghLarge.id)?.attentionNote).toContain('Could not request Copilot automatically');
 });
 
-it('auto-resumes adaptable PLAN_INCOMPATIBLE runs on recoverInterrupted while leaving corrupt plans held', () => {
-  const { engine, store, clock, db } = fixture();
-
-  // 1. Legacy v1 approved plan held on PLAN_INCOMPATIBLE -> auto-resumes to working and schedules now().
-  const legacyRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 96, workItemKey: '96' });
-  const legacyPlan = {
-    summary: 'Legacy v1 plan.',
-    pieces: [{ id: 'p1', title: 'Finish docs', scope: 'Update docs.', acceptanceChecks: ['Docs updated'], dependsOn: [] }],
-  };
-  store.appendRevision(legacyRun.id, legacyPlan, { headSha: 'a'.repeat(40), outsideFiles: 0 });
-  store.decideRevision(legacyRun.id, 1, 'approve', null);
-  store.createPieces(legacyRun.id, legacyPlan);
-  store.transition(legacyRun.id, ['planning'], 'working');
-  store.transition(legacyRun.id, ['working'], 'needs_attention', {
-    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Legacy plan.',
-  });
-  store.schedule(legacyRun.id, clock.now + 999_000);
-
-  // 2. Truly corrupt approved plan held on PLAN_INCOMPATIBLE -> remains held.
-  const corruptRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 97, workItemKey: '97' });
-  store.appendRevision(corruptRun.id, legacyPlan, { headSha: 'b'.repeat(40), outsideFiles: 0 });
-  store.decideRevision(corruptRun.id, 1, 'approve', null);
-  store.createPieces(corruptRun.id, legacyPlan);
-  db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ? AND revision = 1')
-    .run(JSON.stringify({ summary: '', pieces: [], extra: true }), corruptRun.id);
-  store.transition(corruptRun.id, ['planning'], 'working');
-  store.transition(corruptRun.id, ['working'], 'needs_attention', {
-    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Corrupt plan.',
-  });
-
-  // 3. Valid v1 plan missing one of the run's pieces -> remains held.
-  const missingPieceRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 98, workItemKey: '98' });
-  store.appendRevision(missingPieceRun.id, legacyPlan, { headSha: 'c'.repeat(40), outsideFiles: 0 });
-  store.decideRevision(missingPieceRun.id, 1, 'approve', null);
-  store.createPieces(missingPieceRun.id, {
-    summary: legacyPlan.summary,
-    pieces: [
-      ...legacyPlan.pieces,
-      { id: 'p2', title: 'Extra', scope: 'Extra.', acceptanceChecks: ['Extra ok'], dependsOn: [] },
-    ],
-  });
-  store.transition(missingPieceRun.id, ['planning'], 'working');
-  store.transition(missingPieceRun.id, ['working'], 'needs_attention', {
-    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Missing piece.',
-  });
-
-  // 4. Zero-piece run and factory_managed run held on PLAN_INCOMPATIBLE -> remain held.
-  const emptyPiecesRun = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: 99, workItemKey: '99' });
-  store.appendRevision(emptyPiecesRun.id, legacyPlan, { headSha: 'd'.repeat(40), outsideFiles: 0 });
-  store.decideRevision(emptyPiecesRun.id, 1, 'approve', null);
-  store.transition(emptyPiecesRun.id, ['planning'], 'working');
-  store.transition(emptyPiecesRun.id, ['working'], 'needs_attention', {
-    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'No pieces.',
-  });
-
-  const factoryRun = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 100, workItemKey: '100' });
-  store.appendRevision(factoryRun.id, legacyPlan);
-  store.decideRevision(factoryRun.id, 1, 'approve', null);
-  store.createPieces(factoryRun.id, legacyPlan);
-  store.transition(factoryRun.id, ['planning'], 'working');
-  store.transition(factoryRun.id, ['working'], 'needs_attention', {
-    attentionCode: 'PLAN_INCOMPATIBLE', attentionNote: 'Factory managed.',
-  });
-
-  clock.now += 10_000;
-  engine.recoverInterrupted();
-
-  expect(store.run(legacyRun.id)).toMatchObject({
-    state: 'working', attentionCode: null, attentionNote: null, nextPollAt: clock.now,
-  });
-  expect(store.activity(legacyRun.id, 10).map(({ label }) => label)).toContain('Resumed legacy plan run');
-  expect(store.run(corruptRun.id)).toMatchObject({
-    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
-  });
-  expect(store.run(missingPieceRun.id)).toMatchObject({
-    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
-  });
-  expect(store.run(emptyPiecesRun.id)).toMatchObject({
-    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
-  });
-  expect(store.run(factoryRun.id)).toMatchObject({
-    state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE',
-  });
-});
-
 function localFixture(
   localPhases?: Partial<Record<'factoryPlanning' | 'factoryWatch' | 'factoryPieces' | 'factoryConflicts' | 'recoverFactoryVisual',
     (ctx: LocalPhaseContext) => Promise<void>>>,
@@ -3494,7 +3409,7 @@ it('mirrors engine lifecycle observations, immediately finalizes mergeRun/ACCESS
         });
         ctx.store.updateRound(ctx.run.id, 'p1', round2.attempt, {
           state: 'posted',
-          verdict: { verdict: 'approve', findings: [] },
+          verdict: verdictOf({ verdict: 'approve', findings: [] }),
         });
       },
     },

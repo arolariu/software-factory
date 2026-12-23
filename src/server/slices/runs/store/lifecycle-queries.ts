@@ -73,8 +73,12 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
     ORDER BY next_poll_at,created_at,id LIMIT 1`,
   );
   const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
-  const incompatibleRuns = db.prepare<[], RunRow>(
-    `SELECT * FROM runs WHERE sync_mode='owned' AND state='needs_attention' AND attention_code='PLAN_INCOMPATIBLE' ORDER BY created_at,id`,
+  const oldRecordRuns = db.prepare<[], { id: string }>(
+    `SELECT id FROM runs WHERE state='needs_attention' AND attention_code='PLAN_INCOMPATIBLE'
+      OR EXISTS (SELECT 1 FROM run_plan_revisions WHERE run_id=runs.id AND json_extract(plan_json,'$.schemaVersion') IS NULL)
+      OR EXISTS (SELECT 1 FROM run_review_rounds WHERE run_id=runs.id AND verdict_json IS NOT NULL
+        AND (json_extract(verdict_json,'$.schemaVersion') IS NULL OR json_extract(verdict_json,'$.criteriaChecks') IS NULL))
+    ORDER BY created_at,id`,
   );
   const bumpSnapshotVersionStmt = db.prepare<[string], { snapshot_version: number }>(
     "UPDATE runs SET snapshot_version=snapshot_version+1 WHERE id=? AND sync_mode='owned' RETURNING snapshot_version",
@@ -341,8 +345,9 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       const row = due.get(at, at);
       return row && toRun(row);
     },
-    incompatiblePlanRuns(): RunRecord[] {
-      return incompatibleRuns.all().map(toRun);
+    /** Runs with a plan or verdict in an older format, or held because their plan could not be read. */
+    runsToUpgrade(): string[] {
+      return oldRecordRuns.all().map(({ id }) => id);
     },
     schedule(runId: string, at: number): void {
       scheduleRun.run(at, runId);

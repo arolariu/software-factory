@@ -69,6 +69,9 @@ export const MAX_LIVE_PULL_FILES = 100;
 /** Maximum byte length (`32 KiB`) for a trailing plan or verdict JSON code block. */
 export const MAX_JSON_BLOCK_BYTES = 32_768;
 
+/** Maximum length of a stored plan or verdict, matching the CHECK constraints on `plan_json` and `verdict_json`. */
+export const MAX_STORED_DOCUMENT_CHARS = 40_000;
+
 /** Capability probe cache TTL (`60` seconds) per connection generation and Copilot account. */
 export const CAPABILITY_PROBE_LIFETIME_MS = 60_000;
 

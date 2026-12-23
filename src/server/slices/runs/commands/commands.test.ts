@@ -13,19 +13,20 @@ import type { RunCapabilities } from '../capabilities.js';
 import { createRunCommands } from './commands.js';
 import { pieceActions, runActions } from '../states.js';
 import { runLimits, type Plan, type WorkMode } from '../types.js';
+import { planOf } from '../fake-ports.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 const alice = { id: 'alice' };
 const requestKey = new Uint8Array(32).fill(7);
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
     { id: 'p1', title: 'Page cursor encoding', scope: 'import cursor', acceptanceChecks: ['tests over 10k rows'], dependsOn: [] },
     { id: 'p2', title: 'Docs for large imports', scope: 'docs', acceptanceChecks: [], dependsOn: ['p1'] },
   ],
-};
+});
 const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
   requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
   copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
@@ -1363,14 +1364,14 @@ it("hides another requester's run", () => {
 
 it('records retry guidance when provided and skips a piece while abandoning its unsettled effects and unblocking dependents', () => {
   const { store, effects, commands } = fixture();
-  const threePiecePlan: Plan = {
+  const threePiecePlan: Plan = planOf({
     summary: 'Three pieces.',
     pieces: [
       { id: 'p1', title: 'First', scope: 's1', acceptanceChecks: [], dependsOn: [] },
       { id: 'p2', title: 'Second', scope: 's2', acceptanceChecks: [], dependsOn: ['p1'] },
       { id: 'p3', title: 'Third', scope: 's3', acceptanceChecks: [], dependsOn: [] },
     ],
-  };
+  });
   const runId = store.createRun(newRun(42));
   store.createPieces(runId, threePiecePlan);
   store.transition(runId, ['planning'], 'working');

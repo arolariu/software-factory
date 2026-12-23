@@ -10,6 +10,7 @@ import { createLocalGitConnector } from './connector.js';
 import { createLocalSelections } from './selection.js';
 import { createRunEffects } from '../../runs/store/run-effects.js';
 import { jsonEntry } from './tracker.js';
+import { planOf } from '../../runs/fake-ports.js';
 
 function runService({ db, connector, data }: Pick<Awaited<ReturnType<typeof connectedFixture>>, 'db' | 'connector' | 'data'>) {
   const launches: LocalTurnLaunch[] = [];
@@ -122,8 +123,8 @@ it('fences stale checkpoint writers and refuses to replace, drop or replay earli
     workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
   });
   const first = store.run(runId)!;
-  store.appendRevision(runId, { summary: 'Add help', pieces: [{ id: 'help', title: 'Help', scope: 'CLI',
-    acceptanceChecks: ['Shows usage'], dependsOn: [] }] }, { headSha: initial, outsideFiles: 0 });
+  store.appendRevision(runId, planOf({ summary: 'Add help', pieces: [{ id: 'help', title: 'Help', scope: 'CLI',
+    acceptanceChecks: ['Shows usage'], dependsOn: [] }] }, 1), { headSha: initial, outsideFiles: 0 });
   store.transition(runId, ['planning'], 'awaiting_approval');
   await runs.localCheckpointWriter(owner, connectionId)!(runId, first.snapshotVersion);
   const { snapshot, history, headSha } = await checkpoints.read(runId);

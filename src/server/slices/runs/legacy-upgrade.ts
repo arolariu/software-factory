@@ -1,0 +1,159 @@
+import { isDeepStrictEqual } from 'node:util';
+import Type, { type Static } from 'typebox';
+import Value from 'typebox/value';
+import { strictObject } from '../../../shared/core/schemas.js';
+import type { RunBranchSnapshot } from '../../../shared/slices/artifacts/branch-metadata.js';
+import { recordSafeFailure } from '../../core/telemetry/errors.js';
+import { logEvent } from '../../core/telemetry/logger.js';
+import { MAX_STORED_DOCUMENT_CHARS } from './constants.js';
+import { planDocumentV2Schema, planV2Limits, type PlanV2 } from './instructions/plan-v2.js';
+import { nonBlankString, pieceIdSchema } from './instructions/primitives.js';
+import { classifyFrontendWorkItem } from './instructions/visual-evidence-policy.js';
+import type { RunStore } from './store/store.js';
+import type { Plan, Verdict } from './types.js';
+
+const legacyPlanV1Schema = strictObject({
+  summary: nonBlankString(planV2Limits.maxSummaryChars),
+  pieces: Type.Array(
+    strictObject({
+      id: pieceIdSchema,
+      title: nonBlankString(planV2Limits.maxPieceTitleChars),
+      scope: nonBlankString(planV2Limits.maxPieceScopeChars),
+      acceptanceChecks: Type.Array(nonBlankString(planV2Limits.maxAcceptanceCheckChars), {
+        minItems: planV2Limits.minAcceptanceChecks,
+        maxItems: planV2Limits.maxAcceptanceChecks,
+      }),
+      dependsOn: Type.Array(pieceIdSchema, {
+        minItems: 0,
+        maxItems: planV2Limits.maxDependsOn,
+      }),
+    }),
+    { minItems: planV2Limits.minPieces, maxItems: planV2Limits.maxPieces },
+  ),
+});
+export type LegacyPlan = Static<typeof legacyPlanV1Schema>;
+/** A plan from an artifact branch: v2, v1, or shortened to keep a large snapshot within its limit. */
+export type PublishedPlan = RunBranchSnapshot['revisions'][number]['plan'];
+/** A verdict written before v2, or shortened to keep a large snapshot within its limit. */
+export type LegacyVerdict = Pick<Verdict, 'verdict' | 'findings'> & Partial<Verdict>;
+
+const fits = (value: unknown) => JSON.stringify(value).length <= MAX_STORED_DOCUMENT_CHARS;
+
+/** Adds only the v2 fields a plan lacks. The values restrict nothing and claim nothing about the original plan. */
+function withMissingFields(plan: PublishedPlan, issueNumber: number): PlanV2 {
+  return {
+    // Cutting an emoji in half would leave a lone surrogate.
+    goal: plan.summary.slice(0, planV2Limits.maxGoalChars).replace(/[\uD800-\uDBFF]$/, ''),
+    nonGoals: ['Anything outside the approved pieces.'],
+    constraints: [],
+    risks: [{
+      risk: 'The original plan did not record risks.',
+      mitigation: 'Check each piece against its acceptance checks.',
+    }],
+    ...plan,
+    schemaVersion: 2,
+    issueNumber,
+    pieces: plan.pieces.map((piece) => ({
+      targetPaths: ['**'],
+      verification: piece.acceptanceChecks.slice(0, planV2Limits.maxVerificationSteps),
+      visualEvidenceRequired: classifyFrontendWorkItem({
+        labels: [],
+        title: piece.title,
+        body: piece.scope,
+      }).isFrontendRelated,
+      ...piece,
+    })),
+  };
+}
+
+/** Returns a strict v2 plan from a v1 or v2 plan, or `null` when the plan is neither. */
+export function upgradePlan(plan: unknown, issueNumber: number): PlanV2 | null {
+  if (Value.Check(planDocumentV2Schema, plan)) return plan;
+  if (!Value.Check(legacyPlanV1Schema, plan)) return null;
+  const upgraded = withMissingFields(plan, issueNumber);
+  return Value.Check(planDocumentV2Schema, upgraded) && fits(upgraded) ? upgraded : null;
+}
+
+/**
+ * Reads any plan another device or Classic Git history can hold. A shortened plan gets the fields it lacks and stays
+ * readable, but running a piece still needs a strict plan. A plan too large to fill stays as it is.
+ */
+export function fillPlan(plan: PublishedPlan, issueNumber: number): Plan {
+  const upgraded = upgradePlan(plan, issueNumber);
+  if (upgraded) return upgraded;
+  const filled = withMissingFields(plan, issueNumber);
+  return fits(filled) ? filled : plan as Plan;
+}
+
+/** Fills the provenance an older verdict lacks. Its criteria stay empty, because no check results were recorded. */
+export function upgradeVerdict(
+  verdict: Verdict | LegacyVerdict,
+  { pieceId, round, headSha }: { pieceId: string; round: number; headSha: string },
+): Verdict {
+  const upgraded: Verdict = { schemaVersion: 2, pieceId, round, headSha, criteriaChecks: [], ...verdict };
+  return fits(upgraded) ? upgraded : verdict as Verdict;
+}
+
+function resumeIncompatibleRun(store: RunStore, runId: string, now: () => number): boolean {
+  const run = store.run(runId);
+  if (run?.syncMode !== 'owned' || run.workMode !== 'github_managed' ||
+    run.state !== 'needs_attention' || run.attentionCode !== 'PLAN_INCOMPATIBLE') return false;
+  const approved = store.revisions(runId).find(({ decision }) => decision === 'approve')?.plan;
+  const planned = new Set(upgradePlan(approved, run.parentIssueNumber)?.pieces.map(({ id }) => id));
+  const pieces = store.pieces(runId);
+  if (pieces.length === 0 || !pieces.every(({ pieceId }) => planned.has(pieceId))) return false;
+  store.transition(runId, ['needs_attention'], 'working', { attentionCode: null, attentionNote: null });
+  store.addActivity(runId, 'note', 'Resumed legacy plan run');
+  store.schedule(runId, now());
+  return true;
+}
+
+function upgradeRun(store: RunStore, runId: string, now: () => number) {
+  const issueNumber = store.run(runId)!.parentIssueNumber;
+  let plans = 0;
+  let verdicts = 0;
+  for (const { revision, plan } of store.revisions(runId)) {
+    const upgraded = upgradePlan(plan, issueNumber);
+    if (!upgraded || isDeepStrictEqual(upgraded, plan)) continue;
+    store.replacePlan(runId, revision, upgraded);
+    plans += 1;
+  }
+  const rounds = store.pieces(runId).flatMap(({ pieceId }) => store.rounds(runId, pieceId));
+  for (const { pieceId, attempt, headSha, verdict } of rounds) {
+    const upgraded = verdict && upgradeVerdict(verdict, { pieceId, round: attempt, headSha });
+    if (isDeepStrictEqual(upgraded, verdict)) continue;
+    store.replaceVerdict(runId, pieceId, attempt, upgraded!);
+    verdicts += 1;
+  }
+  const resumed = resumeIncompatibleRun(store, runId, now);
+  // Resuming already raised the version. One increase makes the startup backfill publish the upgraded snapshot.
+  if (!resumed && plans + verdicts > 0) store.bumpSnapshotVersion(runId);
+  return { plans, verdicts, resumed: Number(resumed) };
+}
+
+/**
+ * Rewrites every stored v1 plan and pre-v2 verdict in the current format, and resumes runs that were held only because
+ * of theirs. Each run has its own transaction, so one failure leaves that run unchanged for the next start.
+ */
+export function upgradeStoredRuns(
+  store: RunStore,
+  now: () => number,
+  onResumed?: (runId: string) => void,
+): { plans: number; verdicts: number; resumed: number } {
+  const total = { plans: 0, verdicts: 0, resumed: 0 };
+  for (const runId of store.runsToUpgrade()) {
+    try {
+      const upgraded = store.atomic(() => upgradeRun(store, runId, now));
+      total.plans += upgraded.plans;
+      total.verdicts += upgraded.verdicts;
+      total.resumed += upgraded.resumed;
+      if (upgraded.resumed) onResumed?.(runId);
+    } catch (error) {
+      recordSafeFailure(error, 'warn', { 'error.code': 'RUN_UPGRADE_FAILED', 'run.id': runId });
+    }
+  }
+  if (total.plans) logEvent('info', 'RUN_PLANS_UPGRADED', { count: total.plans });
+  if (total.verdicts) logEvent('info', 'RUN_VERDICTS_UPGRADED', { count: total.verdicts });
+  if (total.resumed) logEvent('info', 'RUNS_RESUMED_AFTER_UPGRADE', { count: total.resumed });
+  return total;
+}

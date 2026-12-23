@@ -457,6 +457,8 @@ src/server/slices/runs/**
 !src/server/slices/runs/hydrate-costs.ts
 !src/server/slices/runs/models.test.ts
 !src/server/slices/runs/models.ts
+!src/server/slices/runs/legacy-upgrade.test.ts
+!src/server/slices/runs/legacy-upgrade.ts
 !src/server/slices/runs/local-checkpoint.test.ts
 !src/server/slices/runs/local-checkpoint.ts
 !src/server/slices/runs/local-recovery.ts

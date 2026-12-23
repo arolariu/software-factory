@@ -5,7 +5,7 @@ import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.j
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
 import { copilotReviewSubject, createEffectsRunner, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
-import { createFakePorts, seedRun, type FakePull } from './fake-ports.js';
+import { createFakePorts, seedRun, type FakePull, planOf } from './fake-ports.js';
 import { createGitHubPort } from './github/github-port.js';
 import { createGitHubRest } from '../../core/provider/github-rest.js';
 import { marker } from './instructions/shared-instructions.js';
@@ -16,13 +16,13 @@ const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 type Input = { pieceId: string | null; kind: EffectKind; subject: string };
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Encode the cursor, then document large imports.',
   pieces: [
     { id: 'p1', title: 'Page cursor encoding', scope: 'Encode the import cursor.', acceptanceChecks: ['Pages 10k rows'], dependsOn: [] },
     { id: 'p2', title: 'Docs for large imports', scope: 'Document the cursor.', acceptanceChecks: ['Docs name it'], dependsOn: ['p1'] },
   ],
-};
+});
 const commentInput = { pieceId: null, kind: 'post_comment', subject: 'comment:decision:1' } as const;
 // Copilot's draft pull request for the parent issue.
 const draftPull = (number: number): FakePull => ({

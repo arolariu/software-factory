@@ -142,20 +142,20 @@ export interface PlanPiece {
   id: string;
   title: string;
   scope: string;
-  targetPaths?: string[];
+  targetPaths: string[];
   acceptanceChecks: string[];
-  verification?: string[];
+  verification: string[];
   dependsOn: string[];
-  visualEvidenceRequired?: boolean;
+  visualEvidenceRequired: boolean;
 }
 export interface Plan {
-  schemaVersion?: 2;
-  issueNumber?: number;
+  schemaVersion: 2;
+  issueNumber: number;
   summary: string;
-  goal?: string;
-  nonGoals?: string[];
-  constraints?: string[];
-  risks?: PlanRisk[];
+  goal: string;
+  nonGoals: string[];
+  constraints: string[];
+  risks: PlanRisk[];
   pieces: PlanPiece[];
 }
 export interface CriterionCheck {
@@ -172,12 +172,12 @@ export interface Finding {
   suggestion: string;
 }
 export interface Verdict {
-  schemaVersion?: 2;
-  pieceId?: string;
-  round?: number;
-  headSha?: string;
+  schemaVersion: 2;
+  pieceId: string;
+  round: number;
+  headSha: string;
   verdict: 'approve' | 'changes_requested';
-  criteriaChecks?: CriterionCheck[];
+  criteriaChecks: CriterionCheck[];
   findings: Finding[];
 }
 export interface ModelChoice {

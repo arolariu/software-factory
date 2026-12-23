@@ -9,7 +9,7 @@ import { createActivityIngest } from '../../../activity/ingest.js';
 import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
-import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from '../../../fake-ports.js';
 import type { PhaseContext } from '../../../phase.js';
 import { visualEvidenceAttention } from '../../../pull-checks.js';
 import { visualEvidenceSubjectPrefix } from '../../../states.js';
@@ -58,7 +58,7 @@ const validPng = Buffer.from(
   'hex',
 );
 
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Add button styling and fix parser.',
   pieces: [
     {
@@ -69,7 +69,7 @@ const plan: Plan = {
       dependsOn: [],
     },
   ],
-};
+});
 
 const forbiddenCall = (name: string) => () => {
   throw new Error(`FORBIDDEN_GITHUB_CODING_AGENT_CALL: ${name}`);

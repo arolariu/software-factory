@@ -13,18 +13,19 @@ import {
   buildControlRoomRun, resolveTimeRange, runPendingItems, runPullStatus, runStage, summarizeControlRoom,
 } from './control-room.js';
 import type { Plan } from './types.js';
+import { planOf } from './fake-ports.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 const alice = { id: 'alice' };
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Ship cursor pagination.',
   pieces: [
     { id: 'p1', title: 'Encode cursor', scope: 'cursor codec', acceptanceChecks: ['unit tests'], dependsOn: [] },
     { id: 'p2', title: 'Update UI list', scope: 'list paging', acceptanceChecks: ['browser tests'], dependsOn: ['p1'] },
   ],
-};
+});
 const dayMs = 86_400_000;
 const baseTime = Date.parse('2026-12-03T12:00:00.000Z');
 
@@ -440,10 +441,10 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
   const { clock, store, reads } = fixture();
 
   // Single-piece plan approval wording ("1 piece") + revision with outsideFiles: null.
-  const singlePlan: Plan = {
+  const singlePlan: Plan = planOf({
     summary: 'Single piece',
     pieces: [{ id: 'p1', title: 'Only piece', scope: 'scope', acceptanceChecks: [], dependsOn: [] }],
-  };
+  });
   const rSingle = store.createRun(newRun(201));
   store.appendRevision(rSingle, singlePlan);
   store.transition(rSingle, ['planning'], 'awaiting_approval');
@@ -455,14 +456,14 @@ it('covers resolveTimeRange 30-day fallback, pending-item URL/sorting/detail edg
   // piece without PR for workflow_approval, piece with agent_waiting + matching/non-matching sessions,
   // plus sorting of mixed decision/action items and same-kind timestamp ordering.
   const rPieces = store.createRun(newRun(202, { workMode: 'factory_managed' }));
-  store.createPieces(rPieces, {
+  store.createPieces(rPieces, planOf({
     summary: 'Three pieces',
     pieces: [
       { id: 'p1', title: 'P1', scope: 's1', acceptanceChecks: [], dependsOn: [] },
       { id: 'p2', title: 'P2', scope: 's2', acceptanceChecks: [], dependsOn: [] },
       { id: 'p3', title: 'P3', scope: 's3', acceptanceChecks: [], dependsOn: [] },
     ],
-  });
+  }));
   clock.now = baseTime - 3_000;
   store.updatePiece(rPieces, 'p1', { state: 'failed', blocker: 'implementer_failed', checksPassed: null, checksTotal: null });
   clock.now = baseTime - 2_000;

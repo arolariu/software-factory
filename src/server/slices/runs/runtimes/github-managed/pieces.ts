@@ -531,7 +531,10 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
       store.updateRound(run.id, piece.pieceId, stored.attempt, {
         apiReviewStatus: 'completed', apiReviewProviderRef: observed.providerRef,
         apiReviewCompletedAt: ctx.now(), apiReviewReason: null, apiReviewFindingCount: observed.feedback.length,
-        ...(observed.feedback.length > 0 && { verdict: { verdict: 'changes_requested', findings: [] } }),
+        ...(observed.feedback.length > 0 && { verdict: {
+          schemaVersion: 2, pieceId: piece.pieceId, round: stored.attempt, headSha: stored.headSha,
+          verdict: 'changes_requested', criteriaChecks: [], findings: [],
+        } }),
       });
       store.addActivity(run.id, 'note', observed.feedback.length === 0
         ? 'Copilot API review: nothing to address'

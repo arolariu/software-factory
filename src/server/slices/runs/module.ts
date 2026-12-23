@@ -29,6 +29,7 @@ import { isCopilotLogin } from './evidence.js';
 import { createAgentTasks } from './github/agent-tasks.js';
 import { createGitHubPort } from './github/github-port.js';
 import { hydrateCosts } from './hydrate-costs.js';
+import { upgradeStoredRuns } from './legacy-upgrade.js';
 import { createLocalCheckpointSync } from './local-checkpoint.js';
 import { createLocalRecovery } from './local-recovery.js';
 import { isSafeRepoRelativePath } from './instructions/primitives.js';
@@ -362,6 +363,11 @@ export function createRuns(deps: CreateRunsDeps) {
       return store.runDefaults(requester.id) ?? NO_DEFAULTS;
     },
   };
+
+  // Before any request or worker can read a run. The startup backfill then publishes what changed.
+  upgradeStoredRuns(store, now, (runId) => {
+    publishRunChange(runId, { urgent: true, stateChanged: true, versionBumped: true });
+  });
 
   return {
     port,

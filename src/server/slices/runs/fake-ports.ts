@@ -4,9 +4,10 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { previewBytes, reviewedFile } from './pull-file.js';
 import type { NewRun, RunStore } from './store/store.js';
 import { isCopilotLogin } from './evidence.js';
+import { fillPlan, upgradeVerdict, type LegacyVerdict, type PublishedPlan } from './legacy-upgrade.js';
 import type {
   AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, CopilotReviewFeedback, Finding, GitHubPort, IssueInfo,
-  IssueRef, PullFile, PullInfo, RunPorts, RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
+  IssueRef, Plan, PullFile, PullInfo, RunPorts, RunRecord, SessionPort, TurnRead, Verdict, WorkflowRunInfo,
 } from './types.js';
 
 export type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
@@ -463,3 +464,12 @@ export function seedRun(db: SQLite.Database, store: RunStore, patch: Partial<New
     .run(run.connectionId, run.repoId, run.requesterId, run.identityId);
   return store.run(store.createRun(run)) as RunRecord;
 }
+
+/** A current plan from the parts a test cares about. */
+export const planOf = (plan: PublishedPlan, issueNumber = 42): Plan => fillPlan(plan, issueNumber);
+
+/** A current verdict from the parts a test cares about. */
+export const verdictOf = (
+  verdict: LegacyVerdict,
+  at: Partial<Pick<Verdict, 'pieceId' | 'round' | 'headSha'>> = {},
+): Verdict => upgradeVerdict(verdict, { pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), ...at });

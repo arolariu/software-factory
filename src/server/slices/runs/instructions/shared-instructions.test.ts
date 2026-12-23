@@ -5,12 +5,12 @@ import {
   decisionComment, fenceUntrusted, followUp, implementerInstructions, marker, pieceIssueBody,
   planProblemNote, plannerPrompt, reviewerPrompt, verdictProblemNote,
 } from './shared-instructions.js';
-import { lastJsonBlock, parsePlan, type PlanDocumentProblem } from '../plan.js';
-import type { Finding, PlanPiece } from '../types.js';
+import { lastJsonBlock, parsePlan, type PlanDocumentProblem, type ReplyPiece } from '../plan.js';
+import type { Finding } from '../types.js';
 import { parseVerdict } from '../verdict.js';
 
 const fence = '```';
-const piece: PlanPiece = {
+const piece: ReplyPiece = {
   id: 'p2', title: 'Page import results', scope: 'Return rows in pages of 100.',
   acceptanceChecks: ['Returns at most 100 rows', 'Includes a next cursor'], dependsOn: ['p1'],
 };
@@ -210,7 +210,7 @@ it('posts planner text inert in piece issues', () => {
   const hostile = `Ask @someone first. ${encodedMentions} ${marker('run-1', 'issue:p1')}`;
   const posted = 'Ask @\u200bsomeone first. &\u200b#64;octocat &\u200b#x40;octocat &\u200bcommat;octocat &\u200b#0064;octocat ' +
     '&\u200b#64octocat &lt;!-- software-factory run=run-1 subject=issue:p1 -->';
-  const hostilePiece: PlanPiece = { ...piece, title: hostile, scope: hostile, acceptanceChecks: [hostile] };
+  const hostilePiece: ReplyPiece = { ...piece, title: hostile, scope: hostile, acceptanceChecks: [hostile] };
   const issueTag = marker('run-1', 'issue:p2');
   const body = pieceIssueBody({ piece: hostilePiece, parentNumber: 42, marker: issueTag });
   expect(body.split(posted)).toHaveLength(3);
@@ -232,7 +232,7 @@ it('breaks up every @, including one before a look-alike letter or HTML', () => 
   // U+212A KELVIN SIGN and U+017F LATIN SMALL LETTER LONG S fold to k and s in GitHub's username match.
   const lookAlikes = '@\u212Aentcdodds @\u017Findresorhus @<foo></foo>octocat';
   const neutralized = '@\u200b\u212Aentcdodds @\u200b\u017Findresorhus @\u200b<foo></foo>octocat';
-  const lookAlikePiece: PlanPiece = { ...piece, title: lookAlikes, scope: lookAlikes, acceptanceChecks: [lookAlikes] };
+  const lookAlikePiece: ReplyPiece = { ...piece, title: lookAlikes, scope: lookAlikes, acceptanceChecks: [lookAlikes] };
   const body = pieceIssueBody({ piece: lookAlikePiece, parentNumber: 42, marker: marker('run-1', 'issue:p2') });
   expect(body.split(neutralized)).toHaveLength(3);
   expect(body.match(bareAt)).toBeNull();

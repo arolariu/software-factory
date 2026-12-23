@@ -4,7 +4,6 @@ import { domainOperation } from '../../../core/telemetry/domain.js';
 import { captureCost, costObservationMarker } from '../costs.js';
 import { lostAccess, refusal, RunStopping } from '../effects-runner.js';
 import { classifyMergeability, conflictEvidenceCurrent } from '../github/mergeability.js';
-import { isAdaptableApprovedPlan } from '../instructions/plan-v2.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../pull-checks.js';
 import {
   resolveWorkspacePath,
@@ -160,31 +159,6 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
         }
       }
       void sweepExpiredWorkspaces();
-    }
-    for (const run of store.incompatiblePlanRuns()) {
-      if (run.workMode !== 'github_managed') continue;
-      const pieces = store.pieces(run.id);
-      if (pieces.length === 0) continue;
-      const approved = store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
-      if (!approved || !isAdaptableApprovedPlan(approved)) continue;
-      const pieceIds = new Set(approved.pieces.map(({ id }) => id));
-      if (!pieces.every(({ pieceId }) => pieceIds.has(pieceId))) continue;
-      let resumed = false;
-      store.atomic(() => {
-        if (
-          store.transition(run.id, ['needs_attention'], 'working', {
-            attentionCode: null,
-            attentionNote: null,
-          })
-        ) {
-          store.addActivity(run.id, 'note', 'Resumed legacy plan run');
-          store.schedule(run.id, now());
-          resumed = true;
-        }
-      });
-      if (resumed) {
-        state.onRunChanged?.(run.id, { urgent: true, stateChanged: true, versionBumped: true });
-      }
     }
   }
 

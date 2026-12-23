@@ -4,7 +4,7 @@ import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-he
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
-import { createFakePorts, seedRun } from '../../fake-ports.js';
+import { createFakePorts, seedRun, planOf } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import type { PhaseContext } from '../../phase.js';
 import type { Plan } from '../../types.js';
@@ -13,13 +13,13 @@ import { autoModel, mention, reserve, type Posted } from './mentions.js';
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Stream rows, then page them.',
   pieces: [
     { id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] },
     { id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.', acceptanceChecks: ['Pages hold 100 rows'], dependsOn: ['p1'] },
   ],
-};
+});
 const implement = (attempt: number) =>
   ({ role: 'implementer', pieceId: 'p1', subject: `mention:implement:p1:${attempt}`, body: '@copilot Implement piece p1.' }) as const;
 const rowOf = (posted: Posted) => (posted as Exclude<Posted, { status: 'pending' }>).row;

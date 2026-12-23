@@ -351,6 +351,7 @@ export function compactRunBranchSnapshot(
   return { snapshot: verified, bytes };
 }
 
+// A plan or verdict that could not be upgraded may still lack fields, and its run must keep publishing.
 function serializePlan(plan: Plan): RunBranchSnapshot['revisions'][number]['plan'] {
   return {
     ...(plan.schemaVersion !== undefined && { schemaVersion: plan.schemaVersion }),

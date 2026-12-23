@@ -10,6 +10,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
 import type { LocalGitConnector } from '../repo-connectors/module.js';
+import { fillPlan, upgradeVerdict, type LegacyVerdict } from './legacy-upgrade.js';
 import { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
 import { projectRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
 import type { RunStore } from './store/store.js';
@@ -44,12 +45,19 @@ export function parseHistoryEntry(runId: string, entry: LocalEntry) {
   return record;
 }
 
+function currentVerdict(verdict: LegacyVerdict, at: { pieceId: string; attempt: number; headSha: string }) {
+  return upgradeVerdict(verdict, { pieceId: at.pieceId, round: at.attempt, headSha: at.headSha });
+}
+
 function references(entries: readonly LocalEntry[]) {
   return entries.map(({ path, bytes }) => ({ path, digest: createHash('sha256').update(bytes).digest('hex') }))
     .sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 
-/** Immutable records, not the bounded display snapshot, are authoritative for plans and verdicts. */
+/**
+ * Immutable records, not the bounded display snapshot, are authoritative for plans and verdicts. Older records are
+ * returned in the current format; their bytes never change.
+ */
 export function restoreLocalHistory(summary: LocalCheckpoint, entries: readonly LocalEntry[]) {
   const refs = references(entries);
   if (!Value.Check(LocalCheckpoint, summary) || !isDeepStrictEqual(summary.history, refs) ||
@@ -63,7 +71,7 @@ export function restoreLocalHistory(summary: LocalCheckpoint, entries: readonly 
     if (revision !== index + 1 || (plan.issueNumber !== undefined && plan.issueNumber !== Number(summary.issueKey))) invalid();
     const decision = decisions.find((item) => item.revision === revision);
     if (index < plans.length - 1 && decision?.decision !== 'request_changes') invalid();
-    return { runId, revision, plan, headSha, outsideFiles, createdAt, decision: decision?.decision ?? null,
+    return { runId, revision, plan: fillPlan(plan, Number(summary.issueKey)), headSha, outsideFiles, createdAt, decision: decision?.decision ?? null,
       feedback: decision?.feedback ?? null, decidedAt: decision?.decidedAt ?? null };
   });
   const reviews = records.filter((r) => r.kind === 'review')
@@ -80,7 +88,10 @@ export function restoreLocalHistory(summary: LocalCheckpoint, entries: readonly 
       (verdict.headSha !== undefined && verdict.headSha !== headSha) ||
       (verdict.pieceId !== undefined && verdict.pieceId !== pieceId)) invalid();
   }
-  return { revisions, reviews };
+  return {
+    revisions,
+    reviews: reviews.map((review) => ({ ...review, verdict: currentVerdict(review.verdict as LegacyVerdict, review) })),
+  };
 }
 
 interface LocalCheckpointInput extends SerializeRunSnapshotInput {
@@ -129,8 +140,9 @@ export function buildLocalCheckpoint(input: LocalCheckpointInput) {
     effects: material.effects, activity: material.activity, history: refs, historyDigest: sha256Hex(JSON.stringify(refs)),
   };
   const restored = restoreLocalHistory(summary, history);
-  if (!isDeepStrictEqual(restored.revisions, input.revisions) ||
-    input.rounds.some((round) => !isDeepStrictEqual(round.verdict, restored.reviews.find((r) =>
+  const revisions = input.revisions.map((rev) => ({ ...rev, plan: fillPlan(rev.plan, run.parentIssueNumber) }));
+  if (!isDeepStrictEqual(restored.revisions, revisions) ||
+    input.rounds.some((round) => !isDeepStrictEqual(round.verdict && currentVerdict(round.verdict, round), restored.reviews.find((r) =>
       r.pieceId === round.pieceId && r.attempt === round.attempt)?.verdict ?? null))) invalid();
   if (Buffer.byteLength(JSON.stringify(summary)) >= RUN_SNAPSHOT_MAX_BYTES) summary.activity = [];
   encodeCheckpoint(summary);

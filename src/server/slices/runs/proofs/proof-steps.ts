@@ -2,9 +2,9 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, isHeldRun, runningRunsFor, touchesWorkflows } from '../checks.js';
 import { isCopilotLogin, linkEvidence } from '../evidence.js';
 import { followUp, implementerInstructions, marker, pieceIssueBody, plannerPrompt, reviewerPrompt } from '../instructions/shared-instructions.js';
-import { parsePlan } from '../plan.js';
+import { parsePlan, type ReplyPiece } from '../plan.js';
 import type {
-  AgentTask, AgentTaskState, ChecksState, Finding, GitHubPort, IssueRef, PlanPiece, PullInfo, RunPorts, SessionUsage,
+  AgentTask, AgentTaskState, ChecksState, Finding, GitHubPort, IssueRef, PullInfo, RunPorts, SessionUsage,
   WorkflowRunInfo,
 } from '../types.js';
 import { parseVerdict } from '../verdict.js';
@@ -89,7 +89,7 @@ function check(condition: boolean, problem: string): asserts condition {
   if (!condition) throw new ProofFailure(problem);
 }
 
-const proofNote = (id: string): PlanPiece => ({
+const proofNote = (id: string): ReplyPiece => ({
   id, title: `Add the ${id} note`,
   scope: `Add the file proofs/${id}.md with one sentence saying that Software Factory created it. Change no other file.`,
   acceptanceChecks: [`proofs/${id}.md exists`], dependsOn: [],
@@ -126,7 +126,7 @@ async function parentIssue(probe: Probe, prior: Prior): Promise<number> {
   return parentNumber;
 }
 
-async function fileSubIssue(probe: Probe, parentNumber: number, piece: PlanPiece): Promise<IssueRef> {
+async function fileSubIssue(probe: Probe, parentNumber: number, piece: ReplyPiece): Promise<IssueRef> {
   const { github } = probe.ctx.ports;
   probe.step(`filing the ${piece.id} sub-issue`);
   const issue = await github.createIssue({
@@ -146,7 +146,7 @@ async function startSession(probe: Probe, role: string, input: { branch: string;
   return { sessionId, turnId, sessionUrl };
 }
 
-const implementer = ({ ctx }: Probe, piece: PlanPiece, issueNumber: number, parentNumber: number) => ({
+const implementer = ({ ctx }: Probe, piece: ReplyPiece, issueNumber: number, parentNumber: number) => ({
   branch: ctx.repo.defaultBranch, model: ctx.model,
   prompt: implementerInstructions({ workMode: 'factory_managed', piece, issueNumber, parentNumber, planSummary }),
 });
@@ -506,7 +506,7 @@ export const proofs: readonly { id: number; title: string; run(ctx: ProofContext
   proof(7, 'Three implementer sessions run in parallel', async (probe, prior) => {
     const { ctx } = probe;
     const parentNumber = await parentIssue(probe, prior);
-    const filed: { piece: PlanPiece; issue: IssueRef }[] = [];
+    const filed: { piece: ReplyPiece; issue: IssueRef }[] = [];
     for (const index of [1, 2, 3]) {
       const piece = proofNote(`proof-7-${index}`);
       filed.push({ piece, issue: await fileSubIssue(probe, parentNumber, piece) });

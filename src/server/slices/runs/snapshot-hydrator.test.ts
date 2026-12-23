@@ -8,6 +8,9 @@ import { createRunStore, type NewRun } from './store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
 import type { RunConnection } from './capabilities.js';
+import { planV2Example } from './instructions/plan-v2.js';
+import { upgradePlan } from './legacy-upgrade.js';
+import { compactRunBranchSnapshot } from './snapshot-codec.js';
 import { hydrateRunSnapshot, type HydratorConnection } from './snapshot-hydrator.js';
 
 const databases: SQLite.Database[] = [];
@@ -447,6 +450,84 @@ it('hydrates all 10 tables with local FK re-binding, neutralized free text, and 
     store,
   })).toBe('updated');
   expect(store.run('run-remote-1')).toMatchObject({ state: 'ready_for_review', snapshotVersion: 5 });
+});
+
+// A run this instance owns at epoch 2, or only mirrors, before `snapshot` arrives.
+const hydrateOver = (known: 'owned' | 'mirrored', snapshot: RunBranchSnapshot) => {
+  const { db, store } = fixture();
+  const hydrate = (next: RunBranchSnapshot) => hydrateRunSnapshot({
+    snapshot: next, blobSha: snapshotSha(next), connection, requesterId: 'alice', localInstanceId: 'device-local-a', store,
+  });
+  expect(hydrate(makeSnapshot())).toBe('inserted');
+  if (known === 'owned') {
+    db.prepare("UPDATE runs SET sync_mode='owned',owner_device_id='device-local-a' WHERE id='run-remote-1'").run();
+    // This device's own snapshot, read back from the branch.
+    expect(hydrate({ ...snapshot, ownership: { ...snapshot.ownership, deviceId: 'device-local-a' } })).toBe('ignored');
+  }
+  const outcome = hydrate({ ...snapshot, snapshotVersion: 9, ownership: { ...snapshot.ownership, epoch: 3 } });
+  return { store, outcome };
+};
+
+const newerOutcome = { owned: 'stepped_down', mirrored: 'updated' } as const;
+
+// Only an 'invalid' outcome puts an owned run's branch on hold.
+it.each(['owned', 'mirrored'] as const)('upgrades the v1 plan and verdict in a snapshot of a run that is %s here', (known) => {
+  const base = makeSnapshot();
+  const legacyPlan = { summary: 'Encode the cursor.', pieces: [{
+    id: 'p1', title: 'Cursor codec', scope: 'Implement codec', acceptanceChecks: ['All tests pass'], dependsOn: [],
+  }] };
+  const { store, outcome } = hydrateOver(known, { ...base, revisions: [{ ...base.revisions[1]!, plan: legacyPlan }] });
+  expect(outcome).toBe(newerOutcome[known]);
+  expect(store.revisions('run-remote-1')).toMatchObject([
+    { decision: 'approve', decidedAt: Date.parse(base.revisions[1]!.decidedAt!), plan: upgradePlan(legacyPlan, 42) },
+  ]);
+  expect(store.rounds('run-remote-1', 'p1')[0]!.verdict).toMatchObject({
+    schemaVersion: 2, pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), verdict: 'changes_requested', criteriaChecks: [],
+  });
+});
+
+it.each(['owned', 'mirrored'] as const)('hydrates a snapshot shortened to fit its limit when the run is %s here', (known) => {
+  const base = makeSnapshot();
+  const full = planV2Example(42);
+  const verdict = {
+    schemaVersion: 2 as const, pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), verdict: 'approve',
+    criteriaChecks: [{ index: 1, status: 'pass', evidence: 'E'.repeat(2_000) }], findings: [],
+  };
+  const large = {
+    ...base, activity: [], reviewRounds: [{ ...base.reviewRounds[0]!, verdict }],
+    revisions: base.revisions.map((rev) => ({ ...rev, plan: { ...full, summary: 'S'.repeat(30_000) } })),
+    sessions: [...base.sessions, ...Array.from({ length: 104 }, (_, i) => ({
+      ...base.sessions[0]!, id: `filler-${i}`, sessionUrl: `https://github.com/${'x'.repeat(4_000)}`,
+    }))],
+  };
+  const { snapshot } = compactRunBranchSnapshot(large, { repositoryId: '777', runId: 'run-remote-1' });
+  const shortened = snapshot.revisions.at(-1)!.plan;
+  expect(shortened).not.toHaveProperty('goal');
+  expect(shortened.pieces[0]).not.toHaveProperty('targetPaths');
+  expect(snapshot.reviewRounds[0]!.verdict).not.toHaveProperty('criteriaChecks');
+
+  const { store, outcome } = hydrateOver(known, snapshot);
+  expect(outcome).toBe(newerOutcome[known]);
+  const stored = store.revisions('run-remote-1').at(-1)!.plan;
+  expect(stored).toMatchObject(shortened);
+  expect(stored).toMatchObject({ schemaVersion: 2, issueNumber: 42, constraints: [], nonGoals: ['Anything outside the approved pieces.'] });
+  expect(stored.pieces[0]!.targetPaths).toEqual(['**']);
+  expect(store.rounds('run-remote-1', 'p1')[0]!.verdict).toEqual({ ...verdict, criteriaChecks: [] });
+});
+
+it('accepts a plan and verdict too large to fill, and stores them as published', () => {
+  const base = makeSnapshot();
+  const plan = { ...base.revisions[1]!.plan, summary: 'S'.repeat(39_600) };
+  const verdict = { verdict: 'approve', findings: Array.from({ length: 10 }, () => ({
+    severity: 'low', path: 'a.ts', summary: 'S'.repeat(1_980), suggestion: 'S'.repeat(1_950),
+  })) };
+  expect(JSON.stringify(verdict).length).toBeGreaterThan(39_900);
+  const { store, outcome } = hydrateOver('owned', {
+    ...base, revisions: [{ ...base.revisions[1]!, plan }], reviewRounds: [{ ...base.reviewRounds[0]!, verdict }],
+  });
+  expect(outcome).toBe('stepped_down');
+  expect(store.revisions('run-remote-1')[0]!.plan).toEqual(plan);
+  expect(store.rounds('run-remote-1', 'p1')[0]!.verdict).toEqual(verdict);
 });
 
 it.each(['config only', 'config and sessions'])('rejects a newer mirror that switches runtime in %s', (change) => {

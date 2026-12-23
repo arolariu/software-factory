@@ -2,7 +2,7 @@ import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../../shared/core/schemas.js';
 import { MAX_JSON_BLOCK_BYTES } from '../constants.js';
-import { runLimits, type Plan, type PlanPiece, type PlanRisk } from '../types.js';
+import { runLimits, type Plan, type PlanPiece } from '../types.js';
 import {
   extractMarkdownHeadings,
   formatTypeBoxDiagnostics,
@@ -33,21 +33,8 @@ export type PlanDocumentProblem =
   | 'PLAN_ISSUE_MISMATCH'
   | 'PLAN_TARGET_PATH_INVALID';
 
-export interface PlanPieceV2 extends PlanPiece {
-  targetPaths: string[];
-  verification: string[];
-  visualEvidenceRequired: boolean;
-}
-
-export interface PlanV2 extends Plan {
-  schemaVersion: 2;
-  issueNumber: number;
-  goal: string;
-  nonGoals: string[];
-  constraints: string[];
-  risks: PlanRisk[];
-  pieces: PlanPieceV2[];
-}
+export type PlanPieceV2 = PlanPiece;
+export type PlanV2 = Plan;
 
 /** Structural character, count, and byte bounds enforced on v2 plan documents. */
 export const planV2Limits = {
@@ -161,32 +148,6 @@ export const planDocumentV2Schema = strictObject({
     maxItems: planV2Limits.maxPieces,
   }),
 });
-
-/** TypeBox schema matching legacy v1 approved plan records. */
-export const legacyPlanV1Schema = strictObject({
-  summary: nonBlankString(planV2Limits.maxSummaryChars),
-  pieces: Type.Array(
-    strictObject({
-      id: pieceIdSchema,
-      title: nonBlankString(planV2Limits.maxPieceTitleChars),
-      scope: nonBlankString(planV2Limits.maxPieceScopeChars),
-      acceptanceChecks: Type.Array(nonBlankString(planV2Limits.maxAcceptanceCheckChars), {
-        minItems: planV2Limits.minAcceptanceChecks,
-        maxItems: planV2Limits.maxAcceptanceChecks,
-      }),
-      dependsOn: Type.Array(pieceIdSchema, {
-        minItems: 0,
-        maxItems: planV2Limits.maxDependsOn,
-      }),
-    }),
-    { minItems: planV2Limits.minPieces, maxItems: planV2Limits.maxPieces },
-  ),
-});
-
-/** Returns `true` when an approved plan conforms to either v2 or adaptable legacy v1. */
-export function isAdaptableApprovedPlan(plan: unknown): boolean {
-  return Value.Check(planDocumentV2Schema, plan) || Value.Check(legacyPlanV1Schema, plan);
-}
 
 const maxProblemNoteChars = 400;
 const maxDiagnostics = 12;

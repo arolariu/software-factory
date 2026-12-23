@@ -5,6 +5,8 @@ import { MAX_JSON_BLOCK_BYTES } from './constants.js';
 import { lastJsonBlock } from './instructions/primitives.js';
 import type { Verdict } from './types.js';
 
+/** The keys a reviewer's reply gives its verdict. */
+export type ReplyVerdict = Pick<Verdict, 'verdict' | 'findings'>;
 export type VerdictProblem = 'NO_VERDICT_BLOCK' | 'VERDICT_TOO_LARGE' | 'VERDICT_JSON_INVALID' | 'VERDICT_SCHEMA_INVALID';
 
 const bounded = (maxLength: number) => Type.String({ minLength: 1, maxLength });
@@ -20,7 +22,7 @@ const verdictBlock = strictObject({
 });
 
 /** Parses and validates a reviewer reply containing a trailing JSON verdict block. */
-export function parseVerdict(text: string): { ok: true; verdict: Verdict } | { ok: false; reason: VerdictProblem } {
+export function parseVerdict(text: string): { ok: true; verdict: ReplyVerdict } | { ok: false; reason: VerdictProblem } {
   const block = lastJsonBlock(text);
   if (!block) return { ok: false, reason: 'NO_VERDICT_BLOCK' };
   if (Buffer.byteLength(block.json) > MAX_JSON_BLOCK_BYTES) return { ok: false, reason: 'VERDICT_TOO_LARGE' };

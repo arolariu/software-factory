@@ -11,12 +11,14 @@ import type {
   ConflictAttemptRecord,
   ConflictStageRecord,
   EffectRecord,
+  Plan,
   RevisionRecord,
   RoundRecord,
   RunCostCheckpoint,
   RunRecord,
   SessionRecord,
 } from './types.js';
+import { planOf, verdictOf } from './fake-ports.js';
 
 const instance: FactoryInstanceIdentity = {
   instanceId: 'device-uuid-1',
@@ -461,12 +463,12 @@ describe('serializeRunSnapshot', () => {
         decision: rev === 2 ? 'approve' : rev === 1 ? 'request_changes' : null,
         decidedAt: rev === 3 ? null : 1_700_000_020_000,
         feedback: rev === 1 ? 'Please revise' : null,
-        plan: {
+        plan: planOf({
           schemaVersion: 2,
           summary: bigSummary,
           goal: bigGoal,
           pieces: bigPieces,
-        },
+        }),
       }),
     );
     const activity: ActivityRecord[] = Array.from({ length: 100 }, (_, i) => ({
@@ -521,7 +523,7 @@ describe('serializeRunSnapshot', () => {
         decision: rev === 2 ? 'approve' : rev === 1 ? 'request_changes' : null,
         decidedAt: rev === 3 ? null : 1_700_000_020_000,
         feedback: rev === 1 ? 'F'.repeat(3_500) : null,
-        plan: {
+        plan: planOf({
           schemaVersion: 2,
           summary: `Rev-${rev}-${'S'.repeat(38_000)}`,
           goal: bigGoal,
@@ -529,7 +531,7 @@ describe('serializeRunSnapshot', () => {
           constraints: Array.from({ length: 10 }, () => 'R'.repeat(1_000)),
           risks: Array.from({ length: 10 }, () => ({ risk: 'X'.repeat(500), mitigation: 'M'.repeat(500) })),
           pieces: hugePieces,
-        },
+        }),
       }),
     );
     const verboseFindings = Array.from({ length: 20 }, (_, i) => ({
@@ -629,7 +631,7 @@ describe('serializeRunSnapshot', () => {
       makeRevision({
         revision: rev,
         decision: rev === 1 ? 'approve' : null,
-        plan: {
+        plan: planOf({
           schemaVersion: 2,
           summary: `Medium-${rev}-${'S'.repeat(30_000)}`,
           goal: 'Short goal',
@@ -645,7 +647,7 @@ describe('serializeRunSnapshot', () => {
             verification: ['npm test'],
             dependsOn: [],
           })),
-        },
+        }),
       }),
     );
     const medium = serializeRunSnapshot({
@@ -674,7 +676,7 @@ describe('serializeRunSnapshot', () => {
       makeRevision({
         revision: rev,
         decision: rev === 2 ? 'approve' : null,
-        plan: {
+        plan: planOf({
           schemaVersion: 2,
           summary: 'B'.repeat(39_000),
           pieces: Array.from({ length: 18 }, (_, i) => ({
@@ -684,7 +686,7 @@ describe('serializeRunSnapshot', () => {
             acceptanceChecks: Array.from({ length: 8 }, () => 'C'.repeat(1_800)),
             dependsOn: [],
           })),
-        },
+        }),
       }),
     );
     const bareCompacted = serializeRunSnapshot({
@@ -909,14 +911,14 @@ describe('serializeRunSnapshot', () => {
     });
     const session = makeSession();
     const round = makeRound({
-      verdict: {
+      verdict: verdictOf({
         schemaVersion: 2,
         pieceId: 'p1',
         round: 1,
         headSha: 'deadbeef0123456789abcdef0123456789abcdef',
         verdict: 'approve',
         findings: [],
-      },
+      }),
     });
     const checkpoint = makeCostCheckpoint();
     const conflictStage = makeConflictStage();
@@ -988,7 +990,7 @@ describe('serializeRunSnapshot', () => {
       decision: revision === 2 ? 'approve' : null,
       decidedAt: revision === 2 ? 1_700_000_020_000 : null,
       feedback: null,
-      plan: {
+      plan: planOf({
         schemaVersion: 2,
         issueNumber: 42,
         summary: almostFullSummary,
@@ -1001,7 +1003,7 @@ describe('serializeRunSnapshot', () => {
           dependsOn: [],
           visualEvidenceRequired: true,
         })),
-      },
+      }),
     });
     // Measure exact size of 2 big revisions and pad extra acceptanceChecks so 0 activity is ~80 bytes under 512 KiB.
     const padRevChecks = (revs: RevisionRecord[]): RevisionRecord[] => {
@@ -1103,14 +1105,14 @@ describe('serializeRunSnapshot', () => {
     const clipFindingsRounds: RoundRecord[] = Array.from({ length: 4 }, (_, idx) => makeRound({
       pieceId: `p${idx + 1}`,
       attempt: 1,
-      verdict: {
+      verdict: verdictOf({
         schemaVersion: 2,
         pieceId: `p${idx + 1}`,
         round: 1,
         headSha: 'a'.repeat(40),
         verdict: 'changes_requested',
         findings: longFindings,
-      },
+      }),
     }));
     const clippedFindings = serializeRunSnapshot({
       run,
@@ -1140,14 +1142,14 @@ describe('serializeRunSnapshot', () => {
     const clearAllRounds: RoundRecord[] = Array.from({ length: 15 }, (_, idx) => makeRound({
       pieceId: `p${idx + 1}`,
       attempt: 1,
-      verdict: {
+      verdict: verdictOf({
         schemaVersion: 2,
         pieceId: `p${idx + 1}`,
         round: 1,
         headSha: 'a'.repeat(40),
         verdict: 'changes_requested',
         findings: hugeFindings,
-      },
+      }),
     }));
     const clearedAll = serializeRunSnapshot({
       run,
@@ -1378,7 +1380,7 @@ describe('serializeRunSnapshot', () => {
             dependsOn: p.dependsOn,
             ...(p.visualEvidenceRequired !== undefined && { visualEvidenceRequired: p.visualEvidenceRequired }),
           })),
-        },
+        } as unknown as Plan,
         feedback: null,
       })),
       pieces: extremePieces.map((p) => ({ ...p, scope: 'S'.repeat(256), acceptanceChecks: [], retryGuidance: null })),

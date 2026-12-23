@@ -1,9 +1,8 @@
 import { expect, it } from 'vitest';
-import { lastJsonBlock, parsePlan, type PlanProblem } from './plan.js';
-import type { PlanPiece } from './types.js';
+import { lastJsonBlock, parsePlan, type PlanProblem, type ReplyPiece } from './plan.js';
 
 const fence = '```';
-const piece = (id: string, dependsOn: string[] = []): PlanPiece => ({
+const piece = (id: string, dependsOn: string[] = []): ReplyPiece => ({
   id, title: `Piece ${id}`, scope: `Change ${id}.`, acceptanceChecks: [`${id} works`], dependsOn,
 });
 const reply = (summary: string, block: unknown) => `${summary}\n\n${fence}json\n${JSON.stringify(block)}\n${fence}\n`;

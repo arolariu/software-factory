@@ -14,6 +14,8 @@ import type { RepositoryAccess } from '../repositories/types.js';
 import type { FactoryInstanceStore } from '../settings/module.js';
 import type { RunConnection } from './capabilities.js';
 import { serializeRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
+import { MAX_STORED_DOCUMENT_CHARS } from './constants.js';
+import { fillPlan, upgradeVerdict, type LegacyVerdict, type PublishedPlan } from './legacy-upgrade.js';
 import { restoreLocalHistory } from './local-checkpoint.js';
 import type { RunEffects } from './store/run-effects.js';
 import type {
@@ -39,7 +41,6 @@ import type {
   Finding,
   PieceBlocker,
   PieceState,
-  Plan,
   RevisionRecord,
   RoundRecord,
   RunCostCheckpoint,
@@ -101,8 +102,6 @@ const VALID_RESUME_STATES = new Set<RunState>([
   'ready_for_review',
   'stopping',
 ]);
-const MAX_PLAN_JSON_LENGTH = 40_000;
-const MAX_VERDICT_JSON_LENGTH = 40_000;
 
 function clipUtf16(text: string, maxLength: number): string {
   if (text.length <= maxLength) return text;
@@ -159,7 +158,7 @@ function parseNullableTimestamp(iso: string | null | undefined): number | null |
   return Number.isFinite(value) ? value : 'invalid';
 }
 
-function sanitizePlan(plan: RunBranchSnapshot['revisions'][number]['plan']): Plan {
+function sanitizePlan(plan: PublishedPlan): PublishedPlan {
   return {
     ...(plan.schemaVersion !== undefined && { schemaVersion: plan.schemaVersion }),
     ...(plan.issueNumber !== undefined && { issueNumber: plan.issueNumber }),
@@ -194,7 +193,7 @@ function sanitizePlan(plan: RunBranchSnapshot['revisions'][number]['plan']): Pla
   };
 }
 
-function hydrateVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']>, localHistory: boolean): Verdict {
+function hydrateVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']>, localHistory: boolean): LegacyVerdict {
   const text = localHistory ? (value: string) => value : sanitizeText;
   return {
     ...(verdict.schemaVersion !== undefined && { schemaVersion: verdict.schemaVersion }),
@@ -270,14 +269,14 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
     const revDecidedAt = parseNullableTimestamp(rev.decidedAt);
     if (revCreatedAt === null || revDecidedAt === 'invalid') return null;
     const plan = localHistory ? rev.plan : sanitizePlan(rev.plan);
-    if (JSON.stringify(plan).length > MAX_PLAN_JSON_LENGTH) return null;
+    if (JSON.stringify(plan).length > MAX_STORED_DOCUMENT_CHARS) return null;
     const feedback = rev.decision === 'request_changes'
       ? localHistory ? rev.feedback : sanitizeNullableNonEmpty(rev.feedback, 4_000)
       : null;
     revisions.push({
       runId,
       revision: rev.revision,
-      plan,
+      plan: fillPlan(plan, snapshot.workItem.parentIssueNumber),
       headSha: rev.headSha,
       outsideFiles: rev.outsideFiles,
       decision: rev.decision as RevisionRecord['decision'],
@@ -425,7 +424,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       return null;
     }
     const verdict = round.verdict === null ? null : hydrateVerdict(round.verdict, localHistory);
-    if (verdict !== null && JSON.stringify(verdict).length > MAX_VERDICT_JSON_LENGTH) return null;
+    if (verdict !== null && JSON.stringify(verdict).length > MAX_STORED_DOCUMENT_CHARS) return null;
     reviewRounds.push({
       runId,
       pieceId: round.pieceId,
@@ -434,7 +433,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       reviewerSession: round.reviewerSession,
       state: round.state as RoundRecord['state'],
       counted: round.counted,
-      verdict,
+      verdict: verdict && upgradeVerdict(verdict, { pieceId: round.pieceId, round: round.attempt, headSha: round.headSha }),
       commentId: round.commentId,
       followUpRef: round.followUpRef,
       apiReviewStatus: round.apiReviewStatus as RoundRecord['apiReviewStatus'],

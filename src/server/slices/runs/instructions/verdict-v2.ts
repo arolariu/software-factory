@@ -25,30 +25,9 @@ export type VerdictDocumentProblem =
   | 'VERDICT_CRITERIA_MISMATCH'
   | 'VERDICT_CONSISTENCY_INVALID';
 
-export interface CriterionCheckV2 extends CriterionCheck {
-  index: number;
-  status: 'pass' | 'fail';
-  evidence: string;
-}
-
-export interface FindingV2 extends Finding {
-  severity: 'high' | 'medium' | 'low';
-  criterionIndex?: number;
-  path: string;
-  line?: number;
-  summary: string;
-  suggestion: string;
-}
-
-export interface VerdictV2 extends Verdict {
-  schemaVersion: 2;
-  pieceId: string;
-  round: number;
-  headSha: string;
-  verdict: 'approve' | 'changes_requested';
-  criteriaChecks: CriterionCheckV2[];
-  findings: FindingV2[];
-}
+export type CriterionCheckV2 = CriterionCheck;
+export type FindingV2 = Finding;
+export type VerdictV2 = Verdict;
 
 export interface ExpectedReview {
   pieceId: string;

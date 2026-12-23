@@ -26,6 +26,7 @@ import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
   type WorkItemDrafter, type WorkItemFieldDrafter,
 } from '../../slices/issues/module.js';
+import { planOf } from '../../slices/runs/fake-ports.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));
@@ -151,10 +152,10 @@ it('signs in, connects and syncs through the app', async () => {
   }
 });
 
-const teamRunPlan: Plan = {
+const teamRunPlan: Plan = planOf({
   summary: 'Document startup.',
   pieces: [{ id: 'p1', title: 'Startup docs', scope: 'README', acceptanceChecks: ['Docs build'], dependsOn: [] }],
-};
+});
 
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.

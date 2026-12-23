@@ -1,6 +1,5 @@
 import Value from 'typebox/value';
-import { legacyPlanV1Schema, planDocumentV2Schema } from './instructions/plan-v2.js';
-import { classifyFrontendWorkItem } from './instructions/visual-evidence-policy.js';
+import { planDocumentV2Schema } from './instructions/plan-v2.js';
 import type { PhaseContext } from './phase.js';
 import type { LocalPassKind, PieceRecord, SessionRecord } from './types.js';
 
@@ -11,7 +10,7 @@ export const pieceNotes = {
   reviewChangedCode: 'The last review also changed code.',
   noChanges: 'Copilot made no changes',
   instructionTooLarge: 'Piece instructions exceed the comment limit.',
-  incompatiblePlan: 'This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.',
+  incompatiblePlan: "This run's approved plan can't be read. Stop this run and start a new run to replan.",
 } as const;
 
 /** Stable dependency order, breaking ties by ordinal even for a malformed cyclic plan. */
@@ -53,27 +52,7 @@ export function pieceInstructionContext(
     dependsOn: item.dependsOn,
   }));
 
-  if (Value.Check(planDocumentV2Schema, plan)) {
-    const approved = plan.pieces.find(({ id }) => id === piece.pieceId);
-    if (!approved) return null;
-    return {
-      piece: {
-        id: approved.id,
-        title: approved.title,
-        scope: approved.scope,
-        targetPaths: approved.targetPaths,
-        acceptanceChecks: approved.acceptanceChecks,
-        verification: approved.verification,
-        dependsOn: approved.dependsOn,
-        visualEvidenceRequired: supportsVisualEvidence && approved.visualEvidenceRequired,
-      },
-      planContext: { summary: plan.summary, goal: plan.goal, nonGoals: plan.nonGoals, constraints: plan.constraints },
-      piecePosition,
-      pieceProgress,
-    };
-  }
-
-  if (!Value.Check(legacyPlanV1Schema, plan)) return null;
+  if (!Value.Check(planDocumentV2Schema, plan)) return null;
   const approved = plan.pieces.find(({ id }) => id === piece.pieceId);
   if (!approved) return null;
   return {
@@ -81,15 +60,13 @@ export function pieceInstructionContext(
       id: approved.id,
       title: approved.title,
       scope: approved.scope,
+      targetPaths: approved.targetPaths,
       acceptanceChecks: approved.acceptanceChecks,
+      verification: approved.verification,
       dependsOn: approved.dependsOn,
-      visualEvidenceRequired: supportsVisualEvidence && classifyFrontendWorkItem({
-        labels: [],
-        title: approved.title,
-        body: approved.scope,
-      }).isFrontendRelated,
+      visualEvidenceRequired: supportsVisualEvidence && approved.visualEvidenceRequired,
     },
-    planContext: { summary: plan.summary },
+    planContext: { summary: plan.summary, goal: plan.goal, nonGoals: plan.nonGoals, constraints: plan.constraints },
     piecePosition,
     pieceProgress,
   };

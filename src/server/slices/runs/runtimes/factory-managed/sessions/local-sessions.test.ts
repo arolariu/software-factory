@@ -27,6 +27,7 @@ import {
   type LocalSdkSessionConfig,
   type LocalTurnLaunch,
 } from './supervisor.js';
+import { planOf } from '../../../fake-ports.js';
 
 const databases: SQLite.Database[] = [];
 const tempDirs: string[] = [];
@@ -111,7 +112,7 @@ function seedTurn(
 ): LocalTurnLaunch {
   const runId = options.runId ?? store.createRun(newRun(issue));
   if (options.pieceId && !store.pieces(runId).some((p) => p.pieceId === options.pieceId)) {
-    store.createPieces(runId, {
+    store.createPieces(runId, planOf({
       summary: 'Test plan',
       pieces: [
         {
@@ -122,7 +123,7 @@ function seedTurn(
           dependsOn: [],
         },
       ],
-    });
+    }));
   }
   const session = store.addSession({
     runId,
@@ -2318,12 +2319,12 @@ describe('createLocalSessionSupervisor', () => {
       role: 'implementer',
       pieceId: 'p1',
     });
-    store.appendRevision(tAsk.runId, {
+    store.appendRevision(tAsk.runId, planOf({
       summary: 'Approved summary for fallback toolContext',
       pieces: [
         { id: 'p1', title: 'Piece', scope: 'scope', acceptanceChecks: ['passes'], dependsOn: [] },
       ],
-    });
+    }));
     store.decideRevision(tAsk.runId, 1, 'approve', null);
     supervisor.enqueue({ ...tAsk, prepareRetry });
     await waitFor(() => handles.length === 3 && handles[2]!.sendPrompt !== null);
@@ -2691,10 +2692,10 @@ describe('createLocalSessionSupervisor', () => {
 
     // 2. Implementer turn on the SAME run records 5 findings, hits a transient retry, then records 3 more -> 20 total;
     //    the 21st finding is capped atomically at run scope!
-    store.createPieces(tPlan.runId, {
+    store.createPieces(tPlan.runId, planOf({
       summary: 'Test plan',
       pieces: [{ id: 'p1', title: 'P1', scope: 'scope', acceptanceChecks: ['ok'], dependsOn: [] }],
-    });
+    }));
     const implSession = store.addSession({
       runId: tPlan.runId,
       pieceId: 'p1',

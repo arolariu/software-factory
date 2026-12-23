@@ -13,7 +13,8 @@ import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.js';
 import { reviewPath } from '../../github-managed/documents.js';
-import { pieceNotes } from '../../../piece-context.js';
+import { upgradeStoredRuns, type LegacyPlan } from '../../../legacy-upgrade.js';
+import { pieceInstructionContext, pieceNotes } from '../../../piece-context.js';
 import type { PhaseContext } from '../../../phase.js';
 import { runLimits, type Plan, type PullFile, type PullInfo, type RunPorts } from '../../../types.js';
 import { commitSubject, workspaceRetentionMs, type LocalPhaseContext } from '../context.js';
@@ -73,19 +74,6 @@ const twoPiecePlanV2: PlanV2 = {
 const singlePiecePlanV2: PlanV2 = {
   ...twoPiecePlanV2,
   pieces: [twoPiecePlanV2.pieces[0]!],
-};
-
-const legacyPlanV1: Plan = {
-  summary: 'Legacy summary for CSV streaming.',
-  pieces: [
-    {
-      id: 'stream-rows',
-      title: 'Stream rows from the CSV parser',
-      scope: 'Yield rows incrementally instead of buffering the entire file.',
-      acceptanceChecks: ['100,000-row imports keep memory flat'],
-      dependsOn: [],
-    },
-  ],
 };
 
 const reviewMarkdown = (verdict: VerdictV2) => [
@@ -547,17 +535,30 @@ describe('factoryPieces — pending -> implement_piece', () => {
     expect(f.mockSup.launched[0]!.prompt).toContain('Use async generators.');
   });
 
-  it('supports legacy Plan V1 approved plans', async () => {
-    const f = fixture({ plan: legacyPlanV1 });
+  it('implements a piece of a v1 plan only once the plan is upgraded, without limiting its paths', async () => {
+    const f = fixture();
+    const legacyPlan: LegacyPlan = {
+      summary: 'Legacy summary for CSV streaming.',
+      pieces: [{
+        id: 'stream-rows', title: 'Stream rows from the CSV parser', scope: 'Yield rows instead of buffering the file.',
+        acceptanceChecks: ['100,000-row imports keep memory flat'], dependsOn: [],
+      }],
+    };
+    f.db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ?').run(JSON.stringify(legacyPlan), f.run.id);
+    expect(pieceInstructionContext(f.ctx(), f.piece())).toBeNull();
+
+    expect(upgradeStoredRuns(f.store, () => f.clock.now)).toEqual({ plans: 1, verdicts: 0, resumed: 0 });
     await f.tick();
     expect(f.piece().state).toBe('implementing');
     expect(f.mockSup.launched).toHaveLength(1);
     expect(f.mockSup.launched[0]!.passKind).toBe('implement_piece');
+    expect(f.mockSup.launched[0]!.prompt).toMatch(/"targetPaths": \[\s*"\*\*"\s*\]/);
+    expect(f.mockSup.launched[0]!.prompt).not.toContain('--target-paths');
   });
 
   it('holds PLAN_INCOMPATIBLE when approved plan schema is invalid', async () => {
     const f = fixture();
-    // Corrupt the approved plan JSON in DB so neither V2 nor legacy V1 schema matches.
+    // Corrupt the approved plan JSON in DB so it does not match the schema.
     f.db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ?')
       .run(JSON.stringify({ summary: '', pieces: [] }), f.run.id);
 

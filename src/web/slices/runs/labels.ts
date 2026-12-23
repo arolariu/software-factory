@@ -89,7 +89,7 @@ const REASONS = new Map(
       'Copilot is waiting for input on the conflict-resolution task. Continue on GitHub.',
     PULL_HEAD_INVALID: 'The recorded pull-request head is invalid. Check the pull request on GitHub.',
     PLAN_INCOMPATIBLE:
-      'This run was approved with an incompatible legacy plan schema. Stop this run and start a new run to replan.',
+      "This run's approved plan can't be read. Stop this run and start a new run to replan.",
     VISUAL_EVIDENCE_INVALID: 'Frontend pull request needs before and after screenshots.',
     GIT_UNAVAILABLE: 'Git (2.38 or newer) is not available on the factory host.',
     LOCAL_SESSION_TIMEOUT: 'The local Copilot SDK session timed out.',

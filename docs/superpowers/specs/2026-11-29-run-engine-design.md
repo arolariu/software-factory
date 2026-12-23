@@ -22,8 +22,11 @@ command interface and an `abandoned` effect state. Those are not current wire va
 `filing` and `waiting_for_merge` remain representable for compatibility. Today's
 approved, single-PR issue runs enter `working` directly without filing sub-issues.
 The [shared piece context](../../../src/server/slices/runs/piece-context.ts)
-can read supported older approved plans on both runtimes. New plans must
-use the current schema.
+runs only plans in the current schema, on both runtimes. The
+[legacy upgrade](../../../src/server/slices/runs/legacy-upgrade.ts) rewrites
+older plans and verdicts at startup, before any run advances. It keeps the
+approval, its dates and the run's state, adds no path limits and records no
+check results. If an approved plan still can't be read, the run needs attention.
 
 ## Plan and review documents
 

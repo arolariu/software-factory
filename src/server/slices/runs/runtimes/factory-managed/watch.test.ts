@@ -5,7 +5,7 @@ import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-he
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type RunPatch } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
-import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
 import type { Plan, PullInfo, RunPorts, RunState } from '../../types.js';
 import {
@@ -26,10 +26,10 @@ afterEach(() => {
   for (const db of databases.splice(0)) db.close();
 });
 
-const plan: Plan = {
+const plan: Plan = planOf({
   summary: 'Stream rows, then page them.',
   pieces: [{ id: 'p1', title: 'Stream rows', scope: 'Yield rows one at a time.', acceptanceChecks: ['Memory stays flat'], dependsOn: [] }],
-};
+});
 
 const forbiddenCall = (name: string) => () => {
   throw new Error(`FORBIDDEN_GITHUB_CODING_AGENT_CALL: ${name}`);
