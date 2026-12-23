@@ -37,7 +37,6 @@ export {
   type HttpReply,
   type HttpTransport,
   type ListingReason,
-  type ListRemoteToolsOptions,
 } from './listing.js';
 export {
   createMcpServerStore,
@@ -59,7 +58,7 @@ export function listingProblem(reason: ListingReason): ApiFailure {
 }
 
 /** Configuration dependencies for {@link createMcpServersModule}. */
-export interface McpServersModuleOptions {
+interface McpServersModuleOptions {
   /** Open SQLite database backing `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, and `mcp_tool_listings`. */
   readonly db: SQLite.Database;
   /** Encrypted credential vault storing write-only MCP secret values. */
@@ -77,7 +76,7 @@ export interface McpServersModuleOptions {
 }
 
 /** Public cross-slice domain module surface produced by {@link createMcpServersModule}. */
-export interface McpServersModule {
+interface McpServersModule {
   /** Versioned MCP server, secret, and tool-listing persistence store. */
   readonly servers: McpServerStore;
   /** Discovers remote MCP tools over the SSRF-guarded transport and records the listing unless the target moved. */
