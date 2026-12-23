@@ -673,7 +673,7 @@
   <main id="workspace" tabindex="-1" bind:this={main}>
     <ShellBanners {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />
-    {#if loadingView}<div class="loading"><div class="sheet" role="status">Loading view…</div></div>{/if}
+    <div class="loading" aria-live="polite">{#if loadingView}<div class="sheet">Loading view…</div>{/if}</div>
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
@@ -726,6 +726,7 @@
     position: absolute; inset-inline: 0; margin-inline: auto; inline-size: max-content; padding: var(--space-2) var(--space-4);
     box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
   }
+  /* Pages stack in here, so nothing on one can cover the phone menu. */
   main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
   main:focus { outline: none; }
   main > .notice { margin-block-end: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); }

@@ -78,12 +78,13 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
 test('shows the loading message below the header, and still in view once the header scrolls away', async ({ page }) => {
   await page.goto('/information');
   await expect(page.getByRole('heading', { level: 1, name: 'Information', exact: true })).toBeVisible();
+  // Screen readers announce text added to a live region they already know, not a region that arrives with its text.
+  await page.locator('[aria-live]').evaluateAll((regions) => regions.forEach((region) => region.setAttribute('data-known', '')));
   const showNextPage = await holdNextPage(page);
   await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Insights', exact: true }).click();
-  const message = page.getByRole('status').filter({ hasText: 'Loading view…' });
+  const message = page.getByText('Loading view…');
   await expect(message).toBeVisible();
-  // A busy live region may never be announced, because this one is removed while still busy.
-  await expect(message).not.toHaveAttribute('aria-busy');
+  await expect(page.locator('[aria-live=polite][data-known]:not([aria-busy])').filter({ has: message })).toBeAttached();
   const header = (await page.getByRole('banner').boundingBox())!;
   expect((await message.boundingBox())!.y).toBeGreaterThanOrEqual(header.y + header.height);
   await page.evaluate(() => scrollTo(0, 600));
