@@ -511,7 +511,7 @@ it.each(['owned', 'mirrored'] as const)('hydrates a snapshot shortened to fit it
   const stored = store.revisions('run-remote-1').at(-1)!.plan;
   expect(stored).toMatchObject(shortened);
   expect(stored).toMatchObject({ schemaVersion: 2, issueNumber: 42, constraints: [], nonGoals: ['Anything outside the approved pieces.'] });
-  expect(stored.pieces[0]!.targetPaths).toEqual(['**']);
+  expect(stored.pieces[0]).toMatchObject({ targetPaths: [], verification: shortened.pieces[0]!.acceptanceChecks });
   expect(store.rounds('run-remote-1', 'p1')[0]!.verdict).toEqual({ ...verdict, criteriaChecks: [] });
 });
 

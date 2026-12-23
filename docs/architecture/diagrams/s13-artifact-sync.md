@@ -88,7 +88,9 @@ hydration even when the next poll reports an unchanged head.
 Snapshots can hold plans and verdicts from an older version, or ones that
 another installation shortened to fit the size limit. Hydration
 [fills the missing fields](../../../src/server/slices/runs/legacy-upgrade.ts)
-instead of rejecting the snapshot, so neither puts a branch on hold. Startup
+instead of rejecting the snapshot, so neither puts a branch on hold. A
+shortened v2 plan can be shown but not run: after a takeover its run stops at
+`PLAN_INCOMPATIBLE`, because the approved constraints are missing. Startup
 upgrades stored records in the same way, and the backfill then publishes each
 changed run once. It still omits the text that `legacy_free_text_redacted` hides.
 Classic Git history files never change; older records are upgraded when read.

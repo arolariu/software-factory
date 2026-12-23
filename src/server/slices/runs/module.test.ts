@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
+import Value from 'typebox/value';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
-import type { StartRunDto } from '../../../shared/slices/runs/schemas.js';
-import { parseRunBranchSnapshot, parseWorkItemBranchMetadata } from '../../../shared/slices/artifacts/branch-metadata.js';
+import { RunDetailResponse, type StartRunDto } from '../../../shared/slices/runs/schemas.js';
+import { parseRunBranchSnapshot, parseWorkItemBranchMetadata, RUN_SNAPSHOT_MAX_BYTES } from '../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createFactoryInstanceStore } from '../settings/instance.js';
 import type { TeamRunSettings } from '../settings/types.js';
@@ -28,6 +29,7 @@ import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions
 import type { GitWorkspacePort } from './runtimes/factory-managed/workspace/workspace.js';
 import { marker } from './instructions/shared-instructions.js';
 import { createRuns } from './module.js';
+import { compactRunBranchSnapshot } from './snapshot-codec.js';
 import { RunAccessLost, type LocalRunAccessPorts, type Plan } from './types.js';
 
 const databases: SQLite.Database[] = [];
@@ -1233,6 +1235,99 @@ it('upgrades old runs before it returns, and publishes them without text hidden 
     expect(snapshot.revisions.map((rev) => rev.plan.schemaVersion)).toEqual([2, 2]);
     expect(bytes.toString()).not.toContain('PRIVATE');
   }
+});
+
+// A GitHub-managed run from another device, taken over here after its snapshot was shortened to fit the size limit.
+function takenOverRun(stored: object) {
+  const world = syncFixture();
+  const { db, store, ports, runs } = world;
+  const pull = ports.copilot.openPull({ closes: 42, files: {
+    'docs/plans/issue-42/plan.md': planMarkdown, 'docs/plans/issue-42/adr.md': adrMarkdown,
+  } });
+  ports.copilot.task(pull.taskId, 'completed');
+  const { url, headSha } = ports.state.pulls[0]!;
+
+  const origin = syncFixture();
+  const { id } = seedRun(origin.db, origin.store, { workMode: 'github_managed', ownerDeviceId: 'device-b' });
+  origin.store.setPull(id, { number: pull.pullNumber, url, headSha });
+  origin.store.appendRevision(id, plan, { headSha, outsideFiles: 0 });
+  origin.store.decideRevision(id, 1, 'approve', null);
+  origin.store.createPieces(id, plan);
+  origin.store.transition(id, ['planning'], 'working');
+  origin.store.addSession({
+    runId: id, pieceId: null, role: 'planner', workMode: 'github_managed', model: 'gpt-5', reasoningEffort: null,
+    sessionId: pull.taskId, headSha: null, pendingTurnId: null,
+  });
+  origin.store.updateSession(origin.store.sessions(id)[0]!.id, { active: false });
+  const effects = createRunEffects(origin.db, () => origin.clock.now);
+  const approval = effects.reserve({ runId: id, pieceId: null, kind: 'post_comment', subject: 'comment:decision:1', generation: 1 });
+  effects.begin(approval.id);
+  effects.confirm(approval.id, 'comment-1');
+  origin.db.prepare('UPDATE run_plan_revisions SET plan_json=? WHERE run_id=?').run(JSON.stringify(stored), id);
+
+  const { snapshot: full } = origin.runs.serializeRunForBranch(id)!;
+  // Enough old sessions to put the snapshot just over its limit, so that only its plan has to be shortened.
+  const filled = (count: number) => ({
+    ...full, activity: [],
+    sessions: [...full.sessions, ...Array.from({ length: count }, (_, i) => ({
+      ...full.sessions[0]!, id: `filler-${100 + i}`, sessionUrl: `https://github.com/${'x'.repeat(1_000)}`,
+    }))],
+  });
+  const size = (count: number) => JSON.stringify(filled(count), null, 2).length;
+  const count = Math.ceil((RUN_SNAPSHOT_MAX_BYTES - size(0)) / (size(2) - size(1)));
+  const { snapshot } = compactRunBranchSnapshot(filled(count), { repositoryId: '7', runId: id });
+  const published = snapshot.revisions[0]!.plan;
+  expect(published.summary.length).toBeLessThan((stored as { summary: string }).summary.length);
+  expect(published.pieces[0]!.acceptanceChecks).toEqual(plan.pieces[0]!.acceptanceChecks);
+
+  expect(runs.hydrateRunSnapshot({ snapshot, blobSha: 'c'.repeat(40), connection, requesterId: 'alice' })).toBe('inserted');
+  store.claimTakeover(id, {
+    ownerDeviceId: 'instance-device-1', ownerDeviceName: 'Alex-Workstation', expectedEpoch: 1, ownershipEpoch: 2,
+    snapshotVersion: snapshot.snapshotVersion + 1, copilotAccountId: 'copilot', connectionGeneration: 1,
+    remoteBlobSha: 'd'.repeat(40), intent: 'resume',
+  });
+  return { ...world, db, id, tasks: ports.state.tasks.length };
+}
+
+it('stops a taken-over run whose approved v2 plan was shortened, now and after a restart, and still shows its plan', async () => {
+  const { runs, start, store, ports, clock, id, tasks } = takenOverRun({ ...plan, summary: 'S'.repeat(3_900), pieces: plan.pieces.map((piece) =>
+    ({ ...piece, scope: 'O'.repeat(1_900) })) });
+  const sessions = store.sessions(id).length;
+  const stopped = () => {
+    expect(store.run(id)).toMatchObject({ syncMode: 'owned', state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
+    expect(ports.state.comments).toEqual([]);
+    expect(ports.state.tasks).toHaveLength(tasks);
+    expect(store.sessions(id)).toHaveLength(sessions);
+  };
+  await runs.runNext();
+  stopped();
+  const stored = store.revisions(id);
+
+  clock.now += 60_000;
+  const restarted = start();
+  restarted.recoverInterrupted();
+  await restarted.runNext();
+  stopped();
+  expect(store.revisions(id)).toEqual(stored);
+
+  const detail = await restarted.port.detail(alice, id);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
+  expect(detail).toMatchObject({
+    attention: { code: 'PLAN_INCOMPATIBLE' },
+    plan: { revision: 1, decision: 'approve', pieces: plan.pieces.map(({ id: pieceId, title, acceptanceChecks }) => ({ id: pieceId, title, acceptanceChecks })) },
+  });
+});
+
+it('continues a taken-over run whose v1 plan was only clipped, as it did before v1 plans were upgraded', async () => {
+  const { runs, store, ports, id } = takenOverRun({
+    summary: 'S'.repeat(3_900),
+    pieces: plan.pieces.map(({ id: pieceId, title, acceptanceChecks, dependsOn }) =>
+      ({ id: pieceId, title, scope: 'O'.repeat(1_900), acceptanceChecks, dependsOn })),
+  });
+  await runs.runNext();
+  expect(store.run(id)).toMatchObject({ state: 'working', attentionCode: null });
+  expect(store.pieces(id)[0]!.state).toBe('implementing');
+  expect(ports.state.comments).toHaveLength(1);
 });
 
 it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced or mirrored runs', () => {

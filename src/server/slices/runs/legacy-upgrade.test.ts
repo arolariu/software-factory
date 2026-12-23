@@ -64,17 +64,30 @@ describe('upgradePlan', () => {
 });
 
 describe('fillPlan', () => {
-  it('fills only what a shortened plan omits', () => {
+  it('fills only what a shortened v2 plan omits, and never makes it executable', () => {
     const { goal: _goal, risks: _risks, ...rest } = planV2Example(7);
     const { targetPaths: _paths, ...piece } = rest.pieces[0]!;
     const filled = fillPlan({ ...rest, summary: '', pieces: [{ ...piece, acceptanceChecks: [] }] }, 42);
     expect(filled).toEqual({
       ...rest, issueNumber: 42, summary: '', goal: '',
       risks: [{ risk: 'The original plan did not record risks.', mitigation: 'Check each piece against its acceptance checks.' }],
-      pieces: [{ ...piece, acceptanceChecks: [], targetPaths: ['**'] }],
+      pieces: [{ ...piece, acceptanceChecks: [], targetPaths: [] }],
     });
     expect(fillPlan(filled, 42)).toEqual(filled);
     expect(upgradePlan(filled, 42)).toBeNull();
+
+    // Even if every acceptance check was kept.
+    const { targetPaths: _targets, verification: _steps, ...kept } = rest.pieces[0]!;
+    const withChecks = fillPlan({ ...rest, pieces: [kept] }, 42);
+    expect(withChecks.pieces[0]).toMatchObject({ targetPaths: [], verification: kept.acceptanceChecks });
+    expect(upgradePlan(withChecks, 42)).toBeNull();
+  });
+
+  it('keeps a shortened v1 plan executable only while it has acceptance checks', () => {
+    const clipped = { ...v1Plan, pieces: v1Plan.pieces.map((piece) => ({ ...piece, scope: piece.scope.slice(0, 10) })) };
+    expect(fillPlan(clipped, 42)).toEqual(upgradePlan(clipped, 42));
+    const unchecked = { ...v1Plan, pieces: v1Plan.pieces.map((piece) => ({ ...piece, acceptanceChecks: [] })) };
+    expect(upgradePlan(fillPlan(unchecked, 42), 42)).toBeNull();
   });
 
   it('keeps a plan as it is when the filled version would be too large to store', () => {

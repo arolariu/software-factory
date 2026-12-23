@@ -39,8 +39,11 @@ export type LegacyVerdict = Pick<Verdict, 'verdict' | 'findings'> & Partial<Verd
 
 const fits = (value: unknown) => JSON.stringify(value).length <= MAX_STORED_DOCUMENT_CHARS;
 
-/** Adds only the v2 fields a plan lacks. The values restrict nothing and claim nothing about the original plan. */
+/** Adds only the v2 fields a plan lacks, without claiming the original plan recorded them. */
 function withMissingFields(plan: PublishedPlan, issueNumber: number): PlanV2 {
+  // A shortened v2 plan lost paths and constraints the owner approved. An empty list fails the strict schema on purpose,
+  // so its run stops at PLAN_INCOMPATIBLE. A v1 plan never had them, so any path is allowed.
+  const targetPaths = plan.schemaVersion === 2 ? [] : ['**'];
   return {
     // Cutting an emoji in half would leave a lone surrogate.
     goal: plan.summary.slice(0, planV2Limits.maxGoalChars).replace(/[\uD800-\uDBFF]$/, ''),
@@ -54,7 +57,7 @@ function withMissingFields(plan: PublishedPlan, issueNumber: number): PlanV2 {
     schemaVersion: 2,
     issueNumber,
     pieces: plan.pieces.map((piece) => ({
-      targetPaths: ['**'],
+      targetPaths,
       verification: piece.acceptanceChecks.slice(0, planV2Limits.maxVerificationSteps),
       visualEvidenceRequired: classifyFrontendWorkItem({
         labels: [],
@@ -75,8 +78,8 @@ export function upgradePlan(plan: unknown, issueNumber: number): PlanV2 | null {
 }
 
 /**
- * Reads any plan another device or Classic Git history can hold. A shortened plan gets the fields it lacks and stays
- * readable, but running a piece still needs a strict plan. A plan too large to fill stays as it is.
+ * Reads any plan another device or Classic Git history can hold. A shortened v2 plan gets the fields it lacks, so it can
+ * be shown but never run. A plan too large to fill stays as it is.
  */
 export function fillPlan(plan: PublishedPlan, issueNumber: number): Plan {
   const upgraded = upgradePlan(plan, issueNumber);
