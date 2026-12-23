@@ -35,7 +35,7 @@ export const pluginLimits = {
 } as const;
 
 /** Normalized file entry ready for persistence in `plugin_files`. */
-export interface StoredPluginFile {
+interface StoredPluginFile {
   path: string;
   mode: PluginFileMode;
   encoding: FileEncoding;
@@ -44,7 +44,7 @@ export interface StoredPluginFile {
 }
 
 /** Literal MCP secret extracted from `mcp.json` or `plugin.json` and moved to `CredentialVault`. */
-export interface StrippedSecret {
+interface StrippedSecret {
   server: string;
   kind: 'env' | 'header';
   key: string;
