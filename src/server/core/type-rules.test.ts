@@ -193,6 +193,14 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
       })).toEqual([]);
     });
 
+    it('does not take the local name of a renamed dynamic import for the export with that name', () => {
+      const schema = (name: string) => `export const ${name} = { a: '' };\nexport type ${name} = typeof ${name};\n`;
+      expect(summarize(scan({
+        'src/server/a.ts': `${schema('Thing')}${schema('Other')}`,
+        'src/server/b.ts': "export async function b() {\n  const { Thing: Other } = await import('./a.js');\n  return Other;\n}\n",
+      }))).toEqual(['unused-export: Other']);
+    });
+
     it('reports a type that is only imported or named inside a comment', () => {
       const a = 'export type Held = string;\nexport const a: Held = "";\nexport const url = "";\n';
       expect(summarize(scan({

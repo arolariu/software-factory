@@ -186,7 +186,8 @@ function findUsedTypes(project: Project): ReadonlySet<ts.Symbol> {
       if (!ts.isIdentifier(node) || ts.isImportSpecifier(node.parent) || ts.isExportSpecifier(node.parent)) return;
       if (!typeNames.has(node.text) && !importedNames.has(node.text)) return;
       // In `const { Thing } = await import('./a.js')` the name declares a local variable; its export is the property.
-      const found = ts.isBindingElement(node.parent) && node.parent.name === node
+      // In `{ Thing: Local }` the export is `Thing`, which is visited on its own.
+      const found = ts.isBindingElement(node.parent) && node.parent.name === node && !node.parent.propertyName
         ? checker.getTypeAtLocation(node.parent.parent).getProperty(node.text)
         : checker.getSymbolAtLocation(node);
       const type = found && types.get(resolveAlias(checker, found));
@@ -466,6 +467,11 @@ function exceptionProblem({ files, reason }: TypeRuleException, violation: TypeV
  *
  * Limits:
  * - A type imported from a `.svelte` file is `any` here, and types exported by a Svelte module script are outside every rule.
+ * - Tests and Svelte files are read as text. There, a destructured dynamic import counts as use only when written as
+ *   `{ Thing } = await import('./a.js')`, without a type annotation or parentheses around the `await`.
+ * - Comments in those files are found without recognizing regex literals. One that contains `/*` can hide the imports
+ *   after it, so a used type is reported as unused. One that contains a backtick can keep a commented import,
+ *   so an unused type passes.
  * - `unchecked-json` does not see `JSON['parse']`, a destructured `parse`, or a cast in a later statement.
  * - Two reads in one function have the same subject and file, so replacing an accepted read with a new one is not noticed.
  */

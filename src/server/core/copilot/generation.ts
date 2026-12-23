@@ -55,6 +55,6 @@ export interface MarkdownGeneratorOptions {
   token(requester: Requester): Promise<string>;
   /** Optional SDK runtime factory override for tests. */
   create?: RuntimeFactory<GenerationClient> | undefined;
-  /** Optional generation deadline in milliseconds (default `65_000`). */
+  /** Optional generation deadline in milliseconds. Each generator sets its own default. */
   timeoutMs?: number | undefined;
 }

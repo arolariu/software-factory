@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { agentStatus, pieceStatus, reasonStatus, runStatus } from './status-families.js';
 
-// Every value the API sends today, copied from src/shared/api/schemas.ts.
+// Values the API sends, copied from src/shared/slices/runs/constants.ts.
 const runStates = ['planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'ready_for_review', 'completed',
   'needs_attention', 'needs_auth', 'needs_recovery', 'stopping', 'rejected', 'stopped', 'failed'];
 const pieceStates = ['pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising', 'ready', 'merged', 'closed', 'failed',
