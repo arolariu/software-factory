@@ -91,15 +91,5 @@
     "src/server/slices/runs/store/telemetry-costs-queries.ts#insightsMaterials": ["src/server/slices/runs/store/telemetry-costs-queries.ts"],
     "src/server/slices/settings/authorization.ts#data": ["src/server/slices/settings/authorization.ts"],
     "src/shared/slices/artifacts/branch-metadata.ts#parseBranchMetadataSchemaArtifact": ["src/shared/slices/artifacts/branch-metadata.ts"]
-  },
-  "unused-export": {
-    "BundleFileEntry": ["src/web/slices/skills/infographic.ts"],
-    "PlaybookCallout": ["src/web/slices/skills/infographic.ts"],
-    "SelectedFile": ["src/web/slices/skills/api.ts"],
-    "SkillRoutesOptions": ["src/server/slices/skills/routes.ts"],
-    "SkillsModule": ["src/server/slices/skills/module.ts"],
-    "SkillsModuleOptions": ["src/server/slices/skills/module.ts"],
-    "StoreSummary": ["src/web/slices/skills/infographic.ts"],
-    "StoredFile": ["src/server/slices/skills/format.ts"]
   }
 }

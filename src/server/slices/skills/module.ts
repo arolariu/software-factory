@@ -22,7 +22,6 @@ export {
   skillNamePattern,
   type ParsedSkill,
   type SkillFileInput,
-  type StoredFile,
 } from './format.js';
 export {
   buildSkillGenerationPrompt,
@@ -36,7 +35,7 @@ export {
 } from './store.js';
 
 /** Configuration dependencies for {@link createSkillsModule}. */
-export interface SkillsModuleOptions {
+interface SkillsModuleOptions {
   /** Open SQLite database backing `skills`, `skill_versions`, and `skill_files`. */
   readonly db: SQLite.Database;
   /** Owner authorization check invoked before reads and writes. */
@@ -56,7 +55,7 @@ export interface SkillsModuleOptions {
 }
 
 /** Public cross-slice domain module surface produced by {@link createSkillsModule}. */
-export interface SkillsModule {
+interface SkillsModule {
   readonly skills: SkillStore;
   readonly generate: MarkdownGenerator | undefined;
 }

@@ -22,7 +22,7 @@ import {
 export type SkillFileInput = { path: string; text: string } | { path: string; base64: string };
 
 /** Validated file entry ready for persistence in `skill_files`. */
-export interface StoredFile {
+interface StoredFile {
   path: string;
   encoding: FileEncoding;
   bytes: Uint8Array;

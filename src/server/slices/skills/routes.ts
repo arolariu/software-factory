@@ -34,7 +34,7 @@ const toSkillListOptions = ({ archived, cursor, limit }: SkillListQuery) => ({
 });
 
 /** Route registration options for {@link registerSkillRoutes}. */
-export interface SkillRoutesOptions {
+interface SkillRoutesOptions {
   /** Skill store backing `/api/settings/skills*`. */
   readonly skills: SkillStore;
   /** Unified session and Origin/CSRF request guards. */
