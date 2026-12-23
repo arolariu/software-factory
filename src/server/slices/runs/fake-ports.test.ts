@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { createFakePorts, fakeBaseMainSha, type FakePull } from './fake-ports.js';
 import type { AgentTask } from './types.js';
@@ -78,22 +79,12 @@ it('reads current issue labels and pull body and labels without exposing mutable
   expect(await github.pull(61)).toMatchObject({ body: 'Updated evidence', labels: ['accessibility'] });
 });
 
-it('refuses calls on records it does not have and starts each session ID once', async () => {
-  const { github, sessions, calls } = createFakePorts();
+it('refuses and records calls on records it does not have', async () => {
+  const { github, calls } = createFakePorts();
   await expect(github.createComment(61, 'Hello')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(github.pullFiles(61)).rejects.toMatchObject({ code: 'NOT_FOUND' });
   await expect(github.approveWorkflowRun('901')).rejects.toMatchObject({ code: 'NOT_FOUND' });
-  await expect(sessions.send({ sessionId: 'session-1', prompt: 'Hello', turnId: 'turn-1' })).rejects.toMatchObject({ code: 'NOT_FOUND' });
-  await expect(sessions.readTurn({ sessionId: 'session-1', turnId: 'turn-1' })).resolves.toEqual({ status: 'missing' });
-
-  const start = { sessionId: 'session-1', branch: 'main', model: 'gpt-5', reasoningEffort: null, prompt: 'Plan.', turnId: 'turn-1' };
-  await expect(sessions.start(start)).resolves.toEqual({ sessionUrl: 'https://github.com/copilot/tasks/session-1' });
-  await expect(sessions.start(start)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
-  await expect(sessions.readTurn({ sessionId: 'session-1', turnId: 'turn-1' })).resolves.toEqual({ status: 'pending', activity: [] });
-  expect(calls).toEqual([
-    'github.createComment', 'github.pullFiles', 'github.approveWorkflowRun', 'sessions.send', 'sessions.readTurn',
-    'sessions.start', 'sessions.start', 'sessions.readTurn',
-  ]);
+  expect(calls).toEqual(['github.createComment', 'github.pullFiles', 'github.approveWorkflowRun']);
 });
 
 it('finds a comment by its marker among the comments posted since a time', async () => {
@@ -148,22 +139,18 @@ it('schedules one native Copilot review per pull head and observes its completio
   ]);
 });
 
-it("holds a hung call until the call's signal, or else the state's signal, aborts", async () => {
-  const { github, sessions, state, fault } = createFakePorts();
-  fault('sessions.readTurn', 'hang');
+it("holds a hung call until the state's signal aborts", async () => {
+  const { github, state, fault } = createFakePorts();
   fault('github.issue', 'hang');
   fault('github.issue', 'hang');
-  const call = new AbortController();
   const worker = new AbortController();
-  const read = sessions.readTurn({ sessionId: 'session-1', turnId: 'turn-1' }, call.signal);
   const unbounded = github.issue(42);
   state.signal = worker.signal;
   const bounded = github.issue(42);
   let settled = false;
   void Promise.race([unbounded, bounded]).catch(() => undefined).finally(() => { settled = true; });
 
-  call.abort();
-  await expect(read).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await setImmediate();
   expect(settled).toBe(false);
   worker.abort();
   await expect(bounded).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });

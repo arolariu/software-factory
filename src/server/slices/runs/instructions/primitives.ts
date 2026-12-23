@@ -115,12 +115,6 @@ export function trailingJsonBlock(text: string): { before: string; json: string;
   };
 }
 
-/** The block opens at the last top-level ```json fence, which must be closed. */
-export function lastJsonBlock(text: string): { before: string; json: string } | null {
-  const block = trailingJsonBlock(text);
-  return block ? { before: block.before, json: block.json } : null;
-}
-
 interface TopLevelJsonFence {
   openStart: number;
   contentStart: number;

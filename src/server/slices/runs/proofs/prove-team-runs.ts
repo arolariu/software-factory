@@ -4,48 +4,29 @@ import { createInterface } from 'node:readline/promises';
 import { setTimeout as wait } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import Type from 'typebox';
-import { ApiFailure } from '../../../core/http/problems.js';
 import { authorizeCopilotCheck } from '../../identity/copilot-access.js';
 import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
-import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from '../../../core/copilot/runtime.js';
 import { createGitHubDeviceFlow, githubDeviceApproval } from '../../identity/device-flow.js';
 import { createAgentTasks } from '../github/agent-tasks.js';
 import { createGitHubPort } from '../github/github-port.js';
 import { createGitHubRest, payload, type GitHubRest } from '../../../core/provider/github-rest.js';
-import { pickReviewer } from '../models.js';
 import type { GitHubPort } from '../types.js';
-import { proofs, type CloudEvent, type ProofContext, type ProofReceipt, type TaskArtifact } from './proof-steps.js';
+import { proofs, type ProofContext, type ProofReceipt } from './proof-steps.js';
 
-type Deny = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
-export interface SessionToolsClient {
-  getAuthStatus(): Promise<{ isAuthenticated: boolean; authType?: string; login?: string }>;
-  resumeSession(sessionId: string, config: {
-    availableTools: []; continuePendingWork: true; suppressResumeEvent: true; onPermissionRequest: () => Deny;
-  }): Promise<{ getEvents(): Promise<CloudEvent[]>; abort(): Promise<void> }>;
-}
-type ToolsSession = Awaited<ReturnType<SessionToolsClient['resumeSession']>>;
 interface ProofIo {
   terminal: boolean; ask(question: string): Promise<string>; show(line: string): void;
   writeReceipt(path: string, json: string): Promise<void>;
 }
 interface ProofOptions {
   clientId: string; owner: string; name: string; repoId: string; userId: string; selected: number[]; receiptPath: string;
-  model: string | undefined; reviewerModel: string | undefined;
+  model: string | undefined;
 }
 
-// createSdk constructs the SDK's CopilotClient, which also implements resumeSession.
-const createToolsSdk = createSdk as RuntimeFactory<Awaited<ReturnType<typeof createSdk>> & SessionToolsClient>;
 const deadlineMs = 1_800_000;
-const readTimeoutMs = 30_000;
 const agentTasksVersion = '2026-03-10';
 const databaseId = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const taskSessions = Type.Object({
   sessions: Type.Optional(Type.Array(Type.Object({ model: Type.Optional(Type.Union([Type.String(), Type.Null()])) }))),
-});
-const taskArtifactList = Type.Object({
-  artifacts: Type.Optional(Type.Array(Type.Object({
-    type: Type.String(), data: Type.Object({ id: Type.Optional(databaseId), head_ref: Type.Optional(Type.String()) }),
-  }))),
 });
 const repositoryAccess = Type.Object({
   id: databaseId, default_branch: Type.String({ minLength: 1 }), owner: Type.Object({ id: databaseId, type: Type.String() }),
@@ -59,10 +40,10 @@ const modelId = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const proofList = /^(?:all|[0-9]+(?:,[0-9]+)*)$/;
 const flagSpec = {
   repo: { type: 'string' }, 'repo-id': { type: 'string' }, 'user-id': { type: 'string' }, proofs: { type: 'string' },
-  receipt: { type: 'string' }, model: { type: 'string' }, 'reviewer-model': { type: 'string' },
+  receipt: { type: 'string' }, model: { type: 'string' },
 } as const;
 const usage = 'Usage: bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/NAME --repo-id ID --user-id ID ' +
-  '--proofs 1,2,...|all --receipt PATH [--model ID] [--reviewer-model ID], from an interactive terminal with ' +
+  '--proofs 5|5,10|all --receipt PATH [--model ID], from an interactive terminal with ' +
   "FACTORY_GITHUB_CLIENT_ID set to the GitHub App's public Client ID.";
 
 function flags(argv: string[]) {
@@ -78,7 +59,6 @@ function parse(argv: string[], env: NodeJS.ProcessEnv): ProofOptions | null {
   if (values === null) return null;
   const {
     repo = '', 'repo-id': repoId = '', 'user-id': userId = '', proofs: list = '', receipt: receiptPath = '', model,
-    'reviewer-model': reviewerModel,
   } = values;
   const [, owner, name] = canonicalRepo.exec(repo) ?? [];
   const clientId = env['FACTORY_GITHUB_CLIENT_ID'] ?? '';
@@ -86,8 +66,8 @@ function parse(argv: string[], env: NodeJS.ProcessEnv): ProofOptions | null {
   if (owner === undefined || name === undefined || name === '.' || name === '..' || !githubId.test(repoId) ||
     !githubId.test(userId) || !proofList.test(list) || !selected.every((id) => proofs.some((proof) => proof.id === id)) ||
     receiptPath === '' || !publicClientId.test(clientId) ||
-    ![model, reviewerModel].every((id) => id === undefined || modelId.test(id))) return null;
-  return { clientId, owner, name, repoId, userId, selected, receiptPath, model, reviewerModel };
+    (model !== undefined && !modelId.test(model))) return null;
+  return { clientId, owner, name, repoId, userId, selected, receiptPath, model };
 }
 
 // The port's repository read leaves out the owner, so the repository is read raw, once.
@@ -125,55 +105,33 @@ async function verifiedAccess({ clientId, owner, name, repoId, userId }: ProofOp
   return { token, rest, github, viewer, repository };
 }
 
-// Without both models, the proofs use the catalog the way the factory does: an enabled implementer, and a reviewer from
-// another family when one is enabled.
-async function chooseModels(token: string, model: string | undefined, reviewerModel: string | undefined) {
-  if (model !== undefined && reviewerModel !== undefined) return { model, reviewerModel };
-  const enabled = await inspectCatalogWithSdk(token).then(
-    ({ models }) => (models ?? []).filter(({ policy }) => policy === 'enabled').map(({ id }) => id), () => []);
-  const implementer = model ?? enabled[0];
-  return implementer === undefined
-    ? null : { model: implementer, reviewerModel: reviewerModel ?? pickReviewer(implementer, enabled).model };
+// Without --model, the proofs use the first enabled model in the catalog, the way the factory does.
+async function chooseModel(token: string, model: string | undefined): Promise<string | undefined> {
+  if (model !== undefined) return model;
+  return inspectCatalogWithSdk(token).then(
+    ({ models }) => models?.find(({ policy }) => policy === 'enabled')?.id, () => undefined);
 }
 
-/**
- * The agent tasks API reports each session's model and every artifact, including a branch pushed without a pull request,
- * which the AgentTask adapter leaves out, so the raw task is read here.
- */
+// Everything the selected proofs can write to GitHub, for the owner to confirm. Nothing is cleaned up afterwards.
+function plannedWrites(selected: readonly number[]): string {
+  return [
+    ...(selected.includes(5) ? ['Proof 5 creates a parent issue and two sub-issues, makes the second sub-issue depend on ' +
+      'the first, and assigns Copilot to the first. That starts billable work: Copilot pushes a branch and opens a pull ' +
+      'request. The proof then posts one @copilot comment there, so Copilot pushes to it again.'] : []),
+    ...(selected.includes(10) ? ["Proof 10 approves every workflow run that GitHub holds for approval on Proof 5's pull " +
+      'request, so those workflows run.'] : []),
+    'Nothing is deleted or closed afterwards.',
+  ].join(' ');
+}
+
+/** Reads the models of a task's sessions, which the AgentTask adapter leaves out, from the raw task. */
 export function agentTaskReader(rest: GitHubRest, owner: string, name: string) {
   const tasks = `/agents/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/tasks`;
-  const read = async (taskId: string): Promise<unknown> =>
-    (await rest.request('GET', `${tasks}/${encodeURIComponent(taskId)}`, { apiVersion: agentTasksVersion })).data;
   return {
-    taskModels: async (taskId: string): Promise<string[]> =>
-      (payload(taskSessions, await read(taskId)).sessions ?? []).flatMap(({ model }) => (model ? [model] : [])),
-    taskArtifacts: async (taskId: string): Promise<TaskArtifact[]> =>
-      (payload(taskArtifactList, await read(taskId)).artifacts ?? []).map(({ type, data }) => ({
-        type, pullId: data.id === undefined ? null : String(data.id), headRef: data.head_ref ?? null,
-      })),
-  };
-}
-
-/** Creates live `@github/copilot-sdk` session helpers for `prove-team-runs`. */
-export function sdkSessionTools(token: string, expectedLogin: string,
-  create: RuntimeFactory<Runtime & SessionToolsClient> = createToolsSdk) {
-  const resumed = <T>(sessionId: string, act: (session: ToolsSession) => Promise<T>) =>
-    withCopilotRuntime(token, create, async (client) => {
-      const status = await client.getAuthStatus();
-      if (!status.isAuthenticated || status.authType !== 'token' || status.login?.toLowerCase() !== expectedLogin.toLowerCase()) {
-        throw new ApiFailure('ACCESS_UNVERIFIED');
-      }
-      // Resumed like every poll: no session.resume event is recorded, and pending work goes on rather than being interrupted.
-      return act(await client.resumeSession(sessionId, {
-        availableTools: [], continuePendingWork: true, suppressResumeEvent: true,
-        onPermissionRequest: () => ({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' }),
-      }));
-    }, readTimeoutMs).catch((error: unknown) => {
-      throw error instanceof ApiFailure ? error : new ApiFailure('PROVIDER_ERROR');
-    });
-  return {
-    abortSession: (sessionId: string) => resumed(sessionId, (session) => session.abort()),
-    sessionEvents: (sessionId: string) => resumed(sessionId, (session) => session.getEvents()),
+    async taskModels(taskId: string): Promise<string[]> {
+      const { data } = await rest.request('GET', `${tasks}/${encodeURIComponent(taskId)}`, { apiVersion: agentTasksVersion });
+      return (payload(taskSessions, data).sessions ?? []).flatMap(({ model }) => (model ? [model] : []));
+    },
   };
 }
 
@@ -187,8 +145,8 @@ export async function runProofCli(argv: string[], env: NodeJS.ProcessEnv, io: Pr
   const { owner, name, repoId, receiptPath } = options;
   const target = `${owner}/${name}`;
   const phrase = `run proofs on ${target}`;
-  const answer = await io.ask('The proofs start billable Copilot cloud sessions and create issues, comments and pull ' +
-    `requests in ${target}. Type "${phrase}" to continue: `).catch(() => '');
+  const answer = await io.ask(`This writes to ${target}. ${plannedWrites(options.selected)} ` +
+    `Type "${phrase}" to continue: `).catch(() => '');
   if (answer !== phrase) {
     io.show('Stopped: the confirmation did not match. No proof ran.');
     return 2;
@@ -205,22 +163,21 @@ export async function runProofCli(argv: string[], env: NodeJS.ProcessEnv, io: Pr
     return 1;
   }
   const { token, rest, github, viewer, repository } = access;
-  const models = await chooseModels(token, options.model, options.reviewerModel);
-  if (models === null) {
-    io.show('Copilot did not list an enabled model. Pass --model and --reviewer-model. No proof ran.');
+  const model = await chooseModel(token, options.model);
+  if (model === undefined) {
+    io.show('Copilot did not list an enabled model. Pass --model. No proof ran.');
     return 1;
   }
   const ctx: ProofContext = {
     ports: {
       github, tasks: createAgentTasks({ rest, owner, name, repoId }),
     },
-    repo: { owner, name, id: repository.id, defaultBranch: repository.defaultBranch }, viewer, ...models,
-    newId: randomUUID, now: Date.now, sleep: wait, deadlineMs, log: io.show, ...sdkSessionTools(token, viewer.login),
+    repo: { owner, name, id: repository.id, defaultBranch: repository.defaultBranch }, viewer, model,
+    newId: randomUUID, now: Date.now, sleep: wait, deadlineMs, log: io.show,
     ...agentTaskReader(rest, owner, name),
   };
   const selected = proofs.filter(({ id }) => options.selected.includes(id));
-  io.show(`Running proofs ${selected.map(({ id }) => id).join(', ')} on ${target} as ${viewer.login}: ` +
-    `${models.model} implements, ${models.reviewerModel} reviews.`);
+  io.show(`Running proofs ${selected.map(({ id }) => id).join(', ')} on ${target} as ${viewer.login} with ${model}.`);
   const receipts: ProofReceipt[] = [];
   for (const proof of selected) {
     const receipt = await proof.run(ctx, [...receipts]);

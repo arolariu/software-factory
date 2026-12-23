@@ -459,16 +459,6 @@ export interface AgentTask {
   model?: string | null;
   hasSessionDetail?: boolean;
 }
-export interface ActivityEvent {
-  kind: 'turn_started' | 'turn_ended' | 'tool';
-  label: string;
-  at: number;
-}
-export type TurnRead =
-  | { status: 'missing' }
-  | { status: 'pending'; activity: ActivityEvent[] }
-  | { status: 'ended'; text: string; activity: ActivityEvent[]; usage: SessionUsage | null };
-
 export type CopilotReviewProblem =
   | 'ACTOR_FLAGGED'
   | 'ACCESS_DENIED'
@@ -560,28 +550,9 @@ export interface AgentTasksPort {
   tasksSince(creatorId: string, since: number): Promise<AgentTask[]>;
 }
 
-/** Optional SDK session port driving interactive multi-turn agent passes on a target branch. */
-export interface SessionPort {
-  start(
-    input: {
-      sessionId: string;
-      branch: string;
-      model: string;
-      reasoningEffort: string | null;
-      prompt: string;
-      turnId: string;
-    },
-    signal?: AbortSignal,
-  ): Promise<{ sessionUrl: string | null }>;
-  send(input: { sessionId: string; prompt: string; turnId: string }, signal?: AbortSignal): Promise<void>;
-  readTurn(input: { sessionId: string; turnId: string }, signal?: AbortSignal): Promise<TurnRead>;
-  readUsage?(sessionId: string, signal?: AbortSignal): Promise<SessionUsage | null>;
-}
-
 export interface RunPorts {
   github: GitHubPort;
   tasks: AgentTasksPort;
-  sessions?: SessionPort;
 }
 
 /** A host-approved repository transport. The agent never sees the original path. */

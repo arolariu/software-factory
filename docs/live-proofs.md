@@ -123,29 +123,23 @@ access and Copilot cloud agent assignment enabled. Grant the app read/write
 Contents, Issues, Pull requests and Actions, plus read Checks, Commit statuses,
 Agent tasks and Metadata.
 
-**Only proofs 5 and 10 can pass.** The others test cloud sessions that the
-factory starts itself, and the driver no longer has a way to start one.
+Both proofs write to the repository, and nothing is cleaned up afterwards. The
+driver lists the writes of the selected proofs and asks you to confirm them.
 
-| Proof | What happens |
+| Proof | What it writes |
 |---|---|
-| 5 · GitHub-managed work | Can pass. Creates a parent issue and two sub-issues, assigns Copilot, which opens a pull request, and comments on it. |
-| 10 · Held workflow runs | Can pass after proof 5 in the same command. Needs its open pull request, with a workflow run held for approval. **Approves that run.** |
-| 1, 2, 7, 8 | Fail with "Cloud sessions are no longer supported", **after creating real issues**. |
-| 3, 4, 9 | Fail because they need the pull request from proof 2. |
-| 6 | Fails because it needs a session from proof 1, 2 or 3. |
-
-Do not use `--proofs all`: the driver continues after a failure, so it creates
-the issues of every failing proof and always exits with an error. Repairing or
-removing those proofs needs a decision.
+| 5 · GitHub-managed work | Creates a parent issue and two sub-issues, makes the second sub-issue depend on the first, and assigns Copilot to the first. **This starts billable work.** Copilot pushes a branch and opens a pull request. The proof then posts one `@copilot` comment there, so Copilot pushes to it again. |
+| 10 · Held workflow runs | **Approves every workflow run** that GitHub holds for approval on proof 5's pull request, so those workflows run. |
 
 ```bash
 bash scripts/prove-team-runs.sh --repo https://github.com/OWNER/REPOSITORY \
   --repo-id REPOSITORY_ID --user-id GITHUB_USER_ID \
-  --proofs 5,10 --receipt "$proof_dir/team-runs.json"
+  --proofs all --receipt "$proof_dir/team-runs.json"
 ```
 
 The [driver](../src/server/slices/runs/proofs/prove-team-runs.ts) verifies the account,
-repository and push access. It does not read receipts from an earlier command,
-so keep 5 and 10 together. Use `--model` to choose the model for proof 5. Check the
+repository and push access. `--proofs all` means 5 and 10. Proof 10 needs the
+pull request that proof 5 opened in the same command, so it can't run alone. Use
+`--model` to choose the model for proof 5. Check the
 [proof definitions](../src/server/slices/runs/proofs/proof-steps.ts) and the
 resulting JSON receipts rather than treating an attempted proof as a pass.

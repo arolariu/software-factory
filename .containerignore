@@ -467,8 +467,6 @@ src/server/slices/runs/**
 !src/server/slices/runs/module.ts
 !src/server/slices/runs/phase.ts
 !src/server/slices/runs/piece-context.ts
-!src/server/slices/runs/plan.test.ts
-!src/server/slices/runs/plan.ts
 !src/server/slices/runs/pull-checks.test.ts
 !src/server/slices/runs/pull-checks.ts
 !src/server/slices/runs/pull-file.test.ts
@@ -492,8 +490,6 @@ src/server/slices/runs/**
 !src/server/slices/runs/types.ts
 !src/server/slices/runs/usage.test.ts
 !src/server/slices/runs/usage.ts
-!src/server/slices/runs/verdict.test.ts
-!src/server/slices/runs/verdict.ts
 !src/server/slices/runs/activity/
 src/server/slices/runs/activity/**
 !src/server/slices/runs/activity/bus.test.ts

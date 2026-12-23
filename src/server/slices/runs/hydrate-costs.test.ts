@@ -8,7 +8,7 @@ import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-help
 import { createRunStore, type NewRun } from './store/store.js';
 import { captureCost, costObservationMarker } from './costs.js';
 import { hydrateCosts } from './hydrate-costs.js';
-import type { AgentTask, RunAccess, RunPorts, SessionRecord, SessionUsage } from './types.js';
+import type { AgentTask, RunAccess, RunPorts, SessionRecord } from './types.js';
 
 const files: string[] = [];
 const databases: SQLite.Database[] = [];
@@ -67,9 +67,8 @@ function task(id: string, marker = 200, credits: number | null = 2): AgentTask {
     url: null, usage: { aiCredits: credits, premiumRequests: null }, error: null };
 }
 
-function access(readTask: (id: string) => Promise<AgentTask | null>,
-  readUsage: () => Promise<SessionUsage | null> = async () => null): RunAccess {
-  return { open: async () => ({ tasks: { task: readTask }, sessions: { readUsage } } as unknown as RunPorts) };
+function access(readTask: (id: string) => Promise<AgentTask | null>): RunAccess {
+  return { open: async () => ({ tasks: { task: readTask } } as unknown as RunPorts) };
 }
 const signal = () => new AbortController().signal;
 
@@ -375,7 +374,6 @@ it('handles pre-aborted signals, oversized source IDs, sibling checkpoints, and 
 
   const open = vi.fn(async () => ({
     tasks: { task: async (id: string) => task(id, 200, 3) },
-    sessions: { readUsage: async () => null },
   }) as unknown as RunPorts);
   await hydrateCosts({ store, access: { open }, signal: signal(), random: () => 0, now: () => 300 });
   expect(store.costCheckpoints(runId).find((c) => c.sourceId === 'target-src')?.usage.aiCredits).toBe(3);

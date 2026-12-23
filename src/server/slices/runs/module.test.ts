@@ -268,7 +268,6 @@ it('starts a run end to end for an account whose entitlement is unverified', asy
   expect(accepted).toEqual({ runId: expect.any(String), state: 'planning' });
   await runs.runNext();
   expect(ports.state.issues[0]?.assignment).toMatchObject({ baseBranch: 'main', model: 'gpt-5' });
-  expect(ports.state.sessions).toEqual([]);
   expect(await runs.port.detail(alice, accepted.runId)).toMatchObject({
     run: { runId: accepted.runId, workItemKey: '42', state: 'planning', workMode: 'github_managed' }, attention: null,
     planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },

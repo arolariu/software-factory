@@ -66,12 +66,6 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
       task: forbiddenCall('tasks.task'),
       tasksSince: forbiddenCall('tasks.tasksSince'),
     },
-    sessions: {
-      start: forbiddenCall('sessions.start'),
-      send: forbiddenCall('sessions.send'),
-      readTurn: forbiddenCall('sessions.readTurn'),
-      readUsage: forbiddenCall('sessions.readUsage'),
-    },
   };
 }
 

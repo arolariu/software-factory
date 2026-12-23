@@ -5,8 +5,8 @@ import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
 import { createGitHubRest } from '../../../core/provider/github-rest.js';
-import type { CloudEvent, ProofReceipt, TaskArtifact } from './proof-steps.js';
-import { agentTaskReader, runProofCli, sdkSessionTools, terminalIo } from './prove-team-runs.js';
+import type { ProofReceipt } from './proof-steps.js';
+import { agentTaskReader, runProofCli, terminalIo } from './prove-team-runs.js';
 
 vi.mock('node:timers/promises', () => ({ setTimeout: async () => {} }));
 vi.mock('../../identity/copilot-catalog.js', () => ({ inspectCatalogWithSdk: vi.fn() }));
@@ -17,8 +17,8 @@ afterEach(() => {
 });
 
 const env = { FACTORY_GITHUB_CLIENT_ID: 'Iv1.proofs' };
-const args = ['--repo', 'https://github.com/org/repo', '--repo-id', '7', '--user-id', '14', '--proofs', '6',
-  '--receipt', 'receipts.json', '--model', 'gpt-5', '--reviewer-model', 'claude-sonnet-4'];
+const args = ['--repo', 'https://github.com/org/repo', '--repo-id', '7', '--user-id', '14', '--proofs', '10',
+  '--receipt', 'receipts.json', '--model', 'gpt-5'];
 const replaced = (flag: string, value: string) => args.map((arg, index) => (args[index - 1] === flag ? value : arg));
 const without = (flag: string) => args.filter((arg, index) => arg !== flag && args[index - 1] !== flag);
 const authorizationFailure = 'GitHub did not authorize the device. No proof ran.';
@@ -105,8 +105,9 @@ it.each<[string, string[], NodeJS.ProcessEnv, boolean]>([
   ['a repository URL on another host', replaced('--repo', 'https://github.example.com/org/repo'), env, true],
   ['a repository URL with a query', replaced('--repo', 'https://github.com/org/repo?tab=issues'), env, true],
   ['a dot-dot repository name', replaced('--repo', 'https://github.com/org/..'), env, true],
-  ['an unknown proof', replaced('--proofs', '1,11'), env, true],
-  ['a malformed proof list', replaced('--proofs', '1,,2'), env, true],
+  ['an unknown proof', replaced('--proofs', '5,11'), env, true],
+  ['a removed proof', replaced('--proofs', '1'), env, true],
+  ['a malformed proof list', replaced('--proofs', '5,,10'), env, true],
   ['a non-numeric user ID', replaced('--user-id', 'alice'), env, true],
   ['no repository ID', without('--repo-id'), env, true],
   ['no receipt path', without('--receipt'), env, true],
@@ -128,14 +129,27 @@ it.each<[string, string[], NodeJS.ProcessEnv, boolean]>([
 it('stops on a confirmation mismatch', async () => {
   const wire = github();
   const { io, shown } = terminal('run proofs on org/other');
-  const everyProof = replaced('--proofs', 'all');
-  expect(await runProofCli(everyProof, env, io)).toBe(2);
-  expect(io.ask).toHaveBeenCalledExactlyOnceWith(expect.stringContaining('Type "run proofs on org/repo" to continue: '));
+  expect(await runProofCli(args, env, io)).toBe(2);
   io.ask.mockRejectedValueOnce(new Error('Terminal closed'));
-  expect(await runProofCli(everyProof, env, io)).toBe(2);
+  expect(await runProofCli(args, env, io)).toBe(2);
   expect(shown).toEqual(Array(2).fill('Stopped: the confirmation did not match. No proof ran.'));
   expect(io.writeReceipt).not.toHaveBeenCalled();
   expect(wire).not.toHaveBeenCalled();
+});
+
+it('says exactly what the selected proofs write before it asks for confirmation', async () => {
+  github();
+  const { io } = terminal('no');
+  const fifth = 'Proof 5 creates a parent issue and two sub-issues, makes the second sub-issue depend on the first, and ' +
+    'assigns Copilot to the first. That starts billable work: Copilot pushes a branch and opens a pull request. The proof then ' +
+    'posts one @copilot comment there, so Copilot pushes to it again.';
+  const tenth = "Proof 10 approves every workflow run that GitHub holds for approval on Proof 5's pull request, so those " +
+    'workflows run.';
+  const question = (writes: string) =>
+    `This writes to org/repo. ${writes} Nothing is deleted or closed afterwards. Type "run proofs on org/repo" to continue: `;
+  for (const list of ['all', '5,10', '5', '10']) await runProofCli(replaced('--proofs', list), env, io);
+  expect(io.ask.mock.calls.map(([asked]) => asked))
+    .toEqual([question(`${fifth} ${tenth}`), question(`${fifth} ${tenth}`), question(fifth), question(tenth)]);
 });
 
 it('stops before device approval when the receipt file cannot be written', async () => {
@@ -203,27 +217,18 @@ it.each<[string, Parameters<typeof github>[0], string]>([
 it('writes receipts and exits 1 when a proof fails', async () => {
   github();
   const { io, shown, written } = terminal();
-  expect(await runProofCli(replaced('--proofs', '6,3'), env, io)).toBe(1);
-  expect(written.map(([path]) => path)).toEqual(['receipts.json', 'receipts.json', 'receipts.json']);
-  const third = "Proof 3 reviews Proof 2's pull request; run Proof 2 first";
-  const sixth = 'Proof 6 reads the usage of the sessions from Proofs 1 to 5; run them first';
-  expect(JSON.parse(written[1]?.[1] ?? '')).toEqual([expect.objectContaining({ proof: 3, passed: false })]);
+  expect(await runProofCli(args, env, io)).toBe(1);
+  expect(written.map(([path]) => path)).toEqual(['receipts.json', 'receipts.json']);
+  const problem = 'Proof 10 needs the pull request of Proof 5; run both in one command';
   const json = written.at(-1)?.[1] ?? '';
-  expect(JSON.parse(json)).toEqual([
-    {
-      proof: 3, title: 'Reviewer returns a verdict without pushing', passed: false, observedAt: expect.any(String),
-      evidence: { transientErrors: 0 }, problem: third,
-    },
-    {
-      proof: 6, title: 'Tasks API reports usage for every session', passed: false, observedAt: expect.any(String),
-      evidence: { transientErrors: 0 }, problem: sixth,
-    },
-  ]);
+  expect(JSON.parse(json)).toEqual([{
+    proof: 10, title: 'Held workflow runs are approved and checks classified', passed: false, observedAt: expect.any(String),
+    evidence: { transientErrors: 0 }, problem,
+  }]);
   expect(shown).toEqual([
     'Open https://github.com/login/device and enter ABCD-EFGH.',
-    'Running proofs 3, 6 on org/repo as alice: gpt-5 implements, claude-sonnet-4 reviews.',
-    `Proof 3 failed: ${third}`,
-    `Proof 6 failed: ${sixth}`,
+    'Running proofs 10 on org/repo as alice with gpt-5.',
+    `Proof 10 failed: ${problem}`,
     'Receipts: receipts.json',
   ]);
   expect(`${json}${shown.join('\n')}`).not.toMatch(/ghu_|ghr_|private-device/);
@@ -246,47 +251,34 @@ it('runs the GitHub-managed proof through the real adapters with the one token, 
   expect(taskReads.map(([, init]) => new Headers(init?.headers).get('X-GitHub-Api-Version'))).toEqual(['2026-03-10', '2026-03-10']);
 });
 
-it.each<[string, unknown, 'taskModels' | 'taskArtifacts', string[] | TaskArtifact[]]>([
+it.each<[string, unknown, string[]]>([
   ['the models of its sessions', { sessions: [{ model: 'gpt-5' }, { model: '' }, { model: null }, {}, { model: 'claude-sonnet-4' }] },
-    'taskModels', ['gpt-5', 'claude-sonnet-4']],
-  ['no models when it lists no sessions', { id: 'task 1', state: 'queued' }, 'taskModels', []],
-  ['its pull request and branch artifacts', { artifacts: [
-    { provider: 'github', type: 'pull', data: { id: 5_046, global_id: 'PR_kwDO' } },
-    { provider: 'github', type: 'branch', data: { head_ref: 'copilot/fix-44', base_ref: 'main' } },
-  ] }, 'taskArtifacts', [{ type: 'pull', pullId: '5046', headRef: null }, { type: 'branch', pullId: null, headRef: 'copilot/fix-44' }]],
-  ['no artifacts when it lists none', { id: 'task 1', state: 'queued' }, 'taskArtifacts', []],
-])('reads %s from an agent task', async (_case, task, read, expected) => {
+    ['gpt-5', 'claude-sonnet-4']],
+  ['no models when it lists no sessions', { id: 'task 1', state: 'queued' }, []],
+])('reads %s from an agent task', async (_case, task, expected) => {
   const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => Response.json(task));
   const reader = agentTaskReader(createGitHubRest({ token: 'ghu_proof_token', fetcher }), 'org', 'repo');
-  expect(await reader[read]('task/1')).toEqual(expected);
+  expect(await reader.taskModels('task/1')).toEqual(expected);
   expect(fetcher).toHaveBeenCalledExactlyOnceWith('https://api.github.com/agents/repos/org/repo/tasks/task%2F1',
     expect.objectContaining({ method: 'GET' }));
   expect(new Headers(fetcher.mock.calls[0]?.[1]?.headers).get('X-GitHub-Api-Version')).toBe('2026-03-10');
 });
 
-it.each<[string, unknown, 'taskModels' | 'taskArtifacts']>([
-  ['session models', { sessions: [{ model: 5 }] }, 'taskModels'],
-  ['artifacts', { artifacts: [{ type: 'pull', data: { id: 'PR_kwDO' } }] }, 'taskArtifacts'],
-])('refuses an agent task whose %s are malformed', async (_case, task, read) => {
-  const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => Response.json(task));
-  await expect(agentTaskReader(createGitHubRest({ token: 'ghu_proof_token', fetcher }), 'org', 'repo')[read]('task-1'))
+it('refuses an agent task whose session models are malformed', async () => {
+  const fetcher = vi.fn(async (_input: string | URL | Request, _init?: RequestInit) => Response.json({ sessions: [{ model: 5 }] }));
+  await expect(agentTaskReader(createGitHubRest({ token: 'ghu_proof_token', fetcher }), 'org', 'repo').taskModels('task-1'))
     .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
-it.each<[string, string[], string]>([
-  ['no model is given', args.slice(0, -4), 'gpt-5 implements, claude-sonnet-4 reviews'],
-  ['only the implementer is given', args.slice(0, -2).with(-1, 'claude-sonnet-4'), 'claude-sonnet-4 implements, gpt-5 reviews'],
-  ['only the reviewer is given', [...args.slice(0, -4), '--reviewer-model', 'gpt-5-mini'], 'gpt-5 implements, gpt-5-mini reviews'],
-])('picks enabled catalog models, with a reviewer from another family, when %s', async (_case, argv, models) => {
+it('uses the first enabled catalog model when none is given', async () => {
   github();
   vi.mocked(inspectCatalogWithSdk).mockResolvedValueOnce({ quota: null, credits: null, models: [
-    catalogModel('claude-opus-4', 'disabled'), catalogModel('gpt-5', 'enabled'), catalogModel('gpt-5-mini', 'enabled'),
-    catalogModel('claude-sonnet-4', 'enabled'),
+    catalogModel('claude-opus-4', 'disabled'), catalogModel('gpt-5', 'enabled'), catalogModel('claude-sonnet-4', 'enabled'),
   ] });
   const { io, shown } = terminal();
-  expect(await runProofCli(argv, env, io)).toBe(1);
+  expect(await runProofCli(without('--model'), env, io)).toBe(1);
   expect(inspectCatalogWithSdk).toHaveBeenLastCalledWith('ghu_proof_token');
-  expect(shown).toContain(`Running proofs 6 on org/repo as alice: ${models}.`);
+  expect(shown).toContain('Running proofs 10 on org/repo as alice with gpt-5.');
 });
 
 it.each<[string, () => void]>([
@@ -301,8 +293,8 @@ it.each<[string, () => void]>([
   github();
   catalog();
   const { io, shown, written } = terminal();
-  expect(await runProofCli(args.slice(0, -4), env, io)).toBe(1);
-  expect(shown.at(-1)).toBe('Copilot did not list an enabled model. Pass --model and --reviewer-model. No proof ran.');
+  expect(await runProofCli(without('--model'), env, io)).toBe(1);
+  expect(shown.at(-1)).toBe('Copilot did not list an enabled model. Pass --model. No proof ran.');
   expect(written).toEqual([['receipts.json', '[]']]);
 });
 
@@ -327,51 +319,4 @@ it('asks and reports on the terminal and writes receipt files', async () => {
   } finally {
     directory.remove();
   }
-});
-
-function runtime() {
-  const session = {
-    abort: vi.fn(async () => {}),
-    getEvents: vi.fn(async (): Promise<CloudEvent[]> => [{ type: 'session.start', data: { producer: 'copilot-agent' } }]),
-  };
-  const client = {
-    start: vi.fn(async () => {}), forceStop: vi.fn(async () => {}), listModels: vi.fn(async () => []),
-    getAuthStatus: vi.fn(async (): Promise<{ isAuthenticated: boolean; authType?: string; login?: string }> =>
-      ({ isAuthenticated: true, authType: 'token', login: 'Alice' })),
-    resumeSession: vi.fn(async (_sessionId: string, _config: unknown) => session),
-  };
-  const create = vi.fn(async (_options: { gitHubToken: string }) => client);
-  return { session, client, create, tools: sdkSessionTools('ghu_proof_token', 'alice', create) };
-}
-
-it('aborts and reads a session from a fresh runtime that records no resume and keeps pending work', async () => {
-  const { session, client, create, tools } = runtime();
-  await tools.abortSession('session-1');
-  expect(await tools.sessionEvents('session-1')).toEqual([{ type: 'session.start', data: { producer: 'copilot-agent' } }]);
-  expect(session.abort).toHaveBeenCalledOnce();
-  const resumed = ['session-1', expect.objectContaining({ availableTools: [], continuePendingWork: true, suppressResumeEvent: true })];
-  expect(client.resumeSession.mock.calls).toEqual([resumed, resumed]);
-  const config = client.resumeSession.mock.calls[0]?.[1] as { onPermissionRequest: () => unknown };
-  expect(config.onPermissionRequest()).toEqual({ kind: 'denied-no-approval-rule-and-could-not-request-from-user' });
-  expect(create).toHaveBeenCalledWith(expect.objectContaining({ gitHubToken: 'ghu_proof_token' }));
-  expect(client.forceStop).toHaveBeenCalledTimes(2);
-});
-
-it.each<[string, (fixture: ReturnType<typeof runtime>) => void, string]>([
-  ['another account', ({ client }) => {
-    client.getAuthStatus.mockResolvedValue({ isAuthenticated: true, authType: 'token', login: 'mallory' });
-  }, 'ACCESS_UNVERIFIED'],
-  ['a signed-out runtime', ({ client }) => {
-    client.getAuthStatus.mockResolvedValue({ isAuthenticated: false, authType: 'token', login: 'alice' });
-  }, 'ACCESS_UNVERIFIED'],
-  ['a grant that is not a token', ({ client }) => {
-    client.getAuthStatus.mockResolvedValue({ isAuthenticated: true, authType: 'user', login: 'alice' });
-  }, 'ACCESS_UNVERIFIED'],
-  ['an SDK failure', ({ client }) => { client.resumeSession.mockRejectedValue(new Error('private SDK detail')); }, 'PROVIDER_ERROR'],
-])('refuses to touch a session through %s', async (_case, prepare, code) => {
-  const fixture = runtime();
-  prepare(fixture);
-  await expect(fixture.tools.abortSession('session-1')).rejects.toMatchObject({ code, message: code });
-  await expect(fixture.tools.sessionEvents('session-1')).rejects.toMatchObject({ code, message: code });
-  expect(fixture.session.abort).not.toHaveBeenCalled();
 });

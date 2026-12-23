@@ -7,7 +7,7 @@ import { isCopilotLogin } from './evidence.js';
 import type { LegacyVerdict, PublishedPlan } from './legacy-upgrade.js';
 import type {
   AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, CopilotReviewFeedback, Finding, GitHubPort, IssueInfo,
-  IssueRef, Plan, PullFile, PullInfo, RunPorts, RunRecord, SessionPort, TurnRead, Verdict, WorkflowRunInfo,
+  IssueRef, Plan, PullFile, PullInfo, RunPorts, RunRecord, Verdict, WorkflowRunInfo,
 } from './types.js';
 
 export type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
@@ -21,14 +21,10 @@ export interface FakeCopilotReview {
   pullNumber: number; headSha: string; providerRef: string; state: 'pending' | 'completed'; findings: Finding[];
   feedback?: CopilotReviewFeedback[];
 }
-export interface FakeSession {
-  id: string; branch: string; model: string; reasoningEffort: string | null;
-  prompts: { turnId: string; prompt: string }[]; turns: Map<string, TurnRead>;
-}
 // Comments live on an issue or pull request number; check runs and statuses are keyed by head SHA.
 export interface FakeState {
   now: () => number;
-  // Aborts hung calls to port methods that take no signal of their own.
+  // Aborts hung calls.
   signal: AbortSignal | undefined;
   viewer: { login: string; id: string };
   repository: { owner: string; name: string; id: string; defaultBranch: string; canPush: boolean };
@@ -49,7 +45,6 @@ export interface FakeState {
   workflowRuns: WorkflowRunInfo[];
   copilotReviews: FakeCopilotReview[];
   tasks: AgentTask[];
-  sessions: FakeSession[];
 }
 // Copilot's side of a GitHub-managed run. Times come from state.now.
 export interface FakeCopilot {
@@ -66,11 +61,9 @@ export interface FakeCopilot {
   completeReview(pullNumber: number, headSha: string, findings: Finding[]): void;
 }
 export type FakePorts = RunPorts & {
-  sessions: SessionPort;
   state: FakeState; copilot: FakeCopilot; fault(target: string, mode: FaultMode, code?: string): void; calls: string[];
 };
 
-const pending = (): TurnRead => ({ status: 'pending', activity: [] });
 const issueRef = ({ number, id, url }: IssueRef): IssueRef => ({ number, id, url });
 const pullInfo = ({
   number, url, headSha, headRef, headRepoId, baseRef, state, merged, draft, authorLogin,
@@ -104,10 +97,9 @@ function hang(signal: AbortSignal | undefined): Promise<never> {
 export const fakeBaseMainSha = 'ba5e000000000000000000000000000000000000';
 
 /**
- * In-memory GitHub, agent tasks and cloud sessions for org/repo, as the requester alice (user 14) sees them, matching
- * seedRun's defaults. Parent issue #42 exists. A started session gets an in-progress task with the same ID and a pending
- * first turn. Each fault applies to the next call of its target, such as 'github.createIssue' or 'sessions.start'. What
- * Copilot does through `copilot` isn't a call.
+ * In-memory GitHub and agent tasks for org/repo, as the requester alice (user 14) sees them, matching seedRun's defaults.
+ * Parent issue #42 exists. Each fault applies to the next call of its target, such as 'github.createIssue' or 'tasks.task'.
+ * What Copilot does through `copilot` isn't a call.
  */
 export function createFakePorts(): FakePorts {
   const state: FakeState = {
@@ -135,19 +127,18 @@ export function createFakePorts(): FakePorts {
     workflowRuns: [],
     copilotReviews: [],
     tasks: [],
-    sessions: [],
   };
   const calls: string[] = [];
   const faults = new Map<string, { mode: FaultMode; code: string | undefined }[]>();
 
   // Records the call, then applies the next fault queued for its target.
-  async function call<T>(target: string, act: () => T, signal?: AbortSignal): Promise<T> {
+  async function call<T>(target: string, act: () => T): Promise<T> {
     calls.push(target);
     const fault = faults.get(target)?.shift();
     if (fault?.mode === 'refuse') throw new ApiFailure((fault.code ?? 'ACCESS_DENIED') as ApiFailure['code']);
     if (fault?.mode === 'rate_limit') throw new ApiFailure('RATE_LIMITED', 5);
     if (fault?.mode === 'reauth') throw new ApiFailure('AUTH_REQUIRED');
-    if (fault?.mode === 'hang') return hang(signal ?? state.signal);
+    if (fault?.mode === 'hang') return hang(state.signal);
     const result = act();
     if (fault?.mode === 'lose') throw new ApiFailure('PROVIDER_ERROR');
     return result;
@@ -342,30 +333,6 @@ export function createFakePorts(): FakePorts {
       .filter((task) => task.creatorId === creatorId && task.createdAt >= since).sort((a, b) => b.createdAt - a.createdAt))),
   };
 
-  const sessions: SessionPort = {
-    start: (input, signal) => call('sessions.start', () => {
-      if (state.sessions.some(({ id }) => id === input.sessionId)) throw new ApiFailure('INVALID_REQUEST');
-      const at = state.now();
-      const sessionUrl = `https://github.com/copilot/tasks/${input.sessionId}`;
-      state.sessions.push({
-        id: input.sessionId, branch: input.branch, model: input.model, reasoningEffort: input.reasoningEffort,
-        prompts: [{ turnId: input.turnId, prompt: input.prompt }], turns: new Map([[input.turnId, pending()]]),
-      });
-      state.tasks.push({
-        id: input.sessionId, state: 'in_progress', createdAt: at, updatedAt: at, creatorId: state.viewer.id, pullNumbers: [],
-        url: sessionUrl, usage: null, error: null,
-      });
-      return { sessionUrl };
-    }, signal),
-    send: ({ sessionId, prompt, turnId }, signal) => call('sessions.send', () => {
-      const session = existing(state.sessions.find(({ id }) => id === sessionId));
-      session.prompts.push({ turnId, prompt });
-      session.turns.set(turnId, pending());
-    }, signal),
-    readTurn: ({ sessionId, turnId }, signal) => call('sessions.readTurn', (): TurnRead =>
-      structuredClone(state.sessions.find(({ id }) => id === sessionId)?.turns.get(turnId) ?? { status: 'missing' }), signal),
-  };
-
   let commits = 0;
   let copilotTasks = 0;
   // Keeps the tree a new commit holds, under a new SHA.
@@ -428,7 +395,7 @@ export function createFakePorts(): FakePorts {
   };
 
   return {
-    github, tasks, sessions, state, copilot, calls,
+    github, tasks, state, copilot, calls,
     fault(target, mode, code) {
       const queue = faults.get(target) ?? [];
       queue.push({ mode, code });
