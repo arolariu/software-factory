@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   CHECK_MERGE_STATE,
   cloneTempGitDir,
@@ -11,6 +11,9 @@ import {
   preloadAgentScripts,
   runScript,
 } from './agent-scripts.test-helper.js';
+
+// Each test starts many Git processes, which is slow on Windows.
+vi.setConfig({ testTimeout: 300_000 });
 
 let emptyMainTemplate: Awaited<ReturnType<typeof createGitTemplate>>;
 
@@ -286,7 +289,7 @@ describe('check-merge-state.mjs', () => {
       await gitAsync(dir, ['add', '.']);
       baseSha = await gitCommitAsync(dir, 'base workflow and conflict-example fixture update');
       await gitAsync(dir, ['checkout', 'feature']);
-    }, 30_000);
+    });
     afterAll(() => branches?.dispose());
 
     const check = (dir: string, headSha: string) => runScript(CHECK_MERGE_STATE, [

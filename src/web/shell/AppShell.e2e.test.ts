@@ -121,7 +121,6 @@ test('keeps shortcuts, pairing and alternate entry points usable without signing
 });
 
 test('maps direct, legacy and invalid portal URLs without issuing invalid run reads', async ({ page }) => {
-  test.setTimeout(60_000);
   const details: string[] = [];
   page.on('request', (request) => {
     const { pathname } = new URL(request.url());

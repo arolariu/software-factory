@@ -33,7 +33,7 @@ beforeAll(() => {
   git('clone', '-q', '--bare', '--no-local', project, bare);
   git('init', '-q', '-b', 'main', empty);
   git('-C', project, 'remote', 'add', 'origin', 'https://upstream.invalid/project');
-}, 30_000);
+});
 
 afterAll(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
 
