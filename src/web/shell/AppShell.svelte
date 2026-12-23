@@ -673,7 +673,7 @@
   <main id="workspace" tabindex="-1" bind:this={main}>
     <ShellBanners {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />
-    {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>{/if}
+    {#if loadingView}<div class="loading sheet" aria-busy="true" role="status">Loading view…</div>{/if}
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
@@ -720,6 +720,12 @@
     font-size: var(--text-label); box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
   }
   .guide strong { grid-column: 1 / -1; }
+  /* Takes no space: the current page's scroll position is saved while this shows. */
+  .loading {
+    position: fixed; z-index: 4; inset-inline: 0; inset-block-start: var(--space-5); margin-inline: auto;
+    inline-size: max-content; padding: var(--space-2) var(--space-4); pointer-events: none;
+    box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
+  }
   main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
   main:focus { outline: none; }
   main > .notice { margin-block-end: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); }

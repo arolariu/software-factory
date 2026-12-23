@@ -609,7 +609,14 @@ test('opening work elsewhere preserves my queue', async ({ page }) => {
   await page.evaluate(() => scrollTo(0, 48));
   expect(await page.evaluate(() => scrollY)).toBe(48);
   await expect(link).toBeInViewport({ ratio: 1 });
+  // A page that takes over 150 ms to load shows a message, which must not move this one.
+  await page.route('**/assets/immutable/nodes/*.js', async (route) => {
+    await new Promise((done) => setTimeout(done, 400));
+    await route.continue();
+  });
   await page.keyboard.press('Enter');
+  await expect(page.getByText('Loading view…')).toBeInViewport();
+  expect(await page.evaluate(() => scrollY)).toBe(48);
   await expect(page).toHaveURL(/\/runs\/run-42#pending-run-recovery$/);
   await expect(page.getByRole('heading', { level: 1, name: /Check manifest/ })).toBeVisible();
   await page.goBack();
