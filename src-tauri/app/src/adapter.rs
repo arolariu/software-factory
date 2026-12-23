@@ -10,7 +10,7 @@ use std::os::unix::fs::PermissionsExt;
 
 use url::Url;
 
-use crate::{proxy::NativeProxy, storage::DesktopStorage};
+use crate::{native::Native, proxy::NativeProxy, storage::DesktopStorage};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DesktopOrigin(Url);
@@ -98,6 +98,7 @@ impl DesktopAdapter {
         stage_dir: &Path,
         data_dir: &Path,
         github_client_id: Option<&str>,
+        native: Arc<dyn Native>,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<WindowBinding> {
         {
@@ -135,6 +136,7 @@ impl DesktopAdapter {
                 sidecar.port(),
                 sidecar.channel_token(),
                 Some(Arc::clone(&storage)),
+                native,
             ))?;
             let origin = DesktopOrigin::loopback(proxy.port())?;
             let proof = proxy.proof_cookie();

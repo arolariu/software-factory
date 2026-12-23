@@ -20,7 +20,10 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-use crate::storage::{DesktopStorage, MAX_STORAGE_BYTES, STORAGE_ROUTE, StorageWriteError};
+use crate::{
+    native::Native,
+    storage::{DesktopStorage, MAX_STORAGE_BYTES, STORAGE_ROUTE, StorageWriteError},
+};
 
 const PROOF_COOKIE: &str = "factory_desktop_proxy";
 const CHANNEL_HEADER: &str = "x-factory-desktop-channel";
@@ -55,6 +58,7 @@ struct ProxyState {
     proof: Arc<Zeroizing<String>>,
     channel: Arc<Zeroizing<String>>,
     storage: Option<Arc<DesktopStorage>>,
+    native: Arc<dyn Native>,
     client: ProxyClient,
 }
 
@@ -72,9 +76,16 @@ impl NativeProxy {
         upstream_port: u16,
         channel: Zeroizing<String>,
         storage: Option<Arc<DesktopStorage>>,
+        native: Arc<dyn Native>,
     ) -> io::Result<Self> {
-        Self::start_with_preferred_port(upstream_port, channel, Some(DEFAULT_PROXY_PORT), storage)
-            .await
+        Self::start_with_preferred_port(
+            upstream_port,
+            channel,
+            Some(DEFAULT_PROXY_PORT),
+            storage,
+            native,
+        )
+        .await
     }
 
     pub async fn start_with_preferred_port(
@@ -82,6 +93,7 @@ impl NativeProxy {
         channel: Zeroizing<String>,
         preferred_port: Option<u16>,
         storage: Option<Arc<DesktopStorage>>,
+        native: Arc<dyn Native>,
     ) -> io::Result<Self> {
         let proof = Arc::new(Zeroizing::new(random_hex()?));
         let listener = bind_loopback_listener(preferred_port).await?;
@@ -99,6 +111,7 @@ impl NativeProxy {
             proof: Arc::clone(&proof),
             channel: Arc::new(channel),
             storage,
+            native,
             client,
         };
         let (shutdown, receive) = watch::channel(false);
@@ -247,7 +260,8 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
 // opens. Only this proxy can turn the result into a host selection.
 async fn pick_repository(headers: HeaderMap, state: &ProxyState) -> Response<ProxyBody> {
     let empty = |status| response(status, Full::new(Bytes::new()).boxed_unsync());
-    let picked = tokio::task::spawn_blocking(|| rfd::FileDialog::new().pick_folder()).await;
+    let native = Arc::clone(&state.native);
+    let picked = tokio::task::spawn_blocking(move || native.pick_folder()).await;
     let directory = match picked {
         Ok(Some(path)) => path,
         Ok(None) => return empty(StatusCode::NO_CONTENT),
@@ -503,341 +517,4 @@ fn rewrite_location(location: &str, proxy_authority: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use http::header::CONTENT_LENGTH;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    use super::*;
-
-    #[test]
-    fn removes_only_the_native_proof_cookie() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            COOKIE,
-            HeaderValue::from_static("session=abc; factory_desktop_proxy=0123; preference=dark"),
-        );
-        let (found, retained) = remove_proof_cookie(&headers, "0123");
-        assert!(found);
-        assert_eq!(retained.as_deref(), Some("session=abc; preference=dark"));
-    }
-
-    #[test]
-    fn rejects_duplicate_or_wrong_proofs() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            COOKIE,
-            HeaderValue::from_static("factory_desktop_proxy=wrong; factory_desktop_proxy=right"),
-        );
-        assert!(!remove_proof_cookie(&headers, "right").0);
-    }
-
-    #[test]
-    fn keeps_cookie_attributes_except_secure() {
-        assert_eq!(
-            strip_secure("session=abc; Path=/; HttpOnly; Secure; SameSite=Lax"),
-            "session=abc; Path=/; HttpOnly; SameSite=Lax"
-        );
-    }
-
-    #[test]
-    fn rewrites_only_the_exact_desktop_origin() {
-        assert_eq!(
-            rewrite_location(
-                "https://factory.localhost/api/auth/callback?flow=1#done",
-                "127.0.0.1:43123"
-            )
-            .as_deref(),
-            Some("http://127.0.0.1:43123/api/auth/callback?flow=1#done")
-        );
-        assert_eq!(
-            rewrite_location(
-                "https://factory.localhost.attacker.example/",
-                "127.0.0.1:43123"
-            ),
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn browser_cannot_supply_a_native_folder_selection() {
-        let proxy = NativeProxy::start(1, Zeroizing::new("ab".repeat(32)), None)
-            .await
-            .unwrap();
-        let authority = proxy.origin().strip_prefix("http://").unwrap();
-        let headers = format!(
-            "Cookie: {PROOF_COOKIE}={}\r\nOrigin: http://{authority}\r\nx-factory-native-selection: 1\r\n",
-            proxy.proof.as_str()
-        );
-        let refused = request(authority, &headers).await;
-        assert!(refused.starts_with("HTTP/1.1 404"));
-    }
-
-    #[tokio::test]
-    async fn binds_preferred_port_for_stable_origin_and_falls_back_when_occupied() {
-        let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let preferred_port = probe.local_addr().unwrap().port();
-        drop(probe);
-
-        let mut primary = NativeProxy::start_with_preferred_port(
-            1,
-            Zeroizing::new("ab".repeat(32)),
-            Some(preferred_port),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            primary.origin(),
-            format!("http://127.0.0.1:{preferred_port}")
-        );
-
-        let mut fallback = NativeProxy::start_with_preferred_port(
-            1,
-            Zeroizing::new("cd".repeat(32)),
-            Some(preferred_port),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_ne!(fallback.origin(), primary.origin());
-        assert!(fallback.origin().starts_with("http://127.0.0.1:"));
-
-        fallback.stop().await;
-        primary.stop().await;
-    }
-
-    #[tokio::test]
-    async fn persists_desktop_storage_through_proved_proxy_requests_across_ports() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "software-factory-proxy-storage-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let storage = Arc::new(DesktopStorage::open(&dir).unwrap());
-        let mut first = NativeProxy::start_with_preferred_port(
-            1,
-            Zeroizing::new("ab".repeat(32)),
-            None,
-            Some(Arc::clone(&storage)),
-        )
-        .await
-        .unwrap();
-        let authority = first.origin().strip_prefix("http://").unwrap().to_string();
-        let proof = format!("{PROOF_COOKIE}={}", first.proof.as_str());
-        let body = r#"{"factory.jobs.v1":"[{\"id\":\"job-1\"}]","factory.shortcuts":"modifier"}"#;
-
-        let unproved = put_storage(&authority, "", body).await;
-        assert!(unproved.starts_with("HTTP/1.1 404"));
-
-        let saved = put_storage(
-            &authority,
-            &format!("Cookie: {proof}\r\nOrigin: http://{authority}\r\n"),
-            body,
-        )
-        .await;
-        assert!(saved.starts_with("HTTP/1.1 204"));
-        first.stop().await;
-
-        let reopened = Arc::new(DesktopStorage::open(&dir).unwrap());
-        assert_eq!(reopened.snapshot_json().unwrap(), body);
-        let mut second = NativeProxy::start_with_preferred_port(
-            1,
-            Zeroizing::new("cd".repeat(32)),
-            None,
-            Some(Arc::clone(&reopened)),
-        )
-        .await
-        .unwrap();
-        let script = reopened.init_script(second.origin(), "nonce-2").unwrap();
-        assert!(script.contains("factory.jobs.v1"));
-        assert!(script.contains("job-1"));
-        second.stop().await;
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    async fn put_storage(authority: &str, extra: &str, body: &str) -> String {
-        let mut stream = TcpStream::connect(authority).await.unwrap();
-        let payload = format!(
-            "PUT {STORAGE_ROUTE} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}",
-            body.len()
-        );
-        stream.write_all(payload.as_bytes()).await.unwrap();
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).await.unwrap();
-        String::from_utf8(bytes).unwrap()
-    }
-
-    #[tokio::test]
-    async fn requests_with_untrusted_proxy_origin_are_rejected() {
-        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let upstream_port = upstream.local_addr().unwrap().port();
-        let upstream_task = tokio::spawn(async move {
-            let (stream, _) = upstream.accept().await.unwrap();
-            let service = service_fn(move |_request: Request<Incoming>| async move {
-                Ok::<_, Infallible>(
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .header(CONTENT_LENGTH, "2")
-                        .body(Full::new(Bytes::from_static(b"ok")).boxed_unsync())
-                        .unwrap(),
-                )
-            });
-            http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await
-                .unwrap();
-        });
-        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)), None)
-            .await
-            .unwrap();
-        let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();
-        let proof = format!("{PROOF_COOKIE}={}", proxy.proof.as_str());
-
-        let mismatched = request(
-            &authority,
-            &format!("Cookie: {proof}\r\nOrigin: https://attacker.example\r\n"),
-        )
-        .await;
-        assert!(mismatched.starts_with("HTTP/1.1 404"));
-
-        let mut malformed_headers = format!("Cookie: {proof}\r\nOrigin: ").into_bytes();
-        malformed_headers.push(0xff);
-        malformed_headers.extend_from_slice(b"\r\n");
-        let malformed = request_bytes(&authority, &malformed_headers).await;
-        assert!(malformed.starts_with(b"HTTP/1.1 404"));
-
-        let omitted = request(&authority, &format!("Cookie: {proof}\r\n")).await;
-        assert!(omitted.starts_with("HTTP/1.1 200"));
-        upstream_task.abort();
-        proxy.stop().await;
-    }
-
-    #[tokio::test]
-    async fn rejects_unproved_requests_and_authoritatively_forwards_proven_requests() {
-        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let upstream_port = upstream.local_addr().unwrap().port();
-        let (observed_tx, observed_rx) = tokio::sync::oneshot::channel();
-        let observed_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(observed_tx)));
-        let upstream_task = tokio::spawn(async move {
-            let (stream, _) = upstream.accept().await.unwrap();
-            let service = service_fn(move |request: Request<Incoming>| {
-                let observed_tx = std::sync::Arc::clone(&observed_tx);
-                async move {
-                    assert_eq!(request.headers().get(ORIGIN).unwrap(), DESKTOP_ORIGIN);
-                    assert_eq!(request.headers().get_all(ORIGIN).iter().count(), 1);
-                    assert_eq!(
-                        request.headers().get(HOST).unwrap(),
-                        &format!("127.0.0.1:{upstream_port}")
-                    );
-                    assert_eq!(
-                        request
-                            .headers()
-                            .get(HeaderName::from_static(CHANNEL_HEADER))
-                            .unwrap(),
-                        "ab".repeat(32).as_str()
-                    );
-                    assert_eq!(
-                        request
-                            .headers()
-                            .get_all(HeaderName::from_static(CHANNEL_HEADER))
-                            .iter()
-                            .count(),
-                        1
-                    );
-                    assert!(request.headers().get(CONNECTION).is_none());
-                    assert_eq!(request.headers().get(COOKIE).unwrap(), "session=opaque");
-                    if let Some(tx) = observed_tx.lock().unwrap().take() {
-                        tx.send(()).unwrap();
-                    }
-                    Ok::<_, Infallible>(
-                        Response::builder()
-                            .status(StatusCode::OK)
-                            .header(SET_COOKIE, "session=new; Path=/; HttpOnly; Secure")
-                            .header(CONTENT_LENGTH, "2")
-                            .body(Full::new(Bytes::from_static(b"ok")).boxed_unsync())
-                            .unwrap(),
-                    )
-                }
-            });
-            http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await
-                .unwrap();
-        });
-        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)), None)
-            .await
-            .unwrap();
-        let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();
-
-        let denied = request(
-            &authority,
-            "Cookie: session=opaque\r\nX-Factory-Desktop-Channel: forged\r\n",
-        )
-        .await;
-        assert!(denied.starts_with("HTTP/1.1 404"));
-
-        let allowed = request(
-            &authority,
-            &format!(
-                "Cookie: session=opaque; {PROOF_COOKIE}={}\r\nOrigin: https://attacker.example\r\nX-Factory-Desktop-Channel: forged\r\nConnection: origin, x-factory-desktop-channel\r\n",
-                proxy.proof.as_str()
-            ),
-        )
-        .await;
-        assert!(allowed.starts_with("HTTP/1.1 200"));
-        assert!(allowed.contains("set-cookie: session=new; Path=/; HttpOnly\r\n"));
-        observed_rx.await.unwrap();
-        upstream_task.abort();
-
-        proxy.stop().await;
-        assert!(TcpStream::connect(&authority).await.is_err());
-    }
-
-    async fn request(authority: &str, extra: &str) -> String {
-        String::from_utf8(request_bytes(authority, extra.as_bytes()).await).unwrap()
-    }
-
-    async fn request_bytes(authority: &str, extra: &[u8]) -> Vec<u8> {
-        let mut stream = TcpStream::connect(authority).await.unwrap();
-        let mut request =
-            format!("GET /api/test HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n")
-                .into_bytes();
-        request.extend_from_slice(extra);
-        request.extend_from_slice(b"\r\n");
-        stream.write_all(&request).await.unwrap();
-        let mut bytes = Vec::new();
-        let mut buffer = [0_u8; 1024];
-        loop {
-            let count = stream.read(&mut buffer).await.unwrap();
-            if count == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&buffer[..count]);
-            if let Some(end) = find(&bytes, b"\r\n\r\n") {
-                let header = std::str::from_utf8(&bytes[..end]).unwrap();
-                let length = header
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length: ")
-                            .and_then(|value| value.parse::<usize>().ok())
-                    })
-                    .unwrap_or(0);
-                if bytes.len() >= end + 4 + length {
-                    break;
-                }
-            }
-        }
-        bytes
-    }
-
-    fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
-        bytes
-            .windows(needle.len())
-            .position(|value| value == needle)
-    }
-}
+pub(crate) mod tests;

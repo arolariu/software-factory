@@ -10,6 +10,7 @@ compile_error!(
 
 pub mod adapter;
 mod external;
+mod native;
 mod proxy;
 mod storage;
 
@@ -189,7 +190,9 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
 
     let setup_failure = Arc::new(Mutex::new(None));
     let setup_failure_for_hook = Arc::clone(&setup_failure);
-    let builder = tauri::Builder::default().manage(adapter);
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(adapter);
 
     let app = builder
         .setup(move |app| {
@@ -218,6 +221,7 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
                         &stage_dir,
                         &data_dir,
                         github_client_id.as_deref(),
+                        Arc::new(native::AppNative::new(handle.clone())),
                         move || {
                             exit_handle.exit(RUNTIME_EXIT_CODE);
                         },

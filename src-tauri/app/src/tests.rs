@@ -343,6 +343,7 @@ fn stopped_adapter_rejects_late_startup() {
             std::path::Path::new("."),
             std::path::Path::new("."),
             None,
+            crate::proxy::tests::FakeNative::none(),
             || {},
         )
         .err()
