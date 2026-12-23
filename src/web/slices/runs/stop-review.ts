@@ -17,7 +17,7 @@ export function stopFailure(error: unknown): 'refused' | 'unconfirmed' {
     (error.status >= 400 && error.status < 500 && error.status !== 408)) ? 'refused' : 'unconfirmed';
 }
 
-export type CollisionChoice = {
+type CollisionChoice = {
   repo: string;
   issue: string;
   stopId: string;

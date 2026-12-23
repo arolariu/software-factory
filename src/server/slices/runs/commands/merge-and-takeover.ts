@@ -42,7 +42,7 @@ import {
 
 /** Remote run snapshot blob and commit metadata read from the repository artifact branch. */
 type LocalProof = NonNullable<TakeoverPreviewDto['local']>;
-export type RemoteRunSnapshot = {
+type RemoteRunSnapshot = {
   snapshot: RunBranchSnapshot;
   blobSha: string;
   headSha: string;
@@ -87,7 +87,7 @@ export interface RunTakeoverPort {
 }
 
 /** Dependencies required to build {@link createArtifactTakeoverPort}. */
-export interface ArtifactTakeoverPortDeps {
+interface ArtifactTakeoverPortDeps {
   readonly store: RunStore;
   readonly artifacts: Pick<
     ArtifactGitHubService,
@@ -279,7 +279,7 @@ function encodeTakeoverSnapshot(
 }
 
 /** Dependencies required to construct `takeoverPreview` and `takeover` command handlers. */
-export interface TakeoverCommandsDeps {
+interface TakeoverCommandsDeps {
   readonly store: RunStore;
   owned(requester: Requester, runId: string): RunRecord;
   fingerprint(kind: RequestKind, target: string, input: unknown): string;

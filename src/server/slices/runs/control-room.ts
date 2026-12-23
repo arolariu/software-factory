@@ -24,7 +24,7 @@ import type {
 } from './types.js';
 import { durableUsage } from './usage.js';
 
-export type ControlRoomSummary = RunsOverviewDto['summary'];
+type ControlRoomSummary = RunsOverviewDto['summary'];
 
 export interface RunMaterial {
   run: RunRecord;

@@ -188,7 +188,7 @@ export function checkBreakdown(run: ControlRoomRunDto): string {
 }
 
 /** Actionable owner-queue entry pairing a run with its pending item and target destination. */
-export interface PendingQueueEntry {
+interface PendingQueueEntry {
   run: ControlRoomRunDto;
   item: PendingItemDto;
   href: string;

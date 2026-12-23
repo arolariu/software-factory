@@ -11,7 +11,7 @@ import type { RunStore } from '../store/store.js';
 import type { RunAccess, RunRecord, RunState, WorkMode } from '../types.js';
 
 /** Factory-managed local runtime dependencies injected into {@link createRunEngine}. */
-export interface LocalEngineDeps {
+interface LocalEngineDeps {
   workspace: GitWorkspacePort;
   supervisor: LocalSessionSupervisor;
   workspacesRoot: string;
@@ -23,7 +23,7 @@ export interface MergeRunResult {
   status: 'merged' | 'uncertain';
 }
 
-export type PhaseName = 'githubPlanning' | 'githubPieces' | 'githubConflicts' | 'githubWatch';
+type PhaseName = 'githubPlanning' | 'githubPieces' | 'githubConflicts' | 'githubWatch';
 export type LocalPhaseName =
   | 'factoryPlanning'
   | 'factoryWatch'

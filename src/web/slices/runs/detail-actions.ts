@@ -70,7 +70,7 @@ export interface ConflictRetryPending {
 }
 
 /** Reactive bridge hooks supplied by `RunDetailPage.svelte` to {@link createRunDetailActions}. */
-export interface RunDetailActionsHost {
+interface RunDetailActionsHost {
   readonly runId: string;
   readonly signal: AbortSignal;
   getCurrentDetail(): RunDetailDto | null;

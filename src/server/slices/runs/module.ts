@@ -84,14 +84,14 @@ export interface RunsOptions {
 }
 
 /** Artifact-branch metadata sync hooks consumed by {@link createRuns}. */
-export type RunMetadataSync = Pick<
+type RunMetadataSync = Pick<
   MetadataSyncService,
   'enqueueRunSnapshot' | 'notifyWorkItemRunChanged'
 > &
   Partial<Pick<MetadataSyncService, 'refreshConnection' | 'hydrateConnection'>>;
 
 /** Artifact-branch GitHub port subset consumed by {@link createRuns}. */
-export type RunArtifactsPort = Pick<
+type RunArtifactsPort = Pick<
   ArtifactGitHubService,
   | 'getBranchStatus'
   | 'inspectBranchWithDelta'
@@ -110,7 +110,7 @@ const NO_DEFAULTS: RunDefaultsDto = {
 };
 
 /** Dependencies required to compose the `runs` vertical slice module via {@link createRuns}. */
-export interface CreateRunsDeps {
+interface CreateRunsDeps {
   db: SQLite.Database;
   localGit?: LocalGitConnector | undefined;
   options: RunsOptions;

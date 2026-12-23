@@ -40,7 +40,7 @@ export interface SerializeRunSnapshotInput {
   now: number;
 }
 
-export interface SerializedRunSnapshot {
+interface SerializedRunSnapshot {
   snapshot: RunBranchSnapshot;
   bytes: Buffer;
 }

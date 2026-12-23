@@ -20,14 +20,12 @@ import {
   relativeSegments,
   resolveCanonicalTarget,
   type AllowedReadRoots,
-  type GuardPermissionFileEdit,
   type GuardPermissionRequest,
   type GuardPermissionResult,
   type PermissionDecisionEvent,
 } from './rules.js';
 
 export type {
-  GuardPermissionFileEdit,
   GuardPermissionRequest,
   GuardPermissionResult,
   PermissionDecisionEvent,

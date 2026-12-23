@@ -5,7 +5,7 @@ import type { SdkEventRule } from './sdk-catalog.js';
 import type { ActivityLevel } from './types.js';
 
 /** Extracted level, status, title, and structured payload for a normalized SDK event. */
-export interface ExtractedFields {
+interface ExtractedFields {
   level: ActivityLevel;
   status: ActivityStatus;
   title: string;

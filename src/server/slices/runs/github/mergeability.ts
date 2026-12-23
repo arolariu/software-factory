@@ -1,6 +1,6 @@
 import type { ConflictStageRecord, PullInfo } from '../types.js';
 
-export type PullMergeability = 'clean' | 'conflicted' | 'indeterminate';
+type PullMergeability = 'clean' | 'conflicted' | 'indeterminate';
 
 /** Classifies a pull request's GitHub `mergeable`/`mergeableState` into `clean`, `conflicted`, or `indeterminate`. */
 export function classifyMergeability(pull: Pick<PullInfo, 'mergeable' | 'mergeableState'>): PullMergeability {

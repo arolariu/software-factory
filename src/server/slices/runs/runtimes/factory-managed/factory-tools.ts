@@ -191,14 +191,14 @@ function formatEscalationQuestion(question: string, choices: readonly string[]):
   return `${question}\nChoices:\n${lines.join('\n')}`;
 }
 
-export interface RecordedFindingInput {
+interface RecordedFindingInput {
   path: string;
   summary: string;
   suggestion: string;
   limit: number;
 }
 
-export type RecordedFindingOutcome =
+type RecordedFindingOutcome =
   | { recorded: true; count: number }
   | { recorded: false; reason: 'limit' | 'not_stored'; count: number };
 

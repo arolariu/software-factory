@@ -104,7 +104,7 @@ export type AgentTaskState = (typeof RUN_AGENT_STATES)[number];
 export type ChecksState = (typeof RUN_CHECK_STATES)[number];
 export type ActivityKind = 'state' | 'effect' | 'turn_started' | 'turn_ended' | 'tool' | 'note';
 
-export interface PlanRisk {
+interface PlanRisk {
   risk: string;
   mitigation: string;
 }
@@ -128,7 +128,7 @@ export interface Plan {
   risks: PlanRisk[];
   pieces: PlanPiece[];
 }
-export interface CriterionCheck {
+interface CriterionCheck {
   index: number;
   status: 'pass' | 'fail';
   evidence: string;
@@ -459,7 +459,7 @@ export interface AgentTask {
   model?: string | null;
   hasSessionDetail?: boolean;
 }
-export type CopilotReviewProblem =
+type CopilotReviewProblem =
   | 'ACTOR_FLAGGED'
   | 'ACCESS_DENIED'
   | 'RATE_LIMITED'
@@ -482,7 +482,7 @@ export interface CopilotReviewFeedback {
   path?: string;
   line?: number;
 }
-export type CopilotReviewObservation =
+type CopilotReviewObservation =
   | { status: 'absent' | 'pending'; headSha: string; providerRef: string | null }
   | {
       status: 'completed';

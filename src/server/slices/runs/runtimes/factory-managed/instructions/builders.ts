@@ -31,24 +31,14 @@ import {
   safeCode,
   VISUAL_EVIDENCE_MANIFEST_RULE,
   WORKSPACE_OWNERSHIP_RULE,
-  type LocalFailingCheck,
   type LocalInstructionSpec,
-  type LocalPiecePosition,
-  type LocalPieceProgressItem,
-  type LocalPlanContextSpec,
-  type LocalPlanPieceSpec,
   type UntrustedEntry,
 } from './prompts.js';
 
 export {
   LocalInstructionSpecSchema,
   localSdkProfile,
-  type LocalFailingCheck,
   type LocalInstructionSpec,
-  type LocalPiecePosition,
-  type LocalPieceProgressItem,
-  type LocalPlanContextSpec,
-  type LocalPlanPieceSpec,
 };
 
 const SHELL_SAFE_ARG = /^[A-Za-z0-9._/@:+-]+$/;

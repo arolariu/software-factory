@@ -1,6 +1,6 @@
 import { addAbortListener } from 'node:events';
 
-export interface HiddenDesktopRunResult {
+interface HiddenDesktopRunResult {
   exitCode: number | null;
   output: string;
   truncated: boolean;

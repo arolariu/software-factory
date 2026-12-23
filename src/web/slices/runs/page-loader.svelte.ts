@@ -11,7 +11,7 @@ export interface LoadResult<T> {
 }
 
 /** Options configuring scope watching and background polling for {@link createPageLoader}. */
-export interface PageLoaderOptions<T> {
+interface PageLoaderOptions<T> {
   /** Retain a scope-independent display while revalidating actions for the new scope. */
   watchScope?: boolean | 'retain';
   onBeforeLoad?: (cause: 'poll' | 'access' | 'scope' | 'explicit') => void;

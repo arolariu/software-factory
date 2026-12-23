@@ -29,7 +29,7 @@ export const DEFAULT_STABLE_CONNECTION_MS = DEFAULT_STABLE_ACTIVITY_CONNECTION_M
 const NON_RETRYABLE_STATUS_SET = new Set<number>(NON_RETRYABLE_ACTIVITY_POLL_STATUSES);
 
 /** Filter and pagination options for {@link readRunActivity}. */
-export interface ReadRunActivityOptions {
+interface ReadRunActivityOptions {
   minLevel?: ActivityLevelName | undefined;
   categories?: readonly ActivityCategory[] | undefined;
   sessionId?: string | null | undefined;
@@ -41,13 +41,13 @@ export interface ReadRunActivityOptions {
 }
 
 /** Incremental level-count update frame delivered over SSE for filtered-out events. */
-export interface ActivityLevelCountUpdate {
+interface ActivityLevelCountUpdate {
   seq: number;
   level: ActivityLevelName;
 }
 
 /** Options and callbacks passed to {@link openRunActivityStream}. */
-export interface OpenRunActivityStreamOptions {
+interface OpenRunActivityStreamOptions {
   minLevel?: ActivityLevelName | undefined;
   categories?: readonly ActivityCategory[] | undefined;
   sessionId?: string | null | undefined;

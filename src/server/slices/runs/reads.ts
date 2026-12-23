@@ -52,7 +52,7 @@ import { durableUsage, totalUsage } from './usage.js';
 type Detail = RunDetailDto;
 
 /** Describes why an issue cannot start a new run and links to the requester's active run when visible. */
-export interface IssueRun {
+interface IssueRun {
   reasonCode: 'RUN_ALREADY_ACTIVE' | 'PIECE_OF_ACTIVE_RUN';
   run: { runId: string; relation: 'parent' | 'piece' } | null;
 }

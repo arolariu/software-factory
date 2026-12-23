@@ -40,7 +40,7 @@ export interface HeadlessToolResult {
   error?: string;
 }
 
-export interface HeadlessToolInvocation {
+interface HeadlessToolInvocation {
   toolCallId?: string;
   signal?: AbortSignal;
 }

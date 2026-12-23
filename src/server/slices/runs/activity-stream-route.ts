@@ -35,7 +35,7 @@ export interface RunActivityStreamHandle {
 }
 
 /** Options required to register `GET /api/runs/:id/activity/stream`. */
-export interface RunActivityStreamRouteOptions {
+interface RunActivityStreamRouteOptions {
   /** Resolves the `activityStream` capability port, or throws when unavailable. */
   resolveActivityStream():
     | ((

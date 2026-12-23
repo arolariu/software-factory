@@ -38,7 +38,7 @@ export {
 };
 
 /** Configuration options for {@link createSdkEventNormalizer}. */
-export interface SdkEventNormalizerOptions {
+interface SdkEventNormalizerOptions {
   runId: string;
   sessionRowId: string;
   pieceId: string | null;

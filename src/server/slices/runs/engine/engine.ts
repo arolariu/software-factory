@@ -34,7 +34,6 @@ import { createDispatchHelpers } from './dispatch.js';
 import { createReconcileHelpers, pollCadence } from './reconcile.js';
 import type {
   EngineSharedState,
-  LocalEngineDeps,
   LocalPhase,
   LocalPhaseName,
   MergeRunResult,
@@ -45,7 +44,6 @@ import type {
 export {
   LOCAL_WORKSPACE_MAX_RETRIES,
   POLL_MS,
-  type LocalEngineDeps,
   type MergeRunResult,
   type RunEngine,
   type RunEngineDeps,

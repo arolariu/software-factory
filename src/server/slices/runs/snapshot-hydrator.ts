@@ -51,7 +51,7 @@ import type {
   Verdict,
 } from './types.js';
 
-export type HydrateRunBlobResult = HydrateRunResult | 'invalid' | 'skipped';
+type HydrateRunBlobResult = HydrateRunResult | 'invalid' | 'skipped';
 export type HydratorConnection = RepositoryAccess & { identityId?: string };
 
 interface HydrateRunSnapshotInput {
@@ -723,7 +723,7 @@ function hydrateProjection(input: Projection): HydrateRunBlobResult {
 }
 
 /** Dependencies required to construct {@link createRunBranchSync}. */
-export interface RunBranchSyncDeps {
+interface RunBranchSyncDeps {
   readonly db: SQLite.Database;
   readonly store: RunStore;
   readonly effects: RunEffects;
