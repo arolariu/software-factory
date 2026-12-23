@@ -87,10 +87,10 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
     let versionBumped = false;
     const outcome = store.atomic(() => {
       const run = owned(requester, runId);
-      if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       const signed = fingerprint(kind, runId, input);
       const receipt = store.receipt(requester.id, input.requestId, kind, signed);
       if (receipt) return { operationId: receipt.operationId };
+      if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       const beforeState = run.state;
       const beforeVersion = run.snapshotVersion;
       apply(run);

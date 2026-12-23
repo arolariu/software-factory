@@ -707,6 +707,43 @@ it('rejects mutating commands on mirrored runs with RUN_MIRRORED and blocks dupl
     .rejects.toThrow('RUN_ALREADY_ACTIVE');
 });
 
+it.each(['approval', 'retry'])('answers a repeated %s with its receipt after another installation took the run over', (kind) => {
+  const { db, store, commands } = fixture();
+  let runId: string;
+  let send: (requestId: string, changed?: boolean) => { operationId: string };
+  if (kind === 'approval') {
+    ({ runId } = awaiting(store));
+    send = (requestId, changed) =>
+      commands.decide(alice, runId, { requestId, revision: 1, decision: changed ? 'reject' : 'approve' });
+  } else {
+    runId = working(store);
+    store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+    send = (requestId, changed) =>
+      commands.act(alice, runId, { requestId, action: 'retry_piece', pieceId: 'p1', ...(changed && { guidance: 'Start over' }) });
+  }
+  const accepted = send('request-1');
+  const { ownershipEpoch, snapshotVersion, ...run } = store.run(runId)!;
+  expect(store.hydrateMirroredRun({
+    run: {
+      ...run, ownerDeviceId: 'device-b', ownerDeviceName: 'MacBook-Pro', ownershipEpoch: ownershipEpoch + 1,
+      snapshotVersion: snapshotVersion + 1, remoteBlobSha: 'b'.repeat(40),
+    },
+    revisions: store.revisions(runId), pieces: store.pieces(runId), sessions: [], reviewRounds: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], effects: [], activity: [],
+  })).toBe('stepped_down');
+  const state = () => ({
+    run: store.run(runId), revisions: store.revisions(runId), pieces: store.pieces(runId), activity: store.activity(runId, 50),
+    requests: db.prepare('SELECT * FROM run_requests').all(),
+  });
+  const before = state();
+  expect(before.run?.syncMode).toBe('mirrored');
+
+  expect(send('request-1')).toEqual(accepted);
+  expect(() => send('request-1', true)).toThrow('REQUEST_ID_REUSED');
+  expect(() => send('request-2')).toThrow('RUN_MIRRORED');
+  expect(state()).toEqual(before);
+});
+
 it('rejects conflict relaunches without a retryable stage or pull request', () => {
   const { store, commands } = fixture();
   const runId = store.createRun(newRun(42, { workMode: 'github_managed' }));
