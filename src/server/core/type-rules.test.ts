@@ -3,14 +3,16 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { filesOf, scanTypeViolations, type TypeRuleException, type TypeRuleId, type TypeViolation } from './type-rules.js';
 
 const repoRoot = resolve(import.meta.dirname, '../../..');
 const exceptionsFile = 'src/server/core/type-rules.exceptions.ts';
 
-// The first scan parses the TypeScript libraries, which is slow with coverage and other test files running.
-describe('scanTypeViolations', { timeout: 60_000 }, () => {
+// Scans parse the TypeScript libraries, which is slow with coverage and other test files running.
+vi.setConfig({ testTimeout: 300_000 });
+
+describe('scanTypeViolations', () => {
   const tempDirs: string[] = [];
 
   /** Writes a source tree inside the repository, so that `typebox` resolves, and scans it. */
@@ -474,6 +476,44 @@ describe('repository types', () => {
     expect(compare([violation], {})).toMatchObject({ added: ['unused-export: Options: Unused. (src/b.ts:4)'], moved: [] });
   });
 
+  /** Explains every difference from the baseline in one message, which is empty if there is none. */
+  function explain({ added, moved, fixed }: Pick<ReturnType<typeof compare>, 'added' | 'moved' | 'fixed'>): string {
+    const section = (title: string, entries: readonly string[]) =>
+      entries.length === 0 ? [] : [title, ...entries.map((entry) => `  ${entry}`)];
+    return [
+      ...(moved.length > 0 || (added.length > 0 && fixed.length > 0)
+        ? ['If you renamed a function or moved a file, update its entry in type-rules.baseline.test.json and keep the list sorted. For all others:']
+        : []),
+      ...section('New violations. Fix them; do not add them to the baseline:', added),
+      ...section('Fixed violations. Delete them from type-rules.baseline.test.json:', fixed),
+      ...section('Known subjects in other files. Fix any file that is new; remove files that are fixed from the baseline:', moved),
+    ].join('\n');
+  }
+
+  it.each([
+    ['a renamed function', 'src/a.ts#load', 'src/a.ts'],
+    ['a moved file', 'src/b.ts#read', 'src/b.ts'],
+  ])('says to update the entry of %s, and names the old and the new one together', (_name, subject, file) => {
+    const violation: TypeViolation = { rule: 'unchecked-json', subject, locations: [`${file}:4`], message: 'Unchecked.' };
+
+    expect(explain(compare([violation], { 'unchecked-json': { 'src/a.ts#read': ['src/a.ts'] } }))).toBe([
+      'If you renamed a function or moved a file, update its entry in type-rules.baseline.test.json and keep the list sorted. For all others:',
+      'New violations. Fix them; do not add them to the baseline:',
+      `  unchecked-json: ${subject}: Unchecked. (${file}:4)`,
+      'Fixed violations. Delete them from type-rules.baseline.test.json:',
+      '  unchecked-json: src/a.ts#read',
+    ].join('\n'));
+  });
+
+  it('does not mention renaming when violations are only new or only fixed', () => {
+    const violation: TypeViolation = { rule: 'unchecked-json', subject: 'src/a.ts#read', locations: ['src/a.ts:4'], message: 'Unchecked.' };
+    const baseline: Baseline = { 'unchecked-json': { 'src/a.ts#read': ['src/a.ts'] } };
+
+    expect(explain(compare([violation], {}))).toMatch(/^New violations\. Fix them/);
+    expect(explain(compare([], baseline))).toMatch(/^Fixed violations\. Delete them/);
+    expect(explain(compare([violation], baseline))).toBe('');
+  });
+
   function readBaseline(): Baseline {
     return JSON.parse(readFileSync(resolve(import.meta.dirname, 'type-rules.baseline.test.json'), 'utf8')) as Baseline;
   }
@@ -485,8 +525,9 @@ describe('repository types', () => {
     ).toEqual(['unchecked-json']);
   });
 
-  /** Scans in a separate process: coverage makes the compiler several times slower, and a long scan would block this worker. */
-  async function scanRepository(): Promise<TypeViolation[]> {
+  /** Scans in a separate process: coverage makes the compiler several times slower, and a long scan would block this worker.
+   * Its limit is below the one for tests, so that a stuck process is stopped and named. */
+  async function scanRepository(timeout = 270_000): Promise<TypeViolation[]> {
     const urlOf = (file: string) => JSON.stringify(pathToFileURL(resolve(import.meta.dirname, file)).href);
     const script = [
       `import { scanTypeViolations } from ${urlOf('type-rules.ts')};`,
@@ -494,17 +535,24 @@ describe('repository types', () => {
       `process.stdout.write(JSON.stringify(scanTypeViolations({ rootDir: ${JSON.stringify(repoRoot)}, exceptions })));`,
     ].join('\n');
     const { stdout } = await promisify(execFile)(
-      process.execPath, ['--input-type=module', '--eval', script], { maxBuffer: 16 * 1024 * 1024 },
-    );
+      process.execPath, ['--input-type=module', '--eval', script], { maxBuffer: 16 * 1024 * 1024, timeout },
+    ).catch((error: unknown) => {
+      // Only the timeout sets `killed`; a crash or too much output keeps its own error.
+      if (!(error instanceof Error && 'killed' in error && error.killed === true)) throw error;
+      throw new Error(`The type scan took longer than ${timeout / 1000} seconds and was stopped.`, { cause: error });
+    });
     return JSON.parse(stdout) as TypeViolation[];
   }
 
-  it('has exactly the violations in the baseline', async () => {
-    const { added, moved, fixed, found, known } = compare(await scanRepository(), readBaseline());
+  it('stops a scan that takes too long and says so', async () => {
+    await expect(scanRepository(1)).rejects.toThrow('The type scan took longer than 0.001 seconds and was stopped.');
+  });
 
-    expect(added, 'New violations. Fix them; do not add them to the baseline').toEqual([]);
-    expect(fixed, 'Fixed violations. Delete them from type-rules.baseline.test.json').toEqual([]);
-    expect(moved, 'Known subjects in other files. Fix any file that is new; remove files that are fixed from the baseline').toEqual([]);
-    expect(known, 'The baseline is not sorted').toEqual(found);
-  }, 120_000);
+  it('has exactly the violations in the baseline', async () => {
+    const result = compare(await scanRepository(), readBaseline());
+
+    const differences = explain(result);
+    if (differences) expect.fail(differences);
+    expect(result.known, 'The baseline is not sorted').toEqual(result.found);
+  });
 });
