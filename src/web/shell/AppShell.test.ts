@@ -2101,9 +2101,12 @@ const busyShell = (needsYouRuns: number, measured: number, uncheckedCount = 0) =
 };
 
 it('keeps the phone header on two lines when its counts grow', async () => {
-  show('/overview?repo=rb', undefined, busyShell(128, 1146.2, 1));
+  const busy = busyShell(128, 1146.2, 1);
+  show('/overview?repo=rb', undefined, (url) => url === '/api/me'
+    ? Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] }) : busy(url));
+  await expect.element(page.getByRole('button', { name: 'Account: Owner' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: '≥ 128 need you', exact: true })).toBeVisible();
-  await page.viewport(390, 844);
+  await page.viewport(360, 780);
   expect(target.querySelector('header')!.getBoundingClientRect().height).toBeLessThanOrEqual(84);
   await expect.element(page.getByRole('link', { name: '≥ 1,146.2 AI credits this week', exact: true })).toBeVisible();
 });
