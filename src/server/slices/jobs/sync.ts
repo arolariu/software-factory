@@ -26,7 +26,7 @@ import type {
 export type { JobConnectionInfo, JobSyncConnectionResult, JobSyncService };
 
 /** Dependencies required to construct {@link createJobSyncService}. */
-export interface JobSyncDependencies {
+interface JobSyncDependencies {
   artifacts: Pick<ArtifactGitHubService, 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha'>;
   store: Pick<
     JobStore,

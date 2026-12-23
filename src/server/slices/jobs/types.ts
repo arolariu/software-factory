@@ -91,7 +91,7 @@ export interface HydratedJobRun {
 }
 
 /** Skipped schedule diagnostic recorded on `job_records`. */
-export interface JobScheduleProblem {
+interface JobScheduleProblem {
   code: string;
   at: string;
 }
@@ -116,7 +116,7 @@ export interface HydratedJobRecord {
 }
 
 /** Unflushed local execution completion persisted in `job_pending_completions`. */
-export interface JobPendingCompletion {
+interface JobPendingCompletion {
   connectionId: string;
   userId: string;
   jobId: string;
@@ -128,7 +128,7 @@ export interface JobPendingCompletion {
 }
 
 /** Input payload for persisting a completed `factory_managed` run before committing to GitHub. */
-export interface SavePendingCompletionInput {
+interface SavePendingCompletionInput {
   connectionId: string;
   userId: string;
   jobId: string;
@@ -389,7 +389,7 @@ export interface GitHubManagedLaunchInput {
 }
 
 /** Tracking-issue coordinates returned when a `github_managed` job launches on GitHub.com. */
-export interface GitHubManagedLaunchResult {
+interface GitHubManagedLaunchResult {
   issueNumber: number;
   issueUrl: string;
 }
@@ -405,7 +405,7 @@ export interface GitHubManagedPollInput {
 }
 
 /** Marker reconciliation input passed to `GitHubManagedJobExecutor.reconcileMarkerIssue`. */
-export interface GitHubManagedReconcileMarkerInput {
+interface GitHubManagedReconcileMarkerInput {
   requester: Requester;
   connectionId: string;
   jobId: string;
@@ -414,7 +414,7 @@ export interface GitHubManagedReconcileMarkerInput {
 }
 
 /** Poll result returned by `GitHubManagedJobExecutor.poll`. */
-export type GitHubManagedPollResult =
+type GitHubManagedPollResult =
   | {
       done: false;
       externalRef: JobRunExternalRef;

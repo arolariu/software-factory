@@ -29,7 +29,7 @@ import {
 } from './slot-claims.js';
 
 /** Dependencies required to construct {@link createJobExecutionRunner}. */
-export interface JobExecutionRunnerDeps {
+interface JobExecutionRunnerDeps {
   store: Pick<
     JobSchedulerDeps['store'],
     | 'getJobRun'

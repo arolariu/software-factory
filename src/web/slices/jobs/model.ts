@@ -1,6 +1,5 @@
 import { context } from '@opentelemetry/api';
 import type {
-  ArtifactBranchDriftFileDto,
   ArtifactBranchDriftResponse,
   ArtifactBranchStatus,
 } from '../../../shared/slices/artifacts/schemas.js';
@@ -15,7 +14,6 @@ import {
 import type {
   JobDto,
   JobExecutionDto,
-  JobInstructionVersionDto,
   JobRepositoryStatusDto,
 } from '../../../shared/slices/jobs/schemas.js';
 import type { JobContractDocument, JobRunDraft } from '../../../shared/slices/jobs/yaml-schema.js';
@@ -37,7 +35,6 @@ import {
   STARTER_TEMPLATES,
   STUDIO_TABS,
   type JobTemplate,
-  type SchedulePreset,
 } from './constants.js';
 
 export {
@@ -47,19 +44,16 @@ export {
   parseCron,
   validateTimezone,
   type JobTemplate,
-  type SchedulePreset,
 };
 
-export type AttentionFamily = 'decision' | 'working' | 'ready' | 'waiting' | 'failed';
+type AttentionFamily = 'decision' | 'working' | 'ready' | 'waiting' | 'failed';
 
 export type StagedDraft = JobRunDraft;
 export type JobExecution = JobExecutionDto;
-export type InstructionVersion = JobInstructionVersionDto;
 export type JobContract = JobContractDocument;
 export type ScheduledJob = JobDto;
 export type JobRepositoryStatus = JobRepositoryStatusDto;
 export type ArtifactBranchDrift = ArtifactBranchDriftResponse;
-export type ArtifactBranchDriftFile = ArtifactBranchDriftFileDto;
 export type { ArtifactBranchStatus };
 
 /** Active rail mode in `JobsRailPane.svelte`. */

@@ -217,7 +217,7 @@ const toJobRun = (row: JobRunRow): HydratedJobRun => ({
 });
 
 /** Subset of {@link JobStore} managing `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, and `job_runs`. */
-export type JobsProjectionQueries = Pick<
+type JobsProjectionQueries = Pick<
   JobStore,
   | 'instanceId'
   | 'projectionGeneration'

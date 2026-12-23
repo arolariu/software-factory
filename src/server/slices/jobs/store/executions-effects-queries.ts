@@ -94,7 +94,7 @@ function mapEffectRow(
 }
 
 /** Subset of {@link JobStore} managing `job_pending_completions`, `job_draft_publish_effects`, and `job_github_launch_effects`. */
-export type ExecutionsEffectsQueries = Pick<
+type ExecutionsEffectsQueries = Pick<
   JobStore,
   | 'savePendingCompletion'
   | 'listPendingCompletions'

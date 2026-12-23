@@ -22,7 +22,7 @@ export interface JobTemplate {
 }
 
 /** One-click cron schedule preset displayed in the contract and new-job forms. */
-export interface SchedulePreset {
+interface SchedulePreset {
   label: string;
   cron: string;
 }

@@ -38,7 +38,7 @@ import type {
 export type { JobCrudService, JobTargetRepository };
 
 /** Dependencies required to construct {@link createJobCrudService}. */
-export interface JobCrudDependencies {
+interface JobCrudDependencies {
   artifacts: Pick<ArtifactGitHubService, 'commitArtifacts' | 'getBranchStatus' | 'checkJobCreation' | 'hasArtifactWrite'>;
   store: Pick<
     JobStore,
