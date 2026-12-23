@@ -13,7 +13,7 @@ import {
 import { pieceInstructionContext } from './piece-context.js';
 import { sanitizePlan } from './snapshot-codec.js';
 import { createRunStore, type NewRun } from './store/store.js';
-import type { Plan, Verdict } from './types.js';
+import type { Plan, RunAttentionCode, Verdict } from './types.js';
 
 const headSha = 'a'.repeat(40);
 const v1Plan: LegacyPlan = {
@@ -230,7 +230,7 @@ function fixture() {
     store.schedule(id, 5_000_000);
     return id;
   }
-  const hold = (id: string, attentionCode: string) =>
+  const hold = (id: string, attentionCode: RunAttentionCode) =>
     store.transition(id, ['working'], 'needs_attention', { attentionCode, attentionNote: 'Parked.' });
   // Every stored column except the two documents and the snapshot version.
   const rest = (id: string) => ({

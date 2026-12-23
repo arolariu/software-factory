@@ -6,6 +6,7 @@ import type {
   LOCAL_TURN_STATUSES,
   PIECE_BLOCKERS,
   PIECE_STATES,
+  RUN_ATTENTION_CODES,
   RUN_STATES,
   RUN_WORK_MODES,
   WORKSPACE_STATES,
@@ -38,6 +39,8 @@ export type { RawSdkEvent, SdkEventNormalizer } from './activity/normalize.js';
 export type WorkMode = (typeof RUN_WORK_MODES)[number];
 export type RunSyncMode = 'owned' | 'mirrored';
 export type RunState = (typeof RUN_STATES)[number];
+/** Every reason the server itself records; a snapshot or an older build can still carry another one. */
+export type RunAttentionCode = (typeof RUN_ATTENTION_CODES)[number];
 export type PieceState = (typeof PIECE_STATES)[number];
 export type PieceBlocker = (typeof PIECE_BLOCKERS)[number];
 export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';

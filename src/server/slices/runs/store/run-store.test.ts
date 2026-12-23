@@ -535,9 +535,9 @@ it.each([
   store.startConflictStage(runId, 'head-1');
   if (state === 'working') store.transition(runId, ['resolving_conflicts'], 'working');
   else if (state === 'needs_attention') {
-    store.block(runId, state, attentionCode as string);
+    store.block(runId, state, attentionCode!);
   } else if (state === 'needs_auth' || state === 'needs_recovery') {
-    store.block(runId, state, attentionCode as string);
+    store.block(runId, state, attentionCode!);
   } else store.transition(runId, ['resolving_conflicts'], state);
   store.updateConflictStage(runId, { deadlineAt: 1_500 });
   store.schedule(runId, 5_000);

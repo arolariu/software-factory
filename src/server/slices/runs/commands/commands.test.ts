@@ -477,7 +477,7 @@ it('recheck releases failed effects and resumes the run', () => {
   const uncertain = reserve('comment:plan');
   effects.uncertain(uncertain, 'PROVIDER_ERROR');
   store.updatePiece(runId, 'p1', { blocker: 'effect_uncertain' });
-  store.block(runId, 'needs_recovery', 'EFFECT_FAILED', 'GitHub refused: post comment');
+  store.block(runId, 'needs_recovery', 'EFFECT_UNCERTAIN', "Couldn't confirm: post comment");
   clock.now = 4_000;
 
   commands.act(alice, runId, { requestId: 'action-1', action: 'recheck' });

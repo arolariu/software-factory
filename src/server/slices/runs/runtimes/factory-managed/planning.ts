@@ -7,7 +7,7 @@ import {
 import { proceed, refusal } from '../../effects-runner.js';
 import { classifyChanges, documentPaths } from '../github-managed/documents.js';
 import { marker, neutralizeGitHubText } from '../../instructions/shared-instructions.js';
-import type { LocalPassKind, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
+import type { LocalPassKind, PullInfo, RunAttentionCode, RunRecord, RunState, SessionRecord } from '../../types.js';
 import { resolvePhaseAgent, type ResolvedPhaseAgent } from './agent-binding.js';
 import {
   clipNote,
@@ -40,14 +40,14 @@ const missingWorkspaceNote = 'The run workspace record is missing.';
 const signalOpt = (signal: AbortSignal | undefined): { signal?: AbortSignal } =>
   signal === undefined ? {} : { signal };
 
-function hold(ctx: LocalPhaseContext, code: string, note: string | null): void {
+function hold(ctx: LocalPhaseContext, code: RunAttentionCode, note: string | null): void {
   const bounded = note === null ? null : clipNote(note);
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   if (run.state === 'needs_attention' && run.attentionCode === code && run.attentionNote === bounded) return;
   ctx.store.transition(run.id, planningStates, 'needs_attention', { attentionCode: code, attentionNote: bounded });
 }
 
-function giveUp(ctx: LocalPhaseContext, row: SessionRecord, code: string, note: string | null): void {
+function giveUp(ctx: LocalPhaseContext, row: SessionRecord, code: RunAttentionCode, note: string | null): void {
   ctx.store.atomic(() => {
     retireLocalSession(ctx, row);
     hold(ctx, code, note);
@@ -96,7 +96,7 @@ function isPlanning(ctx: LocalPhaseContext): boolean {
 function holdStartFailure(
   ctx: LocalPhaseContext,
   ws: WorkspaceSnapshot,
-  code: string,
+  code: RunAttentionCode,
   note: string,
 ): void {
   ctx.store.atomic(() => {

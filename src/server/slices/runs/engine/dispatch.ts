@@ -15,7 +15,7 @@ import { renderGitHubInstruction } from '../runtimes/github-managed/instructions
 import { mention, retire } from '../runtimes/github-managed/mentions.js';
 import { verifiedSessionUrl } from '../session-url.js';
 import { isVisualEvidenceSession, visualEvidenceSubjectPrefix } from '../states.js';
-import { RunAccessLost, type RunState } from '../types.js';
+import { RunAccessLost, type RunAttentionCode, type RunState } from '../types.js';
 import { pickUsage } from '../usage.js';
 import { BUSY_AGENT_TASK_STATES, LIVE_RUN_STATES, POLL_MS } from './constants.js';
 import {
@@ -72,7 +72,7 @@ export function createDispatchHelpers(
   async function endLocal(
     localCtx: LocalPhaseContext,
     to: 'failed' | 'stopped',
-    code: string,
+    code: RunAttentionCode,
   ): Promise<void> {
     const { run } = localCtx;
     await localCtx.supervisor.abortForRun(run.id);

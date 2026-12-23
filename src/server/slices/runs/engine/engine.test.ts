@@ -1590,7 +1590,7 @@ it.each([
     } else if (initialState === 'stopping') {
       store.transition(run.id, ['resolving_conflicts'], 'stopping');
     } else {
-      store.block(run.id, initialState, initialCode as string);
+      store.block(run.id, initialState, initialCode!);
     }
     const resolver = store.addSession({
       runId: run.id, pieceId: null, role: 'resolver', workMode: 'github_managed',

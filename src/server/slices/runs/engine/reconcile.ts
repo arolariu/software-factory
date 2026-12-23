@@ -32,6 +32,7 @@ import {
   type EffectRecord,
   type LocalRunAccessPorts,
   type RunAccess,
+  type RunAttentionCode,
   type RunPorts,
   type RunRecord,
   type SessionRecord,
@@ -218,7 +219,7 @@ export function createReconcileHelpers(
     return { ctx: phaseCtx, localCtx };
   }
 
-  function end(runId: string, to: 'failed' | 'stopped', code: string): void {
+  function end(runId: string, to: 'failed' | 'stopped', code: RunAttentionCode): void {
     const transitioned = store.atomic(() =>
       store.transition(runId, LIVE_RUN_STATES, to, { attentionCode: code, attentionNote: null }),
     );
@@ -315,7 +316,7 @@ export function createReconcileHelpers(
   function hold(
     runId: string,
     to: 'needs_auth' | 'needs_recovery',
-    code: string,
+    code: RunAttentionCode,
     note: string | null = null,
   ): boolean {
     return store.transition(runId, BLOCKABLE_RUN_STATES, to, {

@@ -50,7 +50,9 @@ function targetKey(detail: RunDetail, target: Target) {
       key.push(plan.revision, plan.documents?.headSha);
     } else if ('itemId' in target) {
       const item = pendingItems?.find(({ id }) => id === target.itemId);
-      if (!item || item.type !== (target.action === 'retryPlanning' ? 'retry_planning' : 'recheck')) return;
+      const type = target.action === 'retryPlanning' ? 'retry_planning' : 'recheck';
+      const waitingPlanner = target.action === 'retryPlanning' && item?.id === 'planner-question';
+      if (!item || (item.type !== type && !waitingPlanner)) return;
       key.push(item.id, item.since, item.pieceId, detail.attention?.code, plan?.revision);
     }
   }

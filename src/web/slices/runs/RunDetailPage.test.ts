@@ -3144,6 +3144,72 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
 });
 
+const plannerHold = (code: string, note: string | null, workMode: 'github_managed' | 'factory_managed'): RunDetail => ({
+  ...sampleDetail,
+  run: { ...sampleDetail.run, state: 'needs_attention', workMode },
+  plan: null, revisions: [], pieces: [],
+  attention: { code, note },
+  actions: { ...sampleDetail.actions, approve: off, requestChanges: off, reject: off, retryPlanning: ok },
+  pendingItems: code === 'PLANNER_WAITING' ? [{
+    id: 'planner-question', kind: 'decision', type: 'question', label: 'Question', detail: 'Planner is waiting on GitHub',
+    pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Open in GitHub',
+    externalUrl: 'https://github.com/contoso/catalog-api/tasks/1',
+  }] : [{
+    id: 'retry-planning', kind: 'action', type: 'retry_planning', label: 'Retry planning', detail: note ?? 'Planning needs a retry',
+    pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Retry planning', externalUrl: null,
+  }],
+});
+
+function serveHeldRun(detail: RunDetail) {
+  const posts: unknown[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url === '/api/runs/run-43/pull') return Response.json({});
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      return Response.json({ operationId: 'op-1' }, { status: 202 });
+    }
+    return Response.json(detail);
+  }));
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
+  return posts;
+}
+
+it.each([
+  ['LOCAL_SESSION_TIMEOUT', null],
+  ['WORKSPACE_DIVERGED', 'The run branch diverged from the expected commit. Retry planning or stop the run.'],
+])('offers and sends Retry planning for a run held by %s', async (code, note) => {
+  const posts = serveHeldRun(plannerHold(code, note, 'factory_managed'));
+  await expect.element(page.getByText(`${note ?? 'Planning needs a retry'} ·`)).toBeVisible();
+  await page.getByRole('button', { name: 'Retry planning' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'retry_planning' }]));
+  await expect.element(page.getByText('Retrying planning.')).toBeVisible();
+});
+
+it('offers Retry planning beside the GitHub link in the one item for a waiting planner', async () => {
+  const posts = serveHeldRun(plannerHold('PLANNER_WAITING', null, 'github_managed'));
+  const link = page.getByRole('link', { name: 'Open in GitHub' });
+  await expect.element(link).toHaveAttribute('href', 'https://github.com/contoso/catalog-api/tasks/1');
+  await expect.element(link).toHaveClass('primary');
+  expect(target.querySelectorAll('.pending-card')).toHaveLength(1);
+  const retry = page.getByRole('button', { name: 'Retry planning' });
+  await expect.element(retry).not.toHaveClass('primary');
+  await retry.click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'retry_planning' }]));
+  await expect.element(page.getByText('Retrying planning.')).toBeVisible();
+});
+
+it.each(['PLANNER_WAITING', 'LOCAL_SESSION_TIMEOUT', 'WORKSPACE_DIVERGED'])(
+  'keeps a mirrored run held by %s without controls', async (code) => {
+    const ownership = { syncMode: 'mirrored' as const, deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 };
+    const detail = plannerHold(code, null, 'factory_managed');
+    serveHeldRun({ ...detail, ownership, run: { ...detail.run, ownership } });
+    await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Retry planning' })).not.toBeInTheDocument();
+    await expect.element(page.getByRole('button', { name: 'Stop run' })).not.toBeInTheDocument();
+  },
+);
+
 it('renders unified Activity tab without Console tab, expandable local Sessions diagnostics with Inspect activity deep link, and Factory-managed copy', async () => {
   class StubEventSource {
     addEventListener() {}

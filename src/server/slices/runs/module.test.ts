@@ -34,7 +34,7 @@ import { marker } from './instructions/shared-instructions.js';
 import { upgradePlan, type PublishedPlan } from './legacy-upgrade.js';
 import { createRuns } from './module.js';
 import { compactRunBranchSnapshot } from './snapshot-codec.js';
-import { RunAccessLost, type LocalRunAccessPorts, type Plan } from './types.js';
+import { RunAccessLost, type LocalRunAccessPorts, type Plan, type RunAttentionCode } from './types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -1202,7 +1202,7 @@ it('upgrades old runs before it returns, and publishes them without text hidden 
   const { db, start, store, metadataSync, enqueued, workItemRunChanges, clock } = syncFixture();
   const legacyPlan = { summary: plan.summary, pieces: plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
     ({ id, title, scope, acceptanceChecks, dependsOn })) };
-  const oldRun = (issue: number, attentionCode: string) => {
+  const oldRun = (issue: number, attentionCode: RunAttentionCode) => {
     const { id } = seedRun(db, store, { workMode: 'github_managed', parentIssueNumber: issue, customInstructions: 'PRIVATE instructions' });
     store.appendRevision(id, plan);
     store.decideRevision(id, 1, 'request_changes', 'PRIVATE feedback');

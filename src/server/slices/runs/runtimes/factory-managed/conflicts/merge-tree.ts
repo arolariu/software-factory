@@ -9,7 +9,7 @@ import {
   visualEvidenceProblem,
 } from '../../../pull-checks.js';
 import { isTerminal, isVisualEvidenceSession } from '../../../states.js';
-import type { ConflictStageRecord, PullInfo, RunRecord, SessionRecord } from '../../../types.js';
+import type { ConflictStageRecord, PullInfo, RunAttentionCode, RunRecord, SessionRecord } from '../../../types.js';
 import {
   clipNote,
   commitSubject,
@@ -174,7 +174,7 @@ export function retainDivergedWorkspace(
 export async function failConflict(
   ctx: LocalPhaseContext,
   pull: PullInfo,
-  code: string,
+  code: RunAttentionCode,
   note: string,
 ): Promise<void> {
   const bounded = clipNote(note);
@@ -204,7 +204,7 @@ export async function failConflict(
 export async function retryOrFail(
   ctx: LocalPhaseContext,
   pull: PullInfo,
-  code: string,
+  code: RunAttentionCode,
   note: string,
 ): Promise<void> {
   const stage = stageOf(ctx);

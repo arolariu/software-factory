@@ -26,6 +26,7 @@ import type {
   Plan,
   RevisionRecord,
   RoundRecord,
+  RunAttentionCode,
   RunCostCheckpoint,
   RunRecord,
   RunState,
@@ -95,7 +96,9 @@ export interface RunTakeoverIntent {
   copilotAccountId: string; connectionGeneration: number; intent: 'resume' | 'stop';
   clearGuidance: boolean; factoryManagedTransfer: boolean; createdAt: number; updatedAt: number;
 }
-export type RunPatch = Partial<Pick<RunRecord, 'attentionCode' | 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>>;
+export type RunPatch = Partial<Pick<RunRecord, 'attentionNote' | 'pendingFeedback' | 'planCorrectionUsed'>> & {
+  attentionCode?: RunAttentionCode | null;
+};
 export type PiecePatch = Partial<Omit<PieceRecord, 'runId' | 'pieceId' | 'ordinal' | 'title' | 'scope' | 'acceptanceChecks' | 'dependsOn' | 'updatedAt'>>;
 export type SessionPatch = Partial<Pick<
   SessionRecord,

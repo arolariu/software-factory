@@ -438,6 +438,25 @@ export function runPendingItems(
       actionLabel: 'Reconnect',
       externalUrl: null,
     });
+  } else if (run.state === 'needs_attention') {
+    // Any other hold still lists what the server allows, unless a piece item already offers the recheck.
+    const { retryPlanning, recheck } = runActions({ run, revisions, pieces });
+    const retry = retryPlanning.available;
+    if (retry || (recheck.available && !items.some((item) => item.type === 'recheck'))) {
+      const label = retry ? 'Retry planning' : 'Recheck';
+      items.push({
+        id: retry ? 'retry-planning' : 'run-recheck',
+        kind: 'action',
+        type: retry ? 'retry_planning' : 'recheck',
+        label,
+        detail: run.attentionNote ?? (retry ? 'Planning needs a retry' : 'The run needs a recheck'),
+        pieceId: null,
+        pieceOrdinal: null,
+        since: iso(run.updatedAt),
+        actionLabel: label,
+        externalUrl: null,
+      });
+    }
   }
 
   // Decisions always precede actions; within each kind, oldest first.

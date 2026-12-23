@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { RUN_LIMITS } from '../constants.js';
 import { isTerminal } from '../states.js';
-import type { ActivityKind, ActivityRecord, PullRef, RunRecord, RunState, WorkspaceRecord } from '../types.js';
+import type { ActivityKind, ActivityRecord, PullRef, RunAttentionCode, RunRecord, RunState, WorkspaceRecord } from '../types.js';
 import {
   BLOCKED_RUN_STATES,
   MAX_STORE_EVENT_ID_CHARS,
@@ -166,7 +166,7 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
     (
       runId: string,
       to: 'needs_attention' | 'needs_auth' | 'needs_recovery',
-      code: string,
+      code: RunAttentionCode,
       note: string | null = null,
     ) => {
       const current = load(runId);
