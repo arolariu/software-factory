@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A merge rule on main refers to these names, so change them in both places.
+        # If main requires these checks, renaming one means updating that rule too.
         include:
           - name: Server tests
             # Temporary files stay in memory: the suite creates many small databases and Git repositories.
@@ -38,11 +38,12 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: 24.22.3
+          node-version-file: package.json
           cache: npm
-      - run: npm install --global npm@12.2.3
+      - run: npm install --global "npm@$(jq -r .engines.npm package.json)"
       - run: npm ci --ignore-scripts --strict-peer-deps
+      # Without --with-deps: the runner already has what Chromium needs, and Ubuntu's package mirrors can take minutes.
       - if: matrix.browser
-        run: npm exec -- playwright install --with-deps chromium
+        run: npm exec -- playwright install chromium
       - name: Run checks
         run: ${{ matrix.run }}
