@@ -94,6 +94,7 @@
       { "v": 1, "data": { "signedIn": false, "waiting": [], "waitingTotal": 0, "inProgress": 0, "localSessions": 1 } },
       { "v": 1, "type": "status" },
       { "v": 1, "type": "status", "data": [] },
+      { "v": 1, "type": "status", "data": [false, [], 0, 0, 1] },
       {
         "v": 1, "type": "ended", "data": {
           "id": "run:9c", "kind": "run", "outcome": "failed", "label": "Run failed", "title": "Add CSV export",
@@ -160,7 +161,8 @@
       { "v": 1, "data": {} },
       { "v": 1, "type": "settings.read" },
       { "v": 1, "type": "settings.read", "data": [] },
-      { "v": 1, "type": "settings.write", "data": [] }
+      { "v": 1, "type": "settings.write", "data": [] },
+      { "v": 1, "type": "reveal", "data": { "target": "trash" } }
     ]
   },
   "window": {
@@ -180,7 +182,8 @@
       { "type": "quit", "data": {} },
       { "v": 1, "data": {} },
       { "v": 1, "type": "quit" },
-      { "v": 1, "type": "quit", "data": [] }
+      { "v": 1, "type": "quit", "data": [] },
+      { "v": 1, "type": "zoom", "data": { "step": "sideways" } }
     ]
   },
   "reply": {
@@ -239,6 +242,9 @@
       { "v": 1, "data": { "platform": "windows" } },
       { "v": 1, "type": "host" },
       { "v": 1, "type": "host", "data": [] },
+      { "v": 1, "type": "host", "data": { "platform": "freebsd" } },
+      { "v": 1, "type": "command", "data": { "name": "print" } },
+      { "v": 1, "type": "saved", "data": { "name": "insights.csv" } },
       { "v": 1, "type": "open", "data": { "href": "https://evil.example/" } },
       { "v": 1, "type": "open", "data": { "href": "//evil.example" } },
       { "v": 1, "type": "open", "data": { "href": "/\\evil.example" } },

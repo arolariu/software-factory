@@ -66,7 +66,15 @@ function definedPaths(types: Readonly<Record<string, TSchema>>): string[] {
       return [path, ...Object.entries(schema.properties).flatMap(([name, field]) => list(field, `${path}.${name}`))];
     }
     if (Type.IsArray(schema)) return [path, ...list(schema.items, `${path}[]`)];
-    if (Type.IsUnion(schema)) return schema.anyOf.flatMap((option) => list(option, path));
+    if (Type.IsUnion(schema)) {
+      const options = schema.anyOf.map((option) => list(option, path).filter((entry) => entry !== path));
+      const entries = options.flat();
+      // Every entry has to belong to one option, or a sample of another could hide that it's missing.
+      if (options.some((option) => option.length === 0) || new Set(entries).size < entries.length) {
+        throw new Error(`Can't tell the options of ${path} apart.`);
+      }
+      return [path, ...entries];
+    }
     if (Type.IsEnum(schema)) return schema.enum.map((value) => `${path}=${value}`);
     if (Type.IsLiteral(schema)) return [`${path}=${schema.const}`];
     if (Type.IsString(schema) || Type.IsInteger(schema) || Type.IsBoolean(schema)) return [path];
@@ -94,17 +102,23 @@ function sampledPaths(messages: readonly Static<typeof Message>[]): Set<string> 
 }
 
 describe('desktop message contract', () => {
-  const idle: DesktopStatus = { signedIn: true, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 0 };
   const ended: DesktopEnded = {
     id: 'run:9c', kind: 'run', outcome: 'failed', label: 'Run failed', title: 'Add CSV export',
     place: 'acme/web-portal #198', href: '/runs/9c',
   };
-  /** A waiting item with every text at its limit, written with one character. */
-  const widest = (character: string): DesktopStatus['waiting'][number] => ({
-    id: character.repeat(320), kind: 'discussion', decision: false,
-    label: character.repeat(80), title: character.repeat(120), place: character.repeat(200),
-    href: `/${character.repeat(1_023)}`, listHref: `/${character.repeat(255)}`,
-  });
+  /**
+   * A status with everything at its limit, and texts made of one character. No character of an address takes more than
+   * four bytes. The types are `Required`, because a later field is optional and would go unmeasured if it's missing here.
+   */
+  const largest = (character: string): Required<DesktopStatus> => {
+    const item: Required<DesktopStatus['waiting'][number]> = {
+      id: character.repeat(320), kind: 'discussion', decision: false,
+      label: character.repeat(80), title: character.repeat(120), place: character.repeat(200),
+      href: `/${'🎉'.repeat(1_023)}`, listHref: `/${'🎉'.repeat(255)}`,
+    };
+    const waiting = Array.from({ length: DESKTOP_WAITING_MAX }, () => item);
+    return { signedIn: true, waiting, waitingTotal: DESKTOP_WAITING_MAX, inProgress: 0, localSessions: 0 };
+  };
 
   it('has samples for exactly the places messages travel', () => {
     expect(Object.keys(samples)).toEqual(channels);
@@ -120,11 +134,19 @@ describe('desktop message contract', () => {
   });
 
   it.each(channels)('has later %s samples that today can read or skip, but not send', (channel) => {
+    const schemas: Readonly<Record<string, TSchema>> = DESKTOP_MESSAGES[channel];
     const { later } = samples[channel];
     expect(new Set(later.map(({ means }) => means))).toEqual(new Set(['read', 'skipped']));
     for (const { means, message } of later) {
-      expect(Object.hasOwn(DESKTOP_MESSAGES[channel], message.type), message.type).toBe(means === 'read');
+      const { type, data } = message;
       expect(isCurrent(channel, message), JSON.stringify(message)).toBe(false);
+      expect(Object.hasOwn(schemas, type), type).toBe(means === 'read');
+      if (means === 'skipped') continue;
+      // Without the fields a reader ignores, and whatever the two open lists say, it's a message of today.
+      const known = JSON.stringify(data)
+        .replace(/"kind":"\w+"/g, '"kind":"run"')
+        .replace(/"outcome":"\w+"/g, '"outcome":"finished"');
+      expect(() => send(channel, { type, data: Value.Clean(schemas[type]!, JSON.parse(known)) }), known).not.toThrow();
     }
   });
 
@@ -147,6 +169,13 @@ describe('desktop message contract', () => {
       expect(samples.pipe.refused).toContainEqual({ v: 1, type: 'ended', data: { ...ended, href } });
     },
   );
+
+  // JSON writes half an emoji as an escape, and Rust refuses a whole message for one. No sample shows this, because
+  // Rust couldn't read the samples file.
+  it.each([['first', '\ud83c'], ['second', '\udf89']])('refuses the %s half of an emoji', (_name, half) => {
+    expect(() => desktopMessage('pipe', 'ended', { ...ended, title: `Party ${half}` })).toThrow('Desktop message ended');
+    expect(() => desktopMessage('page', 'open', { href: `/search?q=${half}` })).toThrow('Desktop message open');
+  });
 
   it('is strict about what it sends', () => {
     // @ts-expect-error `quit` has no data.
@@ -181,21 +210,25 @@ describe('desktop message contract', () => {
 
   it.each([
     ['four-byte characters', '🎉'],
-    // JSON writes half a surrogate pair as six bytes. No character takes more.
-    ['characters that JSON escapes', '\ud83c'],
+    // JSON writes a control character as six bytes. No character takes more.
+    ['characters that JSON escapes', '\u0001'],
   ])('fits the largest allowed status in one line, in %s', (_name, character) => {
-    const waiting = Array.from({ length: DESKTOP_WAITING_MAX }, () => widest(character));
-    const line = desktopLine(desktopMessage('pipe', 'status', { ...idle, waiting, waitingTotal: 20 }));
+    const line = desktopLine(desktopMessage('pipe', 'status', largest(character)));
     expect(Buffer.byteLength(line)).toBeLessThan(DESKTOP_LINE_MAX_BYTES);
   });
 
-  it('refuses one item more, or one character more in any of its texts', () => {
-    const item = widest('x');
+  it('measures every field of a status, and each text and the list at its limit', () => {
+    const message = desktopMessage('pipe', 'status', largest('x'));
+    const measured = sampledPaths([message]);
+    const fields = definedPaths({ status: DESKTOP_MESSAGES.pipe.status }).map((path) => path.replace(/=.*/, ''));
+    expect(fields.filter((field) => !measured.has(field))).toEqual([]);
+    const { data: status } = message;
+    const item = status.waiting[0]!;
     const refuses = (waiting: DesktopStatus['waiting'], reason: string) =>
-      expect(() => desktopMessage('pipe', 'status', { ...idle, waiting }), reason).toThrow('Desktop message status');
-    refuses(Array.from({ length: DESKTOP_WAITING_MAX + 1 }, () => item), 'one item more');
-    for (const field of ['id', 'label', 'title', 'place', 'href', 'listHref'] as const) {
-      refuses([{ ...item, [field]: `${item[field]}x` }], field);
+      expect(() => desktopMessage('pipe', 'status', { ...status, waiting }), reason).toThrow('Desktop message status');
+    refuses([...status.waiting, item], 'one item more');
+    for (const [field, value] of Object.entries(item)) {
+      if (typeof value === 'string') refuses([{ ...item, [field]: `${value}x` }], field);
     }
   });
 
@@ -219,8 +252,13 @@ describe('desktop message contract', () => {
     const list = (field: TSchema) => definedPaths({ type: strictObject({ field }) }).slice(1);
     expect(list(Type.Optional(Type.Boolean()))).toEqual(['type.field']);
     expect(list(Type.Array(Type.Enum(['a', 'b'])))).toEqual(['type.field', 'type.field[]=a', 'type.field[]=b']);
-    expect(list(Type.Union([strictObject({ is: Type.Literal('a') }), strictObject({ id: Type.String() })])))
-      .toEqual(['type.field', 'type.field.is=a', 'type.field', 'type.field.id']);
+    const a = strictObject({ is: Type.Literal('a') });
+    const b = strictObject({ is: Type.Literal('b'), id: Type.Optional(Type.String()) });
+    expect(list(Type.Union([a, b]))).toEqual(['type.field', 'type.field.is=a', 'type.field.is=b', 'type.field.id']);
+    // A sample of one option would hide that nothing shows the other's `id`, or the text.
+    for (const other of [strictObject({ is: Type.Literal('c'), id: Type.String() }), Type.String()]) {
+      expect(() => list(Type.Union([b, other]))).toThrow('Can\'t tell the options of type.field apart.');
+    }
     for (const unlisted of [Type.Null(), Type.Object({ open: Type.String() })]) {
       expect(() => list(unlisted)).toThrow('Can\'t list what type.field allows.');
     }

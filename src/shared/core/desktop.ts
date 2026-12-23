@@ -17,10 +17,11 @@ export const DESKTOP_WAITING_MAX = 20;
 /** Response header that marks an answer as an action for the app to perform. */
 export const DESKTOP_ACTION_HEADER = 'x-factory-desktop-action';
 
+// No half of a character pair, such as half an emoji. JSON writes it as an escape, and Rust refuses a whole message for one.
+const text = (maxLength: number) => Type.String({ minLength: 1, maxLength, pattern: '^\\P{Cs}*$' });
 // One leading slash, because `//host` and `/\host` leave the portal. No control characters, because browsers drop tabs
-// and line breaks, which turns `/<tab>/host` into `//host`.
-const path = (maxLength: number) => Type.String({ maxLength, pattern: '^/(?![/\\\\])[^\\p{Cc}]*$' });
-const text = (maxLength: number) => Type.String({ minLength: 1, maxLength });
+// and line breaks, which turns `/<tab>/host` into `//host`. No halves, as above.
+const path = (maxLength: number) => Type.String({ maxLength, pattern: '^/(?![/\\\\])[^\\p{Cc}\\p{Cs}]*$' });
 const count = Type.Integer({ minimum: 0 });
 const flag = Type.Boolean();
 
@@ -81,7 +82,10 @@ export type DesktopReveal = Static<typeof DesktopReveal>;
 // TypeBox types an empty object as `object`, so `quit` would compile with any data.
 const empty = Type.Unsafe<Record<string, never>>(EmptySchema);
 
-/** Every message, by where it travels. The samples file uses the same six names. */
+/**
+ * Every message, by where it travels. The samples file uses the same six names.
+ * These schemas are only for senders: a reader has to accept fields it doesn't know, and they refuse those.
+ */
 export const DESKTOP_MESSAGES = {
   /** Server to app: lines on the server's output pipe. */
   pipe: { status: DesktopStatus, ended: DesktopEnded },
