@@ -10,6 +10,7 @@ import {
 } from '../../core/schemas.js';
 import { ArtifactBranchStatus } from '../artifacts/schemas.js';
 import { IDENTITY_PROVIDERS } from '../identity/constants.js';
+import { CONNECTOR_KINDS } from '../repo-connectors/constants.js';
 import {
   CONNECTION_ACCESS_STATES,
   CONNECTION_STATES,
@@ -33,7 +34,7 @@ export const WithheldRepositorySchema = strictObject({
   id,
   connectionId: id,
   name: nonempty,
-  provider,
+  provider: names(...CONNECTOR_KINDS),
 });
 
 const connectionFields = {

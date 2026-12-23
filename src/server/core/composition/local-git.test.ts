@@ -62,6 +62,17 @@ it('publishes, edits, discusses and closes issues through the authenticated loca
   const overview = await app.inject({ url: '/api/runs?days=30', headers });
   expect(overview.statusCode).toBe(200);
   expect(overview.json().repositories).toMatchObject([{ connectionId, provider: 'local_git' }]);
+  // Until its tracker is ready the repository is withheld, but the cross-repository pages still name it.
+  const setTracker = db.prepare('UPDATE artifact_branches SET state=?,reason_code=? WHERE connection_id=?');
+  setTracker.run('drifted', 'EXTERNAL_COMMITS_DETECTED', connectionId);
+  for (const page of ['/api/runs?days=30', '/api/insights?range=7d']) {
+    const read = await app.inject({ url: page, headers });
+    expect(read.statusCode, page).toBe(200);
+    expect(read.json()).toMatchObject({
+      repositories: [], unchecked: [{ id: list.items[0].repoId, connectionId, name: list.items[0].name, provider: 'local_git' }],
+    });
+  }
+  setTracker.run('ready', null, connectionId);
   expect((await post(`${url}/1/close`, { confirmed: true })).statusCode).toBe(400);
   const base = `/api/connections/${connectionId}`;
   const batchId = randomUUID();
