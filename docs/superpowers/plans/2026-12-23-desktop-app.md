@@ -48,7 +48,9 @@
 - Tauri: `tauri` 2.13.1, `tauri-build` 2.8.1, `@tauri-apps/cli` 2.13.1.
 - Plugins: opener 2.7.3, single-instance 2.5.5, window-state 2.5.1, notification 2.8.1,
   autostart 2.7.0, dialog 2.9.0, log 2.10.2. Also `keepawake` 0.6.1, `rfd` 0.18.0,
-  `serde` 1.0.229, `log` 0.4.35 and `zbus` 5.19.0. All are exact `=` pins in `[workspace.dependencies]`.
+  `serde` 1.0.230, `serde_json` 1.0.157, `log` 0.4.35 and `zbus` 5.19.0. All are exact `=` pins in
+  `[workspace.dependencies]`. (`serde` 1.0.229 was withdrawn, and older `serde_json` releases have known
+  vulnerabilities.)
 - `tauri` keeps `default-features = false`. List its default features except `dynamic-acl`.
 - Commit `Cargo.lock` with every dependency change. Build once without `--locked` to write it.
 - No capability names a `remote` address. Only the start screen may call commands: `retry`,
@@ -310,8 +312,8 @@ minutes.
 
 - [ ] **Step 5: Update the versions**
 
-  Set the pins from Global Constraints for `tauri`, `tauri-build`, opener, dialog, `rfd` and
-  `serde` (with `derive`). `tauri` gets `["wry", "compression", "common-controls-v6", "x11", "dbus"]`.
+  Set the pins from Global Constraints for `tauri`, `tauri-build`, opener, dialog, `rfd`,
+  `serde_json` and `serde` (with `derive`). `tauri` gets `["wry", "compression", "common-controls-v6", "x11", "dbus"]`.
   Tauri 2.13 and rfd 0.16 can't be built together, so change them in one go. `rfd` stays only for
   `show_startup_error`, where no Tauri app exists yet.
 
