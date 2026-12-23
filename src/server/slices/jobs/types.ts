@@ -48,15 +48,6 @@ export interface JobBranchSyncRecord {
   syncErrorCode: string | null;
 }
 
-/** Input payload for upserting a `job_branch_sync` row. */
-export interface SetJobBranchSyncInput {
-  connectionId: string;
-  userId: string;
-  syncedHeadSha: string | null;
-  lastSyncedAt: number | null;
-  syncErrorCode: string | null;
-}
-
 /** Hydrated instruction version row from `job_versions`. */
 export interface HydratedJobVersion {
   connectionId: string;
@@ -210,7 +201,7 @@ export interface JobStore {
   projectionGeneration(connectionId: string): number;
   getBranchSync(connectionId: string): JobBranchSyncRecord | undefined;
   listBranchSyncsForUser(userId: string): JobBranchSyncRecord[];
-  setBranchSync(input: SetJobBranchSyncInput): JobBranchSyncRecord;
+  setBranchSync(input: JobBranchSyncRecord): JobBranchSyncRecord;
   listCachedBlobShas(connectionId: string): Map<string, string>;
   listCachedDocuments(connectionId: string): Map<string, JobArtifactDocument>;
   replaceConnectionProjection(
