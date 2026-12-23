@@ -49,7 +49,8 @@ const readAccessLosses: Partial<Record<ApiFailure['code'], AccessLostCode>> = {
   AUTH_REQUIRED: 'REAUTH_REQUIRED', COPILOT_REAUTH_REQUIRED: 'REAUTH_REQUIRED', ACCESS_DENIED: 'ACCESS_LOST',
   ACCESS_UNVERIFIED: 'ACCOUNT_CHANGED',
 };
-// A findings subject names the piece it concerns. A piece's mentions and assignments carry its pieceId instead.
+// A findings subject names the piece it concerns. Nothing writes one now, but comments stored before 2026-12-11 can have
+// one. A piece's mentions and assignments carry its pieceId instead.
 const pieceSubject = /^findings:([^:]+)/;
 const doneLabels: Record<EffectKind, string> = {
   post_comment: 'Posted a comment',

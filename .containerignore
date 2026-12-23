@@ -295,6 +295,7 @@ src/server/slices/issues/**
 src/server/slices/issues/brainstorming/**
 !src/server/slices/issues/brainstorming/discussion.test.ts
 !src/server/slices/issues/brainstorming/discussion.ts
+!src/server/slices/issues/brainstorming/old-round.test-helper.ts
 !src/server/slices/issues/brainstorming/peer.test.ts
 !src/server/slices/issues/brainstorming/peer.ts
 !src/server/slices/issues/brainstorming/pool.test.ts

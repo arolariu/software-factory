@@ -5,7 +5,8 @@ import { expect, it, onTestFinished } from 'vitest';
 import { migrate } from '../../../core/persistence/migrations.js';
 import { openDatabase } from '../../../core/persistence/open.js';
 import { openMigratedFileTestDb, openMigratedTestDb, openTestDbAtVersion } from '../../../core/persistence/test-db.test-helper.js';
-import { createBrainstormStore } from './store.js';
+import { addOldRound } from './old-round.test-helper.js';
+import { createBrainstormStore, type RoundKey } from './store.js';
 
 const binding = { ownerId: 'owner', connectionId: 'repo', generation: 1, provider: 'github', repositoryId: '123' } as const;
 const input = {
@@ -13,14 +14,15 @@ const input = {
   primary: { model: 'gpt-5' }, secondary: { model: 'claude' },
 } as const;
 const draft = { title: 'Export orders', body: 'All matches', labels: [] };
-const vote = { kind: 'vote', peer: 1, version: 1, verdict: 'agree', explanation: 'Complete.' } as const;
+const vote = { kind: 'verdict', peer: 1, verdict: 'agree', explanation: 'Complete.' } as const;
 
 function setup() {
   const db = openMigratedTestDb();
   onTestFinished(() => { db.close(); });
   const store = createBrainstormStore(db);
   const { id } = store.start(binding, input);
-  return { store, id, read: () => store.read(binding, id) };
+  const propose = (key: RoundKey) => { for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'All pages.' }); };
+  return { store, id, propose, read: () => store.read(binding, id) };
 }
 
 it('preserves formatted JSON in the seed and guidance but rejects nested credentials', () => {
@@ -43,9 +45,9 @@ it('preserves formatted JSON in the seed and guidance but rejects nested credent
 });
 
 it('invalidates votes when guidance arrives, rejects a late ballot and deduplicates commands', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First version' });
+  const { store, id, propose, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
   expect(store.record(key, vote)).toBe(true);
   expect(store.record(key, vote)).toBe(false);
   const command = { action: 'post', text: 'All pages', expectedSequence: read().sequence, requestId: 'steer' } as const;
@@ -56,7 +58,7 @@ it('invalidates votes when guidance arrives, rejects a late ballot and deduplica
   expect(() => store.command(binding, id, { ...command, text: 'Different' })).toThrow('REQUEST_ID_REUSED');
   expect(read().votes).toEqual([]);
   expect(read().posts.at(-1)?.kind).toBe('guidance');
-  expect(store.beginRound(binding, id)).toMatchObject({ round: 2, guidanceSequence: result.sequence });
+  expect(store.beginRound(binding, id, 'context')).toMatchObject({ round: 2, guidanceSequence: result.sequence });
   expect(() => store.read({ ...binding, generation: 2 }, id)).toThrow('NOT_FOUND');
   expect(store.list({ ...binding, ownerId: 'someone' }).items).toHaveLength(0);
 });
@@ -138,13 +140,11 @@ function upgraded(peers: readonly number[], { pause = true, then }: { pause?: bo
   onTestFinished(() => { db.close(); });
   const before = createBrainstormStore(db);
   const { id } = before.start(binding, input);
-  const key = before.beginRound(binding, id)!;
-  for (const peer of peers) before.record(key, { kind: 'proposal', peer, text: 'Agree on v2' });
-  if (pause) before.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  addOldRound(db, id, { proposals: peers, state: pause ? 'paused' : 'discussing' });
   then?.(before, id);
   migrate(db);
   const store = createBrainstormStore(db);
-  return { store, id, key, read: () => store.read(binding, id) };
+  return { store, id, key: { id, round: 1, guidanceSequence: 1 }, read: () => store.read(binding, id) };
 }
 
 it('keeps saved proposals and asks for a fresh context review after an upgrade, never a plain retry', () => {
@@ -227,33 +227,61 @@ it('still starts a fresh round when the owner continues or redirects an upgraded
   expect(read().progress).toMatchObject({ stage: 'propose', proposals: 0 });
 });
 
-it('requires all peers on one version, including after a refinement', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
+it('approves an old draft on its own votes, and drops them when the owner refines it', () => {
+  const old = () => {
+    const db = openTestDbAtVersion(55);
+    onTestFinished(() => { db.close(); });
+    const store = createBrainstormStore(db);
+    const { id } = store.start(binding, input);
+    addOldRound(db, id, { draft, votes: [1, 2], state: 'ready' });
+    migrate(db);
+    return { store, id, read: () => store.read(binding, id) };
+  };
+  const { store, id, read } = old();
+  const votes = [{ peer: 1, verdict: 'agree' }, { peer: 2, verdict: 'agree' }];
+  expect(read()).toMatchObject({ state: 'ready', decisionBasis: 'draft', current: { version: 1 }, votes });
+  expect(read().progress).toBeUndefined();
+  store.command(binding, id, { action: 'approve', requestId: 'publish', version: 1, expectedSequence: read().sequence });
+  expect(read().state).toBe('publishing');
+
+  const refined = old();
+  refined.store.command(binding, refined.id, {
+    action: 'refine', requestId: 'refine', text: 'All pages', expectedSequence: refined.read().sequence,
+  });
+  expect(refined.store.beginRound(binding, refined.id, 'context')).toMatchObject({ round: 2, attempt: 1 });
+  expect(refined.read()).toMatchObject({ decisionBasis: 'idea', votes: [], current: { version: 1 } });
+  expect(refined.store.history(binding, refined.id).items).toMatchObject([{ round: 1, basis: 'draft', votes }]);
+});
+
+it('requires all peers to agree, including after a refinement', () => {
+  const { store, id, propose, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
   store.record(key, vote);
   const approve = { action: 'approve', requestId: 'approval', expectedSequence: read().sequence, version: 1 } as const;
   expect(() => store.command(binding, id, approve)).toThrow('BRAINSTORM_NO_CONSENSUS');
   store.record(key, { ...vote, peer: 2 });
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
   expect(read().state).toBe('ready');
   expect(() => store.command(binding, id, approve)).toThrow('BRAINSTORM_CHANGED');
   store.command(binding, id, { action: 'refine', text: 'Specify ordering', expectedSequence: read().sequence, requestId: 'refine' });
   expect(read()).toMatchObject({ state: 'discussing', votes: [], remaining: 1 });
-  const next = store.beginRound(binding, id)!;
-  store.record(next, { kind: 'candidate', peer: 2, draft, summary: 'Revision' });
+  const next = store.beginRound(binding, id, 'context')!;
   expect(store.record(next, vote)).toBe(false);
-  store.record(next, { ...vote, version: 2 });
-  store.record(next, { ...vote, version: 2, peer: 2, verdict: 'object' });
+  propose(next);
+  store.record(next, vote);
+  store.record(next, { ...vote, peer: 2, verdict: 'object' });
+  store.record(next, { kind: 'candidate', peer: 2, draft, summary: 'Revision' });
   expect(read()).toMatchObject({ state: 'paused', previous: { version: 1 }, current: { version: 2 } });
 });
 
-it('keeps guidance submitted during review if the last vote commits first, without replaying a round', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
-  store.record(key, vote);
+it('keeps guidance submitted while drafting if the draft commits first, without replaying a round', () => {
+  const { store, id, propose, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
+  for (const peer of [1, 2]) store.record(key, { ...vote, peer });
   const inFlight = { requestId: 'guidance', action: 'post', text: 'Include the timezone', expectedSequence: read().sequence } as const;
-  store.record(key, { ...vote, peer: 2 });
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
   const ready = read();
   expect(ready.state).toBe('ready');
   store.command(binding, id, inFlight);
@@ -289,7 +317,7 @@ it('recovers an interrupted discussion, leaves archives private and resumes only
 
 it('rejects stale guidance, non-members and invalid commands without consuming the last round or its receipt', () => {
   const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
+  const key = store.beginRound(binding, id, 'context')!;
   const original = read().sequence;
   expect(store.record(key, { kind: 'proposal', peer: 3, text: 'Not assigned' })).toBe(false);
   const steer = { requestId: 'post', action: 'post', text: 'Include filters', expectedSequence: original } as const;
@@ -298,10 +326,10 @@ it('rejects stale guidance, non-members and invalid commands without consuming t
   store.record(key, { kind: 'proposal', peer: 2, text: 'All rows' });
   store.command(binding, id, steer);
   expect(() => store.command(binding, id, { ...steer, requestId: 'old' })).toThrow('BRAINSTORM_CHANGED');
-  store.beginRound(binding, id);
-  store.beginRound(binding, id);
+  store.beginRound(binding, id, 'context');
+  store.beginRound(binding, id, 'context');
   store.command(binding, id, { ...steer, requestId: 'last', expectedSequence: read().sequence });
-  expect(store.beginRound(binding, id)).toBeNull();
+  expect(store.beginRound(binding, id, 'context')).toBeNull();
   expect(read()).toMatchObject({ round: 3, state: 'paused', remaining: 0 });
   const expectedSequence = read().sequence;
   expect(() => store.command(binding, id, { action: 'resume', requestId: 'resume', expectedSequence })).toThrow('BRAINSTORM_CHANGED');
@@ -369,10 +397,11 @@ it.each(['rename', 'archive'] as const)('keeps the original filtered cursor posi
 });
 
 it('reopens an unused reservation but locks a dispatched create across restarts', () => {
-  const { store, id, read } = setup();
-  const key = store.beginRound(binding, id)!;
-  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
+  const { store, id, propose, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
   for (const peer of [1, 2]) store.record(key, { ...vote, peer });
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
   const approve = (requestId: string) => store.command(binding, id, {
     action: 'approve', requestId, version: 1, expectedSequence: read().sequence,
   });

@@ -35,7 +35,6 @@ export const WithheldRepositorySchema = strictObject({
   name: nonempty,
   provider,
 });
-export type WithheldRepositoryDto = Static<typeof WithheldRepositorySchema>;
 
 const connectionFields = {
   id,

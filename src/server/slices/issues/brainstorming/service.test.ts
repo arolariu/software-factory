@@ -16,6 +16,7 @@ import type { WorkerFactory } from './pool.js';
 import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormService } from './service.js';
 import { registerBrainstormRoutes } from './routes.js';
+import { addOldRound } from './old-round.test-helper.js';
 import { createBrainstormStore } from './store.js';
 
 const owner = { id: 'owner' };
@@ -112,17 +113,11 @@ it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only th
   if (mode === 'unverified') control.missingContext.push('recent_issues');
   if (mode === 'legacy') {
     id = store.start(binding, team).id;
-    const first = store.beginRound(binding, id)!;
-    store.record(first, { kind: 'candidate', peer: 1, summary: 'First draft', draft: { title: 'Export', body: 'One page.', labels: [] } });
-    for (let peer = 1; peer <= 5; peer++) {
-      store.record(first, { kind: 'vote', peer, version: 1, verdict: 'agree', explanation: 'First version.' });
-    }
+    addOldRound(db, id, { draft: { title: 'Export', body: 'One page.', labels: [] }, votes: [1, 2, 3, 4, 5], state: 'ready' });
     store.command(binding, id, {
       action: 'refine', text: 'Include all pages', requestId: 'refine', expectedSequence: store.read(binding, id).sequence,
     });
-    const key = store.beginRound(binding, id)!;
-    for (let peer = 1; peer <= 5; peer++) store.record(key, { kind: 'proposal', text: 'Agree on v2', peer });
-    store.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+    addOldRound(db, id, { proposals: [1, 2, 3, 4, 5], state: 'paused' });
     migrate(db);
   } else {
     if (mode === 'group') control.timeoutPeers = new Set([2, 4]);
