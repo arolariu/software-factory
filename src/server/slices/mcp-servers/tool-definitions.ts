@@ -16,8 +16,9 @@ export interface ListedToolInput {
 export { canonicalJson };
 
 /**
- * Validates an untrusted {@link ListedToolInput} into a {@link ToolDto} with an RFC 8785 SHA-256 `definitionHash`,
- * throwing {@link ServerInvalid} when name, description, or schema size/depth bounds are violated.
+ * Validates an untrusted {@link ListedToolInput} into a {@link ToolDto}. Canonicalizes the definition (RFC 8785)
+ * for its SHA-256 `definitionHash` and counts the hidden characters in its name, description and schema.
+ * Throws {@link ServerInvalid} when name, description, or schema size/depth bounds are violated.
  */
 export function toToolDefinition(input: ListedToolInput): ToolDto {
   const tool: Partial<ListedToolInput> =

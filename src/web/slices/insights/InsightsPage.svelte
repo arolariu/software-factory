@@ -1,4 +1,5 @@
 <script module lang="ts">
+  import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
   import type { InsightsFilter, InsightsMetric } from './model.js';
@@ -12,7 +13,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import type { InsightsDto, InsightsRunDto, InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
-  import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';

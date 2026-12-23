@@ -63,6 +63,7 @@ const pieceBlocker = names(...PIECE_BLOCKERS);
 const agentState = names(...RUN_AGENT_STATES);
 const sessionRole = names(...RUN_SESSION_ROLES);
 const runStage = names(...RUN_STAGES);
+/** Pipeline stage shown for a run in the portal, derived from the run and its pieces. */
 export type RunStageDto = Static<typeof runStage>;
 const checkState = names(...RUN_CHECK_STATES);
 const pullState = names(...RUN_PULL_STATES);
@@ -129,6 +130,7 @@ const pendingItem = object({
   actionLabel: nonempty,
   externalUrl: nullable(Type.Union([url, localIssueLink, localReviewLink])),
 });
+/** Something a run needs from the owner: a decision in the portal, or an action such as reconnecting. */
 export type PendingItemDto = Static<typeof pendingItem>;
 
 const conflictStage = object({
