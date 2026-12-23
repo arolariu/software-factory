@@ -1,6 +1,6 @@
 use tauri::{
-    AppHandle, Manager as _, PhysicalPosition, PhysicalRect, PhysicalSize, Runtime, WebviewUrl,
-    WebviewWindow,
+    AppHandle, LogicalPosition, Manager as _, PhysicalPosition, PhysicalRect, PhysicalSize,
+    Position, Runtime, WebviewUrl, WebviewWindow,
     webview::{NewWindowResponse, WebviewWindowBuilder},
 };
 use url::Url;
@@ -55,7 +55,8 @@ pub fn open_window<R: Runtime>(
 /// The window-state plugin restores a place if any corner of the window is on a screen. If the rest
 /// was on a screen that's gone, the title bar can be out of reach. Linux window managers correct
 /// that. macOS puts the top edge on a screen, but never moves a window sideways. Windows does
-/// neither.
+/// neither. On a Mac, a place from a 2x screen can also come back twice as far away, because the
+/// plugin saves pixels.
 fn keep_in_reach<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
     // No title bar to reach. A taskbar at the top would look like it's in the way.
     if window.is_fullscreen()? {
@@ -68,7 +69,12 @@ fn keep_in_reach<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
         .map(|screen| (*screen.work_area(), screen.scale_factor()))
         .collect();
     let (place, size) = (window.outer_position()?, window.outer_size()?);
-    if let Some(place) = place_in_reach(place, size, &screens) {
+    let moved = if cfg!(target_os = "macos") {
+        place_in_points(place, size, window.scale_factor()?, &screens).map(Position::from)
+    } else {
+        place_in_reach(place, size, &screens).map(Position::from)
+    };
+    if let Some(place) = moved {
         // Moving a maximized window ends that.
         let maximized = window.is_maximized()?;
         window.set_position(place)?;
@@ -107,6 +113,27 @@ fn place_in_reach(
         fit(place.x, width, area.position.x, area.size.width),
         fit(place.y, height, area.position.y, area.size.height),
     ))
+}
+
+/// [`place_in_reach`] for macOS, where all screens share points instead of pixels. tao gives each
+/// screen in pixels of its own, and the window in pixels of the window, so they can't be compared.
+fn place_in_points(
+    place: PhysicalPosition<i32>,
+    size: PhysicalSize<u32>,
+    scale: f64,
+    screens: &[(PhysicalRect<i32, u32>, f64)],
+) -> Option<LogicalPosition<i32>> {
+    // At a scale of 1, a pixel is a point.
+    let in_points = |place: PhysicalPosition<i32>, size: PhysicalSize<u32>, scale| PhysicalRect {
+        position: place.to_logical::<f64>(scale).to_physical(1.0),
+        size: size.to_logical::<f64>(scale).to_physical(1.0),
+    };
+    let window = in_points(place, size, scale);
+    let screens: Vec<_> = screens
+        .iter()
+        .map(|(area, scale)| (in_points(area.position, area.size, *scale), 1.0))
+        .collect();
+    place_in_reach(window.position, window.size, &screens).map(|place| place.to_logical(1.0))
 }
 
 /// Shows, restores and focuses the window. False when there isn't one yet.
@@ -277,5 +304,30 @@ mod tests {
         let (area, _) = screen(0, 0, 1920, 1032);
         assert_eq!(place_in_reach(place, size, &[(area, 1.0)]), None);
         assert!(place_in_reach(place, size, &[(area, 2.0)]).is_some());
+    }
+
+    #[test]
+    fn macos_compares_windows_and_screens_in_points() {
+        // A 1x screen of 1920 x 1080 points and a 2x screen of 1512 x 982, side by side. tao gives
+        // each in pixels of its own.
+        let dense = |x, y, width, height| (screen(x, y, width, height).0, 2.0);
+        let plain_main = [screen(0, 0, 1920, 1080), dense(3840, 0, 3024, 1964)];
+        let dense_main = [dense(0, 0, 3024, 1964), screen(1512, 0, 1920, 1080)];
+        for (screens, place, size, scale, moved) in [
+            // It was at 2000 points on the second screen. tao brings it back at 4000.
+            (&plain_main, (4000, 200), (2560, 1680), 1.0, Some((0, 0))),
+            // The second screen shows 20 points of its title bar. In pixels it's between the two.
+            (&plain_main, (2200, 962), (1280, 840), 1.0, None),
+            // At 1800 points it's on the second screen. In pixels it's past both.
+            (&dense_main, (3600, 200), (1920, 1280), 2.0, None),
+            // The main screen shows 40 points of it.
+            (&dense_main, (-2480, 200), (2560, 1680), 2.0, Some((0, 100))),
+        ] {
+            assert_eq!(
+                place_in_points(place.into(), size.into(), scale, screens),
+                moved.map(LogicalPosition::from),
+                "{place:?}"
+            );
+        }
     }
 }
