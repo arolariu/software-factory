@@ -1,5 +1,10 @@
 import { marked } from 'marked';
-import type { DraftedIssueDto, DraftedIssueFieldDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type {
+  DraftedIssueDto,
+  DraftedIssueFieldDto,
+  IssueDetailDto,
+  IssueRowDto,
+} from '../../../shared/slices/issues/schemas.js';
 import {
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_MAX_COUNT,
@@ -34,7 +39,6 @@ import type {
   CreatedIssue,
   DuplicateRunCollision,
   EditedIssue,
-  IssueRow,
   IssuesData,
   IssueStateFilter,
   IssueSortKey,
@@ -429,7 +433,7 @@ export function reconcileOpenEditedIssues(
     truncated: readonly TruncatedSnapshot[];
   },
   signal: AbortSignal,
-): Promise<Array<{ edited: EditedIssue; issue?: IssueRow; remove?: boolean }>> {
+): Promise<Array<{ edited: EditedIssue; issue?: IssueRowDto; remove?: boolean }>> {
   return Promise.all(
     editedRows.map(async (edited) => {
       if (
@@ -671,7 +675,7 @@ export function evaluateAutomaticSyncEpisode(input: {
 
 /** Applies reconciled open-issue results to `createdRows` and `editedRows`. */
 export function applyReconciledEdits(
-  reconciled: ReadonlyArray<{ edited: EditedIssue; issue?: IssueRow; remove?: boolean }>,
+  reconciled: ReadonlyArray<{ edited: EditedIssue; issue?: IssueRowDto; remove?: boolean }>,
   currentEdited: readonly EditedIssue[],
   currentCreated: readonly CreatedIssue[],
 ): { editedRows: EditedIssue[]; createdRows: CreatedIssue[] } {
@@ -695,7 +699,7 @@ export function applyReconciledEdits(
 /** Applies an `IssueEditDialog` saved work item across `rowsOverride`, `editedRows`, and `createdRows`. */
 export function applySavedIssueOverlay(input: {
   entry: ScopedIssue;
-  issue: IssueRow;
+  issue: IssueRowDto;
   baselineRevision: string;
   baseRows: readonly ScopedIssue[];
   editedRows: readonly EditedIssue[];

@@ -9,7 +9,7 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { untrack } from 'svelte';
-  import type { IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+  import type { IssueCreatedDto, IssueDetailDto, IssueRowDto } from '../../../shared/slices/issues/schemas.js';
   import type { RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
   import { readRunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
@@ -46,7 +46,7 @@
     mergeCreatedAndEditedRows, type readIssueQueue, shouldPollIssuesPage,
   } from './model.js';
   import type {
-    AutomaticSyncFailureEntry, ComposerDraftState, CreatedIssue, EditedIssue, IssueRow, IssuesData,
+    AutomaticSyncFailureEntry, ComposerDraftState, CreatedIssue, EditedIssue, IssuesData,
     IssueStateFilter, ScopedIssue, SyncNote, IssueSortKey,
   } from './types.js';
 
@@ -350,7 +350,7 @@
     finally { if (generation === snapshotGeneration) loadingMore = false; }
   }
 
-  function handleIssueSaved(issue: IssueRow, baselineRevision: string, entry = editing) {
+  function handleIssueSaved(issue: IssueRowDto, baselineRevision: string, entry = editing) {
     if (!entry) return;
     const next = applySavedIssueOverlay({ entry, issue, baselineRevision, baseRows: rowsOverride ?? loader.data?.rows ?? [], editedRows, createdRows });
     rowsOverride = next.rowsOverride; editedRows = next.editedRows; createdRows = next.createdRows;

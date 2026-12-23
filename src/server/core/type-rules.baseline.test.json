@@ -6,7 +6,6 @@
     "Connection": ["src/server/slices/identity/records.ts", "src/web/shell/queue/scope-sync.ts", "src/web/shell/routing/scope.ts"],
     "Connection (2)": ["src/server/slices/identity/records.ts", "src/web/shell/queue/scope-sync.ts", "src/web/shell/routing/scope.ts"],
     "InsightsRun": ["src/server/slices/insights/attribution.ts", "src/web/slices/insights/model.ts"],
-    "IssueRow": ["src/server/slices/repositories/types.ts", "src/web/slices/issues/types.ts"],
     "Pending": ["src/server/slices/identity/records.ts", "src/web/shell/http/pending.ts"],
     "SkillFrontmatter": ["src/server/slices/skills/format.ts", "src/shared/slices/skills/schemas.ts"]
   },
@@ -19,9 +18,6 @@
     "Connection = ConnectionItemDto (2)": ["src/shared/slices/repositories/schemas.ts", "src/web/shell/queue/scope-sync.ts", "src/web/shell/routing/scope.ts"],
     "CreatePublishedDraftIssueInput = DraftedIssueDto": ["src/server/slices/jobs/draft-publisher.ts", "src/shared/slices/issues/schemas.ts"],
     "InsightsRun = InsightsRunItemDto": ["src/shared/slices/insights/schemas.ts", "src/web/slices/insights/model.ts"],
-    "IssueRow = IssueRow": ["src/server/slices/repositories/types.ts", "src/web/slices/issues/types.ts"],
-    "IssueRow = IssueRowDto": ["src/server/slices/repositories/types.ts", "src/shared/slices/issues/schemas.ts", "src/web/slices/issues/types.ts"],
-    "IssueRow = IssueRowDto (2)": ["src/server/slices/repositories/types.ts", "src/shared/slices/issues/schemas.ts", "src/web/slices/issues/types.ts"],
     "JobBranchSyncRecord = SetJobBranchSyncInput": ["src/server/slices/jobs/types.ts"],
     "PullRequestRowDto = PullRow": ["src/shared/slices/pull-requests/schemas.ts", "src/web/slices/pull-requests/api.ts"],
     "RunOwnership = RunOwnershipDto": ["src/shared/slices/runs/schemas.ts", "src/web/slices/runs/types.ts"],

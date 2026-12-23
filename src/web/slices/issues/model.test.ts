@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
+import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import type { Connection } from '../../shell/queue/scope-sync.js';
 import { logIssuesSnapshotFailures } from './api.js';
 import { draftParts } from './edit-values.js';
@@ -30,7 +31,7 @@ import {
   similarOpenIssues,
   validateComposerFieldDraftResult,
 } from './model.js';
-import type { CreatedIssue, EditedIssue, IssueRow, IssuesData } from './types.js';
+import type { CreatedIssue, EditedIssue, IssuesData } from './types.js';
 
 it('keeps both halves of a supplementary character together at the AI context boundary', () => {
   const prefix = 'x'.repeat(19_999);
@@ -58,7 +59,7 @@ const connB: Connection = {
   name: 'contoso/web',
 };
 
-const baseIssue: IssueRow = {
+const baseIssue: IssueRowDto = {
   key: '10',
   title: 'Fix search',
   url: 'https://github.com/contoso/api/issues/10',
@@ -74,7 +75,7 @@ const baseIssue: IssueRow = {
 };
 
 it('puts issues with a run first and keeps the newest first within each group', () => {
-  const row = (key: string, day: number, run: IssueRow['run'] = null) =>
+  const row = (key: string, day: number, run: IssueRowDto['run'] = null) =>
     ({ connection: connA, item: { ...baseIssue, key, run, createdAt: `2026-12-0${day}T00:00:00.000Z` } });
   const run = { runId: 'run', relation: 'parent' as const };
   const rows = [row('1', 4), row('2', 1, run), row('3', 5), row('4', 2, run)];

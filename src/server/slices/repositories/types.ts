@@ -1,4 +1,9 @@
-import type { IssueDetailDto, IssueUpdatedDto, IssuesSnapshotDto, UpdateIssueDto } from '../../../shared/slices/issues/schemas.js';
+import type {
+  IssueDetailDto,
+  IssueRowDto,
+  IssueUpdatedDto,
+  UpdateIssueDto,
+} from '../../../shared/slices/issues/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import type { ApiFailure } from '../../core/http/problems.js';
@@ -26,9 +31,6 @@ export type BoundRepositoryAccess = RepositoryAccess | (Omit<RepositoryAccess, '
   runModes: readonly ['factory_managed'];
 });
 
-/** Normalized work-item snapshot row returned by repository providers. */
-export type IssueRow = NonNullable<IssuesSnapshotDto['items']>[number];
-
 /** Normalized pull-request snapshot row returned by repository providers. */
 export type PullRequestRow = PullRequestRowDto;
 
@@ -43,13 +45,13 @@ export type IssueView = 'open' | 'closed' | 'archived';
 
 /** Platform-agnostic repository read/edit provider contract implemented for GitHub and Azure DevOps. */
 export interface RepositoryProvider {
-  issues(): Promise<IssueRow[]>;
+  issues(): Promise<IssueRowDto[]>;
   pullRequests(): Promise<PullRequestRow[]>;
   issue(key: string, limit: number, cursor: string | null): Promise<IssueDetailDto>;
   editWorkItem?(key: string): Promise<IssueEdit>;
   normalizeWorkItemChanges?(changes: IssueChanges): IssueChanges;
-  updateWorkItem?(key: string, expectedRevision: string, changes: IssueChanges): Promise<IssueRow>;
-  findUpdatedWorkItem?(key: string, changes: IssueChanges): Promise<IssueRow | null>;
+  updateWorkItem?(key: string, expectedRevision: string, changes: IssueChanges): Promise<IssueRowDto>;
+  findUpdatedWorkItem?(key: string, changes: IssueChanges): Promise<IssueRowDto | null>;
 }
 
 /** Synchronous and asynchronous access-verification callbacks supplied by `slices/identity`. */

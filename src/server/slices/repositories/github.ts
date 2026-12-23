@@ -1,3 +1,4 @@
+import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { record } from '../../core/provider/http.js';
 import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
@@ -20,7 +21,6 @@ import { GITHUB_DOTCOM_API_ORIGIN, GITHUB_PAGE_SIZE } from './constants.js';
 import type {
   IssueChanges,
   IssueEdit,
-  IssueRow,
   PullRequestRow,
   RepositoryAccess,
   RepositoryProvider,
@@ -33,7 +33,7 @@ function listFailure(error: unknown): never {
   throw error;
 }
 
-function issueCloseReason(value: unknown): IssueRow['closeReason'] {
+function issueCloseReason(value: unknown): IssueRowDto['closeReason'] {
   if (
     value === undefined ||
     value === null ||
@@ -67,7 +67,7 @@ export function createGitHubProvider(
       (_length, next) => next,
     );
 
-  function issueRow(data: RecordValue): IssueRow {
+  function issueRow(data: RecordValue): IssueRowDto {
     if (data['pull_request']) throw new ApiFailure('NOT_FOUND');
     const key = id(data['number']);
     const state = data['state'];

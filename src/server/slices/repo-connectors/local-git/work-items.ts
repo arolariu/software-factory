@@ -1,11 +1,17 @@
 import Value from 'typebox/value';
 import { LocalComment, LocalIssue, LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
-import type { CreateIssueDto, IssueCommentDto, IssueDetailDto, UpdateIssueDto } from '../../../../shared/slices/issues/schemas.js';
+import type {
+  CreateIssueDto,
+  IssueCommentDto,
+  IssueDetailDto,
+  IssueRowDto,
+  UpdateIssueDto,
+} from '../../../../shared/slices/issues/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { validateIssueChanges } from '../../repositories/module.js';
 import { validateIssueAttachments, type ArtifactEffectStore } from '../../artifacts/module.js';
-import type { IssueEdit, IssueRow, PullRequestRow } from '../../repositories/types.js';
+import type { IssueEdit, PullRequestRow } from '../../repositories/types.js';
 import type { LocalBinding } from './store.js';
 import { jsonEntry, listRecords, readRecord, type LocalTracker } from './tracker.js';
 
@@ -40,7 +46,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
     return item;
   }
 
-  function row(item: LocalIssue, pull?: LocalPull): IssueRow {
+  function row(item: LocalIssue, pull?: LocalPull): IssueRowDto {
     return {
       key: item.key, title: item.title, url: `/issues?repo=${repoId}&issue=${item.key}`,
       state: item.closedAt ? 'closed' : 'open', ...(item.closedAt && { closeReason: 'completed' }),

@@ -1,6 +1,16 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
-import type { CreateIssueDto, DraftIssueDto, DraftIssueFieldDto, DraftedIssueDto, DraftedIssueFieldDto, IssueCreateOptionsDto, IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type {
+  CreateIssueDto,
+  DraftedIssueDto,
+  DraftedIssueFieldDto,
+  DraftIssueDto,
+  DraftIssueFieldDto,
+  IssueCreatedDto,
+  IssueCreateOptionsDto,
+  IssueDetailDto,
+  IssueRowDto,
+} from '../../../shared/slices/issues/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { RunOptionsDto } from '../../../shared/slices/runs/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
@@ -38,7 +48,6 @@ import {
 import { draftParts } from './edit-values.js';
 import type {
   ComposerDraftField,
-  IssueRow,
   IssuesData,
   IssueStateFilter,
   LocalCreateRequestId,
@@ -515,7 +524,7 @@ export async function fetchScopedIssuesSnapshot(
   signal: AbortSignal,
 ): Promise<{
   data: IssuesData;
-  freshness: Awaited<ReturnType<typeof loadScopedSnapshots<IssueRow>>>['freshness'];
+  freshness: Awaited<ReturnType<typeof loadScopedSnapshots<IssueRowDto>>>['freshness'];
   targets: Connection[];
 }> {
   const { items } = await readPortal<ConnectionsDto>('/api/connections', signal);
@@ -537,7 +546,7 @@ export async function fetchScopedIssuesSnapshot(
       targets: [],
     };
   }
-  const loaded = await loadScopedSnapshots<IssueRow>(
+  const loaded = await loadScopedSnapshots<IssueRowDto>(
     targets,
     (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
     signal,
@@ -606,7 +615,7 @@ export function fetchMoreIssueSnapshotPages(
   view: IssueStateFilter,
   signal: AbortSignal,
 ) {
-  return loadMoreSnapshotPages<IssueRow>(
+  return loadMoreSnapshotPages<IssueRowDto>(
     list,
     (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
     signal,

@@ -1,5 +1,6 @@
 import type { Context } from '@opentelemetry/api';
 import { SvelteMap } from 'svelte/reactivity';
+import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { useShell, type ShellPorts } from '../../shell/context.js';
 import { accessProblem } from '../../shell/http/client.js';
 import { currentAccessTarget } from '../../shell/routing/access.js';
@@ -8,7 +9,7 @@ import { runStartRefusal, runStartRetryHint } from '../runs/api.js';
 import type { RunLaunchControl } from '../runs/types.js';
 import { launchPendingIssueRun, runTracedPendingStart, UnavailableRunOffer } from './api.js';
 import { issueRowId } from './model.js';
-import type { IssueRow, PendingRunStart, RefusedRunStart, ScopedIssue } from './types.js';
+import type { PendingRunStart, RefusedRunStart, ScopedIssue } from './types.js';
 
 type Attempt = PendingRunStart & {
   origin: 'publication' | 'row';
@@ -57,7 +58,7 @@ export function createIssueRunStarts(loader: StartOwner, queue: IssueQueue) {
     return current(connection) && shellChecked(connection);
   }
 
-  function canStart(connection: Connection, issue: IssueRow) {
+  function canStart(connection: Connection, issue: IssueRowDto) {
     if (!current(connection)) return false;
     if (shellChecked(connection)) return true;
     // A newer queue read cannot authorize a command against another shell binding.

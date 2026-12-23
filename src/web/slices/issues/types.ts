@@ -1,4 +1,4 @@
-import type { CreateIssueDto, DraftedIssueDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type { CreateIssueDto, DraftedIssueDto, IssueDetailDto, IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
 import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
@@ -49,13 +49,10 @@ export class IssueDraft {
   }
 }
 
-/** Single synced work-item row DTO. */
-export type IssueRow = IssueDetailDto['issue'];
-
 /** Work-item row paired with its owning repository connection. */
 export interface ScopedIssue {
   connection: Connection;
-  item: IssueRow;
+  item: IssueRowDto;
 }
 
 /** Optimistically overlaid edited work-item row awaiting snapshot convergence. */
@@ -72,7 +69,7 @@ export interface CreatedIssue extends ScopedIssue {
 export interface IssuesData {
   episode: string;
   connections: Connection[];
-  rows: SnapshotEntry<IssueRow>[];
+  rows: SnapshotEntry<IssueRowDto>[];
   unsynced: Connection[];
   syncing: Connection[];
   failed: Connection[];
@@ -83,7 +80,7 @@ export interface IssuesData {
 /** One owner command, retained until a receipt or a definite refusal. */
 export interface PendingRunStart {
   connection: Connection;
-  issue: IssueRow;
+  issue: IssueRowDto;
   requestId: string;
   launch: RunLaunchInput | undefined;
   retry: boolean;

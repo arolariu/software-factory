@@ -1,3 +1,4 @@
+import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import {
   bearerHeaders,
@@ -8,7 +9,7 @@ import {
 } from '../../core/provider/http.js';
 import { domainOperation } from '../../core/telemetry/domain.js';
 import { PROVIDER_MAX_PAGES, PROVIDER_REQUEST_TIMEOUT_MS } from './constants.js';
-import type { IssueRow, PullRequestRow } from './types.js';
+import type { PullRequestRow } from './types.js';
 
 /** Untrusted JSON object decoded from a repository provider HTTP response. */
 export type RecordValue = Record<string, unknown>;
@@ -58,12 +59,12 @@ export function numeric(key: string): number {
 }
 
 /** Extracts a normalized `{ id, displayName }` person summary from a provider account object. */
-export function account(value: RecordValue): NonNullable<IssueRow['author']> {
+export function account(value: RecordValue): NonNullable<IssueRowDto['author']> {
   return { id: id(value['id']), displayName: text(value['login'] ?? value['displayName']) };
 }
 
 /** Extracts a nullable `{ id, displayName }` person summary from an optional provider field. */
-export function person(value: unknown): IssueRow['author'] {
+export function person(value: unknown): IssueRowDto['author'] {
   return value ? account(record(value)) : null;
 }
 
