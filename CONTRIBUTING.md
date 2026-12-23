@@ -81,9 +81,9 @@ function, the files and a fix:
 |---|---|---|
 | `duplicate-name` | Two files export a type with the same name | Keep one and import it, or rename the one that means something else |
 | `duplicate-shape` | Two exported types have the same three or more data fields, and at least one is not derived from a schema | Keep one; prefer the one derived from a schema |
-| `unused-export` | No other file uses an exported type. Tests and Svelte files count as use; a re-export does not | Remove `export`, or delete the type |
+| `unused-export` | No other file uses an exported type. Uses in tests and Svelte files count; an import or re-export alone does not | Remove `export`, or delete the type |
 | `renamed-type` | A type only gives an exported type another name | Use the original name |
-| `unchecked-json` | Server or shared code uses `JSON.parse` as anything but `unknown` | Assign the result to `unknown` and check it before giving it a type |
+| `unchecked-json` | Server or shared code uses `JSON.parse` as anything but `unknown`, or takes `parse` out of `JSON` | Call `JSON.parse` directly, assign the result to `unknown` and check it before giving it a type |
 
 **Exceptions.** If two types match by chance but mean different things, add an entry to
 [type-rules.exceptions.ts](src/server/core/type-rules.exceptions.ts). Copy `rule` and `subject`
@@ -103,6 +103,7 @@ will remove this file.
 - Copies under another name that are generic, have fewer than three fields, contain a function,
   or are sets of values such as `'a' | 'b'`.
 - Unused classes.
+- An unused import in a test or Svelte file, if a variable there or a word in the markup has the same name.
 - A cast in a later statement, other JSON sources such as `response.json()`, and JSON in the portal.
 - A new `JSON.parse` that replaces a listed one in the same function.
 

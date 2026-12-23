@@ -32,8 +32,8 @@ describe('scanTypeViolations', () => {
 
   /** Returns a test file that uses types, so that they are not reported as unused. */
   function using(types: Record<string, string>): Record<string, string> {
-    const imports = Object.entries(types).map(([name, file]) => `import type { ${name} } from './${file}.js';`);
-    return { 'src/server/uses.test.ts': imports.join('\n') };
+    const uses = Object.entries(types).map(([name, file]) => `let ${name}: import('./${file}.js').${name};`);
+    return { 'src/server/uses.test.ts': uses.join('\n') };
   }
 
   const summarize = (violations: readonly TypeViolation[]) => violations.map(({ rule, subject }) => `${rule}: ${subject}`);
@@ -47,8 +47,8 @@ describe('scanTypeViolations', () => {
       const violations = scan({
         'src/server/a.ts': 'export interface Thing { a: string }\n',
         'src/server/b.ts': '\nexport type Thing = string;\n',
-        'src/server/a.test.ts': "import type { Thing } from './a.js';",
-        'src/server/b.test.ts': "import type { Thing } from './b.js';",
+        'src/server/a.test.ts': "import type { Thing } from './a.js';\nlet a: Thing;",
+        'src/server/b.test.ts': "import type { Thing } from './b.js';\nlet b: Thing;",
       });
 
       expect(violations).toEqual([{
@@ -192,7 +192,7 @@ describe('scanTypeViolations', () => {
       expect(scan({
         'src/web/a.ts': 'export type InSvelte = string;\nexport type InTest = string;\nexport type Renamed = string;\nexport type Inline = string;\n',
         'src/web/A.svelte': "<script lang=\"ts\">\n  import type { InSvelte } from './a.js';\n  let items = $state<Map<string, InSvelte>>();\n</script>\n",
-        'src/web/a.test.ts': "import type {\n  // This one isn't used elsewhere.\n  InTest,\n} from './a.js';\n",
+        'src/web/a.test.ts': "import type {\n  // This one isn't used elsewhere.\n  InTest,\n} from './a.js';\nlet a: InTest;\n",
         'src/web/b.ts': "import type { Renamed as Local } from './a.js';\nexport const b: Local = '';\nexport const c: import('./a.js').Inline = '';\n",
       })).toEqual([]);
     });
@@ -223,8 +223,8 @@ describe('scanTypeViolations', () => {
     it('accepts a use through a destructured dynamic import', () => {
       const schema = (name: string) => `export const ${name} = { a: '' };\nexport type ${name} = typeof ${name};\n`;
       expect(scan({
-        'src/server/a.ts': `${schema('Thing')}${schema('Renamed')}${schema('Produced')}`,
-        'src/server/a.test.ts': "const { Thing, Renamed: Local } = await import('./a.js');\n",
+        'src/server/a.ts': `${schema('Thing')}${schema('Renamed')}${schema('Produced')}${schema('Assigned')}`,
+        'src/server/a.test.ts': "const { Thing, Renamed: Local } = await import('./a.js');\nlet Assigned;\n({ Assigned } = await import('./a.js'));\n",
         'src/server/b.ts': "export async function b() {\n  const { Produced } = await import('./a.js');\n  return Produced;\n}\n",
       })).toEqual([]);
     });
@@ -266,12 +266,93 @@ describe('scanTypeViolations', () => {
       }))).toEqual(['unused-export: Held']);
     });
 
+    it.each([
+      ['a type import', "import type { Held } from './a.js';"],
+      ['an import under another name', "import { a, type Held as Local } from './a.js';\na; let Held: string;"],
+      ['a default import', "import type Local from './a.js';\nlet b: Held;", 'export default Held;'],
+      ['a default import next to a named one', "import Local, { a } from './a.js';\na;", 'export default Held;'],
+      ['an import whose name is only a property', "import type { Held } from './a.js';\nconst b = { Held: 1 }; b.Held; interface C { Held: string } let d: C.Held;"],
+      ['an import that is passed on', "import type { Held } from './a.js';\nexport type { Held };"],
+      ['a re-export', "export type { Held } from './a.js';"],
+      ['a default re-export', "import type { Held } from './a.js';\nexport default Held;"],
+      ['a namespace', "import type * as all from './a.js';\nlet Held: typeof all;"],
+    ])('reports a type that a test or a Svelte script takes without using it: %s', (_name, source, ending = '') => {
+      const a = `type Held = string;\nexport const a: Held = '';\n${ending || 'export type { Held };'}\n`;
+      const subject = ending ? 'default' : 'Held';
+      expect(summarize(scan({ 'src/web/a.ts': a, 'src/web/a.test.ts': source }))).toEqual([`unused-export: ${subject}`]);
+      expect(summarize(scan({ 'src/web/a.ts': a, 'src/web/A.svelte': `<script lang="ts">\n${source}\n</script>\n<p></p>\n` })))
+        .toEqual([`unused-export: ${subject}`]);
+    });
+
+    it.each([
+      ['a generics attribute', '<script lang="ts" generics="T extends Map<string, Thing>">', ''],
+      ['a snippet', '<script lang="ts">', '{#snippet row(item: Thing)}{item}{/snippet}'],
+      ['a markup expression', '<script lang="ts">', "<!-- isn't --><p title={(value as Thing[]).join()}>It's</p>"],
+      ['a second script', '<script lang="ts" module>', '<script lang="ts">\n  let { a }: { a: Thing } = $props();\n</script>'],
+    ])('accepts a use of an import in %s', (_name, tag, markup) => {
+      for (const [clause, ending] of [
+        ['{ Thing }', 'export type { Thing };'], ['{ Original as Thing }', 'export type Original = Thing[];'], ['Thing', 'export default Thing;'],
+      ] as const) {
+        expect(scan({
+          'src/web/a.ts': `type Thing = string;\n${ending}\n`,
+          'src/web/A.svelte': `${tag}\n  import type ${clause} from './a.js';\n</script>\n${markup}\n`,
+        })).toEqual([]);
+      }
+    });
+
+    it('accepts a use in Svelte markup through a namespace or an inline import', () => {
+      expect(scan({
+        'src/web/a.ts': 'export type Spaced = string;\nexport type Inline = string;\n',
+        'src/web/A.svelte': "<script lang=\"ts\">\n  import type * as a from './a.js';\n</script>\n{#snippet row(b: a.Spaced, c: import('./a.js').Inline)}{b}{c}{/snippet}\n",
+      })).toEqual([]);
+    });
+
+    it('accepts a use of a default import, alone and next to a named one', () => {
+      expect(scan({
+        'src/server/a.ts': 'export default interface First { a: string }\n',
+        'src/server/b.ts': 'interface Second { b: string }\nexport type Named = string;\nexport default Second;\n',
+        'src/server/c.ts': "import type Local, { type Named } from './b.js';\nimport type Other from './a.js';\nexport const c: [Local?, Named?, Other?] = [];\n",
+      }).filter(({ rule }) => rule === 'unused-export')).toEqual([]);
+      expect(scan({
+        'src/server/b.ts': 'interface Second { b: string }\nexport type Named = string;\nexport default Second;\n',
+        'src/server/b.test.ts': "import Local, { type Named } from './b.js';\nlet c: [Local, Named];\n",
+      })).toEqual([]);
+    });
+
+    it('reports a default type that production code imports without using it, or only passes on', () => {
+      const a = 'interface Thing { a: string }\nexport default Thing;\n';
+      for (const source of [
+        "import type Thing from './a.js';\nexport {};\n",
+        "import type Thing from './a.js';\nexport default Thing;\n",
+        "import type Thing from './a.js';\nexport type { Thing };\n",
+      ]) {
+        expect(summarize(scan({ 'src/server/a.ts': a, 'src/server/b.ts': source }))).toEqual(['unused-export: default']);
+      }
+    });
+
+    it('follows a type that a test helper or a Svelte file passes on to the file that uses it', () => {
+      expect(scan({
+        'src/web/a.ts': 'export type First = string;\nexport type Second = string;\nexport type Third = string;\n',
+        'src/web/a.test-helper.ts': "import type { Second } from './a.js';\nexport type { First as Passed } from './a.js';\nexport default Second;\n",
+        'src/web/a.test.ts': "import Other, { type Passed } from './a.test-helper.js';\nlet a: [Passed, Other];\n",
+        'src/web/A.svelte': "<script lang=\"ts\" module>\n  export type { Third } from './a.js';\n</script>\n",
+        'src/web/b.ts': "import type { Third } from './A.svelte';\nexport const b: Third = '';\n",
+      })).toEqual([]);
+    });
+
+    it('reads regular expressions in tests as code, not as comments or strings', () => {
+      expect(summarize(scan({
+        'src/web/a.ts': 'export type Used = string;\nexport type Unused = string;\n',
+        'src/web/a.test.ts': "const a = /[/*]/;\nlet b: import('./a.js').Used;\nconst c = [/[*/]/, /`/];\n// let d: import('./a.js').Unused;\nconst e = /`/;\n",
+      }))).toEqual(['unused-export: Unused']);
+    });
+
     it('ignores classes and framework declaration files', () => {
       expect(scan({
         'src/server/a.ts': 'export class Problem extends Error {}\n',
         'src/web/app.d.ts': "import type { Entry } from './entry.js';\ndeclare global { namespace App { interface PageState extends Entry {} } }\n",
         'src/web/entry.ts': 'export interface Entry { a: string }\n',
-        'src/web/entry.test.ts': "import type { Entry } from './entry.js';\n",
+        'src/web/entry.test.ts': "import type { Entry } from './entry.js';\nlet entry: Entry;\n",
       })).toEqual([]);
     });
   });
@@ -310,7 +391,7 @@ describe('scanTypeViolations', () => {
       const [, violation] = scan({
         'src/server/a.ts': 'export type Thing = string;\n',
         'src/server/b.ts': "import type { Thing as Other } from './a.js';\nexport type Thing = Other;\n",
-        'src/server/b.test.ts': "import type { Thing } from './b.js';\n",
+        'src/server/b.test.ts': "import type { Thing } from './b.js';\nlet b: Thing;\n",
       });
 
       expect(violation).toMatchObject({ rule: 'renamed-type', subject: 'Thing = Thing' });
