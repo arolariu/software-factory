@@ -35,7 +35,7 @@ import { createRuns } from '../../slices/runs/module.js';
 import type { RunActivityStreamHandle, RunRoutesPort } from '../../slices/runs/routes.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
 import { logDraftFailure, registerPortalRoutes } from './portal-routes.js';
-import type { GatedEffect, PortalSlicePorts } from './types.js';
+import type { PortalSlicePorts } from './types.js';
 
 const origin = 'https://factory.example';
 const cookie = 'factory_session=session-one';
@@ -198,7 +198,7 @@ function fixtures() {
     copilotAccounts: vi.fn(() => ({ items: [], defaultAccountId: null })),
     setDefaultCopilotAccount: vi.fn(() => undefined),
   };
-  const authorizeEffect = vi.fn((_principal: unknown, _effect: GatedEffect): void => undefined);
+  const authorizeEffect = vi.fn((_principal: unknown, _connectionId: string): void => undefined);
   const repositories = {
     connections: vi.fn(() => ({ items: [] })),
     checkAccess: vi.fn(() => ({ items: [] })),
@@ -206,7 +206,7 @@ function fixtures() {
     read: vi.fn((): OperationDto => ({
       id: 'remove-one', kind: 'remove_connection', state: 'completed', problemCode: null,
     })),
-    authorizeRemove: vi.fn((principal, connectionId) => authorizeEffect(principal, { kind: 'remove', connectionId })),
+    authorizeRemove: vi.fn((principal, connectionId) => authorizeEffect(principal, connectionId)),
     remove: vi.fn(() => ({ operationId: 'remove-one' })),
   };
   const pullRequests = {
@@ -219,8 +219,7 @@ function fixtures() {
       edit: { available: false as const, reasonCode: 'CAPABILITY_UNAVAILABLE' }, fields: [], related: [],
       comments: { items: [], nextCursor: null },
     })),
-    authorizeClose: vi.fn((principal, connectionId, workItemKey) =>
-      authorizeEffect(principal, { kind: 'close', connectionId, workItemKey })),
+    authorizeClose: vi.fn((principal, connectionId, _workItemKey) => authorizeEffect(principal, connectionId)),
     closeIssue: vi.fn(() => ({ issue: { ...issue, state: 'closed' as const } })),
   };
   return { identity, repositories, pullRequests, issues, authorizeEffect };
@@ -417,9 +416,9 @@ it.each(['CAPABILITY_UNAVAILABLE', 'ACCESS_DENIED'] as const)(
       expect(result.json()).toMatchObject({ code });
       expect(result.headers.location).toBeUndefined();
     }
-    expect(f.authorizeEffect.mock.calls).toEqual([
-      [requester, { kind: 'remove', connectionId: 'c' }], [requester, { kind: 'close', connectionId: 'c', workItemKey: '42' }],
-    ]);
+    expect(f.repositories.authorizeRemove).toHaveBeenCalledExactlyOnceWith(requester, 'c');
+    expect(f.issues.authorizeClose).toHaveBeenCalledExactlyOnceWith(requester, 'c', '42');
+    expect(f.authorizeEffect).toHaveBeenCalledTimes(2);
     expect(f.repositories.remove).not.toHaveBeenCalled();
     expect(f.issues.closeIssue).not.toHaveBeenCalled();
   },

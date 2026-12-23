@@ -37,11 +37,6 @@ import type {
 } from '../../slices/settings/module.js';
 import type { SkillGenerator, SkillStore } from '../../slices/skills/module.js';
 
-/** Discriminated union of legacy gated external effects checked before reserving work. */
-export type GatedEffect =
-  | { readonly kind: 'remove'; readonly connectionId: string }
-  | { readonly kind: 'close'; readonly connectionId: string; readonly workItemKey: string };
-
 /** Direct per-slice HTTP route ports wired by `createConfiguredPortal` and `registerPortalRoutes`. */
 export interface PortalSlicePorts {
   readonly identity: IdentityPort;

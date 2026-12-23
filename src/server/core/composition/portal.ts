@@ -43,7 +43,6 @@ import { ApiFailure } from '../http/problems.js';
 import { createGitHubRest } from '../provider/github-rest.js';
 import { DEFAULT_GITHUB_API_ORIGIN } from './constants.js';
 import type {
-  GatedEffect,
   PortalOptions,
   PortalSlicePorts,
 } from './types.js';
@@ -314,8 +313,8 @@ export function createConfiguredPortal(
     throw new ApiFailure('CAPABILITY_UNAVAILABLE');
   };
 
-  function authorizeEffect(requester: Requester, effect: GatedEffect): void {
-    if (!identity.connections(requester).items.some(({ id }) => id === effect.connectionId)) {
+  function authorizeEffect(requester: Requester, connectionId: string): void {
+    if (!identity.connections(requester).items.some(({ id }) => id === connectionId)) {
       throw new ApiFailure('NOT_FOUND');
     }
     disabled();
@@ -350,8 +349,7 @@ export function createConfiguredPortal(
     draftWorkItem,
     draftWorkItemField,
     decorateIssueRow: (requester, connectionId, row) => withRuns(requester, connectionId)(row),
-    authorizeClose: (requester, connectionId, workItemKey) =>
-      authorizeEffect(requester, { kind: 'close', connectionId, workItemKey }),
+    authorizeClose: authorizeEffect,
     closeIssue: disabled,
   });
 
@@ -466,8 +464,7 @@ export function createConfiguredPortal(
         sync: (requester, id, options?: { provisionArtifactBranch?: boolean }) =>
           repositoriesModule.sync(requester, id, options),
         read: repositoriesModule.read,
-        authorizeRemove: (requester, connectionId) =>
-          authorizeEffect(requester, { kind: 'remove', connectionId }),
+        authorizeRemove: authorizeEffect,
         remove: disabled,
       },
       ...(teamRuns && {

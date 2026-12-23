@@ -168,7 +168,7 @@ class CopilotGenerationError extends Error {
   }
 }
 
-const createGenerationSdk = createSdk as RuntimeFactory<SkillGenerationClient>;
+const createGenerationSdk = createSdk as unknown as RuntimeFactory<SkillGenerationClient>;
 
 /** Async function generating a validated `SKILL.md` proposal without persisting it. */
 export interface SkillGenerator {
