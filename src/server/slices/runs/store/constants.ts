@@ -14,7 +14,7 @@ export const BLOCKED_RUN_STATES: readonly RunState[] = [
   'needs_recovery',
 ];
 
-/** Run states eligible to be stored as `resume_state` during cross-device factory-managed transfer. */
+/** States that a held run may return to: the only ones that `runs.resume_state` accepts. */
 export const RESUMABLE_RUN_STATES: readonly RunState[] = [
   'planning',
   'awaiting_approval',

@@ -26,6 +26,7 @@ import { neutralizeGitHubText } from '../instructions/shared-instructions.js';
 import { compactRunBranchSnapshot } from '../snapshot-codec.js';
 import { encodeCheckpoint } from '../local-checkpoint.js';
 import { isTerminal } from '../states.js';
+import { RESUMABLE_RUN_STATES } from '../store/constants.js';
 import type { RequestKind, RunStore, RunTakeoverIntent } from '../store/store.js';
 import type { RunRecord, RunState } from '../types.js';
 import {
@@ -37,7 +38,6 @@ import {
   MAX_TAKEOVER_PIECE_TITLE_CHARS,
   MAX_TAKEOVER_PREVIEW_PIECES,
   PROVENANCE_REASON_CODES,
-  RESUMABLE_RUN_STATES,
 } from './constants.js';
 
 /** Remote run snapshot blob and commit metadata read from the repository artifact branch. */
@@ -568,7 +568,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
                 state: 'needs_attention' as const,
                 attentionCode: 'LOCAL_SESSION_TRANSFERRED',
                 attentionNote: null,
-                resumeState: RESUMABLE_RUN_STATES.has(remoteState)
+                resumeState: RESUMABLE_RUN_STATES.includes(remoteState)
                   ? remoteState
                   : remote.snapshot.status.resumeState,
               }
