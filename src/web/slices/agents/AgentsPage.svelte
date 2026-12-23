@@ -3,14 +3,11 @@
   import { onMount } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { lineDiff } from '../../../shared/core/line-diff.js';
-  import {
-    AGENT_GIT_BRANCH,
-    agentNameRegex,
-    type AgentPhase,
-  } from '../../../shared/slices/agents/format.js';
+  import { AGENT_GIT_BRANCH, agentNameRegex } from '../../../shared/slices/agents/format.js';
   import type {
     AgentDetail as AgentDetailDto,
     AgentPage,
+    AgentPhase,
     AgentRow,
     AgentSaved,
     AgentVersionContent,

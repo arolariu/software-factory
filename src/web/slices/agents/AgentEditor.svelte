@@ -20,8 +20,8 @@
     agentPhases,
     parseAgentMd,
     serializeAgentMd,
-    type AgentPhase,
   } from '../../../shared/slices/agents/format.js';
+  import type { AgentPhase } from '../../../shared/slices/agents/schemas.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { studioSave } from '../../shell/ui/keys.js';

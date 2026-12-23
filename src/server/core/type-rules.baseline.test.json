@@ -1,24 +1,15 @@
 {
-  "duplicate-name": {
-    "AgentFrontmatter": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
-    "AgentPhase": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
-    "SkillFrontmatter": ["src/server/slices/skills/format.ts", "src/shared/slices/skills/schemas.ts"]
-  },
   "duplicate-shape": {
-    "AgentFrontmatter = AgentFrontmatter": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
     "CreatePublishedDraftIssueInput = DraftedIssueDto": ["src/server/slices/jobs/draft-publisher.ts", "src/shared/slices/issues/schemas.ts"],
     "PullRequestRowDto = PullRow": ["src/shared/slices/pull-requests/schemas.ts", "src/web/slices/pull-requests/api.ts"],
     "RunOwnership = RunOwnershipDto": ["src/shared/slices/runs/schemas.ts", "src/web/slices/runs/types.ts"],
-    "SkillFile = SkillFileInput": ["src/server/slices/skills/format.ts", "src/shared/slices/skills/schemas.ts"],
-    "SkillFrontmatter = SkillFrontmatter": ["src/server/slices/skills/format.ts", "src/shared/slices/skills/schemas.ts"],
-    "ToolDefinition = ToolDto": ["src/server/slices/mcp-servers/tool-definitions.ts", "src/shared/slices/mcp-servers/schemas.ts"]
+    "SkillFile = SkillFileInput": ["src/server/slices/skills/format.ts", "src/shared/slices/skills/schemas.ts"]
   },
   "renamed-type": {
     "ActivityEventInput = NewActivityEvent": ["src/server/slices/runs/activity/types.ts"],
     "ArtifactBranchDrift = ArtifactBranchDriftResponse": ["src/shared/slices/artifacts/schemas.ts", "src/web/slices/jobs/model.ts"],
     "ArtifactBranchDriftFile = ArtifactBranchDriftFileDto": ["src/shared/slices/artifacts/schemas.ts", "src/web/slices/jobs/model.ts"],
     "BrainstormWorkerFactory = WorkerFactory": ["src/server/slices/issues/brainstorming/pool.ts", "src/server/slices/issues/module.ts"],
-    "CopilotAgentGenerationEvent = CopilotSkillGenerationEvent": ["src/server/slices/agents/generation.ts", "src/server/slices/skills/generation.ts"],
     "Detail = RunDetailDto": ["src/server/slices/runs/reads.ts", "src/shared/slices/runs/schemas.ts"],
     "FactoryManagedRepoAccess = JobRepositoryAccess": ["src/server/slices/jobs/runtimes/factory-managed.ts", "src/server/slices/jobs/types.ts"],
     "GitHubManagedRepoAccess = JobRepositoryAccess": ["src/server/slices/jobs/runtimes/github-managed.ts", "src/server/slices/jobs/types.ts"],
@@ -109,10 +100,7 @@
     "ActivityIngestDeps": ["src/server/slices/runs/activity/ingest.ts"],
     "ActivityIngestStore": ["src/server/slices/runs/activity/ingest.ts"],
     "ActivityLevelCountUpdate": ["src/web/slices/runs/activity-client.ts"],
-    "AgentFrontmatter": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
-    "AgentFrontmatter (2)": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
     "AgentGitCommit": ["src/server/slices/agents/git-mirror.ts"],
-    "AgentPhase": ["src/shared/slices/agents/schemas.ts"],
     "AgentRoutesOptions": ["src/server/slices/agents/routes.ts"],
     "AgentsModule": ["src/server/slices/agents/module.ts"],
     "AgentsModuleOptions": ["src/server/slices/agents/module.ts"],
@@ -254,7 +242,6 @@
     "LocalTarget": ["src/server/slices/repo-connectors/local-git/tracker.ts"],
     "MarkdownSegment": ["src/web/shell/ui/markdown.ts"],
     "McpServerRoutesOptions": ["src/server/slices/mcp-servers/routes.ts"],
-    "McpServerStoreDeps": ["src/server/slices/mcp-servers/store.ts"],
     "McpServersModule": ["src/server/slices/mcp-servers/module.ts"],
     "McpServersModuleOptions": ["src/server/slices/mcp-servers/module.ts"],
     "McpSettings": ["src/shared/slices/mcp-servers/schemas.ts"],
@@ -262,7 +249,6 @@
     "MetadataOutboxWorker": ["src/server/slices/artifacts/metadata-sync/outbox-worker.ts"],
     "MetricBuckets": ["src/shared/core/telemetry-schemas.ts"],
     "Migration": ["src/server/core/persistence/migrations.ts"],
-    "OfflineDraftDenyResult": ["src/server/slices/issues/types.ts"],
     "OpenRunActivityStreamOptions": ["src/web/slices/runs/activity-client.ts"],
     "PageId": ["src/web/shell/routing/routes.ts"],
     "PageLoaderOptions": ["src/web/slices/runs/page-loader.svelte.ts"],
@@ -275,7 +261,6 @@
     "PlanRisk": ["src/server/slices/runs/types.ts"],
     "PlaybookCallout": ["src/web/slices/skills/infographic.ts"],
     "PluginRoutesOptions": ["src/server/slices/plugins/routes.ts"],
-    "PluginStoreDeps": ["src/server/slices/plugins/store.ts"],
     "PluginsModule": ["src/server/slices/plugins/module.ts"],
     "PluginsModuleOptions": ["src/server/slices/plugins/module.ts"],
     "ProcessErrorEvents": ["src/server/core/telemetry/errors.ts"],
@@ -326,7 +311,6 @@
     "SettingsModuleOptions": ["src/server/slices/settings/module.ts"],
     "SetupStorePort": ["src/server/slices/settings/types.ts"],
     "SignalExporter": ["src/server/core/telemetry/config.ts"],
-    "SkillFrontmatter": ["src/server/slices/skills/format.ts"],
     "SkillRoutesOptions": ["src/server/slices/skills/routes.ts"],
     "SkillsModule": ["src/server/slices/skills/module.ts"],
     "SkillsModuleOptions": ["src/server/slices/skills/module.ts"],

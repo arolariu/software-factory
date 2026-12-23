@@ -14,12 +14,12 @@ import {
   SkillSaved,
   SkillVersionFiles,
 } from '../../../shared/slices/skills/schemas.js';
+import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
 import { ensureCookiePlugin, type HttpSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createRouteRegistrar } from '../../core/http/route-builder.js';
 import { MAX_SKILL_BODY_BYTES, SKILL_VERSION_PARAM_PATTERN } from './constants.js';
-import type { SkillGenerator } from './generation.js';
 import type { SkillStore } from './store.js';
 
 const BySkillVersionParams = strictObject({
@@ -42,7 +42,7 @@ export interface SkillRoutesOptions {
   /** Owner authorization assertion invoked before AI proposal generation. */
   readonly assertOwner: (requester: Requester) => void;
   /** Optional Copilot `SKILL.md` proposal generator (`409 CAPABILITY_UNAVAILABLE` when omitted). */
-  readonly generate?: SkillGenerator | undefined;
+  readonly generate?: MarkdownGenerator | undefined;
 }
 
 /** Registers `/api/settings/skills*` CRUD, version, duplicate, archive/restore, and AI generation routes on `app`. */

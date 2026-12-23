@@ -1,4 +1,4 @@
-import type { AgentPhase } from '../../../shared/slices/agents/format.js';
+import type { AgentPhase } from '../../../shared/slices/agents/schemas.js';
 
 /** Base API endpoint for agent catalog CRUD operations. */
 export const AGENTS_API_PATH = '/api/settings/agents';

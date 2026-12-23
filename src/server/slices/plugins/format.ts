@@ -15,6 +15,7 @@ import type {
   PluginPartsSummary,
 } from '../../../shared/slices/plugins/schemas.js';
 import { skillNameRegex } from '../../../shared/slices/skills/skill-name.js';
+import type { FileEncoding } from '../../core/customization.js';
 import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
 import { parseImport, ServerInvalid, type ImportedServer } from '../mcp-servers/module.js';
 import { parseSkill, SkillInvalid, type SkillFileInput } from '../skills/module.js';
@@ -37,7 +38,7 @@ export const pluginLimits = {
 export interface StoredPluginFile {
   path: string;
   mode: PluginFileMode;
-  encoding: 'text' | 'base64';
+  encoding: FileEncoding;
   bytes: Uint8Array;
   partKind: PluginPartKind;
 }
@@ -169,7 +170,7 @@ function decodeInputFile(
 ): {
   path: string;
   mode: PluginFileMode;
-  encoding: 'text' | 'base64';
+  encoding: FileEncoding;
   bytes: Uint8Array;
   text: string | null;
 } | null {

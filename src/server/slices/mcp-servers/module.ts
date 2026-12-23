@@ -24,7 +24,6 @@ export {
   timeoutBounds,
   toolNamePattern,
   validateServerDefinition,
-  type DeclaredTool,
   type ImportedServer,
   type LocalSettings,
   type RemoteSettings,
@@ -43,7 +42,6 @@ export {
 export {
   createMcpServerStore,
   type McpServerStore,
-  type McpServerStoreDeps,
   type McpVaultPort,
 } from './store.js';
 export {
@@ -51,7 +49,6 @@ export {
   diffTools,
   toToolDefinition,
   type ListedToolInput,
-  type ToolDefinition,
 } from './tool-definitions.js';
 
 /** Maps a remote MCP {@link ListingReason} onto its safe RFC 9457 {@link ApiFailure} problem (`503` retryable vs `502` provider error). */

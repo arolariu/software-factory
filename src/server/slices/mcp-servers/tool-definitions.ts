@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ToolDto } from '../../../shared/slices/mcp-servers/schemas.js';
 import { canonicalJson, nestedDeeperThan } from '../../core/security/digest.js';
 import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
 import { MCP_TOOL_DEFINITION_LIMITS } from './constants.js';
@@ -12,23 +13,13 @@ export interface ListedToolInput {
   annotations?: { readOnlyHint?: boolean };
 }
 
-/** Validated, canonicalized MCP tool definition with RFC 8785 SHA-256 `definitionHash` and hidden-character count. */
-export interface ToolDefinition {
-  name: string;
-  description: string;
-  inputSchema: unknown;
-  readOnly: boolean | null;
-  definitionHash: string;
-  hiddenCharacters: number;
-}
-
 export { canonicalJson };
 
 /**
- * Validates and hashes an untrusted {@link ListedToolInput} into a {@link ToolDefinition},
+ * Validates an untrusted {@link ListedToolInput} into a {@link ToolDto} with an RFC 8785 SHA-256 `definitionHash`,
  * throwing {@link ServerInvalid} when name, description, or schema size/depth bounds are violated.
  */
-export function toToolDefinition(input: ListedToolInput): ToolDefinition {
+export function toToolDefinition(input: ListedToolInput): ToolDto {
   const tool: Partial<ListedToolInput> =
     typeof input === 'object' && input !== null && !Array.isArray(input) ? input : {};
   const { inputSchema = {}, annotations } = tool;
@@ -69,12 +60,12 @@ export function toToolDefinition(input: ListedToolInput): ToolDefinition {
  * (treating `readOnly` hint changes as changes alongside `definitionHash` diffs).
  */
 export function diffTools(
-  previous: readonly ToolDefinition[],
-  next: readonly ToolDefinition[],
+  previous: readonly ToolDto[],
+  next: readonly ToolDto[],
 ): { added: string[]; removed: string[]; changed: string[] } {
   const before = new Map(previous.map((tool) => [tool.name, tool]));
   const after = new Map(next.map((tool) => [tool.name, tool]));
-  const differs = (tool: ToolDefinition, old: ToolDefinition | undefined) =>
+  const differs = (tool: ToolDto, old: ToolDto | undefined) =>
     old !== undefined && (old.definitionHash !== tool.definitionHash || old.readOnly !== tool.readOnly);
   return {
     added: [...after.keys()].filter((name) => !before.has(name)).sort(),

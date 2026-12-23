@@ -1,10 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
 import type { Requester } from '../../../shared/core/types.js';
+import type {
+  GenerationClient,
+  GenerationEvent,
+  GenerationSession,
+  MarkdownGenerator,
+} from '../../core/copilot/generation.js';
 import {
   createSdk,
   withCopilotRuntime,
-  type Runtime,
   type RuntimeFactory,
 } from '../../core/copilot/runtime.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -15,53 +20,12 @@ import {
 } from './constants.js';
 import { parseSkill, SkillInvalid } from './format.js';
 
-/** Minimal Copilot SDK session event observed during tool-less proposal generation. */
-export interface CopilotSkillGenerationEvent {
-  type: string;
-  id?: string;
-  agentId?: string;
-  timestamp?: string;
-  data?: {
-    producer?: string;
-    clientTurnId?: string;
-    messageId?: string;
-    turnId?: string;
-    interactionId?: string;
-    parentToolCallId?: string;
-    infoType?: string;
-    url?: string;
-    content?: string;
-    toolName?: string;
-    toolRequests?: readonly unknown[];
-    errorType?: string;
-    errorCode?: string;
-    warningType?: string;
-    originatingMessageId?: string;
-    requestId?: string;
-    mode?: string;
-    aborted?: boolean;
-    reason?: string;
-  };
-}
-
-type Deny = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
-
-interface GenerationSession {
-  on(handler: (event: CopilotSkillGenerationEvent) => void): () => void;
-  send(input: { prompt: string; clientTurnId: string }): Promise<string>;
-}
-
-/** Copilot SDK runtime client capable of opening a tool-less `SKILL.md` proposal session. */
-export interface SkillGenerationClient extends Runtime {
-  createSession(config: { availableTools: []; onPermissionRequest: () => Deny }): Promise<GenerationSession>;
-}
-
 /** Options for {@link createSkillGenerator}. */
 export interface SkillGeneratorOptions {
   /** Resolves an active Copilot OAuth/user token for `requester`. */
   token(requester: Requester): Promise<string>;
   /** Optional SDK runtime factory override for tests. */
-  create?: RuntimeFactory<SkillGenerationClient> | undefined;
+  create?: RuntimeFactory<GenerationClient> | undefined;
   /** Optional generation deadline in milliseconds (default `65_000`). */
   timeoutMs?: number | undefined;
 }
@@ -101,13 +65,13 @@ function finalReply(
   let messageId: string | undefined;
   let requestStarted = false;
   let reply: { content: string; final: boolean } | undefined;
-  const early: CopilotSkillGenerationEvent[] = [];
-  const isRoot = ({ agentId, data }: CopilotSkillGenerationEvent) => !agentId && !data?.parentToolCallId;
-  const ours = (event: CopilotSkillGenerationEvent) =>
+  const early: GenerationEvent[] = [];
+  const isRoot = ({ agentId, data }: GenerationEvent) => !agentId && !data?.parentToolCallId;
+  const ours = (event: GenerationEvent) =>
     messageId !== undefined && event.data?.originatingMessageId === messageId;
   const finish = (error?: unknown) =>
     error === undefined ? result.resolve(reply!.content) : result.reject(error);
-  const observe = (event: CopilotSkillGenerationEvent) => {
+  const observe = (event: GenerationEvent) => {
     if (!isRoot(event)) return;
     if (event.type === 'session.error') {
       if (event.data?.originatingMessageId !== undefined && !ours(event)) return;
@@ -168,15 +132,10 @@ class CopilotGenerationError extends Error {
   }
 }
 
-const createGenerationSdk = createSdk as unknown as RuntimeFactory<SkillGenerationClient>;
-
-/** Async function generating a validated `SKILL.md` proposal without persisting it. */
-export interface SkillGenerator {
-  (requester: Requester, description: string, signal?: AbortSignal): Promise<string>;
-}
+const createGenerationSdk = createSdk as unknown as RuntimeFactory<GenerationClient>;
 
 /** Creates a tool-less Copilot `SKILL.md` proposal generator validating output against {@link parseSkill}. */
-export function createSkillGenerator(options: SkillGeneratorOptions): SkillGenerator {
+export function createSkillGenerator(options: SkillGeneratorOptions): MarkdownGenerator {
   const { token, create = createGenerationSdk, timeoutMs = DEFAULT_SKILL_GENERATION_TIMEOUT_MS } = options;
   return async (requester, description, parent) =>
     domainOperation(

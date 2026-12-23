@@ -3,11 +3,14 @@ import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import { MAX_MCP_SERVER_NAME_LENGTH } from '../../../shared/slices/mcp-servers/constants.js';
 import type {
-  AddServerVersion, CreateServer, ImportResult, ImportServers, McpServerDetail, McpServerPage, McpServerRow,
-  McpServerSaved, McpServerVersion, SecretStatus, ToolListing,
+  AddServerVersion, CreateServer, DeclaredToolDto, ImportResult, ImportServers, McpServerDetail, McpServerPage, McpServerRow,
+  McpServerSaved, McpServerVersion, SecretStatus, ToolDto, ToolListing,
 } from '../../../shared/slices/mcp-servers/schemas.js';
+import type {
+  CustomizationAuthor, CustomizationOrigin, CustomizationStoreDeps, RevisionProvenance,
+} from '../../core/customization.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
+import { runCapabilityOp } from '../../core/security/customization-audit.js';
 import { createCustomizationAuditSink } from '../settings/module.js';
 import {
   DEFAULT_MCP_SERVER_PAGE_LIMIT, MAX_LISTED_TOOLS, MAX_MCP_SERVER_PAGE_LIMIT,
@@ -15,25 +18,24 @@ import {
 } from './constants.js';
 import {
   headerValuePattern, isStorableText, parseImport, secretReferences, ServerInvalid, serverTarget,
-  validateServerDefinition, type DeclaredTool, type ImportedServer, type LocalSettings, type RemoteSettings,
+  validateServerDefinition, type ImportedServer, type LocalSettings, type RemoteSettings,
   type ServerDefinition, type Transport,
 } from './format.js';
 import {
-  canonicalJson, diffTools, toToolDefinition, type ListedToolInput, type ToolDefinition,
+  canonicalJson, diffTools, toToolDefinition, type ListedToolInput,
 } from './tool-definitions.js';
 
-type Origin = 'owner';
-type Author = 'release' | 'owner';
+type ServerOrigin = Extract<CustomizationOrigin, 'owner'>;
 type ListingSource = ToolListing['source'];
 
 interface ServerRecord {
-  id: string; name: string; origin: Origin; owner_plugin_id: string | null; archived_at: number | null;
+  id: string; name: string; origin: ServerOrigin; owner_plugin_id: string | null; archived_at: number | null;
   version: number; transport: Transport; settings_json: string; timeout_ms: number; target: string;
   declared_tools_json: string; updated_at: number; run_start: number;
 }
 interface VersionRecord {
   version: number; transport: Transport; settings_json: string; timeout_ms: number; target: string;
-  declared_tools_json: string; author: Author; note: string | null; created_at: number; source_release: string | null;
+  declared_tools_json: string; author: CustomizationAuthor; note: string | null; created_at: number; source_release: string | null;
 }
 interface SecretRecord { name: string; vault_ref: string; confirmed_target: string; changed_at: number }
 interface ListingRecord {
@@ -43,9 +45,8 @@ interface ListingRecord {
 interface Listings { accepted: ListingRecord | undefined; pending: ListingRecord | undefined }
 interface VersionContent {
   transport: Transport; settings: LocalSettings | RemoteSettings | Record<string, never>;
-  timeoutMs: number; target: string; declaredTools: readonly DeclaredTool[];
+  timeoutMs: number; target: string; declaredTools: readonly DeclaredToolDto[];
 }
-interface Provenance { author: Author; sourceRelease: string | null; note: string | null; at: number }
 type Secret = { state: 'unset' } | { state: 'unconfirmed'; row: SecretRecord } | { state: 'set'; row: SecretRecord; value: string };
 
 /** Narrow encrypted credential vault port consumed by {@link createMcpServerStore}. */
@@ -53,18 +54,6 @@ export interface McpVaultPort {
   get<T>(id: string, binding: string): T | null;
   put(binding: string, value: unknown): string;
   delete(id: string): void;
-}
-
-/** Dependencies injected into {@link createMcpServerStore}. */
-export interface McpServerStoreDeps {
-  /** Owner authorization check invoked before reads and writes. */
-  readonly assertOwner: (requester: Requester) => void;
-  /** Optional clock override returning epoch milliseconds. */
-  readonly clock?: (() => number) | undefined;
-  /** Optional UUID generator override. */
-  readonly newId?: (() => string) | undefined;
-  /** Optional audit sink recording metadata-only rows into `management_audit`. */
-  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 const latest = `SELECT s.id, s.name, s.origin, s.owner_plugin_id, s.archived_at, v.version, v.transport, v.settings_json, v.timeout_ms, v.target,
@@ -79,8 +68,8 @@ const selectSecret = 'SELECT name, vault_ref, confirmed_target, changed_at FROM 
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const binding = (serverId: string, name: string) => `mcp-secret:${serverId}:${name}`;
-const byToolName = (a: ToolDefinition, b: ToolDefinition) => Number(a.name > b.name) - Number(a.name < b.name);
-const toolsOf = (listing: ListingRecord): ToolDefinition[] => JSON.parse(listing.tools_json);
+const byToolName = (a: ToolDto, b: ToolDto) => Number(a.name > b.name) - Number(a.name < b.name);
+const toolsOf = (listing: ListingRecord): ToolDto[] => JSON.parse(listing.tools_json);
 const referencesOf = (server: ServerRecord): string[] =>
   secretReferences(JSON.parse(server.settings_json));
 
@@ -115,7 +104,7 @@ function toListing(listing: ListingRecord, accepted: ListingRecord | undefined):
   };
 }
 
-function toolSummary(accepted: ListingRecord | undefined, declared: readonly DeclaredTool[]): McpServerRow['tools'] {
+function toolSummary(accepted: ListingRecord | undefined, declared: readonly DeclaredToolDto[]): McpServerRow['tools'] {
   if (accepted !== undefined) return { count: toolsOf(accepted).length, source: 'listed' };
   return declared.length > 0 ? { count: declared.length, source: 'declared' } : { count: 0, source: 'none' };
 }
@@ -128,9 +117,9 @@ function validated<T>(read: () => T): T {
   }
 }
 
-function listedTools(tools: readonly ListedToolInput[]): ToolDefinition[] {
+function listedTools(tools: readonly ListedToolInput[]): ToolDto[] {
   if (tools.length > MAX_LISTED_TOOLS) throw listingFailure('TOO_MANY_TOOLS');
-  let definitions: ToolDefinition[];
+  let definitions: ToolDto[];
   try {
     definitions = tools.map((tool) => toToolDefinition(tool));
   } catch (error) {
@@ -147,7 +136,7 @@ function listedTools(tools: readonly ListedToolInput[]): ToolDefinition[] {
  * Creates the SQLite + vault-backed `McpServerStore`, enforcing owner access, write-only secret storage
  * with rollback compensation, target-bound secret confirmation, and tool-listing review history.
  */
-export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, deps: McpServerStoreDeps) {
+export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, deps: CustomizationStoreDeps) {
   const { assertOwner, clock = Date.now, newId = randomUUID } = deps;
   const audit = deps.audit ?? createCustomizationAuditSink(db);
   const byId = db.prepare<[string], ServerRecord>(`${latest} WHERE s.id = ?`);
@@ -157,11 +146,11 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
   const versionsOf = db.prepare<[string], VersionRecord>(`SELECT version, transport, settings_json, timeout_ms, target,
     declared_tools_json, author, note, created_at, source_release FROM mcp_server_versions WHERE server_id = ? ORDER BY version DESC`);
   const byOwnerPlugin = db.prepare<[string], ServerRecord>(`${latest} WHERE s.owner_plugin_id = ? ORDER BY s.name`);
-  const insertServer = db.prepare<[string, string, Origin, number]>(
+  const insertServer = db.prepare<[string, string, ServerOrigin, number]>(
     'INSERT INTO mcp_servers (id, name, origin, created_at) VALUES (?, ?, ?, ?)');
-  const insertOwnedServer = db.prepare<[string, string, Origin, number, string]>(
+  const insertOwnedServer = db.prepare<[string, string, ServerOrigin, number, string]>(
     'INSERT INTO mcp_servers (id, name, origin, created_at, owner_plugin_id) VALUES (?, ?, ?, ?, ?)');
-  const insertVersion = db.prepare<[string, number, Transport, string, number, string, string, Author, string | null, string | null, number]>(
+  const insertVersion = db.prepare<[string, number, Transport, string, number, string, string, CustomizationAuthor, string | null, string | null, number]>(
     `INSERT INTO mcp_server_versions (server_id, version, transport, settings_json, timeout_ms, target, declared_tools_json,
       author, source_release, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
   const setArchivedAt = db.prepare<[number | null, string]>('UPDATE mcp_servers SET archived_at = ? WHERE id = ?');
@@ -202,7 +191,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
     if (holder) throw new ApiFailure('SERVER_NAME_TAKEN', undefined, undefined, holder.id);
   }
 
-  function appendVersion(id: string, version: number, content: VersionContent, { author, sourceRelease, note, at }: Provenance) {
+  function appendVersion(id: string, version: number, content: VersionContent, { author, sourceRelease, note, at }: RevisionProvenance) {
     insertVersion.run(id, version, content.transport, JSON.stringify(content.settings), content.timeoutMs, content.target,
       JSON.stringify(content.declaredTools), author, sourceRelease, note, at);
   }

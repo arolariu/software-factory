@@ -9,7 +9,9 @@ import {
   MAX_SKILL_PATH_SEGMENTS,
   MAX_SKILL_TOTAL_BYTES,
 } from '../../../shared/slices/skills/constants.js';
+import type { SkillFrontmatter } from '../../../shared/slices/skills/schemas.js';
 import { skillNameRegex } from '../../../shared/slices/skills/skill-name.js';
+import type { FileEncoding } from '../../core/customization.js';
 import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
 import {
   RECOGNIZED_SKILL_FRONTMATTER_KEYS,
@@ -22,18 +24,8 @@ export type SkillFileInput = { path: string; text: string } | { path: string; ba
 /** Validated file entry ready for persistence in `skill_files`. */
 export interface StoredFile {
   path: string;
-  encoding: 'text' | 'base64';
+  encoding: FileEncoding;
   bytes: Uint8Array;
-}
-
-/** Parsed YAML frontmatter metadata from `SKILL.md`. */
-export interface SkillFrontmatter {
-  name: string;
-  description: string;
-  license?: string;
-  compatibility?: string;
-  metadata?: Record<string, string>;
-  allowedTools?: string;
 }
 
 /** Validated skill bundle returned by {@link parseSkill}. */

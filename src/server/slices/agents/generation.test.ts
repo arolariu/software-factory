@@ -1,10 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { GenerationClient, GenerationEvent } from '../../core/copilot/generation.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import {
   buildAgentGenerationPrompt,
   createAgentGenerator,
-  type AgentGenerationClient,
-  type CopilotAgentGenerationEvent,
 } from './generation.js';
 
 const validAgent = `\`\`\`markdown
@@ -21,18 +20,18 @@ Verify contrast and keyboard focus.
 \`\`\``;
 
 function fakeClient(
-  events: (sendId: string, turnId: string) => CopilotAgentGenerationEvent[],
+  events: (sendId: string, turnId: string) => GenerationEvent[],
   auth = { isAuthenticated: true, authType: 'token', login: 'owner' },
 ) {
-  return async (): Promise<AgentGenerationClient> => ({
+  return async (): Promise<GenerationClient> => ({
     start: vi.fn(async () => {}),
     forceStop: vi.fn(async () => {}),
     getAuthStatus: vi.fn(async () => auth),
     listModels: vi.fn(async () => []),
     createSession: vi.fn(async () => {
-      const listeners = new Set<(event: CopilotAgentGenerationEvent) => void>();
+      const listeners = new Set<(event: GenerationEvent) => void>();
       return {
-        on(handler: (event: CopilotAgentGenerationEvent) => void) {
+        on(handler: (event: GenerationEvent) => void) {
           listeners.add(handler);
           return () => listeners.delete(handler);
         },

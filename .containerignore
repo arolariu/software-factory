@@ -23,6 +23,7 @@ src/server/core/**
 !src/server/core/architecture-rules.ts
 !src/server/core/bootstrap.ts
 !src/server/core/constants.ts
+!src/server/core/customization.ts
 !src/server/core/test-timers.test-helper.ts
 !src/server/core/tooling-scripts.test.ts
 !src/server/core/type-rules.baseline.test.json
@@ -49,6 +50,7 @@ src/server/core/composition/**
 !src/server/core/copilot/
 src/server/core/copilot/**
 !src/server/core/copilot/constants.ts
+!src/server/core/copilot/generation.ts
 !src/server/core/copilot/runtime.test.ts
 !src/server/core/copilot/runtime.ts
 !src/server/core/copilot/usage.test.ts

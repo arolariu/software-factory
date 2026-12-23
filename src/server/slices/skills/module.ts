@@ -1,8 +1,9 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { builtInSkills, type BuiltInSkill } from './builtins.js';
-import { createSkillGenerator, type SkillGenerator, type SkillGeneratorOptions } from './generation.js';
+import { createSkillGenerator, type SkillGeneratorOptions } from './generation.js';
 import { createSkillStore, type SkillStore } from './store.js';
 
 export {
@@ -21,22 +22,17 @@ export {
   skillNamePattern,
   type ParsedSkill,
   type SkillFileInput,
-  type SkillFrontmatter,
   type StoredFile,
 } from './format.js';
 export {
   buildSkillGenerationPrompt,
   createSkillGenerator,
   stripSkillMarkdownFence,
-  type CopilotSkillGenerationEvent,
-  type SkillGenerationClient,
-  type SkillGenerator,
   type SkillGeneratorOptions,
 } from './generation.js';
 export {
   createSkillStore,
   type SkillStore,
-  type SkillStoreDeps,
 } from './store.js';
 
 /** Configuration dependencies for {@link createSkillsModule}. */
@@ -62,7 +58,7 @@ export interface SkillsModuleOptions {
 /** Public cross-slice domain module surface produced by {@link createSkillsModule}. */
 export interface SkillsModule {
   readonly skills: SkillStore;
-  readonly generate: SkillGenerator | undefined;
+  readonly generate: MarkdownGenerator | undefined;
 }
 
 /** Constructs the `skills` domain module, optionally seeding bundled skills and wiring AI generation. */

@@ -28,6 +28,7 @@ import type {
   JobVersionYamlDocument,
   JobYamlDocument,
 } from '../../../shared/slices/jobs/yaml-schema.js';
+import type { DenyPermission } from '../../core/copilot/generation.js';
 import type { Runtime, RuntimeFactory } from '../../core/copilot/runtime.js';
 import type { ApiFailure } from '../../core/http/problems.js';
 import type { ArtifactGitHubService } from '../artifacts/module.js';
@@ -306,8 +307,6 @@ export interface JobRepositoryAccess {
   connection: RepositoryAccess;
   token: string;
 }
-
-type DenyPermission = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
 
 /** Tool-less Copilot SDK session contract for `factory_managed` job runs. */
 export interface FactoryManagedJobSession {

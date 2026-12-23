@@ -1,8 +1,9 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { builtInAgents, type BuiltInAgent } from './builtins.js';
-import { createAgentGenerator, type AgentGenerator, type AgentGeneratorOptions } from './generation.js';
+import { createAgentGenerator, type AgentGeneratorOptions } from './generation.js';
 import { createAgentGitMirror, type AgentGitMirror } from './git-mirror.js';
 import { createAgentStore, type AgentStore } from './store.js';
 
@@ -17,10 +18,7 @@ export {
 export {
   buildAgentGenerationPrompt,
   createAgentGenerator,
-  type AgentGenerationClient,
-  type AgentGenerator,
   type AgentGeneratorOptions,
-  type CopilotAgentGenerationEvent,
 } from './generation.js';
 export {
   createAgentGitMirror,
@@ -61,7 +59,7 @@ export interface AgentsModuleOptions {
 export interface AgentsModule {
   readonly agents: AgentStore;
   readonly git: AgentGitMirror | undefined;
-  readonly generateAgent: AgentGenerator | undefined;
+  readonly generateAgent: MarkdownGenerator | undefined;
 }
 
 /** Constructs the `agents` domain module, optionally seeding default phase agents and wiring Git mirroring & AI generation. */

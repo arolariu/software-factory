@@ -20,6 +20,7 @@ import type {
   UpdateIssueDto,
 } from '../../../shared/slices/issues/schemas.js';
 import type { OperationAcceptedDto } from '../../../shared/slices/repositories/schemas.js';
+import type { DenyPermission } from '../../core/copilot/generation.js';
 import type { Runtime } from '../../core/copilot/runtime.js';
 import type { BoundRepositoryAccess } from '../repositories/types.js';
 import type {
@@ -49,11 +50,6 @@ export interface DraftContext {
   input: DraftIssueDto;
 }
 
-/** Denied permission result returned by tool-less offline Copilot drafting sessions. */
-export type OfflineDraftDenyResult = {
-  kind: 'denied-no-approval-rule-and-could-not-request-from-user';
-};
-
 /** Minimal tool-less Copilot session contract used during issue and field drafting. */
 export interface OfflineDraftSession {
   sendAndWait(
@@ -67,7 +63,7 @@ export interface OfflineDraftSession {
 export interface OfflineDraftClient extends Runtime {
   createSession(config: {
     availableTools: [];
-    onPermissionRequest: () => OfflineDraftDenyResult;
+    onPermissionRequest: () => DenyPermission;
   }): Promise<OfflineDraftSession>;
 }
 

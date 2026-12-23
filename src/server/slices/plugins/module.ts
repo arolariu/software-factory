@@ -23,7 +23,6 @@ export {
   createPluginStore,
   type PluginMcpServerPort,
   type PluginStore,
-  type PluginStoreDeps,
   type PluginVaultPort,
 } from './store.js';
 

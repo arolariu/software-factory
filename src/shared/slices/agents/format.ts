@@ -16,14 +16,12 @@ import {
   MAX_AGENT_SKILLS,
   MAX_AGENT_TOOLS,
 } from './constants.js';
+import type { AgentFrontmatter, AgentPhase } from './schemas.js';
 
 export { AGENT_GIT_BRANCH };
 
 /** Ordered tuple of supported `.agent.md` phases. */
 export const agentPhases = AGENT_PHASES;
-
-/** Union of supported `.agent.md` execution phases. */
-export type AgentPhase = (typeof AGENT_PHASES)[number];
 
 /** Compiled regex validating `.agent.md` `name` slugs. */
 export const agentNameRegex = new RegExp(SKILL_NAME_PATTERN);
@@ -37,16 +35,6 @@ export const agentLimits = {
   maxTools: MAX_AGENT_TOOLS,
   maxItemLength: MAX_AGENT_ITEM_LENGTH,
 } as const;
-
-/** Normalized YAML frontmatter fields extracted from an `.agent.md` file. */
-export interface AgentFrontmatter {
-  name: string;
-  description: string;
-  phase: AgentPhase;
-  model: string | null;
-  skills: string[];
-  tools: string[];
-}
 
 /** Validated `.agent.md` definition including frontmatter, body, and hidden-character count. */
 export interface ParsedAgent {

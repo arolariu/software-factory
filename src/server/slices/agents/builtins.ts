@@ -1,6 +1,7 @@
 import { lstatSync, readFileSync, type Stats } from 'node:fs';
 import { join } from 'node:path';
-import { parseAgentMd, type AgentPhase } from '../../../shared/slices/agents/format.js';
+import { parseAgentMd } from '../../../shared/slices/agents/format.js';
+import type { AgentPhase } from '../../../shared/slices/agents/schemas.js';
 import {
   loadBuiltInSkillFromPackage,
   resolveBuiltInSkillsRoot,

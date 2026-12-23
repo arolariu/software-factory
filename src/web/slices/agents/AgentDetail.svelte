@@ -2,8 +2,8 @@
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import { lineDiff, type DiffLine } from '../../../shared/core/line-diff.js';
-  import { agentNameRegex, type AgentPhase } from '../../../shared/slices/agents/format.js';
-  import type { AgentDetail, AgentSaved, AgentVersionContent } from '../../../shared/slices/agents/schemas.js';
+  import { agentNameRegex } from '../../../shared/slices/agents/format.js';
+  import type { AgentDetail, AgentPhase, AgentSaved, AgentVersionContent } from '../../../shared/slices/agents/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { PortalReadError, problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';

@@ -14,12 +14,12 @@ import {
   GenerateAgent,
   GeneratedAgent,
 } from '../../../shared/slices/agents/schemas.js';
+import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
 import { ensureCookiePlugin, type HttpSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createRouteRegistrar } from '../../core/http/route-builder.js';
 import { AGENT_VERSION_PARAM_PATTERN } from './constants.js';
-import type { AgentGenerator } from './generation.js';
 import type { AgentStore } from './store.js';
 
 const ByAgentVersionParams = strictObject({
@@ -36,7 +36,7 @@ export interface AgentRoutesOptions {
   /** Owner authorization assertion invoked before AI `.agent.md` proposal generation. */
   readonly assertOwner: (requester: Requester) => void;
   /** Optional Copilot `.agent.md` proposal generator (`409 CAPABILITY_UNAVAILABLE` when omitted). */
-  readonly generateAgent?: AgentGenerator | undefined;
+  readonly generateAgent?: MarkdownGenerator | undefined;
 }
 
 /** Registers `/api/settings/agents*` CRUD, version, duplicate, and AI generation routes on `app`. */

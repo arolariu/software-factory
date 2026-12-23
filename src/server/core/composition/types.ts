@@ -2,7 +2,7 @@ import type SQLite from 'better-sqlite3';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { ToolListing } from '../../../shared/slices/mcp-servers/schemas.js';
 import type { OperationDto } from '../../../shared/slices/repositories/schemas.js';
-import type { AgentGenerator, AgentStore } from '../../slices/agents/module.js';
+import type { AgentStore } from '../../slices/agents/module.js';
 import type {
   ArtifactBranchStore,
   ArtifactGitHubService,
@@ -35,7 +35,8 @@ import type {
   ManagementSettings,
   SetupStore,
 } from '../../slices/settings/module.js';
-import type { SkillGenerator, SkillStore } from '../../slices/skills/module.js';
+import type { SkillStore } from '../../slices/skills/module.js';
+import type { MarkdownGenerator } from '../copilot/generation.js';
 
 /** Direct per-slice HTTP route ports wired by `createConfiguredPortal` and `registerPortalRoutes`. */
 export interface PortalSlicePorts {
@@ -92,8 +93,8 @@ export interface ManagementRoutes {
   readonly authorization?: AuthorizationService | undefined;
   readonly settings?: ManagementSettings | undefined;
   readonly stores?: ManagementCapabilityStores | undefined;
-  readonly generateSkill?: SkillGenerator | undefined;
-  readonly generateAgent?: AgentGenerator | undefined;
+  readonly generateSkill?: MarkdownGenerator | undefined;
+  readonly generateAgent?: MarkdownGenerator | undefined;
   readonly disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
   readonly syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
   readonly nativeSetup?: true | undefined;
