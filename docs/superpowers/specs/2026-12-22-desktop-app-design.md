@@ -165,7 +165,9 @@ says the app has stopped working.
   the desktop app only. Reload uses the portal's existing check for unsaved work.
 - There is one window. GitHub links open in the browser. Portal links that ask for
   a new tab open in the same window, and their labels don't promise a new tab.
-- Dropping files on the page works again.
+- Dropping files on the page works again on Windows and macOS. On Linux it can't yet:
+  WebKitGTK gives pages no dropped files ([WebKit bug 323277](https://bugs.webkit.org/show_bug.cgi?id=323277)).
+  Choosing the file with the button works there.
 - On macOS the menu bar has the app, Edit, View, Go, Window and Help menus. On
   Windows and Linux the same commands are in the command palette.
 
