@@ -484,6 +484,7 @@ it('hydrates only new or changed work-items blobs, skips unchanged blobs on seco
     now: () => clock,
   });
 
+  branches.advanceHead('conn-1', { commitSha: sha('e') });
   const first = await sync.hydrateConnection(requester, 'conn-1', sha('e'));
   expect(first).toEqual({ workItemsHydrated: 1, runsHydrated: 0, skippedInvalid: 1 });
   expect(readBlobBySha).toHaveBeenCalledTimes(2);
@@ -550,6 +551,7 @@ it('validates sibling schemas before hydrating and never records them as metadat
   compile.mockRestore();
 
   const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  branches.advanceHead('conn-1', { commitSha: sha('d') });
   for (const invalid of [Buffer.from('{'), Buffer.from('{"type":"string"}'), null]) {
     schemaBytes = invalid;
     schemaSize = invalid?.length ?? 1;
@@ -643,7 +645,8 @@ it('polls ready branches with conditional ETag: 304 makes 0 tree/blob calls, mov
   expect(listMetadataTree).not.toHaveBeenCalled();
   expect(readBlobBySha).not.toHaveBeenCalled();
 
-  // 2nd poll: moved -> inspectBranchWithDelta + hydrateConnection.
+  // 2nd poll: moved -> inspectBranchWithDelta, which records the head, + hydrateConnection.
+  branches.advanceHead('conn-1', { commitSha: head2 });
   await sync.pollBranches();
   expect(checkRefHead).toHaveBeenCalledTimes(2);
   expect(inspectBranchWithDelta).toHaveBeenCalledTimes(1);
@@ -1439,6 +1442,7 @@ it('rejects untrusted ownership changes from runHydrator: marks branch drifted, 
   const warnExporter = new InMemoryLogRecordExporter();
   logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: warnExporter })] }));
   try {
+    branches.advanceHead('conn-1', { commitSha: head2 });
     const result = await sync.hydrateConnection(requester, 'conn-1', head2);
     expect(result).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1 });
     expect(receivedHeadShas).toEqual([head2]);
@@ -2196,7 +2200,7 @@ async function upgradeFixture(
   const head = github.push(format);
   branches.advanceHead('conn-1', { commitSha: head, manifestVersion });
   branches.markHydrated('conn-1', head);
-  return { github, branches, metadata, sync, start, head, published: github.commits.size };
+  return { github, branches, metadata, artifacts, sync, start, head, published: github.commits.size };
 }
 
 it.each([
@@ -2827,4 +2831,201 @@ it('publishes a new work item that the unhydrated head does not hold yet', async
   expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Edited on B');
   expect(metadata.pendingCount('conn-1')).toBe(0);
   expect(github.commits.size).toBe(published + 2);
+});
+
+type Fixture = Awaited<ReturnType<typeof upgradeFixture>>;
+
+/** Pauses the first read of what `path` holds now, once the repository has answered, until `resume` is called. */
+function pauseRead({ github, artifacts }: Pick<Fixture, 'github' | 'artifacts'>, path: string) {
+  const paused = gitBlob(github.tree().get(path)!);
+  const [reached, gate] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
+  const read = artifacts.readBlobBySha.bind(artifacts);
+  let first = true;
+  vi.spyOn(artifacts, 'readBlobBySha').mockImplementation(async (...args) => {
+    const bytes = await read(...args);
+    if (args[2] === paused && first) {
+      first = false;
+      reached.resolve();
+      await gate.promise;
+    }
+    return bytes;
+  });
+  return { reached: reached.promise, resume: () => gate.resolve() };
+}
+
+// Device B changes work items again. This device records the new head, but nobody has read it yet.
+function pushAgain({ github, branches }: Pick<Fixture, 'github' | 'branches'>, changes: Record<string, object | Buffer>) {
+  const head = github.push(Object.fromEntries(Object.entries(changes).map(([key, item]) =>
+    [`work-items/${key}.json`, item instanceof Buffer ? item : JSON.stringify(item)])));
+  branches.advanceHead('conn-1', { commitSha: head });
+  return head;
+}
+const syncedBlob = (metadata: Fixture['metadata'], key: string) =>
+  metadata.listSyncedBlobs('conn-1').get(`work-items/${key}.json`)?.blobSha;
+const blobOnBranch = (github: Fixture['github'], key: string) => gitBlob(github.tree().get(`work-items/${key}.json`)!);
+
+it('keeps and publishes the newer work item when a slow read of an older head finishes last', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync, published } = fixture;
+  const older = pushFromDeviceB(fixture, clock + 5_000);
+  const read = pauseRead(fixture, 'work-items/42.json');
+  const slow = sync.hydrateConnection(requester, 'conn-1', branches.get('conn-1')!.lastFactoryCommitSha!);
+  await read.reached;
+
+  const newer = { ...older, title: 'Edited again on B', updatedAt: new Date(clock + 9_000).toISOString() };
+  const head = pushAgain(fixture, { 42: newer });
+  await sync.pollBranches();
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+  const local = metadata.getWorkItem('conn-1', '42');
+  expect(local?.title).toBe('Edited again on B');
+
+  read.resume();
+  expect(await slow).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0, superseded: true });
+  expect(metadata.getWorkItem('conn-1', '42')).toEqual(local);
+  expect(syncedBlob(metadata, '42')).toBe(blobOnBranch(github, '42'));
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: head });
+
+  clock += 20_000;
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toEqual({ ...newer, updatedAt: new Date(clock).toISOString() });
+  expect(github.commits.size).toBe(published + 3);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it.each(['poll', 'flush'])('changes nothing once a newer head is recorded, and the next %s reads that head', async (next) => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync } = fixture;
+  const older = pushFromDeviceB(fixture, clock + 5_000);
+  const read = pauseRead(fixture, 'work-items/42.json');
+  const before = [metadata.getWorkItem('conn-1', '42'), syncedBlob(metadata, '42')];
+  const slow = sync.hydrateConnection(requester, 'conn-1', branches.get('conn-1')!.lastFactoryCommitSha!);
+  await read.reached;
+  const head = pushAgain(fixture, { 42: { ...older, title: 'Edited again on B' } });
+  read.resume();
+  expect(await slow).toMatchObject({ superseded: true });
+  expect([metadata.getWorkItem('conn-1', '42'), syncedBlob(metadata, '42')]).toEqual(before);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: expect.not.stringMatching(head) });
+
+  if (next === 'poll') await sync.pollBranches();
+  else {
+    sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+    await sync.flushDueOutbox();
+    expect(workItemOnBranch(github, '42').title).toBe('Edited again on B');
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+  }
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Edited again on B');
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe([...github.commits.keys()].at(-1));
+});
+
+it('defers a queued write when the head moves while the flush reads the older one', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync } = fixture;
+  const older = pushFromDeviceB(fixture, clock + 5_000);
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  const read = pauseRead(fixture, 'work-items/42.json');
+  const flush = sync.flushDueOutbox();
+  await read.reached;
+  const newer = { ...older, title: 'Edited again on B' };
+  pushAgain(fixture, { 42: newer });
+  const pushed = github.commits.size;
+  read.resume();
+  await flush;
+  expect(github.commits.size).toBe(pushed);
+  expect(workItemOnBranch(github, '42')).toEqual(newer);
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ attempts: 1, lastErrorCode: 'RUN_STATE_CHANGED' }]);
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42').title).toBe('Edited again on B');
+  expect(github.commits.size).toBe(pushed + 1);
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe([...github.commits.keys()].at(-1));
+});
+
+it('reads a work item again when an interrupted pass changed it and the newer head restored it', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync } = fixture;
+  const original = github.tree().get('work-items/42.json')!;
+  const edited = pushFromDeviceB(fixture, clock + 5_000);
+  pushAgain(fixture, { 43: { ...edited, workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43' } });
+  const read = pauseRead(fixture, 'work-items/43.json');
+  const slow = sync.hydrateConnection(requester, 'conn-1', branches.get('conn-1')!.lastFactoryCommitSha!);
+  await read.reached;
+  await vi.waitFor(() => expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Edited on B'));
+
+  const head = pushAgain(fixture, { 42: original });
+  await sync.pollBranches();
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Published');
+  read.resume();
+  expect(await slow).toMatchObject({ superseded: true });
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Published');
+});
+
+it.each(['before', 'after'])('keeps a local change when a second read of the same head finishes %s it is published', async (order) => {
+  const fixture = await upgradeFixture();
+  const { github, branches, metadata, sync, published } = fixture;
+  const edited = pushFromDeviceB(fixture, clock);
+  const head = branches.get('conn-1')!.lastFactoryCommitSha!;
+  const read = pauseRead(fixture, 'work-items/42.json');
+  const slow = sync.hydrateConnection(requester, 'conn-1', head);
+  await read.reached;
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  clock += 5_000;
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  if (order === 'after') await sync.flushDueOutbox();
+  read.resume();
+  expect((await slow).superseded).toBe(order === 'after' ? true : undefined);
+  await sync.flushDueOutbox();
+
+  expect(workItemOnBranch(github, '42')).toEqual({ ...edited, updatedAt: new Date(clock).toISOString() });
+  expect(metadata.getWorkItem('conn-1', '42')).toMatchObject({ updatedAt: clock, remoteBlobSha: blobOnBranch(github, '42') });
+  expect(syncedBlob(metadata, '42')).toBe(blobOnBranch(github, '42'));
+  expect(github.commits.size).toBe(published + 2);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it('does not call a head hydrated when it was replaced and recorded again while its pass was waiting', async () => {
+  const fixture = await upgradeFixture();
+  const { branches, metadata, sync } = fixture;
+  const published = workItemOnBranch(fixture.github, '42');
+  const other = { ...published, workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'Other' };
+  const head = pushAgain(fixture, { 43: other });
+  const read = pauseRead(fixture, 'work-items/43.json');
+  const slow = sync.hydrateConnection(requester, 'conn-1', head);
+  await read.reached;
+  pushAgain(fixture, { 42: { ...published, title: 'Edited on B' } });
+  await sync.pollBranches();
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Edited on B');
+
+  // The owner resets the branch and accepts the older commit.
+  branches.markReady('conn-1', { lastFactoryCommitSha: head, observedHeadSha: head });
+  read.resume();
+  expect(await slow).toMatchObject({ superseded: true });
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).not.toBe(head);
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  expect(metadata.getWorkItem('conn-1', '42')?.title).toBe('Published');
+  expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(head);
+});
+
+it('reports a replaced head rather than its failed or invalid content', async () => {
+  const fixture = await upgradeFixture();
+  const { github, branches, sync } = fixture;
+  pushFromDeviceB(fixture, clock);
+  for (const failure of ['blob', 'schema']) {
+    const head = github.push({
+      ...(failure === 'schema' && { [WORK_ITEM_METADATA_SCHEMA_PATH]: '{' }),
+      'work-items/42.json': JSON.stringify({ ...workItemOnBranch(github, '42'), title: failure }),
+    });
+    branches.advanceHead('conn-1', { commitSha: head });
+    const path = failure === 'schema' ? WORK_ITEM_METADATA_SCHEMA_PATH : 'work-items/42.json';
+    const failing = `/git/blobs/${gitBlob(github.tree().get(path)!)}`;
+    github.hooks.onRequest = (request) => {
+      if (request !== failing) return undefined;
+      branches.advanceHead('conn-1', { commitSha: github.push({}) });
+      return failure === 'schema' ? undefined : Response.json({ message: 'Unavailable' }, { status: 503 });
+    };
+    expect(await sync.hydrateConnection(requester, 'conn-1', head), failure)
+      .toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0, superseded: true });
+    github.hooks.onRequest = undefined;
+  }
 });

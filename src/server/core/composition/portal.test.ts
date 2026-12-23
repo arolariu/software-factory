@@ -16,10 +16,11 @@ import { openIdentityPortal } from './portal.test-helper.js';
 import { openManagementRuntime } from './management-runtime.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
+import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import type { TeamRunSettings } from '../../slices/settings/types.js';
 import { createRunEffects } from '../../slices/runs/store/run-effects.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
-import { createArtifactBranchStore, createArtifactEffectStore } from '../../slices/artifacts/module.js';
+import { createArtifactBranchStore, createArtifactEffectStore, createMetadataStore } from '../../slices/artifacts/module.js';
 import type { Plan, WorkMode } from '../../slices/runs/types.js';
 import type { CatalogInspection } from '../../slices/identity/copilot-catalog.js';
 import {
@@ -4644,6 +4645,9 @@ it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned e
       ownerDeviceId: 'device-remote-c',
       ownerDeviceName: 'Remote-Desktop',
     });
+    expect(createArtifactBranchStore(data).get(connection.id)).toMatchObject({
+      lastFactoryCommitSha: head3, lastHydratedCommitSha: head3,
+    });
   } finally {
     await world.close();
   }
@@ -4833,6 +4837,7 @@ it('verifies signed owner commit provenance before stepping down a locally owned
 
     // 2. Unsigned higher-epoch commit does NOT step down owned run, preserves local state/outbox, does not sync blob, flags branch drifted.
     commitProvenance = 'unsigned';
+    createArtifactBranchStore(data).advanceHead(connection.id, { commitSha: head2 });
     expect(await auth.metadataSync.hydrateConnection(requester, connection.id, head2)).toEqual({
       workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1,
     });
@@ -5465,6 +5470,82 @@ it.each(['a newer head with a takeover', 'a dispute'])('does not merge when %s l
   }
 }, 15_000);
 
+it.each([
+  { older: 'a verified takeover', owned: true, verified: true },
+  { older: 'an unverified takeover', owned: true, verified: false },
+  { older: 'an older version of a mirrored run', owned: false, verified: true },
+])('applies nothing from $older when a newer head is recorded while it is read', async ({ owned, verified }) => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { data, connection, transport, store, principal: requester, auth } = world;
+  try {
+    const headSha = 'a'.repeat(40);
+    const runId = owned ? world.seed(602, 'github_managed') : 'run-mirrored-602';
+    const [root, older, newer] = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)] as const;
+    const at = Date.now();
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, ?, ?, ?)
+    `).run(connection.id, requester.id, root, older, root, older, `"${older}"`, at, at);
+    const takeover = takeoverSnapshot({ runId, issue: 602, headSha, workMode: 'github_managed' });
+    const { ownership, ...snapshot } = JSON.parse(takeover.toString('utf8'));
+    // The newer head holds either the owner's own run again, or a later version from the other device.
+    const restored = Buffer.from(JSON.stringify({
+      ...snapshot, snapshotVersion: 3, status: { ...snapshot.status, state: 'working' },
+      ownership: owned ? { ...ownership, deviceId: createFactoryInstanceStore(data).get().instanceId, epoch: 1 } : ownership,
+    }), 'utf8');
+    const shaOf = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    const blobs = new Map([takeover, restored].map((bytes) => [shaOf(bytes), bytes]));
+    const branches = createArtifactBranchStore(data);
+    let hydratingNewer: Promise<unknown> | undefined;
+    const replaceHead = () => {
+      // As in the product, reads of the newer head wait until this request has released the repository.
+      branches.advanceHead(connection.id, { commitSha: newer, etag: `"${newer}"` });
+      hydratingNewer ??= auth.metadataSync.hydrateConnection(requester, connection.id, newer);
+    };
+    transport.mockImplementation(async (href) => {
+      const route = new URL(String(href)).pathname.replace('/repos/me/disposable', '');
+      if (route === '') return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      const tree = { [`/git/trees/${older}`]: takeover, [`/git/trees/${newer}`]: restored }[route];
+      if (tree) return Response.json({
+        truncated: false, tree: [{ path: `runs/${runId}.json`, type: 'blob', sha: shaOf(tree), size: tree.length }],
+      });
+      const bytes = route.startsWith('/git/blobs/') && blobs.get(route.slice('/git/blobs/'.length));
+      if (bytes) {
+        if (!owned && bytes === takeover) replaceHead();
+        return Response.json({ sha: shaOf(bytes), size: bytes.length, encoding: 'base64', content: bytes.toString('base64') });
+      }
+      if (route === `/contents/runs/${runId}.json`) return Response.json({ type: 'file', sha: shaOf(takeover) });
+      if (route === '/commits') {
+        replaceHead();
+        return Response.json([{
+          sha: older, author: { id: 42, login: 'me' }, committer: { id: 19864447, login: 'web-flow' },
+          commit: { verification: { verified, reason: verified ? 'valid' : 'unsigned' } },
+        }]);
+      }
+      return new Response('', { status: 404 });
+    });
+
+    const before = store.run(runId);
+    const late = auth.metadataSync.hydrateConnection(requester, connection.id, older).then((result) => ({ result, run: store.run(runId) }));
+    expect(await late).toEqual({
+      result: { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0, superseded: true }, run: before,
+    });
+    await hydratingNewer;
+    expect(store.run(runId)).toMatchObject(owned
+      ? { syncMode: 'owned', ownershipEpoch: 1, state: before!.state, snapshotVersion: before!.snapshotVersion }
+      : { syncMode: 'mirrored', ownershipEpoch: 2, state: 'working', snapshotVersion: 3 });
+    expect(branches.get(connection.id)).toMatchObject({ state: 'ready', lastHydratedCommitSha: newer });
+    expect(branches.ownershipHolds(connection.id).size).toBe(0);
+    expect(createMetadataStore(data).listSyncedBlobs(connection.id).get(`runs/${runId}.json`)).toMatchObject({
+      blobSha: shaOf(restored), commitSha: newer,
+    });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
 it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup backfill with a %s head while waiting to write', async (head) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, connection, transport, principal: requester } = world;
@@ -5769,7 +5850,7 @@ it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry 
     expect(graphqlCalls).toBe(1);
     expect(runStore.getTakeoverIntent(rRetryId)).toBeUndefined();
 
-    // 2. Second lost-response takeover is reconciled purely by background hydrateConnection()!
+    // 2. Second lost-response takeover is reconciled purely by a background refresh!
     const hydratePayload = {
       requestId: 'req-lost-bg-hydrate', expectedEpoch: 1, expectedBlobSha: rHydrateSha, copilotAccountId, intent: 'resume',
     };
@@ -5781,7 +5862,7 @@ it('reconciles a lost createCommitOnBranch takeover response on both HTTP retry 
     expect(runStore.run(rHydrateId)?.syncMode).toBe('mirrored');
     expect(runStore.getTakeoverIntent(rHydrateId)).toBeDefined();
 
-    await auth.metadataSync.hydrateConnection(requester, connection.id, headSha);
+    await auth.metadataSync.refreshConnection(requester, connection.id);
     expect(graphqlCalls).toBe(2);
     expect(runStore.run(rHydrateId)).toMatchObject({
       syncMode: 'owned', ownershipEpoch: 2, copilotAccountId,

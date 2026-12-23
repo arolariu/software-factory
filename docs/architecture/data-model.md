@@ -221,6 +221,7 @@ items. Before serializing any queued update, the outbox hydrates that head if it
 differs from `last_hydrated_commit_sha`. Otherwise a stale local record would
 overwrite a newer one. For a work item, the content comes from the branch and
 the later update time is kept. The outbox checks the head again under the write lock.
+A hydration changes local data only while its head is still the recorded one.
 An unresolved ownership conflict keeps the prior watermark and the queued
 update. `artifact_ownership_holds` records the connection and each disputed
 run path, not the rejected payload. A verified fast-forward can change the

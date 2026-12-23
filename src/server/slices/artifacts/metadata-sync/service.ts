@@ -237,6 +237,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     ownsRun: options.ownsRun,
     runHydrator,
     now,
+    atomically: db.transaction((change: () => void) => change()).immediate,
     maxBlobConcurrency,
   });
 

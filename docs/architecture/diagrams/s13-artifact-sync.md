@@ -33,7 +33,7 @@ sequenceDiagram
     end
     opt Queued updates and a head not yet hydrated
       Outbox->>Store: Hydrate the current head before serializing
-      break Ownership unverified or hydration failed
+      break Ownership unverified, hydration failed or a newer head was recorded
         Store-->>Outbox: Hold pending updates
       end
       opt Unreadable work items only
@@ -94,6 +94,12 @@ a growing delay, while runs continue and all other updates are published. No
 later write marks the head as hydrated before those items are read. An ownership
 hold is not cleared before then either. A work item that is readable but invalid
 or too large is skipped, and the next local write of that item replaces it.
+
+Reads of different heads can overlap. The hydrator checks that its head is still
+the recorded one directly before every local change, including a hold. If it is
+not, the pass stops and leaves the rest to a pass over the newer head, which the
+next poll, flush or ownership check starts. A work item and its blob ID are saved
+together, so that pass can tell what an interrupted one changed.
 
 Snapshots can hold plans and verdicts from an older version, or ones that
 another installation shortened to fit the size limit. Hydration

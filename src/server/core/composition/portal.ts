@@ -153,7 +153,7 @@ export function createConfiguredPortal(
       isRunPublished: (runId) => teamRuns?.isRunPublished(runId) ?? false,
       newestOwnedRun: (connectionId, userId) => teamRuns?.newestOwnedRun(connectionId, userId),
       ownsRun: (requester, connection, runId) => teamRuns?.ownedEpoch(runId, requester.id, connection) !== undefined,
-      runHydrator: async (requester, connection, snapshot, blobSha, headSha, disputed) => {
+      runHydrator: async (requester, connection, snapshot, blobSha, headSha, disputed, isCurrent) => {
         const runConnection = identity.repositoryContext(connection.id, requester);
         if (!teamRuns || !runConnection) return disputed ? 'untrusted_ownership_change' : 'ignored';
         const verifyOwner = disputed || teamRuns.wouldStepDownOwnedRun({
@@ -177,6 +177,7 @@ export function createConfiguredPortal(
             return 'untrusted_ownership_change';
           }
         }
+        if (!isCurrent()) return 'superseded';
         const outcome = teamRuns.hydrateRunSnapshot({
           snapshot,
           blobSha,

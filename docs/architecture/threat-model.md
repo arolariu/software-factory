@@ -181,7 +181,8 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   external-effect boundary (`effects-runner.ts` and `executeMerge`) before
   issuing any write. If the recorded head moves or a dispute lands during the
   check, ownership is unverified and the run waits: reading an older head never
-  settles a newer one. The engine can proceed locally on an unavailable branch
+  settles a newer one, and once a newer one is recorded it changes no run, work
+  item or hold. The engine can proceed locally on an unavailable branch
   but not on recorded drift. Clicking **Take over on this device** calls
   `GET /api/runs/:id/takeover-preview`, which lazily inspects the latest commit
   touching `runs/<run-id>.json` at the exact reviewed commit SHA
