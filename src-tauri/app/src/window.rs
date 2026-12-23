@@ -43,7 +43,7 @@ pub fn open_window<R: Runtime>(
                 let _ = window.set_title(&window_title(&title, 0));
             });
     let window = window_builder.build()?;
-    if cfg!(windows) {
+    if cfg!(not(target_os = "linux")) {
         let _ = keep_in_reach(&window);
     }
     window.set_cookie(binding.proof)?;
@@ -54,7 +54,8 @@ pub fn open_window<R: Runtime>(
 
 /// The window-state plugin restores a place if any corner of the window is on a screen. If the rest
 /// was on a screen that's gone, the title bar can be out of reach. Linux window managers correct
-/// that, and macOS keeps the top edge on a screen. Windows does neither.
+/// that. macOS puts the top edge on a screen, but never moves a window sideways. Windows does
+/// neither.
 fn keep_in_reach<R: Runtime>(window: &WebviewWindow<R>) -> tauri::Result<()> {
     // No title bar to reach. A taskbar at the top would look like it's in the way.
     if window.is_fullscreen()? {
@@ -247,6 +248,8 @@ mod tests {
             ((300, -10), (1280, 840), None),
             ((300, -600), (1280, 840), Some((300, 0))),
             ((1900, 100), (1280, 840), Some((640, 100))),
+            // 5 pixels of a window that was on a screen beside this one.
+            ((1915, 100), (1280, 840), Some((640, 100))),
             ((-1220, 100), (1280, 840), Some((0, 100))),
             ((300, 1025), (1280, 840), Some((300, 192))),
             // Larger than the screen: the title bar matters most.
