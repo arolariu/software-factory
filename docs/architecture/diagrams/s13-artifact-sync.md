@@ -82,8 +82,10 @@ even if parsing fails before the factory can read the ownership epoch.
 **Jobs Sync** cannot clear that conflict by verifying the manifest, root
 tree or a later signed attachment. The factory keeps the previous hydration
 watermark and rechecks disputed paths even if their blob IDs are unchanged.
-If the tree lists a run but the blob cannot be read, the factory retries
-hydration even when the next poll reports an unchanged head.
+If the tree lists a run or work item but the blob cannot be read, queued writes
+wait and the factory retries hydration even when the next poll reports an
+unchanged head. A work item that is readable but invalid or too large is
+skipped, and the next local write of that item replaces it.
 
 Snapshots can hold plans and verdicts from an older version, or ones that
 another installation shortened to fit the size limit. Hydration

@@ -182,13 +182,8 @@ export function createMetadataHydrator(deps: {
       }
 
       const bytes = await artifacts.readBlobBySha(requester, connectionId, entry.blobSha, maxBytes);
-      if (!bytes) {
-        // The tree lists a run, but until its blob is readable we cannot rule out a takeover.
-        if (isRun) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
-        skippedInvalid += 1;
-        logEvent('warn', 'ARTIFACT_METADATA_BLOB_UNREADABLE');
-        return;
-      }
+      // The tree lists this record, but until its blob is readable we cannot rule out a takeover or a newer work item.
+      if (!bytes) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
 
       const rawText = bytes.toString('utf8');
       const validator = schemaValidators.get(isWorkItem ? WORK_ITEM_METADATA_SCHEMA_PATH : RUN_METADATA_SCHEMA_PATH);

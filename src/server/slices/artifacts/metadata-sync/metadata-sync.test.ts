@@ -1239,7 +1239,7 @@ it('handles hydration edge cases, outbox deferral branches, and abort/error resi
   const badJsonBytes = Buffer.from('{bad json', 'utf8');
 
   const blobsBySha = new Map<string, Buffer | null>([
-    [sha('1'), null],
+    [sha('1'), badJsonBytes],
     [sha('2'), badJsonBytes],
     [sha('3'), invalidRunBytes],
   ]);
@@ -1247,7 +1247,7 @@ it('handles hydration edge cases, outbox deferral branches, and abort/error resi
   const artifacts = makeArtifactsMock({
     listMetadataTree: vi.fn(async () => [
       { repositoryPath: 'work-items/1.json', blobSha: sha('0'), size: 70_000 }, // oversized
-      { repositoryPath: 'work-items/2.json', blobSha: sha('1'), size: 100 }, // null read
+      { repositoryPath: 'work-items/2.json', blobSha: sha('1'), size: badJsonBytes.length }, // invalid work-item json
       { repositoryPath: 'runs/run-bad-1.json', blobSha: sha('2'), size: badJsonBytes.length }, // invalid run json
       { repositoryPath: 'runs/run-bad-2.json', blobSha: sha('3'), size: invalidRunBytes.length }, // hydrator returns 'invalid'
       { repositoryPath: 'other/ignored.json', blobSha: sha('4'), size: 10 }, // non work-item/run path
@@ -1277,12 +1277,13 @@ it('handles hydration edge cases, outbox deferral branches, and abort/error resi
     workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0,
   });
 
-  // 2. Hydrating oversized, unreadable, invalid JSON, and hydrator-rejected blobs skips all cleanly.
+  // 2. Hydrating oversized, invalid JSON, and hydrator-rejected blobs skips all cleanly.
   const warnExporter = new InMemoryLogRecordExporter();
   logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: warnExporter })] }));
   try {
     const hydrated = await syncNoSerializer.hydrateConnection(requester, 'conn-1', sha('a'));
     expect(hydrated).toEqual({ workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 4 });
+    expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe(sha('a'));
     expect(warnExporter.getFinishedLogRecords().some((r) => r.severityText === 'WARN')).toBe(true);
   } finally {
     logs.disable();
@@ -2546,6 +2547,62 @@ it('defers work items while the head cannot be hydrated, then publishes them', a
   expect(workItemOnBranch(github, '42')).toMatchObject({ title: 'Edited on B', attachments: edited.attachments });
   expect(metadata.pendingCount('conn-1')).toBe(0);
   expect(github.commits.size).toBe(published + 2);
+});
+
+it.each([
+  { write: 'format upgrade', format: { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') } },
+  { write: 'ordinary write', format: {} },
+])('holds a queued $write while a work item on the branch is unreadable, then keeps its newer content', async ({ write, format }) => {
+  const { github, branches, metadata, sync, published } = await upgradeFixture(format);
+  if (write === 'format upgrade') await sync.pollBranches();
+  const edited = pushFromDeviceB({ github, branches }, clock + 5_000);
+  const other = { ...edited, workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'Also from B' };
+  const head = github.push({ 'work-items/43.json': JSON.stringify(other) });
+  branches.advanceHead('conn-1', { commitSha: head });
+  if (write === 'ordinary write') sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  const pushed = github.commits.size;
+  expect(pushed).toBe(published + 2);
+
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  const reads = { unreadable: 0, readable: 0 };
+  const blobPath = (key: string) => `/git/blobs/${gitBlob(github.tree().get(`work-items/${key}.json`)!)}`;
+  const [unreadable, readable] = [blobPath('42'), blobPath('43')];
+  github.hooks.onRequest = (path) => {
+    if (path === readable) reads.readable += 1;
+    if (path !== unreadable) return undefined;
+    reads.unreadable += 1;
+    return Response.json({ message: 'Not Found' }, { status: 404 });
+  };
+  try {
+    await sync.flushDueOutbox();
+    expect(github.commits.size).toBe(pushed);
+    expect(workItemOnBranch(github, '42')).toEqual(edited);
+    // The row waits, so flushing again does nothing. Each poll reads only the unreadable blob again, once.
+    await sync.flushDueOutbox();
+    expect(reads).toEqual({ unreadable: 1, readable: 1 });
+    await sync.pollBranches();
+    expect(reads).toEqual({ unreadable: 2, readable: 1 });
+    await expect(sync.hydrateConnection(requester, 'conn-1', head)).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+    expect(exporter.getFinishedLogRecords().filter(({ body }) => body === 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED')).toHaveLength(3);
+  } finally {
+    logs.disable();
+  }
+  expect(github.commits.size).toBe(pushed);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: expect.not.stringMatching(head) });
+  expect(metadata.getWorkItem('conn-1', '43')?.title).toBe('Also from B');
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+
+  github.hooks.onRequest = undefined;
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ attempts: 1, lastErrorCode: 'TEMPORARILY_UNAVAILABLE' }]);
+  await sync.flushDueOutbox();
+  await sync.pollBranches();
+  await sync.flushDueOutbox();
+  expect(workItemOnBranch(github, '42')).toMatchObject({ title: 'Edited on B', attachments: edited.attachments, createdBy: edited.createdBy });
+  expect(github.commits.size).toBe(pushed + 1);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
 });
 
 it('publishes a new work item that the unhydrated head does not hold yet', async () => {
