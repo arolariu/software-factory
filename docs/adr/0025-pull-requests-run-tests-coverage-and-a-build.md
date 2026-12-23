@@ -38,7 +38,7 @@ Tags: _[settled]_ decided by the owner on 22 and 23 December 2026 · _[proposed]
 
 ## Consequences
 
-- **Good:** A failed check means something is broken, and it shows before the merge.
+- **Good:** A failing test means something is broken, and it shows before the merge.
 - **Cost:** Branch coverage starts within 0.2 points of the 95% gate in both suites, so a small untested change fails its check.
 - **Cost:** Pull requests are tested on Linux only. Desktop packages are still built only after a merge.
 - **Risk:** A pull request runs its own version of the workflow, scripts and tests, so it can weaken its own checks. Changes to those need the same careful review as product code.
