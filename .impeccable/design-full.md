@@ -235,7 +235,7 @@ Keep each queue on one ruled sheet. [Issues](../src/web/slices/issues/IssuesPage
 
 ## Elevation & Depth
 
-Use tonal layers and one-pixel rules for lists, inline evidence and settings sheets. Use the [account menu](../src/web/shell/layout/AccountMenu.svelte) and [command palette](../src/web/shell/feedback/CommandPalette.svelte) as references for popovers and modal overlays. Float the loading message over the current page. Never insert a panel that moves it.
+Use tonal layers and one-pixel rules for lists, inline evidence and settings sheets. Use the [account menu](../src/web/shell/layout/AccountMenu.svelte) and [command palette](../src/web/shell/feedback/CommandPalette.svelte) as references for popovers and modal overlays. Float the loading message over the current page, below the top bar. Never insert a panel that moves it.
 
 ### Named Rules
 

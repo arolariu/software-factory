@@ -673,7 +673,7 @@
   <main id="workspace" tabindex="-1" bind:this={main}>
     <ShellBanners {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />
-    {#if loadingView}<div class="loading sheet" aria-busy="true" role="status">Loading view…</div>{/if}
+    {#if loadingView}<div class="loading"><div class="sheet" role="status">Loading view…</div></div>{/if}
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
@@ -721,9 +721,9 @@
   }
   .guide strong { grid-column: 1 / -1; }
   /* Takes no space: the current page's scroll position is saved while this shows. Sits above the Insights filter bar (15). */
-  .loading {
-    position: fixed; z-index: 16; inset-inline: 0; inset-block-start: var(--space-5); margin-inline: auto;
-    inline-size: max-content; padding: var(--space-2) var(--space-4); pointer-events: none;
+  .loading { position: sticky; z-index: 16; inset-block-start: var(--space-5); pointer-events: none; }
+  .loading > div {
+    position: absolute; inset-inline: 0; margin-inline: auto; inline-size: max-content; padding: var(--space-2) var(--space-4);
     box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
   }
   main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }

@@ -75,6 +75,24 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await expect(page).toHaveURL(/\/insights$/);
 });
 
+test('shows the loading message below the header, and still in view once the header scrolls away', async ({ page }) => {
+  await page.goto('/information');
+  await expect(page.getByRole('heading', { level: 1, name: 'Information', exact: true })).toBeVisible();
+  const showNextPage = await holdNextPage(page);
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Insights', exact: true }).click();
+  const message = page.getByRole('status').filter({ hasText: 'Loading view…' });
+  await expect(message).toBeVisible();
+  // A busy live region may never be announced, because this one is removed while still busy.
+  await expect(message).not.toHaveAttribute('aria-busy');
+  const header = (await page.getByRole('banner').boundingBox())!;
+  expect((await message.boundingBox())!.y).toBeGreaterThanOrEqual(header.y + header.height);
+  await page.evaluate(() => scrollTo(0, 600));
+  expect(await page.evaluate(() => scrollY)).toBe(600);
+  await expect(message).toBeInViewport({ ratio: 1 });
+  showNextPage();
+  await expect(page.getByRole('heading', { level: 1, name: 'Insights', exact: true })).toBeVisible();
+});
+
 test('hover does not pair or start a flow, and direct setup reads its status once', async ({ page }) => {
   let setupReads = 0;
   let flowStarts = 0;
