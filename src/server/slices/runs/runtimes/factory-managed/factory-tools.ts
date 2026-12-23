@@ -1,5 +1,6 @@
 import { lstatSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
+import type { ModelRole } from '../../../../../shared/slices/runs/constants.js';
 import { validatePlanDocuments } from '../../instructions/plan-v2.js';
 import { escapeJsonUntrusted, fenceUntrusted, isSafeRepoRelativePath } from '../../instructions/primitives.js';
 import { validateReviewDocument } from '../../instructions/verdict-v2.js';
@@ -23,8 +24,6 @@ const MAX_SUGGESTION_CHARS = 1_000;
 const MAX_REVIEW_FINDINGS = 20;
 const REVIEW_VERDICTS = new Set(['approve', 'changes_requested']);
 const FINDING_SEVERITIES = new Set(['high', 'medium', 'low']);
-
-export type FactoryToolRole = 'planner' | 'implementer' | 'reviewer' | 'merger';
 
 export interface LocalToolContextInput {
   issueNumber: number;
@@ -58,7 +57,7 @@ export interface AgentQuestionEscalation {
   formatted: string;
 }
 
-const PASS_KIND_TO_ROLE: Record<LocalPassKind, FactoryToolRole> = {
+const PASS_KIND_TO_ROLE: Record<LocalPassKind, ModelRole> = {
   planner_initial: 'planner',
   planner_revise: 'planner',
   planner_fix: 'planner',
@@ -71,7 +70,7 @@ const PASS_KIND_TO_ROLE: Record<LocalPassKind, FactoryToolRole> = {
 };
 
 /** Maps a `LocalPassKind` to its local factory tool role (`planner`, `implementer`, `reviewer`, `merger`). */
-export function factoryToolRoleForPass(passKind: LocalPassKind): FactoryToolRole {
+export function factoryToolRoleForPass(passKind: LocalPassKind): ModelRole {
   return PASS_KIND_TO_ROLE[passKind];
 }
 
@@ -205,7 +204,7 @@ export type RecordedFindingOutcome =
 
 /** Creates role-scoped custom Copilot SDK tools (`read_run_context`, `ask_requester`, `report_finding`, etc.). */
 export function createLocalFactoryTools(options: {
-  role: FactoryToolRole;
+  role: ModelRole;
   workspacePath: string;
   toolContext: LocalToolContextInput;
   recordActivity: (label: string) => void;

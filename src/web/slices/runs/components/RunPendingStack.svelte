@@ -14,7 +14,7 @@
   } from '../control-room-client.js';
   import { teamRunsSettingsHref } from '../labels.js';
   import { pendingCopy, skipImpact, type LivePull, type Piece } from '../model.js';
-  import type { MergeMethod } from '../types.js';
+  import type { MergeMethod } from '../../../../shared/slices/runs/constants.js';
   import RunMergeDialog from './RunMergeDialog.svelte';
 
   let {

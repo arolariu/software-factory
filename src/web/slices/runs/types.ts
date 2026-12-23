@@ -1,4 +1,5 @@
-import type { RunActivityCategoryDto, RunActivityEventDto, RunActivityLevelDto, RunActivityStatusDto, RunDetailDto, RunPullDto, RunsOverviewDto, StartRunDto } from '../../../shared/slices/runs/schemas.js';
+import type { ActivityCategory, ActivityLevelName, ActivityStatus, RuntimeSource } from '../../../shared/slices/runs/constants.js';
+import type { RunActivityEventDto, RunDetailDto, RunPullDto, RunsOverviewDto, StartRunDto } from '../../../shared/slices/runs/schemas.js';
 import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
 import type { RUN_DETAIL_TABS } from './constants.js';
 
@@ -13,9 +14,6 @@ export interface RunLaunchControl {
   start(launch: RunLaunch): void;
   retry(): void;
 }
-
-/** Pull-request merge strategy supported by `POST /api/runs/:id/merge`. */
-export type MergeMethod = 'squash' | 'merge' | 'rebase';
 
 /** Cross-repository runs overview DTO returned by `GET /api/runs`. */
 export type RunsOverview = RunsOverviewDto;
@@ -72,18 +70,6 @@ export interface GroupedCheck {
 
 /** Connection state of the live run activity stream. */
 export type ActivityConnectionState = 'connecting' | 'live' | 'reconnecting' | 'polling' | 'closed';
-
-/** Activity verbosity level name. */
-export type ActivityLevelName = RunActivityLevelDto;
-
-/** Activity event category name. */
-export type ActivityCategory = RunActivityCategoryDto;
-
-/** Activity event outcome status. */
-export type ActivityStatus = RunActivityStatusDto;
-
-/** Runtime source emitting an activity event. */
-export type RuntimeSource = RunActivityEventDto['runtimeSource'];
 
 /** Filter and view-mode state bound to `RunActivityTab`. */
 export interface ActivityFilters {

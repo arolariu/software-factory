@@ -2,9 +2,10 @@ import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
+import { RUN_ACTIVITY_LEVELS, type ActivityCategory } from '../../../../shared/slices/runs/constants.js';
 import {
-  ACTIVITY_LEVEL_NAMES, levelToNumber, numberToLevel,
-  type ActivityCategory, type Plan, type Verdict, type WorkMode,
+  levelToNumber, numberToLevel,
+  type Plan, type Verdict, type WorkMode,
 } from '../types.js';
 import { captureCost, costObservationMarker } from '../costs.js';
 import { migrate } from '../../../core/persistence/migrations.js';
@@ -2100,7 +2101,7 @@ it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_a
     ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq, ev6.seq, ev7.seq,
   ]);
   expect(store.activityEvents(runId, { categories: ['not-a-category' as ActivityCategory] })).toEqual([]);
-  expect(ACTIVITY_LEVEL_NAMES.map((name) => numberToLevel(levelToNumber(name)))).toEqual([...ACTIVITY_LEVEL_NAMES]);
+  expect(RUN_ACTIVITY_LEVELS.map((name) => numberToLevel(levelToNumber(name)))).toEqual([...RUN_ACTIVITY_LEVELS]);
   expect(store.activityEvents(runId, { categories: ['tool', 'subagent'] }).map((e) => e.seq)).toEqual([
     ev2.seq, ev3.seq, ev4.seq, ev7.seq,
   ]);

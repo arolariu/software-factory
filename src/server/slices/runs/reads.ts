@@ -1,16 +1,15 @@
 import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
+import {
+  RUN_ACTIVITY_CATEGORIES,
+  RUN_ACTIVITY_LEVELS,
+  type ActivityCategory,
+  type ActivityLevelName,
+} from '../../../shared/slices/runs/constants.js';
 import type { RunActivityDto, RunActivityEventDto, RunActivityQueryDto, RunDetailDto, RunRowDto, RunsOverviewDto, RunsOverviewQueryDto } from '../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { ActivityEventBus, ActivityStreamMessage } from './activity/bus.js';
-import {
-  ACTIVITY_CATEGORIES,
-  ACTIVITY_LEVEL_NAMES,
-  numberToLevel,
-  type ActivityCategory,
-  type ActivityEventRecord,
-  type ActivityLevelName,
-} from './activity/types.js';
+import { numberToLevel, type ActivityEventRecord } from './activity/types.js';
 import type { RunActivityStreamHandle } from './activity-stream-route.js';
 import { pieceOfActiveRun } from './capabilities.js';
 import {
@@ -205,8 +204,8 @@ function localDetailView(turn: LocalTurnRecord): NonNullable<Detail['sessions'][
   };
 }
 
-const allowedActivityLevels = new Set<string>(ACTIVITY_LEVEL_NAMES);
-const allowedActivityCategories = new Set<string>(ACTIVITY_CATEGORIES);
+const allowedActivityLevels = new Set<string>(RUN_ACTIVITY_LEVELS);
+const allowedActivityCategories = new Set<string>(RUN_ACTIVITY_CATEGORIES);
 
 /** Validates and normalizes the `minLevel` activity query parameter (defaulting to `'info'`). */
 export function parseActivityMinLevel(raw: string | undefined): ActivityLevelName {

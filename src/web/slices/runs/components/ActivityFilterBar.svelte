@@ -6,7 +6,7 @@
   } from '../constants.js';
   import type { RunDetail } from '../control-room-client.js';
   import { passKindText } from '../labels.js';
-  import type { ActivityCategory, ActivityLevelName } from '../types.js';
+  import type { ActivityCategory, ActivityLevelName } from '../../../../shared/slices/runs/constants.js';
 
   type LevelCounts = RunActivityDto['levelCounts'];
 

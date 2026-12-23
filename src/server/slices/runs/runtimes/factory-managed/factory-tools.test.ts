@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ModelRole } from '../../../../../shared/slices/runs/constants.js';
 import { LOCAL_PASS_KINDS } from '../../constants.js';
 import { planV2Example } from '../../instructions/plan-v2.js';
 import { verdictV2Example } from '../../instructions/verdict-v2.js';
@@ -12,7 +13,6 @@ import {
   createLocalFactoryTools,
   factoryToolRoleForPass,
   type AgentQuestionEscalation,
-  type FactoryToolRole,
   type LocalToolContextInput,
 } from './factory-tools.js';
 
@@ -128,7 +128,7 @@ function buildValidReviewMarkdown(options: {
 }
 
 function makeHarness(overrides?: {
-  role?: FactoryToolRole;
+  role?: ModelRole;
   workspacePath?: string;
   toolContext?: Partial<LocalToolContextInput>;
   now?: () => number;
@@ -188,14 +188,14 @@ function makeHarness(overrides?: {
 
 describe('createLocalFactoryTools', () => {
   it('exposes exact role-scoped tool sets matching factory_tools.rs and maps all LocalPassKinds', () => {
-    const expectedByRole: Record<FactoryToolRole, string[]> = {
+    const expectedByRole: Record<ModelRole, string[]> = {
       planner: ['get_run_context', 'submit_plan', 'ask_requester', 'report_finding'],
       implementer: ['get_run_context', 'report_progress', 'ask_requester', 'report_finding'],
       reviewer: ['get_run_context', 'submit_review', 'ask_requester', 'report_finding'],
       merger: ['get_run_context', 'report_progress', 'ask_requester', 'report_finding'],
     };
 
-    for (const role of Object.keys(expectedByRole) as FactoryToolRole[]) {
+    for (const role of Object.keys(expectedByRole) as ModelRole[]) {
       const { tools } = makeHarness({ role });
       expect(tools.map((t) => t.name)).toEqual(expectedByRole[role]);
       for (const tool of tools) {
@@ -207,7 +207,7 @@ describe('createLocalFactoryTools', () => {
       }
     }
 
-    const expectedPassRoles: Record<LocalPassKind, FactoryToolRole> = {
+    const expectedPassRoles: Record<LocalPassKind, ModelRole> = {
       planner_initial: 'planner',
       planner_revise: 'planner',
       planner_fix: 'planner',

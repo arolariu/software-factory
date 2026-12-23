@@ -1,3 +1,10 @@
+import type {
+  MergeMethod,
+  RUN_AGENT_STATES,
+  RUN_CHECK_STATES,
+  RUN_SESSION_ROLES,
+  RUN_SYNC_MODES,
+} from '../../../shared/slices/runs/constants.js';
 import type { RunPullFileDto } from '../../../shared/slices/runs/schemas.js';
 import type {
   EFFECT_KINDS,
@@ -16,17 +23,9 @@ import type { GitAuth } from './runtimes/factory-managed/git-exec.js';
 import type { PullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 
 export {
-  ACTIVITY_LEVEL_NAMES,
-  ACTIVITY_CATEGORIES,
-  ACTIVITY_STATUSES,
-  RUNTIME_SOURCES,
   levelToNumber,
   numberToLevel,
   type ActivityLevel,
-  type ActivityLevelName,
-  type ActivityCategory,
-  type ActivityStatus,
-  type RuntimeSource,
   type ActivityEventInput,
   type NewActivityEvent,
   type ActivityEventRecord,
@@ -37,13 +36,13 @@ export {
 export type { RawSdkEvent, SdkEventNormalizer } from './activity/normalize.js';
 
 export type WorkMode = (typeof RUN_WORK_MODES)[number];
-export type RunSyncMode = 'owned' | 'mirrored';
+export type RunSyncMode = (typeof RUN_SYNC_MODES)[number];
 export type RunState = (typeof RUN_STATES)[number];
 /** Every reason the server itself records; a snapshot or an older build can still carry another one. */
 export type RunAttentionCode = (typeof RUN_ATTENTION_CODES)[number];
 export type PieceState = (typeof PIECE_STATES)[number];
 export type PieceBlocker = (typeof PIECE_BLOCKERS)[number];
-export type SessionRole = 'planner' | 'implementer' | 'reviewer' | 'resolver';
+export type SessionRole = (typeof RUN_SESSION_ROLES)[number];
 export type EffectKind = (typeof EFFECT_KINDS)[number];
 export type EffectState = 'reserved' | 'in_flight' | 'confirmed' | 'uncertain' | 'failed';
 export type WorkspaceState = (typeof WORKSPACE_STATES)[number];
@@ -101,16 +100,8 @@ export interface LocalTurnRecord {
   updatedAt: number;
 }
 
-export type AgentTaskState =
-  | 'queued'
-  | 'in_progress'
-  | 'completed'
-  | 'failed'
-  | 'idle'
-  | 'waiting_for_user'
-  | 'timed_out'
-  | 'cancelled';
-export type ChecksState = 'awaiting_approval' | 'none' | 'pending' | 'passed' | 'failed';
+export type AgentTaskState = (typeof RUN_AGENT_STATES)[number];
+export type ChecksState = (typeof RUN_CHECK_STATES)[number];
 export type ActivityKind = 'state' | 'effect' | 'turn_started' | 'turn_ended' | 'tool' | 'note';
 
 export interface PlanRisk {
@@ -393,7 +384,6 @@ export interface IssueInfo extends IssueRef {
   assigneeLogins: string[];
   labels?: string[];
 }
-export type MergeMethod = 'squash' | 'merge' | 'rebase';
 export interface PullInfo {
   number: number;
   url: string;

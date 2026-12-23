@@ -1,5 +1,11 @@
-import { RUN_LIMITS, RUN_WORK_MODES, TERMINAL_RUN_STATES } from '../../../shared/slices/runs/constants.js';
-import type { RunActivityCategoryDto, RunActivityDto, RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
+import {
+  RUN_LIMITS,
+  RUN_WORK_MODES,
+  TERMINAL_RUN_STATES,
+  type ActivityCategory,
+  type ActivityLevelName,
+} from '../../../shared/slices/runs/constants.js';
+import type { RunActivityDto } from '../../../shared/slices/runs/schemas.js';
 
 /** Polling interval (`8` seconds) for active runs on `RunDetailPage`. */
 export const RUN_DETAIL_POLL_MS = 8_000;
@@ -75,7 +81,7 @@ export const isWorkMode = (mode: unknown): mode is (typeof RUN_WORK_MODES)[numbe
 
 /** Activity verbosity level options with compact badge tags. */
 export const ACTIVITY_LEVEL_OPTIONS: readonly {
-  id: RunActivityLevelDto;
+  id: ActivityLevelName;
   label: string;
   tag: string;
 }[] = [
@@ -87,7 +93,7 @@ export const ACTIVITY_LEVEL_OPTIONS: readonly {
 ];
 
 /** Compact badge tags keyed by activity level. */
-export const ACTIVITY_LEVEL_TAGS: Readonly<Record<RunActivityLevelDto, string>> = {
+export const ACTIVITY_LEVEL_TAGS: Readonly<Record<ActivityLevelName, string>> = {
   error: 'ERR',
   warn: 'WARN',
   info: 'INFO',
@@ -97,7 +103,7 @@ export const ACTIVITY_LEVEL_TAGS: Readonly<Record<RunActivityLevelDto, string>> 
 
 /** Activity event category filter options with compact badge tags. */
 export const ACTIVITY_CATEGORY_OPTIONS: readonly {
-  id: RunActivityCategoryDto;
+  id: ActivityCategory;
   label: string;
   tag: string;
 }[] = [
@@ -117,9 +123,9 @@ export const ACTIVITY_CATEGORY_OPTIONS: readonly {
 ];
 
 /** Compact badge tags keyed by activity event category. */
-export const ACTIVITY_CATEGORY_TAGS: Readonly<Record<RunActivityCategoryDto, string>> =
+export const ACTIVITY_CATEGORY_TAGS: Readonly<Record<ActivityCategory, string>> =
   Object.fromEntries(ACTIVITY_CATEGORY_OPTIONS.map((c) => [c.id, c.tag])) as Readonly<
-    Record<RunActivityCategoryDto, string>
+    Record<ActivityCategory, string>
   >;
 
 /** Zeroed activity level count snapshot. */

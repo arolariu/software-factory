@@ -1,5 +1,6 @@
 import type { Requester } from '../../../shared/core/types.js';
 import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
+import type { ModelRole } from '../../../shared/slices/runs/constants.js';
 import type {
   RunOptionsDto,
   RunOptionsQueryDto,
@@ -91,7 +92,6 @@ function supports(items: readonly Model[], model: string): boolean {
   return items.some(({ id }) => id === model);
 }
 
-type ModelRole = 'planner' | 'implementer' | 'reviewer' | 'merger';
 function unavailableModel(role: ModelRole) {
   return new ApiFailure('INVALID_REQUEST', undefined, [{ field: `${role}.model`, code: 'MODEL_UNAVAILABLE' }]);
 }

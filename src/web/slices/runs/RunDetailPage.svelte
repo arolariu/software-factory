@@ -37,7 +37,7 @@
   import { createReviewedPull } from './reviewed-pull.svelte.js';
   import type { FileJump } from './file-position.js';
   import { CollisionReviewError } from './stop-review.js';
-  import type { MergeMethod } from './types.js';
+  import type { MergeMethod } from '../../../shared/slices/runs/constants.js';
 
   const { runId, read }: { runId: string; read: PageSource<RunDetail> } = $props();
 

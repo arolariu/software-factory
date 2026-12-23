@@ -1,13 +1,12 @@
 import type SQLite from 'better-sqlite3';
+import type { ActivityCategory, ActivityStatus, RuntimeSource } from '../../../../shared/slices/runs/constants.js';
 import type { RunDefaultsDto } from '../../../../shared/slices/runs/schemas.js';
 import type {
-  ActivityCategory,
   ActivityEventInput,
   ActivityEventRecord,
   ActivityKind,
   ActivityLevel,
   ActivityRecord,
-  ActivityStatus,
   ConflictAttemptRecord,
   ConflictStageOutcome,
   ConflictStageRecord,
@@ -31,7 +30,6 @@ import type {
   RunRecord,
   RunState,
   RunSyncMode,
-  RuntimeSource,
   SessionRecord,
   SessionRole,
   Verdict,

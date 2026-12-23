@@ -7,7 +7,7 @@
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import type { PendingItem, RunDetail } from '../control-room-client.js';
   import { mergeHeadSha, mergeSummaryText, pendingCopy, runMergeLabel, type LivePull } from '../model.js';
-  import type { MergeMethod } from '../types.js';
+  import type { MergeMethod } from '../../../../shared/slices/runs/constants.js';
 
   let {
     uid,

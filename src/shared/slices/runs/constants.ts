@@ -101,6 +101,10 @@ export const RUN_AGENT_STATES = [
 /** Team-run session roles across planning, implementation, review, and conflict resolution. */
 export const RUN_SESSION_ROLES = ['planner', 'implementer', 'reviewer', 'resolver'] as const;
 
+/** Roles that each have their own model choice, in the order Settings shows them. */
+export const MODEL_ROLES = ['planner', 'implementer', 'reviewer', 'merger'] as const;
+export type ModelRole = (typeof MODEL_ROLES)[number];
+
 /** High-level control-room stages summarizing a run's current phase. */
 export const RUN_STAGES = [
   'plan',
@@ -124,6 +128,7 @@ export const RUN_SYNC_MODES = ['owned', 'mirrored'] as const;
 
 /** Supported pull-request merge methods on `POST /api/runs/:id/merge`. */
 export const RUN_MERGE_METHODS = ['squash', 'merge', 'rebase'] as const;
+export type MergeMethod = (typeof RUN_MERGE_METHODS)[number];
 
 /** Failure categories emitted by factory-managed Copilot SDK turns. */
 export const LOCAL_FAILURE_CATEGORIES = [
@@ -164,6 +169,7 @@ export const LOCAL_TURN_STATUSES = [
 
 /** Severity/verbosity level names for unified run activity events. */
 export const RUN_ACTIVITY_LEVELS = ['error', 'warn', 'info', 'debug', 'trace'] as const;
+export type ActivityLevelName = (typeof RUN_ACTIVITY_LEVELS)[number];
 
 /** Semantic event categories for unified run activity timelines. */
 export const RUN_ACTIVITY_CATEGORIES = [
@@ -181,6 +187,7 @@ export const RUN_ACTIVITY_CATEGORIES = [
   'error',
   'other',
 ] as const;
+export type ActivityCategory = (typeof RUN_ACTIVITY_CATEGORIES)[number];
 
 /** Execution statuses recorded on unified run activity events. */
 export const RUN_ACTIVITY_STATUSES = [
@@ -191,6 +198,7 @@ export const RUN_ACTIVITY_STATUSES = [
   'cancelled',
   'info',
 ] as const;
+export type ActivityStatus = (typeof RUN_ACTIVITY_STATUSES)[number];
 
 /** Runtime origin sources for unified run activity events. */
 export const RUN_ACTIVITY_RUNTIME_SOURCES = [
@@ -198,6 +206,7 @@ export const RUN_ACTIVITY_RUNTIME_SOURCES = [
   'github_managed',
   'engine',
 ] as const;
+export type RuntimeSource = (typeof RUN_ACTIVITY_RUNTIME_SOURCES)[number];
 
 /** Hard structural limits enforced across all run plans, reviews, and conflict stages. */
 export const RUN_LIMITS = {

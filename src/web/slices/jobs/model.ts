@@ -4,6 +4,7 @@ import type {
   ArtifactBranchDriftResponse,
   ArtifactBranchStatus,
 } from '../../../shared/slices/artifacts/schemas.js';
+import type { JobRuntime, OutputPolicy, ReasoningEffort } from '../../../shared/slices/jobs/constants.js';
 import {
   describeCron,
   nextScheduledInstants,
@@ -51,11 +52,6 @@ export {
   type SchedulePreset,
 };
 
-export type JobRuntime = JobContractDocument['runtime'];
-export type ReasoningEffort = JobContractDocument['reasoningEffort'];
-export type OutputPolicy = JobContractDocument['outputPolicy'];
-export type JobStatus = JobDto['status'];
-export type ExecutionOutcome = JobExecutionDto['outcome'];
 export type AttentionFamily = 'decision' | 'working' | 'ready' | 'waiting' | 'failed';
 
 export type StagedDraft = JobRunDraft;

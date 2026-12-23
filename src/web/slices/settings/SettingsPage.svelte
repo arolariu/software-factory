@@ -2,6 +2,7 @@
   import { onMount, tick } from 'svelte';
   import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+  import type { ModelRole } from '../../../shared/slices/runs/constants.js';
   import { DEFAULT_FACTORY_MANAGED_CONCURRENT } from '../../../shared/slices/settings/constants.js';
   import type { FlowStatus, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
   import { useShell } from '../../shell/context.js';
@@ -30,7 +31,7 @@
   } from './constants.js';
   import type {
     ArtifactBranchAction, CatalogModel, CopilotCatalogInspection, DeviceApprovalFlow,
-    PhaseTab, RunDefaults, RunModelsState, RuntimeTab, SettingsSnapshot,
+    RunDefaults, RunModelsState, RuntimeTab, SettingsSnapshot,
   } from './types.js';
 
   const shell = useShell();
@@ -40,7 +41,7 @@
 
   let activeTab = $state<SettingsTab>('connections');
   let repo = $state('');
-  let phase = $state<PhaseTab>('planner');
+  let phase = $state<ModelRole>('planner');
   let phaseWidth = $state(DEFAULT_PHASE_PANE_WIDTH_PX);
   let runtime = $state<RuntimeTab>('github');
   let width = $state(0);

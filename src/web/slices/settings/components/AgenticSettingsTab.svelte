@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { ModelRole } from '../../../../shared/slices/runs/constants.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import { WORK_MODE_LABELS } from '../../runs/constants.js';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
@@ -12,7 +13,7 @@
     SETTINGS_PHASE_TABS,
     SETTINGS_SPLIT_MIN_WIDTH_PX,
   } from '../constants.js';
-  import type { CatalogModel, PhaseTab, RunDefaults, RunModelsState } from '../types.js';
+  import type { CatalogModel, RunDefaults, RunModelsState } from '../types.js';
 
   let {
     active,
@@ -42,7 +43,7 @@
     runDefaultsStatus: 'hidden' | 'failed' | 'ready';
     runDefaultsDirty: boolean;
     savedRunDefaults: RunDefaults | null;
-    phase: PhaseTab;
+    phase: ModelRole;
     phaseWidth: number;
     runWorkMode: string;
     plannerModel: string;
@@ -93,7 +94,7 @@
   {/if}
 {/snippet}
 
-{#snippet modelStation(role: PhaseTab, label: string, selectId: string, value: string, onChange: (next: string) => void)}
+{#snippet modelStation(role: ModelRole, label: string, selectId: string, value: string, onChange: (next: string) => void)}
   <div class="station" hidden={phase !== role}>
     <label for={selectId}>{label}</label>
     <select id={selectId} {value} aria-describedby={runModelsNote ? 'run-models-note' : undefined}

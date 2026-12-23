@@ -16,9 +16,6 @@ export type SettingsSnapshot = {
   defaults?: Outcome<RunDefaults | 'unsupported'>;
 });
 
-/** Selectable role tab inside the Agentic Runs phase workspace. */
-export type PhaseTab = 'planner' | 'implementer' | 'reviewer' | 'merger';
-
 /** Selectable managed-runtime tab inside the Managed Runtimes panel. */
 export type RuntimeTab = 'github' | 'factory';
 

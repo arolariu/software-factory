@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import Value from 'typebox/value';
 import { afterEach, expect, it, vi } from 'vitest';
 import { OperationResponse } from '../../../shared/slices/repositories/schemas.js';
-import { RunActivityResponse, RunDetailResponse, RunsOverviewResponse, type RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
+import { RunActivityResponse, RunDetailResponse, RunsOverviewResponse } from '../../../shared/slices/runs/schemas.js';
+import type { ActivityLevelName } from '../../../shared/slices/runs/constants.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from './store/store.js';
@@ -1166,7 +1167,7 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
   expect(catFiltered.levelCounts).toEqual({ error: 0, warn: 0, info: 0, debug: 1, trace: 1 });
 
   // Reject invalid minLevel or unknown categories
-  expect(() => reads.activity(alice, localRunId, { minLevel: 'verbose' as RunActivityLevelDto })).toThrowError();
+  expect(() => reads.activity(alice, localRunId, { minLevel: 'verbose' as ActivityLevelName })).toThrowError();
   expect(() => reads.activity(alice, localRunId, { categories: 'tool,bogus' })).toThrowError();
 
   // Forward pagination (limit + afterSeq)

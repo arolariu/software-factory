@@ -4,6 +4,7 @@
   import { accessProblem } from '../../../shell/http/client.js';
   import ActivitySearch from './ActivitySearch.svelte';
   import ErrorBoundary from '../../../shell/ui/ErrorBoundary.svelte';
+  import type { ActivityLevelName } from '../../../../shared/slices/runs/constants.js';
   import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import {
@@ -18,7 +19,6 @@
     sortActivityEventsChronologically,
     surroundingEvents,
     type ActivityFilters,
-    type ActivityLevelName,
   } from '../activity-model.js';
   import {
     EMPTY_ACTIVITY_LEVEL_COUNTS,

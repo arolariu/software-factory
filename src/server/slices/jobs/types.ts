@@ -1,6 +1,13 @@
 import type { Requester } from '../../../shared/core/types.js';
 import type { ArtifactBranchStatus } from '../../../shared/slices/artifacts/schemas.js';
 import type {
+  ExecutionOutcome,
+  JobRuntime,
+  JobStatus,
+  OutputPolicy,
+  ReasoningEffort,
+} from '../../../shared/slices/jobs/constants.js';
+import type {
   CreateJobRequest,
   DeleteJobRequest,
   JobDto,
@@ -29,16 +36,6 @@ import type {
   RepositoryDocumentationEntry,
 } from '../repositories/types.js';
 
-/** Execution runtime identifier on a job contract. */
-export type JobRuntime = JobContractDocument['runtime'];
-/** Model reasoning-effort tier on a job contract. */
-export type ReasoningEffort = JobContractDocument['reasoningEffort'];
-/** Output policy on a job contract. */
-export type OutputPolicy = JobContractDocument['outputPolicy'];
-/** Lifecycle status on a `job.yaml` document. */
-export type JobStatus = JobYamlDocument['status'];
-/** Execution outcome on a `runs/<runKey>.yaml` document. */
-export type ExecutionOutcome = JobRunYamlDocument['outcome'];
 /** Trigger source (`schedule` or `manual`) on a `runs/<runKey>.yaml` document. */
 export type JobTrigger = JobRunYamlDocument['trigger'];
 

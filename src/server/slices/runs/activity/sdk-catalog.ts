@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ActivityCategory, ActivityStatus } from '../../../../shared/slices/runs/constants.js';
 import {
   INCOMPLETE_SENSITIVE_TAIL_PATTERNS,
   MAX_EVENT_ID_CHARS,
@@ -10,7 +11,7 @@ import {
   SHELL_OUTPUT_MAX_HOLD_MS,
 } from './constants.js';
 import { redactAndTruncate, redactSecrets } from '../../../core/security/activity-redact.js';
-import type { ActivityCategory, ActivityEventInput, ActivityLevel, ActivityStatus } from './types.js';
+import type { ActivityEventInput, ActivityLevel } from './types.js';
 
 /** Raw untrusted Copilot SDK `SessionEvent` envelope passed into the normalizer. */
 export interface RawSdkEvent {

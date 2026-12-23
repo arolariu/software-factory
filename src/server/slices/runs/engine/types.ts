@@ -1,3 +1,4 @@
+import type { MergeMethod } from '../../../../shared/slices/runs/constants.js';
 import type { ActivityIngestPort } from '../activity/types.js';
 import type { EffectsRunner } from '../effects-runner.js';
 import type { Phase, PhaseContext } from '../phase.js';
@@ -7,7 +8,7 @@ import type { VisualEvidenceUploader } from '../runtimes/factory-managed/visual-
 import type { GitWorkspacePort } from '../runtimes/factory-managed/workspace/workspace.js';
 import type { RunEffects } from '../store/run-effects.js';
 import type { RunStore } from '../store/store.js';
-import type { MergeMethod, RunAccess, RunRecord, RunState, WorkMode } from '../types.js';
+import type { RunAccess, RunRecord, RunState, WorkMode } from '../types.js';
 
 /** Factory-managed local runtime dependencies injected into {@link createRunEngine}. */
 export interface LocalEngineDeps {

@@ -586,15 +586,12 @@ export type MergeRunDto = Static<typeof MergeRunRequest>;
 
 /** Activity verbosity level enum schema. */
 export const RunActivityLevelSchema = Type.Enum([...RUN_ACTIVITY_LEVELS]);
-export type RunActivityLevelDto = Static<typeof RunActivityLevelSchema>;
 
 /** Activity event category enum schema. */
 export const RunActivityCategorySchema = Type.Enum([...RUN_ACTIVITY_CATEGORIES]);
-export type RunActivityCategoryDto = Static<typeof RunActivityCategorySchema>;
 
 /** Activity event status enum schema. */
 export const RunActivityStatusSchema = Type.Enum([...RUN_ACTIVITY_STATUSES]);
-export type RunActivityStatusDto = Static<typeof RunActivityStatusSchema>;
 
 const runActivityRuntimeSource = Type.Enum([...RUN_ACTIVITY_RUNTIME_SOURCES]);
 const activityCategoryAtom = RUN_ACTIVITY_CATEGORIES.join('|');

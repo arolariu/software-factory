@@ -1,3 +1,4 @@
+import type { MergeMethod } from '../../../shared/slices/runs/constants.js';
 import { DEFAULT_SHORTCUT_MODE, DISPLAY_KEYS, SHORTCUT_STORAGE_KEY } from '../constants.js';
 import { logUiEvent } from '../telemetry/logger.js';
 
@@ -46,7 +47,6 @@ export const shortcuts = createShortcuts();
 
 /** Display settings shared between the rail, record lists and file viewer. */
 export type ListDensity = 'compact' | 'comfortable';
-export type MergeMethodPref = 'squash' | 'merge' | 'rebase';
 export interface RunFilesPrefs { diff: boolean; wrap: boolean; numbers: boolean; flat: boolean }
 
 function readObject(storage: Storage | undefined, key: string): Record<string, unknown> {
@@ -95,11 +95,11 @@ export function createPreferences(storage?: Storage) {
       delete panes[key];
       write(storage, keys.panes, JSON.stringify(panes));
     },
-    getMergeMethod(repoId: string | null): MergeMethodPref {
+    getMergeMethod(repoId: string | null): MergeMethod {
       const method = repoId && methods[repoId];
       return method === 'merge' || method === 'rebase' ? method : 'squash';
     },
-    setMergeMethod(repoId: string | null, method: MergeMethodPref) {
+    setMergeMethod(repoId: string | null, method: MergeMethod) {
       if (!repoId) return;
       methods[repoId] = method;
       write(storage, keys.merge, JSON.stringify(methods));
