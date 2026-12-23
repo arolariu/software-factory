@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["app", "supervisor", "vault-key"]
+members = ["app", "protocol", "supervisor", "vault-key"]
 
 [workspace.package]
 edition = "2024"
@@ -10,6 +10,7 @@ publish = false
 [workspace.dependencies]
 bytes = "=1.12.2"
 cookie = "=0.18.3"
+factory-desktop-protocol = { path = "protocol" }
 factory-desktop-supervisor = { path = "supervisor" }
 gdkx11 = "=0.19.0"
 getrandom = "=0.3.4"

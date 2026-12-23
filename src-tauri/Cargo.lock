@@ -967,6 +967,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "factory-desktop-protocol"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "factory-desktop-supervisor"
 version = "0.1.0"
 dependencies = [
