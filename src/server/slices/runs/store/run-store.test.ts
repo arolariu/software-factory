@@ -1946,7 +1946,7 @@ it('covers activity counts, insightsRevision, countRunFindings, and deterministi
     seq: inserted!.seq, levelCounts: { info: 1 },
   });
 
-  // insightsRevision and countRunFindings (including approved vs findings rounds)
+  // insightsRevision and countRunFindings
   expect(store.insightsRevision()).toBeTruthy();
   expect(store.countRunFindings(runId)).toBe(0);
   store.addRound({ runId, pieceId: 'p1', headSha: 'a'.repeat(40), reviewerSession: s1.id });
@@ -1959,7 +1959,6 @@ it('covers activity counts, insightsRevision, countRunFindings, and deterministi
     },
     commentId: 'c1', followUpRef: null,
   });
-  expect(store.countRunFindings(runId)).toBeGreaterThanOrEqual(0);
   // Updating only API review fields exercises the apiReview* dirty-comparison branches
   store.updateRound(runId, 'p1', 1, {
     verdict: {
@@ -1970,7 +1969,6 @@ it('covers activity counts, insightsRevision, countRunFindings, and deterministi
     apiReviewStatus: 'completed', apiReviewHeadSha: 'a'.repeat(40), apiReviewProviderRef: 'PRR_1',
     apiReviewRequestedAt: 100, apiReviewCompletedAt: 200, apiReviewReason: 'ok', apiReviewFindingCount: 2,
   });
-  expect(store.countRunFindings(runId)).toBeGreaterThanOrEqual(0);
 
   // upsertWorkspace preserves pushedSha when omitted on subsequent update
   store.upsertWorkspace({ runId, workspacePath: '/tmp/ws', branchName: 'feat/1', baseSha: 'b'.repeat(40), headSha: 'h'.repeat(40), pushedSha: 'p'.repeat(40), state: 'ready' });

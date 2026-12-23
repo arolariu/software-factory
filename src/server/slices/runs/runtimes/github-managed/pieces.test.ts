@@ -12,7 +12,7 @@ import { createFakePorts, planOf, seedRun, verdictOf } from '../../fake-ports.js
 import { decisionComment, marker } from '../../instructions/shared-instructions.js';
 import type { PlanPieceV2, PlanV2 } from '../../instructions/plan-v2.js';
 import { verdictProblemNote, type VerdictV2 } from '../../instructions/verdict-v2.js';
-import { upgradeStoredRuns, type LegacyPlan } from '../../legacy-upgrade.js';
+import { fillPlan, upgradeStoredRuns, type LegacyPlan } from '../../legacy-upgrade.js';
 import type { PhaseContext } from '../../phase.js';
 import { gateNotes } from '../../pull-checks.js';
 import { CHECKS_WAIT_MS, COPILOT_REVIEW_WAIT_MS, RECONCILE_DELAY_MS, RUN_LIMITS } from '../../constants.js';
@@ -2073,10 +2073,10 @@ it('holds runs with an unreadable, shortened or missing approved plan as PLAN_IN
     ],
   });
   // What hydration makes of a plan whose checks another device dropped to fit a large snapshot.
-  const shortenedPlan = planOf({
+  const shortenedPlan = fillPlan({
     schemaVersion: 2, issueNumber: 42, summary: plan.summary,
     pieces: plan.pieces.map(({ id, title, scope, dependsOn }) => ({ id, title, scope, dependsOn, acceptanceChecks: [] })),
-  });
+  }, 42);
 
   // 1. Corrupt plan during implementation request.
   const impl = fixture();

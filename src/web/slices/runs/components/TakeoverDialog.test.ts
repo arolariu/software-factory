@@ -1,4 +1,5 @@
 import { mount, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { CopilotAccountsDto } from '../../../../shared/slices/identity/schemas.js';
@@ -104,19 +105,40 @@ it.each([
   await expect.element(review.getByRole('checkbox', { name: /Clear instructions/ })).not.toBeChecked();
 });
 
-it.each(['answers', 'fails'])('ignores a preview that %s after the dialog closes', async (outcome) => {
-  const preview = Promise.withResolvers<Response>();
-  vi.stubGlobal('fetch', async (url: string) => url.endsWith('/accounts') ? Response.json(sampleAccounts) : preview.promise);
-  instance = mount(TakeoverDialog, { target, props: { open: true, runId: 'run-43',
-    lifetime: new AbortController().signal, onTakenOver: vi.fn() } });
-  await expect.element(page.getByText('Loading takeover preview…')).toBeVisible();
+it.each([
+  ['answers', 'before'], ['answers', 'after'], ['fails', 'before'], ['fails', 'after'],
+] as const)('ignores the closed dialog\'s preview when it %s %s the reopened dialog has its own', async (outcome, order) => {
+  const first = Promise.withResolvers<Response>();
+  const second = Promise.withResolvers<Response>();
+  const previews = [first, second];
+  vi.stubGlobal('fetch', async (url: string) => url.endsWith('/accounts') ? Response.json(sampleAccounts) : previews.shift()!.promise);
+  const open = fromStore(writable(true));
+  instance = mount(TakeoverDialog, { target, props: { get open() { return open.current; }, set open(value) { open.current = value; },
+    runId: 'run-43', lifetime: new AbortController().signal, onTakenOver: vi.fn() } });
+  const loading = page.getByText('Loading takeover preview…');
+  await expect.element(loading).toBeVisible();
   await page.getByRole('button', { name: 'Cancel' }).click();
-  await vi.waitFor(() => expect(target.querySelector('dialog')?.open ?? false).toBe(false));
-  const late = outcome === 'answers' ? Response.json(samplePreview) : Response.json({ code: 'NOT_FOUND' }, { status: 404 });
-  preview.resolve(late);
-  await vi.waitFor(() => expect(late.bodyUsed).toBe(true));
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(target.textContent).not.toMatch(/Work-Laptop|not found|Could not load/i);
+  await vi.waitFor(() => expect(open.current).toBe(false));
+  open.current = true;
+  await vi.waitFor(() => expect(previews).toHaveLength(0));
+
+  const answerFirst = async () => {
+    const late = outcome === 'answers' ? Response.json(samplePreview) : Response.json({ code: 'NOT_FOUND' }, { status: 404 });
+    first.resolve(late);
+    await vi.waitFor(() => expect(late.bodyUsed).toBe(true));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+  if (order === 'before') {
+    await answerFirst();
+    await expect.element(loading).toBeVisible();
+  }
+  second.resolve(Response.json({ ...samplePreview, ownerDeviceName: 'Home-Desktop', epoch: 3, liveDeviceWarning: false,
+    provenanceVerified: true, provenanceReason: null }));
+  await expect.element(page.getByText('Home-Desktop (epoch 3)')).toBeVisible();
+  if (order === 'after') await answerFirst();
+  expect(target.textContent).toContain('Home-Desktop (epoch 3)');
+  expect(target.textContent).not.toContain('Work-Laptop');
+  expect(target.querySelector('[role="alert"]')).toBeNull();
 });
 
 it('displays liveDeviceWarning, unverified provenance warning, guidance review, and submits clearGuidance: true when checked', async () => {

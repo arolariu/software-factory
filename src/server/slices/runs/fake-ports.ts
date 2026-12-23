@@ -4,7 +4,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { previewBytes, reviewedFile } from './pull-file.js';
 import type { NewRun, RunStore } from './store/store.js';
 import { isCopilotLogin } from './evidence.js';
-import { fillPlan, upgradeVerdict, type LegacyVerdict, type PublishedPlan } from './legacy-upgrade.js';
+import type { LegacyVerdict, PublishedPlan } from './legacy-upgrade.js';
 import type {
   AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, CopilotReviewFeedback, Finding, GitHubPort, IssueInfo,
   IssueRef, Plan, PullFile, PullInfo, RunPorts, RunRecord, SessionPort, TurnRead, Verdict, WorkflowRunInfo,
@@ -466,10 +466,25 @@ export function seedRun(db: SQLite.Database, store: RunStore, patch: Partial<New
 }
 
 /** A current plan from the parts a test cares about. */
-export const planOf = (plan: PublishedPlan, issueNumber = 42): Plan => fillPlan(plan, issueNumber);
+export const planOf = (plan: PublishedPlan, issueNumber = 42): Plan => ({
+  goal: 'Deliver the approved pieces.',
+  nonGoals: ['Unrelated changes.'],
+  constraints: [],
+  risks: [{ risk: 'A regression.', mitigation: 'Run the tests.' }],
+  ...plan,
+  schemaVersion: 2,
+  issueNumber,
+  pieces: plan.pieces.map((piece) => ({
+    targetPaths: ['**'], verification: ['Run the tests.'], visualEvidenceRequired: false, ...piece,
+  })),
+});
 
 /** A current verdict from the parts a test cares about. */
 export const verdictOf = (
   verdict: LegacyVerdict,
   at: Partial<Pick<Verdict, 'pieceId' | 'round' | 'headSha'>> = {},
-): Verdict => upgradeVerdict(verdict, { pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), ...at });
+): Verdict => ({
+  schemaVersion: 2, pieceId: 'p1', round: 1, headSha: 'a'.repeat(40),
+  criteriaChecks: [{ index: 1, status: 'pass', evidence: 'The tests cover it.' }],
+  ...at, ...verdict,
+});

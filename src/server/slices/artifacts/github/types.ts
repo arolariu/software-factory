@@ -128,7 +128,11 @@ export interface FastForwardDelta {
 export interface PutMetadataFile {
   repositoryPath: string;
   bytes: Buffer;
-  /** The blob that already holds this record's version. While the branch has it, the file counts as unchanged. */
+  /**
+   * The blob last recorded for this path, set only when this record's version is already published. It usually holds that
+   * version, but hydration also records snapshots it ignored or that were edited elsewhere. While the branch still has it,
+   * the file counts as unchanged.
+   */
   publishedBlobSha?: string;
 }
 

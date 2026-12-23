@@ -137,7 +137,7 @@ function makeHarness(overrides?: {
 }) {
   const workspacePath = overrides?.workspacePath ?? makeTempDir('factory-tools-ws-');
   const activities: string[] = [];
-  const consoleEvents: Array<{ kind: SupervisorEventKind; summary: string; data?: Record<string, unknown> | undefined }> = [];
+  const supervisorEvents: Array<{ kind: SupervisorEventKind; summary: string; data?: Record<string, unknown> | undefined }> = [];
   const escalations: AgentQuestionEscalation[] = [];
   const toolContext: LocalToolContextInput = {
     issueNumber: 42,
@@ -171,7 +171,7 @@ function makeHarness(overrides?: {
     workspacePath,
     toolContext,
     recordActivity: (label) => activities.push(label),
-    recordConsoleEvent: (kind, summary, data) => consoleEvents.push({ kind, summary, data }),
+    recordSupervisorActivity: (kind, summary, data) => supervisorEvents.push({ kind, summary, data }),
     onAskRequester: overrides?.onAskRequester ?? ((escalation) => escalations.push(escalation)),
     ...(overrides?.now ? { now: overrides.now } : {}),
     ...(overrides?.maxFindings !== undefined ? { maxFindings: overrides.maxFindings } : {}),
@@ -183,7 +183,7 @@ function makeHarness(overrides?: {
     return found;
   };
 
-  return { workspacePath, tools, byName, activities, consoleEvents, escalations, toolContext };
+  return { workspacePath, tools, byName, activities, supervisorEvents, escalations, toolContext };
 }
 
 describe('createLocalFactoryTools', () => {
@@ -313,7 +313,7 @@ describe('createLocalFactoryTools', () => {
   describe('report_progress', () => {
     it('records activity and console event, redacts secrets, enforces 200-char limit, and rate-limits within 60s', async () => {
       let clock = 100_000;
-      const { byName, activities, consoleEvents } = makeHarness({
+      const { byName, activities, supervisorEvents } = makeHarness({
         role: 'implementer',
         now: () => clock,
       });
@@ -325,8 +325,8 @@ describe('createLocalFactoryTools', () => {
       expect(first.resultType).toBe('success');
       expect(JSON.parse(first.textResultForLlm)).toEqual({ recorded: true, status: maxStatus });
       expect(activities).toEqual([maxStatus]);
-      expect(consoleEvents).toHaveLength(1);
-      expect(consoleEvents[0]).toMatchObject({ kind: 'status', summary: maxStatus });
+      expect(supervisorEvents).toHaveLength(1);
+      expect(supervisorEvents[0]).toMatchObject({ kind: 'status', summary: maxStatus });
 
       // Second call within 60s is rate-limited without throwing or recording
       clock += 30_000;
@@ -338,7 +338,7 @@ describe('createLocalFactoryTools', () => {
         retryAfterMs: 30_000,
       });
       expect(activities).toHaveLength(1);
-      expect(consoleEvents).toHaveLength(1);
+      expect(supervisorEvents).toHaveLength(1);
 
       // Clock moving backwards also stays rate-limited safely
       clock = 90_000;
@@ -356,7 +356,7 @@ describe('createLocalFactoryTools', () => {
       expect(second.resultType).toBe('success');
       expect(activities[1]).not.toContain(secret);
       expect(activities[1]).toContain('[REDACTED]');
-      expect(consoleEvents).toHaveLength(2);
+      expect(supervisorEvents).toHaveLength(2);
 
       // Input validation failures: >200 chars, empty/whitespace, non-string, missing, extra property, non-object
       expect((await tool.handler({ status: crabs(201) })).resultType).toBe('failure');
@@ -370,7 +370,7 @@ describe('createLocalFactoryTools', () => {
 
   describe('report_finding', () => {
     it('records out-of-scope findings, rejects invalid inputs, redacts secrets, and enforces the 20-finding cap', async () => {
-      const { byName, activities, consoleEvents } = makeHarness({ role: 'implementer' });
+      const { byName, activities, supervisorEvents } = makeHarness({ role: 'implementer' });
       const tool = byName('report_finding');
 
       // Invalid inputs are rejected and do not consume the 20-finding budget
@@ -385,7 +385,7 @@ describe('createLocalFactoryTools', () => {
       expect((await tool.handler({ path: 'src/a.ts', summary: 'Bad', suggestion: 'Fix', extra: true })).resultType).toBe('failure');
       expect((await tool.handler(null as unknown as Record<string, unknown>)).resultType).toBe('failure');
       expect(activities).toHaveLength(0);
-      expect(consoleEvents).toHaveLength(0);
+      expect(supervisorEvents).toHaveLength(0);
 
       // Exact max Unicode character lengths accepted and full label passed downstream for knownSecrets redaction before bounding
       const first = await tool.handler({
@@ -408,8 +408,8 @@ describe('createLocalFactoryTools', () => {
       expect(second.resultType).toBe('success');
       expect(activities[1]).toBe('Reported finding in src/auth.ts: Token leaked [REDACTED]');
       expect(activities[1]).not.toContain(token);
-      expect(JSON.stringify(consoleEvents[1])).not.toContain(token);
-      expect(JSON.stringify(consoleEvents[1])).toContain('[REDACTED]');
+      expect(JSON.stringify(supervisorEvents[1])).not.toContain(token);
+      expect(JSON.stringify(supervisorEvents[1])).toContain('[REDACTED]');
 
       // Fill remaining 18 slots up to default cap of 20
       for (let i = 3; i <= 20; i += 1) {
@@ -422,7 +422,7 @@ describe('createLocalFactoryTools', () => {
         expect(JSON.parse(res.textResultForLlm)).toEqual({ recorded: true, count: i, remaining: 20 - i });
       }
       expect(activities).toHaveLength(20);
-      expect(consoleEvents).toHaveLength(20);
+      expect(supervisorEvents).toHaveLength(20);
 
       // 21st finding is capped without throwing or recording
       const capped = await tool.handler({
@@ -438,7 +438,7 @@ describe('createLocalFactoryTools', () => {
         limit: 20,
       });
       expect(activities).toHaveLength(20);
-      expect(consoleEvents).toHaveLength(20);
+      expect(supervisorEvents).toHaveLength(20);
     });
 
     it('respects custom maxFindings option', async () => {
@@ -713,7 +713,7 @@ describe('createLocalFactoryTools', () => {
 
   describe('ask_requester', () => {
     it('validates { question, choices? }, invokes onAskRequester with formatted escalation, records console event, and returns { escalated: true }', async () => {
-      const { byName, activities, consoleEvents, escalations } = makeHarness({ role: 'planner' });
+      const { byName, activities, supervisorEvents, escalations } = makeHarness({ role: 'planner' });
       const tool = byName('ask_requester');
 
       // With choices
@@ -732,7 +732,7 @@ describe('createLocalFactoryTools', () => {
         choices: ['JSON', 'YAML'],
         formatted: 'Which serialization format should we use?\nChoices:\n1. JSON\n2. YAML',
       });
-      expect(consoleEvents[0]).toMatchObject({
+      expect(supervisorEvents[0]).toMatchObject({
         kind: 'status',
         data: expect.objectContaining({ tool: 'ask_requester', escalated: true }),
       });

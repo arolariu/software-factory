@@ -181,7 +181,7 @@ export const RunOwnershipSchema = object({
 });
 export type RunOwnershipDto = Static<typeof RunOwnershipSchema>;
 
-/** Summary row schema for `GET /api/connections/:id/runs`. */
+/** Run summary schema, returned as `run` inside `GET /api/runs/:id`. */
 export const RunRowSchema = object({
   runId: id,
   workItemKey: id,

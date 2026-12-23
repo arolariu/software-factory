@@ -84,7 +84,7 @@ it('reads the GitHub-native reasons as actions', () => {
   expect(reasonStatus('PLAN_UNCHANGED', [])).toEqual({ family: 'action', label: "Copilot didn't change the plan" });
   expect(reasonStatus('CONFLICT_MARKERS_PRESENT', [])).toEqual({ family: 'action', label: 'Conflict markers remain' });
   expect(reasonStatus('VISUAL_EVIDENCE_INVALID', [])).toEqual({ family: 'action', label: 'Visual evidence needed' });
-  expect(reasonStatus('PLAN_INCOMPATIBLE', [])).toEqual({ family: 'action', label: 'Incompatible plan schema' });
+  expect(reasonStatus('PLAN_INCOMPATIBLE', [])).toEqual({ family: 'action', label: "The approved plan can't be read" });
   expect(reasonStatus('LOCAL_SESSION_TIMEOUT', [])).toEqual({ family: 'action', label: 'Local Copilot SDK session timed out' });
   expect(reasonStatus('LOCAL_SESSION_INTERRUPTED', [])).toEqual({ family: 'action', label: 'Local Copilot SDK session was interrupted' });
   expect(reasonStatus('WORKSPACE_ERROR', [])).toEqual({ family: 'action', label: 'Local workspace could not be prepared' });

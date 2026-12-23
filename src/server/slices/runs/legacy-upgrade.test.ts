@@ -226,6 +226,24 @@ describe('upgradeStoredRuns', () => {
     expect(upgrade()).toEqual({ plans: 0, verdicts: 0, resumed: 0 });
   });
 
+  it('keeps the upgrade and reports only the lost announcement when a resumed run cannot be announced', () => {
+    const { clock, store, oldRun, hold } = fixture();
+    const ids = [oldRun(), oldRun()];
+    for (const id of ids) hold(id, 'PLAN_INCOMPATIBLE');
+    const log = vi.spyOn(logger, 'logEvent');
+    const onResumed = vi.fn<(id: string) => void>().mockImplementationOnce(() => {
+      throw new Error('announcement failed');
+    });
+
+    expect(upgradeStoredRuns(store, () => clock.now, onResumed)).toEqual({ plans: 4, verdicts: 2, resumed: 2 });
+    const announced = onResumed.mock.calls.map(([id]) => id);
+    expect(announced.toSorted()).toEqual(ids.toSorted());
+    for (const id of ids) expect(store.run(id)!.state).toBe('working');
+    expect(log.mock.calls.filter(([level]) => level === 'warn').map(([, , attrs]) => attrs)).toEqual([
+      expect.objectContaining({ 'error.code': 'RUN_RESUME_NOTIFY_FAILED', 'run.id': announced[0] }),
+    ]);
+  });
+
   it('upgrades the other runs when one cannot be changed, and leaves that run as it was', () => {
     const { db, store, oldRun, rest, upgrade } = fixture();
     const [first, broken, last] = [oldRun(), oldRun(), oldRun()];

@@ -1,5 +1,5 @@
 import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
-import type { RunActivityDto, RunActivityEventDto, RunActivityQueryDto, RunDetailDto, RunsOverviewDto, RunsOverviewQueryDto } from '../../../shared/slices/runs/schemas.js';
+import type { RunActivityDto, RunActivityEventDto, RunActivityQueryDto, RunDetailDto, RunRowDto, RunsOverviewDto, RunsOverviewQueryDto } from '../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { ActivityEventBus, ActivityStreamMessage } from './activity/bus.js';
@@ -51,7 +51,6 @@ import type {
 import { durableUsage, totalUsage } from './usage.js';
 
 type Detail = RunDetailDto;
-type Row = Detail['run'];
 
 /** Describes why an issue cannot start a new run and links to the requester's active run when visible. */
 export interface IssueRun {
@@ -162,8 +161,8 @@ function creditUsage(
     usage: SessionRecord['usage'];
     aggregateUsage: SessionRecord['usage'];
   }[],
-): Row['usage'] {
-  const usage: Row['usage'] = { measured: null, unmeasuredSessions: 0 };
+): RunRowDto['usage'] {
+  const usage: RunRowDto['usage'] = { measured: null, unmeasuredSessions: 0 };
   const unmeasured = new Set<string>();
   for (const session of sessions) {
     if (session.usage?.aiCredits == null) unmeasured.add(session.session.id);
@@ -294,7 +293,7 @@ export function createRunReads(deps: RunReadsDeps) {
       .runs(requester.id, { active })
       .filter((run) => deps.access(run.connectionId, requester) === 'valid');
 
-  function ownershipView(run: RunRecord): NonNullable<Row['ownership']> {
+  function ownershipView(run: RunRecord): NonNullable<RunRowDto['ownership']> {
     return {
       syncMode: run.syncMode,
       deviceId: run.ownerDeviceId,
@@ -308,8 +307,8 @@ export function createRunReads(deps: RunReadsDeps) {
     pieces: readonly PieceRecord[],
     sessions: readonly SessionRecord[],
     costs: readonly ReturnType<RunStore['costCheckpoints']>[number][],
-  ): Row {
-    const pieceCounts: Row['pieceCounts'] = {};
+  ): RunRowDto {
+    const pieceCounts: RunRowDto['pieceCounts'] = {};
     for (const { state } of pieces) pieceCounts[state] = (pieceCounts[state] ?? 0) + 1;
     return {
       runId: run.id,

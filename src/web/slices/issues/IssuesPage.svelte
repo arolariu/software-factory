@@ -12,21 +12,21 @@
   import type { IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import { readRunsOverview, type RunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
-  import { createFilterReset } from '../../shell/queue/queue-filters.svelte.js';
   import type { CollisionGuard } from '../runs/stop-review.js';
   import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
-  import { sameConnectionBinding } from '../../shell/routing/scope.js';
-  import Coverage from '../../shell/ui/Coverage.svelte';
-  import { queueKeys } from '../../shell/ui/keys.js';
-  import { icons } from '../../shell/ui/icons.js';
+  import { createFilterReset } from '../../shell/queue/queue-filters.svelte.js';
   import {
     failedSyncTargets, mergeSync, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
     type Connection, type SnapshotFailure, type TruncatedSnapshot,
   } from '../../shell/queue/scope-sync.js';
+  import { sameConnectionBinding } from '../../shell/routing/scope.js';
+  import Coverage from '../../shell/ui/Coverage.svelte';
+  import { queueKeys } from '../../shell/ui/keys.js';
+  import { icons } from '../../shell/ui/icons.js';
   import {
     fetchMoreIssueSnapshotPages, logAutoSyncStartFailed, logIssuesSnapshotFailures, runTracedManualSync, stopCollidingIssueRun,
   } from './api.js';

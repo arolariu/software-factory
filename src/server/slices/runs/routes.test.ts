@@ -9,6 +9,7 @@ import type {
   RunOptionsDto,
   RunPullDto,
   RunPullFileDto,
+  RunRowDto,
   RunsOverviewDto,
   TakeoverPreviewDto,
 } from '../../../shared/slices/runs/schemas.js';
@@ -38,7 +39,7 @@ const noRunDefaults: RunDefaultsDto = {
   mergerModel: null,
 };
 
-const sampleRunRow: RunDetailDto['run'] = {
+const sampleRunRow: RunRowDto = {
   runId: 'run:1',
   workItemKey: '42',
   title: 'Sample run',

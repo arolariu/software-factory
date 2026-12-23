@@ -157,7 +157,7 @@ export function executeSupervisedTurn(deps: {
       });
 
       if (initialPromptSummary !== undefined) {
-        bridge.recordConsoleEvent('prompt', initialPromptSummary, { at: turnStartedAt });
+        bridge.recordSupervisorActivity('prompt', initialPromptSummary, { at: turnStartedAt });
       }
       emitLog({
         event: 'local_session.started',
@@ -214,7 +214,7 @@ export function executeSupervisedTurn(deps: {
           }
         });
         failed = true;
-        bridge.recordConsoleEvent('error', classified.note, {
+        bridge.recordSupervisorActivity('error', classified.note, {
           detail: classified.detail,
           at: endedAt,
         });
@@ -264,7 +264,7 @@ export function executeSupervisedTurn(deps: {
             recordSdkUsage(store, input.sessionRowId, input.runId, entry.session.sessionId, usage, endedAt);
           }
         });
-        bridge.recordConsoleEvent('status', summary, { at: endedAt });
+        bridge.recordSupervisorActivity('status', summary, { at: endedAt });
         emitLog({
           event: 'local_session.aborted',
           runId: input.runId,
@@ -403,7 +403,7 @@ export function executeSupervisedTurn(deps: {
             'session.model': input.model,
             'run.pass_kind': input.passKind,
           });
-          bridge.recordConsoleEvent(
+          bridge.recordSupervisorActivity(
             'status',
             attemptNumber === 1
               ? `Starting ${input.passKind} session (${input.model}).`
@@ -478,7 +478,7 @@ export function executeSupervisedTurn(deps: {
               observedAt: now(),
             });
 
-            bridge.recordConsoleEvent(
+            bridge.recordSupervisorActivity(
               'status',
               `Loaded agent ${phaseAgent.agentName} (${phaseAgent.packageName})`,
               {
@@ -569,7 +569,7 @@ export function executeSupervisedTurn(deps: {
             });
             if (capturedUsage !== null) {
               addSessionEvent('usage.captured', { 'session.attempt': attemptNumber });
-              bridge.recordConsoleEvent('usage', 'Recorded SDK usage metrics.', {
+              bridge.recordSupervisorActivity('usage', 'Recorded SDK usage metrics.', {
                 extra: {
                   aiCredits: capturedUsage.aiCredits,
                   premiumRequests: capturedUsage.premiumRequests,
@@ -577,7 +577,7 @@ export function executeSupervisedTurn(deps: {
                 at: completedAt,
               });
             }
-            bridge.recordConsoleEvent('status', 'Session completed.', { at: completedAt });
+            bridge.recordSupervisorActivity('status', 'Session completed.', { at: completedAt });
             emitLog({
               event: 'local_session.completed',
               runId: input.runId,
@@ -644,7 +644,7 @@ export function executeSupervisedTurn(deps: {
                   recordSdkUsage(store, input.sessionRowId, input.runId, failedSessionId, usage, usageAt);
                 });
                 addSessionEvent('usage.captured', { 'session.attempt': attemptNumber });
-                bridge.recordConsoleEvent('usage', 'Recorded SDK usage metrics from failed attempt.', {
+                bridge.recordSupervisorActivity('usage', 'Recorded SDK usage metrics from failed attempt.', {
                   extra: { aiCredits: usage.aiCredits, premiumRequests: usage.premiumRequests },
                   at: usageAt,
                 });
@@ -698,7 +698,7 @@ export function executeSupervisedTurn(deps: {
                 duration_ms: delayMs,
               });
               recordLocalRetry(classified.category);
-              bridge.recordConsoleEvent(
+              bridge.recordSupervisorActivity(
                 'retry',
                 `Retrying after ${classified.category} (retry ${retryCount} of ${maxRetries}).`,
                 { detail: classified.detail, at: retryAt },

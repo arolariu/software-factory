@@ -145,14 +145,22 @@ export function upgradeStoredRuns(
 ): { plans: number; verdicts: number; resumed: number } {
   const total = { plans: 0, verdicts: 0, resumed: 0 };
   for (const runId of store.runsToUpgrade()) {
+    let upgraded: ReturnType<typeof upgradeRun>;
     try {
-      const upgraded = store.atomic(() => upgradeRun(store, runId, now));
-      total.plans += upgraded.plans;
-      total.verdicts += upgraded.verdicts;
-      total.resumed += upgraded.resumed;
-      if (upgraded.resumed) onResumed?.(runId);
+      upgraded = store.atomic(() => upgradeRun(store, runId, now));
     } catch (error) {
       recordSafeFailure(error, 'warn', { 'error.code': 'RUN_UPGRADE_FAILED', 'run.id': runId });
+      continue;
+    }
+    total.plans += upgraded.plans;
+    total.verdicts += upgraded.verdicts;
+    total.resumed += upgraded.resumed;
+    if (!upgraded.resumed) continue;
+    try {
+      onResumed?.(runId);
+    } catch (error) {
+      // The upgrade is already committed, so only the announcement is lost.
+      recordSafeFailure(error, 'warn', { 'error.code': 'RUN_RESUME_NOTIFY_FAILED', 'run.id': runId });
     }
   }
   if (total.plans) logEvent('info', 'RUN_PLANS_UPGRADED', { count: total.plans });

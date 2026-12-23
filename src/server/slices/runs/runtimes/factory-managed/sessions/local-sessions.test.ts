@@ -2586,6 +2586,17 @@ describe('createLocalSessionSupervisor', () => {
     expect(boundedFinding['findingSummary']).toBeUndefined();
     expect(boundedFinding['suggestion']).toBeUndefined();
 
+    // The stored finding keeps toolName, which the run-wide finding cap counts by
+    expect(store.countRunFindings(tPersist.runId)).toBe(0);
+    activityIngest.record({
+      runId: tPersist.runId, pieceId: 'p1', sessionRowId: tPersist.sessionRowId, runtimeSource: 'factory_managed',
+      eventId: 'supervisor:bounded-finding', sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info',
+      title: findingSummary, payload: boundedFinding, occurredAt: clock.now,
+    });
+    expect(store.activityEvents(tPersist.runId, { minLevel: 'trace' }).map(({ payload }) => payload['toolName']))
+      .toEqual(['report_finding']);
+    expect(store.countRunFindings(tPersist.runId)).toBe(1);
+
     // Fallback: if summary itself exceeds 16_000 chars even after dropping extras, fitConsolePayload still bounds it
     const hugeSummary = fitConsolePayload({ summary: '\u0000'.repeat(4_000) });
     expect(JSON.stringify(hugeSummary).length).toBeLessThanOrEqual(16_000);

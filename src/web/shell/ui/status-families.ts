@@ -80,7 +80,7 @@ const reasons = byFamily({
     CONFLICT_RESOLUTION_WAITING: 'Copilot is waiting during resolution',
     PULL_HEAD_INVALID: 'Pull request head needs verification',
     VISUAL_EVIDENCE_INVALID: 'Visual evidence needed',
-    PLAN_INCOMPATIBLE: 'Incompatible plan schema',
+    PLAN_INCOMPATIBLE: "The approved plan can't be read",
     LOCAL_SESSION_TIMEOUT: 'Local Copilot SDK session timed out',
     LOCAL_SESSION_INTERRUPTED: 'Local Copilot SDK session was interrupted',
     WORKSPACE_ERROR: 'Local workspace could not be prepared',

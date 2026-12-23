@@ -43,7 +43,7 @@ import type {
   MergeRunResult,
 } from './types.js';
 
-/** Creates workspace cleanup, console-event retention sweeps, and interrupted-run recovery helpers. */
+/** Creates workspace cleanup, activity-event retention sweeps, and interrupted-run recovery helpers. */
 export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
   const { store, effects, local, now } = state;
   let lastEventPurgeAt = -Infinity;
@@ -60,7 +60,7 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
     }
   }
 
-  function purgeExpiredConsoleEvents(force = false): void {
+  function purgeExpiredActivityEvents(force = false): void {
     const current = now();
     if (!force && current - lastEventPurgeAt < EVENT_PURGE_INTERVAL_MS) return;
     lastEventPurgeAt = current;
@@ -68,7 +68,7 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
   }
 
   async function sweepExpiredWorkspaces(): Promise<void> {
-    purgeExpiredConsoleEvents();
+    purgeExpiredActivityEvents();
     if (!local) return;
     for (const ws of store.expiredWorkspaces(now())) {
       await cleanupWorkspace(ws.runId);
@@ -95,7 +95,7 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
 
   function recoverInterrupted(): void {
     effects.recoverInterrupted();
-    purgeExpiredConsoleEvents(true);
+    purgeExpiredActivityEvents(true);
     if (local) {
       const orphaned = store
         .activeLocalTurns()

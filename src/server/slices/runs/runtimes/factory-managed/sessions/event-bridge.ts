@@ -213,7 +213,7 @@ export function createTurnConsoleBridge(deps: {
     return fitConsolePayload(payload);
   };
 
-  const recordConsoleEvent = (
+  const recordSupervisorActivity = (
     kind: SupervisorEventKind,
     summary: string,
     opts?: {
@@ -301,7 +301,7 @@ export function createTurnConsoleBridge(deps: {
     safeRecordActivity,
     safeRecordActivityMany,
     buildConsolePayload,
-    recordConsoleEvent,
+    recordSupervisorActivity,
     nextSupervisorSeq,
   };
 }

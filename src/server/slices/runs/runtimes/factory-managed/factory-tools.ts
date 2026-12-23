@@ -209,7 +209,7 @@ export function createLocalFactoryTools(options: {
   workspacePath: string;
   toolContext: LocalToolContextInput;
   recordActivity: (label: string) => void;
-  recordConsoleEvent: (kind: SupervisorEventKind, summary: string, data?: Record<string, unknown>) => void;
+  recordSupervisorActivity: (kind: SupervisorEventKind, summary: string, data?: Record<string, unknown>) => void;
   recordFinding?: (finding: RecordedFindingInput) => RecordedFindingOutcome;
   onAskRequester: (escalation: AgentQuestionEscalation) => void;
   now?: () => number;
@@ -220,7 +220,7 @@ export function createLocalFactoryTools(options: {
     workspacePath,
     toolContext,
     recordActivity,
-    recordConsoleEvent,
+    recordSupervisorActivity,
     recordFinding,
     onAskRequester,
     now = Date.now,
@@ -524,7 +524,7 @@ export function createLocalFactoryTools(options: {
       lastProgressAt = currentNow;
       const safeStatus = redactSecrets(statusCheck.value.replace(/\s+/g, ' ').trim());
       recordActivity(safeStatus);
-      recordConsoleEvent('status', safeStatus, { tool: 'report_progress', status: safeStatus });
+      recordSupervisorActivity('status', safeStatus, { tool: 'report_progress', status: safeStatus });
       return jsonSuccess({ recorded: true, status: safeStatus });
     },
   };
@@ -593,7 +593,7 @@ export function createLocalFactoryTools(options: {
       }
 
       recordActivity('Waiting for requester input');
-      recordConsoleEvent('status', `Asked requester: ${cleanQuestion}`, {
+      recordSupervisorActivity('status', `Asked requester: ${cleanQuestion}`, {
         tool: 'ask_requester',
         question: cleanQuestion,
         choices: cleanChoices,
@@ -682,7 +682,7 @@ export function createLocalFactoryTools(options: {
 
       findingsRecorded += 1;
       recordActivity(`Reported finding in ${cleanPath}: ${cleanSummary}`);
-      recordConsoleEvent('status', `Out-of-scope finding in ${cleanPath}: ${cleanSummary}`, {
+      recordSupervisorActivity('status', `Out-of-scope finding in ${cleanPath}: ${cleanSummary}`, {
         tool: 'report_finding',
         path: cleanPath,
         summary: cleanSummary,

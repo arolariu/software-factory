@@ -498,7 +498,7 @@ export function buildLocalSessionConfig(deps: {
       ...(decisionEvent.reason ? { reason: decisionEvent.reason } : {}),
       ...(decisionEvent.target ? { target: redactedTarget } : {}),
     });
-    bridge.recordConsoleEvent('permission', summary, {
+    bridge.recordSupervisorActivity('permission', summary, {
       toolName: decisionEvent.kind,
       toolCallId: decisionEvent.toolCallId ?? null,
       detail,
@@ -559,12 +559,12 @@ export function buildLocalSessionConfig(deps: {
         // Never let tool activity persistence crash a tool handler.
       }
     },
-    recordConsoleEvent: (kind, summary, data) => {
+    recordSupervisorActivity: (kind, summary, data) => {
       const extra =
         data !== undefined && Object.hasOwn(data, 'summary') && !Object.hasOwn(data, 'findingSummary')
           ? { ...data, findingSummary: data['summary'] }
           : data;
-      bridge.recordConsoleEvent(kind, summary, {
+      bridge.recordSupervisorActivity(kind, summary, {
         toolName: typeof data?.['tool'] === 'string' ? data['tool'] : null,
         ...(extra !== undefined ? { extra } : {}),
       });
