@@ -83,6 +83,7 @@ const reasons = byFamily({
     PLAN_INCOMPATIBLE: "The approved plan can't be read",
     LOCAL_SESSION_TIMEOUT: 'Local Copilot SDK session timed out',
     LOCAL_SESSION_INTERRUPTED: 'Local Copilot SDK session was interrupted',
+    LOCAL_SESSION_TRANSFERRED: 'Local session transferred',
     WORKSPACE_ERROR: 'Local workspace could not be prepared',
     WORKSPACE_DIVERGED: 'Run branch diverged from local workspace',
     FORBIDDEN_PATH_MODIFIED: 'Protected path modified',

@@ -1,4 +1,6 @@
 import { expect, it } from 'vitest';
+import { RUN_ATTENTION_CODES } from '../../../shared/slices/runs/constants.js';
+import { reasonStatus } from '../../shell/ui/status-families.js';
 import { failureCategoryText, formatDurationMs, passKindText, pullStatus, reasonText, workModeText } from './labels.js';
 
 it('maps every reason code', () => {
@@ -32,6 +34,12 @@ it('maps every reason code', () => {
     FORBIDDEN_PATH_MODIFIED: 'The session modified a protected path (.git or .github/workflows).',
   };
   expect(Object.fromEntries(Object.keys(reasons).map((code) => [code, reasonText(code)]))).toEqual(reasons);
+});
+
+it.each(RUN_ATTENTION_CODES)('names the run reason %s on its chip and in a sentence', (code) => {
+  expect(reasonStatus(code, []).family).not.toBe('unknown');
+  expect(reasonStatus(code, []).label).not.toContain('not recognized');
+  expect(reasonText(code)).not.toContain('not recognized');
 });
 
 it('says when it does not recognize a reason or a work mode, without the raw value', () => {

@@ -84,6 +84,15 @@ const REASONS = new Map(
     CONFLICT_RESOLUTION_WAITING:
       'Copilot is waiting for input on the conflict-resolution task. Continue on GitHub.',
     PULL_HEAD_INVALID: 'The recorded pull-request head is invalid. Check the pull request on GitHub.',
+    PLANNER_WAITING: 'The planner is asking you something. Answer on GitHub.',
+    PLAN_INVALID: 'Copilot wrote a plan that could not be used. Retry planning.',
+    PLANNING_FAILED: 'Planning did not finish. Retry planning.',
+    PLAN_UNCHANGED: "Copilot didn't change the plan. Retry planning.",
+    PIECES_BLOCKED: 'A piece needs attention before the run can continue.',
+    PULL_CLOSED: 'The pull request was closed without merging.',
+    EFFECT_UNCERTAIN: "Software Factory couldn't confirm a change on GitHub. Recheck the run.",
+    ISSUE_GONE: 'The issue no longer exists.',
+    REPOSITORY_GONE: 'The repository is no longer available.',
     PLAN_INCOMPATIBLE:
       "This run's approved plan can't be read. Stop this run and start a new run to replan.",
     VISUAL_EVIDENCE_INVALID: 'Frontend pull request needs before and after screenshots.',
