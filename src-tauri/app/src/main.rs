@@ -15,6 +15,7 @@ mod logging;
 mod native;
 mod page;
 mod proxy;
+mod reach;
 mod server;
 mod settings;
 mod start_screen;
