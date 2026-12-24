@@ -38,7 +38,7 @@ interface SkillRoutesOptions {
   /** Skill store backing `/api/settings/skills*`. */
   readonly skills: SkillStore;
   /** Unified session and Origin/CSRF request guards. */
-  readonly guards: Pick<HttpSessionGuards, 'requireRead' | 'requireWrite'>;
+  readonly guards: HttpSessionGuards;
   /** Owner authorization assertion invoked before AI proposal generation. */
   readonly assertOwner: (requester: Requester) => void;
   /** Optional Copilot `SKILL.md` proposal generator (`409 CAPABILITY_UNAVAILABLE` when omitted). */
@@ -48,20 +48,18 @@ interface SkillRoutesOptions {
 /** Registers `/api/settings/skills*` CRUD, version, duplicate, archive/restore, and AI generation routes on `app`. */
 export function registerSkillRoutes(app: FastifyInstance, options: SkillRoutesOptions): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
   const { skills, guards, assertOwner, generate } = options;
+  const registrar = createRouteRegistrar(app, guards);
 
-  registrar.route('GET', '/api/settings/skills', { querystring: SkillListQuery }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/settings/skills', { access: 'owner', querystring: SkillListQuery }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, SkillPage, skills.list(requester, toSkillListOptions(request.query)));
   });
 
   registrar.route(
     'POST',
     '/api/settings/skills',
-    { body: CreateSkill, bodyLimit: MAX_SKILL_BODY_BYTES },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', body: CreateSkill, bodyLimit: MAX_SKILL_BODY_BYTES },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(reply, 201, SkillSaved, skills.create(requester, request.body));
     },
   );
@@ -69,8 +67,8 @@ export function registerSkillRoutes(app: FastifyInstance, options: SkillRoutesOp
   registrar.route(
     'POST',
     '/api/settings/skills/generate',
-    { body: GenerateSkill, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
+    { access: 'owner', body: GenerateSkill, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       const controller = new AbortController();
       const cancel = () => {
         if (!reply.raw.writableEnded && (reply.raw.destroyed || request.raw.aborted)) controller.abort();
@@ -78,7 +76,6 @@ export function registerSkillRoutes(app: FastifyInstance, options: SkillRoutesOp
       reply.raw.once('close', cancel);
       try {
         cancel();
-        const { requester } = await guards.requireWrite(request);
         controller.signal.throwIfAborted();
         assertOwner(requester);
         if (!generate) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
@@ -91,17 +88,15 @@ export function registerSkillRoutes(app: FastifyInstance, options: SkillRoutesOp
     },
   );
 
-  registrar.route('GET', '/api/settings/skills/:id', { params: ByIdParams }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/settings/skills/:id', { access: 'owner', params: ByIdParams }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, SkillDetail, skills.detail(requester, request.params.id));
   });
 
   registrar.route(
     'GET',
     '/api/settings/skills/:id/versions/:version',
-    { params: BySkillVersionParams },
-    async (request, reply) => {
-      const { requester } = await guards.requireRead(request);
+    { access: 'owner', params: BySkillVersionParams },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
@@ -114,9 +109,8 @@ export function registerSkillRoutes(app: FastifyInstance, options: SkillRoutesOp
   registrar.route(
     'POST',
     '/api/settings/skills/:id/versions',
-    { params: ByIdParams, body: AddSkillVersion, bodyLimit: MAX_SKILL_BODY_BYTES },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: AddSkillVersion, bodyLimit: MAX_SKILL_BODY_BYTES },
+    async (request, reply, { requester }) => {
       const saved = skills.addVersion(requester, request.params.id, request.body);
       return registrar.sendJson(reply, saved.created ? 201 : 200, SkillSaved, saved);
     },
@@ -125,9 +119,8 @@ export function registerSkillRoutes(app: FastifyInstance, options: SkillRoutesOp
   registrar.route(
     'POST',
     '/api/settings/skills/:id/duplicate',
-    { params: ByIdParams, body: DuplicateSkill, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: DuplicateSkill, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(reply, 201, SkillSaved, skills.duplicate(requester, request.params.id, request.body.name));
     },
   );
@@ -136,9 +129,8 @@ export function registerSkillRoutes(app: FastifyInstance, options: SkillRoutesOp
     registrar.route(
       'POST',
       `/api/settings/skills/:id/${action}`,
-      { params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
-      async (request, reply) => {
-        const { requester } = await guards.requireWrite(request);
+      { access: 'owner', params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
+      async (request, reply, { requester }) => {
         return registrar.sendJson(reply, 200, SkillDetail, skills[action](requester, request.params.id));
       },
     );
@@ -147,9 +139,8 @@ export function registerSkillRoutes(app: FastifyInstance, options: SkillRoutesOp
   registrar.route(
     'DELETE',
     '/api/settings/skills/:id',
-    { params: ByIdParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       skills.remove(requester, request.params.id);
       return reply.code(204).send();
     },

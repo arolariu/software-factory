@@ -27,7 +27,7 @@ interface PullRequestRoutesOptions {
   /** Pull request snapshot read port (`503 TEMPORARILY_UNAVAILABLE` when `undefined`). */
   readonly pullRequests?: PullRequestRoutesPort | undefined;
   /** Session read guard bound to the portal origin. */
-  readonly guards: Pick<HttpSessionGuards, 'requireRead'>;
+  readonly guards: HttpSessionGuards;
 }
 
 /**
@@ -39,8 +39,7 @@ export function registerPullRequestRoutes(
   options: PullRequestRoutesOptions,
 ): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
-  const { guards } = options;
+  const registrar = createRouteRegistrar(app, options.guards);
 
   function requirePullRequests(): PullRequestRoutesPort {
     if (!options.pullRequests) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
@@ -50,9 +49,8 @@ export function registerPullRequestRoutes(
   registrar.route(
     'GET',
     PULL_REQUESTS_ROUTE_PATH,
-    { params: ByIdParams, querystring: PullRequestsQuery },
-    async (request, reply) => {
-      const { requester } = await guards.requireRead(request);
+    { access: 'owner', params: ByIdParams, querystring: PullRequestsQuery },
+    async (request, reply, { requester }) => {
       const port = requirePullRequests();
       return registrar.sendJson(
         reply,

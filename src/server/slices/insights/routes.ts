@@ -26,7 +26,7 @@ interface InsightsRoutesOptions {
   /** Insights domain port (or lazy resolver), returning `409 CAPABILITY_UNAVAILABLE` when `undefined`. */
   readonly insights?: InsightsRoutesPort | (() => InsightsRoutesPort | undefined) | undefined;
   /** Unified session read guard bound to the portal origin. */
-  readonly guards: Pick<HttpSessionGuards, 'requireRead'>;
+  readonly guards: HttpSessionGuards;
 }
 
 /**
@@ -35,8 +35,7 @@ interface InsightsRoutesOptions {
  */
 export function registerInsightsRoutes(app: FastifyInstance, options: InsightsRoutesOptions): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
-  const { guards } = options;
+  const registrar = createRouteRegistrar(app, options.guards);
 
   function requireInsights(): InsightsRoutesPort {
     const port = typeof options.insights === 'function' ? options.insights() : options.insights;
@@ -44,8 +43,7 @@ export function registerInsightsRoutes(app: FastifyInstance, options: InsightsRo
     return port;
   }
 
-  registrar.route('GET', INSIGHTS_ROUTE_PATH, { querystring: InsightsQuery }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', INSIGHTS_ROUTE_PATH, { access: 'owner', querystring: InsightsQuery }, async (request, reply, { requester }) => {
     return registrar.sendJson(
       reply,
       200,
@@ -57,9 +55,8 @@ export function registerInsightsRoutes(app: FastifyInstance, options: InsightsRo
   registrar.route(
     'GET',
     INSIGHTS_RUNS_ROUTE_PATH,
-    { querystring: InsightsRunsQuery },
-    async (request, reply) => {
-      const { requester } = await guards.requireRead(request);
+    { access: 'owner', querystring: InsightsRunsQuery },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,

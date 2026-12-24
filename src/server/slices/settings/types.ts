@@ -73,10 +73,9 @@ export interface AuthorizationIdentityPort {
   recordRepositoryDenial(requester: Requester, intent: Intent, subject: string): void;
 }
 
-/** Narrow session/CSRF verification port consumed by `registerSettingsRoutes` when `guards` is not pre-built. */
+/** Finds out who a session belongs to, for the owner who has just finished signing in. */
 interface SettingsIdentityAuthPort {
   resolveRequester(sessionId: string): MaybePromise<Requester | null>;
-  verifyCsrf(sessionId: string, token: string): MaybePromise<boolean>;
 }
 
 /** Forwarded contract for `SetupStore` defined in `./setup.ts`. */
@@ -126,10 +125,10 @@ export interface SettingsRoutesOptions {
         ): import('../../../shared/slices/settings/schemas.js').InstanceSettings;
       }
     | undefined;
-  /** Identity session resolver & CSRF verifier required to mount authenticated management routes. */
+  /** Session resolver. Without it, only `/api/setup/*` routes are mounted. */
   readonly identity?: SettingsIdentityAuthPort | undefined;
-  /** Optional pre-constructed `HttpSessionGuards` bound to `origin` and `identity`. */
-  readonly guards?: HttpSessionGuards | undefined;
+  /** The portal's guards. */
+  readonly guards: HttpSessionGuards;
   /** Repository disconnect callback invoked by `DELETE /api/connections/:id/authorization`. */
   readonly disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
   /** Optional post-connect read-only sync trigger fired when a device flow connects a repository. */

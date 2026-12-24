@@ -15,51 +15,47 @@ export function registerLocalGitRoutes(app: FastifyInstance, options: {
   syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
   native: boolean;
 }) {
-  const { guards, localGit, native, assertOwner } = options;
+  const { localGit, native, assertOwner } = options;
   const { selections } = localGit;
-  const { route, sendJson } = createRouteRegistrar(app);
+  const { route, sendJson } = createRouteRegistrar(app, options.guards);
   route('GET', '/api/connectors/local/attachments/:repo/:commit/:blob/:file', {
+    access: 'owner',
     params: strictObject({
       repo: Type.String({ pattern: '^[a-f0-9-]{36}$' }),
       commit: Type.String({ pattern: '^[a-f0-9]{40}$' }), blob: Type.String({ pattern: '^[a-f0-9]{40}$' }),
       file: Type.String({ pattern: '^[a-f0-9]{64}\\.(png|jpg|jpeg|gif|webp)$' }),
     }),
-  }, async (req, reply) => {
-    const { requester } = await guards.requireRead(req);
+  }, async (req, reply, { requester }) => {
     assertOwner(requester);
     const { repo, commit, blob, file } = req.params;
     const { bytes, mime } = await localGit.image(requester, repo, commit, blob, file);
     return reply.type(mime).header('X-Content-Type-Options', 'nosniff').header('Cross-Origin-Resource-Policy', 'same-origin').send(bytes);
   });
-  route('GET', '/api/connectors/local/selections', {}, async (req, reply) => {
-    const { requester } = await guards.requireRead(req);
+  route('GET', '/api/connectors/local/selections', { access: 'owner' }, async (_req, reply, { requester }) => {
     assertOwner(requester);
     return sendJson(reply, 200, LocalSelections, { native, items: selections.list(requester.id) });
   });
-  route('POST', '/api/connectors/local/inspect', { body: InspectLocal }, async (req, reply) => {
-    const { requester } = await guards.requireWrite(req);
+  route('POST', '/api/connectors/local/inspect', { access: 'owner', body: InspectLocal }, async (req, reply, { requester }) => {
     assertOwner(requester);
     const { preview } = await selections.resolve(requester.id, req.body);
     return sendJson(reply, 200, LocalInspection, preview);
   });
-  route('POST', '/api/connectors/local/connect', { body: LocalConnect }, async (req, reply) => {
-    const { requester } = await guards.requireWrite(req);
+  route('POST', '/api/connectors/local/connect', { access: 'owner', body: LocalConnect }, async (req, reply, { requester }) => {
     assertOwner(requester);
     const connected = await localGit.connectLocal(requester, req.body);
     options.syncConnection?.(requester, connected.connectionId);
     return sendJson(reply, 200, LocalConnectionResult, connected);
   });
   if (!native) return;
-  route('POST', '/api/connectors/local/pick', { body: EmptySchema }, async (req, reply) => {
-    const { requester } = await guards.requireWrite(req);
+  route('POST', '/api/connectors/local/pick', { access: 'owner', body: EmptySchema }, async (_req, reply, { requester }) => {
     assertOwner(requester);
     return reply.code(204).send();
   });
   route('POST', '/api/connectors/local/selected', {
+    access: 'owner',
     body: strictObject({ directory: Type.String({ minLength: 1, maxLength: 32767 }) }),
-  }, async (req, reply) => {
+  }, async (req, reply, { requester }) => {
     if (req.headers['x-factory-native-selection'] !== '1') throw new ApiFailure('NOT_FOUND');
-    const { requester } = await guards.requireWrite(req);
     assertOwner(requester);
     const selectionId = await selections.stageLocalSelection(requester.id, req.body.directory);
     return sendJson(reply, 200, strictObject({ selectionId: id }), { selectionId });
