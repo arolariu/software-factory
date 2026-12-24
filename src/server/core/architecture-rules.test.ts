@@ -683,46 +683,6 @@ describe('scanArchitectureViolations', () => {
     ).toBeLessThan(600);
   });
 
-  it('keeps all source boundaries and literal container inputs aligned, including parameterized routes', () => {
-    const repoRoot = resolve(import.meta.dirname, '../../..');
-    expect(
-      scanArchitectureViolations({
-        rootDir: resolve(repoRoot, 'src'),
-        maxImplementationLines: 1000,
-      }),
-    ).toEqual([]);
-    expect(
-      scanArchitectureViolations({
-        rootDir: repoRoot,
-        maxImplementationLines: 1000,
-      }),
-    ).toEqual([]);
-
-    const containerIgnorePath = resolve(repoRoot, '.containerignore');
-    if (existsSync(containerIgnorePath)) {
-      const ignoreLines = readFileSync(containerIgnorePath, 'utf8')
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .filter((line) => line.startsWith('!src/'));
-      const allowedSet = new Set(ignoreLines.map((line) => line.slice(1)));
-
-      const expectedSet = new Set<string>();
-      const walkExpected = (relDir: string): void => {
-        expectedSet.add(`${relDir}/`);
-        for (const entry of readdirSync(resolve(repoRoot, relDir), { withFileTypes: true })) {
-          const childRel = `${relDir}/${entry.name}`;
-          if (entry.isDirectory()) walkExpected(childRel);
-          else if (entry.isFile()) expectedSet.add(childRel);
-        }
-      };
-      walkExpected('src');
-
-      // Podman treats unescaped '+' as a repetition operator, even in a literal Kit filename.
-      const literalPaths = [...expectedSet].map((name) => name.replaceAll('[', '[[]').replaceAll('+', '[+]'));
-      expect([...allowedSet].sort()).toEqual(literalPaths.sort());
-    }
-  });
-
   const trackedFiles = existsSync(resolve(repoRoot, '.git'))
     ? new Set(
       execFileSync('git', ['ls-files', '-z'], { cwd: repoRoot, encoding: 'utf8' })

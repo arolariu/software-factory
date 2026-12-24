@@ -47,10 +47,12 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
 - Keep dependency and protocol versions exact. Keep `type-fest` although `src/`
   never imports it: Mermaid's published types need it but do not declare it, and
   `skipLibCheck` is off. Use Bash for automation and
-  `--locked` for Cargo builds and tests. Update the [container allowlist](.containerignore)
-  when adding, moving or removing build inputs, including tests. The
+  `--locked` for Cargo builds and tests. The
   [server build](tsconfig.build.json) follows imports from entry points;
   register new standalone CLIs there.
+- Keep only source files in `src/`. The container image takes the whole folder, and
+  [a test](src/server/core/source-files.test.ts) fails for anything else. Update the
+  [container allowlist](.containerignore) when a build input outside `src/` changes.
 - Use the owning slice for writes. Never edit a merged migration. Follow
   [the migration procedure](docs/architecture/data-model.md#migrations).
   Before moving data across a boundary, use the [trust checklist](docs/architecture/threat-model.md#review-checklist-for-pull-requests-that-touch-a-boundary).
@@ -162,11 +164,7 @@ changes.
    Keep browser flows in `*.e2e.test.ts`. Do not hide coverage gaps with
    exclusions.
 2. Use Bash for scripts and locked Cargo commands for Rust workspaces. Keep
-   dependency pins exact. Update the explicit [container allowlist](.containerignore)
-   for every added, moved or removed build input, including tests. In SvelteKit
-   route patterns, write a literal `[` as `[[]` and a literal `+` as `[+]`;
-   for example, allow `runs/[runId=opaque]/+page.ts` with
-   `!src/web/routes/runs/[[]runId=opaque]/[+]page.ts`. Follow the
+   dependency pins exact. Follow the
    [migration procedure](docs/architecture/data-model.md#migrations) for schema changes.
 3. Update the affected guides and links. For behavior or structure changes,
    update the architecture overview, ADR register and relevant

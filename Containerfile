@@ -19,6 +19,8 @@ COPY . .
 ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
 ARG BUILD_RUN_URL=
+# The portal could serve a stray file, so stop at one before the slow checks.
+RUN --network=none npm test -- src/server/core/source-files.test.ts
 # Bound parallel database and server startups on shared build VMs without relaxing test deadlines.
 RUN --network=none npm run check && npm test -- --maxWorkers=2 && npm run build
 RUN rm dist/server/slices/identity/copilot-access.js dist/server/slices/settings/desktop-sidecar.js dist/server/slices/runs/proofs/prove-team-runs.js dist/server/slices/runs/proofs/proof-steps.js

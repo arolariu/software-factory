@@ -51,7 +51,9 @@ moby_names=("$token" "$token-job")
 volumes=("$token-data" "$token-restore")
 moby_loaded=false
 podman_built=false
+# Neither may reach the image. The build stops at the first and never receives the second.
 public_fixture="src/web/public/$token.txt"
+secret_fixture="src/server/.env.$token"
 made_public=false
 
 moby() { rdctl shell curl -fsS --unix-socket /var/run/docker.sock "$@"; }
@@ -80,7 +82,7 @@ cleanup() {
     for name in "${volumes[@]}"; do api DELETE "/volumes/$name" >/dev/null 2>&1 || :; done
     api DELETE "/images/$tag" >/dev/null 2>&1 || :
   fi
-  rm -f -- "$scratch/image.tar" "$scratch/moby-image.tar" "$public_fixture"
+  rm -f -- "$scratch/build.log" "$scratch/image.tar" "$scratch/moby-image.tar" "$public_fixture" "$secret_fixture"
   rmdir -- "$scratch"
   if $made_public; then rmdir -- src/web/public 2>/dev/null || :; fi
 }
@@ -88,18 +90,32 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+build_image() {
+  if command -v cygpath >/dev/null; then
+    # Podman's Windows client expects the native OpenSSH executable, not the MSYS shim.
+    local openssh remote
+    openssh="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/OpenSSH"
+    remote=$(ssh_command podman build --format docker --file Containerfile --tag "$tag" \
+      --secret "id=npm_config,src=$(vm_path "$npm_config")" "$(vm_path "$PWD")")
+    PATH="$openssh:$PATH" command podman machine ssh "$machine" "$remote"
+  else
+    podman build --format docker --file Containerfile --tag "$tag" \
+      --secret "id=npm_config,src=$(native_path "$npm_config")" .
+  fi
+}
+
 if [[ ! -d src/web/public ]]; then mkdir -- src/web/public; made_public=true; fi
 printf 'Local files must not be packaged.\n' > "$public_fixture"
-if command -v cygpath >/dev/null; then
-  # Podman's Windows client expects the native OpenSSH executable, not the MSYS shim.
-  openssh="$(cygpath -u "${SYSTEMROOT:-C:\\Windows}")/System32/OpenSSH"
-  remote=$(ssh_command podman build --format docker --file Containerfile --tag "$tag" \
-    --secret "id=npm_config,src=$(vm_path "$npm_config")" "$(vm_path "$PWD")")
-  PATH="$openssh:$PATH" command podman machine ssh "$machine" "$remote"
-else
-  podman build --format docker --file Containerfile --tag "$tag" \
-    --secret "id=npm_config,src=$(native_path "$npm_config")" .
+printf 'Secrets must not reach the build.\n' > "$secret_fixture"
+if build_image > "$scratch/build.log" 2>&1 || ! grep -q 'src/web/public/ would be served' "$scratch/build.log"; then
+  tail -n 40 -- "$scratch/build.log" >&2
+  printf 'The build should have stopped at %s.\n' "$public_fixture" >&2
+  exit 1
 fi
+rm -- "$public_fixture"
+if $made_public; then rmdir -- src/web/public; made_public=false; fi
+# The same check passes with the secret still in place, so the secret stayed out.
+build_image
 podman image exists "$tag"
 podman_built=true
 
@@ -222,15 +238,15 @@ verify_engine() {
       { printf '%s did not serve the portal for %s.\n' "$engine" "$path" >&2; return 1; }
   done
   curl_portal -fsS "$origin/api/build" | grep -q '"revision":null,"builtAt":null,"runUrl":null'
-  for path in /api/missing /auth/github/missing /assets/missing.js "/$token.txt"; do
+  for path in /api/missing /auth/github/missing /assets/missing.js; do
     code=$(curl_portal -sS -o "$null_device" -w '%{http_code}' -H 'Accept: text/html' "$origin$path")
     [[ $code == 404 ]]
   done
   if [[ $engine == podman ]]; then
     podman exec "$token" sh -ec 'test "$(id -u)" != 0 && test ! -e /app/src && test ! -e /app/.npmrc &&
-      test ! -e "/app/dist/web/$1" && timeout 2 bash /app/healthcheck.sh &&
+      timeout 2 bash /app/healthcheck.sh &&
       test -s /etc/ssl/certs/ca-certificates.crt && test -e "/usr/lib/$(uname -m)-linux-gnu/libssl.so.3" &&
-      test -e "/usr/lib/$(uname -m)-linux-gnu/libcrypto.so.3"' sh "$token.txt"
+      test -e "/usr/lib/$(uname -m)-linux-gnu/libcrypto.so.3"'
     if [[ $browser == --browser ]]; then FACTORY_SMOKE_URL=$origin npm run test:browser; fi
   fi
   stop_portal

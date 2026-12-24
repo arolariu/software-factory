@@ -107,10 +107,10 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
   human review and agent context windows.
 - **Cost:** Cross-slice features require explicit port interfaces in `types.ts` /
   `module.ts` wired through `src/server/core/composition/` rather than ad-hoc direct
-  store or route imports; `.containerignore` allowlist entries track `core/`, `shell/`
-  and `slices/`.
-- **Follow-ups:** Keep `src/server/core/architecture-rules.test.ts` and `.containerignore`
-  in sync whenever a new slice is introduced.
+  store or route imports.
+- **Container inputs:** The image takes all of `src/`, so a new file needs no list entry.
+  [A test](../../src/server/core/source-files.test.ts) allows only source files there,
+  because the portal could serve anything else.
 
 ## Amendments
 

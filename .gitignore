@@ -10,6 +10,7 @@
 /coverage/
 /.smoke.*/
 /src/web/public/sf-smoke-*.txt
+/src/server/.env.sf-smoke-*
 /.vitest/
 /.worktrees/
 /data/
