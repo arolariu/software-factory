@@ -38,7 +38,6 @@ export {
   ManagementVaultError,
   OwnerAppError,
   type AuthorizationIdentityPort,
-  type DesktopSidecarOptions,
   type FactoryInstanceIdentity,
   type FactoryInstanceStoreOptions,
   type ManagementSettingsOptions,

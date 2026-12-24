@@ -278,7 +278,6 @@ function isAllowedCrossSliceTarget(subpath: string): boolean {
 }
 
 function isStandaloneSliceEntrypoint(sliceName: string, subpath: string): boolean {
-  if (sliceName === 'settings' && subpath === 'desktop-sidecar.ts') return true;
   if (sliceName === 'identity' && subpath === 'copilot-access.ts') return true;
   return subpath.startsWith('proofs/');
 }

@@ -213,7 +213,6 @@ describe('scanArchitectureViolations', () => {
       'src/server/slices/runs/proofs/prove-team-runs.ts': "import { createBetaStore } from '../../beta/store.js';\nexport const p = createBetaStore;\n",
       'src/server/slices/alpha/proofs/prove-alpha.ts': "import { createBetaStore } from '../../beta/store.js';\nexport const p = createBetaStore;\n",
       'src/server/slices/identity/copilot-access.ts': "import { createBetaStore } from '../beta/store.js';\nexport const p = createBetaStore;\n",
-      'src/server/slices/settings/desktop-sidecar.ts': "import { registerBetaRoutes } from '../beta/routes.js';\nexport const p = registerBetaRoutes;\n",
     });
 
     const violations = scanArchitectureViolations({ rootDir: root });

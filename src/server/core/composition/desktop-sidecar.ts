@@ -1,20 +1,39 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { shutdownBackendTelemetry } from '../../core/bootstrap.js';
-import { domainOperation } from '../../core/telemetry/domain.js';
 import { classifyStartupFailureCode, defaultGitHubClientId, desktopOrigin, startServer } from '../../main.js';
-import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
-import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
-import {
-  DESKTOP_CHANNEL_TOKEN_BYTES,
-  DESKTOP_STARTUP_FRAME_BYTES,
-  DESKTOP_STARTUP_FRAME_TIMEOUT_MS,
-  INVALID_DESKTOP_CONTROL_STREAM_MESSAGE,
-  INVALID_DESKTOP_STARTUP_FRAME_MESSAGE,
-} from './constants.js';
-import type { DesktopSidecarOptions } from './types.js';
+import { inspectCatalogWithSdk } from '../../slices/identity/module.js';
+import { parseRepositoryAutoSyncPolicy } from '../../slices/repositories/module.js';
+import { shutdownBackendTelemetry } from '../bootstrap.js';
+import { domainOperation } from '../telemetry/domain.js';
+import type { BackendTelemetry } from '../telemetry/sdk.js';
 
-export type { DesktopSidecarOptions };
+/** Exact byte length of the private binary startup frame piped into `desktop-sidecar` (`32 + 32`). */
+const DESKTOP_STARTUP_FRAME_BYTES = 64;
+
+/** Byte offset splitting the 32-byte desktop channel token from the 32-byte vault key. */
+const DESKTOP_CHANNEL_TOKEN_BYTES = 32;
+
+/** Maximum wait time (ms) for the parent supervisor to deliver the 64-byte desktop startup frame. */
+const DESKTOP_STARTUP_FRAME_TIMEOUT_MS = 10_000;
+
+/** Error message raised when the desktop sidecar startup frame is truncated, oversized, or timed out. */
+const INVALID_DESKTOP_STARTUP_FRAME_MESSAGE = 'Invalid desktop startup frame.';
+
+/** Error message raised when unexpected bytes arrive on the desktop sidecar lifetime control pipe. */
+const INVALID_DESKTOP_CONTROL_STREAM_MESSAGE = 'Invalid desktop control stream.';
+
+/** Startup configuration for the Tauri desktop sidecar process (`runDesktopSidecar`). */
+interface DesktopSidecarOptions {
+  dataDir: string;
+  artifactDir: string;
+  /** The supervisor needs permission to create a first key for an existing application DB. */
+  vaultKeyPreflight?: boolean;
+  githubClientId?: string | undefined;
+  env?: NodeJS.ProcessEnv | undefined;
+  signal?: AbortSignal | undefined;
+  telemetry?: BackendTelemetry | undefined;
+  attachTelemetryFile?: boolean | undefined;
+}
 
 function startupCode(error: unknown) {
   switch (classifyStartupFailureCode(error)) {

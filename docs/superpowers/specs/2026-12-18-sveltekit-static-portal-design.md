@@ -45,7 +45,7 @@ the complete report on Settings; the owner chose a narrow server read as well.
 | Stage | Responsibilities |
 | --- | --- |
 | `npm run build` | Vite with SvelteKit and `adapter-static` writes `dist/web/index.html` and `dist/web/assets/`. TypeScript independently emits the server and shared code under `dist/`. Keep [artifact assembly](../../../scripts/build-artifacts.mjs) after both succeed. Neither build cleans the other's output. |
-| Application startup | The existing [Node entry point](../../../src/server/main.ts) locks storage, migrates, boots Fastify, binds one listener and starts workers. No Vite or SvelteKit server starts. The [desktop sidecar](../../../src/server/slices/settings/desktop-sidecar.ts) starts the same server behind its existing native proxy. Existing native processes and agent runtimes are not new frontend servers. |
+| Application startup | The existing [Node entry point](../../../src/server/main.ts) locks storage, migrates, boots Fastify, binds one listener and starts workers. No Vite or SvelteKit server starts. The [desktop sidecar](../../../src/server/core/composition/desktop-sidecar.ts) starts the same server behind its existing native proxy. Existing native processes and agent runtimes are not new frontend servers. |
 | Direct visit to `/runs/42` | Fastify serves the SPA entry for a page navigation. The browser loads the route and calls the same origin's `/api/runs/42`. Subsequent in-app navigation needs no document reload. Live activity still connects to Fastify. |
 
 Use exact development pins `@sveltejs/kit` **3.5.2** and `@sveltejs/adapter-static`
