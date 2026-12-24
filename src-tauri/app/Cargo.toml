@@ -19,10 +19,11 @@ http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
-rfd.workspace = true
+log.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-dialog.workspace = true
+tauri-plugin-log.workspace = true
 tauri-plugin-opener.workspace = true
 tauri-plugin-single-instance.workspace = true
 tauri-plugin-window-state.workspace = true
@@ -33,6 +34,9 @@ zeroize.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 gdkx11.workspace = true
 gtk.workspace = true
+
+[target.'cfg(not(target_os = "linux"))'.dependencies]
+rfd.workspace = true
 
 [dev-dependencies]
 tauri = { workspace = true, features = ["test"] }

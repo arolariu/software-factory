@@ -22,14 +22,14 @@ const ANSWER: &str = "from the server";
 const CRASHES: StatusCode = StatusCode::IM_A_TEAPOT;
 
 /// A request as the server received it.
-struct Seen {
+pub(crate) struct Seen {
     path: String,
     headers: HeaderMap,
     body: Bytes,
 }
 
 /// Stands in for the server. Every answer sets a session cookie, as signing in does.
-async fn fake_server(answer: fn(&str) -> StatusCode) -> (u16, UnboundedReceiver<Seen>) {
+pub(crate) async fn fake_server(answer: fn(&str) -> StatusCode) -> (u16, UnboundedReceiver<Seen>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (report, seen) = unbounded_channel();
@@ -416,7 +416,7 @@ async fn saves_desktop_storage_while_there_is_no_server() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn temp_dir(name: &str) -> PathBuf {
+pub(crate) fn temp_dir(name: &str) -> PathBuf {
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
@@ -694,7 +694,13 @@ fn proof(proxy: &NativeProxy) -> String {
     )
 }
 
-async fn send(authority: &str, method: &str, path: &str, extra: &str, body: &str) -> String {
+pub(crate) async fn send(
+    authority: &str,
+    method: &str,
+    path: &str,
+    extra: &str,
+    body: &str,
+) -> String {
     let payload = format!(
         "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}",
         body.len()

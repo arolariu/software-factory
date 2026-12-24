@@ -75,6 +75,17 @@ window, not a browser pointed at the sidecar port.
 Only one copy of the app runs. Starting it again brings its window forward. The
 app remembers the window's size and place.
 
+If the server stops by itself, the app starts it again after 1, 5 and then 15
+seconds. The page stays open and says that the factory is restarting. The fourth
+time within five minutes, the app asks whether to try again, show the logs or quit.
+Closing that question tries again, so text you haven't saved stays on the page.
+
+The logs are in `telemetry` in the data folder: `desktop.log` from the app and
+[`otel.ndjson`](telemetry.md) from its server. The app's log says how long the window
+and the server took to appear, and when and why the server stopped. It never holds
+titles, or paths and addresses from your work. The app keeps three older files, and
+starts a new one at 2 MB. If it can't write a log, it runs without one.
+
 | Native host | Target for the package and smoke scripts | Package | Vault key |
 |---|---|---|---|
 | Linux x64 | `x86_64-unknown-linux-gnu` | AppImage | Secret Service |
@@ -96,7 +107,14 @@ artifacts as test builds.
 A development build (`npm run desktop:dev`) has [its own identifier](../src-tauri/app/tauri.dev.conf.json),
 so it keeps its own data folder and vault key. It can run beside the installed
 app and never opens that app's data. Its data folder starts empty, so set it up
-like a new installation.
+like a new installation. Nothing else you build does this: packages and binaries
+from a plain `cargo run` use the installed app's data.
+
+| Native host | Data folder of the installed app |
+|---|---|
+| Linux | `~/.local/share/dev.arolariu.softwarefactory` |
+| Windows | `%LOCALAPPDATA%\dev.arolariu.softwarefactory` |
+| macOS | `~/Library/Application Support/dev.arolariu.softwarefactory` |
 
 ## Repository Sync
 

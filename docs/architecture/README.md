@@ -660,7 +660,7 @@ values, and upgrades idle branches that still use them.
 |---|---|
 | `npm start` | Compiled Node server on loopback. Development only. Defaults to `data/` beside `dist/`. |
 | [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default. |
-| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. |
+| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. If the sidecar stops, it starts another. |
 
 ### Desktop messages
 

@@ -1,8 +1,23 @@
-use std::io::ErrorKind;
+use std::{io::ErrorKind, sync::Arc, time::Instant};
 
-use url::Url;
+use http::StatusCode;
+use log::{Level, Log, Metadata, Record};
+use tauri::{Manager as _, async_runtime::block_on};
+use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogResult};
+use url::{Position, Url};
+use zeroize::Zeroizing;
 
-use crate::adapter::DesktopOrigin;
+use crate::{
+    Choice, Forgiving,
+    adapter::{DesktopAdapter, DesktopOrigin},
+    choices, chosen,
+    issue::{StartupFailure, StartupIssue},
+    log_folder, logger, open_log,
+    page::PageEvents,
+    proxy::tests::{FakeNative, fake_server, send, temp_dir},
+    server::ServerEvent,
+    window::MAIN,
+};
 
 #[test]
 fn production_capability_has_no_native_permissions() {
@@ -183,8 +198,6 @@ fn external_https_urls_open_outside_webview() {
 fn startup_errors_select_actionable_sanitized_messages() {
     use std::io;
 
-    use crate::StartupIssue;
-
     let vault_recovery = "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.";
     for (source, expected) in [
         (
@@ -278,15 +291,16 @@ fn loopback_credentials_and_non_https_stay_blocked() {
 }
 
 #[test]
-fn startup_failures_stop_before_showing_one_dialog_and_exit_failure() {
+fn only_an_app_that_never_ran_shows_an_error_after_it_ended() {
     use std::cell::RefCell;
 
-    use crate::{StartupFailure, finish_startup};
+    use crate::finish_startup;
 
-    for failure in [
-        StartupFailure::Builder,
-        StartupFailure::Setup(crate::StartupIssue::Unknown),
-        StartupFailure::Run(7),
+    for (failure, expected) in [
+        (StartupFailure::Builder, vec!["stop", "dialog"]),
+        // The app has shown these itself.
+        (StartupFailure::Setup(StartupIssue::Vault), vec!["stop"]),
+        (StartupFailure::Run(7), vec!["stop"]),
     ] {
         let actions = RefCell::new(Vec::new());
         let exit_code = finish_startup(
@@ -296,7 +310,7 @@ fn startup_failures_stop_before_showing_one_dialog_and_exit_failure() {
         );
 
         assert_eq!(exit_code, 1);
-        assert_eq!(actions.into_inner(), ["stop", "dialog"]);
+        assert_eq!(actions.into_inner(), expected);
     }
 }
 
@@ -318,41 +332,193 @@ fn successful_startup_does_not_repeat_cleanup_or_show_a_dialog() {
 }
 
 #[test]
-fn runtime_failures_stop_and_show_a_sanitized_dialog() {
-    use std::cell::RefCell;
-
-    use crate::{StartupFailure, StartupIssue, finish_startup};
-
-    let actions = RefCell::new(Vec::new());
-    let exit_code = finish_startup(
-        Err(StartupFailure::Runtime(2)),
-        || actions.borrow_mut().push("stop"),
-        |issue| {
-            assert_eq!(issue, StartupIssue::RuntimeExited);
-            assert!(issue.message().contains("background service stopped"));
-            actions.borrow_mut().push("dialog");
-        },
-    );
-
-    assert_eq!(exit_code, crate::RUNTIME_EXIT_CODE);
-    assert_eq!(actions.into_inner(), ["stop", "dialog"]);
-}
-
-#[test]
 fn stopped_adapter_rejects_late_startup() {
-    let adapter = crate::adapter::DesktopAdapter::default();
+    let adapter = DesktopAdapter::default();
     adapter.stop();
     assert!(adapter.is_stopped());
 
-    let error = adapter
-        .start(
-            std::path::Path::new("."),
-            std::path::Path::new("."),
-            None,
-            crate::proxy::tests::FakeNative::none(),
-            || {},
-        )
-        .err()
-        .expect("stopped adapter must reject start");
+    let root = temp_dir("stopped");
+    let data = root.join("data");
+    let error = adapter.open(&data, FakeNative::none()).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::Interrupted);
+    assert!(!data.exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn a_restart_changes_the_server_and_not_the_window() {
+    let app = tauri::test::mock_app();
+    app.manage(Arc::new(PageEvents::default()));
+    app.manage(Arc::new(DesktopAdapter::default()));
+    let data = temp_dir("restart");
+    let adapter = app.state::<Arc<DesktopAdapter>>();
+    adapter.open(&data, FakeNative::none()).unwrap();
+    let first = adapter.binding().unwrap();
+
+    let report = crate::follow_server(app.handle().clone(), Instant::now());
+    let ready = || {
+        let (port, _) = block_on(fake_server(|_| StatusCode::OK));
+        ServerEvent::Ready {
+            port,
+            channel: Zeroizing::new("ab".repeat(32)),
+        }
+    };
+    let status = || {
+        let authority = &first.origin.as_url()[Position::BeforeHost..Position::AfterPort];
+        let proof = format!("Cookie: {}\r\n", first.proof.stripped());
+        let answer = block_on(send(authority, "GET", "/api/build", &proof, ""));
+        answer.split(' ').nth(1).unwrap().to_owned()
+    };
+    assert_eq!(status(), "503");
+    assert!(app.get_webview_window(MAIN).is_none());
+    report(ready());
+    assert_eq!(status(), "200");
+
+    let window = app.get_webview_window(MAIN).unwrap();
+    let run = first.origin.as_url().join("/runs/3f").unwrap();
+    window.navigate(run.clone()).unwrap();
+    report(ServerEvent::Restarting);
+    assert_eq!(status(), "503");
+    report(ready());
+    assert_eq!(status(), "200");
+
+    assert_eq!(window.url().unwrap(), run);
+    assert_eq!(app.webview_windows().len(), 1);
+    let second = adapter.binding().unwrap();
+    assert_eq!(second.origin, first.origin);
+    assert_eq!(second.proof, first.proof);
+    adapter.stop();
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn an_app_that_exits_opens_nothing_any_more() {
+    let app = tauri::test::mock_app();
+    let adapter = Arc::new(DesktopAdapter::default());
+    adapter.stop();
+    app.manage(adapter);
+    let report = crate::follow_server(app.handle().clone(), Instant::now());
+    // Either would panic here, because this app has no portal and no dialogs.
+    report(ServerEvent::Ready {
+        port: 43123,
+        channel: Zeroizing::new("ab".repeat(32)),
+    });
+    report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
+    assert!(app.webview_windows().is_empty());
+}
+
+#[test]
+fn neither_enter_nor_escape_quits_an_app_that_gave_up() {
+    let MessageDialogButtons::YesNoCancelCustom(enter, _, escape) = choices() else {
+        panic!("the question has three answers");
+    };
+    let label = |label: &str| MessageDialogResult::Custom(label.into());
+    for (answer, choice) in [
+        (label(&enter), Choice::ShowLogs),
+        (label(&escape), Choice::TryAgain),
+        (MessageDialogResult::Cancel, Choice::TryAgain),
+        (label("Try again"), Choice::TryAgain),
+        (label("Show logs"), Choice::ShowLogs),
+        (label("Quit"), Choice::Quit),
+    ] {
+        assert_eq!(chosen(&answer), choice, "{answer:?}");
+    }
+}
+
+#[test]
+fn the_log_has_our_details_and_only_the_warnings_of_others() {
+    let app = tauri::test::mock_app();
+    let folder = log_folder(&temp_dir("log"));
+    let (_, _, logger) = logger(app.handle(), &folder).unwrap();
+    for (target, level, message) in [
+        ("software_factory::server", Level::Info, "ours"),
+        ("factory_desktop_supervisor", Level::Info, "ours too"),
+        ("software_factory", Level::Debug, "too much"),
+        ("tao::window", Level::Info, "theirs"),
+        ("tauri", Level::Warn, "their warning"),
+    ] {
+        logger.log(
+            &Record::builder()
+                .target(target)
+                .level(level)
+                .args(format_args!("{message}"))
+                .build(),
+        );
+    }
+    drop(logger);
+
+    let text = std::fs::read_to_string(folder.join("desktop.log")).unwrap();
+    let messages: Vec<_> = text
+        .lines()
+        .map(|line| line.rsplit_once("] ").unwrap().1)
+        .collect();
+    assert_eq!(messages, ["ours", "ours too", "their warning"]);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+    }
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn old_logs_go_and_the_servers_record_stays() {
+    let app = tauri::test::mock_app();
+    let folder = log_folder(&temp_dir("old-logs"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let old = |day: u8| format!("desktop_2026-01-0{day}_08-00-00.log");
+    for name in [old(1), old(2), old(3), old(4), "otel.ndjson".into()] {
+        std::fs::write(folder.join(name), "").unwrap();
+    }
+    drop(logger(app.handle(), &folder).unwrap());
+
+    let mut left: Vec<_> = std::fs::read_dir(&folder)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(
+        left,
+        ["desktop.log", &old(2), &old(3), &old(4), "otel.ndjson"]
+    );
+    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_log_that_cannot_be_written_only_means_no_log() {
+    let app = tauri::test::mock_app();
+    for (in_the_way, is_folder) in [("telemetry", false), ("telemetry/desktop.log", true)] {
+        let data = temp_dir("no-log");
+        let path = data.join(in_the_way);
+        if is_folder {
+            std::fs::create_dir_all(path).unwrap();
+        } else {
+            std::fs::write(path, "").unwrap();
+        }
+        let mut terminal = Vec::new();
+        open_log(app.handle(), &data, &mut terminal);
+        let said = String::from_utf8(terminal).unwrap();
+        assert!(
+            said.starts_with("Software Factory can't write its log: "),
+            "{said}"
+        );
+        std::fs::remove_dir_all(data).unwrap();
+    }
+}
+
+#[test]
+fn a_log_that_breaks_later_does_not_stop_the_app() {
+    struct Broken;
+    impl Log for Broken {
+        fn enabled(&self, _: &Metadata) -> bool {
+            true
+        }
+        fn log(&self, _: &Record) {
+            panic!("the disk is full and the terminal is gone");
+        }
+        fn flush(&self) {}
+    }
+
+    Forgiving(Box::new(Broken)).log(&Record::builder().build());
 }

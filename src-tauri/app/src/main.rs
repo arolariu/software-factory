@@ -10,150 +10,42 @@ compile_error!(
 
 pub mod adapter;
 mod external;
+mod issue;
 mod native;
 mod page;
 mod proxy;
+mod server;
 mod storage;
 mod window;
 
 use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
-    thread,
+    error::Error,
+    io,
+    panic::{AssertUnwindSafe, catch_unwind},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Instant,
 };
 
+use log::{LevelFilter, Log, Metadata, Record};
+use tauri::{AppHandle, Manager as _, RunEvent, Runtime, plugin::TauriPlugin};
+use tauri_plugin_dialog::{
+    DialogExt as _, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
+};
+use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
+use tauri_plugin_window_state::StateFlags;
+
+use adapter::DesktopAdapter;
+use issue::{StartupFailure, StartupIssue};
+use server::{RestartPolicy, ServerEvent, ServerKeeper};
+
 const STARTUP_EXIT_CODE: i32 = 1;
-const RUNTIME_EXIT_CODE: i32 = 2;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum StartupIssue {
-    AlreadyRunning,
-    DataDirectory,
-    Owner,
-    Vault,
-    UpgradeBlocked,
-    CredentialCleanup,
-    Runtime,
-    RuntimeExited,
-    Unknown,
-}
-
-impl StartupIssue {
-    fn from_error(error: &(dyn std::error::Error + 'static)) -> Self {
-        let mut error = Some(error);
-        while let Some(current) = error {
-            let text = current.to_string();
-            let kind = current
-                .downcast_ref::<std::io::Error>()
-                .map(std::io::Error::kind);
-            if text.contains("Another Factory process owns this data directory") {
-                return Self::AlreadyRunning;
-            }
-            if text.contains("Desktop instance lock") {
-                return if kind == Some(std::io::ErrorKind::WouldBlock) {
-                    Self::AlreadyRunning
-                } else {
-                    Self::DataDirectory
-                };
-            }
-            if text.contains("Desktop data directory")
-                || text.contains("data directory is not writable")
-            {
-                return Self::DataDirectory;
-            }
-            if text.contains("GitHub App does not match the Factory owner") {
-                return Self::Owner;
-            }
-            if text.contains("Database upgrade blocked") {
-                return Self::UpgradeBlocked;
-            }
-            if text.contains("Credential cleanup failed") {
-                return Self::CredentialCleanup;
-            }
-            if text.contains("Desktop vault key")
-                || text.contains("credential vault")
-                || text.contains("native credential vault")
-            {
-                return Self::Vault;
-            }
-            if text.contains("Desktop runtime paths")
-                || text.contains("Desktop sidecar launch")
-                || text.contains("Packaged portal files")
-                || text.contains("Invalid desktop readiness")
-            {
-                return Self::Runtime;
-            }
-            if kind == Some(std::io::ErrorKind::PermissionDenied) {
-                return Self::DataDirectory;
-            }
-            error = current.source();
-        }
-        Self::Unknown
-    }
-
-    fn message(self) -> &'static str {
-        match self {
-            Self::AlreadyRunning => {
-                "Another Software Factory instance is already using its data directory. Close that instance and try again."
-            }
-            Self::DataDirectory => {
-                "Software Factory cannot access its data directory. Check that the folder is writable and that the operating system allows the app to use it."
-            }
-            Self::Owner => {
-                "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again."
-            }
-            Self::Vault => {
-                "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
-            }
-            Self::UpgradeBlocked => {
-                "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry. If the previous version no longer starts, first restore both databases from the newest backups/pre-migration-vN-... folder, where N is that version's schema number."
-            }
-            Self::CredentialCleanup => {
-                "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
-            }
-            Self::Runtime => {
-                "The Software Factory installation is incomplete. Repair or reinstall the application, then try again."
-            }
-            Self::RuntimeExited => {
-                "The Software Factory background service stopped unexpectedly. Restart the application to continue."
-            }
-            Self::Unknown => {
-                "Software Factory could not start. Verify the installation and data directory, then try again."
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum StartupFailure {
-    Builder,
-    Setup(StartupIssue),
-    Run(i32),
-    Runtime(i32),
-}
-
-impl std::fmt::Display for StartupFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Builder => formatter.write_str("the desktop application could not be built"),
-            Self::Setup(issue) => {
-                write!(formatter, "desktop startup failed: {}", issue.message())
-            }
-            Self::Run(code) => {
-                write!(formatter, "the desktop application exited with code {code}")
-            }
-            Self::Runtime(code) => {
-                write!(
-                    formatter,
-                    "the desktop runtime exited unexpectedly with code {code}"
-                )
-            }
-        }
-    }
-}
 
 fn main() {
-    let adapter = Arc::new(adapter::DesktopAdapter::default());
+    let adapter = Arc::new(DesktopAdapter::default());
     let exit_code = finish_startup(
         run(Arc::clone(&adapter)),
         || adapter.stop(),
@@ -169,31 +61,22 @@ fn finish_startup(
     stop: impl FnOnce(),
     show_error: impl FnOnce(StartupIssue),
 ) -> i32 {
-    match result {
-        Ok(()) => 0,
-        Err(failure) => {
-            let (exit_code, issue) = match failure {
-                StartupFailure::Setup(issue) => (STARTUP_EXIT_CODE, issue),
-                StartupFailure::Runtime(_) => (RUNTIME_EXIT_CODE, StartupIssue::RuntimeExited),
-                StartupFailure::Builder | StartupFailure::Run(_) => {
-                    (STARTUP_EXIT_CODE, StartupIssue::Unknown)
-                }
-            };
-            stop();
-            eprintln!("Software Factory stopped: {failure}");
-            show_error(issue);
-            exit_code
-        }
+    let Err(failure) = result else {
+        return 0;
+    };
+    stop();
+    eprintln!("Software Factory stopped: {failure}");
+    // Once the app runs, it shows its errors itself.
+    if failure == StartupFailure::Builder {
+        show_error(StartupIssue::Unknown);
     }
+    STARTUP_EXIT_CODE
 }
 
-fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
-    use tauri::{Manager as _, RunEvent};
-    use tauri_plugin_window_state::StateFlags;
-
-    let setup_failure = Arc::new(Mutex::new(None));
-    let setup_failure_for_hook = Arc::clone(&setup_failure);
-    let builder = tauri::Builder::default()
+fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
+    let launched = Instant::now();
+    let failure = Arc::new(OnceLock::new());
+    let app = tauri::Builder::default()
         // Keep this first: a second copy has to end before it touches anything.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             window::bring_forward(app);
@@ -212,80 +95,18 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
                 .build(),
         )
         .manage(adapter)
-        .manage(Arc::new(page::PageEvents::default()));
-
-    let app = builder
+        .manage(Arc::new(page::PageEvents::default()))
+        .manage(Arc::clone(&failure))
         .setup(move |app| {
-            let paths = (|| -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
-                Ok((
-                    app.path().resource_dir()?.join("runtime"),
-                    app.path().app_local_data_dir()?,
-                ))
-            })();
-            let (stage_dir, data_dir) = match paths {
-                Ok(paths) => paths,
-                Err(error) => {
-                    record_setup_failure(app.handle(), &setup_failure_for_hook, error.as_ref());
-                    return Ok(());
-                }
-            };
-            let handle = app.handle().clone();
-            let failure_slot = Arc::clone(&setup_failure_for_hook);
-            let spawn_result = thread::Builder::new()
-                .name("factory-desktop-startup".into())
-                .spawn(move || {
-                    let github_client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
-                    let exit_handle = handle.clone();
-                    let adapter = handle.state::<Arc<adapter::DesktopAdapter>>();
-                    match adapter.start(
-                        &stage_dir,
-                        &data_dir,
-                        github_client_id.as_deref(),
-                        Arc::new(native::AppNative::new(handle.clone())),
-                        move || {
-                            exit_handle.exit(RUNTIME_EXIT_CODE);
-                        },
-                    ) {
-                        Ok(binding) => {
-                            let window_handle = handle.clone();
-                            let window_failure = Arc::clone(&failure_slot);
-                            if handle
-                                .run_on_main_thread(move || {
-                                    if window_handle
-                                        .state::<Arc<adapter::DesktopAdapter>>()
-                                        .is_stopped()
-                                    {
-                                        return;
-                                    }
-                                    if let Err(error) = window::open_window(&window_handle, binding)
-                                    {
-                                        record_setup_failure(
-                                            &window_handle,
-                                            &window_failure,
-                                            error.as_ref(),
-                                        );
-                                    }
-                                })
-                                .is_err()
-                            {
-                                adapter.stop();
-                            }
-                        }
-                        Err(error) => {
-                            if !adapter.is_stopped() {
-                                record_setup_failure(&handle, &failure_slot, &error);
-                            }
-                        }
-                    }
-                });
-            if let Err(error) = spawn_result {
-                record_setup_failure(app.handle(), &setup_failure_for_hook, &error);
+            // Returning the error would end the app without a word.
+            if let Err(error) = set_up(app.handle(), launched) {
+                fail(app.handle(), StartupIssue::from_error(error.as_ref()));
             }
             Ok(())
         })
         .build(tauri::generate_context!())
         .map_err(|_| StartupFailure::Builder)?;
-    let exit_code = app.run_return(move |app, event| {
+    let exit_code = app.run_return(|app, event| {
         let stop = match event {
             RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
             RunEvent::WindowEvent {
@@ -296,39 +117,237 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
             _ => false,
         };
         if stop {
-            app.state::<Arc<adapter::DesktopAdapter>>().stop();
+            app.state::<Arc<DesktopAdapter>>().stop();
+            if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
+                server.stop();
+            }
         }
     });
-    if let Some(issue) = setup_failure.lock().ok().and_then(|failure| *failure) {
-        Err(StartupFailure::Setup(issue))
+    if let Some(issue) = failure.get() {
+        Err(StartupFailure::Setup(*issue))
     } else if exit_code == 0 {
         Ok(())
-    } else if exit_code == RUNTIME_EXIT_CODE {
-        Err(StartupFailure::Runtime(exit_code))
     } else {
         Err(StartupFailure::Run(exit_code))
     }
 }
 
-fn record_setup_failure<R: tauri::Runtime>(
-    handle: &tauri::AppHandle<R>,
-    slot: &Mutex<Option<StartupIssue>>,
-    error: &(dyn std::error::Error + 'static),
-) {
-    use tauri::Manager as _;
-
-    let issue = StartupIssue::from_error(error);
-    eprintln!(
-        "Software Factory desktop startup failed: {}",
-        issue.message()
-    );
-    handle.state::<Arc<adapter::DesktopAdapter>>().stop();
-    if let Ok(mut failure) = slot.lock() {
-        *failure = Some(issue);
-    }
-    handle.exit(STARTUP_EXIT_CODE);
+/// Opens the log and the portal's address, then starts the server. The window opens once there's a
+/// portal to show.
+fn set_up(app: &AppHandle, launched: Instant) -> Result<(), Box<dyn Error>> {
+    let stage = app.path().resource_dir()?.join("runtime");
+    let data = app.path().app_local_data_dir()?;
+    open_log(app, &data, &mut io::stderr());
+    let native = native::AppNative::new(app.clone());
+    app.state::<Arc<DesktopAdapter>>()
+        .open(&data, Arc::new(native))?;
+    let client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
+    let server = ServerKeeper::spawn(
+        server::packaged_server(stage, data, client_id),
+        RestartPolicy::default(),
+        follow_server(app.clone(), launched),
+    )?;
+    app.manage(Arc::new(server));
+    Ok(())
 }
 
+/// Connects the portal to whichever server runs. This is called on the server's thread, so nothing
+/// here may wait for the owner or the window.
+fn follow_server<R: Runtime>(
+    app: AppHandle<R>,
+    launched: Instant,
+) -> impl Fn(ServerEvent) + Send + 'static {
+    move |event| {
+        let adapter = app.state::<Arc<DesktopAdapter>>();
+        match event {
+            ServerEvent::Ready { port, channel } => {
+                adapter.attach(port, channel);
+                let handle = app.clone();
+                let _ = app.run_on_main_thread(move || open_portal(&handle, launched));
+            }
+            ServerEvent::Restarting => adapter.detach(),
+            ServerEvent::Failed(issue) => fail(&app, issue),
+            ServerEvent::GaveUp(issue) => {
+                adapter.detach();
+                ask_what_next(&app, issue);
+            }
+        }
+    }
+}
+
+/// Opens the portal's window. After a restart it's still there, and the page finds the new server by
+/// itself.
+fn open_portal<R: Runtime>(app: &AppHandle<R>, launched: Instant) {
+    let adapter = app.state::<Arc<DesktopAdapter>>();
+    if adapter.is_stopped() || app.get_webview_window(window::MAIN).is_some() {
+        return;
+    }
+    let opened = adapter
+        .binding()
+        .map_err(Into::into)
+        .and_then(|binding| window::open_window(app, binding));
+    match opened {
+        Ok(()) => log::info!(
+            "The window opened {:.1?} after the app started.",
+            launched.elapsed()
+        ),
+        Err(error) => fail(app, StartupIssue::from_error(error.as_ref())),
+    }
+}
+
+/// Tells the owner why the app can't start, then ends it.
+fn fail<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
+    log::error!("The app can't start: {issue:?}.");
+    let told = app.state::<Arc<OnceLock<StartupIssue>>>();
+    if told.set(issue).is_err() {
+        // The owner is still reading about the first issue.
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(issue.message())
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(STARTUP_EXIT_CODE));
+}
+
+const SHOW_LOGS: &str = "Show logs";
+const QUIT: &str = "Quit";
+const TRY_AGAIN: &str = "Try again";
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Choice {
+    TryAgain,
+    ShowLogs,
+    Quit,
+}
+
+/// Asks what to do with a server that keeps stopping. The page stays open behind the question.
+fn ask_what_next<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+
+    let handle = app.clone();
+    // Any other thread would have to wait for the window here.
+    let _ = app.run_on_main_thread(move || {
+        if handle.state::<Arc<DesktopAdapter>>().is_stopped()
+            || ASKING.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        let mut question = handle
+            .dialog()
+            .message(issue.message())
+            .kind(MessageDialogKind::Error)
+            .buttons(choices());
+        if let Some(window) = handle.get_webview_window(window::MAIN) {
+            question = question.parent(&window);
+        }
+        question.show_with_result(move |answer| {
+            ASKING.store(false, Ordering::Relaxed);
+            match chosen(&answer) {
+                Choice::TryAgain => handle.state::<Arc<ServerKeeper>>().retry(),
+                Choice::ShowLogs => {
+                    show_logs(&handle);
+                    ask_what_next(&handle, issue);
+                }
+                Choice::Quit => handle.exit(0),
+            }
+        });
+    });
+}
+
+/// Enter presses the first button. Escape and closing count as the last one. The question can come up
+/// while the owner is typing, so neither of them quits.
+fn choices() -> MessageDialogButtons {
+    MessageDialogButtons::YesNoCancelCustom(SHOW_LOGS.into(), QUIT.into(), TRY_AGAIN.into())
+}
+
+fn chosen(answer: &MessageDialogResult) -> Choice {
+    match answer {
+        MessageDialogResult::Custom(label) if label == SHOW_LOGS => Choice::ShowLogs,
+        MessageDialogResult::Custom(label) if label == QUIT => Choice::Quit,
+        _ => Choice::TryAgain,
+    }
+}
+
+/// Where the app and its server say what went wrong, in `desktop.log` and `otel.ndjson`.
+fn log_folder(data: &Path) -> PathBuf {
+    data.join("telemetry")
+}
+
+/// Opens that folder. If it can't, it stays quiet, because the owner is already reading an error.
+fn show_logs<R: Runtime>(app: &AppHandle<R>) {
+    if let Ok(data) = app.path().app_local_data_dir() {
+        let folder = log_folder(&data);
+        let _ = adapter::create_data_directory(&folder);
+        let _ = tauri_plugin_opener::open_path(folder, None::<&str>);
+    }
+}
+
+/// Starts the app's log. If it can't be written, the terminal gets the reason and the app runs
+/// without one.
+fn open_log<R: Runtime>(app: &AppHandle<R>, data: &Path, terminal: &mut impl io::Write) {
+    let opened = logger(app, &log_folder(data)).and_then(|(plugin, level, logger)| {
+        app.plugin(plugin)?;
+        tauri_plugin_log::attach_logger(level, Box::new(Forgiving(logger)))?;
+        Ok(())
+    });
+    if let Err(error) = opened {
+        let _ = writeln!(terminal, "Software Factory can't write its log: {error}");
+    }
+}
+
+type Logger<R> = (TauriPlugin<R>, LevelFilter, Box<dyn Log>);
+
+/// The log holds issues, exit codes, times and counts. Never add a title, a token, or a path or
+/// address from the owner's work.
+fn logger<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> Result<Logger<R>, Box<dyn Error>> {
+    // The plugin would create a folder that others can read.
+    adapter::create_data_directory(folder)?;
+    let target = Target::new(TargetKind::Folder {
+        path: folder.into(),
+        file_name: Some("desktop".into()),
+    });
+    let mut builder = tauri_plugin_log::Builder::new()
+        .targets([target])
+        .max_file_size(2_000_000)
+        .rotation_strategy(RotationStrategy::KeepSome(3))
+        .level(LevelFilter::Warn);
+    for ours in [
+        env!("CARGO_CRATE_NAME"),
+        "factory_desktop_protocol",
+        "factory_desktop_supervisor",
+        "factory_desktop_vault_key",
+    ] {
+        builder = builder.level_for(ours, LevelFilter::Info);
+    }
+    Ok(builder.split(app)?)
+}
+
+/// Loses a line that can't be written. The plugin's own logger then turns to the terminal, and panics
+/// if that's gone too.
+struct Forgiving(Box<dyn Log>);
+
+impl Log for Forgiving {
+    fn enabled(&self, metadata: &Metadata) -> bool {
+        self.0.enabled(metadata)
+    }
+
+    fn log(&self, record: &Record) {
+        let _ = catch_unwind(AssertUnwindSafe(|| self.0.log(record)));
+    }
+
+    fn flush(&self) {
+        self.0.flush();
+    }
+}
+
+/// Says that the app couldn't be built. Without a running app, `rfd` would wait for GTK forever.
+#[cfg(target_os = "linux")]
+fn show_startup_error(issue: StartupIssue) {
+    eprintln!("{}", issue.message());
+}
+
+#[cfg(not(target_os = "linux"))]
 fn show_startup_error(issue: StartupIssue) {
     let _ = rfd::MessageDialog::new()
         .set_title("Software Factory")

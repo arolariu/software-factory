@@ -2,13 +2,14 @@ use std::{
     fmt::Write as _,
     fs, io,
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard},
 };
 
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use url::Url;
+use zeroize::Zeroizing;
 
 use crate::{native::Native, proxy::NativeProxy, storage::DesktopStorage};
 
@@ -68,15 +69,15 @@ pub struct WindowBinding {
     pub init_script: String,
 }
 
-struct DesktopSession {
-    sidecar: factory_desktop_supervisor::Sidecar,
+/// The portal as the window sees it. It stays the same while servers come and go behind it.
+struct Portal {
+    storage: Arc<DesktopStorage>,
     proxy: NativeProxy,
 }
 
 enum LifecycleState {
     Idle,
-    Starting,
-    Running(Box<DesktopSession>),
+    Open(Box<Portal>),
     Stopped,
 }
 
@@ -93,112 +94,92 @@ impl Default for DesktopAdapter {
 }
 
 impl DesktopAdapter {
-    pub fn start(
-        &self,
-        stage_dir: &Path,
-        data_dir: &Path,
-        github_client_id: Option<&str>,
-        native: Arc<dyn Native>,
-        on_exit: impl FnOnce() + Send + 'static,
-    ) -> io::Result<WindowBinding> {
-        {
-            let mut state = self
-                .state
-                .lock()
-                .map_err(|_| io::Error::other("Desktop lifecycle state is unavailable."))?;
-            match *state {
-                LifecycleState::Idle => *state = LifecycleState::Starting,
-                LifecycleState::Stopped => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "Desktop startup was cancelled.",
-                    ));
-                }
-                LifecycleState::Starting | LifecycleState::Running(_) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::AlreadyExists,
-                        "Software Factory is already running.",
-                    ));
-                }
+    /// Prepares the data folder and takes the portal's address. Nothing answers there until a server
+    /// is attached.
+    pub fn open(&self, data_dir: &Path, native: Arc<dyn Native>) -> io::Result<()> {
+        let mut state = self.state()?;
+        match *state {
+            LifecycleState::Idle => {}
+            LifecycleState::Open(_) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::AlreadyExists,
+                    "Software Factory is already running.",
+                ));
+            }
+            LifecycleState::Stopped => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Desktop startup was cancelled.",
+                ));
             }
         }
+        create_data_directory(data_dir)?;
+        let storage = Arc::new(DesktopStorage::open(data_dir)?);
+        let proxy =
+            tauri::async_runtime::block_on(NativeProxy::start(Some(Arc::clone(&storage)), native))?;
+        *state = LifecycleState::Open(Box::new(Portal { storage, proxy }));
+        Ok(())
+    }
 
-        let result = (|| -> io::Result<(DesktopSession, WindowBinding)> {
-            create_data_directory(data_dir)?;
-            let storage = Arc::new(DesktopStorage::open(data_dir)?);
-            let proxy = tauri::async_runtime::block_on(NativeProxy::start(
-                Some(Arc::clone(&storage)),
-                native,
-            ))?;
-            let sidecar = factory_desktop_supervisor::Sidecar::start_with_exit_handler(
-                stage_dir,
-                data_dir,
-                github_client_id,
-                on_exit,
-            )?;
-            proxy.attach(sidecar.port(), sidecar.channel_token());
-            let origin = DesktopOrigin::loopback(proxy.port())?;
-            let proof = proxy.proof_cookie();
-            let launch_nonce = random_nonce()?;
-            let init_script = storage.init_script(
-                origin.as_url().as_str().trim_end_matches('/'),
-                &launch_nonce,
-            )?;
-            Ok((
-                DesktopSession { sidecar, proxy },
-                WindowBinding {
-                    origin,
-                    proof,
-                    init_script,
-                },
-            ))
-        })();
+    /// What a window needs to show the portal.
+    pub fn binding(&self) -> io::Result<WindowBinding> {
+        let state = self.state()?;
+        let LifecycleState::Open(portal) = &*state else {
+            return Err(io::Error::new(
+                io::ErrorKind::NotConnected,
+                "The desktop portal is not open.",
+            ));
+        };
+        let origin = DesktopOrigin::loopback(portal.proxy.port())?;
+        let init_script = portal.storage.init_script(
+            origin.as_url().as_str().trim_end_matches('/'),
+            &random_nonce()?,
+        )?;
+        Ok(WindowBinding {
+            origin,
+            proof: portal.proxy.proof_cookie(),
+            init_script,
+        })
+    }
 
-        match result {
-            Ok((mut session, binding)) => {
-                let mut state = self
-                    .state
-                    .lock()
-                    .map_err(|_| io::Error::other("Desktop lifecycle state is unavailable."))?;
-                if matches!(*state, LifecycleState::Stopped) {
-                    drop(state);
-                    tauri::async_runtime::block_on(session.proxy.stop());
-                    let _ = session.sidecar.stop();
-                    return Err(io::Error::new(
-                        io::ErrorKind::Interrupted,
-                        "Desktop startup was cancelled.",
-                    ));
-                }
-                *state = LifecycleState::Running(Box::new(session));
-                Ok(binding)
-            }
-            Err(error) => {
-                if let Ok(mut state) = self.state.lock()
-                    && matches!(*state, LifecycleState::Starting)
-                {
-                    *state = LifecycleState::Idle;
-                }
-                Err(error)
-            }
+    /// Sends the portal's requests to this server from now on.
+    pub fn attach(&self, port: u16, channel: Zeroizing<String>) {
+        if let Ok(state) = self.state()
+            && let LifecycleState::Open(portal) = &*state
+        {
+            portal.proxy.attach(port, channel);
+        }
+    }
+
+    /// Leaves the portal without a server until the next [`attach`](Self::attach).
+    pub fn detach(&self) {
+        if let Ok(state) = self.state()
+            && let LifecycleState::Open(portal) = &*state
+        {
+            portal.proxy.detach();
         }
     }
 
     pub fn stop(&self) {
-        let Ok(mut state) = self.state.lock() else {
+        let Ok(mut state) = self.state() else {
             return;
         };
         let previous = std::mem::replace(&mut *state, LifecycleState::Stopped);
         drop(state);
-        if let LifecycleState::Running(mut session) = previous {
-            tauri::async_runtime::block_on(session.proxy.stop());
-            let _ = session.sidecar.stop();
+        if let LifecycleState::Open(mut portal) = previous {
+            tauri::async_runtime::block_on(portal.proxy.stop());
         }
     }
 
     pub fn is_stopped(&self) -> bool {
+        self.state()
+            .is_ok_and(|state| matches!(*state, LifecycleState::Stopped))
+    }
+
+    fn state(&self) -> io::Result<MutexGuard<'_, LifecycleState>> {
         self.state
             .lock()
-            .is_ok_and(|state| matches!(*state, LifecycleState::Stopped))
+            .map_err(|_| io::Error::other("Desktop lifecycle state is unavailable."))
     }
 }
 

@@ -1,0 +1,767 @@
+//! Keeps the server running. It starts the server, starts it again when it stops, and gives up if it
+//! keeps stopping.
+
+use std::{
+    io,
+    path::PathBuf,
+    process::ExitStatus,
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use factory_desktop_supervisor::Sidecar;
+use zeroize::Zeroizing;
+
+use crate::issue::StartupIssue;
+
+/// Stopping a server by force takes about this long. The app is exiting then, and the system ends a
+/// server that's left.
+const STOP_LIMIT: Duration = Duration::from_secs(10);
+
+/// How often to start a server that keeps stopping, and how long to wait each time.
+pub struct RestartPolicy {
+    delays: [Duration; 3],
+    window: Duration,
+    stops: Vec<Instant>,
+}
+
+impl Default for RestartPolicy {
+    fn default() -> Self {
+        Self {
+            delays: [1, 5, 15].map(Duration::from_secs),
+            window: Duration::from_secs(5 * 60),
+            stops: Vec::new(),
+        }
+    }
+}
+
+impl RestartPolicy {
+    /// How long to wait before starting again. None: stop trying.
+    pub fn stopped(&mut self, now: Instant) -> Option<Duration> {
+        self.stops
+            .retain(|stop| now.duration_since(*stop) < self.window);
+        let delay = self.delays.get(self.stops.len()).copied();
+        self.stops.push(now);
+        delay
+    }
+
+    pub fn reset(&mut self) {
+        self.stops.clear();
+    }
+}
+
+pub enum ServerEvent {
+    /// The server answers on this port, to whoever has the channel's token.
+    Ready {
+        port: u16,
+        channel: Zeroizing<String>,
+    },
+    /// The first start failed. The next one waits for [`ServerKeeper::retry`].
+    Failed(StartupIssue),
+    /// The server stopped, or didn't start again. Another start follows by itself.
+    Restarting,
+    /// The server stopped too often. The next start waits for [`ServerKeeper::retry`].
+    GaveUp(StartupIssue),
+}
+
+/// A server that has started. Dropping it frees the data folder for the next one.
+pub trait RunningServer: Send {
+    fn port(&self) -> u16;
+    fn channel(&self) -> Zeroizing<String>;
+    /// Stops the server, unless it ended by itself, and says how it ended.
+    fn stop(&mut self) -> io::Result<ExitStatus>;
+}
+
+/// What a server tells its keeper.
+pub struct ServerSignals {
+    /// The server ended by itself.
+    pub on_exit: Box<dyn FnOnce() + Send>,
+}
+
+pub type StartServer = Box<dyn FnMut(ServerSignals) -> io::Result<Box<dyn RunningServer>> + Send>;
+
+/// The server that comes with the app. Both folders must come from the app, never from a web request.
+pub fn packaged_server(stage: PathBuf, data: PathBuf, client_id: Option<String>) -> StartServer {
+    Box::new(move |signals| {
+        let server =
+            Sidecar::start_with_exit_handler(&stage, &data, client_id.as_deref(), signals.on_exit)?;
+        Ok(Box::new(server))
+    })
+}
+
+impl RunningServer for Sidecar {
+    fn port(&self) -> u16 {
+        Sidecar::port(self)
+    }
+
+    fn channel(&self) -> Zeroizing<String> {
+        self.channel_token()
+    }
+
+    fn stop(&mut self) -> io::Result<ExitStatus> {
+        Sidecar::stop(self)
+    }
+}
+
+/// Leaves the server to one thread, which does every start and stop. So they never overlap, and each
+/// start finds the data folder free.
+pub struct ServerKeeper {
+    shared: Arc<Shared>,
+}
+
+impl ServerKeeper {
+    /// Starts the server. `report` runs on the server's thread, so it must never wait for the owner
+    /// or the window.
+    pub fn spawn(
+        start: StartServer,
+        policy: RestartPolicy,
+        report: impl Fn(ServerEvent) + Send + 'static,
+    ) -> io::Result<Self> {
+        let shared = Arc::new(Shared::default());
+        let done = Done(Arc::clone(&shared));
+        thread::Builder::new()
+            .name("factory-desktop-server".into())
+            .spawn(move || {
+                let done = done;
+                keep_running(start, policy, &done.0, report);
+            })?;
+        Ok(Self { shared })
+    }
+
+    /// Starts the server now, if it isn't running.
+    pub fn retry(&self) {
+        self.shared.change(|state| state.retry = true);
+    }
+
+    /// Returns once the server has stopped, or after 10 seconds. Nothing starts after this.
+    pub fn stop(&self) {
+        self.stop_within(STOP_LIMIT);
+    }
+
+    fn stop_within(&self, limit: Duration) {
+        let now = Instant::now();
+        // The app asks several times while it exits. All of them together wait only this long.
+        let stop_by = self
+            .shared
+            .change(|state| *state.stop_by.get_or_insert(now + limit));
+        let left = stop_by.saturating_duration_since(now);
+        if !self.shared.wait_up_to(left, |state| state.done) && !left.is_zero() {
+            log::warn!("The app exits before the server has stopped.");
+        }
+    }
+}
+
+impl Drop for ServerKeeper {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// What the server's thread and the rest of the app tell each other.
+#[derive(Default)]
+struct Shared {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct State {
+    /// The owner asked for another start.
+    retry: bool,
+    /// The app is exiting, and waits until then.
+    stop_by: Option<Instant>,
+    /// The thread has ended, and its server with it.
+    done: bool,
+}
+
+impl State {
+    fn is_stopping(&self) -> bool {
+        self.stop_by.is_some()
+    }
+}
+
+impl Shared {
+    fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
+        let result = change(&mut self.state());
+        self.changed.notify_all();
+        result
+    }
+
+    fn wait_until(&self, reached: impl Fn(&State) -> bool) {
+        let _state = self
+            .changed
+            .wait_while(self.state(), |state| !reached(state));
+    }
+
+    /// Whether it was reached in time.
+    fn wait_up_to(&self, limit: Duration, reached: impl Fn(&State) -> bool) -> bool {
+        let waited = self
+            .changed
+            .wait_timeout_while(self.state(), limit, |state| !reached(state));
+        let (state, _) = waited.unwrap_or_else(PoisonError::into_inner);
+        reached(&state)
+    }
+
+    fn is_stopping(&self) -> bool {
+        self.state().is_stopping()
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        // Nothing panics while it holds the lock.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Says that the thread has ended, even if it panicked.
+struct Done(Arc<Shared>);
+
+impl Drop for Done {
+    fn drop(&mut self) {
+        self.0.change(|state| state.done = true);
+    }
+}
+
+/// The server's thread. It ends when the app does.
+fn keep_running(
+    mut start: StartServer,
+    mut policy: RestartPolicy,
+    shared: &Arc<Shared>,
+    report: impl Fn(ServerEvent),
+) {
+    // Until the server has run once, waiting doesn't help. The owner has to see what's wrong.
+    let mut has_run = false;
+    while let Some(issue) = run_once(&mut start, shared, |ready| {
+        has_run = true;
+        report(ready);
+    }) {
+        // The owner can only answer what comes next. Anything asked before was about this start.
+        shared.change(|state| state.retry = false);
+        let delay = has_run.then(|| policy.stopped(Instant::now())).flatten();
+        if let Some(delay) = delay {
+            log::warn!("The server starts again in {delay:?}.");
+            report(ServerEvent::Restarting);
+            shared.wait_up_to(delay, |state| state.retry || state.is_stopping());
+            continue;
+        }
+        report(if has_run {
+            let issue = match issue {
+                // It ran before, so there's no point in checking the installation.
+                StartupIssue::Unknown => StartupIssue::RuntimeExited,
+                issue => issue,
+            };
+            log::error!("The server stopped too often. The app gave up: {issue:?}.");
+            ServerEvent::GaveUp(issue)
+        } else {
+            ServerEvent::Failed(issue)
+        });
+        shared.wait_until(|state| state.retry || state.is_stopping());
+        policy.reset();
+    }
+}
+
+/// Starts the server and stays with it to its end. Returns what went wrong, or None if the app is
+/// exiting.
+fn run_once(
+    start: &mut StartServer,
+    shared: &Arc<Shared>,
+    report: impl FnOnce(ServerEvent),
+) -> Option<StartupIssue> {
+    if shared.is_stopping() {
+        return None;
+    }
+    // Each start has a flag of its own, so the exit of an older server doesn't count.
+    let exited = Arc::new(AtomicBool::new(false));
+    let on_exit = {
+        let (shared, exited) = (Arc::clone(shared), Arc::clone(&exited));
+        move || shared.change(|_| exited.store(true, Ordering::Relaxed))
+    };
+    let began = Instant::now();
+    let started = start(ServerSignals {
+        on_exit: Box::new(on_exit),
+    });
+    let ready = Instant::now();
+    let took = ready - began;
+    let mut server = match started {
+        Ok(server) => server,
+        Err(error) => {
+            let (issue, kind) = (StartupIssue::from_error(&error), error.kind());
+            log::warn!("The server failed to start after {took:.1?}: {issue:?} ({kind:?}).");
+            return (!shared.is_stopping()).then_some(issue);
+        }
+    };
+    if !shared.is_stopping() {
+        log::info!("The server started in {took:.1?}.");
+        report(ServerEvent::Ready {
+            port: server.port(),
+            channel: server.channel(),
+        });
+        shared.wait_until(|state| exited.load(Ordering::Relaxed) || state.is_stopping());
+    }
+    let ran = ready.elapsed();
+    let end = match server.stop() {
+        Ok(status) => status.to_string(),
+        Err(error) => format!("no exit code, {:?}", error.kind()),
+    };
+    if shared.is_stopping() {
+        log::info!("The server stopped with the app ({end}).");
+        return None;
+    }
+    let issue = StartupIssue::RuntimeExited;
+    log::warn!("The server stopped by itself after {ran:.1?}: {issue:?} ({end}).");
+    Some(issue)
+}
+
+#[cfg(test)]
+mod tests {
+    #[cfg(unix)]
+    use std::os::unix::process::ExitStatusExt as _;
+    #[cfg(windows)]
+    use std::os::windows::process::ExitStatusExt as _;
+    use std::{
+        collections::VecDeque,
+        io::ErrorKind,
+        sync::{Barrier, Once, mpsc},
+        thread::ThreadId,
+    };
+
+    use Step::{Crashes, Fails, FailsWith, Hangs, Runs};
+
+    use super::*;
+
+    /// What the server does when it's started.
+    enum Step {
+        Runs,
+        /// Has already ended when the start returns.
+        Crashes,
+        Fails,
+        FailsWith(ErrorKind, &'static str),
+        /// Meets the test at the barrier twice, then takes the next step.
+        Hangs(Arc<Barrier>),
+    }
+
+    /// Stands in for the server. Each start takes the next step.
+    #[derive(Clone)]
+    struct Scripted(Arc<Mutex<Script>>);
+
+    struct Script {
+        steps: VecDeque<Step>,
+        /// How the server of each start says that it ended.
+        exits: Vec<Option<Box<dyn FnOnce() + Send>>>,
+        /// The data folder has one lock.
+        folder_is_locked: bool,
+        last_was_stopped: bool,
+        keeper: Option<ThreadId>,
+    }
+
+    impl Scripted {
+        fn new(steps: impl IntoIterator<Item = Step>) -> Self {
+            Self(Arc::new(Mutex::new(Script {
+                steps: steps.into_iter().collect(),
+                exits: Vec::new(),
+                folder_is_locked: false,
+                last_was_stopped: false,
+                keeper: None,
+            })))
+        }
+
+        fn keep(&self, policy: RestartPolicy) -> (ServerKeeper, Events) {
+            let (send, events) = mpsc::channel();
+            let server = self.clone();
+            let keeper = ServerKeeper::spawn(
+                Box::new(move |signals| server.start(signals)),
+                policy,
+                move |event| {
+                    let _ = send.send(event);
+                },
+            )
+            .unwrap();
+            (keeper, Events(events))
+        }
+
+        fn start(&self, signals: ServerSignals) -> io::Result<Box<dyn RunningServer>> {
+            let mut step = {
+                let mut script = self.script();
+                assert!(!script.folder_is_locked, "the old server is still there");
+                script.keeper = Some(thread::current().id());
+                script.exits.push(Some(signals.on_exit));
+                script.next_step()
+            };
+            while let Hangs(barrier) = step {
+                barrier.wait();
+                barrier.wait();
+                step = self.script().next_step();
+            }
+            match step {
+                Fails => return Err(io::Error::other("invented")),
+                FailsWith(kind, text) => return Err(io::Error::new(kind, text)),
+                Crashes => self.crash(),
+                Runs | Hangs(_) => {}
+            }
+            let mut script = self.script();
+            script.folder_is_locked = true;
+            script.last_was_stopped = false;
+            Ok(Box::new(ScriptedServer {
+                port: u16::try_from(script.exits.len()).unwrap(),
+                script: self.clone(),
+            }))
+        }
+
+        fn starts(&self) -> usize {
+            self.script().exits.len()
+        }
+
+        /// The newest server ends by itself.
+        fn crash(&self) {
+            self.report_exit_of(self.starts());
+        }
+
+        fn report_exit_of(&self, start: usize) {
+            let exit = self.script().exits[start - 1].take().unwrap();
+            exit();
+        }
+
+        fn last_was_stopped(&self) -> bool {
+            self.script().last_was_stopped
+        }
+
+        fn script(&self) -> MutexGuard<'_, Script> {
+            self.0.lock().unwrap()
+        }
+    }
+
+    impl Script {
+        fn next_step(&mut self) -> Step {
+            self.steps.pop_front().expect("one start too many")
+        }
+    }
+
+    struct ScriptedServer {
+        port: u16,
+        script: Scripted,
+    }
+
+    impl RunningServer for ScriptedServer {
+        fn port(&self) -> u16 {
+            self.port
+        }
+
+        fn channel(&self) -> Zeroizing<String> {
+            Zeroizing::new(format!("channel {}", self.port))
+        }
+
+        fn stop(&mut self) -> io::Result<ExitStatus> {
+            self.script.script().last_was_stopped = true;
+            // Exit code 3. Unix keeps it in the second byte.
+            Ok(ExitStatus::from_raw(if cfg!(windows) { 3 } else { 3 << 8 }))
+        }
+    }
+
+    impl Drop for ScriptedServer {
+        fn drop(&mut self) {
+            self.script.script().folder_is_locked = false;
+        }
+    }
+
+    /// What the keeper reported, in order.
+    struct Events(mpsc::Receiver<ServerEvent>);
+
+    impl Events {
+        fn receive(&self) -> ServerEvent {
+            self.0
+                .recv_timeout(Duration::from_secs(30))
+                .expect("nothing was reported")
+        }
+
+        fn next(&self) -> &'static str {
+            match self.receive() {
+                ServerEvent::Ready { .. } => "Ready",
+                ServerEvent::Failed(_) => "Failed",
+                ServerEvent::Restarting => "Restarting",
+                ServerEvent::GaveUp(_) => "GaveUp",
+            }
+        }
+
+        fn take(&self, count: usize) -> Vec<&'static str> {
+            (0..count).map(|_| self.next()).collect()
+        }
+
+        fn is_quiet_for(&self, time: Duration) -> bool {
+            matches!(
+                self.0.recv_timeout(time),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            )
+        }
+
+        /// Whether the keeper's thread ended without another word.
+        fn are_over(&self) -> bool {
+            matches!(
+                self.0.recv_timeout(Duration::from_secs(30)),
+                Err(mpsc::RecvTimeoutError::Disconnected)
+            )
+        }
+    }
+
+    impl RestartPolicy {
+        fn with_delays(delays: [Duration; 3]) -> Self {
+            Self {
+                delays,
+                ..Self::default()
+            }
+        }
+    }
+
+    fn quick() -> RestartPolicy {
+        RestartPolicy::with_delays([Duration::from_millis(1); 3])
+    }
+
+    /// Keeps what all tests log, with the thread it came from.
+    struct Recorder(Mutex<Vec<(ThreadId, String)>>);
+
+    static RECORDER: Recorder = Recorder(Mutex::new(Vec::new()));
+
+    impl log::Log for Recorder {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            let line = format!("{} {}", record.level(), record.args());
+            let entry = (thread::current().id(), line);
+            self.0.lock().unwrap().push(entry);
+        }
+
+        fn flush(&self) {}
+    }
+
+    impl Recorder {
+        fn start() {
+            static ONCE: Once = Once::new();
+            ONCE.call_once(|| {
+                log::set_logger(&RECORDER).unwrap();
+                log::set_max_level(log::LevelFilter::Info);
+            });
+        }
+
+        fn lines_of(server: &Scripted) -> Vec<String> {
+            let keeper = server.script().keeper.unwrap();
+            let entries = RECORDER.0.lock().unwrap();
+            entries
+                .iter()
+                .filter(|(thread, _)| *thread == keeper)
+                .map(|(_, line)| line.clone())
+                .collect()
+        }
+    }
+
+    #[test]
+    fn waits_longer_each_time_then_gives_up() {
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut policy = RestartPolicy::default();
+        assert_eq!(policy.stopped(at(0)), Some(Duration::from_secs(1)));
+        assert_eq!(policy.stopped(at(10)), Some(Duration::from_secs(5)));
+        assert_eq!(policy.stopped(at(20)), Some(Duration::from_secs(15)));
+        assert_eq!(policy.stopped(at(40)), None);
+        assert_eq!(policy.stopped(at(400)), Some(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn restarts_gives_up_and_tries_again_when_asked() {
+        let server = Scripted::new([Runs, Fails, Fails, Fails, Runs]);
+        let (keeper, events) =
+            server.keep(RestartPolicy::with_delays([Duration::from_millis(1); 3]));
+        assert_eq!(events.next(), "Ready");
+        server.crash();
+        assert_eq!(
+            events.take(4),
+            ["Restarting", "Restarting", "Restarting", "GaveUp"]
+        );
+        keeper.retry();
+        assert_eq!(events.next(), "Ready");
+        keeper.stop();
+        assert!(server.last_was_stopped());
+    }
+
+    #[test]
+    fn a_first_start_that_fails_waits_for_the_owner() {
+        let server = Scripted::new([Fails, Runs]);
+        let (keeper, events) = server.keep(RestartPolicy::default());
+        assert_eq!(events.next(), "Failed");
+        assert!(events.is_quiet_for(Duration::from_millis(50)));
+        keeper.retry();
+        assert_eq!(events.next(), "Ready");
+    }
+
+    #[test]
+    fn each_start_brings_its_own_port_and_channel() {
+        let server = Scripted::new([Runs, Runs]);
+        let (_keeper, events) = server.keep(quick());
+        for start in [1, 2] {
+            let ServerEvent::Ready { port, channel } = events.receive() else {
+                panic!("start {start} wasn't ready");
+            };
+            assert_eq!(
+                (port, channel.as_str()),
+                (start, &*format!("channel {start}"))
+            );
+            if start == 1 {
+                server.crash();
+                assert_eq!(events.next(), "Restarting");
+            }
+        }
+    }
+
+    #[test]
+    fn a_server_that_ends_right_away_is_noticed() {
+        let server = Scripted::new([Crashes, Runs]);
+        let (_keeper, events) = server.keep(quick());
+        assert_eq!(events.take(3), ["Ready", "Restarting", "Ready"]);
+    }
+
+    #[test]
+    fn the_exit_of_an_older_server_does_not_count() {
+        let server = Scripted::new([Fails, Runs, Runs]);
+        let (keeper, events) = server.keep(quick());
+        assert_eq!(events.next(), "Failed");
+        keeper.retry();
+        assert_eq!(events.next(), "Ready");
+        server.report_exit_of(1);
+        assert!(events.is_quiet_for(Duration::from_millis(50)));
+        server.crash();
+        assert_eq!(events.take(2), ["Restarting", "Ready"]);
+    }
+
+    #[test]
+    fn asking_again_gives_the_server_all_its_tries_back() {
+        let server = Scripted::new([Runs, Fails, Fails, Fails, Fails, Runs]);
+        let (keeper, events) = server.keep(quick());
+        assert_eq!(events.next(), "Ready");
+        server.crash();
+        assert_eq!(events.take(4).last(), Some(&"GaveUp"));
+        keeper.retry();
+        assert_eq!(events.take(2), ["Restarting", "Ready"]);
+    }
+
+    #[test]
+    fn asking_during_a_start_does_not_ask_for_another() {
+        let barrier = Arc::new(Barrier::new(2));
+        let server = Scripted::new([Hangs(Arc::clone(&barrier)), Fails]);
+        let (keeper, events) = server.keep(quick());
+        barrier.wait();
+        keeper.retry();
+        barrier.wait();
+        assert_eq!(events.next(), "Failed");
+        assert!(events.is_quiet_for(Duration::from_millis(50)));
+    }
+
+    #[test]
+    fn says_what_was_wrong_with_the_last_start() {
+        const LOCKED: Step = FailsWith(
+            ErrorKind::WouldBlock,
+            "Desktop instance lock failed: operation would block",
+        );
+        for (steps, issue) in [
+            ([Runs, Fails, Fails, LOCKED], StartupIssue::AlreadyRunning),
+            // It ran before, so there's nothing wrong with the installation.
+            ([Runs, LOCKED, Fails, Fails], StartupIssue::RuntimeExited),
+        ] {
+            let server = Scripted::new(steps);
+            let (_keeper, events) = server.keep(quick());
+            assert_eq!(events.next(), "Ready");
+            server.crash();
+            assert_eq!(events.take(3), ["Restarting"; 3]);
+            assert!(matches!(events.receive(), ServerEvent::GaveUp(found) if found == issue));
+        }
+        for (step, issue) in [
+            (LOCKED, StartupIssue::AlreadyRunning),
+            (Fails, StartupIssue::Unknown),
+        ] {
+            let (_keeper, events) = Scripted::new([step]).keep(quick());
+            assert!(matches!(events.receive(), ServerEvent::Failed(found) if found == issue));
+        }
+    }
+
+    #[test]
+    fn nothing_starts_after_stopping() {
+        let server = Scripted::new([Runs]);
+        let an_hour = Duration::from_secs(60 * 60);
+        let (keeper, events) = server.keep(RestartPolicy::with_delays([an_hour; 3]));
+        assert_eq!(events.next(), "Ready");
+        server.crash();
+        assert_eq!(events.next(), "Restarting");
+        let before = Instant::now();
+        keeper.stop();
+        assert!(before.elapsed() < STOP_LIMIT);
+        keeper.retry();
+        assert!(events.are_over());
+        assert_eq!(server.starts(), 1);
+    }
+
+    #[test]
+    fn stopping_does_not_wait_for_a_start_that_hangs() {
+        for (then, stops) in [(Runs, true), (Fails, false)] {
+            let barrier = Arc::new(Barrier::new(2));
+            let server = Scripted::new([Hangs(Arc::clone(&barrier)), then]);
+            let (keeper, events) = server.keep(quick());
+            barrier.wait();
+
+            keeper.stop_within(Duration::from_millis(1));
+            let before = Instant::now();
+            // The app stops its server in several places while it exits. They share one limit.
+            keeper.stop();
+            assert!(before.elapsed() < STOP_LIMIT);
+
+            // The start goes on for a while. Its server has to go too, and nobody hears of it.
+            barrier.wait();
+            assert!(events.are_over());
+            assert_eq!(server.last_was_stopped(), stops);
+            assert_eq!(server.starts(), 1);
+        }
+    }
+    #[test]
+    fn the_log_says_why_a_server_stopped_but_nothing_private() {
+        Recorder::start();
+        let server = Scripted::new([
+            Runs,
+            FailsWith(
+                ErrorKind::PermissionDenied,
+                r"Desktop vault key failed: C:\Users\owner\acme\web-portal",
+            ),
+            Fails,
+            Fails,
+        ]);
+        let (keeper, events) = server.keep(quick());
+        assert_eq!(events.next(), "Ready");
+        server.crash();
+        assert_eq!(events.take(4).last(), Some(&"GaveUp"));
+        keeper.stop();
+
+        let lines = Recorder::lines_of(&server);
+        let holds = |parts: &[&str]| {
+            lines
+                .iter()
+                .any(|line| parts.iter().all(|part| line.contains(part)))
+        };
+        assert!(holds(&["INFO", "started in"]), "{lines:#?}");
+        assert!(holds(&["WARN", "RuntimeExited", ": 3)"]), "{lines:#?}");
+        assert!(holds(&["WARN", "Vault", "PermissionDenied"]), "{lines:#?}");
+        assert!(holds(&["WARN", "again in 1ms"]), "{lines:#?}");
+        assert!(holds(&["ERROR", "gave up: RuntimeExited"]), "{lines:#?}");
+        assert!(!holds(&["acme"]) && !holds(&["channel"]), "{lines:#?}");
+    }
+
+    #[test]
+    fn an_incomplete_installation_is_named_before_anything_starts() {
+        let root = std::env::temp_dir();
+        let mut start = packaged_server(root.join("no-such-stage"), root, None);
+        let signals = ServerSignals {
+            on_exit: Box::new(|| panic!("nothing ran")),
+        };
+        let error = start(signals).err().unwrap();
+        assert_eq!(StartupIssue::from_error(&error), StartupIssue::Runtime);
+    }
+}

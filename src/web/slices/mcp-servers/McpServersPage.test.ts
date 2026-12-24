@@ -1280,6 +1280,8 @@ it.each([
   ['the factory can\'t be reached', () => {
     throw new TypeError('Failed to fetch');
   }, ['That action could not be completed. Check your session or try again.']],
+  ['the desktop app has no server', () => problem(503, 'TEMPORARILY_UNAVAILABLE'),
+    ['That action could not be completed. Check your session or try again.']],
 ])('explains a listing that failed because %s', async (_, reply, messages) => {
   serve({
     [`GET ${base}?archived=false`]: () => listing(sentry),

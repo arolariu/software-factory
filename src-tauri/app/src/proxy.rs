@@ -149,10 +149,6 @@ impl NativeProxy {
 
     /// Answers without a server until the next [`attach`](Self::attach). Requests that are under
     /// way end with the server's connections.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "nothing restarts the server yet")
-    )]
     pub fn detach(&self) {
         self.server.send_replace(None);
     }
