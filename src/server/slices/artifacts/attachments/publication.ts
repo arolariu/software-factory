@@ -1,7 +1,7 @@
 import { marked } from 'marked';
 import type { Requester } from '../../../../shared/core/types.js';
 import { ATTACHMENT_MAX_COUNT } from '../../../../shared/core/constants.js';
-import { walkTokens } from '../../../../shared/core/markdown.js';
+import { findImageDescriptions, walkTokens } from '../../../../shared/core/markdown.js';
 import { ATTACHMENT_DIRECTORY } from '../../../../shared/slices/artifacts/attachments.js';
 import { ARTIFACT_BRANCH_PREFIX, assertArtifactPath } from '../../../../shared/slices/artifacts/manifest.js';
 import { ApiFailure } from '../../../core/http/problems.js';
@@ -237,13 +237,7 @@ function validateBodyUrls(body: string, urls: Set<string>, target: { host: strin
   };
 
   const tokens = marked.lexer(body);
-  const imageDescriptions = new WeakSet<object>();
-  walkTokens(tokens, (token) => {
-    if (token.type === 'image' && !imageDescriptions.has(token)) {
-      walkTokens(token.tokens ?? [], (child) => { imageDescriptions.add(child); });
-    }
-  });
-
+  const imageDescriptions = findImageDescriptions(tokens);
   const found = new Set<string>();
   walkTokens(tokens, (token) => {
     if (token.type === 'image' || token.type === 'link' || token.type === 'def') {

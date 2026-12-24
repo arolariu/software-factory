@@ -387,7 +387,7 @@ function serializePlan(plan: Plan): RunBranchSnapshot['revisions'][number]['plan
       ...(piece.verification !== undefined && {
         verification: piece.verification.slice(0, 50).map((v) => clipUtf16(v, 2_000)),
       }),
-      dependsOn: [...piece.dependsOn.slice(0, 50)],
+      dependsOn: piece.dependsOn.slice(0, 50),
       ...(piece.visualEvidenceRequired !== undefined && {
         visualEvidenceRequired: piece.visualEvidenceRequired,
       }),
@@ -490,7 +490,7 @@ export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchS
         title: clipUtf16(piece.title, 120),
         scope: clipUtf16(piece.scope, 2_000),
         acceptanceChecks: piece.acceptanceChecks.slice(0, 50).map((c) => clipUtf16(c, 2_000)),
-        dependsOn: [...piece.dependsOn.slice(0, 20)],
+        dependsOn: piece.dependsOn.slice(0, 20),
         state: piece.state,
         blocker: piece.blocker,
         issueNumber: piece.issueNumber,

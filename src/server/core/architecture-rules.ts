@@ -12,7 +12,7 @@ type ArchitectureRuleId =
   | 'wrong-tier'
   | 'uses-test-code'
   | 'no-core-or-shell-to-slices-import'
-  | 'slice-uses-assembler'
+  | 'uses-assembler'
   | 'missing-fence'
   | 'invalid-fence'
   | 'private-file'
@@ -24,6 +24,7 @@ type ArchitectureRuleId =
   | 'unowned-table'
   | 'shared-table'
   | 'foreign-table'
+  | 'unknown-table'
   | 'unused-shared-read';
 
 /** One broken rule. */
@@ -40,7 +41,7 @@ interface ArchitectureViolation {
 interface ScanArchitectureOptions {
   /** Repository root, which contains `src/`. */
   readonly rootDir: string;
-  /** The most lines a file may have. A path ending in `/` covers a folder, and the longest match decides. */
+  /** The most lines a file may have, if it isn't 1,000. A path ending in `/` covers a folder, and the longest match decides. */
   readonly limits?: Readonly<Record<string, number>>;
   /** Without this, nothing about tables is checked. */
   readonly tables?: {
@@ -53,8 +54,8 @@ interface ScanArchitectureOptions {
 
 const MIGRATIONS = 'src/server/core/persistence/migrations.ts';
 
-/** What the SQL does, then the table. A table that the code fills in is a `?`. */
-const TABLE_USE = /\b(INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|(?:DROP|ALTER)\s+TABLE(?:\s+IF\s+EXISTS)?|FROM|JOIN)\s+(?:main\.)?["`[]?(\w+|\?)/g;
+/** What the SQL does, then the table. A `?` is what the code fills in. */
+const TABLE_USE = /\b(INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|(?:DROP|ALTER)\s+TABLE(?:\s+IF\s+EXISTS)?|(?<!\bDISTINCT\s+)FROM|JOIN)\s+(?:main\.)?["`[]?([\w?]+)/g;
 
 const DEFAULT_LIMITS: Readonly<Record<string, number>> = { 'src/': 1000 };
 
@@ -70,7 +71,7 @@ const SERVER_PUBLIC: readonly string[] = ['module', 'types'];
 
 /** Code that puts the app together. It may use files that slices don't offer to each other. */
 const ASSEMBLERS: Readonly<Record<string, RegExp>> = {
-  'server/composition': /^src\/server\/(?:main\.ts$|core\/composition\/)/,
+  'server/composition': /^src\/server\/(?:main\.ts$|core\/(?:app\.ts$|composition\/))/,
   'web/composition': /^src\/web\/(?:routes\/|shell\/AppShell\.(?:svelte|test\.ts)$)/,
 };
 
@@ -111,7 +112,7 @@ interface Area {
 interface UsedEntries {
   readonly offers: Set<Offer>;
   /** The tag of each area, with the tags of the areas that it uses. */
-  readonly areas: Map<string, Set<string>>;
+  readonly uses: Map<string, Set<string>>;
 }
 
 type Report = (rule: ArchitectureRuleId, file: string, message: string, lineCount?: number) => void;
@@ -150,7 +151,7 @@ export function scanArchitectureViolations({ rootDir, limits, tables }: ScanArch
 
 /** Checks the size of every file, and that none only passes code on. */
 function checkFiles(sources: ReadonlyMap<string, string>, given: ScanArchitectureOptions['limits'], report: Report): void {
-  const limits = Object.entries(given ?? DEFAULT_LIMITS).sort(([a], [b]) => b.length - a.length);
+  const limits = Object.entries({ ...DEFAULT_LIMITS, ...given }).sort(([a], [b]) => b.length - a.length);
   const unused = new Set(Object.keys(given ?? {}));
   for (const [file, text] of sources) {
     if (file.endsWith('/index.ts')) {
@@ -218,7 +219,7 @@ function toOffers(entry: NonNullable<Static<typeof FenceSchema>['exports']>[numb
 
 /** Checks every import, and returns what the imports need from the fences. */
 function checkImports(sources: ReadonlyMap<string, string>, areas: readonly Area[], report: Report): UsedEntries {
-  const used: UsedEntries = { offers: new Set(), areas: new Map(areas.map(({ tag }) => [tag, new Set()])) };
+  const used: UsedEntries = { offers: new Set(), uses: new Map(areas.map(({ tag }) => [tag, new Set()])) };
   const areaOf = (path: string) => areas.find(({ folder }) => path.startsWith(folder));
   for (const [file, text] of sources) {
     if (!/\.(?:ts|svelte)$/.test(file)) continue;
@@ -229,7 +230,7 @@ function checkImports(sources: ReadonlyMap<string, string>, areas: readonly Area
       const path = posix.join(posix.dirname(file), specifier);
       const target = sources.has(path) ? path : `${path.replace(/\.js$/, '')}.ts`;
       const to = areaOf(target);
-      if (reportForbidden(file, target, from, report) || !to) continue;
+      if (reportForbidden(file, target, report) || !to) continue;
       const module = target.slice(to.folder.length).replace(/\.ts$/, '');
       if (from || assembler) checkFences({ file, from, assembler, to, module }, used, report);
       else checkOutsider(file, typeOnly, to, module, report);
@@ -242,7 +243,7 @@ function checkImports(sources: ReadonlyMap<string, string>, areas: readonly Area
  * Reports an import that no fence can allow, and returns whether it did: an import of another tier, of code for tests,
  * or of the code that assembles the app.
  */
-function reportForbidden(file: string, target: string, slice: Area | undefined, report: Report): boolean {
+function reportForbidden(file: string, target: string, report: Report): boolean {
   const tier = tierOf(file);
   const targetTier = tierOf(target);
   // Tests may use any tier, except the portal's, because they run in a browser.
@@ -252,8 +253,8 @@ function reportForbidden(file: string, target: string, slice: Area | undefined, 
     report('wrong-tier', file, `${file} uses ${target}. ${advice}`);
   } else if (isTest(target) && !isTest(file)) {
     report('uses-test-code', file, `${file} uses ${target}, which is only for tests. Move what it needs out of there.`);
-  } else if (slice && assemblerOf(target) && !isTest(file)) {
-    report('slice-uses-assembler', file, `${file} uses ${target}, which assembles the app. Let it pass in what this slice needs.`);
+  } else if (assemblerOf(target) && !assemblerOf(file) && !isTest(file)) {
+    report('uses-assembler', file, `${file} uses ${target}, which assembles the app. Let it pass in what this file needs.`);
   } else return false;
   return true;
 }
@@ -283,7 +284,7 @@ interface SliceUse {
 function checkFences({ file, from, assembler, to, module }: SliceUse, used: UsedEntries, report: Report): void {
   // Tests may use anything, and shared code is open to both other tiers.
   if (isTest(file) || tierOf(file) !== tierOf(to.folder) || from === to) return;
-  if (from) used.areas.get(from.tag)!.add(to.tag);
+  if (from) used.uses.get(from.tag)!.add(to.tag);
   // A folder with a fence of its own may use the slice around it.
   if (from?.folder.startsWith(to.folder)) return;
 
@@ -332,7 +333,7 @@ function checkEntries({ tag, folder, offers, imports }: Area, used: UsedEntries,
     }
   }
   for (const other of imports) {
-    if (used.areas.get(tag)!.has(other)) continue;
+    if (used.uses.get(tag)!.has(other)) continue;
     const reason = other.split('/')[0] === tag.split('/')[0] ? "doesn't use it" : 'only slices of its own tier belong there';
     report('unused-entry', path, `${path} lists "${other}" in "imports", but ${reason}. Remove it.`);
   }
@@ -345,7 +346,7 @@ function checkCycles(areas: readonly Area[], used: UsedEntries, report: Report):
   const findCycle = (tag: string, path: readonly string[]): readonly string[] | undefined => {
     if (path.includes(tag)) return [...path.slice(path.indexOf(tag)), tag];
     if (done.has(tag)) return undefined;
-    for (const next of used.areas.get(tag)!) {
+    for (const next of used.uses.get(tag)!) {
       const cycle = findCycle(next, [...path, tag]);
       if (cycle) return cycle;
     }
@@ -383,45 +384,59 @@ function checkTables(
     if (!owners.has(table)) report('unowned-table', MIGRATIONS, `No slice owns the table "${table}". Add it to "tables" in the fence of the slice that writes it.`);
   }
 
-  const unusedReads = new Set(Object.entries(sharedReads).flatMap(([table, readers]) => readers.map((reader) => `${reader} ${table}`)));
-  const allowedReads = new Set(unusedReads);
+  const readersOf = new Map(names.map((table) => [table, new Set<string>()]));
   for (const [file, text] of sources) {
     if (!/^src\/server\/.*\.ts$/.test(file) || isTest(file) || file === MIGRATIONS) continue;
     const area = areas.find(({ folder }) => file.startsWith(folder));
     const reader = area?.tag ?? file;
-    for (const { table, verb } of readTableUse(text)) {
-      const owner = owners.get(table);
-      if (!owner || file.startsWith(owner.folder)) continue;
-      const read = `${reader} ${table}`;
-      if (verb === 'reads' && allowedReads.has(read)) {
-        unusedReads.delete(read);
-        continue;
-      }
-      report('foreign-table', file, `${file} ${verb} the table "${table}", which belongs to ${owner.tag}.\n${
-        area || assemblerOf(file) ? 'Ask that slice through its module.' : 'Let the code that assembles the app pass in what this file needs.'}`);
+    const { reads, changes, hasUnknown } = readTableUse(text, names);
+    if (hasUnknown) {
+      report('unknown-table', file, `${file} fills in the table of its SQL, but names no table, so nobody can check who owns it. Name the tables in this file.`);
     }
+    const isForeign = (table: string) => owners.has(table) && !file.startsWith(owners.get(table)!.folder);
+    const reportForeign = (table: string, verb: 'reads' | 'changes') => {
+      report('foreign-table', file, `${file} ${verb} the table "${table}", which belongs to ${owners.get(table)!.tag}.\n${
+        area || assemblerOf(file) ? 'Ask that slice through its module.' : 'Let the code that assembles the app pass in what this file needs.'}`);
+    };
+    for (const table of [...reads].filter(isForeign)) {
+      readersOf.get(table)!.add(reader);
+      if (!sharedReads[table]?.includes(reader)) reportForeign(table, 'reads');
+    }
+    for (const table of [...changes].filter(isForeign)) reportForeign(table, 'changes');
   }
-  for (const read of unusedReads) {
-    const [reader, table] = read.split(' ') as [string, string];
-    report('unused-shared-read', reader, `${reader} no longer reads the table "${table}". Remove it from the list of shared reads.`);
+  for (const [table, readers] of Object.entries(sharedReads)) {
+    for (const reader of readers) {
+      if (readersOf.get(table)?.has(reader)) continue;
+      report('unused-shared-read', reader, `${reader} no longer reads the table "${table}". Remove it from the list of shared reads.`);
+    }
   }
 }
 
+interface TableUse {
+  readonly reads: ReadonlySet<string>;
+  readonly changes: ReadonlySet<string>;
+  /** Whether the SQL fills in a table that the file doesn't name. */
+  readonly hasUnknown: boolean;
+}
+
 /**
- * Returns each table that the SQL in a file reads or changes, once per verb.
- * If the SQL fills in the table, it can be any table that the file names in a string of its own.
+ * Finds the `tables` that the SQL in a file reads or changes. If the SQL fills in a part of the name, that is every table
+ * that fits. If it fills in the whole name, that is every table that the file names in a string of its own.
  * It doesn't see a table after a comma, keywords in small letters, or SQL put together from several strings.
  */
-function readTableUse(text: string): { readonly table: string; readonly verb: 'reads' | 'changes' }[] {
+function readTableUse(text: string, tables: readonly string[]): TableUse {
   const reads = new Set<string>();
   const changes = new Set<string>();
+  let hasUnknown = false;
   const strings = readStrings(text);
-  for (const [, keyword, table] of strings.join(';').matchAll(TABLE_USE)) {
-    const found = keyword === 'FROM' || keyword === 'JOIN' ? reads : changes;
-    for (const name of table === '?' ? strings : [table!]) found.add(name);
+  const named = tables.filter((table) => strings.includes(table));
+  for (const [, keyword, written] of strings.join(';').matchAll(TABLE_USE)) {
+    const isFilledIn = /^\?+$/.test(written!);
+    const pattern = new RegExp(`^${written!.replaceAll('?', '\\w*')}$`);
+    if (isFilledIn && named.length === 0) hasUnknown = true;
+    for (const table of isFilledIn ? named : tables.filter((name) => pattern.test(name))) {
+      (keyword === 'FROM' || keyword === 'JOIN' ? reads : changes).add(table);
+    }
   }
-  return [
-    ...[...reads].map((table) => ({ table, verb: 'reads' as const })),
-    ...[...changes].map((table) => ({ table, verb: 'changes' as const })),
-  ];
+  return { reads, changes, hasUnknown };
 }

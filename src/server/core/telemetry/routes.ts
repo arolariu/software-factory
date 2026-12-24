@@ -11,7 +11,7 @@ import {
   type TelemetryRecord,
 } from '../../../shared/core/telemetry-schemas.js';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
-import { callerOf, routeAccess } from '../http/access.js';
+import { callerOf, guardRoutes } from '../http/access.js';
 import {
   CSRF_HEADER_NAME,
   NO_STORE_CACHE_CONTROL,
@@ -19,7 +19,7 @@ import {
   SSE_KEEPALIVE_INTERVAL_MS,
 } from '../http/constants.js';
 import { readSessionId, type AuthenticatedSession, type HttpSessionGuards } from '../http/guards.js';
-import { ApiFailure, sendProblem } from '../http/problems.js';
+import { ApiFailure, problemHandler } from '../http/problems.js';
 import type { SseSessionRegistry } from '../http/sse-registry.js';
 import type { BackendTelemetryConfig } from './config.js';
 import {
@@ -213,14 +213,14 @@ function parseQueryFilter(query: TelemetryQuery): TelemetrySinkFilter {
   };
 }
 
-function telemetryErrorHandler(error: unknown, request: FastifyRequest, reply: FastifyReply) {
+function telemetryErrorHandler(error: unknown, request: FastifyRequest, reply: FastifyReply): void {
   if (
     typeof error === 'object' &&
     error !== null &&
     'statusCode' in error &&
     error.statusCode === 413
   ) {
-    return reply
+    void reply
       .header('Cache-Control', NO_STORE_CACHE_CONTROL)
       .code(413)
       .type(PROBLEM_CONTENT_TYPE)
@@ -231,13 +231,13 @@ function telemetryErrorHandler(error: unknown, request: FastifyRequest, reply: F
         code: 'INVALID_REQUEST',
         requestId: request.id,
       });
-  }
-  return sendProblem(error, request, reply);
+  } else problemHandler(error, request, reply);
 }
 
 /** Registers `/api/telemetry/{config,ingest,recent,stream}` on `app` and tracks SSE streams in `sseRegistry`. */
 export function registerTelemetryRoutes(app: FastifyInstance, options: TelemetryRoutesOptions): void {
   const { telemetry, guards, portal, management, sseRegistry } = options;
+  guardRoutes(app, guards);
   const consumeRate = createRecordRateLimiter(options.clock ?? Date.now);
   const keepaliveMs = options.keepaliveMs ?? SSE_KEEPALIVE_INTERVAL_MS;
   const expectedOrigin = portal?.publicOrigin ?? management?.origin;
@@ -305,7 +305,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.get(
     '/api/telemetry/config',
     {
-      ...routeAccess('public'),
+      config: { access: 'public' },
       exposeHeadRoute: false,
       schema: { response: { 200: TelemetrySchemas.configResponse } },
       errorHandler: telemetryErrorHandler,
@@ -316,7 +316,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.post<{ Body: TelemetryIngestRequest }>(
     TELEMETRY_INGEST_PATH,
     {
-      ...routeAccess('public'),
+      config: { access: 'public' },
       bodyLimit: TELEMETRY_INGEST_BODY_LIMIT_BYTES,
       schema: { body: TelemetrySchemas.ingestRequest },
       preValidation: async (request) => {
@@ -351,7 +351,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.get<{ Querystring: TelemetryQuery }>(
     '/api/telemetry/recent',
     {
-      ...routeAccess('owner', guards),
+      config: { access: 'owner' },
       exposeHeadRoute: false,
       schema: {
         querystring: TelemetrySchemas.query,
@@ -377,7 +377,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.get<{ Querystring: TelemetryQuery }>(
     '/api/telemetry/stream',
     {
-      ...routeAccess('owner', guards),
+      config: { access: 'owner' },
       exposeHeadRoute: false,
       schema: { querystring: TelemetrySchemas.query },
       errorHandler: telemetryErrorHandler,

@@ -18,7 +18,7 @@ import { BuildSchema, HealthSchema } from '../../../shared/core/schemas.js';
 import type { BrowserIngestRecord, TelemetryRecord } from '../../../shared/core/telemetry-schemas.js';
 import { SESSION_COOKIE_NAME } from '../http/constants.js';
 import { createSessionGuards, readSessionId } from '../http/guards.js';
-import { sendProblem } from '../http/problems.js';
+import { problemHandler } from '../http/problems.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../http/sse-registry.js';
 import { hasCurrentSchema } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
@@ -201,7 +201,7 @@ async function buildTelemetryTestServer(options: {
   const { db, telemetry, claimed } = options;
   const sseRegistry = options.sseRegistry ?? createSseSessionRegistry();
   const ports = createSqliteAuthPorts(db, ORIGIN);
-  const app = Fastify({ logger: false, frameworkErrors: sendProblem });
+  const app = Fastify({ logger: false, frameworkErrors: problemHandler });
   await app.register(cookiePlugin);
   registerFastifyTelemetry(app);
   app.addHook('preClose', async () => {

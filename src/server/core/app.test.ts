@@ -289,7 +289,9 @@ describe('Fastify foundation', () => {
     expect(version.json()).toEqual({ version: 'first' });
     expect(version.headers['cache-control']).toContain('no-cache');
     expect(version.headers['cache-control']).not.toContain('immutable');
-    expect((await server.inject('/api/build')).json()).toEqual(build);
+    const details = await server.inject('/api/build');
+    expect(details.json()).toEqual(build);
+    expect(details.headers['cache-control']).toBe('no-store');
   });
 
   it('sends the security headers with every reply, and the page policy only with the page', async () => {
@@ -342,6 +344,10 @@ describe('Fastify foundation', () => {
     expect(String(await once(socket, 'data'))).toContain(`HTTP/1.1 ${status}`);
     const chunk = `10000\r\n${' '.repeat(65_536)}\r\n`;
     await expect(pipeline(function* () { for (let sent = 0; sent < 160; sent += 1) yield chunk; }, socket)).rejects.toThrow();
+  });
+
+  it('gives a request fifteen minutes to arrive, so that nobody can hold connections open forever', async () => {
+    expect((await makeApp()).server.requestTimeout).toBe(900_000);
   });
 
   it('refuses to serve if the portal entry is not a file', async () => {

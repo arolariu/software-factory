@@ -26,14 +26,26 @@ export function isPreviewImage(url: string) {
     && new URL(url, location.origin).pathname === url;
 }
 
+/** What to show for an image that the page may not load: a link to it, or its description if it can't be linked or already is. */
+function insteadOfImage(image: Element): (Node | string)[] {
+  const description = image.getAttribute('alt')?.trim();
+  if (image.closest('a[href]')) return [description || 'Image'];
+  const src = image.getAttribute('src') ?? '';
+  if (!/^https?:\/\//i.test(src)) return description ? [description] : [];
+  const link = image.ownerDocument.createElement('a');
+  link.href = src;
+  link.textContent = description || 'Image';
+  return [link];
+}
+
 /** Sanitize provider content, permitting only explicitly mapped same-origin preview images. */
 export function sanitizeHtml(html: string, images?: ReadonlyMap<string, string>): string {
   const allowed = new Map([...images ?? []].filter(([, url]) => isPreviewImage(url) || localImagePattern.test(url)));
-  if (allowed.size) DOMPurify.addHook('uponSanitizeElement', (node, data) => {
+  DOMPurify.addHook('uponSanitizeElement', (node, data) => {
     if (data.tagName !== 'img' || !(node instanceof Element)) return;
     const url = allowed.get(node.getAttribute('src') ?? '');
-    if (!url) node.parentNode?.removeChild(node);
-    else node.setAttribute('src', url);
+    if (url) node.setAttribute('src', url);
+    else node.replaceWith(...insteadOfImage(node));
   });
   if (allowed.size) DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
     if (data.attrName === 'href' && !/^https?:\/\//i.test(data.attrValue)) data.keepAttr = false;
@@ -61,7 +73,7 @@ export function sanitizeHtml(html: string, images?: ReadonlyMap<string, string>)
     }
     return container.innerHTML;
   } finally {
-    if (allowed.size) DOMPurify.removeHook('uponSanitizeElement');
+    DOMPurify.removeHook('uponSanitizeElement');
     if (allowed.size) DOMPurify.removeHook('uponSanitizeAttribute');
   }
 }
