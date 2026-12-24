@@ -1428,7 +1428,7 @@ test('hydrates a Factory-created work item and mirrored active run across device
           }),
         );
 
-        await auth.initializeArtifactBranch(principal, connection.id);
+        auth.initializeArtifactBranch(principal, connection.id);
         await auth.metadataSync.hydrateConnection(principal, connection.id, initialCommitSha);
 
         await server.listen({ host: '127.0.0.1', port });

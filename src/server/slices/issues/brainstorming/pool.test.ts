@@ -82,6 +82,7 @@ it('does not tear down a sibling still resetting when another reset fails', asyn
     await pool.warm();
     const lease = pool.acquire(2), signal = new AbortController().signal;
     await lease.open(roster.slice(0, 2), 'test', signal, () => {});
+    // oxlint-disable-next-line typescript/no-misused-promises -- finally() waits for the promise
     const replacing = expect(lease.fresh([1, 2], signal).finally(() => lease.release())).rejects.toThrow('Disconnect failed');
     await new Promise(resolve => setImmediate(resolve));
     finish.resolve();

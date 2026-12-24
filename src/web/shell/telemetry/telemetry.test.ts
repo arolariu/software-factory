@@ -745,8 +745,8 @@ describe('navigation and SSE console instrumentation', () => {
 
     const nav = createNavigation();
     try {
-      nav.go('/runs/run-abc-123?tab=console');
-      nav.go('/issues/brainstorming/board-99?state=open', { replace: true });
+      await nav.go('/runs/run-abc-123?tab=console');
+      await nav.go('/issues/brainstorming/board-99?state=open', { replace: true });
       const popped = new Promise<void>((resolve) =>
         addEventListener('popstate', () => resolve(), { once: true }),
       );
@@ -1765,7 +1765,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
   const mounted: { app: ReturnType<typeof mount>; target: HTMLDivElement }[] = [];
 
   function mountComponent<P extends Record<string, unknown>>(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     Component: any,
     props: P,
     ctx?: Map<unknown, unknown>,

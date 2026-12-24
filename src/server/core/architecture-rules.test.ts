@@ -469,7 +469,7 @@ describe('scanArchitectureViolations', () => {
     for (const file of documents) {
       const path = resolve(repoRoot, file);
       const tokens = marked.lexer(readFileSync(path, 'utf8'));
-      marked.walkTokens(tokens, (token) => {
+      void marked.walkTokens(tokens, (token) => {
         if (token.type !== 'link' && token.type !== 'image') return;
         const [href] = token.href.split('#');
         if (!href || /^(?:[a-z]+:|\/\/)/i.test(href)) return;

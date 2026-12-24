@@ -1230,7 +1230,7 @@ it('skips overlapping sync ticks and logs sync worker failures', async () => {
     const conn = identity.repositoryContext(identity.connections(principal).items[0]!.id, principal)!;
 
     // Queue a sync so running stays active across two worker ticks, then close DB to trigger sync error logging.
-    auth.portal.slices.repositories.sync(principal, conn.id);
+    await auth.portal.slices.repositories.sync(principal, conn.id);
     vi.useFakeTimers();
     auth.start();
     await vi.advanceTimersByTimeAsync(500);
