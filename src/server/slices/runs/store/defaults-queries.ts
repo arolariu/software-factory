@@ -2,13 +2,11 @@ import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { RunDefaultsDto } from '../../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import type { PieceRecord, RunRecord, WorkMode } from '../types.js';
+import type { ActivePiece, RunRecord, WorkMode } from '../types.js';
 import { NONTERMINAL_RUN_SQL } from './constants.js';
 import {
-  toPiece,
   toRun,
   toTakeoverIntent,
-  type PieceRow,
   type Receipt,
   type RequestKind,
   type RunRow,
@@ -62,8 +60,8 @@ export function createDefaultsAndRequestQueries(ctx: RunStoreContext) {
   const repositoryRuns = db.prepare<[string], RunRow>(
     `SELECT * FROM runs WHERE repo_id=? AND ${NONTERMINAL_RUN_SQL} ORDER BY created_at,id`,
   );
-  const repositoryPieces = db.prepare<[string], PieceRow>(
-    `SELECT p.* FROM run_pieces p JOIN runs r ON r.id=p.run_id
+  const repositoryPieces = db.prepare<[string], ActivePiece>(
+    `SELECT p.run_id AS runId,p.piece_id AS pieceId,p.issue_number AS issueNumber FROM run_pieces p JOIN runs r ON r.id=p.run_id
     WHERE r.repo_id=? AND r.${NONTERMINAL_RUN_SQL} ORDER BY r.created_at,r.id,p.ordinal`,
   );
   const repositoryPulls = db.prepare<[string], { pull_number: number }>(
@@ -154,8 +152,8 @@ export function createDefaultsAndRequestQueries(ctx: RunStoreContext) {
     activeRunsIn(repoId: string): RunRecord[] {
       return repositoryRuns.all(repoId).map(toRun);
     },
-    activePiecesIn(repoId: string): PieceRecord[] {
-      return repositoryPieces.all(repoId).map(toPiece);
+    activePiecesIn(repoId: string): ActivePiece[] {
+      return repositoryPieces.all(repoId);
     },
     recordedPulls(repoId: string): number[] {
       return repositoryPulls.all(repoId).map(({ pull_number }) => pull_number);

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { sendProblem } from '../../core/http/problems.js';
+import { problemHandler } from '../../core/http/problems.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { openCredentialVault } from '../identity/credentials.js';
@@ -78,7 +78,7 @@ async function createSettingsHarness(options: {
   const app = Fastify({
     logger: false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-    frameworkErrors: sendProblem,
+    frameworkErrors: problemHandler,
   });
 
   registerSettingsRoutes(app, {

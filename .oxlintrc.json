@@ -5,8 +5,7 @@
   "options": { "typeAware": true, "reportUnusedDisableDirectives": "error" },
   "rules": {
     "typescript/no-floating-promises": "error",
-    // Fastify's error handlers may return the reply, which counts as a promise because it has a `then`.
-    "typescript/no-misused-promises": ["error", { "checksVoidReturn": { "properties": false } }],
+    "typescript/no-misused-promises": "error",
     "typescript/await-thenable": "error",
     "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
     "typescript/no-explicit-any": "error",
@@ -27,6 +26,15 @@
         "no-unsafe-optional-chaining": "off",
         // Fake `fetch` functions turn their input into text. They only ever get text or a URL.
         "typescript/no-base-to-string": "off"
+      }
+    },
+    {
+      "files": ["**/*.e2e.test.ts"],
+      "rules": {
+        // Playwright's own `test` doesn't notice when the browser blocks something on a page.
+        "no-restricted-imports": ["error", { "paths": [{
+          "name": "@playwright/test", "importNames": ["test", "default"], "message": "Import `test` from src/web/shell/e2e.test-helper.ts."
+        }] }]
       }
     }
   ]

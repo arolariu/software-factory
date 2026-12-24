@@ -26,7 +26,7 @@ export interface PullRequestRoutesPort {
 interface PullRequestRoutesOptions {
   /** Pull request snapshot read port (`503 TEMPORARILY_UNAVAILABLE` when `undefined`). */
   readonly pullRequests?: PullRequestRoutesPort | undefined;
-  /** Session read guard bound to the portal origin. */
+  /** The portal's guards. */
   readonly guards: HttpSessionGuards;
 }
 

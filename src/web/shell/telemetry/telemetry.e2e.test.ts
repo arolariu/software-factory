@@ -1,8 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, freePort, test } from '../e2e.test-helper.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Value } from 'typebox/value';
@@ -30,17 +29,6 @@ const CANARY_QUERY_KEY = 'canary_query';
 const CANARY_QUERY_SECRET = 'CANARY_QUERY_SECRET_1234567890';
 const CANARY_SKILL_TOKEN = 'ghp_canarySkillBodySecret0987654321';
 const CANARY_SKILL_BODY = 'CANARY_SKILL_BODY_SECRET';
-
-async function allocatePort(): Promise<number> {
-  const listener = createServer();
-  await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
-  const address = listener.address();
-  if (!address || typeof address === 'string') {
-    throw new Error('Failed to allocate loopback TCP port.');
-  }
-  await new Promise<void>((done, reject) => listener.close((err) => (err ? reject(err) : done())));
-  return address.port;
-}
 
 async function seedClaimedOwnerSession(
   dataDir: string,
@@ -189,7 +177,7 @@ test('correlates browser UI action and HTTP spans with server Fastify route and 
   page,
   context,
 }) => {
-  const port = await allocatePort();
+  const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const dataDir = mkdtempSync(join(tmpdir(), 'sf-playwright-telemetry-e2e-'));
   const ndjsonPath = join(dataDir, 'telemetry', 'otel.ndjson');

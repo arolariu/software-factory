@@ -73,7 +73,7 @@ export interface AuthorizationIdentityPort {
   recordRepositoryDenial(requester: Requester, intent: Intent, subject: string): void;
 }
 
-/** Finds out who a session belongs to, for the owner who has just finished signing in. */
+/** Finds out who a session belongs to, once a repository is connected. */
 interface SettingsIdentityAuthPort {
   resolveRequester(sessionId: string): MaybePromise<Requester | null>;
 }
@@ -90,7 +90,7 @@ interface SetupStorePort {
 
 /** Options configuring HTTP route registration for the `settings` vertical slice (`registerSettingsRoutes`). */
 export interface SettingsRoutesOptions {
-  /** Canonical origin enforced on state-changing requests (`Origin` header + `Secure` cookie flag). */
+  /** The portal's public address. Pairing only works from there, and `https:` makes the session cookie `Secure`. */
   readonly origin: string;
   /** Seconds a browser keeps the session cookie. Without it, the cookie goes when the app closes. */
   readonly cookieMaxAge?: number | undefined;

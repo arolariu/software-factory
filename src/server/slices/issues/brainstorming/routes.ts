@@ -117,7 +117,7 @@ export function registerBrainstormRoutes(registrar: RouteRegistrar, options: Iss
     response.on('error', close);
     response.writeHead(200, {
       'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store',
-      'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff',
+      'X-Accel-Buffering': 'no',
     });
     response.flushHeaders();
     timer = setInterval(() => catchUp(true), 15_000).unref();

@@ -12,7 +12,7 @@ import {
 /** Builds conflict-stage, conflict-attempt, cross-device mirror hydration, and takeover queries. */
 export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const {
-    db, now, runInTx, afterCommit, load, touchOwnedSnapshotVersion,
+    db, now, lists, runInTx, afterCommit, load,
     insertActivityRow, persistProjectedActivity, insertRawActivityRow,
   } = ctx;
 
@@ -87,9 +87,9 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const insertHydratedRevision = db.prepare(`INSERT INTO run_plan_revisions
     (run_id,revision,plan_json,head_sha,outside_files,decision,feedback,decided_at,created_at) VALUES (?,?,?,?,?,?,?,?,?)`);
   const insertHydratedPiece = db.prepare(`INSERT INTO run_pieces
-    (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,blocker,issue_number,issue_id,issue_url,
+    (run_id,piece_id,ordinal,title,scope,state,blocker,issue_number,issue_id,issue_url,
       pr_number,pr_url,head_sha,head_ref,rounds_used,open_findings,checks,checks_passed,checks_total,checks_wait_started_at,
-      assigned_at,attempts,closed_prs,retry_guidance,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      assigned_at,attempts,retry_guidance,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const insertHydratedSession = db.prepare(`INSERT INTO run_sessions
     (id,run_id,piece_id,role,work_mode,model,model_source,reasoning_effort,session_id,session_url,head_sha,pending_turn_id,
       provider_state,observed_at,read_marker,turn_ended_at,active,usage_source,ai_credits,premium_requests,created_at,updated_at)
@@ -151,31 +151,22 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const startConflictStageTxn = db.transaction((runId: string, expectedHeadSha: string): ConflictStageRecord => {
     const at = now();
     const run = load(runId) as RunRecord;
-    const inserted = insertConflictStage.run(
+    insertConflictStage.run(
       runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
       at, at + run.conflictLimits.timeoutMs, null, 0, at,
     );
-    if (inserted.changes === 1) touchOwnedSnapshotVersion(runId);
     return toConflictStage(conflictStageRow.get(runId) as ConflictStageRow);
   });
   const updateConflictStage = db.transaction(
     (runId: string, patch: Partial<Omit<ConflictStageRecord, 'runId' | 'updatedAt'>>) => {
       const row = conflictStageRow.get(runId);
       if (!row) return;
-      const prev = toConflictStage(row);
-      const next = { ...prev, ...patch };
+      const next = { ...toConflictStage(row), ...patch };
       writeConflictStage.run(
         next.outcome, next.attempts, next.maxAttempts, next.expectedBaseSha, next.expectedHeadSha,
         next.testMergeBaseSha, next.testMergeSha, next.startedAt, next.deadlineAt, next.problemCode,
         Number(next.manualRecheck), now(), runId,
       );
-      const changed =
-        next.outcome !== prev.outcome || next.attempts !== prev.attempts || next.maxAttempts !== prev.maxAttempts ||
-        next.expectedBaseSha !== prev.expectedBaseSha || next.expectedHeadSha !== prev.expectedHeadSha ||
-        next.testMergeBaseSha !== prev.testMergeBaseSha || next.testMergeSha !== prev.testMergeSha ||
-        next.startedAt !== prev.startedAt || next.deadlineAt !== prev.deadlineAt ||
-        next.problemCode !== prev.problemCode || next.manualRecheck !== prev.manualRecheck;
-      if (changed) touchOwnedSnapshotVersion(runId);
     },
   );
   const resetConflictStage = db.transaction((runId: string, expectedHeadSha: string, manualRecheck = true) => {
@@ -187,7 +178,6 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
         runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
         at, at + run.conflictLimits.timeoutMs, null, Number(manualRecheck), at,
       );
-      touchOwnedSnapshotVersion(runId);
       return;
     }
     const at = now();
@@ -195,7 +185,6 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       'running', row.attempts, row.max_attempts, null, expectedHeadSha, null, null, at,
       at + (row.deadline_at - row.started_at), null, Number(manualRecheck), at, runId,
     );
-    touchOwnedSnapshotVersion(runId);
   });
   const addConflictAttempt = db.transaction((input: NewConflictAttempt): ConflictAttemptRecord => {
     const run = load(input.runId);
@@ -206,23 +195,16 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       input.runId, attempt, input.trigger, input.guidance, input.mergerModel, null, input.expectedBaseSha,
       input.expectedHeadSha, 'requested', null, null, null, at, at,
     );
-    touchOwnedSnapshotVersion(input.runId);
     return toConflictAttempt(conflictAttemptRow.get(input.runId, attempt) as ConflictAttemptRow);
   });
   const updateConflictAttempt = db.transaction((runId: string, attempt: number, patch: ConflictAttemptPatch): void => {
     const row = conflictAttemptRow.get(runId, attempt);
     if (!row) return;
-    const prev = toConflictAttempt(row);
-    const next = { ...prev, ...patch };
+    const next = { ...toConflictAttempt(row), ...patch };
     writeConflictAttempt.run(
       next.observedModel, next.expectedBaseSha, next.expectedHeadSha, next.state, next.outcome,
       next.problemCode, next.problemNote, now(), runId, attempt,
     );
-    const changed =
-      next.observedModel !== prev.observedModel || next.expectedBaseSha !== prev.expectedBaseSha ||
-      next.expectedHeadSha !== prev.expectedHeadSha || next.state !== prev.state || next.outcome !== prev.outcome ||
-      next.problemCode !== prev.problemCode || next.problemNote !== prev.problemNote;
-    if (changed) touchOwnedSnapshotVersion(runId);
   });
 
   function writeHydratedBundle(bundle: HydratedRunBundle, existing: boolean): void {
@@ -261,13 +243,13 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     for (const piece of bundle.pieces) {
       insertHydratedPiece.run(
         run.id, piece.pieceId, piece.ordinal, piece.title, piece.scope,
-        JSON.stringify(piece.acceptanceChecks), JSON.stringify(piece.dependsOn),
         piece.state, piece.blocker, piece.issueNumber, piece.issueId, piece.issueUrl,
         piece.prNumber, piece.prUrl, piece.headSha, piece.headRef, piece.roundsUsed,
         piece.openFindings, piece.checks, piece.checksPassed, piece.checksTotal,
         piece.checksWaitStartedAt, piece.assignedAt, piece.attempts,
-        JSON.stringify(piece.closedPrs ?? []), piece.retryGuidance, piece.updatedAt,
+        piece.retryGuidance, piece.updatedAt,
       );
+      lists.addPieceLists(run.id, piece.pieceId, piece);
     }
     for (const session of bundle.sessions) {
       const usage = session.usage ?? { aiCredits: null, premiumRequests: null };
@@ -452,22 +434,6 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     const nextCustomInstructions = patch.clearGuidance ? null : current.customInstructions;
     const nextPendingFeedback = patch.clearGuidance ? null : current.pendingFeedback;
 
-    try {
-      const updated = claimTakeoverRunStmt.run(
-        patch.ownerDeviceId, patch.ownerDeviceName, patch.ownershipEpoch, patch.snapshotVersion,
-        patch.snapshotVersion, patch.copilotAccountId, patch.connectionGeneration, patch.remoteBlobSha,
-        nextState, nextResumeState, nextAttentionCode, nextAttentionNote,
-        nextCustomInstructions, nextPendingFeedback, at, at, runId, patch.expectedEpoch,
-      );
-      if (updated.changes !== 1) throw new ApiFailure('RUN_STATE_CHANGED');
-    } catch (error) {
-      if (error instanceof ApiFailure) throw error;
-      if (error instanceof Error && (error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
-        throw new ApiFailure('RUN_ALREADY_ACTIVE');
-      }
-      throw error;
-    }
-
     if (patch.factoryManagedTransfer) {
       const remaining = sessionRows.all(runId);
       const remainingActiveImplementer = new Set(
@@ -503,6 +469,24 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     deleteTakeoverIntentStmt.run(runId);
     if (nextState !== current.state) insertActivityRow(runId, 'state', stateLabel(nextState));
     insertActivityRow(runId, 'note', `Taken over by ${patch.ownerDeviceName} (epoch ${patch.ownershipEpoch})`);
+
+    // Last: the rows above change while the run is still mirrored, so they don't mark it. The snapshot that the takeover
+    // just published contains these changes, except for the wording of the timeline: the next change publishes that.
+    try {
+      const updated = claimTakeoverRunStmt.run(
+        patch.ownerDeviceId, patch.ownerDeviceName, patch.ownershipEpoch, patch.snapshotVersion,
+        patch.snapshotVersion, patch.copilotAccountId, patch.connectionGeneration, patch.remoteBlobSha,
+        nextState, nextResumeState, nextAttentionCode, nextAttentionNote,
+        nextCustomInstructions, nextPendingFeedback, at, at, runId, patch.expectedEpoch,
+      );
+      if (updated.changes !== 1) throw new ApiFailure('RUN_STATE_CHANGED');
+    } catch (error) {
+      if (error instanceof ApiFailure) throw error;
+      if (error instanceof Error && (error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        throw new ApiFailure('RUN_ALREADY_ACTIVE');
+      }
+      throw error;
+    }
     return load(runId) as RunRecord;
   });
 

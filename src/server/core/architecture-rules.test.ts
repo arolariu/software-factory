@@ -55,8 +55,8 @@ describe('scanArchitectureViolations', () => {
   });
 
   it('applies the most specific limit and reports one that no file needs', () => {
-    const rootDir = makeTree({ 'src/a/one.ts': lines(4), 'src/a/two.ts': lines(4).trimEnd() });
-    const limits = { 'src/': 1000, 'src/a/': 3, 'src/a/two.ts': 4, 'src/b/': 5 };
+    const rootDir = makeTree({ 'src/a/one.ts': lines(4), 'src/a/two.ts': lines(4).trimEnd(), 'src/c.ts': lines(1001) });
+    const limits = { 'src/a/': 3, 'src/a/two.ts': 4, 'src/b/': 5 };
     expect(scanArchitectureViolations({ rootDir, limits })).toEqual([
       {
         rule: 'max-file-lines',
@@ -65,6 +65,7 @@ describe('scanArchitectureViolations', () => {
         message: 'src/a/one.ts has 4 lines, but src/a/ allows 3. Split it.',
       },
       { rule: 'unused-limit', file: 'src/b/', message: 'No file is at src/b/. Remove its limit. A folder ends in "/".' },
+      expect.objectContaining({ rule: 'max-file-lines', file: 'src/c.ts' }),
     ]);
   });
 
@@ -76,12 +77,14 @@ describe('scanArchitectureViolations', () => {
     }]);
   });
 
-  it('keeps the server out of the portal, except in E2E tests', () => {
+  it('keeps the server out of the portal, except in E2E tests and their helper', () => {
     expect(scan({
       'src/server/core/app.ts': 'export const app = true;\n',
       'src/web/shell/Page.svelte': '<script lang="ts">\n  import { app } from "../../server/core/app.js";\n</script>\n{app}\n',
       'src/web/shell/page.test.ts': "import type { app } from '../../server/core/app.js';\n",
+      'src/web/shell/page.test-helper.ts': "import { app } from '../../server/core/app.js';\n",
       'src/web/shell/AppShell.e2e.test.ts': "import { app } from '../../server/core/app.js';\n",
+      'src/web/shell/e2e.test-helper.ts': "import { app } from '../../server/core/app.js';\n",
       'src/web/shell/clean.ts': 'export const snippet = `import { app } from "../../server/core/app.js"`;\n',
     })).toEqual([
       {
@@ -89,6 +92,7 @@ describe('scanArchitectureViolations', () => {
         file: 'src/web/shell/Page.svelte',
         message: "src/web/shell/Page.svelte uses src/server/core/app.ts. The portal can't use the server. Share code through src/shared/.",
       },
+      expect.objectContaining({ rule: 'wrong-tier', file: 'src/web/shell/page.test-helper.ts' }),
       expect.objectContaining({ rule: 'wrong-tier', file: 'src/web/shell/page.test.ts' }),
     ]);
   });
@@ -171,9 +175,13 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
-  it('keeps slices from the code that assembles the app, and production code from tests', () => {
+  it('keeps other code from the code that assembles the app, and production code from tests', () => {
     expect(scan({
       'src/server/main.ts': 'export const start = 1;\n',
+      'src/server/core/composition/portal.ts': '',
+      'src/server/core/app.ts': "import './composition/portal.js';\n",
+      'src/server/core/telemetry/routes.ts': "import '../composition/portal.js';\n",
+      'src/server/slices/jobs/warm.ts': "import '../../core/app.js';\n",
       'src/server/slices/jobs/run.ts': "import { start } from '../../main.js';\nexport const x = start;\n",
       'src/server/slices/jobs/run.test.ts': "import { start } from '../../main.js';\nexport const x = start;\n",
       'src/web/routes/Portal.test-helper.svelte': "<script lang=\"ts\">\n  import '../slices/jobs/JobsPage.svelte';\n</script>\n",
@@ -183,17 +191,19 @@ describe('scanArchitectureViolations', () => {
       'src/web/shell/data.ts': "import './data.test-helper';\n",
     })).toEqual([
       {
-        rule: 'slice-uses-assembler',
-        file: 'src/server/slices/jobs/run.ts',
-        message: 'src/server/slices/jobs/run.ts uses src/server/main.ts, which assembles the app. Let it pass in what this slice needs.',
+        rule: 'uses-assembler',
+        file: 'src/server/core/telemetry/routes.ts',
+        message: 'src/server/core/telemetry/routes.ts uses src/server/core/composition/portal.ts, which assembles the app. Let it pass in what this file needs.',
       },
+      expect.objectContaining({ rule: 'uses-assembler', file: 'src/server/slices/jobs/run.ts' }),
+      expect.objectContaining({ rule: 'uses-assembler', file: 'src/server/slices/jobs/warm.ts' }),
       {
         rule: 'uses-test-code',
         file: 'src/web/routes/+page.svelte',
         message: 'src/web/routes/+page.svelte uses src/web/routes/Portal.test-helper.svelte, which is only for tests. Move what it needs out of there.',
       },
       expect.objectContaining({ rule: 'uses-test-code', file: 'src/web/shell/data.ts' }),
-      expect.objectContaining({ rule: 'slice-uses-assembler', file: 'src/web/slices/jobs/JobsPage.svelte' }),
+      expect.objectContaining({ rule: 'uses-assembler', file: 'src/web/slices/jobs/JobsPage.svelte' }),
     ]);
   });
 
@@ -461,6 +471,38 @@ describe('scanArchitectureViolations', () => {
       }]);
     });
 
+    it('counts every table that fits when SQL fills in a part of its name', () => {
+      expect(scanTables({
+        'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "tables": ["run_pieces", "run_sessions", "runs"] }',
+        'src/server/slices/runs/store.ts': 'export const clear = (kind: string) => `DELETE FROM run_${kind} WHERE run_id=?`;\n',
+        'src/server/slices/jobs/clear.ts': "for (const kind of ['pieces', 'sessions']) db.exec(`DELETE FROM run_${kind} WHERE run_id=1`);\n",
+        'src/server/slices/jobs/old.ts': "export const sql = (old: boolean) => `DELETE FROM runs${old ? '_old' : ''}`;\n",
+      }, ['run_pieces', 'run_sessions', 'runs'])).toMatchObject([
+        { rule: 'foreign-table', message: expect.stringContaining('changes the table "run_pieces"') },
+        { rule: 'foreign-table', message: expect.stringContaining('changes the table "run_sessions"') },
+        { rule: 'foreign-table', message: expect.stringContaining('changes the table "runs"') },
+      ]);
+    });
+
+    it('reports SQL whose table the file never names', () => {
+      expect(scanTables({
+        'src/server/slices/jobs/changed.ts': "export const sql = (state: string) => `SELECT 1 FROM job_runs WHERE state IS DISTINCT FROM ${state}`;\n",
+        'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "tables": ["runs"] }',
+        'src/server/slices/jobs/clear.ts': "import { TABLES } from './constants.js';\nfor (const table of TABLES) db.exec(`DELETE FROM ${table}`);\n",
+      }, ['runs'])).toEqual([{
+        rule: 'unknown-table',
+        file: 'src/server/slices/jobs/clear.ts',
+        message: 'src/server/slices/jobs/clear.ts fills in the table of its SQL, but names no table, so nobody can check who owns it. Name the tables in this file.',
+      }]);
+    });
+
+    it('wants a shared read gone once the reader owns the table', () => {
+      expect(scanTables({
+        'src/server/slices/jobs/fence.json': '{ "tags": ["server/jobs"], "tables": ["runs"] }',
+        'src/server/slices/jobs/store.ts': "export const sql = 'SELECT 1 FROM runs';\n",
+      }, ['runs'], { runs: ['server/jobs'] })).toMatchObject([{ rule: 'unused-shared-read', file: 'server/jobs' }]);
+    });
+
     it('lets listed code read a table but not change it, until it no longer reads it', () => {
       expect(scanTables({
         'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "tables": ["runs"] }',
@@ -485,7 +527,7 @@ describe('scanArchitectureViolations', () => {
 
   it('keeps the portal template and route entries in the web build and generated files outside src', () => {
     const web = resolve(import.meta.dirname, '../../web');
-    expect(readdirSync(web).sort()).toEqual([
+    expect(readdirSync(web).sort(), 'A new part of the portal belongs in routes/, shell/ or a slice').toEqual([
       'app.d.ts', 'app.html', 'hooks.client.test.ts', 'hooks.client.ts', 'hooks.ts', 'params.ts',
       'portal.css', 'routes', 'shell', 'slices', 'theme.test.ts', 'type-floor.test.ts',
     ]);
@@ -494,7 +536,6 @@ describe('scanArchitectureViolations', () => {
 
   // The smaller limits keep these files from growing back into the large ones they were split from.
   const limits = {
-    'src/': 1000,
     'src/server/core/composition/': 650,
     'src/server/core/composition/management-runtime.ts': 600,
     'src/server/core/composition/workers.ts': 400,
@@ -539,8 +580,9 @@ describe('scanArchitectureViolations', () => {
   });
 
   it('keeps shared and server code in core and slices', () => {
-    expect(readdirSync(resolve(repoRoot, 'src/shared')).sort()).toEqual(['core', 'slices']);
-    expect(readdirSync(resolve(repoRoot, 'src/server')).sort()).toEqual([
+    const advice = 'New code belongs in core/ or in a slice';
+    expect(readdirSync(resolve(repoRoot, 'src/shared')).sort(), advice).toEqual(['core', 'slices']);
+    expect(readdirSync(resolve(repoRoot, 'src/server')).sort(), advice).toEqual([
       'core', 'main-telemetry.test.ts', 'main.test.ts', 'main.ts', 'slices',
     ]);
   });

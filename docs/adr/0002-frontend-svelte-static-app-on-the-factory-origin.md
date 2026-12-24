@@ -96,3 +96,7 @@ and [sitemap](../architecture/diagrams/x1-portal-sitemap.md).
   [brainstorms](../../src/shared/slices/issues/brainstorm.ts), or
   [`src/shared/core/`](../../src/shared/core/) for those no slice owns.
   `src/shared/api` no longer exists. The rest of that point stands.
+- 2026-12-24: The browser loads one thing from elsewhere: the owner's profile picture, from
+  `avatars.githubusercontent.com`. The owner approved this with the design of the
+  [page policy](../architecture/threat-model.md#the-portals-headers), which allows no other
+  host. Every call to GitHub or Copilot still happens on the server.

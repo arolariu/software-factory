@@ -124,7 +124,7 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
             }
           });
           if (transitioned) {
-            state.onRunChanged?.(run.id, { urgent: true, stateChanged: true, versionBumped: true });
+            state.onRunChanged?.(run.id, { urgent: true, stateChanged: true });
           }
         } else if (turn.passKind === 'resolve_conflicts' && run.state === 'resolving_conflicts') {
           let updatedAttempt = false;
@@ -144,7 +144,7 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
             store.schedule(run.id, now());
           });
           if (updatedAttempt) {
-            state.onRunChanged?.(run.id, { urgent: true, stateChanged: false, versionBumped: true });
+            state.onRunChanged?.(run.id, { urgent: true, stateChanged: false });
           }
         } else {
           store.schedule(run.id, now());

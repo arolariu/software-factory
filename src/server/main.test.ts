@@ -375,8 +375,7 @@ it.each(['FACTORY_GITHUB_CLIENT_ID', 'FACTORY_GITHUB_PORTAL_CLIENT_ID'])('allows
   const port = await unusedPort();
   const before = process.listenerCount('SIGTERM');
   const server = await runCli({
-    FACTORY_DATA_DIR: dataDir, PORT: port,
-    FACTORY_PUBLIC_ORIGIN: 'https://factory.example', [key]: 'factory-client',
+    FACTORY_DATA_DIR: dataDir, PORT: port, [key]: 'factory-client',
   }, [], artifactDir);
   if (!server) throw new Error('Expected a running server');
   try {
@@ -476,10 +475,27 @@ it.each([
 });
 
 it('starts management mode without credentials', async () => {
-  const server = await startServer({ dataDir, artifactDir, port: 0, management: { publicOrigin: 'https://factory.example' } });
+  const server = await startServer({ dataDir, artifactDir, port: 0, management: { publicOrigin: 'http://127.0.0.1' } });
   try {
     const status = await fetch(`${server.address}/api/setup/status`);
     expect(await status.json()).toEqual({ state: 'unclaimed', pairingAvailable: true, paired: false, signInAvailable: false });
+  } finally {
+    await server.close();
+  }
+});
+
+it('answers only for the host in its public address', async () => {
+  const server = await startServer({ dataDir, artifactDir, port: 0, management: { publicOrigin: 'https://factory.example' } });
+  const status = (path: string, host: string) => new Promise((resolve, reject) => {
+    get(new URL(path, server.address), { headers: { host } }, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    }).on('error', reject);
+  });
+  try {
+    expect(await status('/api/setup/status', 'factory.example')).toBe(200);
+    expect(await status('/api/setup/status', 'evil.example')).toBe(421);
+    expect(await status('/healthz', '127.0.0.1')).toBe(200);
   } finally {
     await server.close();
   }

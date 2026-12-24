@@ -5562,10 +5562,11 @@ it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup back
     runStore.transition(runId, ['planning'], 'awaiting_approval');
     expect(runStore.run(runId)).toMatchObject({
       state: 'awaiting_approval',
-      snapshotVersion: 2,
       syncedSnapshotVersion: 1,
       remoteBlobSha: initialSha,
     });
+    const { snapshotVersion } = runStore.run(runId)!;
+    expect(snapshotVersion).toBeGreaterThan(1);
     expect(data.prepare('SELECT COUNT(*) AS n FROM artifact_metadata_outbox').get()).toEqual({ n: 0 });
 
     data.prepare(`
@@ -5605,12 +5606,12 @@ it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup back
       return new Response('', { status: 404 });
     });
 
-    // Startup backfill detects snapshot_version (2) > synced_snapshot_version (1) and enqueues the dirty run
+    // The startup backfill finds a version above the published one and queues the run.
     auth.start();
     const outboxRow = data.prepare(
       "SELECT target_version FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
     ).get(connection.id, runId) as { target_version: number } | undefined;
-    expect(outboxRow).toEqual({ target_version: 2 });
+    expect(outboxRow).toEqual({ target_version: snapshotVersion });
 
     data.prepare('UPDATE artifact_metadata_outbox SET next_attempt_at = 0').run();
     const flushing = auth.metadataSync.flushDueOutbox();
@@ -5631,12 +5632,12 @@ it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup back
 
     expect(committedSnapshot).toMatchObject({
       runId,
-      snapshotVersion: 2,
+      snapshotVersion,
       status: { state: 'awaiting_approval' },
     });
     expect(runStore.run(runId)).toMatchObject({
-      snapshotVersion: 2,
-      syncedSnapshotVersion: 2,
+      snapshotVersion,
+      syncedSnapshotVersion: snapshotVersion,
     });
     expect(runStore.listRunsPendingBackfill()).toEqual([]);
   } finally {

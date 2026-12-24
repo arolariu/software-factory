@@ -14,13 +14,16 @@ second terminal when issuing a setup code.
 |---|---|
 | `PORT` | TCP port, default `3000`. The default local origin uses this port. |
 | `FACTORY_DATA_DIR` | Local default: `data/` next to `dist/`. An explicit directory must already exist, be private and be writable. |
-| `FACTORY_PUBLIC_ORIGIN` | Exact browser origin, with no path or trailing slash. Use canonical HTTPS behind ingress. |
+| `FACTORY_PUBLIC_ORIGIN` | Exact browser origin, with no path or trailing slash. Use canonical HTTPS behind ingress. The server answers only for this host name. |
 | `FACTORY_GITHUB_CLIENT_ID` | Optional **public** client ID for a device-flow GitHub App. The [default app](https://github.com/apps/arolariu-software-factory) is built in. `FACTORY_GITHUB_PORTAL_CLIENT_ID` is a compatibility fallback. |
 
 The [managed server](../src/server/core/composition/management-runtime.ts) registers GitHub.com.
 `FACTORY_IDENTITY_CONFIG_FILE` has no effect. If it is set, startup logs one
 `LEGACY_IDENTITY_IGNORED` warning without the value; remove the variable. Setup
 cannot claim a database that has users but no owner.
+
+A page visit to `localhost` is sent to `127.0.0.1`. Any other host name gets
+`421 HOST_NOT_ALLOWED`, except for the health check.
 
 Check `GET /healthz` for readiness and `GET /api/build` for build metadata.
 For example, `curl -fsS http://127.0.0.1:3000/healthz` should return an `ok`
@@ -38,7 +41,11 @@ The final image runs as the non-root `node` user. Provide:
   volume, an unmounted path or a memory-backed mount is not supported.
 - A canonical `FACTORY_PUBLIC_ORIGIN` such as `https://factory.example.org`.
   Forward that origin through trusted HTTPS ingress to the private HTTP listener.
-  Preserve the host and allow streaming responses for run activity.
+  Preserve the `Host` header and allow streaming responses for run activity. nginx
+  replaces the header by default, so set `proxy_set_header Host $host;`. If a proxy
+  changes it, every request but the health check gets `421 HOST_NOT_ALLOWED`.
+  To test the proxy, open `/api/build` through it. Pass the page on unchanged, or
+  the browser refuses its start script and stays blank.
 - An npm configuration file outside the checkout for the **build only**. Pass
   its path as the `npm_config` build secret, not as an image argument.
 
@@ -581,16 +588,19 @@ Listing a server's tools does not authorize any session to invoke them.
    separately. See [files and backups](architecture/data-model.md#files-and-backups)
    for desktop keys and other data to retain.
 2. Upgrade the installations that share an artifact branch together.
-3. Start the new version. If the schema is older, startup first copies both
+3. For a [hosted factory](#linux-container), check that the proxy keeps the `Host`
+   header. Older versions didn't need it.
+4. Start the new version. If the schema is older, startup first copies both
    databases to `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`. The vault
    key is not in that folder. Startup then upgrades old data without asking.
    This is safe to repeat.
 
-| Old data | After the upgrade to schema v57 |
+| Old data | After the upgrade to schema v58 |
 |---|---|
 | Plans and review verdicts in the first format | Rewritten in the current one. Approvals, feedback, commits and dates stay the same. Values that were never recorded are neutral, and missing check results stay empty. |
 | Runs held only because their plan was in the first format | GitHub-managed runs resume. No other run changes state. |
 | Tool listings from the removed runner | Deleted, together with the older listings they replaced. If they were the accepted ones, use **List tools** and accept them again. |
+| Lists of a run, such as the checks of a piece | Moved to tables of their own. The portal and published snapshots stay the same. |
 | Unused space in the database file | Returned to the disk. The first start can take a few seconds longer. It needs free disk space of about twice the file's size, and about as much memory as the file is large. A file with more than 256 MB of data is left as it is. |
 | Artifact branches with an older manifest or run schema | Upgraded by one metadata commit once the factory next checks the idle branch, usually within a few minutes. |
 
@@ -608,7 +618,7 @@ drift from the older version: its next write could put the old format back.
 Start a build of commit `a87f8565f`, the last one with v56, once. Stop it, then start this version. If there
 is nothing to keep, move the data directory away and set up the factory again.
 
-**`UPGRADE_BLOCKED`** means that some stored data breaks a rule of the new version. The
+**`UPGRADE_BLOCKED`** means that some stored data breaks a rule of the new version, such as a number where a name belongs. The
 upgrade changed nothing, and the message names the table if it is known. Keep using the
 previous version and report the table. Do not force a version change.
 
@@ -620,8 +630,7 @@ previous version and report the table. Do not force a version change.
 3. Copy both databases from the newest `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`
    folder whose `N` is the schema number of the version you are going back to. If
    you do not know that number, take the `N` of the first folder created since
-   that version last ran. Every blocked start adds a folder, and higher numbers
-   are partly upgraded copies. If the folder has no `credentials.sqlite`, there
+   that version last ran. Every blocked start adds a folder. If the folder has no `credentials.sqlite`, there
    was no vault at that time: copy only `factory.sqlite`, and do not put the
    current vault back.
 4. Keep the matching vault key where it is.

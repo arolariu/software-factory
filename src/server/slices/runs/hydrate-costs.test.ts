@@ -48,8 +48,8 @@ function fixture() {
   const makeStore = () => createRunStore(open(), () => clock.value);
   const store = createRunStore(db, () => clock.value);
   const runId = store.createRun(newRun);
-  db.prepare(`INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at)
-    VALUES (?, 'piece', 1, 'Piece', 'Scope', '[]', '[]', 'pending', 100)`).run(runId);
+  db.prepare(`INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,state,updated_at)
+    VALUES (?, 'piece', 1, 'Piece', 'Scope', 'pending', 100)`).run(runId);
   const add = (sourceId: string, workMode: SessionRecord['workMode'] = 'github_managed',
     role: SessionRecord['role'] = 'planner') => {
     const row = store.addSession({ runId, pieceId: role === 'implementer' || role === 'reviewer' ? 'piece' : null,

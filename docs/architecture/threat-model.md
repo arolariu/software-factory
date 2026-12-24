@@ -39,7 +39,7 @@ Each zone reaches only what the table lists. IDs are stable across revisions.
 
 | Zone | What runs there | Holds | May reach | Never reaches |
 |---|---|---|---|---|
-| (1) Owner's browser | The portal, a static app from the factory's origin ([ADR 0002][a0002]) | Session cookie, CSRF token | The factory's origin; navigations to platforms | Platform APIs, tokens |
+| (1) Owner's browser | The portal, a static app from the factory's origin ([ADR 0002][a0002]) | Session cookie, CSRF token | The factory's origin; GitHub's picture host, for the owner's profile picture; navigations to platforms | Platform APIs, tokens |
 | (2) Factory server process | Run engine, connectors, identity, library stores, desktop sidecar | Vault key, tokens and MCP secrets in memory while in use | Vault, `factory.sqlite`, zone 9, guarded HTTPS discovery, supervised children | Unapproved destinations; redirects with a token |
 | (3) Vault | `credentials.sqlite`, AES-256-GCM bound to each row ([ADR 0004][a0004]) | Grants, MCP secrets | — | Any reader but zone 2 |
 | (4) Factory-managed runtime child | A local SDK pass's Copilot runtime ([ADR 0030][a0030], supersedes [ADR 0013][a0013]) | The owner's Copilot token (over stdio only; never exported to child shell env) | Its task workspace (`<data>/workspaces/<run-id>/`) through file + workspace shell tools; the Copilot service | `mcp`/`url` tools, factory env (`FACTORY_*`, vault keys, git credentials), `.git/**` (read and write) and `.github/workflows/**` (write; plus shell access) via permission guard + post-turn diff validation (single-owner host trust boundary, AR7) |
@@ -52,7 +52,7 @@ Remote MCP servers are untrusted third parties. The server contacts them only fo
 
 | ID | Between | What crosses | Guard |
 |---|---|---|---|
-| B1 | (1) and (2) | Owner actions, reads, events | An [access level](README.md#building-blocks) for every route; cookie, `Origin`, CSRF token; the portal's headers |
+| B1 | (1) and (2) | Owner actions, reads, events | An [access level](README.md#building-blocks) for every route; cookie, `Origin`, CSRF token; the host name; the portal's headers |
 | B2 | (2) and (3) | Grants, MCP secrets | Encryption bound to each row; the key kept apart |
 | B3 | (2) and (4) | Copilot token, prompts, tool requests | Hard workspace path containment on file tools, `mcp`/`url` denial, best-effort shell command filtering, stripped child env, authoritative post-turn diff validation ([ADR 0030][a0030]; AR7) |
 | B4 | (2) and (5) | Copilot token, fenced context, one JSON reply per turn | No tools; isolated clients; schema check; server-assigned peer and version |
@@ -228,10 +228,10 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | ID | STRIDE | Threat | Mitigation | Owner | Status |
 |---|---|---|---|---|---|
 | B1.1 | S, T | Cross-site request forgery: a page the owner visits posts Approve | Host-only `SameSite=Lax` cookie; `Origin` and `X-CSRF-Token` on unsafe calls | `main`; rule 17 | Built |
-| B1.2 | T, E | Script in platform or agent text runs in the portal | Markdown sanitized (marked, then DOMPurify); questions and findings shown as text; no inline script | [ADR 0002][a0002]; rules 16, 17 | Built; headers proposed |
-| B1.3 | I | A remote image in platform text reports when the owner reads | `img-src 'self' data:`; such images show as links | Rule 17 | Proposed |
-| B1.4 | E | A page frames the portal to win a click on Approve | `frame-ancestors 'none'` | Rule 17 | Proposed |
-| B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; a foreign `Host` refused | `main`; rule 15 | Built (token); proposed |
+| B1.2 | T, E | Script in platform or agent text runs in the portal | Markdown sanitized (marked, then DOMPurify); questions and findings shown as text; the page policy lets no other script run | [ADR 0002][a0002]; rules 16, 17 | Built |
+| B1.3 | I | A remote image in platform text reports when the owner reads | Markdown shows a link in place of an outside image, and the page policy allows none but GitHub's profile pictures | Rule 17 | Built |
+| B1.4 | E | A page frames the portal to win a click on Approve | `frame-ancestors 'none'` | Rule 17 | Built |
+| B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; the [server](../../src/server/core/http/host.ts) answers only for the host name in its public address | `main`; rule 15 | Built |
 | B1.10 | S, E | A process or page impersonates the desktop WebView to bypass first-run pairing | Only the channel-authenticated proxy request may receive a bounded setup claim; it does not receive a token or vault key, and owner identity still requires GitHub approval | `desktop-sidecar`; `management/setup` | Built (desktop) |
 | B1.11 | E | A script that got into the portal's page uses the desktop app's own commands | Only the start screen can call them. It comes with the app and shows no outside text. The three commands, retry, show logs and quit, take no arguments. To Tauri the portal has a remote address, and no permission file names one, so Tauri refuses its calls. On Windows, Tauri's script also runs in frames, and any port of `tauri.localhost` passes for the start screen. So no page can frame the start screen, and the app refuses all three commands from the moment the portal is in the window. The window never goes back from there | [ADR 0039][a0039] point 3; [start screen](../../src-tauri/app/src/start_screen.rs) | Built (desktop) |
 | B1.12 | S | Someone uses the session cookie that the desktop app [saves on the computer](../operations.md#where-the-app-keeps-its-data). The session behind it lasts until sign-out | The cookie is useless by itself. The proxy also asks for the window's proof cookie, and the server for the channel token. Both are random, new at each start and never saved. The database has only a hash of the session's ID. Signing in leaves the owner one session and signing out none, so a copy ends with them. What remains: whoever can use the owner's account on the computer can open the app and act as the owner. They could already read its files | [ADR 0039][a0039] point 6; [proxy](../../src-tauri/app/src/proxy.rs) | Built (desktop) |
@@ -242,7 +242,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B1.7 | I | A token reaches the browser in a DTO, URL or event | None in DTOs or URLs; canaries planted in events (contract test 10) | [Runtime contract][s-rc]; rule 10 | Built (DTOs); proposed |
 | B1.8 | T | An agent's question asks for a secret, or for an unrelated approval | Shown as agent text, never HTML; secrets entered only in Settings | Rules 4, 16 | Proposed |
 | B1.9 | T | Hidden or bidirectional characters change what the owner approves | Flagged in plugin, skill and tool reviews, and (proposed here) in plans and drafts | [M5](diagrams/m5-customization-versions.md) | Proposed |
-| B1.11 | S, E, D | A new route forgets to check who is calling, a stranger sends a huge upload, or a request held open is finished after signing out | The route's access level is checked before the body is read, and again before a change. A refused body is thrown away, and the connection ends at the route's size limit. The server doesn't start if a route has no level, and a [test](../../src/server/core/every-route.test.ts) calls every route as a stranger and with a session that isn't signed in | Rule 17 | Built |
+| B1.11 | S, E, D | A new route forgets to check who is calling, a stranger sends a huge upload, or a request held open is finished after signing out | The route's access level is checked before the body is read, and again before a change. Someone who isn't signed in can send 16 KiB, or 64 KiB of telemetry, and every request has 15 minutes to arrive. A body that nobody reads is thrown away, and the connection ends at the route's size limit. The server doesn't start if a route has no level, and a [test](../../src/server/core/every-route.test.ts) calls every route as a stranger and with a session that isn't signed in | Rule 17 | Built |
 | B2.1 | I | A copy of the data directory or a backup leaks | Grants encrypted; the key outside both databases, backed up apart | [ADR 0004][a0004] | Built |
 | B2.2 | T | Ciphertexts swapped between rows | Each ciphertext bound to its row and grant | [ADR 0004][a0004] | Built |
 | B2.3 | I | A token or secret lands in the application database, a log or an event | Keep only opaque vault references; test sanitization with canaries | Rule 10; [vault](database.md#tables) | Built |
@@ -286,16 +286,30 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 
 ### The portal's headers
 
-Rule 17's headers, which spike TR-2 checks against the built portal:
+[security-headers.ts](../../src/server/core/http/security-headers.ts) adds rule 17's headers.
+The page policy goes with the portal's page, the other three with every reply. Only two replies,
+neither of them a page, have none: to a request that Node can't read, and Fastify's 503 while it
+shuts down.
 
 ```text
-Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+Content-Security-Policy: default-src 'none'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
 X-Content-Type-Options: nosniff
 Referrer-Policy: no-referrer
 Cross-Origin-Opener-Policy: same-origin
 ```
 
-`connect-src 'self'` covers the API and the event stream. If TR-2 finds Svelte inserting style elements, `style-src` gains `'unsafe-inline'`. Platform links open with `rel="noopener noreferrer"`.
+| Entry | Why the portal needs it |
+|---|---|
+| `'sha256-…'` | SvelteKit starts the portal with an inline script, which changes with every build. The server works out its fingerprint from the page it sends. |
+| `'unsafe-inline'`, only for styles | Svelte, charts and Mermaid diagrams set styles on the page. |
+| `data:` | Icons in style sheets and in the browser tab. |
+| `blob:` | A screenshot before its upload. |
+| `https://avatars.githubusercontent.com` | The owner's profile picture. Signing in works only through github.com. |
+
+`connect-src 'self'` covers the API and the event streams. Every
+[browser test](../../src/web/shell/e2e.test-helper.ts) fails if the browser blocks something, and
+[one of them](../../src/web/shell/page-policy.e2e.test.ts) opens every page. Platform links open with
+`rel="noopener noreferrer"`.
 
 ### MCP discovery
 
@@ -403,7 +417,7 @@ a definition is separate from authority to run it.
 | A3 | Any process of the owner's Windows account can unwrap that account's DPAPI blobs, so DPAPI guards the key only at rest | Spike G-1 |
 | A5 | The SDK asks the permission handler before every tool call, reads included | Spike F2 |
 | A6 | The neutralized forms render as plain text on both platforms and mention no one | Spike TR-1 (new), with CN3 |
-| A7 | The built portal runs under its headers with no violation | Spike TR-2 (new) |
+| A7 | The built portal runs under its headers with no violation | The [browser tests](#the-portals-headers) |
 | A9 | A user token reaches only the repositories its App installation covers | Spike CN7, extended |
 
 ## References

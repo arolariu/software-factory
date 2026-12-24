@@ -61,7 +61,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 ### The portal
 
 16. The portal MUST be a static app served from the factory's own origin, and it MUST sanitize Markdown before rendering it (ADR 0002). _[settled]_
-17. Every route MUST say who may call it. The server MUST check that before it reads the body, and again before a change once the body is there. Unsafe calls MUST carry the `factory_session` cookie, a matching `Origin` and an `X-CSRF-Token`, as on `main`. Pages MUST carry a Content Security Policy that allows only the factory's origin, with no inline script, no framing and no third-party image (header in the threat model). _[proposed]_
+17. Every route MUST say who may call it. The server MUST check that before it reads the body, and again before a change once the body is there. Unsafe calls MUST carry the `factory_session` cookie, a matching `Origin` and an `X-CSRF-Token`, as on `main`. Pages MUST carry a Content Security Policy that allows only the factory's origin and no framing (header in the threat model). Its exceptions are the portal's own start script, by its fingerprint, inline styles, `data:` and `blob:` images, and GitHub's profile pictures. _[proposed]_
 
 ### Accepted risks
 
@@ -71,14 +71,16 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 - **Letting agents read platform comments from anyone.** Rejected: on a public repository anyone with an account could steer a run.
 - **Running commands during import.** Rejected: importing a definition is not authority to run third-party code on the factory host.
+- **One list of public addresses, checked in one place.** Rejected: a typing mistake in the list opens a route, and the route's own code no longer says who may call it.
+- **A check in every handler, with a test that looks for a missing one.** Rejected: the server would still read a stranger's body first.
 - **Neutralizing agent text only.** The owner's mentions would stay live. Not chosen: owner text often quotes platform text, and one rule in one place is simpler to test.
 
 ## Consequences
 
 - **Good:** storing definitions is independent of permission to run code. Tool discovery does not invoke tools.
-- **Cost:** the owner's own mentions are broken when published, and images in platform text show as links.
+- **Cost:** the owner's own mentions are broken when published, and outside images in platform text show as links.
 - **Risk:** a local build runs as the factory OS user. Keep untrusted repositories away from factory-managed execution.
-- **Follow-ups:** verify neutralization and portal headers and keep the privacy canaries and connector tests current.
+- **Follow-ups:** verify neutralization and keep the privacy canaries and connector tests current.
 
 ## Diagrams
 

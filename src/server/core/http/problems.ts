@@ -88,3 +88,8 @@ export function sendProblem(error: unknown, request: FastifyRequest, reply: Fast
   if (failure?.existingId !== undefined) body.existingId = failure.existingId;
   return reply.header('Cache-Control', NO_STORE_CACHE_CONTROL).code(status).type(PROBLEM_CONTENT_TYPE).send(body);
 }
+
+/** {@link sendProblem} for Fastify's `errorHandler` and `frameworkErrors`, which expect nothing back. */
+export function problemHandler(error: unknown, request: FastifyRequest, reply: FastifyReply): void {
+  void sendProblem(error, request, reply);
+}

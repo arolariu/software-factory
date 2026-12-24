@@ -4,7 +4,7 @@ Which server modules handle an owner action, and where do their effects go?
 
 ```mermaid
 flowchart TB
-  portal["Portal (web/shell + web/slices/*)"] -->|Access level of the route| http
+  portal["Portal (web/shell + web/slices/*)"] -->|Host name, then access level of the route| http
   subgraph factory["Node process (server/core + server/slices/*)"]
     http["Composition & slice routes (core/composition/*)"] --> management["settings slice"]
     http --> identity["identity slice"]
@@ -38,7 +38,7 @@ flowchart TB
   end
   identity --> vault[("Credential vault")]
   stores --> vault
-  repos --> db[("Application SQLite (v57)")]
+  repos --> db[("Application SQLite")]
   boards --> db
   classic --> db
   classic --> localRepo["Host-approved Git repository"]
@@ -82,5 +82,6 @@ Sources: [management runtime](../../../src/server/core/composition/management-ru
 [portal composition](../../../src/server/core/composition/portal.ts),
 [portal workers](../../../src/server/core/composition/workers.ts), [module map](../README.md#building-blocks),
 [ADR 0003](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md),
+[ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md),
 [ADR 0037](../../adr/0037-two-execution-runtimes.md),
 [ADR 0032](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md).

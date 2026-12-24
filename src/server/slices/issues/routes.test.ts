@@ -13,7 +13,7 @@ import type {
   IssuesSnapshotDto,
 } from '../../../shared/slices/issues/schemas.js';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { ApiFailure, sendProblem } from '../../core/http/problems.js';
+import { ApiFailure, problemHandler } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createIssueDraftCoordinator } from './drafting/coordinator.js';
 import { DraftExecutionError, DraftResponseError } from './drafting/drafter.js';
@@ -81,7 +81,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
   ): Promise<FastifyInstance> {
     app = Fastify({
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-      frameworkErrors: sendProblem,
+      frameworkErrors: problemHandler,
     });
     hook?.(app);
     const guards = createSessionGuards({
@@ -352,7 +352,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     }
   });
 
-  it('enforces attachment upload base64 body limit, pre-parse auth/CSRF guards, and same-origin nosniff previews', async () => {
+  it('enforces attachment upload base64 body limit, pre-parse auth/CSRF guards, and same-origin previews', async () => {
     const receipt = {
       id: 'att-1',
       url: `https://github.com/contoso/api/raw/${'a'.repeat(40)}/attachments/att-1.png`,
@@ -437,7 +437,6 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     const previewUrl = '/api/connections/c1/attachments/att-1/preview';
     const anonPreview = await server.inject({ url: previewUrl });
     expect(anonPreview.statusCode).toBe(401);
-    expect(anonPreview.headers['x-content-type-options']).toBe('nosniff');
     expect(anonPreview.headers['cache-control']).toBe('no-store');
 
     for (const crossHeaders of [
@@ -447,7 +446,6 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     ]) {
       const denied = await server.inject({ url: previewUrl, headers: { cookie, ...crossHeaders } });
       expect(denied.statusCode).toBe(403);
-      expect(denied.headers['x-content-type-options']).toBe('nosniff');
     }
 
     const okPreview = await server.inject({
@@ -456,7 +454,6 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     });
     expect(okPreview.statusCode).toBe(200);
     expect(okPreview.headers['content-type']).toBe('image/png');
-    expect(okPreview.headers['x-content-type-options']).toBe('nosniff');
     expect(okPreview.rawPayload).toEqual(Buffer.from([1, 2, 3]));
 
     for (const badKey of ['empty', 'bad-mime']) {
@@ -465,7 +462,6 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         headers: authHeaders,
       });
       expect(bad.statusCode).toBe(500);
-      expect(bad.headers['x-content-type-options']).toBe('nosniff');
     }
   });
 

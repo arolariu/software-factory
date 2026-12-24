@@ -3,7 +3,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_COOKIE_NAME } from '../../core/http/constants.js';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { ApiFailure, sendProblem } from '../../core/http/problems.js';
+import { ApiFailure, problemHandler } from '../../core/http/problems.js';
 import { createSseSessionRegistry } from '../../core/http/sse-registry.js';
 import { registerIdentityRoutes } from './routes.js';
 import type { IdentityPort } from './types.js';
@@ -73,7 +73,7 @@ describe('registerIdentityRoutes', () => {
   }) {
     const app = Fastify({
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-      frameworkErrors: sendProblem,
+      frameworkErrors: problemHandler,
     });
     apps.push(app);
     if (options?.preRegisterCookie) {

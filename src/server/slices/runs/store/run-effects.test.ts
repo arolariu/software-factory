@@ -53,6 +53,15 @@ it('reserve is idempotent per subject', () => {
   expect(effects.find(runId, 'post_comment', 'comment:p3')).toBeUndefined();
 });
 
+it('never takes a confirmed write back', () => {
+  const { db, effects, reserve } = fixture();
+  const id = reserve('comment:plan');
+  effects.begin(id);
+  effects.confirm(id, 'IC_1');
+  expect(() => db.prepare("UPDATE run_effects SET state='failed',provider_ref=NULL WHERE id=?").run(id)).toThrow('a confirmed write is final');
+  expect(db.prepare("UPDATE run_effects SET state='confirmed',updated_at=2 WHERE id=?").run(id).changes).toBe(1);
+});
+
 it('begins only from reserved', () => {
   const { effects, runId, reserve, clock } = fixture();
   const id = reserve('comment:plan');

@@ -35,19 +35,24 @@ erDiagram
   runs ||--o{ run_plan_revisions : proposes
   runs ||--o{ run_local_history : preserves
   runs ||--o{ run_pieces : schedules
+  run_pieces ||--o{ run_piece_checks : requires
+  run_pieces ||--o{ run_piece_dependencies : awaits
+  run_pieces ||--o{ run_piece_closed_pulls : abandoned
   runs ||--o{ run_sessions : records
   runs ||--o{ run_effects : reserves
   runs ||--o{ run_requests : deduplicates
   runs ||--o{ run_activity_events : orders
   runs ||--o| run_workspaces : uses
   run_sessions ||--o| run_local_turns : executes
+  run_local_turns ||--o{ run_local_turn_statuses : passes
+  run_local_turns ||--o{ run_local_turn_assets : loads
   plugins |o--o{ mcp_servers : owns
   mcp_servers ||--o{ mcp_server_versions : versions
   mcp_server_versions ||--o{ mcp_tool_listings : describes
   mcp_servers ||--o{ mcp_server_secrets : references
 ```
 
-This is a subset of `factory.sqlite` (schema `v57`). The vault
+This is a subset of `factory.sqlite`. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 With credential cleanup pending, Identity requires the original key and an
 existing, initialized vault with a verified marker. [Desktop startup](d1-deployment.md)
