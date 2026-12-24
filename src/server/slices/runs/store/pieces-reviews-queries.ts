@@ -15,6 +15,8 @@ import type {
 } from '../types.js';
 import { MAX_STORE_EVENT_ID_CHARS } from './constants.js';
 import {
+  revisionColumns,
+  roundColumns,
   toRevision,
   toRound,
   toSession,
@@ -45,7 +47,7 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   }
 
   const revisionRows = db.prepare<[string], RevisionRow>(
-    'SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision',
+    `SELECT ${revisionColumns} FROM run_plan_revisions WHERE run_id=? ORDER BY revision`,
   );
   const lastRevision = db.prepare<[string], { last: number | null }>(
     'SELECT max(revision) AS last FROM run_plan_revisions WHERE run_id=?',
@@ -102,10 +104,10 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     observed_at=?,read_marker=?,turn_ended_at=?,active=?,usage_source=?,ai_credits=?,premium_requests=?,updated_at=? WHERE id=?`,
   );
   const roundRows = db.prepare<[string, string], RoundRow>(
-    'SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt',
+    `SELECT ${roundColumns} FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt`,
   );
   const roundRow = db.prepare<[string, string, number], RoundRow>(
-    'SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? AND attempt=?',
+    `SELECT ${roundColumns} FROM run_review_rounds WHERE run_id=? AND piece_id=? AND attempt=?`,
   );
   const insertRound = db.prepare<
     Pick<RoundRecord, 'runId' | 'pieceId' | 'headSha' | 'reviewerSession'> & { at: number },
@@ -177,7 +179,7 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     (runId: string, pieceId: string, patch: PiecePatch, expected?: readonly PieceState[]) => {
       const row = pieceRow.get(runId, pieceId);
       if (!row || (expected && !expected.includes(row.state))) return false;
-      const prev = lists.piece(row);
+      const prev = lists.pieces([row])[0]!;
       const next = { ...prev, ...patch };
       const at = now();
       writePiece.run(
@@ -398,7 +400,7 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     decideRevision: decideRevisionTxn.immediate,
     createPieces: createPieces.immediate,
     pieces(runId: string): PieceRecord[] {
-      return pieceRows.all(runId).map(lists.piece);
+      return lists.pieces(pieceRows.all(runId));
     },
     updatePiece,
     appendClosedPr: appendClosedPrTxn.immediate,

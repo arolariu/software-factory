@@ -153,6 +153,15 @@ export type RunRow = {
   legacy_free_text_redacted: number; remote_blob_sha: string | null;
   activity_finalized_at: number | null;
 };
+// Reads of JSON documents name their stored columns. `SELECT *` would also compute the generated ones, which parses every
+// document once more.
+export const revisionColumns = 'run_id,revision,plan_json,head_sha,outside_files,decision,feedback,decided_at,created_at';
+export const roundColumns = `run_id,piece_id,attempt,head_sha,reviewer_session,state,counted,verdict_json,comment_id,follow_up_ref,
+  api_review_status,api_review_head_sha,api_review_provider_ref,api_review_requested_at,api_review_completed_at,api_review_reason,
+  api_review_finding_count,created_at,updated_at`;
+export const activityEventColumns = `seq,run_id,piece_id,session_row_id,runtime_source,event_id,source_version,parent_event_id,sdk_type,
+  category,level,status,title,payload_json,occurred_at`;
+
 export type RevisionRow = {
   run_id: string; revision: number; plan_json: string; head_sha: string | null; outside_files: number | null;
   decision: RevisionRecord['decision']; feedback: string | null; decided_at: number | null; created_at: number;

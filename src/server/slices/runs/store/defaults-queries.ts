@@ -154,7 +154,7 @@ export function createDefaultsAndRequestQueries(ctx: RunStoreContext) {
       return repositoryRuns.all(repoId).map(toRun);
     },
     activePiecesIn(repoId: string): PieceRecord[] {
-      return repositoryPieces.all(repoId).map(lists.piece);
+      return lists.pieces(repositoryPieces.all(repoId));
     },
     recordedPulls(repoId: string): number[] {
       return repositoryPulls.all(repoId).map(({ pull_number }) => pull_number);

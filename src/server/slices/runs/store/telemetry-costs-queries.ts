@@ -26,6 +26,7 @@ import {
   MAX_LOCAL_SIGNAL_CHARS,
 } from './constants.js';
 import {
+  activityEventColumns,
   clip,
   clipAgentLabel,
   orderedInsightsMaterial,
@@ -249,12 +250,12 @@ export function createTelemetryAndCostsQueries(
       clipAgentLabel(input.agentPackage), clipAgentLabel(input.agentName), at, at,
     ) as LocalTurnRow;
     lists.saveTurnLists(input.sessionRowId, { ...input, statusHistory: [{ status: 'queued', at }] });
-    return lists.localTurn(row);
+    return lists.localTurns([row])[0]!;
   });
   const updateLocalTurn = db.transaction((sessionRowId: string, patch: LocalTurnPatch): void => {
     const row = localTurnRow.get(sessionRowId);
     if (!row) return;
-    const next = { ...lists.localTurn(row), ...patch };
+    const next = { ...lists.localTurns([row])[0]!, ...patch };
     writeLocalTurn.run(
       next.resultSha, next.status, next.errorCode,
       next.errorNote === null ? null : clip(next.errorNote, MAX_LOCAL_ERROR_CHARS),
@@ -378,13 +379,13 @@ export function createTelemetryAndCostsQueries(
     addLocalTurn: addLocalTurn.immediate,
     localTurn(sessionRowId: string): LocalTurnRecord | undefined {
       const row = localTurnRow.get(sessionRowId);
-      return row && lists.localTurn(row);
+      return row && lists.localTurns([row])[0];
     },
     localTurnsForRun(runId: string): LocalTurnRecord[] {
-      return localTurnsByRunRows.all(runId).map(lists.localTurn);
+      return lists.localTurns(localTurnsByRunRows.all(runId));
     },
     activeLocalTurns(runId?: string): LocalTurnRecord[] {
-      return (runId === undefined ? activeLocalTurnRows.all() : activeLocalTurnRowsByRun.all(runId)).map(lists.localTurn);
+      return lists.localTurns(runId === undefined ? activeLocalTurnRows.all() : activeLocalTurnRowsByRun.all(runId));
     },
     updateLocalTurn: updateLocalTurn.immediate,
     appendActivityEvent(input: ActivityEventInput): ActivityEventRecord | null {
@@ -428,7 +429,7 @@ export function createTelemetryAndCostsQueries(
         params.push(query.beforeSeq);
       }
       const descending = query.tail === true || (query.beforeSeq !== undefined && query.afterSeq === undefined);
-      const sql = `SELECT * FROM run_activity_events WHERE ${clauses.join(' AND ')} ORDER BY seq ${descending ? 'DESC' : 'ASC'} LIMIT ?`;
+      const sql = `SELECT ${activityEventColumns} FROM run_activity_events WHERE ${clauses.join(' AND ')} ORDER BY seq ${descending ? 'DESC' : 'ASC'} LIMIT ?`;
       params.push(limit);
       const rows = filteredStatement<ActivityEventRow>(sql).all(...params);
       return (descending ? rows.reverse() : rows).map(toActivityEvent);
