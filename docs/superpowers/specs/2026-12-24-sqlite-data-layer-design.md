@@ -291,9 +291,10 @@ working product.
 - Move the six run columns to tables. Add the generated columns, and triggers 2 and 3 for runs.
 - Remove the effect kinds that v56 retired from the `run_effects` check.
 - The upgrade creates the triggers after it copies the data, so no run gets a new snapshot version.
-- From now on an upgrade can have two steps, and the first stays when the second is blocked. The
-  `UPGRADE_BLOCKED` text in the server, the desktop app and the operations guide must then say to
-  roll back from the backup, instead of promising that nothing was changed.
+- All pending steps of an upgrade run in one transaction. A blocked upgrade therefore changes
+  nothing, also when an earlier step had succeeded, and `UPGRADE_BLOCKED` keeps its meaning.
+- Trigger 3 also covers `run_effects`. Snapshots contain these writes, but changing one didn't
+  raise the version before: each caller had to notice it.
 
 ### PR 3: everything else
 
