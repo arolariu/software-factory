@@ -115,10 +115,10 @@ things need you at once, you get one notification.
 **Settings** has a **Desktop** tab in the app. There you choose which notifications come. The
 one for a run or job that finishes is off at first. You can also let the app start when you
 sign in to your computer. It then waits in the tray without opening its window. If you turn
-that off in Windows' own startup settings, the app goes by it. While a session runs on this
-computer, the app keeps it awake, unless you turn that off. The screen can still turn off,
-and closing the lid still sends it to sleep. The tab shows the app's version too, and opens
-the data folder and the logs.
+that off in Windows' own startup settings, the app goes by it from its next start. While a
+session runs on this computer, the app keeps it awake, unless you turn that off. The screen
+can still turn off, and closing the lid still sends it to sleep. The tab shows the app's
+version too, and opens the data folder and the logs.
 
 The page of a factory-managed run has a **Show workspace in Explorer** button in the app,
 which opens the folder where the run's agents work. On macOS it says Finder, and on Linux

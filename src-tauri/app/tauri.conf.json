@@ -10,7 +10,6 @@
     "windows": [],
     "security": {
       "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; frame-ancestors 'none'",
-      "freezePrototype": true,
       "capabilities": ["start-screen"]
     }
   },

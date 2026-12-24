@@ -213,6 +213,14 @@ fn nothing_can_frame_the_start_screen() {
     std::fs::remove_dir_all(data).unwrap();
 }
 
+/// The portal draws its charts with d3, which gives plain objects a constructor of their own. With a
+/// frozen prototype that throws, and Insights doesn't open.
+#[test]
+fn the_portal_can_draw_charts() {
+    let context = crate::context::<MockRuntime>();
+    assert!(!context.config().app.security.freeze_prototype);
+}
+
 #[test]
 fn the_app_comes_with_its_runtime_and_one_page() {
     let context = crate::context::<MockRuntime>();
@@ -223,7 +231,6 @@ fn the_app_comes_with_its_runtime_and_one_page() {
         .collect();
     files.sort();
     assert_eq!(files, ["/index.html", "/start.css", "/start.js"]);
-    assert!(context.config().app.security.freeze_prototype);
     assert!(context.config().app.windows.is_empty());
     assert!(context.config().bundle.active);
 
