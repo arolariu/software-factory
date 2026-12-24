@@ -2,7 +2,7 @@ use std::{
     env,
     ffi::OsStr,
     fmt::{self, Write as _},
-    io::{self, Read, Write},
+    io::{self, BufRead, BufReader, Write},
     mem,
     path::Path,
     process::{ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
@@ -15,12 +15,17 @@ use std::{
     time::Duration,
 };
 
+use factory_desktop_protocol::PipeMessage;
 use factory_desktop_vault_key::VaultKey;
 use zeroize::Zeroizing;
 
-use platform::{InstanceLock, OwnedChild, RuntimePaths};
-use readiness::{read_key_request, read_ready};
+pub use output::describe;
 
+use output::read_messages;
+use platform::{InstanceLock, OwnedChild, RuntimePaths};
+use readiness::{no_status_error, read_first_status, read_key_request, read_ready};
+
+mod output;
 mod platform;
 mod readiness;
 
@@ -81,24 +86,22 @@ impl Sidecar {
         data_dir: &Path,
         github_client_id: Option<&str>,
     ) -> io::Result<Self> {
-        Self::start_internal(stage, data_dir, github_client_id, None)
+        Self::start_with_handlers(stage, data_dir, github_client_id, |_| {}, || {})
     }
 
-    /// Starts the bundled runtime and invokes `on_exit` immediately if the sidecar terminates unexpectedly.
-    pub fn start_with_exit_handler(
+    /// Starts the bundled runtime. `on_message` gets every message, from the sidecar's first status on.
+    /// `on_exit` follows the last one if the sidecar ends without [`stop`](Self::stop).
+    ///
+    /// Both run on the thread that reads the sidecar's output, so they may only hand on what they get.
+    /// They must not wait for anything: not for the window or the owner, and not for a lock that the
+    /// window's thread can hold for long. While they wait, nobody reads. Then the pipe fills up, and on
+    /// Windows the whole sidecar stands still until there's room again.
+    pub fn start_with_handlers(
         stage: &Path,
         data_dir: &Path,
         github_client_id: Option<&str>,
+        on_message: impl FnMut(PipeMessage) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
-    ) -> io::Result<Self> {
-        Self::start_internal(stage, data_dir, github_client_id, Some(Box::new(on_exit)))
-    }
-
-    fn start_internal(
-        stage: &Path,
-        data_dir: &Path,
-        github_client_id: Option<&str>,
-        on_exit: Option<Box<dyn FnOnce() + Send>>,
     ) -> io::Result<Self> {
         let data_dir = std::fs::canonicalize(data_dir)
             .map_err(|error| startup_error("data directory", error))?;
@@ -110,7 +113,13 @@ impl Sidecar {
         getrandom::fill(token.as_mut_slice())
             .map_err(|_| io::Error::other("Could not generate the desktop channel token."))?;
 
-        let (child, input, output, port) = start_process(
+        let Ready {
+            child,
+            input,
+            output,
+            port,
+            status,
+        } = start_process(
             |preflight| sidecar_command(&runtime, &data_dir, github_client_id, preflight),
             token.as_slice(),
             |check| factory_desktop_vault_key::load_or_initialize(&data_dir, check),
@@ -123,7 +132,8 @@ impl Sidecar {
             port,
             stopping: Arc::new(AtomicBool::new(false)),
         };
-        watch_sidecar_output(output, Arc::clone(&started.stopping), on_exit);
+        let stopping = Arc::clone(&started.stopping);
+        watch_sidecar_output(output, status, stopping, on_message, on_exit)?;
         Ok(started)
     }
 
@@ -149,13 +159,22 @@ impl Sidecar {
     }
 }
 
-/// Starts the process and takes it through its start-up lines, until it has a port. `load_key` can have
-/// the vault key checked first, and then the same process carries on.
+/// A process that's ready, with its first status.
+struct Ready {
+    child: OwnedChild,
+    input: ChildStdin,
+    output: BufReader<ChildStdout>,
+    port: u16,
+    status: PipeMessage,
+}
+
+/// Starts the process and takes it through its start-up lines, until it has a port and has sent its
+/// first status. `load_key` can have the vault key checked first, and then the same process carries on.
 fn start_process(
     command: impl Fn(bool) -> Command,
     token: &[u8],
     load_key: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<VaultKey>,
-) -> io::Result<(OwnedChild, ChildStdin, ChildStdout, u16)> {
+) -> io::Result<Ready> {
     let launch = |preflight: bool| -> io::Result<_> {
         let mut child = OwnedChild::spawn(command(preflight))
             .map_err(|error| startup_error("sidecar launch", error))?;
@@ -167,14 +186,15 @@ fn start_process(
             .ok_or_else(|| io::Error::other("Desktop readiness pipe is unavailable."))?;
         or_its_end(input.write_all(token), &mut child)
             .map_err(|error| startup_error("startup frame", error))?;
-        Ok((child, input, output))
+        // Every line goes through this one. A second reader would miss what this one has read ahead.
+        Ok((child, input, BufReader::new(output)))
     };
 
     // Keep the same sidecar and its database lock through key publication.
     let mut checked = None;
     let key = load_key(&mut || {
         let (mut child, input, output) = launch(true)?;
-        let asked = wait_for_frame(output, |pipe| read_key_request(pipe));
+        let asked = wait_for_frame(output, START_TIMEOUT, |pipe| read_key_request(pipe));
         let ((), output) = or_its_end(asked, &mut child)?;
         checked = Some((child, input, output));
         Ok(())
@@ -188,10 +208,17 @@ fn start_process(
     or_its_end(written, &mut child).map_err(|error| startup_error("startup frame", error))?;
     drop(key);
 
-    let ready = wait_for_frame(output, |pipe| read_ready(pipe));
-    let (port, output) =
+    let ready = wait_for_frame(output, START_TIMEOUT, |pipe| read_ready(pipe))
+        .and_then(|(port, output)| Ok((port, wait_for_status(output, START_TIMEOUT)?)));
+    let (port, (status, output)) =
         or_its_end(ready, &mut child).map_err(|error| startup_error("readiness", error))?;
-    Ok((child, input, output, port))
+    Ok(Ready {
+        child,
+        input,
+        output,
+        port,
+        status,
+    })
 }
 
 /// A step also fails because the sidecar has ended, or is about to. Then this says how it ended, and
@@ -237,10 +264,25 @@ fn sidecar_command(
     command
 }
 
-fn wait_for_frame<T: Send + 'static>(
-    mut output: ChildStdout,
-    read: impl FnOnce(&mut ChildStdout) -> io::Result<T> + Send + 'static,
-) -> io::Result<(T, ChildStdout)> {
+/// Waits for the status that follows `ready` at once. A server that stays silent instead isn't the one
+/// that comes with this app.
+fn wait_for_status<R: BufRead + Send + 'static>(
+    output: R,
+    limit: Duration,
+) -> io::Result<(PipeMessage, R)> {
+    wait_for_frame(output, limit, |pipe| read_first_status(pipe)).map_err(|error| {
+        match error.kind() {
+            io::ErrorKind::TimedOut => no_status_error("nothing came"),
+            _ => error,
+        }
+    })
+}
+
+fn wait_for_frame<R: Send + 'static, T: Send + 'static>(
+    mut output: R,
+    limit: Duration,
+    read: impl FnOnce(&mut R) -> io::Result<T> + Send + 'static,
+) -> io::Result<(T, R)> {
     let (send, receive) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("factory-desktop-ready".into())
@@ -248,7 +290,7 @@ fn wait_for_frame<T: Send + 'static>(
             let result = read(&mut output);
             let _ = send.send((result, output));
         })?;
-    match receive.recv_timeout(START_TIMEOUT) {
+    match receive.recv_timeout(limit) {
         Ok((frame, output)) => Ok((frame?, output)),
         Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
             io::ErrorKind::TimedOut,
@@ -261,20 +303,22 @@ fn wait_for_frame<T: Send + 'static>(
 }
 
 fn watch_sidecar_output(
-    mut output: impl Read + Send + 'static,
+    output: impl BufRead + Send + 'static,
+    first_status: PipeMessage,
     stopping: Arc<AtomicBool>,
-    on_exit: Option<Box<dyn FnOnce() + Send>>,
-) {
-    let _ = thread::Builder::new()
+    mut on_message: impl FnMut(PipeMessage) + Send + 'static,
+    on_exit: impl FnOnce() + Send + 'static,
+) -> io::Result<()> {
+    thread::Builder::new()
         .name("factory-desktop-watch".into())
         .spawn(move || {
-            let _ = io::copy(&mut output, &mut io::sink());
-            if !stopping.load(Ordering::Acquire)
-                && let Some(callback) = on_exit
-            {
-                callback();
+            on_message(first_status);
+            read_messages(output, on_message);
+            if !stopping.load(Ordering::Acquire) {
+                on_exit();
             }
-        });
+        })?;
+    Ok(())
 }
 
 pub(crate) fn environment_is_allowed(name: &OsStr) -> bool {

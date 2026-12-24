@@ -687,12 +687,17 @@ reads. The app never answers there. It stops the server by closing the server's 
    100 endings wait for it. Once it has caught up, it gets those and the newest status. After
    a sign-out it gets no titles, not even ones that were waiting. While the server can't tell
    whether the owner is signed in, those keep waiting.
+5. In the app, [`output.rs`](../../src-tauri/supervisor/src/output.rs) reads the lines after
+   `ready`. If the first of them isn't a `status` of version 1, the start fails, because that
+   server doesn't belong to this app. Any later line that the app can't read is skipped, and
+   its log says why without quoting it.
+6. [`server.rs`](../../src-tauri/app/src/server.rs) hands on the messages in order, and only
+   those of the server that runs now. Nothing in the app shows them yet.
 
 Nothing else may write to that output. The server's log goes to a file. The app must keep
-reading: on Windows a full pipe stops the whole server until there's room again. If the pipe
-breaks, the server logs `DESKTOP_PIPE_BROKEN` and sends nothing more, but runs on until its
-input closes. The app doesn't use these messages yet. It reads up to `ready` and drops the
-rest.
+reading: on Windows a full pipe stops the whole server until there's room again. So the
+thread that reads never waits for the rest of the app. If the pipe breaks, the server logs
+`DESKTOP_PIPE_BROKEN` and sends nothing more, but runs on until its input closes.
 
 **From the app to the portal.**
 

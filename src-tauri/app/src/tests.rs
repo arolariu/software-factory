@@ -11,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+use factory_desktop_protocol::{PipeMessage, Status};
 use factory_desktop_supervisor::EndedBeforeReady;
 use http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
@@ -774,12 +775,19 @@ fn trying_again_starts_the_server_or_only_opens_the_portal() {
     let count = Arc::clone(&starts);
     let (go_on, goes_on) = mpsc::channel();
     let server = ServerKeeper::spawn(
-        Box::new(move |_| match count.fetch_add(1, Ordering::Relaxed) {
-            0 => Err(io::Error::other("Desktop vault key failed: invented")),
-            _ => {
-                goes_on.recv().unwrap();
-                Ok(Box::new(Running))
+        Box::new(move |mut signals| {
+            if count.fetch_add(1, Ordering::Relaxed) == 0 {
+                return Err(io::Error::other("Desktop vault key failed: invented"));
             }
+            goes_on.recv().unwrap();
+            (signals.on_message)(PipeMessage::Status(Status {
+                signed_in: false,
+                waiting: Vec::new(),
+                waiting_total: 0,
+                in_progress: 0,
+                local_sessions: 0,
+            }));
+            Ok(Box::new(Running))
         }),
         RestartPolicy::default(),
         follow_server(app.handle().clone()),

@@ -1008,9 +1008,11 @@ dependencies = [
 name = "factory-desktop-supervisor"
 version = "0.1.0"
 dependencies = [
+ "factory-desktop-protocol",
  "factory-desktop-vault-key",
  "getrandom 0.3.4",
  "libc",
+ "log",
  "tempfile",
  "windows-sys 0.61.2",
  "zeroize",

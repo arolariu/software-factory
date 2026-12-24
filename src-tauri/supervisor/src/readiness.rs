@@ -1,10 +1,16 @@
-use std::io::{self, BufRead, BufReader, Read};
+use std::io::{self, BufRead};
+
+use factory_desktop_protocol::{PipeMessage, Read};
+
+use crate::output::{CUT_OFF, read_line};
 
 const MAX_READINESS_BYTES: u64 = 33;
 
-fn read_startup_line(output: impl Read) -> io::Result<Vec<u8>> {
+fn read_startup_line(output: impl BufRead) -> io::Result<Vec<u8>> {
     let mut line = Vec::with_capacity(MAX_READINESS_BYTES as usize);
-    BufReader::new(output.take(MAX_READINESS_BYTES)).read_until(b'\n', &mut line)?;
+    output
+        .take(MAX_READINESS_BYTES)
+        .read_until(b'\n', &mut line)?;
     if line.is_empty() {
         return Err(io::Error::new(
             io::ErrorKind::UnexpectedEof,
@@ -36,14 +42,14 @@ fn read_startup_line(output: impl Read) -> io::Result<Vec<u8>> {
     Ok(line)
 }
 
-pub(crate) fn read_key_request(output: impl Read) -> io::Result<()> {
+pub(crate) fn read_key_request(output: impl BufRead) -> io::Result<()> {
     if read_startup_line(output)? != b"key\n" {
         return Err(invalid_readiness_error());
     }
     Ok(())
 }
 
-pub(crate) fn read_ready(output: impl Read) -> io::Result<u16> {
+pub(crate) fn read_ready(output: impl BufRead) -> io::Result<u16> {
     let line = read_startup_line(output)?;
     let port = line
         .strip_prefix(b"ready ")
@@ -52,6 +58,26 @@ pub(crate) fn read_ready(output: impl Read) -> io::Result<u16> {
         .and_then(|value| value.parse::<u16>().ok())
         .filter(|value| *value != 0 && line == format!("ready {value}\n").as_bytes());
     port.ok_or_else(invalid_readiness_error)
+}
+
+/// Reads the line that follows `ready`. If that isn't a status of version 1, the server isn't the one
+/// that comes with this app.
+pub(crate) fn read_first_status(output: impl BufRead) -> io::Result<PipeMessage> {
+    match read_line(output)? {
+        Some(Read::Message(status @ PipeMessage::Status(_))) => Ok(status),
+        None | Some(Read::Refused(CUT_OFF)) => Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "The desktop sidecar closed its output before its first status.",
+        )),
+        Some(Read::Refused(reason)) => Err(no_status_error(reason)),
+        Some(_) => Err(no_status_error("another message")),
+    }
+}
+
+/// The owner only reads that the installation is incomplete, so the reason goes in the log.
+pub(crate) fn no_status_error(reason: &str) -> io::Error {
+    log::warn!("The server has to begin with a status, but it didn't: {reason}.");
+    invalid_readiness_error()
 }
 
 fn invalid_readiness_error() -> io::Error {

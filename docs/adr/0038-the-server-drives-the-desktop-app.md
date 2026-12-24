@@ -20,13 +20,13 @@ desktop, the owner stays signed in until they sign out.
 > - **Works today:** the portal page has no native permissions. The window opens on the
 >   start screen, the only page that can call the app. Both languages know every message,
 >   and the app sends two of them: `host` tells the page which system it runs on, and `open`
->   opens a portal page in the app's window. The server sends two as well: `status` says
->   what's waiting for the owner, and `ended` what has just ended. The folder picker for
->   Classic Git opens only after the server has checked who's asking. The owner stays signed
->   in until sign-out, also when the app or the computer restarts.
-> - **Not built yet:** reading the server's messages in the app, and the tray, badge and
->   notifications that need them; actions under `/api/desktop/`; zoom and quit from the
->   page; and the question about unsaved work before quitting.
+>   opens a portal page in the app's window. The server sends two as well, and the app reads
+>   them: `status` says what's waiting for the owner, and `ended` what has just ended. The
+>   folder picker for Classic Git opens only after the server has checked who's asking. The
+>   owner stays signed in until sign-out, also when the app or the computer restarts.
+> - **Not built yet:** the tray, badge and notifications that show what the server says;
+>   actions under `/api/desktop/`; zoom and quit from the page; and the question about
+>   unsaved work before quitting.
 
 ## Context
 

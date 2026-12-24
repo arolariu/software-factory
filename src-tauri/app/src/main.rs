@@ -210,8 +210,9 @@ fn try_again<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Connects the portal to whichever server runs. This is called on the server's thread, so nothing
-/// here may wait for the owner or the window.
+/// Connects the portal to whichever server runs, and takes what the server says. This is called on the
+/// server's thread, so nothing here may wait for the owner or the window, or for a lock that the
+/// window's thread can hold for long.
 fn follow_server<R: Runtime>(app: AppHandle<R>) -> impl Fn(ServerEvent) + Send + 'static {
     move |event| {
         let adapter = app.state::<Arc<DesktopAdapter>>();
@@ -222,6 +223,8 @@ fn follow_server<R: Runtime>(app: AppHandle<R>) -> impl Fn(ServerEvent) + Send +
                 let app = app.clone();
                 thread::spawn(move || enter_portal(&app));
             }
+            // What waits for the owner, and what has just ended. Nothing in the app shows that yet.
+            ServerEvent::Message(message) => drop(message),
             ServerEvent::Restarting => adapter.detach(),
             ServerEvent::Failed(issue) => start_screen::show(&app, Some(issue)),
             ServerEvent::GaveUp(issue) => {

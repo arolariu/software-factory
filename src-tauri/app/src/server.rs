@@ -2,19 +2,17 @@
 //! keeps stopping.
 
 use std::{
-    io,
+    io, mem,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     process::ExitStatus,
-    sync::{
-        Arc, Condvar, Mutex, MutexGuard, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError},
     thread,
     time::{Duration, Instant},
 };
 
-use factory_desktop_supervisor::{EndedBeforeReady, Sidecar};
+use factory_desktop_protocol::PipeMessage;
+use factory_desktop_supervisor::{EndedBeforeReady, Sidecar, describe};
 use zeroize::Zeroizing;
 
 use crate::issue::StartupIssue;
@@ -62,6 +60,8 @@ pub enum ServerEvent {
         port: u16,
         channel: Zeroizing<String>,
     },
+    /// The server that's ready said something. It begins with a status.
+    Message(PipeMessage),
     /// The first start failed. The next one waits for [`ServerKeeper::retry`].
     Failed(StartupIssue),
     /// The server stopped, or didn't start again. Another start follows by itself.
@@ -80,6 +80,9 @@ pub trait RunningServer: Send {
 
 /// What a server tells its keeper.
 pub struct ServerSignals {
+    /// The server said something. The thread that reads its output calls this, and doesn't read on
+    /// before it returns. So this must not wait for anything.
+    pub on_message: Box<dyn FnMut(PipeMessage) + Send>,
     /// The server ended by itself.
     pub on_exit: Box<dyn FnOnce() + Send>,
 }
@@ -89,8 +92,13 @@ pub type StartServer = Box<dyn FnMut(ServerSignals) -> io::Result<Box<dyn Runnin
 /// The server that comes with the app. Both folders must come from the app, never from a web request.
 pub fn packaged_server(stage: PathBuf, data: PathBuf, client_id: Option<String>) -> StartServer {
     Box::new(move |signals| {
-        let server =
-            Sidecar::start_with_exit_handler(&stage, &data, client_id.as_deref(), signals.on_exit)?;
+        let server = Sidecar::start_with_handlers(
+            &stage,
+            &data,
+            client_id.as_deref(),
+            signals.on_message,
+            signals.on_exit,
+        )?;
         Ok(Box::new(server))
     })
 }
@@ -117,7 +125,7 @@ pub struct ServerKeeper {
 
 impl ServerKeeper {
     /// Starts the server. `report` runs on the server's thread, so it must never wait for the owner
-    /// or the window.
+    /// or the window. Meanwhile messages pile up, and a server that stops isn't started again.
     pub fn spawn(
         start: StartServer,
         policy: RestartPolicy,
@@ -186,11 +194,40 @@ impl State {
     }
 }
 
+/// What the server of one start has told its keeper, until the keeper takes it out.
+#[derive(Default)]
+struct Inbox(Mutex<Told>);
+
+#[derive(Default)]
+struct Told {
+    messages: Vec<PipeMessage>,
+    /// The server ended by itself. Its messages come before that.
+    has_exited: bool,
+}
+
+impl Inbox {
+    fn told(&self) -> MutexGuard<'_, Told> {
+        // Nothing panics while it holds the lock.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_empty(&self) -> bool {
+        let told = self.told();
+        told.messages.is_empty() && !told.has_exited
+    }
+}
+
 impl Shared {
     fn change<T>(&self, change: impl FnOnce(&mut State) -> T) -> T {
         let result = change(&mut self.state());
         self.changed.notify_all();
         result
+    }
+
+    /// Waits until there's something in the inbox, and takes it out. None: the app is exiting.
+    fn take_from(&self, inbox: &Inbox) -> Option<Told> {
+        self.wait_until(|state| state.is_stopping() || !inbox.is_empty());
+        (!self.is_stopping()).then(|| mem::take(&mut *inbox.told()))
     }
 
     fn wait_until(&self, reached: impl Fn(&State) -> bool) {
@@ -236,9 +273,10 @@ fn keep_running(
 ) {
     // Until the server has run once, waiting doesn't help. The owner has to see what's wrong.
     let mut has_run = false;
-    while let Some(issue) = run_once(&mut start, shared, |ready| {
+    while let Some(issue) = run_once(&mut start, shared, |event| {
+        // Only a server that has started has something to report.
         has_run = true;
-        report(ready);
+        report(event);
     }) {
         // The owner can only answer what comes next. Anything asked before was about this start.
         shared.change(|state| state.retry = false);
@@ -270,19 +308,24 @@ fn keep_running(
 fn run_once(
     start: &mut StartServer,
     shared: &Arc<Shared>,
-    report: impl FnOnce(ServerEvent),
+    mut report: impl FnMut(ServerEvent),
 ) -> Option<StartupIssue> {
     if shared.is_stopping() {
         return None;
     }
-    // Each start has a flag of its own, so the exit of an older server doesn't count.
-    let exited = Arc::new(AtomicBool::new(false));
+    // Each start has an inbox of its own, so nothing that an older server says or does counts.
+    let inbox = Arc::new(Inbox::default());
+    let on_message = {
+        let (shared, inbox) = (Arc::clone(shared), Arc::clone(&inbox));
+        move |message| shared.change(|_| inbox.told().messages.push(message))
+    };
     let on_exit = {
-        let (shared, exited) = (Arc::clone(shared), Arc::clone(&exited));
-        move || shared.change(|_| exited.store(true, Ordering::Relaxed))
+        let (shared, inbox) = (Arc::clone(shared), Arc::clone(&inbox));
+        move || shared.change(|_| inbox.told().has_exited = true)
     };
     let began = Instant::now();
     let signals = ServerSignals {
+        on_message: Box::new(on_message),
         on_exit: Box::new(on_exit),
     };
     // A panic would end this thread. Nobody would start the server then, or say that it's gone.
@@ -310,7 +353,18 @@ fn run_once(
             port: server.port(),
             channel: server.channel(),
         });
-        shared.wait_until(|state| exited.load(Ordering::Relaxed) || state.is_stopping());
+    }
+    while let Some(told) = shared.take_from(&inbox) {
+        for message in told.messages {
+            // Not a status, because one comes every minute.
+            if let PipeMessage::Ended(_) = message {
+                log::info!("The server says: {}.", describe(&message));
+            }
+            report(ServerEvent::Message(message));
+        }
+        if told.has_exited {
+            break;
+        }
     }
     let ran = ready.elapsed();
     let end = match server.stop() {
@@ -339,6 +393,8 @@ mod tests {
         thread::ThreadId,
     };
 
+    use factory_desktop_protocol::{Ended, ItemKind, Outcome, Status};
+
     use Step::{Crashes, EndsEarly, Fails, FailsWith, Hangs, Panics, Runs};
 
     use super::*;
@@ -363,6 +419,8 @@ mod tests {
 
     struct Script {
         steps: VecDeque<Step>,
+        /// How the server of each start says something.
+        voices: Vec<Box<dyn FnMut(PipeMessage) + Send>>,
         /// How the server of each start says that it ended.
         exits: Vec<Option<Box<dyn FnOnce() + Send>>>,
         /// The data folder has one lock.
@@ -375,6 +433,7 @@ mod tests {
         fn new(steps: impl IntoIterator<Item = Step>) -> Self {
             Self(Arc::new(Mutex::new(Script {
                 steps: steps.into_iter().collect(),
+                voices: Vec::new(),
                 exits: Vec::new(),
                 folder_is_locked: false,
                 last_was_stopped: false,
@@ -401,6 +460,7 @@ mod tests {
                 let mut script = self.script();
                 assert!(!script.folder_is_locked, "the old server is still there");
                 script.keeper = Some(thread::current().id());
+                script.voices.push(signals.on_message);
                 script.exits.push(Some(signals.on_exit));
                 script.next_step()
             };
@@ -419,8 +479,12 @@ mod tests {
                     }));
                 }
                 Panics => panic!("invented"),
-                Crashes => self.crash(),
-                Runs | Hangs(_) => {}
+                Crashes | Runs | Hangs(_) => {}
+            }
+            // The supervisor refuses a server that doesn't begin with a status.
+            self.say(self.starts(), status(self.starts()));
+            if matches!(step, Crashes) {
+                self.crash();
             }
             let mut script = self.script();
             script.folder_is_locked = true;
@@ -433,6 +497,11 @@ mod tests {
 
         fn starts(&self) -> usize {
             self.script().exits.len()
+        }
+
+        /// The server of this start says something.
+        fn say(&self, start: usize, message: PipeMessage) {
+            self.script().voices[start - 1](message);
         }
 
         /// The newest server ends by itself.
@@ -475,6 +544,8 @@ mod tests {
         }
 
         fn stop(&mut self) -> io::Result<ExitStatus> {
+            // Nobody listens to it any more.
+            self.script.say(self.port.into(), ended());
             self.script.script().last_was_stopped = true;
             Ok(exit_code(3))
         }
@@ -484,6 +555,29 @@ mod tests {
         fn drop(&mut self) {
             self.script.script().folder_is_locked = false;
         }
+    }
+
+    /// A status that can be told apart by its number of local sessions.
+    fn status(local_sessions: usize) -> PipeMessage {
+        PipeMessage::Status(Status {
+            signed_in: true,
+            waiting: Vec::new(),
+            waiting_total: 0,
+            in_progress: 0,
+            local_sessions: u32::try_from(local_sessions).unwrap(),
+        })
+    }
+
+    fn ended() -> PipeMessage {
+        PipeMessage::Ended(Ended {
+            id: "run:9c".into(),
+            kind: ItemKind::Run,
+            outcome: Outcome::Failed,
+            label: "Secret label".into(),
+            title: "Secret title".into(),
+            place: "acme/web-portal #198".into(),
+            href: "/runs/9c".to_owned().try_into().unwrap(),
+        })
     }
 
     fn exit_code(code: u8) -> ExitStatus {
@@ -505,9 +599,17 @@ mod tests {
         fn next(&self) -> &'static str {
             match self.receive() {
                 ServerEvent::Ready { .. } => "Ready",
+                ServerEvent::Message(_) => "Message",
                 ServerEvent::Failed(_) => "Failed",
                 ServerEvent::Restarting => "Restarting",
                 ServerEvent::GaveUp(_) => "GaveUp",
+            }
+        }
+
+        fn next_message(&self) -> PipeMessage {
+            match self.receive() {
+                ServerEvent::Message(message) => message,
+                _ => panic!("something else came first"),
             }
         }
 
@@ -600,7 +702,7 @@ mod tests {
         let server = Scripted::new([Runs, Fails, Fails, Fails, Runs]);
         let (keeper, events) =
             server.keep(RestartPolicy::with_delays([Duration::from_millis(1); 3]));
-        assert_eq!(events.next(), "Ready");
+        assert_eq!(events.take(2), ["Ready", "Message"]);
         server.crash();
         assert_eq!(
             events.take(4),
@@ -634,6 +736,7 @@ mod tests {
                 (port, channel.as_str()),
                 (start, &*format!("channel {start}"))
             );
+            assert_eq!(events.next_message(), status(start.into()));
             if start == 1 {
                 server.crash();
                 assert_eq!(events.next(), "Restarting");
@@ -645,7 +748,10 @@ mod tests {
     fn a_server_that_ends_right_away_is_noticed() {
         let server = Scripted::new([Crashes, Runs]);
         let (_keeper, events) = server.keep(quick());
-        assert_eq!(events.take(3), ["Ready", "Restarting", "Ready"]);
+        assert_eq!(
+            events.take(5),
+            ["Ready", "Message", "Restarting", "Ready", "Message"]
+        );
     }
 
     #[test]
@@ -654,7 +760,7 @@ mod tests {
         let (keeper, events) = server.keep(quick());
         assert_eq!(events.next(), "Failed");
         keeper.retry();
-        assert_eq!(events.next(), "Ready");
+        assert_eq!(events.take(2), ["Ready", "Message"]);
         server.report_exit_of(1);
         assert!(events.is_quiet_for(Duration::from_millis(50)));
         server.crash();
@@ -662,10 +768,66 @@ mod tests {
     }
 
     #[test]
+    fn the_last_messages_before_a_crash_still_count() {
+        let server = Scripted::new([Runs, Runs]);
+        let (_keeper, events) = server.keep(quick());
+        assert_eq!(events.next(), "Ready");
+        assert_eq!(events.next_message(), status(1));
+        server.say(1, ended());
+        server.say(1, status(7));
+        server.crash();
+        assert_eq!(events.next_message(), ended());
+        assert_eq!(events.next_message(), status(7));
+        assert_eq!(events.take(2), ["Restarting", "Ready"]);
+    }
+
+    #[test]
+    fn what_an_older_server_says_does_not_count() {
+        let server = Scripted::new([Runs, Runs]);
+        let (keeper, events) = server.keep(quick());
+        assert_eq!(events.take(2), ["Ready", "Message"]);
+        server.crash();
+        assert_eq!(events.take(3), ["Restarting", "Ready", "Message"]);
+        server.say(1, status(7));
+        server.say(2, status(8));
+        assert_eq!(events.next_message(), status(8));
+        keeper.stop();
+        assert!(events.are_over());
+    }
+
+    #[test]
+    fn a_busy_app_does_not_hold_up_the_server() {
+        let server = Scripted::new([Runs]);
+        let (send, messages) = mpsc::channel();
+        let (go_on, goes_on) = mpsc::channel::<()>();
+        let running = server.clone();
+        let _keeper = ServerKeeper::spawn(
+            Box::new(move |signals| running.start(signals)),
+            quick(),
+            move |event| {
+                if let ServerEvent::Message(message) = event {
+                    let _ = send.send(message);
+                    let _ = goes_on.recv_timeout(Duration::from_secs(30));
+                }
+            },
+        )
+        .unwrap();
+        let next = || messages.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(next(), status(1));
+        // The app is still at it.
+        let before = Instant::now();
+        server.say(1, status(7));
+        server.say(1, ended());
+        assert!(before.elapsed() < Duration::from_secs(15));
+        drop(go_on);
+        assert_eq!([next(), next()], [status(7), ended()]);
+    }
+
+    #[test]
     fn asking_again_gives_the_server_all_its_tries_back() {
         let server = Scripted::new([Runs, Fails, Fails, Fails, Fails, Runs]);
         let (keeper, events) = server.keep(quick());
-        assert_eq!(events.next(), "Ready");
+        assert_eq!(events.take(2), ["Ready", "Message"]);
         server.crash();
         assert_eq!(events.take(4).last(), Some(&"GaveUp"));
         keeper.retry();
@@ -706,7 +868,7 @@ mod tests {
         ] {
             let server = Scripted::new(steps);
             let (_keeper, events) = server.keep(quick());
-            assert_eq!(events.next(), "Ready");
+            assert_eq!(events.take(2), ["Ready", "Message"]);
             server.crash();
             assert_eq!(events.take(3), ["Restarting"; 3]);
             assert!(matches!(events.receive(), ServerEvent::GaveUp(found) if found == issue));
@@ -726,7 +888,7 @@ mod tests {
         let server = Scripted::new([Runs]);
         let an_hour = Duration::from_secs(60 * 60);
         let (keeper, events) = server.keep(RestartPolicy::with_delays([an_hour; 3]));
-        assert_eq!(events.next(), "Ready");
+        assert_eq!(events.take(2), ["Ready", "Message"]);
         server.crash();
         assert_eq!(events.next(), "Restarting");
         let before = Instant::now();
@@ -766,7 +928,7 @@ mod tests {
         let (keeper, events) = server.keep(quick());
         assert_eq!(events.next(), "Failed");
         keeper.retry();
-        assert_eq!(events.next(), "Ready");
+        assert_eq!(events.take(2), ["Ready", "Message"]);
         server.crash();
         assert_eq!(events.take(3), ["Restarting", "Restarting", "Ready"]);
         let lines = Recorder::lines_of(&server);
@@ -786,9 +948,10 @@ mod tests {
             Fails,
         ]);
         let (keeper, events) = server.keep(quick());
-        assert_eq!(events.next(), "Ready");
+        assert_eq!(events.take(2), ["Ready", "Message"]);
+        server.say(1, ended());
         server.crash();
-        assert_eq!(events.take(4).last(), Some(&"GaveUp"));
+        assert_eq!(events.take(5).last(), Some(&"GaveUp"));
         keeper.stop();
 
         let lines = Recorder::lines_of(&server);
@@ -798,12 +961,16 @@ mod tests {
                 .any(|line| parts.iter().all(|part| line.contains(part)))
         };
         assert!(holds(&["INFO", "started in"]), "{lines:#?}");
+        assert!(holds(&["INFO", "ended: run failed"]), "{lines:#?}");
         assert!(holds(&["WARN", "RuntimeExited", ": 3)"]), "{lines:#?}");
         assert!(holds(&["WARN", "Vault", "PermissionDenied"]), "{lines:#?}");
         assert!(holds(&["WARN", "failed to start", ": 9)"]), "{lines:#?}");
         assert!(holds(&["WARN", "again in 1ms"]), "{lines:#?}");
         assert!(holds(&["ERROR", "gave up: RuntimeExited"]), "{lines:#?}");
-        assert!(!holds(&["acme"]) && !holds(&["channel"]), "{lines:#?}");
+        // The last one is from a status. The log has none, because one comes every minute.
+        for absent in ["acme", "Secret", "/runs", "channel", "waiting"] {
+            assert!(!holds(&[absent]), "{absent}: {lines:#?}");
+        }
     }
 
     #[test]
@@ -811,6 +978,7 @@ mod tests {
         let root = std::env::temp_dir();
         let mut start = packaged_server(root.join("no-such-stage"), root, None);
         let signals = ServerSignals {
+            on_message: Box::new(|_| panic!("nothing ran")),
             on_exit: Box::new(|| panic!("nothing ran")),
         };
         let error = start(signals).err().unwrap();
