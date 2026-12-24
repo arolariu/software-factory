@@ -116,6 +116,10 @@ The page of a factory-managed run has a **Show workspace in Explorer** button in
 which opens the folder where the run's agents work. On macOS it says Finder, and on Linux
 Files. If there's no folder to show, the button says why.
 
+What you export in the app goes to your folder for downloads. The app never replaces a file
+there. It adds a number to the new one's name. The portal then says where the file is and
+has a button to show it.
+
 If the server stops by itself, the app starts it again after 1, 5 and then 15
 seconds. The page stays open and says that the factory is restarting. The fourth
 time within five minutes, the app asks whether to try again, show the logs or quit.

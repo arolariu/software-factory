@@ -1,4 +1,4 @@
-/** Download only the content selected by the owner; release its object URL after dispatch. */
+/** Download only the content selected by the owner. WebKit reads it after the click, so release its object URL later. */
 export function triggerDownload(filename: string, mime: string, content: string): void {
   const link = document.createElement('a');
   const url = URL.createObjectURL(new Blob([content], { type: mime }));
@@ -8,6 +8,6 @@ export function triggerDownload(filename: string, mime: string, content: string)
   try { link.click(); }
   finally {
     link.remove();
-    URL.revokeObjectURL(url);
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
   }
 }

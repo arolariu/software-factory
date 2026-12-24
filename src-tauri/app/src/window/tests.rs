@@ -75,6 +75,33 @@ fn the_window_never_goes_back_to_the_start_screen() {
     }
 }
 
+/// The other systems know a download from the start, and don't ask about it here.
+#[test]
+fn on_linux_the_portal_can_save_what_it_made() {
+    let origin = DesktopOrigin::loopback(43123).unwrap();
+    let ours = if cfg!(target_os = "linux") {
+        Navigation::Allow
+    } else {
+        Navigation::Block
+    };
+    for (address, showing_portal, expected) in [
+        ("blob:http://127.0.0.1:43123/5beaba2", true, ours),
+        (
+            "blob:http://127.0.0.1:43123/5beaba2",
+            false,
+            Navigation::Block,
+        ),
+        ("blob:http://127.0.0.1:9/5beaba2", true, Navigation::Block),
+        ("blob:https://github.com/5beaba2", true, Navigation::Block),
+        ("blob:null/5beaba2", true, Navigation::Block),
+        ("data:text/html,hello", true, Navigation::Block),
+    ] {
+        let url = address.parse().unwrap();
+        let decision = navigation(&url, &origin, showing_portal);
+        assert_eq!(decision, expected, "{address}");
+    }
+}
+
 /// F5 ends the portal's way into the window. If the start screen couldn't load again either, the
 /// window would say "Starting" forever.
 #[test]

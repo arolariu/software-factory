@@ -2605,6 +2605,31 @@ it.each([true, false])('leads to the settings of the app only in the app: %s', a
   expect(page.getByRole('link', { name: 'Desktop', exact: true }).query()?.getAttribute('href') ?? null).toBe(inApp ? '/settings#desktop' : null);
 });
 
+it('says where a file went, and shows it there', async () => {
+  const desktop = fakeDesktop('windows');
+  const sent: unknown[] = [];
+  let answer = () => Response.json({ v: 1, type: 'done', data: {} });
+  show('/overview', undefined, (url, init) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/desktop/reveal') { sent.push(JSON.parse(String(init?.body))); return answer(); }
+    return connected()(url);
+  });
+  const saved = (id: string, name: string) => desktop.receive({ v: 1, type: 'saved', data: { id, name, folder: 'Downloads' } });
+  await expect.element(page.getByRole('heading', { level: 1 })).toBeVisible();
+  saved('file-7', 'insights.csv');
+  await expect.element(page.getByText('insights.csv saved to Downloads')).toBeVisible();
+  await page.getByRole('button', { name: 'Show in Explorer' }).click();
+  await expect.poll(() => sent).toEqual([{ target: 'saved', id: 'file-7' }]);
+
+  answer = () => Response.json({ code: 'NOT_FOUND' }, { status: 404 });
+  saved('file-8', 'moved.csv');
+  await page.getByRole('button', { name: 'Show in Explorer' }).click();
+  await expect.element(page.getByText('Could not show moved.csv in Explorer.')).toBeVisible();
+
+  desktop.receive({ v: 1, type: 'saveFailed', data: { name: 'big.csv' } });
+  await expect.element(page.getByText('big.csv could not be saved.')).toBeVisible();
+});
+
 it('opens what the app asked for before the start, although the shell records the scope meanwhile', async () => {
   const loaded = Promise.withResolvers<void>();
   fakeDesktop('linux', openInApp('/settings'));

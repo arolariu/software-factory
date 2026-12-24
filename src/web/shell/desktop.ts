@@ -65,11 +65,12 @@ export function readDesktopEvent(value: unknown): DesktopPageEvent | null {
   if (!isObject(value)) return null;
   const { v, type, data } = value;
   if (v !== version || !isObject(data)) return null;
-  const { platform, href, id, name } = data;
+  const { platform, href, id, name, folder } = data;
   switch (type) {
     case 'host': return isOneOf(platforms, platform) ? { v, type, data: { platform } } : null;
     case 'open': return typeof href === 'string' && portalPath.test(href) ? { v, type, data: { href } } : null;
-    case 'saved': return typeof id === 'string' && typeof name === 'string' ? { v, type, data: { id, name } } : null;
+    case 'saved': return typeof id === 'string' && typeof name === 'string' && typeof folder === 'string'
+      ? { v, type, data: { id, name, folder } } : null;
     case 'saveFailed': return typeof name === 'string' ? { v, type, data: { name } } : null;
     case 'command': return isOneOf(commands, name) ? { v, type, data: { name } } : null;
     default: return null;

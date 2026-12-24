@@ -57,12 +57,12 @@ it('hands each event to everyone who handles it', () => {
   const [saved, saveFailed, command, alsoCommand] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
   desktop.listen({ saved, saveFailed, command });
   const stop = desktop.listen({ command: alsoCommand });
-  app.receive(message('saved', { id: 'file-7', name: 'insights.csv' }));
+  app.receive(message('saved', { id: 'file-7', name: 'insights.csv', folder: 'Downloads' }));
   app.receive(message('saveFailed', { name: 'résumé.pdf' }));
   app.receive(message('command', { name: 'back' }));
   stop();
   app.receive(message('command', { name: 'find' }));
-  expect(saved.mock.calls).toEqual([[{ id: 'file-7', name: 'insights.csv' }]]);
+  expect(saved.mock.calls).toEqual([[{ id: 'file-7', name: 'insights.csv', folder: 'Downloads' }]]);
   expect(saveFailed.mock.calls).toEqual([['résumé.pdf']]);
   expect(command.mock.calls).toEqual([['back'], ['find']]);
   expect(alsoCommand.mock.calls).toEqual([['back']]);

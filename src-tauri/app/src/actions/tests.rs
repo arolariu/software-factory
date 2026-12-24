@@ -5,12 +5,12 @@ use std::{
     sync::Arc,
 };
 
-use factory_desktop_protocol::{Reveal, SettingsChange, SettingsView};
+use factory_desktop_protocol::{PageEvent, Reveal, SettingsChange, SettingsView};
 use serde_json::{Value, json};
 use tauri::{App, Manager as _, test::MockRuntime};
 
 use super::*;
-use crate::{settings::SettingsStore, tests::mock_app};
+use crate::{saved::SavedFiles, settings::SettingsStore, tests::mock_app};
 
 const NOTHING: SettingsChange = SettingsChange {
     notify_waiting: None,
@@ -25,6 +25,7 @@ struct Desk {
     app: App<MockRuntime>,
     data: PathBuf,
     opened: RefCell<Vec<PathBuf>>,
+    shown: RefCell<Vec<PathBuf>>,
     registered: RefCell<Vec<bool>>,
     /// Whether the system does what the app asks.
     works: Cell<bool>,
@@ -41,24 +42,14 @@ impl Desk {
             app,
             data,
             opened: RefCell::default(),
+            shown: RefCell::default(),
             registered: RefCell::default(),
             works: Cell::new(true),
         }
     }
 
     fn perform(&self, action: Action) -> Result<Reply, ActionError> {
-        perform(
-            self.app.handle(),
-            action,
-            |folder| {
-                self.opened.borrow_mut().push(folder.to_owned());
-                self.works.get()
-            },
-            |wanted| {
-                self.registered.borrow_mut().push(wanted);
-                self.works.get()
-            },
-        )
+        perform(self.app.handle(), action, self)
     }
 
     fn reveal(&self, what: Reveal) -> Result<Reply, ActionError> {
@@ -78,6 +69,23 @@ impl Desk {
 
     fn saved(&self) -> Value {
         serde_json::from_slice(&fs::read(self.file()).unwrap()).unwrap()
+    }
+}
+
+impl System for Desk {
+    fn open_folder(&self, folder: &Path) -> bool {
+        self.opened.borrow_mut().push(folder.to_owned());
+        self.works.get()
+    }
+
+    fn show_file(&self, file: &Path) -> bool {
+        self.shown.borrow_mut().push(file.to_owned());
+        self.works.get()
+    }
+
+    fn start_at_login(&self, wanted: bool) -> bool {
+        self.registered.borrow_mut().push(wanted);
+        self.works.get()
     }
 }
 
@@ -197,12 +205,26 @@ fn opens_nothing_but_folders() {
             Err(ActionError::NotFound)
         );
     }
-    // Nothing is saved from the page yet.
-    let id = "1".to_owned();
-    assert_eq!(
-        desk.reveal(Reveal::Saved { id }),
-        Err(ActionError::NotFound)
-    );
+    assert!(desk.opened.borrow().is_empty());
+}
+
+#[test]
+fn shows_a_saved_file_in_its_folder() {
+    let desk = Desk::new("show-saved");
+    let address = "blob:http://127.0.0.1:27419/1".parse().unwrap();
+    let files = desk.app.state::<Arc<SavedFiles>>();
+    let path = files.requested(&address, Path::new("insights.csv"), &desk.data);
+    let Some(PageEvent::Saved { id, .. }) = files.finished(&address, true) else {
+        panic!("not saved");
+    };
+    let reveal = |id: &str| desk.reveal(Reveal::Saved { id: id.to_owned() });
+    // The owner moved it.
+    assert_eq!(reveal(&id), Err(ActionError::NotFound));
+    fs::write(&path, "a,b").unwrap();
+    assert_eq!(reveal(&id), Ok(Reply::Done {}));
+    assert_eq!(reveal("guess"), Err(ActionError::NotFound));
+    assert_eq!(*desk.shown.borrow(), [path]);
+    // Never opened, because that would run it.
     assert!(desk.opened.borrow().is_empty());
 }
 

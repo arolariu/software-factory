@@ -24,6 +24,7 @@ mod page;
 mod proxy;
 mod quit;
 mod reach;
+mod saved;
 mod server;
 mod settings;
 mod start_screen;
@@ -55,6 +56,7 @@ use issue::{StartupFailure, StartupIssue};
 use notify::{Notice, Notifier};
 use page::PageEvents;
 use quit::Quitting;
+use saved::SavedFiles;
 use server::{RestartPolicy, ServerEvent, ServerKeeper};
 use settings::SettingsStore;
 use start_screen::StartScreen;
@@ -120,6 +122,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         .manage(Arc::new(StartScreen::default()))
         .manage(Arc::new(StatusBoard::default()))
         .manage(Arc::new(Quitting::default()))
+        .manage(Arc::new(SavedFiles::default()))
         .invoke_handler(start_screen::only_here(tauri::generate_handler![
             start_screen::retry,
             start_screen::show_logs,

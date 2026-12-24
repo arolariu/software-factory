@@ -106,7 +106,7 @@ export const DESKTOP_MESSAGES = {
   page: {
     host: strictObject({ platform: Type.Enum(['windows', 'macos', 'linux']) }),
     open: strictObject({ href: path(1_024) }),
-    saved: strictObject({ id: text(64), name: text(255) }),
+    saved: strictObject({ id: text(64), name: text(255), folder: text(4_096) }),
     saveFailed: strictObject({ name: text(255) }),
     command: strictObject({ name: Type.Enum(['back', 'forward', 'reload', 'find']) }),
   },

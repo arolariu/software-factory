@@ -468,7 +468,7 @@ returns `done`.
 |---|---|---|
 | `host` | `platform`: `windows`, `macos` or `linux` | Before the portal loads, from the app's existing start-up script |
 | `open` | `href` | A tray item or notification was chosen, or a link asked for a new tab |
-| `saved` | `id` and `name` | A file finished saving |
+| `saved` | `id`, `name` and `folder` | A file finished saving |
 | `saveFailed` | `name` | A file couldn't be saved |
 | `command` | `name`: `back`, `forward`, `reload` or `find` | The macOS menu was used. Its shortcuts never reach the page. |
 

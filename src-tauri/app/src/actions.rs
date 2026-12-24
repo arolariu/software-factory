@@ -11,6 +11,7 @@ use tauri::{AppHandle, Manager as _, Runtime};
 
 use crate::{
     awake, logging,
+    saved::SavedFiles,
     settings::{Settings, SettingsStore},
 };
 
@@ -20,14 +21,23 @@ pub enum ActionError {
     Failed,
 }
 
-/// Performs the action. `open` shows a folder in the file manager, and `register` says whether the
-/// system starts the app at sign-in. Both return whether that worked, and the tests bring their own.
+/// What an action does to this computer. Each says whether it worked. The tests have their own.
+pub trait System {
+    fn open_folder(&self, folder: &Path) -> bool;
+
+    /// Shows a file in its folder, without opening it.
+    fn show_file(&self, file: &Path) -> bool;
+
+    /// Lets the system start the app at sign-in, or no longer.
+    fn start_at_login(&self, wanted: bool) -> bool;
+}
+
 pub fn perform<R: Runtime>(
     app: &AppHandle<R>,
     action: Action,
-    open: impl FnOnce(&Path) -> bool,
-    register: impl FnOnce(bool) -> bool,
+    system: &impl System,
 ) -> Result<Reply, ActionError> {
+    let done = |worked: bool| worked.then_some(Reply::Done {}).ok_or(ActionError::Failed);
     match action {
         Action::SettingsRead {} => {
             let settings = settings_of(app)?;
@@ -37,10 +47,15 @@ pub fn perform<R: Runtime>(
         }
         Action::SettingsWrite(change) => {
             let store = settings_of(app)?;
-            let settings = change_settings(&store, &change, register)?;
+            let settings = change_settings(&store, &change, system)?;
             let handle = app.clone();
             let _ = app.run_on_main_thread(move || awake::follow(&handle));
             view(app, &settings)
+        }
+        Action::Reveal(Reveal::Saved { id }) => {
+            let file = app.state::<Arc<SavedFiles>>().path(&id);
+            let file = file.filter(|file| file.is_file());
+            done(system.show_file(&file.ok_or(ActionError::NotFound)?))
         }
         Action::Reveal(what) => {
             let folder = folder_of(app, what)?;
@@ -48,9 +63,7 @@ pub fn perform<R: Runtime>(
             if !folder.is_dir() {
                 return Err(ActionError::NotFound);
             }
-            open(&folder)
-                .then_some(Reply::Done {})
-                .ok_or(ActionError::Failed)
+            done(system.open_folder(&folder))
         }
     }
 }
@@ -100,12 +113,12 @@ fn view<R: Runtime>(app: &AppHandle<R>, settings: &Settings) -> Result<Reply, Ac
 fn change_settings(
     settings: &SettingsStore,
     change: &SettingsChange,
-    register: impl FnOnce(bool) -> bool,
+    system: &impl System,
 ) -> Result<Settings, ActionError> {
     let mut before = change.clone();
     let after = save(settings, |settings| before = exchange(settings, change))?;
     if let Some(wanted) = change.start_at_login
-        && !register(wanted)
+        && !system.start_at_login(wanted)
     {
         save(settings, |settings| {
             exchange(settings, &before);

@@ -5,7 +5,7 @@ use tauri::{AppHandle, Manager as _, Runtime};
 use tauri_plugin_dialog::DialogExt as _;
 
 use crate::{
-    actions::{self, ActionError},
+    actions::{self, ActionError, System},
     login, window,
 };
 
@@ -39,17 +39,28 @@ impl<R: Runtime> Native for AppNative<R> {
     }
 
     fn act(&self, action: Action) -> Result<Reply, ActionError> {
-        actions::perform(&self.app, action, open_folder, |wanted| {
-            login::apply(&self.app, wanted)
-        })
+        actions::perform(&self.app, action, self)
     }
 }
 
-fn open_folder(folder: &Path) -> bool {
-    let opened = tauri_plugin_opener::open_path(folder, None::<&str>).is_ok();
-    if !opened {
-        // The error itself can name the folder.
-        log::warn!("The file manager can't open a folder.");
+impl<R: Runtime> System for AppNative<R> {
+    fn open_folder(&self, folder: &Path) -> bool {
+        in_files(tauri_plugin_opener::open_path(folder, None::<&str>))
     }
-    opened
+
+    fn show_file(&self, file: &Path) -> bool {
+        in_files(tauri_plugin_opener::reveal_item_in_dir(file))
+    }
+
+    fn start_at_login(&self, wanted: bool) -> bool {
+        login::apply(&self.app, wanted)
+    }
+}
+
+fn in_files(shown: Result<(), tauri_plugin_opener::Error>) -> bool {
+    if shown.is_err() {
+        // The error itself can name the place.
+        log::warn!("The file manager can't show a file or a folder.");
+    }
+    shown.is_ok()
 }

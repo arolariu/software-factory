@@ -19,16 +19,16 @@ desktop, the owner stays signed in until they sign out.
 >
 > - **Works today:** the portal page has no native permissions. The window opens on the
 >   start screen, the only page that can call the app. Both languages know every message,
->   and the app sends two of them by itself: `host` tells the page which system it runs on,
->   and `open` opens a portal page in the app's window. The server sends two as well:
->   `status` says what's waiting for the owner, and `ended` what has just ended. The tray,
->   the badge, the window's title and notifications show that. The folder picker for Classic
->   Git opens only after the server has checked who's asking. The server also approves each
->   action under `/api/desktop/`, which can change the app's settings, or show a run's
->   folder, the app's data or its logs. The owner stays signed in until sign-out, also when
->   the app or the computer restarts. Before quitting, the app asks the page whether
->   something is unsaved.
-> - **Not built yet:** showing a saved file, and zoom and quit from the page.
+>   and the app sends four of them by itself: `host` tells the page which system it runs on,
+>   `open` opens a portal page in the app's window, and `saved` and `saveFailed` say what
+>   became of a file from the page. The server sends two: `status` says what's waiting for
+>   the owner, and `ended` what has just ended. The tray, the badge, the window's title and
+>   notifications show that. The folder picker for Classic Git opens only after the server
+>   has checked who's asking. The server also approves each action under `/api/desktop/`,
+>   which can change the app's settings, or show a run's folder, a saved file, the app's
+>   data or its logs. The owner stays signed in until sign-out, also when the app or the
+>   computer restarts. Before quitting, the app asks the page whether something is unsaved.
+> - **Not built yet:** zoom and quit from the page.
 
 ## Context
 

@@ -164,11 +164,23 @@ impl Message for Reply {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 pub enum PageEvent {
-    Host { platform: Platform },
-    Open { href: PortalPath },
-    Saved { id: String, name: String },
-    SaveFailed { name: String },
-    Command { name: PageCommand },
+    Host {
+        platform: Platform,
+    },
+    Open {
+        href: PortalPath,
+    },
+    Saved {
+        id: String,
+        name: String,
+        folder: String,
+    },
+    SaveFailed {
+        name: String,
+    },
+    Command {
+        name: PageCommand,
+    },
 }
 
 impl Message for PageEvent {

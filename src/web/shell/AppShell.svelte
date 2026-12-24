@@ -10,7 +10,7 @@
     WIDE_SHELL_MEDIA_QUERY,
   } from './constants.js';
   import { createDrafts, provideShell, type AccessProgress, type PortalEntry } from './context.js';
-  import { createDesktop } from './desktop.js';
+  import { createDesktop, fileManager, revealInFiles } from './desktop.js';
   import { createConfirmController } from './feedback/confirm.svelte.js';
   import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
@@ -620,7 +620,20 @@
     const summaryTimer = setInterval(() => {
       if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal, true);
     }, SUMMARY_POLL_MS);
-    const stopListening = desktop.listen({ open: (href) => { void navigation.go(href); } });
+    const stopListening = desktop.listen({
+      open: (href) => { void navigation.go(href); },
+      saved: ({ id, name, folder }) => {
+        const files = fileManager[desktop.platform!];
+        toasts.push({
+          tone: 'success', message: `${name} saved to ${folder}`,
+          action: { label: `Show in ${files}`, onAction: () => {
+            revealInFiles({ target: 'saved', id }, AbortSignal.timeout(30_000))
+              .catch(() => { toasts.push({ tone: 'error', message: `Could not show ${name} in ${files}.` }); });
+          } },
+        });
+      },
+      saveFailed: (name) => { toasts.push({ tone: 'error', message: `${name} could not be saved.` }); },
+    });
     const stopAnswering = desktop.answerDrafts(() => drafts.areas().length > 0 || navigation.pendingReasons().length > 0);
     return () => {
       stopListening();

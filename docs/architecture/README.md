@@ -721,6 +721,10 @@ after the usual check for unsaved work. That window has no second tab for signin
 If a session ends with unsent text on the page, the shell asks before it leaves. GitHub
 links open in the browser, and files are refused.
 
+When the page saves a file, [`saved.rs`](../../src-tauri/app/src/saved.rs) gives it a safe
+name that isn't in use. Afterwards the page gets `saved` with the file's ID, name and folder,
+or `saveFailed`. With the ID it can ask to see the file in its folder.
+
 **From the portal to the app, through the server.**
 
 1. The page can't call the app, so [`desktop.ts`](../../src/web/shell/desktop.ts) asks the

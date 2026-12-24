@@ -450,7 +450,7 @@ minutes.
     page: {
       host: strictObject({ platform: names('windows', 'macos', 'linux') }),
       open: strictObject({ href: path(1_024) }),
-      saved: strictObject({ id: text(64), name: text(255) }),
+      saved: strictObject({ id: text(64), name: text(255), folder: text(4_096) }),
       saveFailed: strictObject({ name: text(255) }),
       command: strictObject({ name: names('back', 'forward', 'reload', 'find') }),
     },
@@ -539,7 +539,7 @@ minutes.
   pub enum Action { SettingsRead {}, SettingsWrite(SettingsChange), Reveal(Reveal) }
   pub enum WindowRequest { Zoom { step: ZoomStep }, Quit {} }
   pub enum Reply { Settings(SettingsView), Zoomed { percent: u16 }, Done {} }
-  pub enum PageEvent { Host { platform: Platform }, Open { href: PortalPath }, Saved { id: String, name: String },
+  pub enum PageEvent { Host { platform: Platform }, Open { href: PortalPath }, Saved { id: String, name: String, folder: String },
                        SaveFailed { name: String }, Command { name: PageCommand } }
   pub enum Answer { Drafts { unsaved: bool } }
 
@@ -2279,7 +2279,7 @@ during a session, then check the run can be retried. Sign out and in with starti
   pub fn free_path(folder: &Path, name: &str) -> PathBuf;
   impl SavedFiles {
       pub fn requested(&self, url: &Url, suggested: &Path, downloads: &Path) -> PathBuf;
-      pub fn finished(&self, url: &Url, success: bool) -> PageEvent;
+      pub fn finished(&self, url: &Url, success: bool) -> Option<PageEvent>;
       pub fn path(&self, id: &str) -> Option<PathBuf>;      // the last 50
   }
   ```
@@ -2307,7 +2307,7 @@ during a session, then check the run can be retried. Sign out and in with starti
   fn remembers_where_it_saved_even_when_the_system_does_not_say() {
       let saved = SavedFiles::default();
       let path = saved.requested(&blob, Path::new("insights.csv"), folder.path());
-      let PageEvent::Saved { id, name } = saved.finished(&blob, true) else { panic!() };
+      let Some(PageEvent::Saved { id, name, .. }) = saved.finished(&blob, true) else { panic!() };
       assert_eq!((name.as_str(), saved.path(&id)), ("insights.csv", Some(path)));
       assert_eq!(saved.path("guess"), None);
   }
@@ -2321,7 +2321,8 @@ during a session, then check the run can be retried. Sign out and in with starti
 
   Run: `rust -p factory-desktop-app saved::` and `ui src/web/shell/AppShell.test.ts src/web/shell/ui/download.test.ts`.
   Expected: FAIL, then PASS. Use `.on_download`. macOS never reports the finished path, so look it up by address.
-  WebKit reads a blob after the click returns, so `download.ts` may not revoke it at once.
+  WebKit reads a blob after the click returns, so `download.ts` may not revoke it at once. On Linux it also asks the
+  navigation rule about the blob's address first, so that has to let the portal's own through.
 
 - [ ] **Step 3: Commit** `feat(desktop): save files safely and show where they are`
 

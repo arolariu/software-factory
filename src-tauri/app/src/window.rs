@@ -21,6 +21,7 @@ use crate::{
     notify,
     page::{PLATFORM, PageEvents},
     reach::keep_in_reach,
+    saved,
     settings::SettingsStore,
     start_screen::{self, StartScreen, start_script},
     status::StatusBoard,
@@ -171,6 +172,7 @@ fn build<R: Runtime>(
     let (origin, init_script) = portal.map(|it| (it.origin, it.init_script)).unzip();
     let navigation_origin = origin.clone();
     let new_window_origin = origin.clone();
+    let has_portal = origin.is_some();
     let handle = app.clone();
     let start = Arc::clone(&app.state::<Arc<StartScreen>>());
     let window = WebviewWindowBuilder::new(app, MAIN, page)
@@ -210,6 +212,7 @@ fn build<R: Runtime>(
             }
             NewWindowResponse::Deny
         })
+        .on_download(move |webview, event| has_portal && saved::follow(webview.app_handle(), event))
         .on_page_load(move |window, page| {
             follow_page(&window, origin.as_ref(), page.url(), page.event());
         })
@@ -338,13 +341,25 @@ pub fn navigation(url: &Url, origin: &DesktopOrigin, showing_portal: bool) -> Na
         } else {
             Navigation::Allow
         }
-    } else if is_blank(url) || origin.allows_navigation(url) {
+    } else if is_blank(url)
+        || origin.allows_navigation(url)
+        || showing_portal && may_become_a_file(url, origin)
+    {
         Navigation::Allow
     } else if external::should_open_externally(url) {
         Navigation::OpenOutside
     } else {
         Navigation::Block
     }
+}
+
+/// On Linux, WebKit asks about a file that the page made as if it were the next page. Without an answer
+/// it never becomes a download. The other systems don't ask.
+fn may_become_a_file(url: &Url, origin: &DesktopOrigin) -> bool {
+    let made_by = || Url::parse(url.path());
+    cfg!(target_os = "linux")
+        && url.scheme() == "blob"
+        && made_by().is_ok_and(|page| origin.allows_navigation(&page))
 }
 
 /// On Windows, F5 loads a blank page if it comes before the first page.
