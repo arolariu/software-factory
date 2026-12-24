@@ -1,0 +1,11 @@
+{
+  "tags": ["server/repo-connectors"],
+  "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "imports": [
+    "server/artifacts",
+    "server/identity",
+    "server/repositories",
+    "server/runs",
+    "server/settings"
+  ]
+}

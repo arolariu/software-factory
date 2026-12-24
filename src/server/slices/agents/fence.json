@@ -1,0 +1,5 @@
+{
+  "tags": ["server/agents"],
+  "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "imports": ["server/settings", "server/skills"]
+}

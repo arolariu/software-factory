@@ -50,7 +50,8 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
 
 ### Dependency direction and encapsulation
 
-6. `src/shared/core/**` MUST NOT import from `src/shared/slices/**`.
+6. `src/shared/core/**` MUST NOT import from `src/shared/slices/**`, and no shared code may
+   import from `src/server/**` or `src/web/**`.
 7. `src/server/core/**` outside `src/server/core/composition/**` MUST NOT import from
    `src/server/slices/**` or `src/shared/slices/**`. `src/server/core/composition/**` is
    the sole server composition root permitted to wire slice modules and route registrars.
@@ -59,10 +60,18 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
    `src/shared/slices/**`; type-only wire DTO imports (`import type`) from
    `src/shared/slices/**` are permitted for global shell chrome.
 9. `src/web/**` (excluding `*.e2e.test.ts`) MUST NOT import from `src/server/**`.
-10. `src/server/slices/<A>/**` (excluding colocated tests and standalone CLI, proof or
-    trial entrypoints) MUST NOT import from `src/server/slices/<B>/**` except `<B>/module.js`
-    or `<B>/types.js`. Cross-slice collaboration MUST pass through narrow `module.ts` or
-    `types.ts` ports wired by `src/server/core/composition/`.
+10. Every slice MUST have a `fence.json`, and a folder inside a slice MAY have its own.
+    - `exports` names the files that other slices may use. Every other file is private.
+    - `imports` names the slices of the same tier that this one uses.
+    - Slices MUST NOT use each other in a circle, and an entry that nothing uses MUST go.
+    - On the server, a slice MUST offer only `module.ts` and `types.ts` to other slices.
+      They work together through narrow ports, wired by `src/server/core/composition/`.
+    - A file with `accessibleTo` is only for the code named there. For the code that
+      assembles the app, that is `server/composition` (`src/server/main.ts` and
+      `src/server/core/composition/`) or `web/composition` (`src/web/routes/` and
+      `AppShell.svelte`).
+    - Shared slices are open to the server and the portal, colocated tests may use
+      anything, and a folder with its own fence may use the slice around it.
 11. Each slice's `store/` MUST remain the sole writer of its owned tables in
     `factory.sqlite`; central forward-only migrations remain registered in
     `src/server/core/persistence/migrations.ts` ([ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)).
@@ -81,11 +90,12 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
     `api.ts`, `model.ts` and `<SliceName>Page.svelte` so agents locate responsibilities
     predictably.
 14. Every non-test, non-SQL implementation file under `src/` (excluding the global design
-    token stylesheet `src/web/portal.css`) MUST NOT exceed `1,000` lines. Unit tests MUST
-    be colocated beside the modules they verify.
+    token stylesheet `src/web/portal.css`) MUST NOT exceed `1,000` lines. The enforcement
+    tests list files and folders with a smaller limit. Unit tests MUST be colocated beside
+    the modules they verify.
 15. `src/server/core/architecture-rules.ts` and `src/server/core/architecture-rules.test.ts`
-    MUST verify the top-level directory layout, dependency boundaries, barrel ban and
-    line-count ceiling on every `npm test` run.
+    MUST verify the top-level directory layout, dependency boundaries, fences, barrel ban
+    and line-count ceilings on every `npm test` run. Every failure MUST say what to do next.
 
 ## Considered options
 
@@ -100,6 +110,17 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
   Co-locates each capability's schemas, SQL, domain rules, HTTP routes and UI while
   preserving one Node process, one SQLite database and one Vite bundle. Chosen.
 
+For checking the fences, three tools got the same 33 imports that break into the portal's
+`runs` slice (December 2026):
+
+| Option | Found | Time | Trade-off |
+|---|---:|---:|---|
+| **Our own test, with the parsers already installed.** Chosen | 33 of 33 | 4 s | About 380 lines to look after |
+| [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) | 30 of 33 | 13 s | A new dependency that misses type-only imports in Svelte files |
+| [good-fences-rs](https://github.com/Adjective-Object/good-fences-rs-core) | 0 of 33 | 0.6 s | Skips Svelte files and imports that end in `.js`, without a warning |
+
+The files keep the good-fences format, so switching later stays possible.
+
 ## Consequences
 
 - **Good:** Every feature has one predictable home across `shared`, `server` and `web`;
@@ -107,7 +128,8 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
   human review and agent context windows.
 - **Cost:** Cross-slice features require explicit port interfaces in `types.ts` /
   `module.ts` wired through `src/server/core/composition/` rather than ad-hoc direct
-  store or route imports.
+  store or route imports. A new dependency between slices needs a line in a fence, which
+  makes it visible in review.
 - **Container inputs:** The image takes all of `src/`, so a new file needs no list entry.
   [A test](../../src/server/core/source-files.test.ts) allows only source files there,
   because nothing else would notice a stray file or a secret.

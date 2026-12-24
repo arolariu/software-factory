@@ -88,8 +88,11 @@ Use one of its public files, or add "model" to src/web/slices/runs/fence.json.
 
 ## Six moves that remove every cycle
 
-I checked these against today's imports. With all six, no slice cycle is left in
-any tier.
+I checked these against the imports of 24 December. Two more cycles arrived with
+[#180](https://github.com/arolariu/software-factory/pull/180) that day, one in shared code and
+one on the server. So the work modes stay in `runs`, the schema for withheld
+repositories moves there, and the server's `repositories` says which two methods it
+needs of the artifact records. With that, no slice cycle is left in any tier.
 
 | Move | From | To |
 |---|---|---|
@@ -175,7 +178,7 @@ portal's `runs` slice:
 
 | Option | Found | Time | Trade-off |
 |---|---:|---:|---|
-| **Our own check, with the parsers already installed (chosen)** | 33 of 33 | 4 s | About 200 lines to look after, in place of today's 440 |
+| **Our own check, with the parsers already installed (chosen)** | 33 of 33 | 4 s | About 380 lines to look after, in place of 440 |
 | [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) | 30 of 33 | 13 s | One more dependency. Misses type-only imports in Svelte files |
 | [good-fences-rs](https://github.com/Adjective-Object/good-fences-rs-core) | 0 of 33 | 0.6 s | Skips Svelte files and imports that end in `.js`, without a warning |
 

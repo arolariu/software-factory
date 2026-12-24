@@ -1,0 +1,5 @@
+{
+  "tags": ["server/issues"],
+  "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }],
+  "imports": ["server/artifacts", "server/repo-connectors", "server/repositories", "server/runs"]
+}

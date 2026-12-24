@@ -24,7 +24,8 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
   Check actual preconditions and give an actionable reason for unavailable operations.
 - Keep features in the matching `src/{shared,server,web}/slices/` directories.
   Follow the [import boundaries](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)
-  and [architecture checks](src/server/core/architecture-rules.test.ts).
+  and [architecture checks](src/server/core/architecture-rules.test.ts). Each slice's
+  `fence.json` says what others may use of it and which slices it uses.
 - Search for an existing type before adding one. Use the `…Dto` for API data, keep
   single-file types private, and add an exception only with a reason
   ([where types live](CONTRIBUTING.md#where-types-live)).

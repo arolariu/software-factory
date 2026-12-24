@@ -9,14 +9,6 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { scanArchitectureViolations } from './architecture-rules.js';
 
-function writeTree(root: string, files: Record<string, string>): void {
-  for (const [relPath, content] of Object.entries(files)) {
-    const fullPath = join(root, relPath);
-    mkdirSync(dirname(fullPath), { recursive: true });
-    writeFileSync(fullPath, content, 'utf8');
-  }
-}
-
 function lines(count: number, line = 'export const value = 1;'): string {
   return `${Array.from({ length: count }, (_, idx) => `${line} // ${idx}`).join('\n')}\n`;
 }
@@ -25,49 +17,45 @@ describe('scanArchitectureViolations', () => {
   const repoRoot = resolve(import.meta.dirname, '../../..');
   const tempDirs: string[] = [];
 
-  function makeTempRoot(): string {
-    const dir = mkdtempSync(join(tmpdir(), 'factory-arch-rules-'));
-    tempDirs.push(dir);
-    return dir;
+  /** Writes a source tree. A slice gets the smallest valid fence unless the tree brings its own. */
+  function makeTree(files: Record<string, string>): string {
+    const root = mkdtempSync(join(tmpdir(), 'factory-arch-rules-'));
+    tempDirs.push(root);
+    const fences = Object.keys(files).flatMap((file) => {
+      const [folder, tier, slice] = /^src\/(\w+)\/slices\/([\w-]+)\//.exec(file) ?? [];
+      return folder ? [[`${folder}fence.json`, JSON.stringify({ tags: [`${tier}/${slice}`] })]] : [];
+    });
+    for (const [path, content] of Object.entries({ ...Object.fromEntries(fences), ...files })) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), content, 'utf8');
+    }
+    return root;
   }
 
+  const scan = (files: Record<string, string>) => scanArchitectureViolations({ rootDir: makeTree(files) });
+  const summarize = (violations: ReturnType<typeof scan>) => violations.map(({ rule, file }) => ({ rule, file }));
+
   afterEach(() => {
-    while (tempDirs.length > 0) {
-      const dir = tempDirs.pop()!;
-      rmSync(dir, { recursive: true, force: true });
-    }
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
   it('flags non-test non-SQL files exceeding 1,000 lines while allowing 1,000-line files, tests, SQL, and portal.css', () => {
-    const root = makeTempRoot();
-    writeTree(root, {
+    expect(scan({
       'src/server/oversized.ts': lines(1001),
       'src/server/at-limit.ts': lines(1000),
       'src/server/empty.ts': '',
       'src/server/huge.test.ts': lines(2500),
       'src/server/huge.e2e.test.ts': lines(1800),
+      'src/server/core/persistence/test-db.test-helper.ts': lines(1200),
       'src/server/core/persistence/migrations/001-init.sql': lines(2000, 'SELECT 1;'),
       'src/web/portal.css': lines(2200, ':root { --token: 1px; }'),
-    });
-
-    const violations = scanArchitectureViolations({ rootDir: root });
-    expect(violations).toHaveLength(1);
-    expect(violations[0]).toMatchObject({
-      rule: 'max-file-lines',
-      file: 'src/server/oversized.ts',
-      lineCount: 1001,
-    });
+    })).toMatchObject([{ rule: 'max-file-lines', file: 'src/server/oversized.ts', lineCount: 1001 }]);
   });
 
   it('applies the most specific limit and reports one that no file needs', () => {
-    const root = makeTempRoot();
-    writeTree(root, {
-      'src/a/one.ts': lines(4),
-      'src/a/two.ts': lines(4).trimEnd(),
-    });
-
+    const rootDir = makeTree({ 'src/a/one.ts': lines(4), 'src/a/two.ts': lines(4).trimEnd() });
     const limits = { 'src/': 1000, 'src/a/': 3, 'src/a/two.ts': 4, 'src/b/': 5 };
-    expect(scanArchitectureViolations({ rootDir: root, limits })).toEqual([
+    expect(scanArchitectureViolations({ rootDir, limits })).toEqual([
       {
         rule: 'max-file-lines',
         file: 'src/a/one.ts',
@@ -78,161 +66,224 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
-  it('forbids pass-through index.ts barrel files while allowing index.html and ignoring node_modules', () => {
-    const root = makeTempRoot();
-    writeTree(root, {
-      'src/shared/core/index.ts': "export * from './constants.js';\n",
-      'src/node_modules/pkg/index.ts': 'export const ignored = 1;\n',
-      'src/web/index.html': '<!doctype html><html></html>\n',
-    });
-
-    const violations = scanArchitectureViolations({ rootDir: root });
-    expect(violations).toHaveLength(1);
-    expect(violations[0]).toMatchObject({
+  it('forbids files that only pass code on', () => {
+    expect(scan({ 'src/shared/core/index.ts': "export * from './constants.js';\n" })).toEqual([{
       rule: 'no-barrel-index',
       file: 'src/shared/core/index.ts',
-    });
+      message: 'src/shared/core/index.ts only passes code on. Import from the files themselves.',
+    }]);
   });
 
-  it('forbids src/web non-e2e files from importing src/server while allowing *.e2e.test.ts and ignoring comments and templates', () => {
-    const root = makeTempRoot();
-    writeTree(root, {
+  it('keeps the server out of the portal, except in E2E tests', () => {
+    expect(scan({
       'src/server/core/app.ts': 'export const app = true;\n',
-      'src/web/slices/runs/RunsPage.svelte': [
-        '<!-- <script>import "../../../server/core/app.js";</script> -->',
-        '<script lang="ts">',
-        '  // import { app } from "../../../server/core/app.js";',
-        '  import { app } from "../../../server/core/app.js";',
-        '</script>',
-        '<p>{app}</p>',
-      ].join('\n'),
-      'src/web/slices/runs/RunsPage.test.ts': "import type { app } from '../../../server/core/app.js';\n",
+      'src/web/shell/Page.svelte': '<script lang="ts">\n  import { app } from "../../server/core/app.js";\n</script>\n{app}\n',
+      'src/web/shell/page.test.ts': "import type { app } from '../../server/core/app.js';\n",
       'src/web/shell/AppShell.e2e.test.ts': "import { app } from '../../server/core/app.js';\n",
-      'src/web/slices/runs/clean.ts': [
-        '/* import { app } from "../../../server/core/app.js"; */',
-        'export const snippet = `import { app } from "../../../server/core/app.js"`;',
-        'export const url = "https://example.com/server/core";',
-      ].join('\n'),
-    });
-
-    const violations = scanArchitectureViolations({ rootDir: root });
-    expect(violations.map((v) => ({ rule: v.rule, file: v.file }))).toEqual([
-      { rule: 'no-web-to-server-import', file: 'src/web/slices/runs/RunsPage.svelte' },
-      { rule: 'no-web-to-server-import', file: 'src/web/slices/runs/RunsPage.test.ts' },
+      'src/web/shell/clean.ts': 'export const snippet = `import { app } from "../../server/core/app.js"`;\n',
+    })).toEqual([
+      {
+        rule: 'no-web-to-server-import',
+        file: 'src/web/shell/Page.svelte',
+        message: "src/web/shell/Page.svelte uses src/server/core/app. The portal can't use the server. Share code through src/shared/.",
+      },
+      expect.objectContaining({ rule: 'no-web-to-server-import', file: 'src/web/shell/page.test.ts' }),
     ]);
   });
 
-  it('forbids core/ and shell/ from importing slices/ outside composition roots while allowing web/shell type-only DTO imports from shared/slices', () => {
-    const root = makeTempRoot();
-    writeTree(root, {
+  it('lets shared code be used by the server and the portal, but not the other way round', () => {
+    expect(scan({
+      'src/shared/slices/runs/constants.ts': 'export const LIMIT = 1;\n',
+      'src/server/slices/jobs/crud.ts': "import { LIMIT } from '../../../shared/slices/runs/constants.js';\nexport const limit = LIMIT;\n",
+      'src/web/slices/jobs/api.ts': "import { LIMIT } from '../../../shared/slices/runs/constants.js';\nexport const limit = LIMIT;\n",
+      'src/shared/core/leak.ts': "import { limit } from '../../server/slices/jobs/crud.js';\nexport const x = limit;\n",
+      'src/shared/slices/runs/leak.ts': "import type { limit } from '../../../web/slices/jobs/api.js';\nexport type X = typeof limit;\n",
+      'src/shared/slices/runs/leak.test.ts': "import { limit } from '../../../server/slices/jobs/crud.js';\nexport const x = limit;\n",
+    })).toEqual([
+      {
+        rule: 'shared-imports-app',
+        file: 'src/shared/core/leak.ts',
+        message: "src/shared/core/leak.ts uses src/server/slices/jobs/crud. Shared code can't use the server or the portal.",
+      },
+      expect.objectContaining({ rule: 'shared-imports-app', file: 'src/shared/slices/runs/leak.ts' }),
+    ]);
+  });
+
+  it('keeps slices out of the code around them, except types in the shell and the code that assembles the app', () => {
+    expect(scan({
       'src/shared/slices/runs/schemas.ts': 'export const RunSchema = {};\nexport interface RunDto { readonly id: string }\n',
+      'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "exports": [{ "modules": "module", "accessibleTo": "server/composition" }] }',
       'src/server/slices/runs/module.ts': 'export const createRuns = () => ({});\n',
+      'src/web/slices/runs/fence.json': '{ "tags": ["web/runs"], "exports": [{ "modules": "RunsPage.svelte", "accessibleTo": "web/composition" }] }',
       'src/web/slices/runs/RunsPage.svelte': '<p>runs</p>\n',
       'src/shared/core/bad.ts': "export * from '../slices/runs/schemas.js';\n",
       'src/shared/core/bad-type.ts': "import type { RunDto } from '../slices/runs/schemas.js';\nexport type T = RunDto;\n",
-      'src/server/core/http/bad-guard.ts': [
-        'const ratio = 10 / 2;',
-        'function check() { return /[\\/\'"`]/gi; }',
-        'const unterminated = 1 /',
-        '  2;',
-        'import {',
-        '  createRuns,',
-        "} from '../../slices/runs/module.js';",
-        'export const ref = [ratio, check, unterminated, createRuns];',
-      ].join('\n'),
-      'src/web/shell/layout/BadRail.svelte': [
-        '<script lang="ts">',
-        "  const load = () => import('../../slices/runs/RunsPage.svelte');",
-        '</script>',
-      ].join('\n'),
+      'src/server/core/http/bad-guard.ts': "import { createRuns } from '../../slices/runs/module.js';\nexport const ref = createRuns;\n",
+      'src/web/hooks.client.ts': "import './slices/runs/RunsPage.svelte';\n",
+      'src/web/shell/layout/BadRail.svelte': "<script lang=\"ts\">\n  const load = () => import('../../slices/runs/RunsPage.svelte');\n</script>\n",
       'src/web/shell/http/bad-value.ts': "import { RunSchema } from '../../../shared/slices/runs/schemas.js';\nexport const s = RunSchema;\n",
-      'src/web/shell/http/good-dto-type.ts': [
-        "import type { RunDto } from '../../../shared/slices/runs/schemas.js';",
-        "import { type RunDto as InlineRunDto } from '../../../shared/slices/runs/schemas.js';",
-        'export type Pair = [RunDto, InlineRunDto];',
-      ].join('\n'),
+      'src/web/shell/http/good-dto-type.ts': "import { type RunDto } from '../../../shared/slices/runs/schemas.js';\nexport type Dto = RunDto;\n",
       'src/server/core/composition/portal.ts': "import { createRuns } from '../../slices/runs/module.js';\nexport const p = createRuns;\n",
+      'src/web/routes/runs/+page.svelte': '<script lang="ts">\n  import RunsPage from "../../slices/runs/RunsPage.svelte";\n</script>\n<RunsPage />\n',
       'src/web/shell/AppShell.svelte': '<script lang="ts">\n  const page = () => import("../slices/runs/RunsPage.svelte");\n</script>\n',
-      'src/web/shell/AppShell.test.ts': "import { RunSchema } from '../slices/runs/schemas.js';\nexport const t = RunSchema;\n",
+      'src/web/shell/AppShell.test.ts': "import RunsPage from '../slices/runs/RunsPage.svelte';\nexport const t = RunsPage;\n",
       'src/web/shell/AppShell.e2e.test.ts': "import { createRuns } from '../../server/slices/runs/module.js';\nexport const e = createRuns;\n",
-    });
-
-    const violations = scanArchitectureViolations({ rootDir: root });
-    expect(violations.map((v) => ({ rule: v.rule, file: v.file }))).toEqual([
-      { rule: 'no-core-or-shell-to-slices-import', file: 'src/server/core/http/bad-guard.ts' },
-      { rule: 'no-core-or-shell-to-slices-import', file: 'src/shared/core/bad-type.ts' },
-      { rule: 'no-core-or-shell-to-slices-import', file: 'src/shared/core/bad.ts' },
-      { rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/http/bad-value.ts' },
-      { rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/layout/BadRail.svelte' },
-    ]);
-  });
-
-  it('handles nested ${...} template literals containing apostrophes, braces, and escapes before an illegal import', () => {
-    const root = makeTempRoot();
-    writeTree(root, {
-      'src/server/slices/runs/module.ts': 'export const createRuns = () => ({});\n',
-      'src/server/core/http/nested-template.ts': [
-        'const label = `outer \\` $literal ${{ ok: true, msg: `inner didn\'t fail` }.msg} end`;',
-        "import { createRuns } from '../../slices/runs/module.js';",
-        'export const ref = [label, createRuns];',
-      ].join('\n'),
-      'src/server/core/http/unterminated-template.ts': 'export const raw = `unterminated',
-    });
-
-    const violations = scanArchitectureViolations({ rootDir: root });
-    expect(violations).toEqual([
-      expect.objectContaining({
+    })).toEqual([
+      {
         rule: 'no-core-or-shell-to-slices-import',
-        file: 'src/server/core/http/nested-template.ts',
-        importSpecifier: '../../slices/runs/module.js',
-      }),
+        file: 'src/server/core/http/bad-guard.ts',
+        message: 'src/server/core/http/bad-guard.ts uses runs/module. Only the code that assembles the app may use slices from outside.',
+      },
+      expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/shared/core/bad-type.ts' }),
+      expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/shared/core/bad.ts' }),
+      expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/web/hooks.client.ts' }),
+      expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/http/bad-value.ts' }),
+      expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/layout/BadRail.svelte' }),
     ]);
   });
 
-  it('forbids server/slices/<A> from importing server/slices/<B> outside <B>/module.js and <B>/types.js while allowing tests and standalone entrypoints', () => {
-    const root = makeTempRoot();
-    writeTree(root, {
-      'src/server/slices/beta/types.ts': 'export interface BetaStore { readonly ok: boolean }\n',
-      'src/server/slices/beta/store.ts': "import type { BetaStore } from './types.js';\nexport const createBetaStore = (): BetaStore => ({ ok: true });\n",
-      'src/server/slices/beta/store/queries.ts': 'export const selectBeta = () => [];\n',
-      'src/server/slices/beta/helper.ts': 'export const formatBeta = () => "beta";\n',
-      'src/server/slices/beta/routes.ts': 'export const registerBetaRoutes = () => {};\n',
-      'src/server/slices/beta/module.ts': "import { createBetaStore } from './store.js';\nexport const beta = createBetaStore;\n",
-      'src/server/slices/alpha/bad-store.ts': "import { createBetaStore } from '../beta/store.js';\nexport const x = createBetaStore;\n",
-      'src/server/slices/alpha/bad-type-store.ts': "import type { BetaStore } from '../beta/store.js';\nexport type T = BetaStore;\n",
-      'src/server/slices/alpha/bad-nested-store.ts': "import { selectBeta } from '../beta/store/queries.js';\nexport const x = selectBeta;\n",
-      'src/server/slices/alpha/bad-helper.ts': "import { formatBeta } from '../beta/helper.js';\nexport const x = formatBeta;\n",
-      'src/server/slices/alpha/bad-routes.ts': "import '../beta/routes.js';\n",
-      'src/server/slices/alpha/good-module.ts': [
-        "import { beta } from '../beta/module.js';",
-        "import { type BetaStore } from '../beta/types.js';",
-        'export type Port = BetaStore;',
-        'export const m = beta;',
-      ].join('\n'),
-      'src/server/slices/alpha/integration.test.ts': "import { createBetaStore } from '../beta/store.js';\nexport const t = createBetaStore;\n",
-      'src/server/slices/runs/proofs/prove-team-runs.ts': "import { createBetaStore } from '../../beta/store.js';\nexport const p = createBetaStore;\n",
-      'src/server/slices/alpha/proofs/prove-alpha.ts': "import { createBetaStore } from '../../beta/store.js';\nexport const p = createBetaStore;\n",
-      'src/server/slices/identity/copilot-access.ts': "import { createBetaStore } from '../beta/store.js';\nexport const p = createBetaStore;\n",
+  describe('fences', () => {
+    it('asks for one in every slice, where a tag is enough', () => {
+      const rootDir = makeTree({ 'src/web/slices/x/Page.svelte': '<p>x</p>\n', 'src/shared/slices/y/schemas.ts': '' });
+      rmSync(join(rootDir, 'src/web/slices/x/fence.json'));
+      expect(scanArchitectureViolations({ rootDir })).toEqual([{
+        rule: 'missing-fence',
+        file: 'src/web/slices/x',
+        message: 'src/web/slices/x has no fence.json. Add one with "tags": ["web/x"].',
+      }]);
     });
 
-    const violations = scanArchitectureViolations({ rootDir: root });
-    expect(violations.map((v) => ({ rule: v.rule, file: v.file }))).toEqual([
-      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-helper.ts' },
-      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-nested-store.ts' },
-      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-routes.ts' },
-      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-store.ts' },
-      { rule: 'no-cross-slice-internal-import', file: 'src/server/slices/alpha/bad-type-store.ts' },
-    ]);
-  });
-
-  it('treats *.test-helper.ts files as test files for line limits and cross-slice test setup', () => {
-    const root = makeTempRoot();
-    writeTree(root, {
-      'src/server/core/persistence/test-db.test-helper.ts': lines(1200),
+    it.each([
+      ['{ "tags": ["web/x"], "export": ["model"] }', "/export isn't allowed"],
+      ['{ "tags": ["web/x"], "imports": "web/y" }', '/imports must be array'],
+      ['{ "tags": ["web/y"] }', 'its tag has to be "web/x"'],
+      ['{ "tags": ["web/x"], }', 'Expected double-quoted property name in JSON at position 21 (line 1 column 22)'],
+    ])('says what is wrong with %s', (fence, problem) => {
+      expect(scan({ 'src/web/slices/x/fence.json': fence, 'src/web/slices/x/model.ts': '' })).toEqual([{
+        rule: 'invalid-fence',
+        file: 'src/web/slices/x/fence.json',
+        message: `src/web/slices/x/fence.json isn't valid: ${problem}.`,
+      }]);
     });
-    expect(scanArchitectureViolations({ rootDir: root })).toEqual([]);
-  });
 
+    it('lets a slice use only the public files of the slices it lists', () => {
+      expect(scan({
+        'src/web/slices/runs/fence.json': '{ "tags": ["web/runs"], "exports": ["types", "stable.svelte", "Bar.svelte"] }',
+        'src/web/slices/runs/types.ts': 'export interface Run { id: string }\n',
+        'src/web/slices/runs/stable.svelte.ts': 'export const stable = 1;\n',
+        'src/web/slices/runs/Bar.svelte': '<p>bar</p>\n',
+        'src/web/slices/runs/model.ts': 'export interface Model { id: string }\n',
+        'src/web/slices/jobs/fence.json': '{ "tags": ["web/jobs"], "imports": ["web/runs"] }',
+        'src/web/slices/jobs/allowed.ts': "import { stable } from '../runs/stable.svelte.js';\nimport type { Run } from '../runs/types.js';\nexport type X = [typeof stable, Run];\n",
+        'src/web/slices/jobs/JobsPage.svelte': "<script lang=\"ts\">\n  import Bar from '../runs/Bar.svelte';\n  import type { Model } from '../runs/model.js';\n  const { model }: { model: Model } = $props();\n</script>\n<Bar />{model.id}\n",
+        'src/web/slices/jobs/private.test.ts': "import type { Model } from '../runs/model.js';\nexport type X = Model;\n",
+        'src/web/slices/skills/page.ts': "import type { Run } from '../runs/types.js';\nexport type X = Run;\n",
+      })).toEqual([
+        {
+          rule: 'private-file',
+          file: 'src/web/slices/jobs/JobsPage.svelte',
+          message: 'src/web/slices/jobs/JobsPage.svelte uses runs/model, which the runs slice keeps private.\n' +
+            'Use one of its public files, or add "model" to src/web/slices/runs/fence.json.',
+        },
+        {
+          rule: 'undeclared-slice',
+          file: 'src/web/slices/skills/page.ts',
+          message: 'src/web/slices/skills/page.ts uses runs/types, but the skills slice doesn\'t list "web/runs".\n' +
+            'If it should use it, add it to "imports" in src/web/slices/skills/fence.json.',
+        },
+      ]);
+    });
+
+    it('lets a server slice offer only its module and types to other slices', () => {
+      expect(scan({
+        'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "exports": ["module", "store"] }',
+        'src/server/slices/runs/module.ts': '',
+        'src/server/slices/runs/store.ts': '',
+        'src/server/slices/runs/engine/ports.ts': '',
+        'src/server/slices/jobs/fence.json': '{ "tags": ["server/jobs"], "imports": ["server/runs"] }',
+        'src/server/slices/jobs/crud.ts': "import '../runs/module.js';\nimport '../runs/store.js';\nimport '../runs/engine/ports.js';\n",
+      })).toEqual([
+        {
+          rule: 'private-file',
+          file: 'src/server/slices/jobs/crud.ts',
+          message: 'src/server/slices/jobs/crud.ts uses runs/engine/ports, which the runs slice keeps private.\nUse runs/module or runs/types.',
+        },
+        {
+          rule: 'server-public-file',
+          file: 'src/server/slices/runs/fence.json',
+          message: 'src/server/slices/runs/fence.json offers "store" to other slices. A server slice offers only "module" and "types".',
+        },
+      ]);
+    });
+
+    it('keeps some files for the code that assembles the app', () => {
+      expect(scan({
+        'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }] }',
+        'src/server/slices/runs/module.ts': '',
+        'src/server/slices/runs/routes.ts': '',
+        'src/server/slices/runs/store.ts': '',
+        'src/server/main.ts': "import './slices/runs/module.js';\n",
+        'src/server/core/composition/routes.ts': "import '../../slices/runs/routes.js';\nimport '../../slices/runs/store.js';\n",
+        'src/server/slices/jobs/fence.json': '{ "tags": ["server/jobs"], "imports": ["server/runs"] }',
+        'src/server/slices/jobs/crud.ts': "import '../runs/routes.js';\n",
+      })).toEqual([
+        {
+          rule: 'private-file',
+          file: 'src/server/core/composition/routes.ts',
+          message: 'src/server/core/composition/routes.ts uses runs/store, which the runs slice keeps private.\n' +
+            'Use one of its public files, or add { "modules": "store", "accessibleTo": "server/composition" } to src/server/slices/runs/fence.json.',
+        },
+        {
+          rule: 'assembly-only',
+          file: 'src/server/slices/jobs/crud.ts',
+          message: 'src/server/slices/jobs/crud.ts uses runs/routes, which is only for the code that assembles the app.\nUse runs/module or runs/types.',
+        },
+      ]);
+    });
+
+    it('lets a folder with its own fence use the slice around it, but not the other way round', () => {
+      expect(scan({
+        'src/server/slices/identity/fence.json': '{ "tags": ["server/identity"], "exports": [{ "modules": "device-flow", "accessibleTo": "server/runs/proofs" }] }',
+        'src/server/slices/identity/device-flow.ts': '',
+        'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"] }',
+        'src/server/slices/runs/store.ts': '',
+        'src/server/slices/runs/proofs/fence.json': '{ "tags": ["server/runs/proofs"], "imports": ["server/identity"] }',
+        'src/server/slices/runs/proofs/prove.ts': "import '../store.js';\nimport '../../identity/device-flow.js';\n",
+        'src/server/slices/runs/module.ts': "import './proofs/prove.js';\n",
+      })).toMatchObject([
+        { rule: 'private-file', file: 'src/server/slices/runs/module.ts' },
+        { rule: 'undeclared-slice', file: 'src/server/slices/runs/module.ts' },
+      ]);
+    });
+
+    it('finds slices that use each other in a circle', () => {
+      expect(scan({
+        'src/web/slices/overview/fence.json': '{ "tags": ["web/overview"], "exports": ["bar"], "imports": ["web/insights"] }',
+        'src/web/slices/overview/bar.ts': "import '../insights/tip.js';\n",
+        'src/web/slices/insights/fence.json': '{ "tags": ["web/insights"], "exports": ["tip"], "imports": ["web/runs"] }',
+        'src/web/slices/insights/tip.ts': "import '../runs/types.js';\n",
+        'src/web/slices/runs/fence.json': '{ "tags": ["web/runs"], "exports": ["types"], "imports": ["web/overview"] }',
+        'src/web/slices/runs/types.ts': "import '../overview/bar.js';\n",
+      })).toEqual([{
+        rule: 'slice-cycle',
+        file: 'src/web/slices/insights/fence.json',
+        message: 'Slices use each other in a circle: insights → runs → overview → insights.\nMove what they share into one of them, or into core.',
+      }]);
+    });
+
+    it('reports entries that nothing uses', () => {
+      expect(scan({
+        'src/web/slices/runs/fence.json': '{ "tags": ["web/runs"], "exports": ["gone", { "modules": "api", "accessibleTo": "web/composition" }], "imports": ["web/jobs"] }',
+        'src/web/slices/runs/api.ts': '',
+        'src/web/slices/jobs/api.ts': '',
+        'src/web/slices/jobs/api.test.ts': "import '../runs/api.js';\n",
+      }).map(({ message }) => message)).toEqual([
+        'src/web/slices/runs/fence.json lists "gone", which nothing uses. Remove it.',
+        'src/web/slices/runs/fence.json lists "api" for web/composition, which nothing uses. Remove it.',
+        'src/web/slices/runs/fence.json lists "web/jobs", which nothing uses. Remove it.',
+      ]);
+    });
+  });
   it('keeps the portal template and route entries in the web build and generated files outside src', () => {
     const web = resolve(import.meta.dirname, '../../web');
     expect(readdirSync(web).sort()).toEqual([

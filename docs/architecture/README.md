@@ -626,6 +626,7 @@ See [manual and scheduled job claims](diagrams/s15-job-claims.md).
 Code across `src/shared/`, `src/server/` and `src/web/` is organized into vertical slices
 around a thin acyclic kernel ([ADR 0032](../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md),
 enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)).
+Each slice's `fence.json` lists the files that others may use and the slices it uses itself.
 Each type has one definition and one home, enforced by
 [type-rules.ts](../../src/server/core/type-rules.ts); see
 [where types live](../../CONTRIBUTING.md#where-types-live).

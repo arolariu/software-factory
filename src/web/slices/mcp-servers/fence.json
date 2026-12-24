@@ -1,0 +1,10 @@
+{
+  "tags": ["web/mcp-servers"],
+  "exports": [
+    "api",
+    "components/McpToolCatalogPanel.svelte",
+    "constants",
+    "secret-removal",
+    { "modules": "McpServersPage.svelte", "accessibleTo": "web/composition" }
+  ]
+}
