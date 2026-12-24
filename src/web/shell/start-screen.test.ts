@@ -3,6 +3,7 @@ import { userEvent } from 'vitest/browser';
 import css from '../../../src-tauri/app/start-screen/start.css?raw';
 import html from '../../../src-tauri/app/start-screen/index.html?raw';
 import script from '../../../src-tauri/app/start-screen/start.js?raw';
+import portalCss from '../portal.css?raw';
 
 // The desktop app's start screen isn't part of the portal. It's tested here because these tests have a browser.
 
@@ -37,6 +38,13 @@ async function open(invoke = vi.fn((_command: string) => new Promise<void>(() =>
     focused: () => view.document.activeElement?.textContent,
   };
 }
+
+it('has the colors and sizes of the portal, so nothing changes on the way there', () => {
+  const values = (text: string) => Object.fromEntries([...text.matchAll(/^\s*(--[\w-]+): (.+);/gm)].map(([, name, value]) => [name, value]));
+  expect(values(css)).toHaveProperty('--canvas');
+  expect(values(portalCss)).toMatchObject(values(css));
+  for (const text of [css, portalCss]) expect(text.slice(0, text.indexOf('}'))).toContain('background: var(--canvas);');
+});
 
 it('says that the app is starting, and nothing more when it is told so again', async () => {
   const { find, show, text } = await open();

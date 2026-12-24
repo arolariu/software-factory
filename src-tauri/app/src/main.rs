@@ -96,11 +96,11 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         .manage(adapter)
         .manage(Arc::new(PageEvents::default()))
         .manage(Arc::new(StartScreen::default()))
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(start_screen::only_here(tauri::generate_handler![
             start_screen::retry,
             start_screen::show_logs,
             start_screen::quit
-        ])
+        ]))
         .setup(move |app| {
             set_up(app.handle(), launched);
             Ok(())
@@ -132,9 +132,10 @@ fn set_up(app: &AppHandle, launched: Instant) {
 /// Opens the window and starts the server. Only what the window needs comes before it. If that fails,
 /// the window opens all the same, and says so. Returns the time when it was open.
 fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Instant> {
+    let had_portal = app.state::<Arc<DesktopAdapter>>().binding().is_ok();
     let portal = open_portal(app);
-    if portal.is_ok() {
-        // After **Try again** there's a window that doesn't know the portal's address.
+    if portal.is_ok() && !had_portal {
+        // If there's a window already, it was made without the portal's address.
         window::close_to_reopen(app)?;
     }
     window::open(app)?;

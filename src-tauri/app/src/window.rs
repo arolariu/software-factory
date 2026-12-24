@@ -1,6 +1,7 @@
 use std::{
     io,
     sync::{Arc, mpsc},
+    thread,
     time::Duration,
 };
 
@@ -23,13 +24,16 @@ use crate::{
 
 pub const MAIN: &str = "main";
 const APP_NAME: &str = "Software Factory";
+/// How long the portal may take to come into the window before the app asks for it again.
+const PATIENCE: Duration = Duration::from_secs(10);
 /// The `--canvas` of the start screen and the portal.
 pub const CANVAS: Color = Color(0xf7, 0xf8, 0xfd, 0xff);
 
 /// Creates the window on the start screen, or on the portal once the server is ready. Does nothing if
 /// there is one already, or if the app is exiting.
 ///
-/// On Windows, this waits forever in a command or an event handler.
+/// With a running server, it waits for the portal. In a command or an event handler, it would wait
+/// forever.
 pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     open_with(app, WebviewWindow::cookies)
 }
@@ -46,7 +50,7 @@ fn open_with<R: Runtime>(
     let start = app.state::<Arc<StartScreen>>();
     let is_ready = adapter.has_server();
     let first_page = if is_ready {
-        // The runtime doesn't load this one, so the window needn't wait before it leaves.
+        // The runtime doesn't load this one, so there's nothing to wait for.
         WebviewUrl::External("about:blank".parse().map_err(tauri::Error::InvalidUrl)?)
     } else {
         WebviewUrl::default()
@@ -58,12 +62,11 @@ fn open_with<R: Runtime>(
     if cfg!(not(target_os = "linux")) {
         let _ = keep_in_reach(&window);
     }
-    if is_ready && let Err(error) = show_portal_with(app, cookies) {
+    window.show()?;
+    if is_ready && let Err(error) = show_portal_with(app, cookies, PATIENCE) {
         start_screen::show_portal_problem(app, &error);
-        let start_screen = start_screen::ADDRESS.parse();
-        window.navigate(start_screen.map_err(tauri::Error::InvalidUrl)?)?;
     }
-    window.show()
+    Ok(())
 }
 
 /// Without a portal, the window only shows the start screen.
@@ -88,7 +91,7 @@ fn build<R: Runtime>(
         .disable_drag_drop_handler()
         .on_navigation(move |url| {
             let Some(origin) = &navigation_origin else {
-                return start_screen::is_start_screen(url);
+                return start_screen::is_start_screen(url) || is_blank(url);
             };
             match navigation(url, origin, start.has_left()) {
                 Navigation::Allow => true,
@@ -112,11 +115,7 @@ fn build<R: Runtime>(
             NewWindowResponse::Deny
         })
         .on_page_load(move |window, page| {
-            let events = window.state::<Arc<PageEvents>>();
-            let start = window.state::<Arc<StartScreen>>();
-            for script in page_loaded(&events, &start, origin.as_ref(), page.url(), page.event()) {
-                let _ = window.eval(script);
-            }
+            follow_page(&window, origin.as_ref(), page.url(), page.event());
         })
         .on_document_title_changed(|window, title| {
             let _ = window.set_title(&window_title(&title, 0));
@@ -131,42 +130,56 @@ fn build<R: Runtime>(
     window.build()
 }
 
-/// Sends the window from the start screen to the portal. Does nothing if it's there already, or if
-/// there is none.
+/// Sends the window from the start screen to the portal, and waits until it's there. Does nothing if
+/// it's there already, if another thread is at it, or if there's no window.
 ///
-/// This waits for the page and the window, so never call it on the main thread while either is busy.
+/// Never call this on the main thread. That's where the window answers and reports its pages.
 pub fn show_portal<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    show_portal_with(app, WebviewWindow::cookies)
+    show_portal_with(app, WebviewWindow::cookies, PATIENCE)
 }
 
 fn show_portal_with<R: Runtime>(
     app: &AppHandle<R>,
     cookies: impl Fn(&WebviewWindow<R>) -> tauri::Result<Vec<Cookie<'static>>>,
+    patience: Duration,
 ) -> tauri::Result<()> {
     let start = app.state::<Arc<StartScreen>>();
-    let Some(window) = app.get_webview_window(MAIN) else {
-        return Ok(());
-    };
-    // WebKit reports the end of a page with the address of the next one. Events that wait for the
-    // portal would go to the start screen then, and get lost.
-    start.wait_until_loaded(Duration::from_secs(3));
-    if start.has_left() {
-        return Ok(());
+    while let Some(window) = app.get_webview_window(MAIN) {
+        // WebKit reports a page with the address of the next one. A start screen that still loads
+        // would count as the portal then.
+        start.wait_until_loaded(Duration::from_secs(3));
+        if !start.leave() {
+            break;
+        }
+        if let Err(error) = go_to_portal(app, &window, &cookies) {
+            start.stay();
+            return Err(error);
+        }
+        // F5 loads the start screen again and ends the portal's way into the window. Other things
+        // may end it too, and not every system reports them.
+        if start.wait_until_left(patience) {
+            break;
+        }
     }
+    Ok(())
+}
+
+fn go_to_portal<R: Runtime>(
+    app: &AppHandle<R>,
+    window: &WebviewWindow<R>,
+    cookies: impl Fn(&WebviewWindow<R>) -> tauri::Result<Vec<Cookie<'static>>>,
+) -> tauri::Result<()> {
     let WindowBinding { origin, proof, .. } = app.state::<Arc<DesktopAdapter>>().binding()?;
     window.set_cookie(proof.clone())?;
     // If that fails, the runtime only logs it, and the proxy would answer with an empty page. Don't
     // ask for the cookies of the address: on macOS that finds none, because it has no name.
-    let has_proof = cookies(&window)?
+    let has_proof = cookies(window)?
         .iter()
         .any(|cookie| cookie.name_value() == proof.name_value());
     if !has_proof {
         return Err(io::Error::other("the window didn't keep its cookie").into());
     }
-    if start.leave() {
-        window.navigate(origin.as_url().clone())?;
-    }
-    Ok(())
+    window.navigate(origin.as_url().clone())
 }
 
 /// Closes the window, so that [`open`] can put another one in its place. A window can't learn the
@@ -206,15 +219,18 @@ pub fn navigation(url: &Url, origin: &DesktopOrigin, showing_portal: bool) -> Na
         } else {
             Navigation::Allow
         }
-    } else if matches!(url.as_str(), "about:blank" | "about:srcdoc")
-        || origin.allows_navigation(url)
-    {
+    } else if is_blank(url) || origin.allows_navigation(url) {
         Navigation::Allow
     } else if external::should_open_externally(url) {
         Navigation::OpenOutside
     } else {
         Navigation::Block
     }
+}
+
+/// On Windows, F5 loads a blank page if it comes before the first page.
+fn is_blank(url: &Url) -> bool {
+    matches!(url.as_str(), "about:blank" | "about:srcdoc")
 }
 
 /// The window-state plugin restores a place if any corner of the window is on a screen. If the rest
@@ -389,6 +405,31 @@ pub fn send<R: Runtime>(app: &AppHandle<R>, event: &PageEvent) {
     }
 }
 
+/// Runs what belongs into this page. If it's any page but the portal, the window goes on from there:
+/// the server can be ready before the window is, and F5 can bring back a page that was left.
+fn follow_page<R: Runtime>(
+    window: &WebviewWindow<R>,
+    origin: Option<&DesktopOrigin>,
+    url: &Url,
+    event: PageLoadEvent,
+) {
+    let events = window.state::<Arc<PageEvents>>();
+    let start = window.state::<Arc<StartScreen>>();
+    for script in page_loaded(&events, &start, origin, url, event) {
+        let _ = window.eval(script);
+    }
+    if event == PageLoadEvent::Started || start.has_left() {
+        return;
+    }
+    if window.state::<Arc<DesktopAdapter>>().has_server() && !start.is_stuck() {
+        let app = window.app_handle().clone();
+        // Not here on the main thread, because this waits for the window.
+        thread::spawn(move || crate::enter_portal(&app));
+    } else if start.is_blank() {
+        start_screen::load(window);
+    }
+}
+
 /// Follows the window from page to page, and returns the scripts to run in this one. Only the portal
 /// can take events, so on any other page they wait.
 fn page_loaded(
@@ -399,18 +440,20 @@ fn page_loaded(
     event: PageLoadEvent,
 ) -> Vec<String> {
     let on_start_screen = start_screen::is_start_screen(url);
+    let on_portal = origin.is_some_and(|origin| origin.allows_navigation(url));
     match event {
         PageLoadEvent::Started => {
             events.page_started();
-            if on_start_screen {
-                start.page_started();
+            if on_portal {
+                start.portal_started();
+            } else {
+                start.page_started(on_start_screen);
             }
             Vec::new()
         }
         PageLoadEvent::Finished if on_start_screen => vec![start.page_finished()],
-        PageLoadEvent::Finished if origin.is_some_and(|origin| origin.allows_navigation(url)) => {
-            events.page_finished()
-        }
+        // If F5 keeps the portal out, WebKit reports its end all the same.
+        PageLoadEvent::Finished if on_portal && start.has_left() => events.page_finished(),
         PageLoadEvent::Finished => Vec::new(),
     }
 }
@@ -432,6 +475,8 @@ fn open_external(url: &Url) {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+
     use tauri::{App, test::MockRuntime};
     use zeroize::Zeroizing;
 
@@ -440,7 +485,7 @@ mod tests {
         issue::StartupIssue,
         proxy::tests::FakeNative,
         start_screen::start_script,
-        tests::{mock_app, started_app},
+        tests::{mock_app, started_app, wait_until},
     };
 
     #[test]
@@ -507,6 +552,27 @@ mod tests {
         }
     }
 
+    /// F5 ends the portal's way into the window. If the start screen couldn't load again either, the
+    /// window would say "Starting" forever.
+    #[test]
+    fn a_reload_is_allowed_until_the_portal_is_in_the_window() {
+        let (events, start) = (PageEvents::default(), StartScreen::default());
+        let origin = DesktopOrigin::loopback(43123).unwrap();
+        let start_screen = start_screen::ADDRESS.parse().unwrap();
+        let reload = || navigation(&start_screen, &origin, start.has_left());
+        start.window_opens(true);
+        assert!(start.leave());
+        assert_eq!(reload(), Navigation::Allow);
+        page_loaded(
+            &events,
+            &start,
+            Some(&origin),
+            origin.as_url(),
+            PageLoadEvent::Started,
+        );
+        assert_eq!(reload(), Navigation::Block);
+    }
+
     /// The proof in the window that this app would have.
     fn proof(app: &App<MockRuntime>) -> tauri::Result<Vec<Cookie<'static>>> {
         let binding = app.state::<Arc<DesktopAdapter>>().binding()?;
@@ -515,6 +581,37 @@ mod tests {
 
     fn address(app: &App<MockRuntime>) -> String {
         app.get_webview_window(MAIN).unwrap().url().unwrap().into()
+    }
+
+    /// Reports a page as the runtime would. Mock windows load none.
+    fn report(app: &App<MockRuntime>, address: &str, event: PageLoadEvent) {
+        let portal = app.state::<Arc<DesktopAdapter>>().binding().unwrap();
+        let window = app.get_webview_window(MAIN).unwrap();
+        follow_page(
+            &window,
+            Some(&portal.origin),
+            &address.parse().unwrap(),
+            event,
+        );
+    }
+
+    /// Time enough for whatever does come.
+    const LONG: Duration = Duration::from_secs(30);
+
+    /// The cookies of a window that goes to the portal, for this many tries at most. Each try asks for
+    /// them before it goes, so that's when `meanwhile` can play what happens on the way.
+    fn tries<'a>(
+        app: &'a App<MockRuntime>,
+        limit: usize,
+        meanwhile: impl Fn(usize) + 'a,
+    ) -> impl Fn(&WebviewWindow<MockRuntime>) -> tauri::Result<Vec<Cookie<'static>>> + 'a {
+        let count = Cell::new(0);
+        move |_| {
+            count.set(count.get() + 1);
+            assert!(count.get() <= limit, "it goes to the portal again");
+            meanwhile(count.get());
+            proof(app)
+        }
     }
 
     #[test]
@@ -527,12 +624,13 @@ mod tests {
 
         // The proxy would answer these with an empty page.
         let wrong = |_: &_| Ok(vec![Cookie::new("factory_desktop_proxy", "invented")]);
-        assert!(show_portal_with(app.handle(), |_| Ok(Vec::new())).is_err());
-        assert!(show_portal_with(app.handle(), wrong).is_err());
+        assert!(show_portal_with(app.handle(), |_| Ok(Vec::new()), LONG).is_err());
+        assert!(show_portal_with(app.handle(), wrong, LONG).is_err());
         assert!(!start.has_left());
         assert_eq!(address(&app), start_screen::ADDRESS);
 
-        show_portal_with(app.handle(), |_| proof(&app)).unwrap();
+        let arrives = tries(&app, 1, |_| report(&app, &portal, PageLoadEvent::Started));
+        show_portal_with(app.handle(), arrives, LONG).unwrap();
         assert!(start.has_left());
         assert_eq!(address(&app), portal);
 
@@ -541,7 +639,7 @@ mod tests {
         window
             .navigate(format!("{portal}runs/3f").parse().unwrap())
             .unwrap();
-        show_portal_with(app.handle(), |_| Ok(Vec::new())).unwrap();
+        show_portal_with(app.handle(), |_| Ok(Vec::new()), LONG).unwrap();
         super::open(app.handle()).unwrap();
         assert_eq!(address(&app), format!("{portal}runs/3f"));
         assert_eq!(app.webview_windows().len(), 1);
@@ -550,17 +648,80 @@ mod tests {
     }
 
     #[test]
+    fn a_way_to_the_portal_that_is_cut_short_begins_again() {
+        use PageLoadEvent::{Finished, Started};
+        // WebView2 reports the end of the portal's way with the start screen's address, because
+        // that's still in the window.
+        for (cut_by, reports, patience) in [
+            ("a reload", &[Finished, Started, Finished][..], LONG),
+            ("**Stop**", &[Finished], Duration::from_millis(1)),
+        ] {
+            let (app, data) = started_app("cut-short");
+            let adapter = app.state::<Arc<DesktopAdapter>>();
+            let portal = adapter.binding().unwrap().origin.as_url().to_string();
+            let second_arrives = tries(&app, 2, |number| {
+                if number == 2 {
+                    return report(&app, &portal, Started);
+                }
+                for event in reports {
+                    report(&app, start_screen::ADDRESS, *event);
+                }
+            });
+            show_portal_with(app.handle(), second_arrives, patience).unwrap();
+            assert!(app.state::<Arc<StartScreen>>().has_left(), "{cut_by}");
+            assert_eq!(address(&app), portal, "{cut_by}");
+            adapter.stop();
+            std::fs::remove_dir_all(data).unwrap();
+        }
+    }
+
+    #[test]
     fn two_servers_in_a_row_open_the_portal_once() {
         let (app, data) = started_app("twice");
+        let adapter = app.state::<Arc<DesktopAdapter>>();
+        let portal = adapter.binding().unwrap().origin.as_url().to_string();
+        let interrupted = tries(&app, 1, |_| {
+            // The second one. Going there again would end what the first one began.
+            show_portal_with(app.handle(), |_| panic!("it went twice"), LONG).unwrap();
+            report(&app, &portal, PageLoadEvent::Started);
+        });
+        show_portal_with(app.handle(), interrupted, LONG).unwrap();
+        assert_eq!(address(&app), portal);
+        adapter.stop();
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn the_window_goes_on_from_any_page_but_the_portal() {
+        const BLANK: &str = "about:blank";
+        let (app, data) = started_app("goes-on");
+        let adapter = app.state::<Arc<DesktopAdapter>>();
         let start = app.state::<Arc<StartScreen>>();
-        show_portal_with(app.handle(), |_| {
-            // The other one gets there first.
-            assert!(start.leave());
-            proof(&app)
-        })
-        .unwrap();
+        let window = app.get_webview_window(MAIN).unwrap();
+        let load = |page: &str| {
+            window.navigate(page.parse().unwrap()).unwrap();
+            report(&app, page, PageLoadEvent::Started);
+            report(&app, page, PageLoadEvent::Finished);
+        };
+        // F5 before the start screen has loaded. WebView2 then loads the page before it.
+        load(BLANK);
         assert_eq!(address(&app), start_screen::ADDRESS);
-        app.state::<Arc<DesktopAdapter>>().stop();
+
+        // The server was ready before the window was, or F5 came on the way to the portal. A mock
+        // window keeps no cookie, so it comes no further than that.
+        adapter.attach(43123, Zeroizing::new("ab".repeat(32)));
+        let problem = start_script(Some(StartupIssue::Window.message()));
+        load(start_screen::ADDRESS);
+        wait_until(|| start.page_finished() == problem);
+        start_screen::show(app.handle(), None);
+        load(BLANK);
+        wait_until(|| address(&app) == start_screen::ADDRESS);
+        assert_eq!(start.page_finished(), problem);
+
+        // Now it's up to the owner, so only the start screen comes back.
+        load(BLANK);
+        assert_eq!(address(&app), start_screen::ADDRESS);
+        adapter.stop();
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -574,21 +735,24 @@ mod tests {
             adapter.attach(43123, Zeroizing::new("ab".repeat(32)));
             // The window that was there before had the portal in it.
             let events = app.state::<Arc<PageEvents>>();
-            assert!(start.leave());
+            start.portal_started();
             events.page_finished();
             send(app.handle(), &open("/runs/3f"));
 
-            open_with(app.handle(), |_| match has_proof {
-                true => proof(&app),
-                false => Ok(Vec::new()),
+            let portal = adapter.binding().unwrap().origin.as_url().to_string();
+            let arrives = tries(&app, 1, |_| report(&app, &portal, PageLoadEvent::Started));
+            open_with(app.handle(), |window| {
+                // Nothing says when a blank page has loaded, so nobody waited for it.
+                assert!(start.wait_until_loaded(Duration::ZERO));
+                match has_proof {
+                    true => arrives(window),
+                    false => Ok(Vec::new()),
+                }
             })
             .unwrap();
-            // Nothing says when a blank page has loaded.
-            assert!(start.wait_until_loaded(Duration::ZERO));
             assert_eq!(start.has_left(), has_proof);
             if has_proof {
-                let portal = adapter.binding().unwrap().origin;
-                assert_eq!(address(&app), portal.as_url().as_str());
+                assert_eq!(address(&app), portal);
             } else {
                 assert_eq!(address(&app), start_screen::ADDRESS);
                 let problem = start_script(Some(StartupIssue::Window.message()));
@@ -608,7 +772,7 @@ mod tests {
         super::open(app.handle()).unwrap();
         assert_eq!(address(&app), start_screen::ADDRESS);
         // There's no portal to go to.
-        assert!(show_portal_with(app.handle(), |_| Ok(Vec::new())).is_err());
+        assert!(show_portal_with(app.handle(), |_| Ok(Vec::new()), LONG).is_err());
         std::fs::remove_dir_all(data).unwrap();
     }
 
@@ -668,7 +832,18 @@ mod tests {
             assert_eq!(load(page), scripts, "{page}");
             assert_eq!(events.deliver(&open("/jobs")), None, "{page}");
         }
-        assert_eq!(load("http://127.0.0.1:43123/overview").len(), 4);
+        // WebKit says this when F5 cuts the portal's way short. The start screen is still there.
+        let portal = "http://127.0.0.1:43123/overview";
+        let cut_short = page_loaded(
+            &events,
+            &start,
+            Some(&origin),
+            &portal.parse().unwrap(),
+            PageLoadEvent::Finished,
+        );
+        assert!(cut_short.is_empty());
+        assert_eq!(events.deliver(&open("/jobs")), None);
+        assert_eq!(load(portal).len(), 5);
         assert!(events.deliver(&open("/jobs")).is_some());
         // The portal is gone again.
         load("http://127.0.0.1:43124/");

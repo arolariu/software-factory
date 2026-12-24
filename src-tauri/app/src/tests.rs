@@ -99,9 +99,10 @@ fn only_the_start_screen_can_call_the_app() {
     assert!(config["app"].get("withGlobalTauri").is_none());
 }
 
-/// Asks Tauri itself, with the app's real configuration. Only the commands do nothing here.
-#[test]
-fn the_portal_cannot_call_the_app() {
+const COMMANDS: [&str; 3] = ["retry", "show_logs", "quit"];
+
+/// An app with the real configuration and a window. Only its commands do nothing here.
+fn app_with_commands(name: &str) -> (App<MockRuntime>, PathBuf) {
     #[tauri::command]
     fn retry() -> &'static str {
         "retry"
@@ -115,33 +116,43 @@ fn the_portal_cannot_call_the_app() {
         "quit"
     }
 
-    let data = temp_dir("commands");
+    let data = temp_dir(name);
     let mut context = crate::context();
     context.config_mut().app.app_directories_override =
         Some(AppDirectoriesOverride::Root(data.clone()));
     let app = mock_builder()
-        .invoke_handler(tauri::generate_handler![retry, show_logs, quit])
+        .invoke_handler(start_screen::only_here(tauri::generate_handler![
+            retry, show_logs, quit
+        ]))
         .build(context)
         .unwrap();
-    let window = WebviewWindowBuilder::new(&app, MAIN, WebviewUrl::default())
+    app.manage(Arc::new(StartScreen::default()));
+    WebviewWindowBuilder::new(&app, MAIN, WebviewUrl::default())
         .build()
         .unwrap();
-    let call = |page: &str, command: &str| {
-        let request = InvokeRequest {
-            cmd: command.into(),
-            callback: CallbackFn(0),
-            error: CallbackFn(1),
-            url: url(page),
-            body: InvokeBody::default(),
-            headers: HeaderMap::new(),
-            invoke_key: INVOKE_KEY.into(),
-        };
-        get_ipc_response(&window, request).map(|answer| answer.deserialize::<String>().unwrap())
-    };
+    (app, data)
+}
 
-    let commands = ["retry", "show_logs", "quit"];
-    for command in commands {
-        assert_eq!(call(start_screen::ADDRESS, command).unwrap(), command);
+/// What a page at this address gets from Tauri itself.
+fn call(app: &App<MockRuntime>, page: &str, command: &str) -> Result<String, Value> {
+    let window = app.get_webview_window(MAIN).unwrap();
+    let request = InvokeRequest {
+        cmd: command.into(),
+        callback: CallbackFn(0),
+        error: CallbackFn(1),
+        url: url(page),
+        body: InvokeBody::default(),
+        headers: HeaderMap::new(),
+        invoke_key: INVOKE_KEY.into(),
+    };
+    get_ipc_response(&window, request).map(|answer| answer.deserialize().unwrap())
+}
+
+#[test]
+fn the_portal_cannot_call_the_app() {
+    let (app, data) = app_with_commands("commands");
+    for command in COMMANDS {
+        assert_eq!(call(&app, start_screen::ADDRESS, command).unwrap(), command);
     }
     for page in [
         "http://127.0.0.1:27419/",
@@ -149,18 +160,42 @@ fn the_portal_cannot_call_the_app() {
         "https://tauri.localhost/",
         "http://tauri.localhost.example/",
     ] {
-        for command in commands {
-            let refusal = call(page, command).unwrap_err().to_string();
+        for command in COMMANDS {
+            let refusal = call(&app, page, command).unwrap_err().to_string();
             assert!(refusal.contains("not allowed"), "{page}: {refusal}");
         }
     }
     // What comes with Tauri and its plugins isn't open to any page.
     for command in ["plugin:dialog|message", "plugin:window|close"] {
-        let refusal = call(start_screen::ADDRESS, command)
+        let refusal = call(&app, start_screen::ADDRESS, command)
             .unwrap_err()
             .to_string();
         assert!(refusal.contains("not allowed"), "{refusal}");
     }
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+/// On Windows, Tauri's script also runs in frames, and Tauri takes any port of `tauri.localhost` for
+/// the start screen. A script in the portal could put such a frame into the page.
+#[test]
+fn nothing_can_call_the_app_once_the_portal_is_in_the_window() {
+    let (app, data) = app_with_commands("frames");
+    app.state::<Arc<StartScreen>>().portal_started();
+    for page in ["http://tauri.localhost:27419/", start_screen::ADDRESS] {
+        for command in COMMANDS {
+            let answer = call(&app, page, command);
+            assert!(answer.is_err(), "{page} got {answer:?}");
+        }
+    }
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn nothing_can_frame_the_start_screen() {
+    let (app, data) = app_with_commands("framed");
+    let page = app.asset_resolver().get("index.html".into()).unwrap();
+    let policy = page.csp_header.unwrap();
+    assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -185,28 +220,14 @@ fn the_app_comes_with_its_runtime_and_one_page() {
     );
 }
 
-/// The window, the start screen and the portal come one after the other. Another color would flash.
+/// The window comes first, and another color would flash. The portal's tests compare the start screen
+/// with the portal, because pull requests don't run these.
 #[test]
-fn the_start_screen_has_the_portals_colors() {
-    let values = |css: &'static str| {
-        css.lines()
-            .filter_map(|line| line.trim().strip_prefix("--")?.split_once(": "))
-            .collect::<Vec<_>>()
-    };
-    let portal = include_str!("../../../src/web/portal.css");
+fn the_window_has_the_start_screens_color() {
     let start_screen = include_str!("../start-screen/start.css");
-    let known = values(portal);
-    assert!(!values(start_screen).is_empty());
-    for value in values(start_screen) {
-        assert!(known.contains(&value), "{value:?}");
-    }
-    for css in [portal, start_screen] {
-        let (root, _) = css.split_once('}').unwrap();
-        assert!(root.contains("background: var(--canvas);"));
-    }
     let tauri::window::Color(red, green, blue, opacity) = window::CANVAS;
-    let canvas = format!("#{red:02x}{green:02x}{blue:02x};");
-    assert!(known.contains(&("canvas", &*canvas)), "{canvas}");
+    let canvas = format!("--canvas: #{red:02x}{green:02x}{blue:02x};");
+    assert!(start_screen.contains(&canvas), "{canvas}");
     assert_eq!(opacity, 255);
 }
 
@@ -584,6 +605,25 @@ fn the_window_opens_even_if_the_data_folder_cannot_and_says_so() {
 }
 
 #[test]
+fn trying_again_keeps_a_window_that_knows_the_portal() {
+    let (app, data) = started_app("same-window");
+    // The log would stay open in a folder that this test removes.
+    log::set_max_level(log::LevelFilter::Info);
+    let window = app.get_webview_window(MAIN).unwrap();
+    let mark = url(start_screen::ADDRESS).join("#the-same").unwrap();
+    window.navigate(mark.clone()).unwrap();
+    // Only the server is missing. There's none beside the tests, so it can't start either.
+    try_again(app.handle());
+    let start = app.state::<Arc<StartScreen>>();
+    wait_until(|| start.page_finished() == says(StartupIssue::Runtime));
+    let window = app.get_webview_window(MAIN).unwrap();
+    assert_eq!(window.url().unwrap(), mark);
+    app.state::<Arc<DesktopAdapter>>().stop();
+    app.state::<Arc<ServerKeeper>>().stop();
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
 fn a_restart_changes_the_server_and_not_the_window() {
     let (app, data) = started_app("restart");
     let adapter = app.state::<Arc<DesktopAdapter>>();
@@ -611,7 +651,7 @@ fn a_restart_changes_the_server_and_not_the_window() {
     wait_until(|| start.page_finished() == says(StartupIssue::Window));
 
     let window = app.get_webview_window(MAIN).unwrap();
-    assert!(start.leave());
+    start.portal_started();
     let run = first.origin.as_url().join("/runs/3f").unwrap();
     window.navigate(run.clone()).unwrap();
     report(ServerEvent::Restarting);
