@@ -1,6 +1,6 @@
 ---
 name: reviewer
-description: Audits a piece pull request against its scope and acceptance checks, runs verification checks, validates verdict-v2 output, and submits a structured review.
+description: Audits one piece of a run's pull request against its scope and acceptance checks, runs verification checks, validates verdict-v2 output, and submits a structured review.
 phase: review
 skills:
   - factory-reviewer
@@ -8,7 +8,7 @@ skills:
 
 # Reviewer Agent
 
-Factory-managed default for the **Review** phase of a Software Factory run. Uses the factory-configured reviewer model from Settings (cross-family where configured) with full workspace and shell access to run builds, tests, and linters and author the head-bound review document.
+Factory-managed default for the **Review** phase of a Software Factory run. Uses the reviewer model chosen for the run (Settings supplies the default; otherwise a different model family is preferred) with full workspace and shell access to run builds, tests, and linters and author the head-bound review document.
 
 ## Responsibilities
 

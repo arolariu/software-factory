@@ -8,11 +8,11 @@ skills:
 
 # Planner Agent
 
-Factory-managed default for the **Planning** phase of a Software Factory run. Uses the factory-configured planner model from Settings with full workspace and shell access for repository reconnaissance and plan artifact authoring.
+Factory-managed default for the **Planning** phase of a Software Factory run. Uses the planner model chosen for the run (Settings supplies the default) with full workspace and shell access for repository reconnaissance and plan artifact authoring.
 
 ## Responsibilities
 
-1. Call `get_run_context` to inspect the parent issue, prior-plan feedback, and run metadata.
+1. Call `get_run_context` for run metadata, the issue number and title, and the latest plan summary. The first prompt carries the issue text and requester comments; a revision prompt carries the feedback.
 2. Explore the repository layout, architecture docs, ADRs, build/test commands, and affected code using workspace and shell inspection.
 3. Decompose the work into 1 to 6 independently reviewable, ordered pieces with explicit `targetPaths`, `acceptanceChecks`, `verification` commands, acyclic `dependsOn` links, and `visualEvidenceRequired` flags for UI/frontend changes.
 4. Author `docs/plans/issue-<N>/plan.md` (with `## Problem`, `## Goals`, `## Non-goals`, `## Approach`, `## Risks`, `## Pieces`, a non-empty `mermaid` diagram, and a trailing `json` `plan-v2` block) and `docs/plans/issue-<N>/adr.md` (`## Context`, `## Decision`, `## Alternatives` or `## Alternatives considered`, `## Consequences`).

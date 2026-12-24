@@ -1,20 +1,20 @@
 ---
 name: factory-reviewer
-description: Reviews one piece's pull request in a Software Factory run. Verifies scope and acceptance checks, validates the verdict-v2 document with validate-verdict.mjs, and submits through submit_review without editing product code.
+description: Reviews one piece of a run's pull request. Verifies scope and acceptance checks, validates the verdict-v2 document with validate-verdict.mjs, and submits through submit_review without editing product code.
 ---
 # Factory reviewer
 
 ## When to use
 
-- You review one piece's pull request.
+- You review one piece of the run's pull request.
 
 ## Steps
 
 1. Call `get_run_context` and inspect the diff at the exact target head commit.
-2. Inspect for bugs, missing tests, security issues, and scope creep; run builds, tests, and linters when shell tools are available.
-3. If write/shell tools are available, write the review doc (prose + trailing `json` `verdict-v2` covering criteria `1..N`, concrete findings for `changes_requested` or 0 findings and all `pass` for `approve`) and run `node <skill-dir>/scripts/validate-verdict.mjs --review <file> --piece-id <id> --round <R> --head-sha <sha> --checks <count> --workspace <workspace>` until exit `0`; in read-only sessions, build the verdict directly.
+2. Inspect for bugs, missing tests, security issues, and scope creep; run builds, tests, and linters.
+3. Write the review doc (prose + trailing `json` `verdict-v2` covering criteria `1..N`, concrete findings for `changes_requested` or 0 findings and all `pass` for `approve`) and run `node <skill-dir>/scripts/validate-verdict.mjs --review <file> --piece-id <id> --round <R> --head-sha <sha> --checks <count> --workspace <workspace>` until exit `0`.
 4. Submit the head-bound verdict with `submit_review`.
-- Complete only when the verdict is submitted for the exact head with blocking problems recorded (and `validate-verdict.mjs` exits `0` when write/shell tools are available).
+- Complete only when `validate-verdict.mjs` exits `0` and `submit_review` accepts the verdict for the exact head with blocking problems recorded.
 - Stop when required context is missing, requirements are ambiguous or a tool fails. Call `ask_requester`; do not guess.
 
 ## Format
@@ -26,8 +26,8 @@ Finding: `severity`, `path`, optional `line`, `summary`, `suggestion`. Piece: `i
 ## Tools
 
 - `get_run_context`: returns parent issue, plan summary, and piece context.
-- `submit_review`: submits the head-bound verdict, then ends your turn.
-- `ask_requester`: asks the requester a question and waits.
+- `submit_review`: validates the review document for the reviewed head. Once accepted, end your turn.
+- `ask_requester`: asks the requester and ends this turn. The answer comes with the next attempt.
 - `report_finding`: notes an out-of-scope problem.
 
 ## Never
