@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use tauri::{Manager as _, webview::DownloadEvent};
+use tauri::webview::DownloadEvent;
 
 use super::*;
 use crate::{page::PageEvents, proxy::tests::temp_dir, tests::mock_app};

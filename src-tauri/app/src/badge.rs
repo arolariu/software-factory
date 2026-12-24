@@ -14,7 +14,6 @@ fn fill(decision: bool) -> Rgb {
 }
 
 /// Puts a dot into the lower right corner of a square icon.
-#[cfg(any(not(target_os = "macos"), test))]
 pub fn with_dot(icon: &[u8], side: u32, decision: bool) -> Vec<u8> {
     let mut rgba = icon.to_vec();
     let radius = side as f32 * 0.26;

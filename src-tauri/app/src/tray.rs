@@ -3,15 +3,18 @@
 use std::sync::Arc;
 
 use factory_desktop_protocol::PortalPath;
+#[cfg(not(target_os = "macos"))]
+use tauri::image::Image;
 use tauri::{
     AppHandle, Manager as _, Runtime, WebviewWindow,
-    image::Image,
     menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     tray::{TrayIcon, TrayIconBuilder},
 };
 
+#[cfg(not(target_os = "macos"))]
+use crate::badge;
 use crate::{
-    awake, badge, quit,
+    awake, quit,
     status::{StatusBoard, TrayItem, TrayView},
     window::{self, MAIN},
 };

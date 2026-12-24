@@ -77,7 +77,6 @@ fn perform<R: Runtime>(app: &AppHandle<R>, action: MenuAction) {
 }
 
 /// Puts our menu in the place of Tauri's, which would quit without asking.
-#[cfg(any(target_os = "macos", windows))]
 pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     app.set_menu(build(app)?)?;
     app.on_menu_event(|app, event| {
@@ -89,7 +88,6 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
 }
 
 /// Tauri ignores keys that it can't read, such as `CmdOrCtrl++`. So the page listens for ⌘+ itself.
-#[cfg(any(target_os = "macos", windows))]
 fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Menu<R>> {
     let item = |id: &str, text: &str, keys: &str| -> tauri::Result<MenuItem<R>> {
         MenuItemBuilder::with_id(id, text)

@@ -11,12 +11,14 @@ compile_error!(
 mod actions;
 pub mod adapter;
 mod awake;
+#[cfg(any(not(target_os = "macos"), test))]
 mod badge;
 mod external;
 mod issue;
 mod logging;
 mod login;
-#[cfg(any(target_os = "macos", test))]
+// Windows builds it only in its tests, so that a mistake shows before anyone gets to a Mac.
+#[cfg(any(target_os = "macos", all(test, windows)))]
 mod menu;
 mod native;
 mod notify;

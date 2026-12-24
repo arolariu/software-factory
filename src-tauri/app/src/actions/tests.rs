@@ -7,7 +7,7 @@ use std::{
 
 use factory_desktop_protocol::{PageEvent, Reveal, SettingsChange, SettingsView};
 use serde_json::{Value, json};
-use tauri::{App, Manager as _, test::MockRuntime};
+use tauri::{App, test::MockRuntime};
 
 use super::*;
 use crate::{saved::SavedFiles, settings::SettingsStore, tests::mock_app};
