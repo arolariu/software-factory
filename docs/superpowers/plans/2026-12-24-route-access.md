@@ -32,7 +32,7 @@ for another host name.
 ## Review Focus
 
 1. **A large or broken upload from someone who isn't signed in.** They get 401, and
-   the server never reads the body. (Task 1)
+   the server never keeps or parses the body. (Task 1)
 2. **A route added directly that names a level but never checks it.** The test for
    every route calls it as a stranger and fails. (Task 4)
 3. **A session that ends while a stream is open.** The stream still closes. (Task 3)

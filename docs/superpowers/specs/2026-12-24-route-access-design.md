@@ -1,12 +1,12 @@
 # Routes that are secure by default
 
-**Status:** Approved by the owner on 24 December 2026. Nothing here is built
-yet.
+**Status:** Approved by the owner on 24 December 2026. The access levels are built.
+The security headers and the host check follow in the next pull request.
 
 ## What you get
 
 - Every route says who may call it. Leave that out and the code doesn't compile.
-- The server checks it before reading the request body.
+- The server checks it before reading the request body, and again before a change.
 - One test calls every route without a session. A new unprotected route can't
   slip through.
 - The browser gets the security headers the

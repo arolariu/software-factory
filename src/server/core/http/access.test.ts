@@ -14,7 +14,7 @@ it('checks a route that is added without the builder, and records its level', as
     resolveRequester: (sid) => (sid === 'owner' ? { id: 'alice' } : null),
     verifyCsrf: () => false,
   });
-  app.get('/stream', { ...routeAccess('owner', 'GET', guards), errorHandler: sendProblem }, async (request) => ({
+  app.get('/stream', { ...routeAccess('owner', guards), errorHandler: sendProblem }, async (request) => ({
     caller: callerOf<'owner'>(request), access: request.routeOptions.config.access,
   }));
 
@@ -26,7 +26,7 @@ it('checks a route that is added without the builder, and records its level', as
 
 it('refuses a route that does not say who may call it, also inside a plugin', async () => {
   requireRouteAccess(app);
-  app.get('/build', routeAccess('public', 'GET'), () => 'built');
+  app.get('/build', routeAccess('public'), () => 'built');
   expect(listRoutes(app)).toContainEqual({ method: 'GET', url: '/build', access: 'public' });
   expect(() => app.get('/open', () => 'hello')).toThrow("GET /open doesn't say who may call it. Give it an access level.");
 

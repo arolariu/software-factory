@@ -106,7 +106,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
   app.get(
     '/healthz',
-    { ...routeAccess('public', 'GET'), schema: { response: { 200: HealthSchema, 503: HealthSchema } } },
+    { ...routeAccess('public'), schema: { response: { 200: HealthSchema, 503: HealthSchema } } },
     (_request, reply) => {
       if (options.isDraining?.() || !hasCurrentSchema(options.db)) {
         return reply.code(503).send({ status: 'unavailable' });
@@ -114,7 +114,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       return { status: 'ok' };
     },
   );
-  app.get('/api/build', { ...routeAccess('public', 'GET'), schema: { response: { 200: BuildSchema } } }, () => options.build);
+  app.get('/api/build', { ...routeAccess('public'), schema: { response: { 200: BuildSchema } } }, () => options.build);
   const guards = createPortalGuards(options.portal);
   registerPortalRoutes(
     app,
@@ -124,7 +124,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     guards,
   );
   if (options.management) {
-    registerManagementRoutes(app, options.management, options.portal?.slices.identity);
+    registerManagementRoutes(app, options.management, guards, options.portal?.slices.identity);
   }
   registerTelemetryRoutes(app, {
     telemetry,
