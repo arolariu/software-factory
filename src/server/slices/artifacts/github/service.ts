@@ -36,10 +36,8 @@ import {
   ArtifactStaleHeadError,
   type ArtifactGitHubOptions,
   type ArtifactGitHubService,
-  type ArtifactTreeEntry,
   type CommitArtifactsInput,
   type FileCommitProvenanceReason,
-  type PutMetadataBatchInput,
   type PutMetadataBatchResult,
 } from './types.js';
 
@@ -47,10 +45,8 @@ export {
   ArtifactStaleHeadError,
   type ArtifactGitHubOptions,
   type ArtifactGitHubService,
-  type ArtifactTreeEntry,
   type CommitArtifactsInput,
   type FileCommitProvenanceReason,
-  type PutMetadataBatchInput,
   type PutMetadataBatchResult,
 };
 
