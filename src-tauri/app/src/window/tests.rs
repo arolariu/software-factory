@@ -118,6 +118,12 @@ fn a_reload_counts_even_if_it_is_reported_with_the_portals_address() {
 }
 
 #[test]
+fn closing_hides_when_there_is_a_tray_to_come_back_from() {
+    assert_eq!(on_close(true), OnClose::Hide);
+    assert_eq!(on_close(false), OnClose::Minimize);
+}
+
+#[test]
 fn a_slow_portal_gets_more_time_with_each_try() {
     assert_eq!(
         [1, 2, 3].map(patience),

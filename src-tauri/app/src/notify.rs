@@ -2,16 +2,37 @@
 
 use std::{collections::HashSet, fmt};
 
-use factory_desktop_protocol::{Ended, ItemKind, Outcome, PortalPath, Status, WaitingItem};
+use factory_desktop_protocol::{
+    Ended, ItemKind, Outcome, Platform, PortalPath, Status, WaitingItem,
+};
 
 use crate::settings::Settings;
 
-/// One notification. A click on it opens `href`.
+/// One notification. A click on it shows the window, on `href` if there is one.
 #[derive(Clone, PartialEq)]
 pub struct Notice {
     pub title: String,
     pub body: String,
-    pub href: PortalPath,
+    pub href: Option<PortalPath>,
+}
+
+/// What the first close says, so that nobody wonders where the app went. None once it has been said,
+/// and on macOS, where the app stays in the Dock.
+pub fn close_notice(platform: Platform, shown: bool) -> Option<Notice> {
+    (!shown && platform != Platform::Macos).then(|| Notice {
+        title: "Software Factory is still running".into(),
+        body: "It tells you when something needs you. To stop it, choose Quit in the tray.".into(),
+        href: None,
+    })
+}
+
+/// What an owner hears who doesn't see the window when the app gives up on its server.
+pub fn stopped_notice() -> Notice {
+    Notice {
+        title: "Software Factory has stopped working".into(),
+        body: "Open it to see why and to try again.".into(),
+        href: None,
+    }
 }
 
 /// It ends up in the messages of panics, and must not show what the owner works on.
@@ -98,7 +119,7 @@ impl Notifier {
         (wanted && !in_front).then(|| Notice {
             title: ended.label.clone(),
             body: body(&ended.title, &ended.place),
-            href: ended.href.clone(),
+            href: Some(ended.href.clone()),
         })
     }
 }
@@ -111,12 +132,12 @@ fn announce(fresh: &[&WaitingItem], count: u32) -> Option<Notice> {
         1 if fresh.len() == 1 => Some(Notice {
             title: first.label.clone(),
             body: body(&first.title, &first.place),
-            href: first.href.clone(),
+            href: Some(first.href.clone()),
         }),
         1 => Some(Notice {
             title: "1 thing needs you".into(),
             body: String::new(),
-            href: first.list_href.clone(),
+            href: Some(first.list_href.clone()),
         }),
         _ => {
             // The overview shows runs and leads to the rest.
@@ -124,7 +145,7 @@ fn announce(fresh: &[&WaitingItem], count: u32) -> Option<Notice> {
             Some(Notice {
                 title: format!("{count} things need you"),
                 body: format!("{} and {} more", first.title, count - 1),
-                href: run.unwrap_or(first).list_href.clone(),
+                href: Some(run.unwrap_or(first).list_href.clone()),
             })
         }
     }
@@ -203,14 +224,11 @@ mod plugin {
         let body = super::escape_markup(&notice.body);
         #[cfg(not(target_os = "linux"))]
         let body = &notice.body;
-        let shown = app
-            .notification()
-            .builder()
-            .title(&notice.title)
-            .body(body)
-            .extra(HREF, notice.href.as_str())
-            .show();
-        match shown {
+        let mut notification = app.notification().builder().title(&notice.title).body(body);
+        if let Some(href) = &notice.href {
+            notification = notification.extra(HREF, href.as_str());
+        }
+        match notification.show() {
             Ok(()) => log::info!("A notification went out."),
             Err(error) => log::warn!("A notification couldn't be shown: {error}."),
         }
@@ -305,7 +323,7 @@ pub mod tests {
         let notice = notifier.on_status(&both, &on(), false).unwrap();
         assert_eq!(notice.title, "Plan approval");
         assert_eq!(notice.body, "Fix login timeout · acme/web-portal #214");
-        assert_eq!(notice.href.as_str(), "/run/b");
+        assert_eq!(notice.href.unwrap().as_str(), "/run/b");
         assert_eq!(notifier.on_status(&both, &on(), false), None);
     }
 
@@ -317,11 +335,11 @@ pub mod tests {
         let notice = notifier.on_status(&overnight, &on(), false).unwrap();
         assert_eq!(notice.title, "20 things need you");
         assert_eq!(notice.body, "Fix login timeout and 19 more");
-        assert_eq!(notice.href.as_str(), "/jobs");
+        assert_eq!(notice.href.unwrap().as_str(), "/jobs");
         let mixed = waiting(&["job:x", "run:y"]);
         let notice = notifier.on_status(&mixed, &on(), false).unwrap();
         assert_eq!(notice.title, "2 things need you");
-        assert_eq!(notice.href.as_str(), "/overview");
+        assert_eq!(notice.href.unwrap().as_str(), "/overview");
     }
 
     #[test]
@@ -345,7 +363,7 @@ pub mod tests {
         let one_more = waiting_of(&ids(5..25), 28);
         let notice = notifier.on_status(&one_more, &on(), false).unwrap();
         assert_eq!(notice.title, "1 thing needs you");
-        assert_eq!(notice.href.as_str(), "/jobs");
+        assert_eq!(notice.href.unwrap().as_str(), "/jobs");
     }
 
     #[test]
@@ -387,7 +405,7 @@ pub mod tests {
             let notice = notifier.on_ended(&ended, &on(), false).unwrap();
             assert_eq!(notice.title, "Run failed");
             assert_eq!(notice.body, "Fix login timeout · acme/web-portal #214");
-            assert_eq!(notice.href.as_str(), "/runs/3f");
+            assert_eq!(notice.href.unwrap().as_str(), "/runs/3f");
         }
         let without_waiting = Settings {
             notify_waiting: false,
@@ -398,6 +416,20 @@ pub mod tests {
         assert_eq!(notifier.on_status(&one, &without_waiting, false), None);
         // Turning it on later announces only what comes then.
         assert_eq!(notifier.on_status(&one, &on(), false), None);
+    }
+
+    #[test]
+    fn the_first_close_says_where_the_app_went() {
+        let notice = close_notice(Platform::Windows, false).unwrap();
+        assert_eq!(notice.title, "Software Factory is still running");
+        assert_eq!(
+            notice.body,
+            "It tells you when something needs you. To stop it, choose Quit in the tray."
+        );
+        assert!(close_notice(Platform::Linux, false).is_some());
+        assert!(close_notice(Platform::Windows, true).is_none());
+        // There the app stays in the Dock.
+        assert!(close_notice(Platform::Macos, false).is_none());
     }
 
     #[test]

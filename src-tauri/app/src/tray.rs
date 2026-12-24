@@ -51,6 +51,29 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
+/// Whether the owner can bring back a hidden window from the tray. On Linux that takes a desktop that
+/// shows tray icons, and asking it can take a while.
+pub fn is_available<R: Runtime>(app: &AppHandle<R>) -> bool {
+    app.tray_by_id(TRAY).is_some() && desktop_shows_trays()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn desktop_shows_trays() -> bool {
+    true
+}
+
+#[cfg(target_os = "linux")]
+fn desktop_shows_trays() -> bool {
+    use zbus::{blocking::Connection, blocking::fdo::DBusProxy, names::BusName};
+
+    let asked = || -> zbus::Result<bool> {
+        let connection = Connection::session()?;
+        let watcher = BusName::try_from("org.kde.StatusNotifierWatcher")?;
+        Ok(DBusProxy::new(&connection)?.name_has_owner(watcher)?)
+    };
+    asked().unwrap_or(false)
+}
+
 /// Changes what the tray, the badge and the title go by, and brings them up to date. It never waits
 /// for the window.
 pub fn tell<R: Runtime>(app: &AppHandle<R>, change: impl FnOnce(&StatusBoard)) {

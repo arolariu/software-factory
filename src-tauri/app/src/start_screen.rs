@@ -121,8 +121,6 @@ struct State {
     under_way: Option<u64>,
     /// The portal is in the window. It never comes back.
     has_left: bool,
-    /// The window closes, and another one opens in its place.
-    is_replacing: bool,
     /// Where the window should go first in the portal.
     address: Option<PortalPath>,
     /// Where it's on its way to.
@@ -208,6 +206,12 @@ impl StartScreen {
     /// What there is to show. Then the owner decides what's next.
     pub fn problem(&self) -> Option<StartupIssue> {
         self.state().problem
+    }
+
+    /// Whether the window says why the app can't start. Then there's nothing to keep running.
+    pub fn shows_problem(&self) -> bool {
+        let state = self.state();
+        state.problem.is_some() && !state.has_left
     }
 
     /// Whether the window has nothing to show, and nothing on its way.
@@ -298,14 +302,6 @@ impl StartScreen {
             self.changed.notify_all();
         }
         (!state.has_left).then(|| start_script(problem.map(StartupIssue::message)))
-    }
-
-    pub fn is_replacing(&self) -> bool {
-        self.state().is_replacing
-    }
-
-    pub fn set_replacing(&self, is_replacing: bool) {
-        self.state().is_replacing = is_replacing;
     }
 
     /// Lets one try through at a time. None: one is under way.

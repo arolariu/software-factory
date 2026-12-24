@@ -16,7 +16,8 @@ use factory_desktop_supervisor::EndedBeforeReady;
 use http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use tauri::{
-    App, Manager as _, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
+    App, AppHandle, Manager as _, RunEvent, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    WindowEvent,
     async_runtime::block_on,
     ipc::{CallbackFn, InvokeBody},
     test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets},
@@ -32,7 +33,7 @@ use crate::{
     adapter::{DesktopAdapter, DesktopOrigin},
     choices, chosen, enter_portal, follow_app, follow_focus, follow_server,
     issue::{StartupFailure, StartupIssue},
-    notify::tests::ended,
+    notify::{Notice, tests::ended},
     page::PageEvents,
     proxy::tests::{FakeNative, fake_server, send, temp_dir},
     question,
@@ -866,8 +867,9 @@ fn the_tray_goes_by_what_the_server_does_and_says() {
 fn the_owner_hears_only_what_the_window_does_not_show() {
     let (app, data) = started_app("notices");
     let (shown, notices) = mpsc::channel();
-    let report = follow_server(app.handle().clone(), move |_, notice| {
-        shown.send(notice.href.as_str().to_owned()).unwrap();
+    let report = follow_server(app.handle().clone(), move |_, notice: &Notice| {
+        let href = notice.href.as_ref().unwrap();
+        shown.send(href.as_str().to_owned()).unwrap();
     });
     let failed = || ServerEvent::Message(PipeMessage::Ended(ended("run:a", Outcome::Failed)));
     // It can come before the first status.
@@ -958,45 +960,90 @@ fn an_address_from_the_portal_never_leaves_it() {
     }
 }
 
-#[test]
-fn replacing_the_window_does_not_end_the_app() {
-    for (is_closing, expected) in [
-        (false, vec!["asked", "asked", "ended"]),
-        // The owner closed the window just before it was replaced.
-        (true, vec!["asked", "ended"]),
-    ] {
-        let (app, data) = started_app("replaced");
-        app.state::<Arc<StartScreen>>().set_replacing(true);
-        if is_closing {
-            app.state::<Arc<DesktopAdapter>>().stop();
-        }
-        let (report, exits) = mpsc::channel();
-        // Mock windows close one after the other here: the first is replaced, the second isn't.
-        let mut windows = vec!["second", MAIN];
-        app.run_return(move |app, event| {
-            match &event {
-                RunEvent::Ready | RunEvent::MainEventsCleared => {
-                    if let Some(label) = windows.pop() {
-                        if label != MAIN {
-                            app.state::<Arc<StartScreen>>().set_replacing(false);
-                            WebviewWindowBuilder::new(app, label, WebviewUrl::default())
-                                .build()
-                                .unwrap();
-                        }
-                        app.get_webview_window(label).unwrap().destroy().unwrap();
-                    }
+/// What a mock app that runs reports, one line per event. Each step happens in a round of its own.
+fn run_steps(app: App<MockRuntime>, steps: Vec<fn(&AppHandle<MockRuntime>)>) -> Vec<&'static str> {
+    let (report, reports) = mpsc::channel();
+    let mut steps = steps.into_iter();
+    app.run_return(move |app, event| {
+        match &event {
+            RunEvent::Ready | RunEvent::MainEventsCleared => {
+                if let Some(step) = steps.next() {
+                    step(app);
                 }
-                RunEvent::ExitRequested { .. } => report.send("asked").unwrap(),
-                RunEvent::Exit => report.send("ended").unwrap(),
-                _ => {}
             }
-            follow_app(app, event);
-        });
-        assert_eq!(exits.try_iter().collect::<Vec<_>>(), expected);
-        std::fs::remove_dir_all(data).unwrap();
-    }
+            RunEvent::WindowEvent {
+                event: WindowEvent::CloseRequested { .. },
+                ..
+            } => report.send("closing").unwrap(),
+            RunEvent::ExitRequested { .. } => report.send("last window gone").unwrap(),
+            RunEvent::Exit => report.send("ended").unwrap(),
+            _ => {}
+        }
+        follow_app(app, event);
+    });
+    reports.try_iter().collect()
 }
 
+fn main_window(app: &AppHandle<MockRuntime>) -> WebviewWindow<MockRuntime> {
+    app.get_webview_window(MAIN).unwrap()
+}
+
+#[test]
+fn closing_the_window_keeps_it_and_the_app() {
+    let (app, data) = started_app("closed");
+    let close = |app: &AppHandle<MockRuntime>| main_window(app).close().unwrap();
+    let seen = run_steps(
+        app,
+        vec![
+            close,
+            // The window is still there. Nothing keeps an app that can't start.
+            |app| {
+                assert!(!app.state::<Arc<DesktopAdapter>>().is_stopped());
+                start_screen::show(app, Some(StartupIssue::Vault));
+            },
+            close,
+        ],
+    );
+    assert_eq!(seen, ["closing", "closing", "last window gone", "ended"]);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn the_app_runs_without_a_window_until_it_quits() {
+    let (app, data) = started_app("no-window-left");
+    let seen = run_steps(
+        app,
+        vec![|app| main_window(app).destroy().unwrap(), |app| {
+            app.state::<Arc<DesktopAdapter>>().stop();
+            WebviewWindowBuilder::new(app, "second", WebviewUrl::default())
+                .build()
+                .unwrap()
+                .destroy()
+                .unwrap();
+        }],
+    );
+    assert_eq!(seen, ["last window gone", "last window gone", "ended"]);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn an_owner_who_sees_no_window_gets_a_notice_when_the_app_gives_up() {
+    let (app, data) = mock_app("gave-up-unseen");
+    let (shown, notices) = mpsc::channel();
+    let report = follow_server(app.handle().clone(), move |_, notice: &Notice| {
+        shown.send(notice.title.clone()).unwrap();
+    });
+    for stopped in [ServerEvent::Failed, ServerEvent::GaveUp] {
+        report(stopped(StartupIssue::RuntimeExited));
+        let title = notices.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(title, "Software Factory has stopped working");
+    }
+    // With a window, that says it.
+    window::open(app.handle()).unwrap();
+    report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
+    assert_eq!(notices.try_iter().count(), 0);
+    std::fs::remove_dir_all(data).unwrap();
+}
 #[test]
 fn an_app_that_exits_opens_nothing_any_more() {
     let (app, data) = mock_app("exiting");

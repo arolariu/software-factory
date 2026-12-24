@@ -35,7 +35,7 @@ fn show<R: Runtime>(app: &AppHandle<R>, notice: &Notice) -> Result<()> {
     let toast = ToastNotification::CreateToastNotification(&document(notice)?)?;
     let (handle, href) = (app.clone(), notice.href.clone());
     toast.Activated(&TypedEventHandler::new(move |_, _| {
-        window::show(&handle, Some(href.clone()));
+        window::show(&handle, href.clone());
         Ok(())
     }))?;
     ToastNotificationManager::CreateToastNotifierWithId(&app_id(app))?.Show(&toast)?;
@@ -81,7 +81,7 @@ mod tests {
         let notice = Notice {
             title: "Plan <approval>".into(),
             body: r#"Q&A "for" </text><image src="x"/>"#.into(),
-            href: "/runs/3f".to_owned().try_into().unwrap(),
+            href: None,
         };
         let document = document(&notice).unwrap();
         let count = |name| document.GetElementsByTagName(name).unwrap().Length();

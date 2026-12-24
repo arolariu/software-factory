@@ -203,7 +203,6 @@ impl SettingsStore {
 
     /// Changes the settings, in the file first, and returns them. If the file can't be saved, or not
     /// even read, nothing changes. Other changes wait, so `edit` must not make one.
-    #[cfg_attr(not(test), expect(dead_code, reason = "nothing changes a setting yet"))]
     pub fn change(&self, edit: impl FnOnce(&mut Settings)) -> io::Result<Settings> {
         let file = self.file();
         if let Some(found) = read_before_change(&file)? {

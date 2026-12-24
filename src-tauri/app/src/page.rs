@@ -10,7 +10,7 @@ use std::{
 
 use factory_desktop_protocol::{PageEvent, Platform, write};
 
-const PLATFORM: Platform = if cfg!(target_os = "windows") {
+pub const PLATFORM: Platform = if cfg!(target_os = "windows") {
     Platform::Windows
 } else if cfg!(target_os = "macos") {
     Platform::Macos

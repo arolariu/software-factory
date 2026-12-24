@@ -250,9 +250,11 @@ fn set_phase<R: Runtime>(app: &AppHandle<R>, phase: Phase) {
 /// The tests bring their own `show_notice`, so that nothing shows up on this desktop.
 fn follow_server<R: Runtime>(
     app: AppHandle<R>,
-    show_notice: impl Fn(&AppHandle<R>, &Notice) + Send + 'static,
+    show_notice: impl Fn(&AppHandle<R>, &Notice) + Send + Sync + 'static,
 ) -> impl Fn(ServerEvent) + Send + 'static {
+    let show_notice = Arc::new(show_notice);
     let notifier = Mutex::new(Notifier::new(false));
+    let show_news = Arc::clone(&show_notice);
     let notify = move |app: &AppHandle<R>, message: &PipeMessage| {
         let settings = app.try_state::<Arc<SettingsStore>>();
         let settings = settings.map(|settings| settings.get()).unwrap_or_default();
@@ -263,8 +265,13 @@ fn follow_server<R: Runtime>(
             PipeMessage::Ended(ended) => notifier.on_ended(ended, &settings, in_front),
         };
         if let Some(notice) = notice {
-            show_notice(app, &notice);
+            show_news(app, &notice);
         }
+    };
+    let stopped = move |app: &AppHandle<R>, issue: StartupIssue| {
+        set_phase(app, Phase::Stopped);
+        let (handle, show_notice) = (app.clone(), Arc::clone(&show_notice));
+        let _ = app.run_on_main_thread(move || say_it_stopped(&handle, issue, &*show_notice));
     };
     move |event| {
         let adapter = app.state::<Arc<DesktopAdapter>>();
@@ -288,22 +295,33 @@ fn follow_server<R: Runtime>(
                 adapter.detach();
                 set_phase(&app, Phase::Restarting);
             }
-            ServerEvent::Failed(issue) => {
-                start_screen::show(&app, Some(issue));
-                set_phase(&app, Phase::Stopped);
-            }
+            ServerEvent::Failed(issue) => stopped(&app, issue),
             ServerEvent::GaveUp(issue) => {
                 adapter.detach();
-                set_phase(&app, Phase::Stopped);
-                let has_portal = app.state::<Arc<StartScreen>>().has_left()
-                    && app.get_webview_window(window::MAIN).is_some();
-                if has_portal {
-                    ask_what_next(&app, issue);
-                } else {
-                    start_screen::show(&app, Some(issue));
-                }
+                stopped(&app, issue);
             }
         }
+    }
+}
+
+/// Tells the owner that the server won't start again by itself: with a question over the portal, on
+/// the start screen, or in a notification if there's no window to see. Call it on the main thread.
+fn say_it_stopped<R: Runtime>(
+    app: &AppHandle<R>,
+    issue: StartupIssue,
+    show_notice: &impl Fn(&AppHandle<R>, &Notice),
+) {
+    if app.state::<Arc<DesktopAdapter>>().is_stopped() {
+        return;
+    }
+    let window = app.get_webview_window(window::MAIN);
+    if !window.as_ref().is_some_and(window::is_visible) {
+        show_notice(app, &notify::stopped_notice());
+    }
+    if window.is_some() && app.state::<Arc<StartScreen>>().has_left() {
+        ask_what_next(app, issue);
+    } else {
+        start_screen::show(app, Some(issue));
     }
 }
 
@@ -332,31 +350,41 @@ fn follow_focus<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
 
 /// Follows the app to its end, and stops what it started.
 fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
-    if let RunEvent::WindowEvent { event, .. } = &event {
-        follow_focus(app, event);
-    }
-    let adapter = app.state::<Arc<DesktopAdapter>>();
-    let ends = match event {
-        // The only window is gone, but another one is about to open in its place.
+    match event {
+        RunEvent::WindowEvent {
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } => {
+            if app.state::<Arc<StartScreen>>().shows_problem() {
+                // The app can't start, so nothing is lost with the window.
+                stop(app);
+            } else {
+                api.prevent_close();
+                let app = app.clone();
+                thread::spawn(move || window::put_away(&app));
+            }
+        }
+        RunEvent::WindowEvent { event, .. } => follow_focus(app, &event),
+        // The last window is gone. The app lives on in the tray.
         RunEvent::ExitRequested {
             code: None, api, ..
-        } if app.state::<Arc<StartScreen>>().is_replacing() && !adapter.is_stopped() => {
-            api.prevent_exit();
-            false
-        }
-        RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
-        RunEvent::WindowEvent {
-            label,
-            event: WindowEvent::CloseRequested { .. },
+        } if !app.state::<Arc<DesktopAdapter>>().is_stopped() => api.prevent_exit(),
+        // A click on the app in the Dock.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows: false,
             ..
-        } => label == window::MAIN,
-        _ => false,
-    };
-    if ends {
-        adapter.stop();
-        if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
-            server.stop();
-        }
+        } => window::show(app, None),
+        RunEvent::Exit | RunEvent::ExitRequested { .. } => stop(app),
+        _ => {}
+    }
+}
+
+/// Stops the server, and what connects the window to it. Waits for that, up to 10 seconds.
+fn stop<R: Runtime>(app: &AppHandle<R>) {
+    app.state::<Arc<DesktopAdapter>>().stop();
+    if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
+        server.stop();
     }
 }
 
@@ -385,26 +413,34 @@ enum Choice {
     Quit,
 }
 
-/// Asks what to do with a server that keeps stopping. The page stays open behind the question.
+/// Asks what to do with a server that keeps stopping. The page stays open behind the question. If the
+/// window is hidden, [`window::show`] asks once the owner looks.
 fn ask_what_next<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
     static ASKING: AtomicBool = AtomicBool::new(false);
 
     let handle = app.clone();
     // Any other thread would have to wait for the window here.
     let _ = app.run_on_main_thread(move || {
-        if handle.state::<Arc<DesktopAdapter>>().is_stopped()
-            || ASKING.swap(true, Ordering::Relaxed)
-        {
+        if handle.state::<Arc<DesktopAdapter>>().is_stopped() {
             return;
         }
-        let mut question = handle
+        let Some(window) = handle
+            .get_webview_window(window::MAIN)
+            .filter(window::is_visible)
+        else {
+            return start_screen::show(&handle, Some(issue));
+        };
+        if ASKING.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        // From here on, the question has it.
+        start_screen::show(&handle, None);
+        let question = handle
             .dialog()
             .message(question(issue))
             .kind(MessageDialogKind::Error)
-            .buttons(choices());
-        if let Some(window) = handle.get_webview_window(window::MAIN) {
-            question = question.parent(&window);
-        }
+            .buttons(choices())
+            .parent(&window);
         question.show_with_result(move |answer| {
             ASKING.store(false, Ordering::Relaxed);
             match chosen(&answer) {

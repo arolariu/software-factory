@@ -75,6 +75,12 @@ window, not a browser pointed at the sidecar port.
 Only one copy of the app runs. Starting it again brings its window forward. The
 app remembers the window's size and place.
 
+Closing the window keeps the app and its server running, so runs go on and text you
+haven't saved stays. Open it again from the tray, from the Dock or by starting the app.
+**Quit** in the tray ends the app and its server. On a Linux desktop without tray icons,
+closing minimizes the window instead. If the app can't start and you close its window, it
+quits.
+
 You stay signed in until you sign out, also after you quit the app or restart the
 computer. So whoever can use your account on this computer can open the app and approve,
 publish and merge in your name. Lock the computer when you leave it, or sign out. The
@@ -101,7 +107,8 @@ things need you at once, you get one notification.
 If the server stops by itself, the app starts it again after 1, 5 and then 15
 seconds. The page stays open and says that the factory is restarting. The fourth
 time within five minutes, the app asks whether to try again, show the logs or quit.
-Closing that question tries again, so text you haven't saved stays on the page.
+Closing that question tries again, so text you haven't saved stays on the page. If the
+window is closed, a notification says that the app has stopped working.
 
 The logs are in `telemetry` in the data folder: `desktop.log` from the app and
 [`otel.ndjson`](telemetry.md) from its server. The app's log says how long the window

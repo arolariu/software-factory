@@ -18,8 +18,10 @@ use crate::{
     adapter::{DesktopAdapter, DesktopOrigin, WindowBinding},
     external,
     issue::StartupIssue,
-    page::PageEvents,
+    notify,
+    page::{PLATFORM, PageEvents},
     reach::keep_in_reach,
+    settings::SettingsStore,
     start_screen::{self, StartScreen, start_script},
     status::StatusBoard,
     tray,
@@ -36,11 +38,60 @@ pub const CANVAS: Color = Color(0xf7, 0xf8, 0xfd, 0xff);
 pub fn show<R: Runtime>(app: &AppHandle<R>, href: Option<PortalPath>) {
     show_with(app, href, |app| {
         bring_forward(app);
-        // If the server got ready before the window did, nobody else sends it there.
         if app.state::<Arc<DesktopAdapter>>().has_server() {
+            // If the server got ready before the window did, nobody else sends it there.
             crate::enter_portal(app);
+        } else if app.state::<Arc<StartScreen>>().has_left()
+            && let Some(issue) = app.state::<Arc<StartScreen>>().problem()
+        {
+            // The app gave up while the window was hidden.
+            crate::ask_what_next(app, issue);
         }
     });
+}
+
+/// Whether the window is on the screen, if only minimized. Only the main thread gets the answer without
+/// waiting for it.
+pub fn is_visible<R: Runtime>(window: &WebviewWindow<R>) -> bool {
+    window.is_visible().unwrap_or(true)
+}
+
+/// What closing the window does.
+#[derive(Debug, PartialEq)]
+pub enum OnClose {
+    Hide,
+    Minimize,
+}
+
+/// Without a tray, nothing would bring a hidden window back.
+pub fn on_close(tray: bool) -> OnClose {
+    if tray {
+        OnClose::Hide
+    } else {
+        OnClose::Minimize
+    }
+}
+
+/// Puts the window away. Its page stays, so nothing that was typed is lost. Never call this on the
+/// main thread, because it may have to wait for the desktop to say whether there's a tray.
+pub fn put_away<R: Runtime>(app: &AppHandle<R>) {
+    let Some(window) = app.get_webview_window(MAIN) else {
+        return;
+    };
+    if on_close(tray::is_available(app)) == OnClose::Minimize {
+        let _ = window.minimize();
+        return;
+    }
+    let _ = window.hide();
+    let Some(settings) = app.try_state::<Arc<SettingsStore>>() else {
+        return;
+    };
+    let notice = notify::close_notice(PLATFORM, settings.get().close_notice_shown);
+    if let Some(notice) = notice {
+        notify::show_notice(app, &notice);
+        // If that can't be saved, the next close says it again.
+        let _ = settings.change(|settings| settings.close_notice_shown = true);
+    }
 }
 
 /// Calls `then` once there's a window, on a thread that may wait for it.
@@ -99,7 +150,6 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     start.window_opens(!is_ready);
     app.state::<Arc<PageEvents>>().page_started();
     let window = build(app, first_page, adapter.binding().ok())?;
-    start.set_replacing(false);
     if cfg!(not(target_os = "linux")) {
         let _ = keep_in_reach(&window);
     }
@@ -258,7 +308,6 @@ pub fn close_to_reopen<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(MAIN) else {
         return Ok(());
     };
-    app.state::<Arc<StartScreen>>().set_replacing(true);
     let (closed, is_closed) = mpsc::channel();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
