@@ -134,9 +134,10 @@ fn set_up(app: &AppHandle, launched: Instant) {
 /// Opens the window and starts the server. Only what the window needs comes before it. If that fails,
 /// the window opens all the same, and says so. Returns the time when it was open.
 fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Instant> {
-    open_settings(app);
     let had_portal = app.state::<Arc<DesktopAdapter>>().binding().is_ok();
     let portal = open_portal(app);
+    // After the data folder. Without one, nobody can tell whether there are settings.
+    open_settings(app);
     if portal.is_ok() && !had_portal {
         // If there's a window already, it was made without the portal's address.
         window::close_to_reopen(app)?;
@@ -144,17 +145,22 @@ fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Instant> {
     window::open(app)?;
     let opened = Instant::now();
     logging::open_log(app);
+    let settings = app.try_state::<Arc<SettingsStore>>();
+    if let Some(problem) = settings.and_then(|settings| settings.problem()) {
+        log::warn!("The defaults apply for now, because the settings file {problem}.");
+    }
     if let Err(issue) = portal.and_then(|()| start_server(app)) {
         start_screen::show(app, Some(issue));
     }
     Ok(opened)
 }
 
-/// Opens the app's own settings, unless they're open. If the system can't say where the data folder is,
-/// the window opens without them and says what's wrong. The next try comes here again.
+/// Opens the app's own settings, or gives a file that couldn't be used another chance. If the system
+/// can't say where the data folder is, the window opens without them and says what's wrong.
 fn open_settings<R: Runtime>(app: &AppHandle<R>) {
-    let are_open = app.try_state::<Arc<SettingsStore>>().is_some();
-    if !are_open && let Ok(data) = app.path().app_local_data_dir() {
+    if let Some(settings) = app.try_state::<Arc<SettingsStore>>() {
+        settings.read_again();
+    } else if let Ok(data) = app.path().app_local_data_dir() {
         app.manage(Arc::new(SettingsStore::open(&data)));
     }
 }
@@ -194,6 +200,7 @@ fn try_again<R: Runtime>(app: &AppHandle<R>) {
         return;
     };
     start_screen::show(app, None);
+    open_settings(app);
     if app.state::<Arc<DesktopAdapter>>().has_server() {
         enter_portal(app);
     } else if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
@@ -210,6 +217,7 @@ fn follow_server<R: Runtime>(app: AppHandle<R>) -> impl Fn(ServerEvent) + Send +
         let adapter = app.state::<Arc<DesktopAdapter>>();
         match event {
             ServerEvent::Ready { port, channel } => {
+                open_settings(&app);
                 adapter.attach(port, channel);
                 let app = app.clone();
                 thread::spawn(move || enter_portal(&app));

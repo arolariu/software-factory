@@ -624,13 +624,66 @@ fn the_settings_open_without_the_data_folder_and_work_once_it_does() {
     crate::start(app.handle()).unwrap();
     let settings = app.state::<Arc<SettingsStore>>();
     let change = || settings.change(|settings| settings.keep_awake = false);
+    assert!(settings.problem().is_some());
     assert!(change().is_err());
 
     std::fs::remove_file(&data).unwrap();
     std::fs::create_dir(&data).unwrap();
     change().unwrap();
+    assert_eq!(settings.problem(), None);
     assert!(!SettingsStore::open(&data).get().keep_awake);
     std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn the_very_first_start_has_no_problem_with_the_settings() {
+    let (app, data) = mock_app("first-start");
+    // The log would stay open in a folder that this test removes.
+    log::set_max_level(log::LevelFilter::Info);
+    std::fs::remove_dir(&data).unwrap();
+    crate::start(app.handle()).unwrap();
+    assert_eq!(app.state::<Arc<SettingsStore>>().problem(), None);
+    app.state::<Arc<DesktopAdapter>>().stop();
+    app.state::<Arc<ServerKeeper>>().stop();
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn settings_that_could_not_be_read_get_another_chance() {
+    // The log would stay open in a folder that this test removes.
+    log::set_max_level(log::LevelFilter::Info);
+    let channel = || Zeroizing::new("ab".repeat(32));
+    for chance in ["a ready server", "a retry with a server", "a retry"] {
+        let (app, data) = started_app("another-chance");
+        let adapter = app.state::<Arc<DesktopAdapter>>();
+        let file = data.join("desktop-settings.json");
+        // Reading a folder fails too.
+        std::fs::create_dir(&file).unwrap();
+        app.manage(Arc::new(SettingsStore::open(&data)));
+        let settings = app.state::<Arc<SettingsStore>>();
+        assert!(settings.problem().is_some());
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::write(&file, r#"{"v":1,"keepAwake":false}"#).unwrap();
+
+        match chance {
+            "a ready server" => follow_server(app.handle().clone())(ServerEvent::Ready {
+                port: 43123,
+                channel: channel(),
+            }),
+            "a retry with a server" => {
+                adapter.attach(43123, channel());
+                try_again(app.handle());
+            }
+            _ => try_again(app.handle()),
+        }
+        assert!(!settings.get().keep_awake, "{chance}");
+        assert_eq!(settings.problem(), None, "{chance}");
+        adapter.stop();
+        if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
+            server.stop();
+        }
+        std::fs::remove_dir_all(data).unwrap();
+    }
 }
 
 #[test]

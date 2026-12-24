@@ -56,6 +56,13 @@ impl Settings {
             ("closeNoticeShown", &mut self.close_notice_shown),
         ]
     }
+
+    /// Resets a zoom that's out of range. At 5,000% nobody could use the page to change it back.
+    fn limit_zoom(&mut self) {
+        if !(50..=200).contains(&self.zoom_percent) {
+            self.zoom_percent = Self::default().zoom_percent;
+        }
+    }
 }
 
 /// What the file says.
@@ -67,11 +74,6 @@ struct Saved {
 }
 
 impl Saved {
-    /// None if there's no file, or none that can be used right now.
-    fn find(path: &Path) -> Option<Self> {
-        Self::parse(&fs::read(path).ok()?).ok()
-    }
-
     /// A missing field has its default, because an older version may not have known it. The error can
     /// go in the log, because it never quotes the file.
     fn parse(content: &[u8]) -> Result<Self, &'static str> {
@@ -93,10 +95,10 @@ impl Saved {
         match fields.remove(ZOOM) {
             None => {}
             Some(Value::Number(percent)) => {
-                // At 5,000% nobody could use the page to change it back.
-                if let Some(percent @ 50..=200) = percent.as_u64() {
-                    settings.zoom_percent = percent as u16;
-                }
+                let percent = percent.as_u64().and_then(|percent| percent.try_into().ok());
+                // Zero is out of range, like everything that doesn't fit.
+                settings.zoom_percent = percent.unwrap_or(0);
+                settings.limit_zoom();
             }
             Some(_) => return Err(WRONG_TYPE),
         }
@@ -118,76 +120,127 @@ impl Saved {
     }
 }
 
+/// Reads the file. None if there isn't one. The error says why it can't be in use, and never quotes it.
+fn find(path: &Path) -> Result<Option<Saved>, String> {
+    let content = read(path).map_err(|error| format!("can't be read: {error}"))?;
+    content
+        .map(|content| Saved::parse(&content))
+        .transpose()
+        .map_err(|reason| format!("can't be used: {reason}"))
+}
+
+/// None if there's no file. Without its folder nobody can tell, because that may be on a drive that
+/// isn't there yet. So that's an error.
+fn read(path: &Path) -> io::Result<Option<Vec<u8>>> {
+    let has_folder = || path.parent().is_some_and(Path::is_dir);
+    match fs::read(path) {
+        Ok(content) => Ok(Some(content)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound && has_folder() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// Looks at the file, so that a change never replaces choices it hasn't seen. If there's one that
+/// can't be used, this keeps a copy beside it.
+fn read_before_change(path: &Path) -> io::Result<Option<Saved>> {
+    let Some(content) = read(path)? else {
+        return Ok(None);
+    };
+    match Saved::parse(&content) {
+        Ok(saved) => Ok(Some(saved)),
+        Err(reason) => {
+            write_atomic(&path.with_file_name(OLD_FILE), &content)?;
+            log::warn!("The settings file can't be used ({reason}). It's kept as {OLD_FILE}.");
+            Ok(None)
+        }
+    }
+}
+
+/// The settings in memory, and their file. Each has its own lock, so that asking for a setting never
+/// waits for the disk.
 pub struct SettingsStore {
-    path: PathBuf,
-    /// None until there's a file that can be used.
-    saved: Mutex<Option<Saved>>,
+    /// The file's path. Whoever reads or writes the file holds this until they're done, so only one
+    /// change happens at a time.
+    file: Mutex<PathBuf>,
+    /// What came of the file: its content, None if there was none, or why it isn't in use. This is
+    /// held only to copy or replace it.
+    found: Mutex<Result<Option<Saved>, String>>,
 }
 
 impl SettingsStore {
     /// Reads the file if it can, and never changes it. The data folder needn't be there yet.
     pub fn open(data_dir: &Path) -> Self {
         let path = data_dir.join(FILE);
-        let saved = Mutex::new(Saved::find(&path));
-        Self { path, saved }
+        let found = Mutex::new(find(&path));
+        Self {
+            file: Mutex::new(path),
+            found,
+        }
     }
 
-    /// The owner's choices, or the defaults until there's a file that can be used.
+    /// The owner's choices, or the defaults if their file isn't in use. The window's thread can ask,
+    /// because this never waits for the disk.
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "nothing depends on a setting yet")
     )]
     pub fn get(&self) -> Settings {
-        let mut saved = self.saved();
-        if saved.is_none() {
-            // Something may have locked the file, or the data folder came after the app started.
-            *saved = Saved::find(&self.path);
+        self.in_use().unwrap_or_default().settings
+    }
+
+    /// Why the owner's file isn't in use: it couldn't be read, or its content can't be used. The
+    /// defaults aren't the owner's choice then. None if it's in use, or if the data folder has none.
+    pub fn problem(&self) -> Option<String> {
+        self.found().as_ref().err().cloned()
+    }
+
+    /// Reads the file again, unless it's in use. It may only have been locked, or the data folder came
+    /// later. The app does this whenever a server is ready, and when the owner tries again on the start
+    /// screen. A change always reads the file first.
+    pub fn read_again(&self) {
+        let file = self.file();
+        if self.in_use().is_none() {
+            let found = find(&file);
+            *self.found() = found;
         }
-        saved.clone().unwrap_or_default().settings
     }
 
     /// Changes the settings, in the file first, and returns them. If the file can't be saved, or not
-    /// even read, nothing changes. Every other call waits, so `edit` must not use the store.
+    /// even read, nothing changes. Other changes wait, so `edit` must not make one.
     #[cfg_attr(not(test), expect(dead_code, reason = "nothing changes a setting yet"))]
     pub fn change(&self, edit: impl FnOnce(&mut Settings)) -> io::Result<Settings> {
-        let mut saved = self.saved();
-        // If the file is gone or can't be used, what the app remembers still counts.
-        let mut next = self
-            .read_before_change()?
-            .or_else(|| saved.clone())
-            .unwrap_or_default();
-        edit(&mut next.settings);
-        write_atomic(&self.path, &next.to_json()?)?;
-        Ok(saved.insert(next).settings.clone())
-    }
-
-    /// Looks at the file again, so that a change never replaces choices it hasn't seen. If there's one
-    /// that can't be used, this keeps a copy beside it.
-    fn read_before_change(&self) -> io::Result<Option<Saved>> {
-        let content = match fs::read(&self.path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        match Saved::parse(&content) {
-            Ok(found) => Ok(Some(found)),
-            Err(problem) => {
-                write_atomic(&self.path.with_file_name(OLD_FILE), &content)?;
-                log::warn!("The settings file can't be used ({problem}). It's kept as {OLD_FILE}.");
-                Ok(None)
-            }
+        let file = self.file();
+        if let Some(found) = read_before_change(&file)? {
+            *self.found() = Ok(Some(found));
         }
+        // If the file is gone or can't be used, what the app remembers still counts.
+        let mut next = self.in_use().unwrap_or_default();
+        edit(&mut next.settings);
+        next.settings.limit_zoom();
+        write_atomic(&file, &next.to_json()?)?;
+        let settings = next.settings.clone();
+        *self.found() = Ok(Some(next));
+        Ok(settings)
     }
 
-    fn saved(&self) -> MutexGuard<'_, Option<Saved>> {
+    fn in_use(&self) -> Option<Saved> {
+        self.found().as_ref().ok().cloned().flatten()
+    }
+
+    fn file(&self) -> MutexGuard<'_, PathBuf> {
         // If `edit` panics, nothing has changed yet.
-        self.saved.lock().unwrap_or_else(PoisonError::into_inner)
+        self.file.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn found(&self) -> MutexGuard<'_, Result<Option<Saved>, String>> {
+        // Nothing panics while it holds the lock.
+        self.found.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::thread;
+    use std::{sync::mpsc, thread, time::Duration};
 
     use serde_json::json;
 
@@ -240,7 +293,9 @@ mod tests {
     #[test]
     fn starts_with_the_agreed_choices() {
         let folder = Folder::new("first");
-        let settings = SettingsStore::open(folder.path()).get();
+        let store = SettingsStore::open(folder.path());
+        assert_eq!(store.problem(), None);
+        let settings = store.get();
         assert!(settings.notify_waiting && settings.notify_failed && settings.keep_awake);
         assert!(
             !settings.notify_finished && !settings.start_at_login && !settings.close_notice_shown
@@ -331,28 +386,51 @@ mod tests {
             assert_eq!(settings.zoom_percent, zoom, "{written}");
             assert!(!settings.keep_awake, "the rest of the file still counts");
         }
+
+        let store = SettingsStore::open(folder.path());
+        for (chosen, zoom) in [(200, 200), (500, 100), (50, 50), (0, 100)] {
+            let settings = store
+                .change(|settings| settings.zoom_percent = chosen)
+                .unwrap();
+            assert_eq!(settings.zoom_percent, zoom, "{chosen}");
+            assert_eq!(store.get().zoom_percent, zoom, "{chosen}");
+            assert_eq!(folder.saved()["zoomPercent"], zoom, "{chosen}");
+        }
     }
 
     #[test]
     fn sets_aside_a_file_it_cannot_read() {
         let folder = Folder::new("unusable");
-        for text in [
-            "not json",
-            r#"{"v":2,"notifyWaiting":false}"#,
-            r#"{"v":1,"notifyWaiting":"no"}"#,
-            "",
-            "[]",
-            r#"{"notifyWaiting":false}"#,
-            r#"{"v":1,"notifyWaiting":false,"keepAwake":null}"#,
-            r#"{"v":1,"notifyWaiting":false,"zoomPercent":"90"}"#,
+        let (not_json, version, wrong_type) = (
+            "can't be used: not a JSON object",
+            "can't be used: another version",
+            "can't be used: a field has the wrong type",
+        );
+        for (text, problem) in [
+            ("not json", not_json),
+            (r#"{"v":2,"notifyWaiting":false}"#, version),
+            (r#"{"v":1,"notifyWaiting":"no"}"#, wrong_type),
+            ("", not_json),
+            ("[]", not_json),
+            (r#"{"notifyWaiting":false}"#, version),
+            (
+                r#"{"v":1,"notifyWaiting":false,"keepAwake":null}"#,
+                wrong_type,
+            ),
+            (
+                r#"{"v":1,"notifyWaiting":false,"zoomPercent":"90"}"#,
+                wrong_type,
+            ),
         ] {
             folder.write(text);
             let store = SettingsStore::open(folder.path());
             assert!(store.get().notify_waiting, "{text}");
+            assert_eq!(store.problem().as_deref(), Some(problem), "{text}");
             assert_eq!(folder.read(), text, "opening must not touch the file");
             store
                 .change(|settings| settings.notify_failed = false)
                 .unwrap();
+            assert_eq!(store.problem(), None, "{text}");
             assert_eq!(folder.read_old(), text);
             let expected = Settings {
                 notify_failed: false,
@@ -400,7 +478,7 @@ mod tests {
             .change(|settings| settings.keep_awake = false)
             .unwrap();
         // The owner edits the file while the app runs, and deletes it later.
-        folder.write(r#"{"v":1,"keepAwake":false,"notifyWaiting":false}"#);
+        folder.write(r#"{"v":1,"keepAwake":false,"notifyWaiting":false,"theme":"dark"}"#);
         for finished in [true, false] {
             let settings = store
                 .change(|settings| settings.notify_finished = finished)
@@ -412,8 +490,28 @@ mod tests {
                 ..Settings::default()
             };
             assert_eq!(settings, expected);
+            assert_eq!(folder.saved()["theme"], "dark");
             fs::remove_file(folder.file()).unwrap();
         }
+    }
+
+    #[test]
+    fn a_setting_can_be_read_while_another_one_changes() {
+        let folder = Folder::new("meanwhile");
+        let store = SettingsStore::open(folder.path());
+        let (report, is_kept_awake) = mpsc::channel();
+        thread::scope(|scope| {
+            store
+                .change(|settings| {
+                    settings.keep_awake = false;
+                    scope.spawn(|| report.send(store.get().keep_awake));
+                    // Nothing is saved yet, so it's still the old one.
+                    let answer = is_kept_awake.recv_timeout(Duration::from_secs(30));
+                    assert_eq!(answer, Ok(true));
+                })
+                .unwrap();
+        });
+        assert!(!store.get().keep_awake);
     }
 
     /// Keeps the file from being read, though not from being replaced. Returns what ends that.
@@ -449,6 +547,10 @@ mod tests {
         let stores = [(); 2].map(|()| SettingsStore::open(folder.path()));
         for store in &stores {
             assert_eq!(store.get(), Settings::default());
+            let problem = store.problem().unwrap();
+            assert!(problem.starts_with("can't be read: "), "{problem}");
+            store.read_again();
+            assert_eq!(store.problem(), Some(problem));
             assert!(
                 store
                     .change(|settings| settings.keep_awake = false)
@@ -459,21 +561,55 @@ mod tests {
         assert_eq!(folder.read(), text);
         assert!(!folder.old_file().exists());
 
-        // Both see the owner's choice now, whether they're asked for it or for a change.
-        let [asked, changed] = stores;
-        assert!(!asked.get().notify_waiting);
+        // Asking for a setting doesn't look at the file. Reading again does, and so does a change.
+        let [again, changed] = stores;
+        assert!(again.get().notify_waiting);
+        again.read_again();
+        assert!(!again.get().notify_waiting);
+        assert_eq!(again.problem(), None);
         let settings = changed
             .change(|settings| settings.keep_awake = false)
             .unwrap();
         assert!(!settings.notify_waiting && !settings.keep_awake);
+        assert_eq!(changed.problem(), None);
         assert_eq!(folder.saved()["notifyWaiting"], false);
+
+        // Once the file is in use, it can be locked again without any harm.
+        let unlock = lock(folder.file());
+        changed.read_again();
+        assert!(!changed.get().notify_waiting);
+        assert_eq!(changed.problem(), None);
+        unlock();
+    }
+
+    #[test]
+    fn what_a_change_has_read_counts_even_if_it_cannot_be_saved() {
+        let folder = Folder::new("read-only-once");
+        folder.write(r#"{"v":1,"notifyWaiting":false}"#);
+        let unlock = lock(folder.file());
+        let store = SettingsStore::open(folder.path());
+        unlock();
+        fs::create_dir(folder.path().join("desktop-settings.json.tmp")).unwrap();
+        assert!(
+            store
+                .change(|settings| settings.keep_awake = false)
+                .is_err()
+        );
+        let expected = Settings {
+            notify_waiting: false,
+            ..Settings::default()
+        };
+        assert_eq!(store.get(), expected);
+        assert_eq!(store.problem(), None);
     }
 
     #[test]
     fn works_once_the_data_folder_is_there() {
         let folder = Folder::new("later");
         let data = folder.path().join("data");
-        let [first, asked, changed] = [(); 3].map(|()| SettingsStore::open(&data));
+        let [first, again, changed] = [(); 3].map(|()| SettingsStore::open(&data));
+        // Nobody can tell what would be in it.
+        assert!(first.problem().unwrap().starts_with("can't be read: "));
         assert!(
             first
                 .change(|settings| settings.notify_finished = true)
@@ -482,11 +618,14 @@ mod tests {
         assert!(!first.get().notify_finished);
 
         fs::create_dir(&data).unwrap();
+        first.read_again();
+        assert_eq!(first.problem(), None);
         first
             .change(|settings| settings.notify_finished = true)
             .unwrap();
         // For the others, the folder came with a file in it.
-        assert!(asked.get().notify_finished);
+        again.read_again();
+        assert!(again.get().notify_finished);
         let settings = changed
             .change(|settings| settings.keep_awake = false)
             .unwrap();
