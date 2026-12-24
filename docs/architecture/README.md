@@ -636,6 +636,7 @@ Each type has one definition and one home, enforced by
 |---|---|
 | [web/routes](../../src/web/routes/), [web/shell](../../src/web/shell/) and [web/slices](../../src/web/slices/) | SvelteKit page composition and loaders, shared navigation and session state, and feature views and actions respectively ([ADR 0036](../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)) |
 | [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration, background worker lifecycle and the desktop entry point |
+| [server/core/http](../../src/server/core/http/) | One [route builder](../../src/server/core/http/route-builder.ts) checks a route's access level (`public`, `session` or `owner`) before it reads the body, then validates the input and the reply. The server doesn't start if a route has no level |
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants, credential vault and Copilot catalog |
 | [repo-connectors](../../src/server/slices/repo-connectors/) | Hosted profile metadata, Classic Git host selection, local bindings, tracker and conditional Git writes |

@@ -1,7 +1,6 @@
-import type { FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
+import type { FastifyInstance, FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
 import { NO_STORE_CACHE_CONTROL } from './constants.js';
 import type { AuthenticatedSession, HttpSessionGuards } from './guards.js';
-import { sendProblem } from './problems.js';
 
 /** HTTP methods that the factory's routes use. */
 export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -22,21 +21,27 @@ declare module 'fastify' {
 interface AccessOptions {
   readonly config: { readonly access: RouteAccess };
   readonly onRequest: onRequestAsyncHookHandler;
-  readonly errorHandler: typeof sendProblem;
+}
+
+interface ListedRoute {
+  readonly method: string;
+  readonly url: string;
+  readonly access: RouteAccess;
 }
 
 const callers = new WeakMap<FastifyRequest, RouteCaller<RouteAccess>>();
+const routes = new WeakMap<FastifyInstance, ListedRoute[]>();
 
 /**
  * Route options that record who may call a route, and check it before the body is read. Every method but `GET` also
- * needs the right origin and CSRF token. For a route that is added without the route builder, spread them into its options.
+ * needs the right origin and CSRF token. For a route that is added without the route builder, spread them into its
+ * options, and give it an `errorHandler` that turns the refusal into a reply.
  */
 export function routeAccess(access: 'public', method: RouteMethod): AccessOptions;
 export function routeAccess(access: RouteAccess, method: RouteMethod, guards: HttpSessionGuards): AccessOptions;
 export function routeAccess(access: RouteAccess, method: RouteMethod, guards?: HttpSessionGuards): AccessOptions {
   return {
     config: { access },
-    errorHandler: sendProblem,
     async onRequest(request, reply) {
       // A refused request never gets to the handler, so its reply needs these from here.
       reply.header('Cache-Control', NO_STORE_CACHE_CONTROL).header('X-Content-Type-Options', 'nosniff');
@@ -52,4 +57,23 @@ export function routeAccess(access: RouteAccess, method: RouteMethod, guards?: H
 /** Who called, as {@link routeAccess} found out. */
 export function callerOf<A extends RouteAccess>(request: FastifyRequest): RouteCaller<A> {
   return callers.get(request) as RouteCaller<A>;
+}
+
+/** Makes `app` refuse every route that doesn't say who may call it, so it never starts with one. Call it before adding routes. */
+export function requireRouteAccess(app: FastifyInstance): void {
+  const listed: ListedRoute[] = [];
+  routes.set(app, listed);
+  app.addHook('onRoute', ({ method: methods, url, config }) => {
+    // The plugin that serves the portal's files adds this route itself.
+    const access = url === '/assets/*' ? 'public' : config?.access;
+    for (const method of [methods].flat()) {
+      if (!access) throw new Error(`${method} ${url} doesn't say who may call it. Give it an access level.`);
+      listed.push({ method, url, access });
+    }
+  });
+}
+
+/** Every route of an app that {@link requireRouteAccess} watches, for the test that calls them all. */
+export function listRoutes(app: FastifyInstance): readonly ListedRoute[] {
+  return routes.get(app) ?? [];
 }

@@ -37,7 +37,7 @@ describe('createRouteRegistrar', () => {
   it('sets Cache-Control: no-store on GET routes and does not expose duplicate HEAD handlers', async () => {
     const app = buildTestApp();
     const registrar = createRouteRegistrar(app);
-    registrar.route('GET', '/api/items/:id', { params: ByIdParams, querystring: FilterQuery }, async (req, reply) =>
+    registrar.route('GET', '/api/items/:id', { access: 'public', params: ByIdParams, querystring: FilterQuery }, async (req, reply) =>
       registrar.sendJson(reply, 200, ItemSchema, { id: req.params.id, count: req.query.tag ? 1 : 0 }),
     );
     await app.ready();
@@ -57,10 +57,10 @@ describe('createRouteRegistrar', () => {
   it('rejects unexpected query parameters via default EmptySchema and maps validation/domain errors through sendProblem', async () => {
     const app = buildTestApp();
     const registrar = createRouteRegistrar(app);
-    registrar.route('GET', '/api/strict', {}, async (_req, reply) =>
+    registrar.route('GET', '/api/strict', { access: 'public' }, async (_req, reply) =>
       registrar.sendJson(reply, 200, ItemSchema, { id: 'ok', count: 0 }),
     );
-    registrar.route('DELETE', '/api/items/:id', { params: ByIdParams }, async () => {
+    registrar.route('DELETE', '/api/items/:id', { access: 'public', params: ByIdParams }, async () => {
       throw new ApiFailure('NOT_FOUND');
     });
     await app.ready();
@@ -87,15 +87,15 @@ describe('createRouteRegistrar', () => {
   it('defaults omitted bodies to {} for EmptySchema and optionalBody routes while enforcing non-optional bodies and bodyLimit', async () => {
     const app = buildTestApp();
     const registrar = createRouteRegistrar(app);
-    registrar.route('POST', '/api/ping', { body: EmptySchema }, async (_req, reply) =>
+    registrar.route('POST', '/api/ping', { access: 'public', body: EmptySchema }, async (_req, reply) =>
       reply.code(204).send(),
     );
-    registrar.route('POST', '/api/sync', { body: SyncBody, optionalBody: true }, async (req, reply) =>
+    registrar.route('POST', '/api/sync', { access: 'public', body: SyncBody, optionalBody: true }, async (req, reply) =>
       registrar.sendJson(reply, 200, strictObject({ trigger: Type.String() }), {
         trigger: req.body.trigger ?? 'default',
       }),
     );
-    registrar.route('POST', '/api/create', { body: CreateBody, bodyLimit: 64 }, async (req, reply) =>
+    registrar.route('POST', '/api/create', { access: 'public', body: CreateBody, bodyLimit: 64 }, async (req, reply) =>
       registrar.sendAccepted(reply, '/api/operations/op-1', AcceptedReceiptSchema, {
         operationId: req.body.title,
       }),
@@ -148,13 +148,13 @@ describe('createRouteRegistrar', () => {
     const registrar = createRouteRegistrar(app);
     const NullableItem = nullable(ItemSchema);
 
-    registrar.route('GET', '/api/broken-json', {}, async (_req, reply) =>
+    registrar.route('GET', '/api/broken-json', { access: 'public' }, async (_req, reply) =>
       registrar.sendJson(reply, 200, ItemSchema, { id: '', count: -5 } as unknown as { id: string; count: number }),
     );
-    registrar.route('POST', '/api/broken-accepted', { body: EmptySchema }, async (_req, reply) =>
+    registrar.route('POST', '/api/broken-accepted', { access: 'public', body: EmptySchema }, async (_req, reply) =>
       registrar.sendAccepted(reply, '/api/operations/op-bad', AcceptedReceiptSchema, { operationId: '' }),
     );
-    registrar.route('GET', '/api/nullable', {}, async (_req, reply) =>
+    registrar.route('GET', '/api/nullable', { access: 'public' }, async (_req, reply) =>
       registrar.sendJson(reply, 200, NullableItem, null),
     );
     await app.ready();

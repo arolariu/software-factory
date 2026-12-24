@@ -4,7 +4,7 @@ Which server modules handle an owner action, and where do their effects go?
 
 ```mermaid
 flowchart TB
-  portal["Portal (web/shell + web/slices/*)"] --> http
+  portal["Portal (web/shell + web/slices/*)"] -->|Access level of the route| http
   subgraph factory["Node process (server/core + server/slices/*)"]
     http["Composition & slice routes (core/composition/*)"] --> management["settings slice"]
     http --> identity["identity slice"]

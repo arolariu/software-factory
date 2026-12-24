@@ -34,7 +34,7 @@ interface RouteParts<
   A extends RouteAccess = 'public',
 > {
   /** Who may call the route. Checked before the body is read. */
-  readonly access?: A | undefined;
+  readonly access: A;
   /** Optional TypeBox route-parameter schema (`request.params`). */
   readonly params?: P | undefined;
   /** Optional TypeBox query-string schema (`request.query`); defaults to closed {@link EmptySchema}. */
@@ -58,8 +58,8 @@ type RouteHandler<
 /** Typed Fastify route registrar enforcing `no-store` caching, TypeBox output checks, and RFC 9457 problem replies. */
 export interface RouteRegistrar {
   /**
-   * Registers a Fastify route with closed default querystring validation, `exposeHeadRoute: false` on `GET`,
-   * optional `{}` body `preValidation`, `Cache-Control: no-store`, and {@link sendProblem} error handling.
+   * Registers a Fastify route with an access level, closed default querystring validation, `exposeHeadRoute: false`
+   * on `GET`, optional `{}` body `preValidation`, `Cache-Control: no-store`, and problem replies for errors.
    */
   route<
     P extends TSchema = typeof EmptySchema,
@@ -140,7 +140,7 @@ export function createRouteRegistrar(app: FastifyInstance, guards?: HttpSessionG
     app.route<{ Params: Static<P>; Querystring: Static<Q>; Body: Static<B> }>({
       method,
       url,
-      ...(access && accessOptions(access, method, url)),
+      ...accessOptions(access, method, url),
       ...(method === 'GET' && { exposeHeadRoute: false }),
       schema: {
         querystring: querystring ?? EmptySchema,
@@ -156,7 +156,6 @@ export function createRouteRegistrar(app: FastifyInstance, guards?: HttpSessionG
       }),
       errorHandler: sendProblem,
       async handler(request, reply) {
-        reply.header('Cache-Control', NO_STORE_CACHE_CONTROL);
         return handler(request, reply, callerOf<A>(request));
       },
     });

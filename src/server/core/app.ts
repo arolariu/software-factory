@@ -5,9 +5,9 @@ import type SQLite from 'better-sqlite3';
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
 import { BuildSchema, HealthSchema, type BuildDto } from '../../shared/core/schemas.js';
 import { registerManagementRoutes } from './composition/management-routes.js';
-import { registerPortalRoutes } from './composition/portal-routes.js';
+import { createPortalGuards, registerPortalRoutes } from './composition/portal-routes.js';
 import type { ManagementRoutes, PortalOptions } from './composition/types.js';
-import { NO_STORE_CACHE_CONTROL } from './http/constants.js';
+import { requireRouteAccess, routeAccess } from './http/access.js';
 import { isApiPath, isPageNavigation } from './http/navigation.js';
 import { ApiFailure, sendProblem } from './http/problems.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from './http/sse-registry.js';
@@ -51,6 +51,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
     frameworkErrors: sendProblem,
   });
+  requireRouteAccess(app);
   app.setErrorHandler((error, request, reply) => {
     const status =
       typeof error === 'object' && error !== null && 'statusCode' in error
@@ -102,30 +103,29 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
   app.get(
     '/healthz',
-    { schema: { response: { 200: HealthSchema, 503: HealthSchema } } },
+    { ...routeAccess('public', 'GET'), schema: { response: { 200: HealthSchema, 503: HealthSchema } } },
     (_request, reply) => {
-      reply.header('Cache-Control', NO_STORE_CACHE_CONTROL);
       if (options.isDraining?.() || !hasCurrentSchema(options.db)) {
         return reply.code(503).send({ status: 'unavailable' });
       }
       return { status: 'ok' };
     },
   );
-  app.get('/api/build', { schema: { response: { 200: BuildSchema } } }, (_request, reply) => {
-    reply.header('Cache-Control', NO_STORE_CACHE_CONTROL);
-    return options.build;
-  });
+  app.get('/api/build', { ...routeAccess('public', 'GET'), schema: { response: { 200: BuildSchema } } }, () => options.build);
+  const guards = createPortalGuards(options.portal);
   registerPortalRoutes(
     app,
     options.portal,
     options.portal ? undefined : options.management?.setup.preSession,
     sseRegistry,
+    guards,
   );
   if (options.management) {
     registerManagementRoutes(app, options.management, options.portal?.slices.identity);
   }
   registerTelemetryRoutes(app, {
     telemetry,
+    guards,
     db: options.db,
     sseRegistry,
     portal: options.portal,

@@ -17,7 +17,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BuildSchema, HealthSchema } from '../../../shared/core/schemas.js';
 import type { BrowserIngestRecord, TelemetryRecord } from '../../../shared/core/telemetry-schemas.js';
 import { SESSION_COOKIE_NAME } from '../http/constants.js';
-import { readSessionId } from '../http/guards.js';
+import { createSessionGuards, readSessionId } from '../http/guards.js';
 import { sendProblem } from '../http/problems.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../http/sse-registry.js';
 import { hasCurrentSchema } from '../persistence/migrations.js';
@@ -27,7 +27,7 @@ import { sha256Hex } from '../security/digest.js';
 import { parseBackendTelemetryConfig } from './config.js';
 import { registerFastifyTelemetry } from './fastify.js';
 import {
-  registerTelemetryRoutes,
+  registerTelemetryRoutes as registerRoutes,
   type TelemetryManagementPort,
   type TelemetryPortalPort,
 } from './routes.js';
@@ -179,6 +179,17 @@ function seedClaimedOwner(db: SQLite.Database, session = 'owner-session', csrf =
     VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(PORTAL_BINDING);
   db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','identity','github.com',?,?)")
     .run(sha256Hex(session), csrf, PORTAL_BINDING, Date.now() + 300_000);
+}
+
+/** Registers the routes with the portal's guards, as `buildApp` does. */
+function registerTelemetryRoutes(app: FastifyInstance, options: Omit<Parameters<typeof registerRoutes>[1], 'guards'>): void {
+  const identity = options.portal?.slices.identity;
+  const guards = createSessionGuards({
+    origin: ORIGIN,
+    resolveRequester: (sid) => identity?.resolveRequester(sid) ?? null,
+    verifyCsrf: (sid, token) => identity?.verifyCsrf(sid, token) ?? false,
+  });
+  registerRoutes(app, { ...options, guards });
 }
 
 async function buildTelemetryTestServer(options: {
