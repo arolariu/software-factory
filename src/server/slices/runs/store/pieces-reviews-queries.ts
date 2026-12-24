@@ -401,7 +401,7 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     decideRevision: decideRevisionTxn.immediate,
     createPieces: createPieces.immediate,
     pieces(runId: string): PieceRecord[] {
-      return lists.pieces(pieceRows.all(runId));
+      return lists.pieces(runId, pieceRows.all(runId));
     },
     updatePiece,
     appendClosedPr: appendClosedPrTxn.immediate,

@@ -4,10 +4,10 @@ import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas
 import { RunOptionsResponse, type StartRunDto, type RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { TeamRunSettings } from '../settings/types.js';
-import { createRunCapabilities, type ActivePiece, type CatalogModel, type RunConnection } from './capabilities.js';
+import { createRunCapabilities, type CatalogModel, type RunConnection } from './capabilities.js';
 import { probeGit, type GitProbeResult } from './runtimes/factory-managed/git-exec.js';
 import { marker } from './instructions/shared-instructions.js';
-import { RunAccessLost, type GitHubPort, type IssueInfo, type RunPorts } from './types.js';
+import { RunAccessLost, type ActivePiece, type GitHubPort, type IssueInfo, type RunPorts } from './types.js';
 
 const requester = { id: 'alice' };
 const granted = { issues: 'write', pull_requests: 'write', actions: 'write', checks: 'read', statuses: 'read', contents: 'write' };

@@ -667,8 +667,9 @@ it("finds a repository's nonterminal runs and their pieces, whoever started them
   store.createPieces(elsewhere, plan);
 
   expect(store.activeRunsIn('repo').map(({ id }) => id)).toEqual([mine, theirs]);
-  expect(store.activePiecesIn('repo').map(({ runId, pieceId, issueNumber }) => [runId, pieceId, issueNumber])).toEqual([
-    [mine, 'p1', 57], [mine, 'p2', null], [theirs, 'p1', null],
+  expect(store.activePiecesIn('repo')).toEqual([
+    { runId: mine, pieceId: 'p1', issueNumber: 57 }, { runId: mine, pieceId: 'p2', issueNumber: null },
+    { runId: theirs, pieceId: 'p1', issueNumber: null },
   ]);
   expect(store.activeRunsIn('missing')).toEqual([]);
   expect(store.activePiecesIn('missing')).toEqual([]);

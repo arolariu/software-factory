@@ -17,12 +17,6 @@ function byOwner<T extends { owner: string }, V>(items: readonly T[], value: (it
   return (owner) => lists.get(owner) ?? [];
 }
 
-/** Reads something once for each run in `rows`. */
-function perRun<T>(rows: readonly { run_id: string }[], read: (runId: string) => T): (row: { run_id: string }) => T {
-  const lists = new Map([...new Set(rows.map(({ run_id }) => run_id))].map((runId) => [runId, read(runId)]));
-  return ({ run_id }) => lists.get(run_id)!;
-}
-
 /** Reads and writes the ordered lists of pieces and local turns, which have tables of their own. */
 export function createRunLists(db: SQLite.Database) {
   // A run's lists are read together: one query for each piece or turn makes opening a run noticeably slower.
@@ -70,14 +64,11 @@ export function createRunLists(db: SQLite.Database) {
   }
 
   return {
-    /** Adds their lists to pieces of any runs, and keeps the order of `rows`. */
-    pieces(rows: readonly PieceRow[]): PieceRecord[] {
-      const lists = perRun(rows, (runId) => ({
-        checks: byOwner(checks.all(runId), ({ value }) => value), dependencies: byOwner(dependencies.all(runId), ({ value }) => value),
-      }));
-      return rows.map((row) => toPiece(row, {
-        acceptanceChecks: lists(row).checks(row.piece_id), dependsOn: lists(row).dependencies(row.piece_id),
-      }));
+    /** Adds their lists to the pieces of one run. */
+    pieces(runId: string, rows: readonly PieceRow[]): PieceRecord[] {
+      const checksOf = byOwner(checks.all(runId), ({ value }) => value);
+      const dependenciesOf = byOwner(dependencies.all(runId), ({ value }) => value);
+      return rows.map((row) => toPiece(row, { acceptanceChecks: checksOf(row.piece_id), dependsOn: dependenciesOf(row.piece_id) }));
     },
     addPieceLists(
       runId: string, pieceId: string,
