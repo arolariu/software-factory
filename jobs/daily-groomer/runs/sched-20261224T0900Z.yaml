@@ -9,17 +9,56 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-24T09:45:05.505Z
 startedAt: 2026-12-24T09:00:05.505Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-24T09:00:48.440Z
+durationSec: 43
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 11.8544
+outcome: succeeded
+summary: "Desktop failed on the current main commit. Update #163 and draft PR #164 with the new evidence rather than
+  opening a duplicate. No new code-level refactor was verified."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (6206aff): 20 open PRs, 18 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: c5e1218f7e15d856b0bfb6ae0e5e9e46ec77e918011e421a85a83eb4a6d3a562
+output:
+  reportMarkdown: >-
+    # Daily groomer — 2026-12-24
+
+
+    **Priority: CI reliability (#163, draft PR #164).** The snapshot lists 9 Desktop failures and 6 BYOC Runner
+    failures. Desktop failed on [main at
+    `6206affc2c39`](https://github.com/arolariu/software-factory/actions/runs/51446510672). On six earlier commits, both
+    workflows failed; that does not establish a shared cause.
+
+
+    **Recommended owner: @​arolariu.** Compare the first failing step in the current Desktop run with the paired
+    [Desktop](https://github.com/arolariu/software-factory/actions/runs/50799759999) and [BYOC
+    Runner](https://github.com/arolariu/software-factory/actions/runs/50799759990) runs at `d8893bded4c2`. Record the
+    step and error for each in #163. Use that comparison to decide whether #164 needs one fix or two.
+
+
+    | Refactoring area | Existing work | Review focus for @​arolariu |
+
+    |---|---|---|
+
+    | Type definitions | PR #180 | Pick one consolidated type and trace its consumers. Confirm they use the same
+    definition and that the `npm test` check rejects a second definition. |
+
+    | Core utilities | PR #167 | Review each replacement separately. For cache expiry, queue ordering, and cron
+    scheduling, compare the old and new behavior at the boundaries callers rely on. |
+
+    | Portal resizing | #161, draft PR #162, and #119 | Compare the navigation rail and Jobs panel requirements for
+    keyboard resizing and width limits before proposing shared code. Keep drawer behavior specific to the Jobs page. |
+
+
+    **Scope:** Only repository metadata was available. I did not pull `main` or inspect project source, so these are
+    follow-ups on existing work, not verified code smells. No new issues or assignments were created.
+  truncated: false
 drafts: []
