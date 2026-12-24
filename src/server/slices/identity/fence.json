@@ -3,9 +3,8 @@
   "exports": [
     "module",
     "types",
-    { "modules": "copilot-catalog", "accessibleTo": ["server/composition", "server/runs/proofs"] },
     { "modules": "routes", "accessibleTo": "server/composition" },
-    { "modules": ["copilot-access", "device-flow"], "accessibleTo": "server/runs/proofs" }
+    { "modules": ["copilot-access", "copilot-catalog", "device-flow"], "accessibleTo": "server/runs/proofs" }
   ],
   "tables": [
     "connection_access",

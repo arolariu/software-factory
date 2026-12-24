@@ -635,8 +635,8 @@ Each type has one definition and one home, enforced by
 | Code | Responsibility |
 |---|---|
 | [web/routes](../../src/web/routes/), [web/shell](../../src/web/shell/) and [web/slices](../../src/web/slices/) | SvelteKit page composition and loaders, shared navigation and session state, and feature views and actions respectively ([ADR 0036](../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)) |
-| [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration and background worker lifecycle |
-| [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization, desktop sidecar and instance identity |
+| [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration, background worker lifecycle and the desktop entry point |
+| [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants, credential vault and Copilot catalog |
 | [repo-connectors](../../src/server/slices/repo-connectors/) | Hosted profile metadata, Classic Git host selection, local bindings, tracker and conditional Git writes |
 | [repositories](../../src/server/slices/repositories/), [issues](../../src/server/slices/issues/), [pull-requests](../../src/server/slices/pull-requests/) and [artifacts](../../src/server/slices/artifacts/) | Provider reads, Sync, issue drafting/editing, documentation selection, attachments and artifact-branch metadata sync |

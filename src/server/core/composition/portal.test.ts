@@ -22,7 +22,7 @@ import { createRunEffects } from '../../slices/runs/store/run-effects.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
 import { createArtifactBranchStore, createArtifactEffectStore, createMetadataStore } from '../../slices/artifacts/module.js';
 import type { Plan, WorkMode } from '../../slices/runs/types.js';
-import type { CatalogInspection } from '../../slices/identity/copilot-catalog.js';
+import type { CatalogInspection } from '../../slices/identity/module.js';
 import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
   type WorkItemDrafter, type WorkItemFieldDrafter,

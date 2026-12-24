@@ -8,13 +8,18 @@ const { parse } = createRequire(import.meta.url)('svelte/compiler') as {
 
 interface SourceImport {
   readonly specifier: string;
-  /** Whether it takes only types, so nothing is loaded at run time. */
+  /** Whether nothing is loaded at run time. `import { type A }` still loads the file. */
   readonly typeOnly: boolean;
 }
 
 /** Reads every import, re-export, `import()` and `import('…')` type of a TypeScript or Svelte file. */
 export function readImports(fileName: string, text: string): SourceImport[] {
-  return fileName.endsWith('.svelte') ? readSvelte(text) : readTypeScript(text);
+  if (!fileName.endsWith('.svelte')) return readTypeScript(text);
+  try {
+    return readSvelte(text);
+  } catch (error) {
+    throw new Error(`${fileName} can't be parsed: ${(error as Error).message}`, { cause: error });
+  }
 }
 
 function readTypeScript(text: string): SourceImport[] {
@@ -22,21 +27,11 @@ function readTypeScript(text: string): SourceImport[] {
   const add = (specifier: ts.Node | undefined, typeOnly: boolean) => {
     if (specifier && ts.isStringLiteralLike(specifier)) imports.push({ specifier: specifier.text, typeOnly });
   };
-  const allTypes = (names: readonly { readonly isTypeOnly: boolean }[]) =>
-    names.length > 0 && names.every(({ isTypeOnly }) => isTypeOnly);
   const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node)) {
-      const { isTypeOnly = false, name, namedBindings } = node.importClause ?? {};
-      const named = !name && namedBindings && ts.isNamedImports(namedBindings) ? namedBindings.elements : [];
-      add(node.moduleSpecifier, isTypeOnly || allTypes(named));
-    } else if (ts.isExportDeclaration(node)) {
-      const named = node.exportClause && ts.isNamedExports(node.exportClause) ? node.exportClause.elements : [];
-      add(node.moduleSpecifier, node.isTypeOnly || allTypes(named));
-    } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-      add(node.arguments[0], false);
-    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
-      add(node.argument.literal, true);
-    }
+    if (ts.isImportDeclaration(node)) add(node.moduleSpecifier, node.importClause?.isTypeOnly ?? false);
+    else if (ts.isExportDeclaration(node)) add(node.moduleSpecifier, node.isTypeOnly);
+    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0], false);
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) add(node.argument.literal, true);
     ts.forEachChild(node, visit);
   };
   visit(parseTypeScript(text));
@@ -65,27 +60,31 @@ export function readStrings(text: string): string[] {
 /** The parts of Svelte's syntax tree that name another module, in both scripts and in the markup. */
 interface SvelteNode {
   readonly type?: string;
-  readonly source?: { readonly value?: unknown } | null;
-  readonly argument?: { readonly value?: unknown };
+  readonly source?: SvelteText | null;
+  readonly argument?: SvelteText;
   readonly importKind?: string;
   readonly exportKind?: string;
-  readonly specifiers?: readonly SvelteNode[];
+}
+
+/** `'text'` has a value, and a template has one part more than it fills in. */
+interface SvelteText {
+  readonly value?: unknown;
+  readonly quasis?: readonly { readonly value: { readonly cooked: string } }[];
 }
 
 function readSvelte(text: string): SourceImport[] {
   const imports: SourceImport[] = [];
-  const add = (specifier: unknown, typeOnly: boolean) => {
+  const add = (text: SvelteText | null | undefined, typeOnly: boolean) => {
+    const specifier = text?.quasis?.length === 1 ? text.quasis[0]!.value.cooked : text?.value;
     if (typeof specifier === 'string') imports.push({ specifier, typeOnly });
   };
-  const isType = ({ importKind, exportKind }: SvelteNode) => importKind === 'type' || exportKind === 'type';
   const visit = (node: unknown): void => {
     if (typeof node !== 'object' || node === null) return;
-    const { type, source, argument, specifiers = [] } = node as SvelteNode;
-    if (type === 'TSImportType') add(argument?.value, true);
-    else if (type === 'ImportExpression') add(source?.value, false);
-    else if (type === 'ImportDeclaration' || type === 'ExportNamedDeclaration' || type === 'ExportAllDeclaration') {
-      add(source?.value, isType(node) || (specifiers.length > 0 && specifiers.every(isType)));
-    }
+    const { type, source, argument, importKind, exportKind } = node as SvelteNode;
+    if (type === 'TSImportType') add(argument, true);
+    else if (type === 'ImportExpression') add(source, false);
+    else if (type === 'ImportDeclaration') add(source, importKind === 'type');
+    else if (type === 'ExportNamedDeclaration' || type === 'ExportAllDeclaration') add(source, exportKind === 'type');
     for (const child of Object.values(node)) visit(child);
   };
   const { module, instance, fragment } = parse(text, { modern: true });
