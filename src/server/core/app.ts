@@ -12,6 +12,7 @@ import { isApiPath, isPageNavigation } from './http/navigation.js';
 import { ApiFailure, sendProblem } from './http/problems.js';
 import { contentSecurityPolicy, setSecurityHeaders } from './http/security-headers.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from './http/sse-registry.js';
+import { limitUnreadBody } from './http/unread-body.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
 import { recordSafeFailure } from './telemetry/errors.js';
 import { isTelemetryExcludedPath, registerFastifyTelemetry } from './telemetry/fastify.js';
@@ -55,10 +56,12 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     // A malformed address gets here without passing the hooks.
     frameworkErrors(error, request, reply) {
       setSecurityHeaders(reply);
+      limitUnreadBody(request);
       return sendProblem(error, request, reply);
     },
   });
   app.addHook('onRequest', async (_request, reply) => setSecurityHeaders(reply));
+  app.addHook('onSend', async (request) => limitUnreadBody(request));
   requireRouteAccess(app);
   app.setErrorHandler((error, request, reply) => {
     const status =

@@ -1,7 +1,10 @@
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
@@ -316,6 +319,21 @@ describe('Fastify foundation', () => {
       expect(page.body).toContain(script);
       expect(page.headers).toMatchObject({ ...headers, 'content-security-policy': contentSecurityPolicy(page.body) });
     }
+  });
+
+  it.each([
+    ['GET /api/build', '127.0.0.1', 200],
+    ['GET /api/telemetry/recent', '127.0.0.1', 401],
+    ['GET /api/missing', '127.0.0.1', 404],
+    ['POST /api/build', 'evil.example', 421],
+    ['POST /%zz', '127.0.0.1', 400],
+  ])('ends an upload that nobody reads: %s for %s, which gets %i', async (target, host, status) => {
+    app = await buildApp({ db, staticRoot: directory, build, gate: onlyForHost('http://127.0.0.1') });
+    const socket = connect(Number(new URL(await app.listen({ port: 0, host: '127.0.0.1' })).port), '127.0.0.1');
+    socket.write(`${target} HTTP/1.1\r\nHost: ${host}\r\nTransfer-Encoding: chunked\r\n\r\n`);
+    expect(String(await once(socket, 'data'))).toContain(`HTTP/1.1 ${status}`);
+    const chunk = `10000\r\n${' '.repeat(65_536)}\r\n`;
+    await expect(pipeline(function* () { for (let sent = 0; sent < 160; sent += 1) yield chunk; }, socket)).rejects.toThrow();
   });
 
   it('refuses to serve if the portal entry is not a file', async () => {
