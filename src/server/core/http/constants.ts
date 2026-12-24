@@ -48,6 +48,7 @@ export const API_PROBLEMS = {
   ACCESS_DENIED: [403, 'Access denied'],
   CSRF_INVALID: [403, 'Request verification failed'],
   NOT_FOUND: [404, 'Not found'],
+  HOST_NOT_ALLOWED: [421, 'Open the factory at its public address, or set the proxy to keep the host name'],
   CAPABILITY_UNAVAILABLE: [409, 'Capability unavailable'],
   CONNECTION_ACCOUNT_CONFLICT: [409, 'Connection account conflict'],
   LOCAL_GIT_NOT_ROOT: [422, 'Choose the root folder of a Git repository'],

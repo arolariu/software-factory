@@ -55,13 +55,13 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
 7. `src/server/core/**` outside `src/server/core/composition/**` MUST NOT import from
    `src/server/slices/**` or `src/shared/slices/**`. `src/server/core/composition/**` is
    the sole server composition root permitted to wire slice modules and route registrars.
-8. `src/web/shell/**` outside `AppShell.{svelte,test.ts}` and `*.e2e.test.ts` MUST NOT
+8. `src/web/shell/**` outside `AppShell.{svelte,test.ts}`, the E2E tests and their helper MUST NOT
    import from `src/web/slices/**` and MUST NOT import runtime values from
    `src/shared/slices/**`; type-only wire DTO imports (`import type`) from
    `src/shared/slices/**` are permitted for global shell chrome.
-9. `src/web/**` and `src/server/**` MUST NOT import from each other, except in
-   `*.e2e.test.ts` files and in server tests. Production code MUST NOT import tests or
-   test helpers.
+9. `src/web/**` and `src/server/**` MUST NOT import from each other, except in server
+   tests, in E2E tests (`*.e2e.test.ts`) and in their `e2e.test-helper.ts`. Production
+   code MUST NOT import tests or test helpers.
 10. Every slice MUST have a `fence.json`, and a folder inside a slice MAY have its own.
     - `exports` names the files that other slices may use. Every other file is private.
     - `imports` names the slices of the same tier that this one uses.

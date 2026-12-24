@@ -30,15 +30,6 @@ interface ListedRoute {
 const callers = new WeakMap<FastifyRequest, RouteCaller<RouteAccess>>();
 const routes = new WeakMap<FastifyInstance, ListedRoute[]>();
 
-/** Node reads the rest of a refused body and throws it away. This stops it at the route's limit, or a stranger could send forever. */
-function limitRest({ raw, routeOptions }: FastifyRequest): void {
-  let left = routeOptions.bodyLimit ?? 0;
-  raw.on('data', (chunk: Buffer) => {
-    left -= chunk.length;
-    if (left < 0) raw.destroy();
-  });
-}
-
 /**
  * Route options that record who may call a route, and check it before the body is read. At the `session` and `owner`
  * level, a change also needs the right origin and CSRF token. For a route that is added without the route builder,
@@ -59,14 +50,9 @@ export function routeAccess(access: RouteAccess, guards?: HttpSessionGuards): Ac
   return {
     config: { access },
     async onRequest(request, reply) {
-      // A refused request never gets to the handler, so its reply needs these from here.
-      reply.header('Cache-Control', NO_STORE_CACHE_CONTROL).header('X-Content-Type-Options', 'nosniff');
-      try {
-        await check(request);
-      } catch (refusal) {
-        limitRest(request);
-        throw refusal;
-      }
+      // A refused request never gets to the handler, so its reply needs this from here.
+      reply.header('Cache-Control', NO_STORE_CACHE_CONTROL);
+      await check(request);
     },
     // The body can arrive long after the first check, for example once the owner has signed out.
     async preHandler(request) {

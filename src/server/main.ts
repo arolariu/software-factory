@@ -10,8 +10,9 @@ import { accessSync, constants, copyFileSync, mkdirSync, readFileSync, statSync 
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
+import type { onRequestAsyncHookHandler } from 'fastify';
 import type { BuildDto } from '../shared/core/schemas.js';
-import { buildApp, type BuildAppOptions } from './core/app.js';
+import { buildApp } from './core/app.js';
 import {
   CLI_STOP_DEADLINE_MS,
   DEFAULT_GITHUB_CLIENT_ID,
@@ -50,7 +51,8 @@ import {
 } from './slices/settings/module.js';
 import { parseRepositoryAutoSyncPolicy } from './slices/repositories/module.js';
 import { registerLocalRepository } from './slices/repo-connectors/module.js';
-import { ApiFailure } from './core/http/problems.js';
+import { onlyForHost } from './core/http/host.js';
+import { ApiFailure, sendProblem } from './core/http/problems.js';
 
 await backendTelemetryReady;
 
@@ -132,14 +134,16 @@ function readAssets(artifactDir: string) {
   }
 }
 
-function desktopChannel(token: string): NonNullable<BuildAppOptions['allowRequest']> {
+/** Answers only the desktop app, which proves itself with `token` on every request. */
+function onlyForDesktop(token: string): onRequestAsyncHookHandler {
   const expected = Buffer.from(token, 'hex');
-  return ({ headers, raw }) => {
+  return async (request, reply) => {
+    const { headers, raw } = request;
     const supplied = headers['x-factory-desktop-channel'];
-    const origin = headers.origin;
-    return headers.host === `127.0.0.1:${raw.socket.localPort}` &&
-      origin === desktopOrigin && typeof supplied === 'string' &&
+    const allowed = headers.host === `127.0.0.1:${raw.socket.localPort}` &&
+      headers.origin === desktopOrigin && typeof supplied === 'string' &&
       channelPattern.test(supplied) && timingSafeEqual(expected, Buffer.from(supplied, 'hex'));
+    if (!allowed) return sendProblem(new ApiFailure('NOT_FOUND'), request, reply);
   };
 }
 
@@ -207,7 +211,6 @@ export async function startServer(options: StartupOptions) {
     !channelPattern.test(desktop.channelToken))) {
     throw new Error('Desktop runtime requires ephemeral loopback, a native channel and a native vault key.');
   }
-  const allowRequest = desktop && desktopChannel(desktop.channelToken);
   const dataDir = resolve(options.dataDir);
   if (!Number.isInteger(port) || port < (options.container ? 1 : 0) || port > 65535) throw new Error(invalidPort);
   verifyDataDirectory(dataDir, options.container);
@@ -275,7 +278,7 @@ export async function startServer(options: StartupOptions) {
         db, staticRoot: join(artifactDir, 'web'), build, isDraining: () => draining, logger, telemetry,
         ...(portal && { portal }),
         ...(management && { management: desktop ? { ...management, nativeSetup: true } : management }),
-        ...(allowRequest && { allowRequest }),
+        gate: desktop ? onlyForDesktop(desktop.channelToken) : management && onlyForHost(management.origin),
       });
       // Bind the TCP listener and recurring background workers under ROOT_CONTEXT so incoming HTTP
       // requests and timers never inherit the transient server.startup AsyncLocalStorage span.

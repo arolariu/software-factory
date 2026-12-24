@@ -116,18 +116,20 @@ rm -- "$stray_fixture"
 build_image
 podman image exists "$tag"
 
-curl_portal() {
-  if [[ $engine == podman ]]; then curl "$@"; else rdctl shell curl "$@"; fi
+curl_as() {
+  local host=$1; shift
+  if [[ $engine == podman ]]; then curl -H "Host: $host" "$@"; else rdctl shell curl -H "Host: $host" "$@"; fi
 }
+curl_portal() { curl_as factory.test "$@"; }
 
 portal() {
-  local volume=$1
+  local volume=$1 public_origin=${2:-https://factory.test}
   if [[ $engine == podman ]]; then
     podman run -d --name "$token" --read-only --cap-drop ALL --security-opt no-new-privileges \
-      --stop-timeout 10 --env FACTORY_PUBLIC_ORIGIN=https://factory.test -v "$volume:/data" -p '127.0.0.1::3000' "$tag" >/dev/null
+      --stop-timeout 10 --env "FACTORY_PUBLIC_ORIGIN=$public_origin" -v "$volume:/data" -p '127.0.0.1::3000' "$tag" >/dev/null
     address=$(podman port "$token" 3000/tcp)
   else
-    create "$token" "{\"Image\":\"$tag\",\"StopTimeout\":10,\"Env\":[\"FACTORY_PUBLIC_ORIGIN=https://factory.test\"],\"HostConfig\":{
+    create "$token" "{\"Image\":\"$tag\",\"StopTimeout\":10,\"Env\":[\"FACTORY_PUBLIC_ORIGIN=$public_origin\"],\"HostConfig\":{
       \"ReadonlyRootfs\":true,\"CapDrop\":[\"ALL\"],\"SecurityOpt\":[\"no-new-privileges\"],
       \"Binds\":[\"$volume:/data\"],\"PortBindings\":{\"3000/tcp\":[{\"HostIp\":\"127.0.0.1\",\"HostPort\":\"\"}]}}}"
     address=127.0.0.1:$(api GET "/containers/$token/json" |
@@ -235,6 +237,8 @@ verify_engine() {
       { printf '%s did not serve the portal for %s.\n' "$engine" "$path" >&2; return 1; }
   done
   curl_portal -fsS "$origin/api/build" | grep -q '"revision":null,"builtAt":null,"runUrl":null'
+  [[ $(curl_as other.test -sS -o "$null_device" -w '%{http_code}' "$origin/api/build") == 421 ]] ||
+    { printf '%s answered for another host name.\n' "$engine" >&2; return 1; }
   for path in /api/missing /auth/github/missing /assets/missing.js; do
     code=$(curl_portal -sS -o "$null_device" -w '%{http_code}' -H 'Accept: text/html' "$origin$path")
     [[ $code == 404 ]]
@@ -244,7 +248,12 @@ verify_engine() {
       timeout 2 bash /app/healthcheck.sh &&
       test -s /etc/ssl/certs/ca-certificates.crt && test -e "/usr/lib/$(uname -m)-linux-gnu/libssl.so.3" &&
       test -e "/usr/lib/$(uname -m)-linux-gnu/libcrypto.so.3"'
-    if [[ $browser == --browser ]]; then FACTORY_SMOKE_URL=$origin npm run test:browser; fi
+    if [[ $browser == --browser ]]; then
+      # Chromium opens the published port, so that has to be the public address.
+      stop_portal
+      portal "$data" http://127.0.0.1
+      FACTORY_SMOKE_URL=$origin npm run test:browser
+    fi
   fi
   stop_portal
   mount_job "$data" seed

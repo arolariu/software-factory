@@ -117,6 +117,8 @@ interface UsedEntries {
 type Report = (rule: ArchitectureRuleId, file: string, message: string, lineCount?: number) => void;
 
 const isTest = (file: string) => /\.(?:test|test-helper)\.(?:ts|svelte)$/.test(file);
+// E2E tests and their helper drive a browser from outside, so they may start the server.
+const isE2eTest = (file: string) => /[./]e2e\.(?:test|test-helper)\.ts$/.test(file);
 const isSlice = (tag: string) => !(tag in ASSEMBLERS) && tag.split('/').length === 2;
 const assemblerOf = (file: string) => Object.keys(ASSEMBLERS).find((tag) => ASSEMBLERS[tag]!.test(file));
 const tierOf = (path: string) => /^src\/(\w+)\//.exec(path)?.[1] ?? '';
@@ -244,7 +246,7 @@ function reportForbidden(file: string, target: string, slice: Area | undefined, 
   const tier = tierOf(file);
   const targetTier = tierOf(target);
   // Tests may use any tier, except the portal's, because they run in a browser.
-  const anyTier = tier === 'web' ? file.endsWith('.e2e.test.ts') : isTest(file);
+  const anyTier = tier === 'web' ? isE2eTest(file) : isTest(file);
   if (tier !== targetTier && targetTier !== 'shared' && targetTier in TIER_ADVICE && !anyTier) {
     const advice = TIER_ADVICE[tier] ?? 'Only shared, server and web belong in src/. Move it into one of them.';
     report('wrong-tier', file, `${file} uses ${target}. ${advice}`);
@@ -259,7 +261,7 @@ function reportForbidden(file: string, target: string, slice: Area | undefined, 
 /** Checks code that is neither in a slice nor assembles the app. Only the portal's shell may use a slice, for its shared types. */
 function checkOutsider(file: string, typeOnly: boolean, to: Area, module: string, report: Report): void {
   const inCore = /^src\/(?:(?:shared|server)\/core|web\/shell)\//.test(file);
-  if ((isTest(file) && !inCore) || file.endsWith('.e2e.test.ts')) return;
+  if ((isTest(file) && !inCore) || isE2eTest(file)) return;
   const mayTakeTypes = file.startsWith('src/web/shell/') && tierOf(to.folder) === 'shared';
   if (mayTakeTypes && typeOnly) return;
   const advice = mayTakeTypes
