@@ -15,7 +15,6 @@ CREATE TABLE connector_profiles (
   UNIQUE (id, user_id, generation),
   CHECK ((kind = 'azure_devops') = (tenant_id IS NOT NULL))
 ) STRICT;
-CREATE INDEX connector_profiles_by_owner ON connector_profiles(user_id, id, generation DESC);
 
 CREATE TABLE repo_connector_bindings (
   connection_id TEXT NOT NULL,
@@ -39,7 +38,6 @@ CREATE TABLE repo_connector_bindings (
   FOREIGN KEY (profile_id, user_id, profile_generation) REFERENCES connector_profiles(id, user_id, generation),
   FOREIGN KEY (grant_id, user_id) REFERENCES identity_grant_bindings(grant_id, user_id)
 ) STRICT;
-CREATE INDEX repo_connector_bindings_by_profile ON repo_connector_bindings(profile_id, profile_generation, connection_id);
 
 CREATE TABLE local_git_selections (
   id TEXT PRIMARY KEY,

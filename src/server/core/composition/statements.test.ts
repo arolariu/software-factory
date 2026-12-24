@@ -6,7 +6,9 @@ import { createProfilesStore } from '../../slices/repo-connectors/profiles-store
 import { createRunStore, type RunStore } from '../../slices/runs/store/store.js';
 import { createDatabaseOwnerAssertion } from '../telemetry/routes.js';
 import { openManagementRuntime } from './management-runtime.js';
-import { findPrepareCalls, recordStatements, type RecordedStatement } from '../persistence/statements.test-helper.js';
+import {
+  checkStatements, findStatementCalls, recordStatements, type RecordedStatement, type StatementException,
+} from '../persistence/statements.test-helper.js';
 import { openMigratedTestDb } from '../persistence/test-db.test-helper.js';
 
 /** Code that runs once, at startup or from an operator command, or that uses the vault. */
@@ -30,6 +32,9 @@ function readActivityWithEveryFilter(store: RunStore): void {
   }
 }
 
+/** Whole reads of large tables, and indexes without a statement, each with the reason it is fine. */
+const exceptions: StatementException[] = [];
+
 let directory: string;
 let statements: RecordedStatement[];
 
@@ -51,9 +56,18 @@ afterAll(() => { rmSync(directory, { recursive: true, force: true }); });
 
 it('prepares every statement when its store is created', () => {
   const prepared = new Set(statements.map(({ file, line }) => `${file}:${line}`));
-  const later = findPrepareCalls()
+  const later = findStatementCalls()
     .filter(({ file, owner }) => !oneTime.some((prefix) => `${file}#${owner}`.startsWith(prefix)))
     .map(({ file, line }) => `${file}:${line}`)
     .filter((site) => !prepared.has(site));
   expect(later).toEqual([]);
+});
+
+it('matches every statement to the schema, and every index to a statement', () => {
+  const db = openMigratedTestDb();
+  try {
+    expect(checkStatements(db, statements.map(({ sql }) => sql), exceptions)).toEqual([]);
+  } finally {
+    db.close();
+  }
 });

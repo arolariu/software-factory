@@ -2,8 +2,16 @@
 -- The result must match the files in ../schema/. Foreign keys are off while migrations run, and checked afterwards.
 
 DROP TABLE repo_snapshots;
-DROP INDEX run_conflict_attempts_by_run;
+
+-- No statement uses these, or another index already covers them.
+DROP INDEX connector_profiles_by_owner;
+DROP INDEX issue_brainstorm_publications_unsettled;
+DROP INDEX issue_brainstorms_library;
+DROP INDEX repo_connector_bindings_by_profile;
+DROP INDEX repository_issue_updates_unsettled;
 DROP INDEX run_activity_events_prune;
+DROP INDEX run_conflict_attempts_by_run;
+DROP INDEX run_cost_checkpoints_by_run;
 
 CREATE TABLE new_agents (
   id TEXT PRIMARY KEY NOT NULL,
@@ -148,6 +156,7 @@ INSERT INTO new_oauth_intents (
   FROM oauth_intents ORDER BY rowid;
 DROP TABLE oauth_intents;
 ALTER TABLE new_oauth_intents RENAME TO oauth_intents;
+CREATE INDEX oauth_intents_by_session ON oauth_intents (session_hash);
 CREATE INDEX oauth_intents_expiry ON oauth_intents (expires_at);
 
 CREATE TABLE new_repositories (
@@ -617,6 +626,9 @@ DROP TABLE skill_files;
 ALTER TABLE new_skill_files RENAME TO skill_files;
 CREATE TRIGGER skill_files_immutable BEFORE UPDATE ON skill_files
   BEGIN SELECT RAISE(ABORT, 'skill files are immutable'); END;
+
+-- Deleting a parent row looks for its children through these.
+CREATE INDEX run_review_rounds_by_reviewer ON run_review_rounds(reviewer_session);
 
 CREATE VIEW current_connections AS
   SELECT id, repo_id, user_id, identity_id, connected_at, generation

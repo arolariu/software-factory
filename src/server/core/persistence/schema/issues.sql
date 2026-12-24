@@ -17,8 +17,6 @@ CREATE TABLE repository_issue_updates (
   UNIQUE (requester_id, request_id),
   CHECK ((state = 'confirmed') = (provider_ref IS NOT NULL AND result_json IS NOT NULL))
 ) STRICT;
-CREATE INDEX repository_issue_updates_unsettled
-  ON repository_issue_updates(connection_id, updated_at) WHERE state IN ('in_flight', 'uncertain');
 
 CREATE TABLE issue_brainstorms (
   id TEXT PRIMARY KEY,
@@ -41,7 +39,6 @@ CREATE TABLE issue_brainstorms (
   updated_at INTEGER NOT NULL,
   display_name TEXT CHECK (display_name IS NULL OR length(display_name) BETWEEN 1 AND 256)
 ) STRICT;
-CREATE INDEX issue_brainstorms_library ON issue_brainstorms(owner_id, updated_at DESC, id);
 CREATE INDEX issue_brainstorms_scoped ON issue_brainstorms(owner_id,connection_id,generation,updated_at DESC,id);
 
 CREATE TABLE issue_brainstorm_posts (
@@ -123,5 +120,3 @@ CREATE TABLE issue_brainstorm_publications (
   created_at INTEGER NOT NULL,
   CHECK ((state='confirmed') = (result IS NOT NULL))
 ) STRICT;
-CREATE INDEX issue_brainstorm_publications_unsettled ON issue_brainstorm_publications(state)
-  WHERE state IN ('reserved','in_flight','uncertain');

@@ -199,6 +199,7 @@ CREATE TABLE run_review_rounds (
   PRIMARY KEY (run_id, piece_id, attempt),
   FOREIGN KEY (run_id, piece_id) REFERENCES run_pieces(run_id, piece_id) ON DELETE CASCADE
 ) STRICT;
+CREATE INDEX run_review_rounds_by_reviewer ON run_review_rounds(reviewer_session);
 
 CREATE TABLE run_conflict_stages (
   run_id TEXT NOT NULL PRIMARY KEY REFERENCES runs(id) ON DELETE CASCADE,
@@ -341,7 +342,6 @@ CREATE TABLE run_cost_checkpoints (
   PRIMARY KEY (run_id, stage, run_session_id, source, source_id),
   FOREIGN KEY (run_id, run_session_id) REFERENCES run_sessions(run_id, id) ON DELETE CASCADE
 ) STRICT;
-CREATE INDEX run_cost_checkpoints_by_run ON run_cost_checkpoints(run_id, stage, observation_marker);
 CREATE INDEX run_cost_checkpoints_by_session ON run_cost_checkpoints(run_id, run_session_id);
 
 CREATE TABLE run_workspaces (

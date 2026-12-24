@@ -72,6 +72,8 @@ export function createSetupStore(
     ON CONFLICT(session_hash) DO UPDATE SET expires_at=MAX(expires_at, excluded.expires_at)`);
   const extendClaimUntil = db.prepare('UPDATE management_claims SET expires_at=? WHERE session_hash=?');
   const savePairing = db.prepare('INSERT OR REPLACE INTO management_pairing (singleton,digest,expires_at) VALUES (1,?,?)');
+  const clearClaims = db.prepare('DELETE FROM management_claims');
+  const clearPairing = db.prepare('DELETE FROM management_pairing');
   const clearPairAttempts = db.prepare('DELETE FROM management_pair_attempts');
   const countPairAttempt = db.prepare<[number], { attempts: number }>(`INSERT INTO management_pair_attempts (singleton,window,attempts) VALUES (1,?,1)
     ON CONFLICT(singleton) DO UPDATE SET attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END,
@@ -140,7 +142,9 @@ export function createSetupStore(
         unclaimed();
         if (!claimExpires.get(sessionHash(sessionId), clock())) throw new ApiFailure('SETUP_CODE_INVALID');
         insertOwner.run(account.provider, account.host, account.subject, account.registrationId);
-        db.exec('DELETE FROM management_claims; DELETE FROM management_pairing; DELETE FROM management_pair_attempts');
+        clearClaims.run();
+        clearPairing.run();
+        clearPairAttempts.run();
       }).immediate();
     },
     preSession(sessionId?: string): { csrfToken: string; sessionId?: string } {

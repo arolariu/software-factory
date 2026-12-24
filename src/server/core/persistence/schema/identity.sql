@@ -65,6 +65,7 @@ CREATE TABLE oauth_intents (
   verifier TEXT NOT NULL,
   expires_at INTEGER NOT NULL
 ) STRICT;
+CREATE INDEX oauth_intents_by_session ON oauth_intents (session_hash);
 CREATE INDEX oauth_intents_expiry ON oauth_intents (expires_at);
 
 CREATE TABLE identity_grant_bindings (

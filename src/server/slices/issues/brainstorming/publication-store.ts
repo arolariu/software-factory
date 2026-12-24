@@ -27,6 +27,8 @@ export function createPublicationStore(db: SQLite.Database, now: () => number, n
   const startPublication = db.prepare<[string], PublicationIntent>(`UPDATE issue_brainstorm_publications SET state='in_flight'
     WHERE board_id=? AND state='reserved'
     RETURNING board_id AS id,effect_id AS effectId,version,created_at AS createdAt,state`);
+  const suspectStarted = db.prepare("UPDATE issue_brainstorm_publications SET state='uncertain' WHERE state='in_flight'");
+  const failUnstarted = db.prepare("UPDATE issue_brainstorm_publications SET state='failed' WHERE state='reserved'");
   const markBoardsUncertain = db.prepare(`UPDATE issue_brainstorms SET state='uncertain',problem='ISSUE_UPDATE_UNCERTAIN',
     updated_at=?,sequence=sequence+1 WHERE state='publishing' AND id IN
     (SELECT board_id FROM issue_brainstorm_publications WHERE state='uncertain')`);
@@ -69,8 +71,8 @@ export function createPublicationStore(db: SQLite.Database, now: () => number, n
       notify(intent.id);
     },
     recover() {
-      db.exec(`UPDATE issue_brainstorm_publications SET state='uncertain' WHERE state='in_flight';
-        UPDATE issue_brainstorm_publications SET state='failed' WHERE state='reserved'`);
+      suspectStarted.run();
+      failUnstarted.run();
       markBoardsUncertain.run(now());
       releaseBoards.run(now());
     },
