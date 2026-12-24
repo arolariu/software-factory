@@ -109,7 +109,7 @@ if its session and the window's cookie live equally long.
 | `src-tauri/app/src/main.rs` | Plugins, setup and the run loop only |
 | `…/issue.rs`, `server.rs`, `start_screen.rs` | Start-up problems, restarts, the start screen |
 | `…/adapter.rs`, `proxy.rs`, `actions.rs`, `native.rs` | Data folder and proxy, approved actions, what the proxy may ask for |
-| `…/window.rs`, `page.rs` | The window, and messages to the page |
+| `…/window.rs`, `reach.rs`, `page.rs` | The window, where it may be, and messages to the page |
 | `…/settings.rs`, `status.rs`, `tray.rs`, `badge.rs`, `notify.rs` | The settings file, and what's waiting and how it's shown |
 | `…/quit.rs`, `awake.rs`, `login.rs`, `saved.rs`, `menu.rs` | One behavior each |
 | `src/server/slices/runs/desktop-reads.ts`, `slices/jobs/desktop-reads.ts` | A small read in each slice |
@@ -388,7 +388,7 @@ minutes.
   - Register `tauri-plugin-window-state` with `SIZE | POSITION | MAXIMIZED | FULLSCREEN`. Leave out
     `VISIBLE`, or a window closed to the tray stays hidden at the next start.
   - On the window builder, add `.disable_drag_drop_handler()` so dropped files reach the page, and
-    `.on_document_title_changed` to set `window_title(&title, 0)`. Task 17 supplies the count.
+    `.on_document_title_changed` to set `window_title(&title, 0)`. Task 17b supplies the count.
 
 - [ ] **Step 4: Run the tests and try it**
 
@@ -1477,15 +1477,100 @@ Three small reads that only touch the database, because they run every five seco
 
   Commit: `feat(desktop): read the server's status in the app`
 
-### Task 17: Tray, badge and title
+### Task 17a: Show the window on any page
+
+**Files:**
+- Create: `src-tauri/app/src/reach.rs`
+- Modify: `src-tauri/app/src/{main,window,start_screen}.rs`
+- Test: tests in the three files that hold the code
+
+**Interfaces:**
+- Consumes: `open`, `send`, `bring_forward`, `StartScreen` (Tasks 4, 7 and 10), `ServerEvent` (Task 9)
+- Produces:
+
+  ```rust
+  /// Shows the window, on `href` if there is one. Creates it if it doesn't exist. Calling it twice at once
+  /// makes one window. Any thread can call it, because it never waits.
+  pub fn show<R: Runtime>(app: &AppHandle<R>, href: Option<PortalPath>);
+  ```
+
+- [ ] **Step 1: Give `keep_in_reach` a file of its own**
+
+  `window.rs` has 930 lines. Move `keep_in_reach` with its helpers and tests to `reach.rs` and change nothing else.
+
+  Commit: `refactor(desktop): move what keeps the window in reach`
+
+- [ ] **Step 2: Write the failing tests**
+
+  ```rust
+  #[test]
+  fn a_try_that_was_overtaken_changes_nothing() {
+      let start = StartScreen::default();
+      start.window_opens(true);
+      let first = start.leave().unwrap();
+      start.page_started(true); // F5
+      let second = start.leave().unwrap();
+      assert!(!start.is_current(first));
+      assert!(!start.wait_until_left(first, Duration::ZERO));
+      start.stay(first);
+      assert!(start.is_current(second));
+      assert!(start.leave().is_none());
+      start.portal_started();
+      assert!(start.wait_until_left(second, LONG));
+  }
+  #[test]
+  fn a_slow_portal_gets_more_time_with_each_try() {
+      assert_eq!([1, 2, 3].map(patience), [10, 20, 40].map(Duration::from_secs));
+  }
+  ```
+
+  And one test for each of these:
+  - Without a window and with a server that's ready, `show` with `/runs/3f` makes one that goes straight to that address.
+  - A window that's still on the start screen goes to `/runs/3f` too, once the server is ready.
+  - Once the portal is in the window, the address arrives as an `open` event, and the page isn't loaded again.
+  - Two calls at once make one window, and both addresses count: the window ends on the later one.
+  - After giving up, a window without the portal in it shows the problem on the start screen. Once the server is ready
+    again, the problem is gone.
+  - A try that was overtaken before it navigates doesn't navigate.
+
+- [ ] **Step 3: Implement**
+
+  - Number each try. It waits only for its own number, and navigates only while that number is current. Then two
+    threads can't cut each other off, and the portal never loads twice. Double the wait after each try and log a warning,
+    or a slow portal would never arrive.
+  - When `on_navigation` lets the start screen load, tell `StartScreen` that this page has started: WebKit can report that
+    start with the portal's address.
+  - Until the portal is in the window, `show` remembers the address, and the way to the portal leads there. An event could
+    get lost: the "starting again" page has the portal's address, but nothing in it reads events. The window's first address
+    is used once. Afterwards `show` sends `open`.
+  - A second launch calls `show(app, None)`. Task 22 can start the app without a window, and starting it again is the
+    obvious way to open it. On Linux the mock runtime panics in `gtk_window()`, so no test may call `bring_forward` with
+    a mock window there.
+  - Create the window on a thread of its own, because creating one inside a Windows event handler deadlocks. Only one
+    thread at a time may create it, and it holds that right only until the window exists, not until the portal is in it.
+  - That second launch can arrive before the first window exists, on Linux even on another thread. It must not make a
+    second window, and the main thread must never wait for that right: the first window is made there, during the setup,
+    and a thread that makes one waits for the main thread.
+  - If the app gives up on the server and the portal is in the window, ask as today. Otherwise the start screen says what's
+    wrong, with its own three buttons, instead of a question over a screen that says "Starting". That covers a window that
+    opens later too. The problem is over once the server is ready or the owner tries again.
+
+- [ ] **Step 4: Run and commit**
+
+  Run: `rust -p factory-desktop-app`. Expected: PASS.
+
+  Commit: `feat(desktop): show the window on any page of the portal`
+
+### Task 17b: Tray, badge and title
 
 **Files:**
 - Create: `src-tauri/app/src/{status,tray,badge}.rs`, `src-tauri/app/icons/tray-template.png`
-- Modify: `src-tauri/app/src/{main,window}.rs`, both `Cargo.toml` files, `Cargo.lock`, `docs/operations.md`
+- Modify: `src-tauri/app/src/{main,window}.rs`, `src-tauri/Cargo.toml`, `Cargo.lock`, `docs/operations.md`,
+  `docs/adr/0038-the-server-drives-the-desktop-app.md`
 - Test: tests in `status.rs` and `badge.rs`
 
 **Interfaces:**
-- Consumes: `Status`, `PortalPath` (Task 6), `ServerEvent` (Tasks 9 and 16), `window::{open, send, window_title}`
+- Consumes: `Status`, `PortalPath` (Task 6), `ServerEvent` (Tasks 9 and 16), `window_title`, `show` (Task 17a)
 - Produces:
 
   ```rust
@@ -1494,6 +1579,8 @@ Three small reads that only touch the database, because they run every five seco
   pub struct TrayView {
       pub heading: &'static str,
       pub items: Vec<TrayItem>, pub more: Vec<TrayItem>, pub more_label: Option<String>,
+      /// Where **See all** leads, if more wait than the submenu shows.
+      pub see_all: Option<PortalPath>,
       pub progress: Option<String>, pub tooltip: String, pub waiting: u32, pub decision: bool,
   }
   pub fn tray_view(phase: Phase, status: Option<&Status>) -> TrayView;
@@ -1501,13 +1588,11 @@ Three small reads that only touch the database, because they run every five seco
       pub fn set_phase(&self, phase: Phase);
       pub fn set_status(&self, status: Status);
       pub fn view(&self) -> TrayView;
-      pub fn local_sessions(&self) -> u32;    // 0 unless the server is running: sessions end with it
   }
-  /// Shows the window on `href`. Creates it if it doesn't exist. Calling it twice at once makes one window.
-  pub fn show<R: Runtime>(app: &AppHandle<R>, href: Option<PortalPath>);
   pub fn badge_rgba(count: u32, decision: bool) -> (Vec<u8>, u32, u32);
-  pub fn tray_is_available() -> bool;
   ```
+
+  Nothing else yet: `clippy` refuses what nobody uses. Task 20 adds `tray_is_available`, and Task 21 `local_sessions`.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -1519,12 +1604,23 @@ Three small reads that only touch the database, because they run every five seco
       assert_eq!(view.items[0].text, "Plan approval: Fix login timeout");
       assert_eq!((view.items.len(), view.more.len()), (5, 4));
       assert_eq!(view.more_label.as_deref(), Some("4 more"));
+      assert!(view.see_all.is_none());
       assert_eq!(view.progress.as_deref(), Some("1 run in progress"));
       assert_eq!(view.tooltip, "Software Factory: 9 things need you");
   }
   #[test]
+  fn the_submenu_leads_on_when_more_wait_than_it_shows() {
+      // 20 in the list, 25 in all.
+      let view = tray_view(Phase::Running, Some(&many_waiting(20, 25)));
+      assert_eq!((view.items.len(), view.more.len()), (5, 15));
+      assert_eq!(view.more_label.as_deref(), Some("20 more"));
+      assert_eq!(view.see_all.unwrap().as_str(), "/overview");
+      assert_eq!(view.waiting, 25);
+  }
+  #[test]
   fn says_why_there_is_nothing_to_list() {
       assert_eq!(tray_view(Phase::Starting, None).heading, "Starting");
+      assert_eq!(tray_view(Phase::Running, None).heading, "Starting"); // The first status is on its way.
       assert_eq!(tray_view(Phase::Restarting, Some(&nine_waiting())).heading, "Restarting");
       assert_eq!(tray_view(Phase::Stopped, None).heading, "Stopped working");
       assert_eq!(tray_view(Phase::Running, Some(&signed_out())).heading, "Sign in to see what's waiting");
@@ -1544,38 +1640,34 @@ Three small reads that only touch the database, because they run every five seco
   }
   ```
 
+  Also: another status before the server restarts leaves nothing behind afterwards, and one waiting item gives the tooltip
+  "Software Factory: 1 thing needs you".
+
 - [ ] **Step 2: Run them**
 
   Run: `rust -p factory-desktop-app -- status:: badge::`. Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-  - Add the `tray-icon` and `image-png` features to `tauri`. Menu, top to bottom: heading, items, the submenu,
-    progress, a line, **Open Software Factory**, **Settings**, **Quit**. An item's menu ID is `open:<href>`. With
-    more than 20 waiting, end the submenu with **See all**, which opens the first item's `list_href`.
+  - Add the `tray-icon` feature to `tauri`. `tauri::include_image!` reads the icons at build time, so `image-png` isn't
+    needed. Menu, top to bottom: heading, items, the submenu, progress, a line, **Open Software Factory**, **Settings**,
+    **Quit**. An item's menu ID is `open:<href>`. **See all** opens the first item's `list_href`.
   - A left click opens the window on Windows, and opens the menu on macOS and Linux.
-  - From now on a second launch calls `show(app, None)`. Task 22 can start the app without a window, and starting it again
-    is the obvious way to open it. On Linux the mock runtime panics in `gtk_window()`, so no test may call
-    `bring_forward` with a mock window there.
   - The title, badge and tray all use `view.waiting`. The badge is `set_overlay_icon` on Windows and
     `set_badge_count` elsewhere. The count goes in the tooltip on Windows and beside the icon on macOS and Linux.
+  - Windows drops the badge together with the taskbar button, so set it again whenever the window is created or shown.
   - Badge colors: decisions `#ffc061` with `#242949` digits, actions `#535b76` with white. Draw digits from a small
     bitmap font in the file. The tray icon gets a dot in the same color with a white ring whenever something waits.
-    macOS uses the one-color template icon.
-  - Change the tray and create windows only on the right thread: menus on the main thread, and a new window from a
-    thread of its own, because creating one inside a Windows event handler deadlocks.
-  - When `show` creates the window, load `href` directly instead of sending an event: one sent while the "starting
-    again" page shows is lost. If the server has given up, ask Task 9's question again (`ask_what_next`) once the window
-    is open, or the start screen would say "Starting" forever.
-  - After **Try again** nothing is reported until the server is ready or fails, so set the phase to restarting there.
-  - `window.rs` has 930 lines. Move `keep_in_reach` with its helpers and tests to a file of its own, `reach.rs`, first.
-  - Finish how the window gets to the portal (Task 10's `leave`). Number each try: it waits only for its own number, and
-    navigates only while that number is current. Then two threads can't cut each other off, and the portal never loads
-    twice. Double the wait after each try (10, 20, 40 seconds) and log a warning, or a slow portal would never arrive. When
-    `on_navigation` lets the start screen load, tell it that its page has started: WebKit can report that start with the
-    portal's address.
-  - `tray_is_available` asks D-Bus on Linux whether `org.kde.StatusNotifierWatcher` has an owner. It's true elsewhere.
-
+    macOS uses a one-color template icon without the dot. Draw it from `icons/icon.svg`.
+  - A status comes every minute even if nothing changed, and a new menu closes the one the owner is reading. So change
+    the menu, the icon, the badge and the title only when the view changed.
+  - `set_phase` with anything but `Running` drops the status. After **Try again** nothing is reported until the server is
+    ready or fails, so set the phase to starting there.
+  - Menus change on the main thread. `follow_server` may only queue that, never wait for it.
+  - The app must run without a tray. On Linux the tray's library is loaded at run time, and its crate panics if there's
+    none: catch that, log it, and go on. Keep whether there's a tray, because Task 20 asks.
+  - GTK takes `_` in a menu for a shortcut, so `fix_login` can lose its underscore. Check what the menu crate does on
+    Linux, and double it there if needed.
   - `TrayItem` and `TrayView` hold titles, so write their `Debug` by hand like in `protocol/src/debug.rs`.
 
 - [ ] **Step 4: Check the Linux package carries its tray library**
@@ -1589,7 +1681,6 @@ Three small reads that only touch the database, because they run every five seco
   Run: `rust -p factory-desktop-app`. Expected: PASS.
 
   Commit: `feat(desktop): show what's waiting in the tray, badge and title`
-
 ### Task 18: Notifications
 
 **Files:**
@@ -1598,7 +1689,7 @@ Three small reads that only touch the database, because they run every five seco
 - Test: `notify.rs` tests
 
 **Interfaces:**
-- Consumes: `Status`, `Ended` (Task 6), `Settings` (Task 12), `show` (Task 17)
+- Consumes: `Status`, `Ended` (Task 6), `Settings` (Task 12), `show` (Task 17a)
 - Produces:
 
   ```rust
@@ -1685,6 +1776,7 @@ Three small reads that only touch the database, because they run every five seco
     total didn't grow, nothing is new.
   - One new item uses its own label and address. Several become a summary, which opens the `list_href` of a run if one
     is among them, else of the first item.
+  - An ending can arrive before the first status of a start, if the app was busy.
   - A click calls `show(app, Some(href))`.
   - `Notice` holds a title, so write its `Debug` by hand. Show a notification from a thread of its own: on Linux it waits
     for D-Bus, and on the keeper's thread that would hold up a restart.
@@ -1738,14 +1830,17 @@ Click a notification late. Sign out: the tray says so and no title is left in it
 ### Task 20: Keep running when the window closes
 
 **Files:**
-- Modify: `src-tauri/app/src/{main,window}.rs`, `docs/operations.md`, `PRODUCT.md` (line 13)
+- Modify: `src-tauri/app/src/{main,window,tray}.rs`, both `Cargo.toml` files, `Cargo.lock`, `docs/operations.md`,
+  `PRODUCT.md` (line 13)
 - Test: `window.rs` tests
 
 **Interfaces:**
-- Consumes: `tray_is_available`, `show` (Task 17), `show_notice` (Task 18), `SettingsStore` (Task 12)
+- Consumes: `show` (Task 17a), the tray (Task 17b), `show_notice` (Task 18), `SettingsStore` (Task 12)
 - Produces:
 
   ```rust
+  /// Whether there's a tray to come back from.
+  pub fn tray_is_available<R: Runtime>(app: &AppHandle<R>) -> bool;
   pub enum OnClose { Hide, Minimize }
   pub fn on_close(tray: bool) -> OnClose;
   /// What the first close says. None on macOS, and once it has been said.
@@ -1773,6 +1868,9 @@ Click a notification late. Sign out: the tray says so and no title is left in it
 
   - `CloseRequested` calls `api.prevent_close()`, hides or minimizes, and records `close_notice_shown`. It no
     longer stops the server. `SettingsStore::change` waits for the disk, so call it on a thread of its own here.
+  - `tray_is_available` is false if the tray couldn't be created. On Linux it also asks D-Bus, with `zbus`, whether
+    `org.kde.StatusNotifierWatcher` has an owner. That can take a while, so call `prevent_close` first, ask on a thread
+    of its own, and then hide or minimize.
   - `RunEvent::ExitRequested { code: None, .. }` means the last window went away, so prevent it. A `Some` code is
     our own exit. `RunEvent::Exit` still stops the server, which covers shutting down the computer.
   - On macOS, `RunEvent::Reopen { has_visible_windows: false, .. }` calls `show(app, None)`.
@@ -1790,10 +1888,11 @@ Click a notification late. Sign out: the tray says so and no title is left in it
 - Test: `quit.rs` tests, `src/web/shell/desktop.test.ts`
 
 **Interfaces:**
-- Consumes: `Answer`, `read` (Task 6), `StatusBoard::local_sessions` (Task 17), `__factoryDesktop.drafts` (Task 7)
+- Consumes: `Answer`, `read` (Task 6), `StatusBoard` (Task 17b), `__factoryDesktop.drafts` (Task 7)
 - Produces:
 
   ```rust
+  impl StatusBoard { pub fn local_sessions(&self) -> u32; }    // 0 unless the server is running: sessions end with it
   pub enum Unsaved { No, Yes, Unknown }
   /// None when quitting interrupts nothing.
   pub fn quit_question(local_sessions: u32, unsaved: Unsaved) -> Option<String>;
@@ -1863,7 +1962,7 @@ Click a notification late. Sign out: the tray says so and no title is left in it
 - Test: tests in both files
 
 **Interfaces:**
-- Consumes: `Settings` (Task 12), `StatusBoard` (Task 17), `Notifier::new` (Task 18)
+- Consumes: `Settings` (Task 12), `StatusBoard::local_sessions` (Task 21), `Notifier::new` (Task 18)
 - Produces:
 
   ```rust
