@@ -1466,8 +1466,8 @@ Three small reads that only touch the database, because they run every five seco
   - "Invalid desktop readiness" already maps to "The Software Factory installation is incomplete". A
     pipe that ends before the first `status` is `EndedBeforeReady`, like any other end during a start (Task 9), and not
     a broken installation. Test that too.
-  - The watching thread only parses and passes messages on. It must never wait for the window: Node writes to
-    pipes synchronously on macOS and Linux, so a full pipe would freeze the server.
+  - The watching thread only parses and passes messages on. It must never wait for the window: on Windows a full pipe
+    freezes the whole server (measured: 38 seconds), and on the others the status goes stale.
   - Log an unknown type once per start, escaped and cut to 64 characters, because it's the sender's own text. Log each
     skipped line with its reason, not its text.
 
