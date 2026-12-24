@@ -207,7 +207,7 @@ describe('access', () => {
     });
     expect(reply.statusCode).toBe(401);
     expect(reply.json()).toMatchObject({ code: 'AUTH_REQUIRED' });
-    expect(reply.headers).toMatchObject({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    expect(reply.headers['cache-control']).toBe('no-store');
     expect(handler).not.toHaveBeenCalled();
   });
 

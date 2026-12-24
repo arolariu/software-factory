@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { buildApp } from './app.js';
+import { contentSecurityPolicy } from './http/security-headers.js';
 import { createSseSessionRegistry } from './http/sse-registry.js';
 import { migrate } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
@@ -287,6 +288,30 @@ describe('Fastify foundation', () => {
     expect(version.headers['cache-control']).toContain('no-cache');
     expect(version.headers['cache-control']).not.toContain('immutable');
     expect((await server.inject('/api/build')).json()).toEqual(build);
+  });
+
+  it('sends the security headers with every reply, and the page policy only with the page', async () => {
+    const headers = {
+      'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-opener-policy': 'same-origin',
+    };
+    const server = await makeApp();
+    for (const [url, status] of [
+      ['/api/build', 200], ['/api/me', 401], ['/api/missing', 404], ['/missing.css', 404], ['/healthz', 503],
+      ['/assets/version.json', 200], ['/%zz', 400],
+    ] as const) {
+      const reply = await server.inject(url);
+      expect(reply.statusCode, url).toBe(status);
+      expect(reply.headers, url).toMatchObject(headers);
+      expect(reply.headers, url).not.toHaveProperty('content-security-policy');
+    }
+
+    // The page's script changes with every build, so its policy has to follow without a restart.
+    for (const script of ['one()', 'two()']) {
+      writeFileSync(join(directory, 'index.html'), `<script>${script}</script>`);
+      const page = await server.inject({ url: '/runs', headers: { accept: 'text/html' } });
+      expect(page.body).toContain(script);
+      expect(page.headers).toMatchObject({ ...headers, 'content-security-policy': contentSecurityPolicy(page.body) });
+    }
   });
 
   it('refuses to serve if the portal entry is not a file', async () => {

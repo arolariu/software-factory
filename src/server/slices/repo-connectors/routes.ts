@@ -29,7 +29,7 @@ export function registerLocalGitRoutes(app: FastifyInstance, options: {
     assertOwner(requester);
     const { repo, commit, blob, file } = req.params;
     const { bytes, mime } = await localGit.image(requester, repo, commit, blob, file);
-    return reply.type(mime).header('X-Content-Type-Options', 'nosniff').header('Cross-Origin-Resource-Policy', 'same-origin').send(bytes);
+    return reply.type(mime).header('Cross-Origin-Resource-Policy', 'same-origin').send(bytes);
   });
   route('GET', '/api/connectors/local/selections', { access: 'owner' }, async (_req, reply, { requester }) => {
     assertOwner(requester);

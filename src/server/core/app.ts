@@ -1,4 +1,4 @@
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import type SQLite from 'better-sqlite3';
@@ -10,6 +10,7 @@ import type { ManagementRoutes, PortalOptions } from './composition/types.js';
 import { requireRouteAccess, routeAccess } from './http/access.js';
 import { isApiPath, isPageNavigation } from './http/navigation.js';
 import { ApiFailure, sendProblem } from './http/problems.js';
+import { contentSecurityPolicy, setSecurityHeaders } from './http/security-headers.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from './http/sse-registry.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
 import { recordSafeFailure } from './telemetry/errors.js';
@@ -41,7 +42,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const sseRegistry = options.sseRegistry ?? createSseSessionRegistry();
   const staticRoot = resolve(options.staticRoot);
   const assetsRoot = join(staticRoot, 'assets');
-  if (!statSync(join(staticRoot, 'index.html')).isFile() || !statSync(assetsRoot).isDirectory()) {
+  const page = join(staticRoot, 'index.html');
+  if (!statSync(page).isFile() || !statSync(assetsRoot).isDirectory()) {
     throw new Error('The compiled portal assets are missing.');
   }
   const app = Fastify({
@@ -49,8 +51,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     logController: new LogController({ disableRequestLogging: true }),
     requestIdHeader: false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-    frameworkErrors: sendProblem,
+    // A malformed address gets here without passing the hooks.
+    frameworkErrors(error, request, reply) {
+      setSecurityHeaders(reply);
+      return sendProblem(error, request, reply);
+    },
   });
+  app.addHook('onRequest', async (_request, reply) => setSecurityHeaders(reply));
   requireRouteAccess(app);
   app.setErrorHandler((error, request, reply) => {
     const status =
@@ -135,6 +142,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     if (isPageNavigation(request)) {
       return reply
         .header('Cache-Control', 'no-cache')
+        .header('Content-Security-Policy', contentSecurityPolicy(readFileSync(page, 'utf8')))
         .sendFile('index.html', staticRoot, { cacheControl: false });
     }
     if (isApiPath(request.url)) return sendProblem(new ApiFailure('NOT_FOUND'), request, reply);

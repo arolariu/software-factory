@@ -43,8 +43,8 @@ export function routeAccess(access: RouteAccess, method: RouteMethod, guards?: H
   return {
     config: { access },
     async onRequest(request, reply) {
-      // A refused request never gets to the handler, so its reply needs these from here.
-      reply.header('Cache-Control', NO_STORE_CACHE_CONTROL).header('X-Content-Type-Options', 'nosniff');
+      // A refused request never gets to the handler, so its reply needs this from here.
+      reply.header('Cache-Control', NO_STORE_CACHE_CONTROL);
       if (access === 'public') return;
       const isRead = method === 'GET';
       callers.set(request, access === 'owner'
