@@ -228,9 +228,8 @@ export async function startServer(options: StartupOptions) {
   return withSpan('server.startup', {}, async () => {
     try {
       const build = readAssets(artifactDir);
-      const opened = openDatabase(join(dataDir, 'factory.sqlite'));
+      const opened = openDatabase(join(dataDir, 'factory.sqlite'), 'factory', { inspect: (file) => { assertUpgradable(file); } });
       db = opened;
-      assertUpgradable(db);
       const currentVersion = db.pragma('user_version', { simple: true }) as number;
       if (currentVersion > 0 && currentVersion < SCHEMA_VERSION) {
         await withSpan('db.pre_migration_backup', {

@@ -1,5 +1,4 @@
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import ts from 'typescript';
 
@@ -44,19 +43,27 @@ function ownerOf(node: ts.Node): string {
   return owner;
 }
 
-/** Finds every `.prepare(…)` and `.exec(…)` on a database in the server's own code. Tests, fixtures, fakes and proofs don't count. */
-export function findStatementCalls(): (CallSite & { owner: string })[] {
-  const files = readdirSync(serverDirectory, { recursive: true, encoding: 'utf8' })
-    .map((file) => file.replaceAll('\\', '/'))
-    .filter((file) => file.endsWith('.ts') && !/\.test(-helper)?\.ts$|\/proofs\/|\/fixtures\.ts$|\/fake-ports\.ts$/.test(file));
-  return files.flatMap((file) => {
-    const text = readFileSync(join(serverDirectory, file), 'utf8');
-    if (!/\.(?:prepare|exec)\b/.test(text)) return [];
-    const source = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true);
+/**
+ * Finds every `.prepare(…)` and `.exec(…)` on a database, whatever the variable is called. By default it searches the
+ * server's own code, without tests, fixtures, fakes and proofs.
+ */
+export function findStatementCalls(files?: readonly string[]): (CallSite & { owner: string })[] {
+  const config = ts.getParsedCommandLineOfConfigFile(join(serverDirectory, '../../tsconfig.server.json'), {}, {
+    ...ts.sys, onUnRecoverableConfigFileDiagnostic({ messageText }) { throw new Error(ts.flattenDiagnosticMessageText(messageText, ' ')); },
+  })!;
+  const searched = files ?? config.fileNames.filter((file) =>
+    file.includes('/src/server/') && !/\.test(-helper)?\.ts$|\/proofs\/|\/fixtures\.ts$|\/fake-ports\.ts$/.test(file));
+  const program = ts.createProgram(searched, config.options);
+  const checker = program.getTypeChecker();
+  const isDatabaseCall = (name: ts.Node) => checker.getSymbolAtLocation(name)?.declarations
+    ?.some((declaration) => declaration.getSourceFile().fileName.includes('/better-sqlite3/')) ?? false;
+  return searched.flatMap((path) => {
+    const source = program.getSourceFile(path)!;
+    const file = relative(serverDirectory, path).replaceAll('\\', '/');
     const calls: (CallSite & { owner: string })[] = [];
     const visit = (node: ts.Node): void => {
       if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression) && /^(?:prepare|exec)$/.test(node.expression.name.text)
-        && /\bdb$/.test(node.expression.expression.getText())) {
+        && isDatabaseCall(node.expression.name)) {
         const { line } = source.getLineAndCharacterOfPosition(node.expression.name.getStart());
         calls.push({ file, line: line + 1, owner: ownerOf(node) });
       }
@@ -66,6 +73,7 @@ export function findStatementCalls(): (CallSite & { owner: string })[] {
     return calls;
   });
 }
+
 /** A whole read of a large table, or an index without a statement, that is accepted for a stated reason. */
 export type StatementException = { reason: string } & ({ sql: string } | { index: string });
 
@@ -127,7 +135,8 @@ export function checkStatements(
       const index = /USING (?:COVERING )?INDEX (\w+)/.exec(step)?.[1];
       if (index) usedIndexes.add(index);
       const scanned = /^SCAN (\w+)/.exec(step)?.[1];
-      if (scanned === undefined || (index && /\b(?:WHERE|LIMIT)\b/i.test(sql))) continue;
+      // Without a WHERE, a LIMIT ends the read early. With one, the read can still visit every row.
+      if (scanned === undefined || (index && /\bLIMIT\b/i.test(sql) && !/\bWHERE\b/i.test(sql))) continue;
       const table = largeTables.find((name) => name === scanned
         || new RegExp(`\\b${name} (?:AS )?${scanned}\\b`, 'i').test(sql));
       if (table && !isAccepted(sql)) problems.push(`${table}: this statement reads the whole table. ${sql}`);
@@ -137,32 +146,21 @@ export function checkStatements(
   const tables = db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name").pluck().all();
   const references = foreignKeys(db, tables);
   const deleted = deletedTables(references, distinct.flatMap((sql) => /\bDELETE FROM (\w+)/i.exec(sql)?.[1] ?? []));
-  const indexes = tables.flatMap((table) => db.prepare<[string], { name: string; unique: number; origin: string }>(
-    'SELECT name, "unique", origin FROM pragma_index_list(?)',
-  ).all(table).map((index) => ({
-    ...index, table,
-    columns: db.prepare<[string], string | null>('SELECT name FROM pragma_index_info(?) ORDER BY seqno').pluck().all(index.name),
-  })));
-  // One matching column is enough to avoid reading the whole table.
-  const supports = (index: { columns: (string | null)[] }, columns: readonly string[]) => columns.includes(index.columns[0]!);
-  const checkedOnDelete = references.filter(({ parent }) => deleted.has(parent));
-
-  for (const { name, unique, table, ...index } of indexes) {
-    if (unique === 1 || usedIndexes.has(name) || isAccepted(name)) continue;
-    if (checkedOnDelete.some((key) => key.child === table && supports(index, key.columns))) continue;
-    problems.push(`${name}: no statement uses this index.`);
-  }
-  for (const { child, parent, columns } of checkedOnDelete) {
-    const keys = [...indexes.filter(({ table }) => table === child), { columns: primaryKey(db, child) }];
-    if (!keys.some((index) => supports(index, columns))) {
+  for (const { child, parent, columns } of references.filter((key) => deleted.has(key.parent))) {
+    // SQLite looks for the children of a deleted row with this query.
+    const [step] = planOf(db, `SELECT 1 FROM ${child} WHERE ${columns.map((column) => `"${column}" = ?`).join(' AND ')}`);
+    const index = /USING (?:COVERING )?INDEX (\w+)/.exec(step!)?.[1];
+    if (step!.startsWith('SEARCH')) {
+      if (index) usedIndexes.add(index);
+    } else {
       problems.push(`${child}(${columns.join(', ')}): deleting from ${parent} reads this whole table. Add an index.`);
     }
   }
+  const indexes = tables.flatMap((table) =>
+    db.prepare<[string], string>('SELECT name FROM pragma_index_list(?) WHERE "unique" = 0').pluck().all(table));
+  for (const name of indexes) {
+    if (!usedIndexes.has(name) && !isAccepted(name)) problems.push(`${name}: no statement uses this index.`);
+  }
   for (const [subject, needed] of accepted) if (!needed) problems.push(`This exception is not needed: ${subject}`);
   return problems;
-}
-
-/** Primary key columns. A table WITHOUT ROWID or with an INTEGER key lists no index for them. */
-function primaryKey(db: SQLite.Database, table: string): string[] {
-  return db.prepare<[string], string>('SELECT name FROM pragma_table_info(?) WHERE pk > 0 ORDER BY pk').pluck().all(table);
 }

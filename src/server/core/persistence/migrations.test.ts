@@ -169,6 +169,32 @@ describe('v57', () => {
     expect(db.prepare('SELECT id FROM mcp_tool_listings ORDER BY seq').pluck().all()).toEqual(['listing-c', 'listing-b']);
   });
 
+  // Each listing is [id, source, listed version, accepted]. The server's address changed in version 2.
+  it.each([
+    ['an accepted listing that an accepted runner listing replaced', [['a', 'listed', 2, 1], ['r', 'runner', 2, 1]], []],
+    ['a proposal that any later runner listing replaced', [['a', 'listed', 2, 1], ['b', 'listed', 2, 0], ['r', 'runner', 2, 0]], ['a']],
+    ['nothing accepted before a runner proposal', [['a', 'listed', 2, 1], ['r', 'runner', 2, 0]], ['a']],
+    ['nothing listed after the runner', [['r', 'runner', 2, 1], ['a', 'listed', 2, 1], ['b', 'listed', 2, 0]], ['a', 'b']],
+    ['nothing from an earlier address', [['a', 'listed', 1, 1], ['r', 'runner', 1, 1]], ['a']],
+  ] as const)('drops runner listings, and %s', (_, listings, kept) => {
+    const db = openV56TestDb();
+    db.exec(`DROP TRIGGER mcp_tool_listings_current_insert; DELETE FROM mcp_tool_listings;
+      INSERT INTO mcp_servers (id, name, origin, created_at) VALUES ('moved', 'moved', 'owner', 1)`);
+    const version = db.prepare(`INSERT INTO mcp_server_versions (server_id, version, transport, settings_json, timeout_ms, target,
+      declared_tools_json, author, created_at) VALUES ('moved', ?, 'http', '{}', 1000, ?, '[]', 'owner', 1)`);
+    version.run(1, 'https://old.example');
+    version.run(2, 'https://new.example');
+    const listing = db.prepare(`INSERT INTO mcp_tool_listings (id, server_id, listed_version, target, source, tools_json, listed_at, accepted_at)
+      VALUES (?, 'moved', ?, ?, ?, '[]', 1, ?)`);
+    for (const [id, source, listed, accepted] of listings) {
+      listing.run(id, listed, listed === 1 ? 'https://old.example' : 'https://new.example', source, accepted || null);
+    }
+    db.exec(`CREATE TRIGGER mcp_tool_listings_current_insert BEFORE INSERT ON mcp_tool_listings
+      WHEN NEW.source <> 'listed' BEGIN SELECT RAISE(ABORT, 'historical tool listings are read-only'); END`);
+    migrate(db);
+    expect(db.prepare('SELECT id FROM mcp_tool_listings ORDER BY seq').pluck().all()).toEqual(kept);
+  });
+
   it('stops at a value of the wrong type and names only the table', () => {
     const db = openV56TestDb();
     db.exec("INSERT INTO management_audit (actor, action, occurred_at) VALUES ('a', 'b', 'private text')");

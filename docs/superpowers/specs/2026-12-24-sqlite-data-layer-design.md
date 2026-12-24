@@ -58,7 +58,7 @@ makes the factory publish every run again, or if SQLite features are added that 
   else. Two operator commands, `setup-code` and `register-local-repo`, can also write briefly while
   it runs, so upkeep must expect a busy database and try again later.
 - Each table has one owning slice ([ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)).
-  The [architecture rules](2026-12-24-architecture-rules-design.md) will list each slice's
+  The architecture rules list each slice's
   tables in its `fence.json`. This design adds no second ownership check.
 - External writes are reserved, performed and then confirmed. A reservation must be on disk before
   the request leaves.

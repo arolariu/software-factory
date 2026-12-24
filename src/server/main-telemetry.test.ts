@@ -114,6 +114,18 @@ it.each([
   }
 });
 
+it('leaves every byte of a database that is too old, also when it is not in WAL mode', async () => {
+  const path = join(dataDir, 'factory.sqlite');
+  prepareUpgradeFailure(path, 'too-old');
+  const old = openDatabase(path);
+  old.pragma('journal_mode = DELETE');
+  old.close();
+  const before = readFileSync(path);
+  await expect(startServer({ dataDir, artifactDir, port: 0, loopback: true })).rejects.toThrow('too old');
+  expect(readFileSync(path).equals(before)).toBe(true);
+  expect(existsSync(`${path}-wal`)).toBe(false);
+});
+
 it('assigns distinct bounded startup failure codes and writes stderr even when OTEL_SDK_DISABLED=true', async () => {
   expect(classifyStartupFailureCode(new StartupAssetsError('missing'))).toBe('STARTUP_ASSETS_INVALID');
   expect(classifyStartupFailureCode(new InstanceLockError('locked'))).toBe('INSTANCE_LOCKED');

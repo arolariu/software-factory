@@ -1,6 +1,9 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterAll, expect, it } from 'vitest';
-import { checkStatements, type StatementException } from './statements.test-helper.js';
+import { checkStatements, findStatementCalls, type StatementException } from './statements.test-helper.js';
 
 const db = new SQLite(':memory:');
 db.exec(`
@@ -34,6 +37,8 @@ it('rejects reading all of a large table, also through an alias', () => {
   ]);
   expect(check('SELECT count(*) FROM run_activity_events')).toHaveLength(1);
   expect(check('SELECT level FROM run_activity_events ORDER BY level LIMIT 1')).toEqual([]);
+  expect(check('SELECT level FROM run_activity_events WHERE level + 0 = ?')).toHaveLength(1);
+  expect(check('SELECT level FROM run_activity_events WHERE title = ? ORDER BY level LIMIT 1')).toHaveLength(1);
 });
 
 it('accepts a whole read with a reason, and rejects a reason that is no longer needed', () => {
@@ -51,7 +56,37 @@ it('asks for an index when deleting a parent would read all of its children', ()
   expect(check('DELETE FROM users WHERE id = ?')).toEqual([
     'sessions(user_id): deleting from users reads this whole table. Add an index.',
   ]);
-  db.exec('CREATE INDEX sessions_by_user ON sessions(user_id)');
-  expect(check('DELETE FROM users WHERE id = ?')).toEqual([]);
-  db.exec('DROP INDEX sessions_by_user');
+});
+
+it.each([
+  ['(user_id)', 0],
+  ['(user_id) WHERE user_id IS NOT NULL', 0],
+  ["(user_id) WHERE user_id = 'owner'", 2],
+  ['(user_id) WHERE id > 5', 2],
+  ['(id, user_id)', 2],
+])('decides whether an index on sessions%s helps a deletion', (definition, problems) => {
+  db.exec(`CREATE INDEX sessions_by_user ON sessions${definition}`);
+  try {
+    expect(check('DELETE FROM users WHERE id = ?')).toHaveLength(problems);
+  } finally {
+    db.exec('DROP INDEX sessions_by_user');
+  }
+});
+
+it('finds statements whatever the database is called, and ignores other calls', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'factory-calls-'));
+  const file = join(directory, 'store.ts');
+  const types = resolve(import.meta.dirname, '../../../../node_modules/@types/better-sqlite3/index.js').replaceAll('\\', '/');
+  try {
+    writeFileSync(file, `import type SQLite from '${types}';
+export function createStore(connection: SQLite.Database, store: { prepare(id: string): void }) {
+  connection.exec('SELECT 1');
+  store.prepare('id');
+  /a/.exec('a');
+  return connection.prepare('SELECT 1');
+}`);
+    expect(findStatementCalls([file]).map(({ line, owner }) => [line, owner])).toEqual([[3, 'createStore'], [6, 'createStore']]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
 });

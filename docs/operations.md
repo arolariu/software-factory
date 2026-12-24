@@ -458,7 +458,7 @@ Listing a server's tools does not authorize any session to invoke them.
 |---|---|
 | Plans and review verdicts in the first format | Rewritten in the current one. Approvals, feedback, commits and dates stay the same. Values that were never recorded are neutral, and missing check results stay empty. |
 | Runs held only because their plan was in the first format | GitHub-managed runs resume. No other run changes state. |
-| Tool listings from the removed runner | Deleted. If they were the accepted ones, use **List tools** and accept them again. |
+| Tool listings from the removed runner | Deleted, together with the older listings they replaced. If they were the accepted ones, use **List tools** and accept them again. |
 | Unused space in the database file | Returned to the disk. The first start can take a few seconds longer. It needs free disk space of about twice the file's size, and about as much memory as the file is large. A file with more than 256 MB of data is left as it is. |
 | Artifact branches with an older manifest or run schema | Upgraded by one metadata commit once the factory next checks the idle branch, usually within a few minutes. |
 

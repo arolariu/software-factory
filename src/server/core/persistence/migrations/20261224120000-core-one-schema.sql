@@ -271,7 +271,8 @@ INSERT INTO new_mcp_server_secrets (server_id, name, vault_ref, confirmed_target
 DROP TABLE mcp_server_secrets;
 ALTER TABLE new_mcp_server_secrets RENAME TO mcp_server_secrets;
 
--- Listings from the removed runner go. A server that only had those shows no listed tools until the owner lists them again.
+-- Listings from the removed runner go, and with them the listings for the server's current address that they replaced:
+-- those must not become current again. The server then shows no listed tools until the owner lists them again.
 CREATE TABLE new_mcp_tool_listings (
   seq INTEGER PRIMARY KEY,
   id TEXT NOT NULL UNIQUE,
@@ -284,8 +285,16 @@ CREATE TABLE new_mcp_tool_listings (
   FOREIGN KEY (server_id, listed_version) REFERENCES mcp_server_versions(server_id, version) ON DELETE CASCADE
 ) STRICT;
 INSERT INTO new_mcp_tool_listings (seq, id, server_id, listed_version, target, tools_json, listed_at, accepted_at)
-  SELECT rowid, id, server_id, listed_version, target, tools_json, listed_at, accepted_at FROM mcp_tool_listings
-  WHERE source = 'listed' ORDER BY rowid;
+  SELECT rowid, id, server_id, listed_version, target, tools_json, listed_at, accepted_at FROM mcp_tool_listings l
+  WHERE source = 'listed' AND NOT EXISTS (
+    SELECT 1 FROM mcp_tool_listings r
+    WHERE r.server_id = l.server_id AND r.source <> 'listed' AND r.rowid > l.rowid
+      AND (l.accepted_at IS NULL OR r.accepted_at IS NOT NULL)
+      AND min(l.listed_version, r.listed_version) > (
+        SELECT coalesce(max(o.version), 0) FROM mcp_server_versions o
+        WHERE o.server_id = l.server_id AND o.target <> (
+          SELECT target FROM mcp_server_versions WHERE server_id = l.server_id ORDER BY version DESC LIMIT 1)))
+  ORDER BY rowid;
 DROP TABLE mcp_tool_listings;
 ALTER TABLE new_mcp_tool_listings RENAME TO mcp_tool_listings;
 CREATE INDEX mcp_tool_listings_by_version ON mcp_tool_listings (server_id, listed_version);
