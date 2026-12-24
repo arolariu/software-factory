@@ -50,7 +50,7 @@ export function sanitizeHtml(html: string, images?: ReadonlyMap<string, string>)
       ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
     });
     const container = document.createElement('div');
-    // append(null) would show the word "null".
+    // A frameset has no body, so DOMPurify returns null, which append() would show as a word.
     if (clean) container.append(clean);
     for (const link of container.querySelectorAll<HTMLAnchorElement>('a[href]')) {
       if (!URL.canParse(link.href) || link.origin === location.origin) continue;
