@@ -194,7 +194,10 @@ function withSpan<T>(
   });
 }
 
-/** Locks the data directory, migrates SQLite, composes the Factory runtime, and binds the HTTP listener. */
+/**
+ * Locks the data directory, migrates SQLite, composes the Factory runtime, and binds the HTTP listener.
+ * `desktop` tells what waits for the owner. Only the desktop app's entry point reads it.
+ */
 export async function startServer(options: StartupOptions) {
   const { port, artifactDir, logger = false } = options;
   const { desktop, management: managed } = options;
@@ -294,7 +297,7 @@ export async function startServer(options: StartupOptions) {
           }
         });
       };
-      return { address, close };
+      return { address, close, ...(management?.desktop && { desktop: management.desktop }) };
     } catch (error) {
       try {
         await management?.close();

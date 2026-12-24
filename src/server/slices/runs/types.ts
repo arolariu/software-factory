@@ -659,6 +659,6 @@ interface ActiveRun extends RunHeadline {
 export interface RunDesktopReads {
   active(requester: Requester): ActiveRun[];
   /** Null while it's going, and for one the owner stopped or rejected. */
-  ended(runId: string): (RunHeadline & { outcome: 'failed' | 'finished' }) | null;
+  ended(runId: string): (RunHeadline & { outcome: 'failed' | 'finished'; endedAt: string }) | null;
   localSessions(): number;
 }

@@ -504,6 +504,7 @@ export interface EndedJobRun {
   name: string;
   runKey: string;
   outcome: 'failed' | 'finished';
+  endedAt: string;
 }
 
 /**

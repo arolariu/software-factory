@@ -33,6 +33,8 @@ src/server/core/**
 !src/server/core/composition/
 src/server/core/composition/**
 !src/server/core/composition/constants.ts
+!src/server/core/composition/desktop-feed.test.ts
+!src/server/core/composition/desktop-feed.ts
 !src/server/core/composition/management-routes.test.ts
 !src/server/core/composition/local-git.test.ts
 !src/server/core/composition/management-routes.ts

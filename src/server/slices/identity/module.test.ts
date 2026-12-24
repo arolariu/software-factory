@@ -9,6 +9,7 @@ import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { ApiFailure } from '../../core/http/problems.js';
+import { AUTHENTICATED_SESSION_TTL_MS } from './constants.js';
 import { openCredentialVault } from './credentials.js';
 import { createIdentity, type IdentityOptions } from './module.js';
 import { createRegistry } from './github-hosts.js';
@@ -83,6 +84,31 @@ it('uses an exact tenant registration, rotates the session and never replays an 
   expect(other.requester.id).not.toBe(signed.requester.id);
   expect(service([github]).resolveRequester(signed.session)).toBeNull();
   expect(service([github]).resolveRequester(other.session)).toEqual(other.requester);
+});
+
+it('says whether the owner is signed in, which their portal grant outlives', async () => {
+  const identity = service();
+  const { requester, session } = await signIn(identity);
+  // Whoever opens the sign-in page gets a session too, but nobody has signed in with it.
+  identity.csrf(undefined);
+  expect(identity.hasSession(requester)).toBe(true);
+  expect(identity.hasSession({ id: 'someone-else' })).toBe(false);
+  expect(service([enterprise]).hasSession(requester)).toBe(false);
+  identity.logout(requester, session);
+  expect(identity.hasSession(requester)).toBe(false);
+
+  const [first, second] = [await signIn(identity), await signIn(identity)];
+  identity.logout(requester, first.session);
+  expect(identity.hasSession(requester)).toBe(true);
+  now += AUTHENTICATED_SESSION_TTL_MS;
+  expect(identity.resolveRequester(second.session)).toBeNull();
+  expect(identity.hasSession(requester)).toBe(false);
+
+  const last = await signIn(identity);
+  expect(identity.hasSession(requester)).toBe(true);
+  db.prepare("UPDATE delegated_grants SET revoked_at=? WHERE user_id=? AND purpose='portal'").run(now, requester.id);
+  expect(identity.resolveRequester(last.session)).toBeNull();
+  expect(identity.hasSession(requester)).toBe(false);
 });
 
 it('keeps enterprise, stale registration and unsupported tokens out of the GitHub.com SDK', async () => {

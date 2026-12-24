@@ -24,7 +24,10 @@ export function createRunDesktopReads({ store, access }: Pick<RunReadsDeps, 'sto
       const run = store.run(runId);
       if (run?.state !== 'completed' && run?.state !== 'failed') return null;
       if (!visible(run, { id: run.requesterId })) return null;
-      return { ...headline(run), outcome: run.state === 'failed' ? 'failed' : 'finished' };
+      // A run has no end time of its own. Ending is its last change.
+      return {
+        ...headline(run), outcome: run.state === 'failed' ? 'failed' : 'finished', endedAt: new Date(run.updatedAt).toISOString(),
+      };
     },
     localSessions: () => store.activeLocalTurns().length,
   };

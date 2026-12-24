@@ -360,6 +360,8 @@ it.each(['default', 'explicit'] as const)('starts the native CLI in live mode on
     expect(await (await fetch(`${server.address}/api/setup/status`)).json()).toMatchObject({
       state: 'unclaimed', pairingAvailable: true, signInAvailable: true,
     });
+    // Every server has it, but only the desktop app's entry point reads it.
+    expect(server.desktop?.status()).toEqual({ signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 0 });
     expect(existsSync(join(expected, 'factory.sqlite'))).toBe(true);
     if (mode === 'explicit') expect(existsSync(dataDir)).toBe(false);
   } finally {

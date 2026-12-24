@@ -85,18 +85,22 @@ interface IdentityStoreOptions {
 
 /** Creates the SQLite persistence store for sessions, identities, delegated grants, and repository access state. */
 export function createIdentityStore({ db, registry, now }: IdentityStoreOptions) {
+  // Until sign-in a session has no user. From then on it also ends with the owner's portal grant.
+  const liveSessions = `SELECT s.* FROM portal_sessions s
+    WHERE expires_at>? AND (user_id IS NULL OR EXISTS (
+      SELECT 1 FROM delegated_grants g WHERE g.user_id=s.user_id AND g.identity_id=s.identity_id
+        AND g.purpose='portal' AND g.registration_binding=s.registration_binding AND g.revoked_at IS NULL
+    ))`;
+  const registered = ({ host_id: host, registration_binding: binding }: Session) =>
+    !host || registry.bound(host, 'portal', binding ?? '') !== undefined;
+
   function getSessionByHash(sessionHash: string): Session | undefined {
-    const row = db
-      .prepare<[string, number], Session>(`SELECT s.* FROM portal_sessions s
-      WHERE session_hash=? AND expires_at>? AND (user_id IS NULL OR EXISTS (
-        SELECT 1 FROM delegated_grants g WHERE g.user_id=s.user_id AND g.identity_id=s.identity_id
-          AND g.purpose='portal' AND g.registration_binding=s.registration_binding AND g.revoked_at IS NULL
-      ))`)
-      .get(sessionHash, now());
-    if (row?.host_id && !registry.bound(row.host_id, 'portal', row.registration_binding ?? '')) {
-      return undefined;
-    }
-    return row;
+    const row = db.prepare<[number, string], Session>(`${liveSessions} AND session_hash=?`).get(now(), sessionHash);
+    return row && registered(row) ? row : undefined;
+  }
+
+  function hasSession(owner: string): boolean {
+    return db.prepare<[number, string], Session>(`${liveSessions} AND user_id=?`).all(now(), owner).some(registered);
   }
 
   const getSession = (id: string) => getSessionByHash(sha256Hex(id));
@@ -319,6 +323,7 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
   return {
     getSession,
     getSessionByHash,
+    hasSession,
     createSession,
     getGrant,
     getConnection,

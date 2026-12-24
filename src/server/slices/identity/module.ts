@@ -150,6 +150,8 @@ export interface IdentityModule extends Omit<IdentityPort, 'copilotCatalog'> {
     authorize?: () => void,
   ): { redirectTo: string; sessionId?: string; connectionId?: string };
   isRequesterSession(sessionHash: string, requester: Requester): boolean;
+  /** Tells whether this owner is signed in anywhere. Their portal grant can't, because it outlives signing out. */
+  hasSession(requester: Requester): boolean;
   recordRepositoryDenial(requester: Requester, intent: Intent, subject: string): void;
   disconnectRepository(connectionId: string, requester: Requester): void;
   repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined;
@@ -668,6 +670,7 @@ export function createIdentity({
     isRequesterSession(sessionHash: string, requester: Requester): boolean {
       return store.getSessionByHash(sessionHash)?.user_id === requester.id;
     },
+    hasSession: (requester: Requester) => store.hasSession(requester.id),
     recordRepositoryDenial: store.recordRepositoryDenial,
     disconnectRepository: store.disconnectRepository,
     repositoryContext(connectionId: string, requester: Requester): IdentityRepositoryContext | undefined {

@@ -23,7 +23,7 @@ export function createJobDesktopReads(db: SQLite.Database, now: () => number): J
   // A run turns `succeeded` once the owner has settled its drafts, but it ended when it asked for that.
   const ended = db.prepare<[string, string], EndedJobRun>(
     `SELECT j.connection_id AS connectionId, j.job_id AS jobId, j.name, r.run_key AS runKey,
-        CASE r.outcome WHEN 'failed' THEN 'failed' ELSE 'finished' END AS outcome
+        CASE r.outcome WHEN 'failed' THEN 'failed' ELSE 'finished' END AS outcome, r.finished_at AS endedAt
       FROM ${runs}
       WHERE j.user_id = ? AND j.status <> 'deleted' AND r.finished_at >= ? AND ${claimedHere}
         AND (r.outcome = 'failed' OR (r.outcome = 'succeeded' AND r.drafts_json = '[]'))

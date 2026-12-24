@@ -93,7 +93,10 @@ it('reports the runs of this computer that ended since a moment, oldest first', 
   addTheirs({ claimedByInstanceId, finishedAt: at('08:20') });
 
   const job = { connectionId: 'c1', jobId: 'daily', name: 'Daily groomer' };
-  const ended = [{ ...job, runKey: 'run-3', outcome: 'finished' }, { ...job, runKey: 'run-2', outcome: 'failed' }];
+  const ended = [
+    { ...job, runKey: 'run-3', outcome: 'finished', endedAt: at('08:00') },
+    { ...job, runKey: 'run-2', outcome: 'failed', endedAt: at('08:30') },
+  ];
   expect(reads.endedSince(owner, at('08:00'))).toEqual(ended);
   // The same moment without milliseconds, which sorts after the text in the table.
   expect(reads.endedSince(owner, '2026-12-10T08:00:00Z')).toEqual(ended);

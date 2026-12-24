@@ -111,10 +111,13 @@ it.each([['completed', 'finished'], ['failed', 'failed'], ['stopped', null], ['r
     expect(reads.ended(endedRun(state))?.outcome ?? null).toBe(outcome);
   });
 
-it('names a run that ended, unless it is still going, unknown or in a repository that is denied', () => {
-  const { reads, grants, busy, endedRun } = fixture();
+it('names a run that ended and says when, unless it is still going, unknown or in a repository that is denied', () => {
+  const { clock, reads, grants, busy, endedRun } = fixture();
+  clock.now = 2_000;
   const runId = endedRun('failed');
-  const ended = { runId, connectionId: 'conn', workItemKey: '44', title: 'Issue 44', outcome: 'failed' };
+  const ended = {
+    runId, connectionId: 'conn', workItemKey: '44', title: 'Issue 44', outcome: 'failed', endedAt: '1970-01-01T00:00:02.000Z',
+  };
   expect(reads.ended(runId)).toEqual(ended);
   expect(reads.ended(busy)).toBeNull();
   expect(reads.ended('missing')).toBeNull();
