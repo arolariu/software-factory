@@ -1888,7 +1888,8 @@ Click a notification late. Sign out: the tray says so and no title is left in it
     window and use `Notifier::new(true)`. Without a tray, open the window minimized instead. A second launch with
     the argument doesn't bring the window forward.
   - If the settings file couldn't be read at the start, leave the registration alone. "Off" is only the default then, not
-    the owner's choice. `SettingsStore::problem()` tells.
+    the owner's choice. Ask `SettingsStore::problem()` first and `get()` second: the server's
+    thread can read the file in between, and the other order could pair the default with "no problem".
   - Use `keepawake` with `display(false).idle(true).sleep(false)` while `keep_awake` is on and local sessions run.
     Create and drop it on the main thread, because Windows ties the request to the thread that made it.
 
@@ -2030,7 +2031,8 @@ during a session, then check the run can be retried. Sign out and in with starti
 
   - Take the answer only on `/api/desktop/`, with the marker, and at most 64 KiB. One it can't read becomes a 502
     with the code `INTERNAL_ERROR`. Call `act` in `spawn_blocking`.
-  - Both settings actions answer with every setting, the app's version and the data folder.
+  - Both settings actions answer with every setting, the app's version and the data folder. Call `read_again()` first, or
+    the tab could show the defaults as the owner's choices when the file was locked earlier.
   - A workspace, the data folder and the logs open with `open_path`, after checking the path is a folder: opening a
     file would run it. A saved file uses `reveal_item_in_dir`; until Task 27 there are none. Something missing is
     `NotFound`.
