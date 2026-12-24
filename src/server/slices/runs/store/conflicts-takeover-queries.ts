@@ -12,7 +12,7 @@ import {
 /** Builds conflict-stage, conflict-attempt, cross-device mirror hydration, and takeover queries. */
 export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const {
-    db, now, runInTx, afterCommit, load, touchOwnedSnapshotVersion,
+    db, now, lists, runInTx, afterCommit, load, touchOwnedSnapshotVersion,
     insertActivityRow, persistProjectedActivity, insertRawActivityRow,
   } = ctx;
 
@@ -87,9 +87,9 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const insertHydratedRevision = db.prepare(`INSERT INTO run_plan_revisions
     (run_id,revision,plan_json,head_sha,outside_files,decision,feedback,decided_at,created_at) VALUES (?,?,?,?,?,?,?,?,?)`);
   const insertHydratedPiece = db.prepare(`INSERT INTO run_pieces
-    (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,blocker,issue_number,issue_id,issue_url,
+    (run_id,piece_id,ordinal,title,scope,state,blocker,issue_number,issue_id,issue_url,
       pr_number,pr_url,head_sha,head_ref,rounds_used,open_findings,checks,checks_passed,checks_total,checks_wait_started_at,
-      assigned_at,attempts,closed_prs,retry_guidance,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+      assigned_at,attempts,retry_guidance,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
   const insertHydratedSession = db.prepare(`INSERT INTO run_sessions
     (id,run_id,piece_id,role,work_mode,model,model_source,reasoning_effort,session_id,session_url,head_sha,pending_turn_id,
       provider_state,observed_at,read_marker,turn_ended_at,active,usage_source,ai_credits,premium_requests,created_at,updated_at)
@@ -261,13 +261,13 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     for (const piece of bundle.pieces) {
       insertHydratedPiece.run(
         run.id, piece.pieceId, piece.ordinal, piece.title, piece.scope,
-        JSON.stringify(piece.acceptanceChecks), JSON.stringify(piece.dependsOn),
         piece.state, piece.blocker, piece.issueNumber, piece.issueId, piece.issueUrl,
         piece.prNumber, piece.prUrl, piece.headSha, piece.headRef, piece.roundsUsed,
         piece.openFindings, piece.checks, piece.checksPassed, piece.checksTotal,
         piece.checksWaitStartedAt, piece.assignedAt, piece.attempts,
-        JSON.stringify(piece.closedPrs ?? []), piece.retryGuidance, piece.updatedAt,
+        piece.retryGuidance, piece.updatedAt,
       );
+      lists.addPieceLists(run.id, piece.pieceId, piece);
     }
     for (const session of bundle.sessions) {
       const usage = session.usage ?? { aiCredits: null, premiumRequests: null };

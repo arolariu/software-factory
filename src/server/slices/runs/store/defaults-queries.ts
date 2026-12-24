@@ -5,7 +5,6 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import type { PieceRecord, RunRecord, WorkMode } from '../types.js';
 import { NONTERMINAL_RUN_SQL } from './constants.js';
 import {
-  toPiece,
   toRun,
   toTakeoverIntent,
   type PieceRow,
@@ -27,7 +26,7 @@ export function createHeldRunsRescheduler(db: SQLite.Database): (at: number) => 
 
 /** Builds request-receipt, user run-defaults, and repository-scoped active-run queries. */
 export function createDefaultsAndRequestQueries(ctx: RunStoreContext) {
-  const { db, now } = ctx;
+  const { db, now, lists } = ctx;
 
   const requestRow = db.prepare<
     [string, string],
@@ -155,7 +154,7 @@ export function createDefaultsAndRequestQueries(ctx: RunStoreContext) {
       return repositoryRuns.all(repoId).map(toRun);
     },
     activePiecesIn(repoId: string): PieceRecord[] {
-      return repositoryPieces.all(repoId).map(toPiece);
+      return repositoryPieces.all(repoId).map(lists.piece);
     },
     recordedPulls(repoId: string): number[] {
       return repositoryPulls.all(repoId).map(({ pull_number }) => pull_number);

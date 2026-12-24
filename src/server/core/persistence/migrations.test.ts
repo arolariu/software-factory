@@ -134,6 +134,10 @@ describe('migrate', () => {
   });
 });
 
+const movedLists = [
+  'acceptance_checks', 'depends_on', 'closed_prs', 'status_history_json', 'agent_skills_json', 'agent_scripts_json',
+];
+
 describe('v57', () => {
   const rowsOf = (db: SQLite.Database, table: string) => db.prepare(`SELECT * FROM ${table}`).all() as Record<string, unknown>[];
   const ordered = [['run_sessions', 'id'], ['run_effects', 'id'], ['run_local_turns', 'session_row_id'], ['mcp_tool_listings', 'id']] as const;
@@ -152,6 +156,9 @@ describe('v57', () => {
     const tables = db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name <> 'repo_snapshots'")
       .pluck().all();
     const before = new Map(tables.map((table) => [table, rowsOf(db, table)]));
+    for (const table of ['run_pieces', 'run_local_turns']) {
+      for (const row of before.get(table)!) for (const column of movedLists) delete row[column];
+    }
     migrate(db);
     for (const table of tables) {
       const kept = before.get(table)!.filter((row) => row['source'] !== 'runner').map(({ source, ...row }) =>
@@ -222,6 +229,44 @@ describe('v57', () => {
     const db = openV56TestDb();
     migrate(db);
     expect(db.prepare('SELECT id FROM current_connections').pluck().all()).toEqual(['connection-1']);
+  });
+});
+
+describe('v58', () => {
+  it('moves every list to its table, in order', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    const all = (sql: string) => db.prepare(sql).raw().all();
+    expect(all('SELECT piece_id, ordinal, text FROM run_piece_checks ORDER BY piece_id DESC, ordinal')).toEqual([
+      ['stream-rows', 1, 'Memory stays flat'], ['stream-rows', 2, 'Empty files work'], ['page-results', 1, 'A page has at most 100 rows'],
+    ]);
+    expect(all('SELECT * FROM run_piece_dependencies')).toEqual([['run-1', 'page-results', 1, 'stream-rows']]);
+    expect(all('SELECT * FROM run_piece_closed_pulls')).toEqual([['run-1', 'stream-rows', 1, 5, 'https://github.com/example/widgets/pull/5']]);
+    expect(all('SELECT * FROM run_local_turn_statuses ORDER BY ordinal')).toEqual([
+      ['session-c', 1, 'queued', 1790000000000, null], ['session-c', 2, 'completed', 1790000000000, 'Plan written.'],
+    ]);
+    expect(all('SELECT * FROM run_local_turn_assets ORDER BY kind DESC')).toEqual([
+      ['session-c', 'skill', 1, 'factory-planner'], ['session-c', 'script', 1, 'validate-plan.mjs'],
+    ]);
+  });
+
+  it.each([
+    ['run_piece_checks', 'run_pieces', 'acceptance_checks', '[5]'],
+    ['run_piece_checks', 'run_pieces', 'acceptance_checks', '"text"'],
+    ['run_piece_checks', 'run_pieces', 'acceptance_checks', '{}'],
+    ['run_piece_dependencies', 'run_pieces', 'depends_on', '[null]'],
+    ['run_piece_closed_pulls', 'run_pieces', 'closed_prs', '[{"number":"5","url":"u"}]'],
+    ['run_piece_closed_pulls', 'run_pieces', 'closed_prs', '[7]'],
+    ['run_local_turn_statuses', 'run_local_turns', 'status_history_json', '[{"status":"queued"}]'],
+    ['run_local_turn_statuses', 'run_local_turns', 'status_history_json', '[{"status":"queued","at":1,"note":5}]'],
+    ['run_local_turn_assets', 'run_local_turns', 'agent_skills_json', '[["a"]]'],
+    ['run_local_turn_assets', 'run_local_turns', 'agent_scripts_json', '{}'],
+  ])('stops at a list of the wrong shape and names %s (%s.%s = %s)', (table, source, column, value) => {
+    const db = openV56TestDb();
+    db.prepare(`UPDATE ${source} SET ${column} = ?`).run(value);
+    const before = db.serialize();
+    expect(captured(() => migrate(db))).toMatchObject({ constructor: UpgradeBlockedError, version: 58, table });
+    expect(db.serialize().equals(before)).toBe(true);
   });
 });
 

@@ -41,10 +41,10 @@ export const MAX_STORE_EVENT_ID_CHARS = 256;
 /** Maximum character length for agent package/name labels on `run_local_turns` (`64`). */
 export const MAX_AGENT_LABEL_CHARS = 64;
 
-/** Maximum serialized JSON byte/char ceiling for `agent_skills_json` and `agent_scripts_json` (`4,096`). */
+/** Longest list of skill or script names kept for a local turn, measured as JSON text (`4,096` characters). */
 export const MAX_AGENT_LIST_JSON_CHARS = 4_096;
 
-/** Maximum status transitions retained on `run_local_turns.status_history_json` (`32`). */
+/** Most status changes kept for a local turn (`32`). */
 export const MAX_LOCAL_TURN_HISTORY_ITEMS = 32;
 
 /** Maximum character length for `run_local_turns.error_note` and `error_detail` (`2,000`). */

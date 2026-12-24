@@ -15,7 +15,6 @@ import type {
 } from '../types.js';
 import { MAX_STORE_EVENT_ID_CHARS } from './constants.js';
 import {
-  toPiece,
   toRevision,
   toRound,
   toSession,
@@ -33,7 +32,7 @@ import {
 
 /** Builds plan-revision, piece, session, and review-round persistence queries. */
 export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
-  const { db, now, runInTx, load, touchOwnedSnapshotVersion, persistProjectedActivity } = ctx;
+  const { db, now, lists, runInTx, load, touchOwnedSnapshotVersion, persistProjectedActivity } = ctx;
   const localRun = db.prepare<[string]>(`SELECT 1 FROM runs r JOIN repositories p ON p.id=r.repo_id
     WHERE r.id=? AND r.sync_mode='owned' AND p.provider='local_git'`);
   const historyRows = db.prepare<[string], { path: string; bytes: Buffer }>(
@@ -70,8 +69,8 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
       WHERE approved.run_id=run_plan_revisions.run_id AND approved.decision='approve')`,
   );
   const insertPiece = db.prepare(
-    `INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at)
-    VALUES (?,?,?,?,?,?,?,'pending',?)`,
+    `INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,state,updated_at)
+    VALUES (?,?,?,?,?,'pending',?)`,
   );
   const pieceRows = db.prepare<[string], PieceRow>(
     'SELECT * FROM run_pieces WHERE run_id=? ORDER BY ordinal',
@@ -84,13 +83,7 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     head_sha=?,head_ref=?,rounds_used=?,open_findings=?,checks=?,checks_passed=?,checks_total=?,checks_wait_started_at=?,
     assigned_at=?,attempts=?,retry_guidance=?,updated_at=? WHERE run_id=? AND piece_id=?`,
   );
-  const appendClosed = db.prepare(
-    `UPDATE run_pieces SET closed_prs=json_insert(closed_prs,'$[#]',json(?)),updated_at=?
-    WHERE run_id=? AND piece_id=? AND NOT EXISTS (SELECT 1 FROM json_each(closed_prs) WHERE json_extract(value,'$.number')=?)`,
-  );
-  const closedPrRows = db.prepare<[string], { piece_id: string; closed_prs: string }>(
-    "SELECT piece_id,closed_prs FROM run_pieces WHERE run_id=? AND closed_prs<>'[]' ORDER BY ordinal",
-  );
+  const touchPiece = db.prepare('UPDATE run_pieces SET updated_at=? WHERE run_id=? AND piece_id=?');
   const sessionRows = db.prepare<[string], SessionRow>(
     'SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,seq',
   );
@@ -176,25 +169,17 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   );
   const createPieces = db.transaction((runId: string, plan: Plan) => {
     const at = now();
-    plan.pieces.forEach((piece, index) =>
-      insertPiece.run(
-        runId,
-        piece.id,
-        index + 1,
-        piece.title,
-        piece.scope,
-        JSON.stringify(piece.acceptanceChecks),
-        JSON.stringify(piece.dependsOn),
-        at,
-      ),
-    );
+    plan.pieces.forEach((piece, index) => {
+      insertPiece.run(runId, piece.id, index + 1, piece.title, piece.scope, at);
+      lists.addPieceLists(runId, piece.id, piece);
+    });
     if (plan.pieces.length > 0) touchOwnedSnapshotVersion(runId);
   });
   const updatePiece = runInTx(
     (runId: string, pieceId: string, patch: PiecePatch, expected?: readonly PieceState[]) => {
       const row = pieceRow.get(runId, pieceId);
       if (!row || (expected && !expected.includes(row.state))) return false;
-      const prev = toPiece(row);
+      const prev = lists.piece(row);
       const next = { ...prev, ...patch };
       const at = now();
       writePiece.run(
@@ -297,12 +282,9 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     },
   );
   const appendClosedPrTxn = db.transaction((runId: string, pieceId: string, pr: ClosedPr): void => {
-    if (
-      appendClosed.run(JSON.stringify({ number: pr.number, url: pr.url }), now(), runId, pieceId, pr.number)
-        .changes > 0
-    ) {
-      touchOwnedSnapshotVersion(runId);
-    }
+    if (!lists.appendClosedPull(runId, pieceId, pr)) return;
+    touchPiece.run(now(), runId, pieceId);
+    touchOwnedSnapshotVersion(runId);
   });
   const addSessionTxn = db.transaction((session: NewSession): SessionRecord => {
     const at = now();
@@ -470,17 +452,11 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     decideRevision: decideRevisionTxn.immediate,
     createPieces: createPieces.immediate,
     pieces(runId: string): PieceRecord[] {
-      return pieceRows.all(runId).map(toPiece);
+      return pieceRows.all(runId).map(lists.piece);
     },
     updatePiece,
     appendClosedPr: appendClosedPrTxn.immediate,
-    closedPrs(runId: string): Map<string, ClosedPr[]> {
-      return new Map(
-        closedPrRows
-          .all(runId)
-          .map((row) => [row.piece_id, JSON.parse(row.closed_prs) as ClosedPr[]]),
-      );
-    },
+    closedPrs: lists.closedPulls,
     sessions(runId: string): SessionRecord[] {
       return sessionRows.all(runId).map(toSession);
     },

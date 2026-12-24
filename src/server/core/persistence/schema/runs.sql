@@ -104,8 +104,6 @@ CREATE TABLE run_pieces (
   ordinal INTEGER NOT NULL CHECK (ordinal BETWEEN 1 AND 6),
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 120),
   scope TEXT NOT NULL CHECK (length(scope) BETWEEN 1 AND 2000),
-  acceptance_checks TEXT NOT NULL CHECK (json_valid(acceptance_checks)),
-  depends_on TEXT NOT NULL CHECK (json_valid(depends_on)),
   state TEXT NOT NULL CHECK (state IN ('pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising',
     'ready', 'merged', 'closed', 'failed', 'needs_recovery', 'skipped')),
   blocker TEXT CHECK (blocker IS NULL OR blocker IN ('implementer_failed', 'agent_waiting', 'reviewer_failed',
@@ -125,7 +123,6 @@ CREATE TABLE run_pieces (
   checks_wait_started_at INTEGER,
   assigned_at INTEGER,
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
-  closed_prs TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(closed_prs) AND json_type(closed_prs) = 'array'),
   retry_guidance TEXT CHECK (retry_guidance IS NULL OR length(retry_guidance) BETWEEN 1 AND 4000),
   updated_at INTEGER NOT NULL,
   PRIMARY KEY (run_id, piece_id),
@@ -134,6 +131,35 @@ CREATE TABLE run_pieces (
   CHECK ((pr_number IS NULL) = (head_sha IS NULL)),
   CHECK ((checks_passed IS NULL) = (checks_total IS NULL))
 ) STRICT;
+
+-- A dependency can name a piece that doesn't exist, and a pull request can appear twice: another installation can publish both.
+CREATE TABLE run_piece_checks (
+  run_id TEXT NOT NULL,
+  piece_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  text TEXT NOT NULL,
+  PRIMARY KEY (run_id, piece_id, ordinal),
+  FOREIGN KEY (run_id, piece_id) REFERENCES run_pieces(run_id, piece_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE run_piece_dependencies (
+  run_id TEXT NOT NULL,
+  piece_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  depends_on_piece_id TEXT NOT NULL,
+  PRIMARY KEY (run_id, piece_id, ordinal),
+  FOREIGN KEY (run_id, piece_id) REFERENCES run_pieces(run_id, piece_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE run_piece_closed_pulls (
+  run_id TEXT NOT NULL,
+  piece_id TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  number INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  PRIMARY KEY (run_id, piece_id, ordinal),
+  FOREIGN KEY (run_id, piece_id) REFERENCES run_pieces(run_id, piece_id) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 
 -- The order of insertion decides between rows with the same time, so it is a column of its own.
 CREATE TABLE run_sessions (
@@ -385,15 +411,27 @@ CREATE TABLE run_local_turns (
   failed_tool_count INTEGER NOT NULL DEFAULT 0 CHECK (failed_tool_count >= 0),
   prompt_summary TEXT CHECK (prompt_summary IS NULL OR length(prompt_summary) <= 500),
   last_output_excerpt TEXT CHECK (last_output_excerpt IS NULL OR length(last_output_excerpt) <= 1000),
-  status_history_json TEXT NOT NULL DEFAULT '[]'
-    CHECK (json_valid(status_history_json) AND length(status_history_json) <= 16000),
   agent_package TEXT CHECK (agent_package IS NULL OR length(agent_package) BETWEEN 1 AND 64),
-  agent_name TEXT CHECK (agent_name IS NULL OR length(agent_name) BETWEEN 1 AND 64),
-  agent_skills_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(agent_skills_json) AND length(agent_skills_json) <= 4096),
-  agent_scripts_json TEXT NOT NULL DEFAULT '[]' CHECK (json_valid(agent_scripts_json) AND length(agent_scripts_json) <= 4096)
+  agent_name TEXT CHECK (agent_name IS NULL OR length(agent_name) BETWEEN 1 AND 64)
 ) STRICT;
 CREATE INDEX run_local_turns_active ON run_local_turns(run_id) WHERE status IN ('queued', 'running');
 
+CREATE TABLE run_local_turn_statuses (
+  session_row_id TEXT NOT NULL REFERENCES run_local_turns(session_row_id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL,
+  status TEXT NOT NULL,
+  changed_at INTEGER NOT NULL,
+  note TEXT,
+  PRIMARY KEY (session_row_id, ordinal)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE run_local_turn_assets (
+  session_row_id TEXT NOT NULL REFERENCES run_local_turns(session_row_id) ON DELETE CASCADE,
+  kind TEXT NOT NULL CHECK (kind IN ('skill', 'script')),
+  ordinal INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY (session_row_id, kind, ordinal)
+) STRICT, WITHOUT ROWID;
 CREATE TABLE run_local_history (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   path TEXT NOT NULL CHECK (path GLOB 'history/' || run_id || '/*'),

@@ -286,8 +286,8 @@ describe('upgradeStoredRuns', () => {
     const factory = oldRun({ workMode: 'factory_managed' });
     const unreadable = oldRun({}, { summary: '', pieces: [], extra: true });
     for (const id of [resumable, missingPiece, noPieces, mirrored, factory, unreadable]) hold(id, 'PLAN_INCOMPATIBLE');
-    db.prepare(`INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at)
-      VALUES (?,'extra',2,'Extra','Outside the plan','[]','[]','pending',1)`).run(missingPiece);
+    db.prepare(`INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,state,updated_at)
+      VALUES (?,'extra',2,'Extra','Outside the plan','pending',1)`).run(missingPiece);
     db.prepare('DELETE FROM run_review_rounds WHERE run_id=?').run(noPieces);
     db.prepare('DELETE FROM run_sessions WHERE run_id=?').run(noPieces);
     db.prepare('DELETE FROM run_pieces WHERE run_id=?').run(noPieces);

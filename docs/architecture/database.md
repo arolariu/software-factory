@@ -19,7 +19,7 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v57**. The oldest version that can be upgraded is v56.
+The current version is **v58**. The oldest version that can be upgraded is v56.
 
 ## Conventions
 
@@ -133,6 +133,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `runs` | One run: its issue, models, state, owner device and snapshot version | Kept |
 | `run_plan_revisions` | Each plan and the owner's decision. Only one can be approved. | Kept |
 | `run_pieces` | The pieces of the approved plan and their progress | Kept |
+| `run_piece_checks`, `run_piece_dependencies`, `run_piece_closed_pulls` | What a piece must achieve, the pieces it waits for and the pull requests it gave up. A dependency can name a missing piece, because another installation can publish one. | Kept |
 | `run_sessions` | Agent sessions. Only one can be active for each role. | Kept |
 | `run_review_rounds` | Reviews of a piece and their verdicts | Kept |
 | `run_conflict_stages`, `run_conflict_attempts` | Merge conflicts and the attempts to solve them | Kept |
@@ -144,6 +145,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `run_cost_checkpoints` | Measured credits by session and stage | Kept |
 | `run_workspaces` | The local clone of a factory-managed run | Kept. The folder is deleted. |
 | `run_local_turns` | One turn of a local agent: its result, errors and counts | Kept |
+| `run_local_turn_statuses`, `run_local_turn_assets` | The last 32 status changes of a turn, and the names of its skills and scripts | Kept |
 | `run_local_history` | The exact published records of a Classic Git run | Kept |
 
 When another installation publishes a newer snapshot of a mirrored run, its rows are replaced.
@@ -187,7 +189,6 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 | `issue_brainstorms.seed`, `issue_brainstorm_versions.candidate` | Private drafts |
 | `issue_brainstorm_publications.result`, `repository_issue_updates.result_json`, `local_git_operations.result` | Receipts, returned as they were saved |
 | `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.context` | Sign-in state that lives for minutes |
-| `run_pieces.acceptance_checks`, `run_pieces.depends_on`, `run_pieces.closed_prs`, `run_local_turns.status_history_json`, `run_local_turns.agent_skills_json`, `run_local_turns.agent_scripts_json` | Lists. They [become tables](../superpowers/specs/2026-12-24-sqlite-data-layer-design.md#becoming-columns-or-tables). |
 | `job_records.skills_json`, `job_records.mcp_servers_json`, `job_versions.contract_json`, `job_runs.external_ref_json`, `job_runs.input_snapshot_json`, `job_runs.output_json`, `job_runs.drafts_json` | Parts of the job files. They become columns and tables. |
 | `agent_versions.skills_json`, `agent_versions.tools_json`, `plugin_versions.parts_json`, `repository_sync.sources`, `work_item_metadata.draft_meta_json`, `work_item_metadata.attachments_json`, `issue_brainstorms.roster` | Small lists and records. They become columns and tables. |
 

@@ -1117,6 +1117,23 @@ it('persists local turns, returns active turns in FIFO order, and cascades delet
   expect(store.localTurn(s3.id)?.sessionRowId).toBe(t3.sessionRowId);
 });
 
+it('rewrites the lists of a local turn only when they change, and keeps the last 32 status changes', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun(83));
+  const { id } = store.addSession({ ...implementer(runId, 'p1', 'local-l1'), pieceId: null, role: 'planner' });
+  store.addLocalTurn({ sessionRowId: id, runId, passKind: 'planner_initial', baseSha: 'c'.repeat(40), agentSkills: ['b', 'a'], agentScripts: ['x.mjs'] });
+  const history = Array.from({ length: 40 }, (_, at) => ({ status: 'running', at, ...(at % 2 === 0 && { note: `note ${at}` }) }));
+  store.updateLocalTurn(id, { statusHistory: history });
+  const turn = store.localTurn(id)!;
+  expect(turn).toMatchObject({ statusHistory: history.slice(-32), agentSkills: ['b', 'a'], agentScripts: ['x.mjs'] });
+
+  const written = db.prepare('SELECT total_changes()').pluck();
+  const before = written.get() as number;
+  store.updateLocalTurn(id, { heartbeatAt: 5 });
+  expect(written.get()).toBe(before + 1);
+  expect(store.localTurn(id)).toEqual({ ...turn, heartbeatAt: 5 });
+});
+
 it('persists local turn telemetry in order and cascades on run delete', () => {
   const { db, store, clock } = fixture();
   const runId = store.createRun(newRun(81));
@@ -1727,6 +1744,22 @@ it('hydrateMirroredRun and stepDownToMirrored reject a change to the repository,
 
   // Existing run was never modified or stepped down
   expect(store.run(existingId)).toEqual(before);
+});
+
+it('reads back lists in order, with a missing piece and a repeated pull request', () => {
+  const { store } = fixture();
+  const pulls = [5, 9, 5].map((number) => ({ number, url: `https://github.com/org/repo/pull/${number}` }));
+  const first = makeHydratedBundle('run-lists', { snapshotVersion: 2 });
+  Object.assign(first.pieces[0]!, { acceptanceChecks: ['b', 'a', 'b'], dependsOn: ['gone', 'also-gone'], closedPrs: pulls });
+  store.hydrateMirroredRun(first);
+  expect(store.pieces('run-lists')).toMatchObject([{ acceptanceChecks: ['b', 'a', 'b'], dependsOn: ['gone', 'also-gone'] }]);
+  expect(store.closedPrs('run-lists')).toEqual(new Map([['p1', pulls]]));
+
+  const newer = makeHydratedBundle('run-lists', { snapshotVersion: 3 });
+  Object.assign(newer.pieces[0]!, { acceptanceChecks: [], dependsOn: ['gone'], closedPrs: pulls.slice(0, 1) });
+  store.hydrateMirroredRun(newer);
+  expect(store.pieces('run-lists')).toMatchObject([{ acceptanceChecks: [], dependsOn: ['gone'] }]);
+  expect(store.closedPrs('run-lists')).toEqual(new Map([['p1', pulls.slice(0, 1)]]));
 });
 
 it('durably tracks dirty snapshot_version across owned mutations while ignoring poll-only schedule/advanceGeneration/observedAt updates', () => {

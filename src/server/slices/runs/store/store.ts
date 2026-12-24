@@ -53,6 +53,7 @@ import {
   type SessionPatch,
   type WorkspacePatch,
 } from './row-mappers.js';
+import { createRunLists } from './run-lists.js';
 import {
   createTelemetryAndCostsQueries,
   insightsMaterialSql,
@@ -215,6 +216,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const ctx: RunStoreContext = {
     db,
     now,
+    lists: createRunLists(db),
     runInTx,
     afterCommit,
     getActivityBus: () => activityBus,

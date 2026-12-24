@@ -17,7 +17,6 @@ import type {
   LocalPassKind,
   LocalTurnRecord,
   LocalTurnStatus,
-  LocalTurnStatusTransition,
   NewRunCostCheckpoint,
   PieceRecord,
   PieceState,
@@ -37,6 +36,7 @@ import type {
   WorkspaceState,
 } from '../types.js';
 import { MAX_AGENT_LABEL_CHARS, MAX_AGENT_LIST_JSON_CHARS } from './constants.js';
+import type { RunLists } from './run-lists.js';
 
 export interface RunStoreActivityBus {
   publish(event: ActivityEventRecord): void;
@@ -158,7 +158,7 @@ export type RevisionRow = {
   decision: RevisionRecord['decision']; feedback: string | null; decided_at: number | null; created_at: number;
 };
 export type PieceRow = {
-  run_id: string; piece_id: string; ordinal: number; title: string; scope: string; acceptance_checks: string; depends_on: string;
+  run_id: string; piece_id: string; ordinal: number; title: string; scope: string;
   state: PieceState; blocker: PieceRecord['blocker']; issue_number: number | null; issue_id: string | null; issue_url: string | null;
   pr_number: number | null; pr_url: string | null; head_sha: string | null; head_ref: string | null; rounds_used: number;
   open_findings: number | null; checks: PieceRecord['checks']; checks_passed: number | null; checks_total: number | null;
@@ -209,9 +209,8 @@ export type LocalTurnRow = {
   failure_category: LocalFailureCategory | null; error_detail: string | null;
   exit_code: number | null; exit_signal: string | null; retry_count: number;
   tool_call_count: number; failed_tool_count: number;
-  prompt_summary: string | null; last_output_excerpt: string | null; status_history_json: string;
+  prompt_summary: string | null; last_output_excerpt: string | null;
   agent_package: string | null; agent_name: string | null;
-  agent_skills_json: string; agent_scripts_json: string;
   started_at: number | null; ended_at: number | null; heartbeat_at: number | null; created_at: number; updated_at: number;
 };
 export type ActivityEventRow = {
@@ -238,6 +237,7 @@ export type InsightsRow = SessionRow & {
 export interface RunStoreContext {
   readonly db: SQLite.Database;
   readonly now: () => number;
+  readonly lists: RunLists;
   runInTx<Args extends unknown[], R>(work: (...args: Args) => R): (...args: Args) => R;
   afterCommit(fn: () => void): void;
   getActivityBus(): RunStoreActivityBus | null;
@@ -264,9 +264,8 @@ export const clipAgentLabel = (value: string | null | undefined): string | null 
   return trimmed.length === 0 ? null : clip(trimmed, MAX_AGENT_LABEL_CHARS);
 };
 
-/** Serializes bounded skill or script name lists into JSON within `MAX_AGENT_LIST_JSON_CHARS`. */
-export const serializeAgentList = (items: readonly string[] | undefined, basenameOnly = false): string => {
-  if (!items || items.length === 0) return '[]';
+/** Trims skill or script names and drops empty ones and those over `MAX_AGENT_LIST_JSON_CHARS`. */
+export const agentNames = (items: readonly string[], basenameOnly = false): string[] => {
   const normalized: string[] = [];
   for (const raw of items) {
     const trimmed = raw.trim();
@@ -280,7 +279,7 @@ export const serializeAgentList = (items: readonly string[] | undefined, basenam
       break;
     }
   }
-  return JSON.stringify(normalized);
+  return normalized;
 };
 
 /** Deterministically orders cost checkpoints inside an `InsightsMaterial` bundle. */
@@ -329,10 +328,10 @@ export const toRevision = (row: RevisionRow): RevisionRecord => ({
   outsideFiles: row.outside_files, decision: row.decision, feedback: row.feedback, decidedAt: row.decided_at, createdAt: row.created_at,
 });
 
-/** Maps a SQLite `run_pieces` row into a domain {@link PieceRecord}. */
-export const toPiece = (row: PieceRow): PieceRecord => ({
+/** Maps a SQLite `run_pieces` row and its lists into a domain {@link PieceRecord}. */
+export const toPiece = (row: PieceRow, lists: Pick<PieceRecord, 'acceptanceChecks' | 'dependsOn'>): PieceRecord => ({
   runId: row.run_id, pieceId: row.piece_id, ordinal: row.ordinal, title: row.title, scope: row.scope,
-  acceptanceChecks: JSON.parse(row.acceptance_checks) as string[], dependsOn: JSON.parse(row.depends_on) as string[],
+  ...lists,
   state: row.state, blocker: row.blocker, issueNumber: row.issue_number, issueId: row.issue_id, issueUrl: row.issue_url,
   prNumber: row.pr_number, prUrl: row.pr_url, headSha: row.head_sha, headRef: row.head_ref, roundsUsed: row.rounds_used,
   openFindings: row.open_findings, checks: row.checks, checksPassed: row.checks_passed, checksTotal: row.checks_total,
@@ -411,18 +410,18 @@ export const toWorkspace = (row: WorkspaceRow): WorkspaceRecord => ({
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
 
-/** Maps a SQLite `run_local_turns` row into a domain {@link LocalTurnRecord}. */
-export const toLocalTurn = (row: LocalTurnRow): LocalTurnRecord => ({
+/** Maps a SQLite `run_local_turns` row and its lists into a domain {@link LocalTurnRecord}. */
+export const toLocalTurn = (
+  row: LocalTurnRow, lists: Pick<LocalTurnRecord, 'statusHistory' | 'agentSkills' | 'agentScripts'>,
+): LocalTurnRecord => ({
   sessionRowId: row.session_row_id, runId: row.run_id, passKind: row.pass_kind, baseSha: row.base_sha,
   resultSha: row.result_sha, status: row.status, errorCode: row.error_code, errorNote: row.error_note,
   failureCategory: row.failure_category, errorDetail: row.error_detail,
   exitCode: row.exit_code, exitSignal: row.exit_signal, retryCount: row.retry_count,
   toolCallCount: row.tool_call_count, failedToolCount: row.failed_tool_count,
   promptSummary: row.prompt_summary, lastOutputExcerpt: row.last_output_excerpt,
-  statusHistory: JSON.parse(row.status_history_json) as LocalTurnStatusTransition[],
   agentPackage: row.agent_package, agentName: row.agent_name,
-  agentSkills: JSON.parse(row.agent_skills_json) as string[],
-  agentScripts: JSON.parse(row.agent_scripts_json) as string[],
+  ...lists,
   startedAt: row.started_at, endedAt: row.ended_at, heartbeatAt: row.heartbeat_at,
   createdAt: row.created_at, updatedAt: row.updated_at,
 });
