@@ -362,6 +362,9 @@ it.each(['default', 'explicit'] as const)('starts the native CLI in live mode on
     });
     // Every server has it, but only the desktop app's entry point reads it.
     expect(server.desktop?.status()).toEqual({ signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 0 });
+    // Only the desktop app's cookie outlives the browser.
+    expect((await fetch(`${server.address}/api/auth/csrf`)).headers.get('set-cookie'))
+      .toMatch(/^factory_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax$/);
     expect(existsSync(join(expected, 'factory.sqlite'))).toBe(true);
     if (mode === 'explicit') expect(existsSync(dataDir)).toBe(false);
   } finally {

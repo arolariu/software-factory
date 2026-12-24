@@ -115,7 +115,7 @@ it('pairs first-run setup through the private desktop channel', async () => {
       paired: true,
       signInAvailable: true,
     });
-    expect(response.headers.get('set-cookie')).toContain('factory_session=');
+    expect(response.headers.get('set-cookie')).toMatch(/^factory_session=[^;]+; Max-Age=34560000; Path=\/; HttpOnly; Secure; SameSite=Lax$/);
   } finally {
     control.end();
     await child;

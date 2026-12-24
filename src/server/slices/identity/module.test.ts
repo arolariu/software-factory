@@ -11,10 +11,13 @@ import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-help
 import { ApiFailure } from '../../core/http/problems.js';
 import { AUTHENTICATED_SESSION_TTL_MS } from './constants.js';
 import { openCredentialVault } from './credentials.js';
-import { createIdentity, type IdentityOptions } from './module.js';
+import { createIdentity, createIdentitySessionPort, type IdentityOptions } from './module.js';
 import { createRegistry } from './github-hosts.js';
 import { RepositoryAuthorizationDenied, type VerifiedAuthorization } from './oauth.js';
 
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
 const origin = 'https://factory.example';
 const reg = (id: string) => ({ id, clientId: id, secret: 'test-app-secret' });
 const profile = (host: string) => ({
@@ -54,8 +57,10 @@ afterEach(() => {
   rmSync(directory, { recursive: true });
 });
 
-function service(hosts = [github, enterprise]) {
-  return createIdentity({ db, vault, origin, registry: createRegistry(hosts), redeem, refresh, fetchProfileLogin, verifyIdentity, now: () => now });
+function service(hosts = [github, enterprise], keepSignedIn?: true) {
+  return createIdentity({
+    db, vault, origin, registry: createRegistry(hosts), redeem, refresh, fetchProfileLogin, verifyIdentity, now: () => now, keepSignedIn,
+  });
 }
 
 async function signIn(identity = service(), hostId = 'github.com') {
@@ -108,6 +113,91 @@ it('says whether the owner is signed in, which their portal grant outlives', asy
   expect(identity.hasSession(requester)).toBe(true);
   db.prepare("UPDATE delegated_grants SET revoked_at=? WHERE user_id=? AND purpose='portal'").run(now, requester.id);
   expect(identity.resolveRequester(last.session)).toBeNull();
+  expect(identity.hasSession(requester)).toBe(false);
+});
+
+it('keeps a desktop session until sign-out, and a hosted one for eight hours', async () => {
+  const [desktop, hosted] = [service([github], true), service([github])];
+  const kept = await signIn(desktop);
+  const { requester, session } = await signIn(hosted);
+  now += 8 * HOUR - 1;
+  expect(hosted.resolveRequester(session)).toEqual(requester);
+  now += 2;
+  expect(hosted.resolveRequester(session)).toBeNull();
+  // For the desktop, this one stands in for a session from before the update.
+  expect(desktop.resolveRequester(session)).toBeNull();
+  now += 800 * DAY;
+  // Whoever opens the sign-in page clears out the sessions that have run out.
+  desktop.csrf(undefined);
+  expect(desktop.resolveRequester(kept.session)).toEqual(kept.requester);
+  expect(desktop.hasSession(kept.requester)).toBe(true);
+  desktop.logout(kept.requester, kept.session);
+  expect(desktop.resolveRequester(kept.session)).toBeNull();
+});
+
+it('leaves the owner one session on the desktop, and as many as they opened when hosted', async () => {
+  const [desktop, hosted] = [service([github], true), service([github])];
+  const lost = await signIn(desktop);
+  const { requester } = lost;
+  const waiting = desktop.csrf(undefined);
+  const current = await signIn(desktop);
+  expect(desktop.resolveRequester(lost.session)).toBeNull();
+  expect(desktop.resolveRequester(current.session)).toEqual(requester);
+
+  const [first, second] = [await signIn(hosted), await signIn(hosted)];
+  for (const { session } of [current, first, second]) expect(hosted.resolveRequester(session)).toEqual(requester);
+  hosted.logout(requester, second.session);
+  expect(hosted.resolveRequester(second.session)).toBeNull();
+  expect(hosted.resolveRequester(first.session)).toEqual(requester);
+
+  desktop.logout(requester, current.session);
+  expect(desktop.resolveRequester(first.session)).toBeNull();
+  expect(desktop.hasSession(requester)).toBe(false);
+  // Nobody has signed in with this one yet.
+  expect(desktop.verifyCsrf(waiting.sessionId ?? '', waiting.csrfToken)).toBe(true);
+});
+
+it('ends the other desktop sessions only if signing in succeeds', async () => {
+  const identity = service([github], true);
+  const { requester, session } = await signIn(identity);
+  db.exec(`CREATE TRIGGER refuse BEFORE INSERT ON portal_sessions WHEN NEW.user_id IS NOT NULL
+    BEGIN SELECT RAISE(ABORT, 'disk full'); END`);
+  await expect(signIn(identity)).rejects.toThrow('disk full');
+  expect(identity.resolveRequester(session)).toEqual(requester);
+});
+
+it('gives the session before sign-in 15 minutes on the desktop too, and never signs it in', async () => {
+  const identity = service([github], true);
+  const unused = identity.csrf(undefined);
+  now += 15 * MINUTE - 1;
+  expect(identity.verifyCsrf(unused.sessionId ?? '', unused.csrfToken)).toBe(true);
+  now += 1;
+  expect(identity.verifyCsrf(unused.sessionId ?? '', unused.csrfToken)).toBe(false);
+  const { anonymous, session } = await signIn(identity);
+  expect(session).not.toBe(anonymous.sessionId);
+  expect(identity.resolveRequester(anonymous.sessionId ?? '')).toBeNull();
+  expect(identity.verifyCsrf(anonymous.sessionId ?? '', anonymous.csrfToken)).toBe(false);
+});
+
+it('ends a desktop session with its GitHub App, its owner or its portal grant, and never brings it back', async () => {
+  const identity = service([github], true);
+  const { requester, session } = await signIn(identity);
+  expect(service([enterprise], true).resolveRequester(session)).toBeNull();
+  expect(service([enterprise], true).hasSession(requester)).toBe(false);
+
+  now = 10_000_001;
+  refresh.mockRejectedValueOnce(new ApiFailure('ACCESS_DENIED'));
+  const grant = db.prepare("SELECT id FROM delegated_grants WHERE purpose='portal'").pluck().get() as string;
+  await expect(identity.readTokens(grant, requester)).rejects.toThrow('ACCESS_DENIED');
+  expect(identity.resolveRequester(session)).toBeNull();
+  expect(identity.hasSession(requester)).toBe(false);
+
+  // Signing in again renews the same grant.
+  const again = await signIn(identity);
+  expect(identity.resolveRequester(session)).toBeNull();
+  expect(identity.resolveRequester(again.session)).toEqual(requester);
+  createIdentitySessionPort(db, () => now).revokeSessionsForRebind(createRegistry([github]).registration('github.com', 'portal').binding, []);
+  expect(identity.resolveRequester(again.session)).toBeNull();
   expect(identity.hasSession(requester)).toBe(false);
 });
 

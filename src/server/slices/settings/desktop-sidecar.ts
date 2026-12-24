@@ -126,6 +126,7 @@ export async function runDesktopSidecar(
           githubClientId: options.githubClientId ?? defaultGitHubClientId,
           inspectCopilot: inspectCatalogWithSdk,
           repositoryAutoSync,
+          keepSignedIn: true,
         },
       });
     } catch (error) {

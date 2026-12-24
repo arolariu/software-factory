@@ -103,6 +103,8 @@ export interface IdentityOptions extends Transport {
   registry: Registry;
   fetcher?: typeof fetch;
   now?: () => number;
+  /** Desktop only: a session lasts until sign-out. */
+  keepSignedIn?: true | undefined;
 }
 
 /** Public cross-slice domain module surface produced by {@link createIdentity}. */
@@ -176,10 +178,11 @@ export function createIdentity({
   verifyIdentity,
   fetcher = fetch,
   now = Date.now,
+  keepSignedIn,
 }: IdentityOptions): IdentityModule {
   const inFlight = new Map<string, Promise<Tokens>>();
   const grantBindings = createGrantBindings({ db, registry, now });
-  const store = createIdentityStore({ db, registry, now });
+  const store = createIdentityStore({ db, registry, now, keepSignedIn });
   const { getSession, getGrant, getConnection, bound } = store;
   const callbackUrl = (provider: AuthorizationProvider) => `${origin}/auth/${provider}/callback`;
 
@@ -396,6 +399,8 @@ export function createIdentity({
           return { grantId: grant.id, redirectTo: destination[purpose], ...(connectedId && { connectionId: connectedId }) };
         }
         db.prepare('DELETE FROM portal_sessions WHERE session_hash=?').run(sessionHash);
+        // A session whose cookie got lost would never run out, and the owner would count as signed in for good.
+        if (keepSignedIn) store.endSessions(person.user_id);
         return {
           grantId: grant.id,
           redirectTo: '/',
@@ -515,6 +520,7 @@ export function createIdentity({
     beginAuthorization,
     completeAuthorization,
     logout(requester: Requester, sessionId: string): void {
+      if (keepSignedIn) return store.endSessions(requester.id);
       db.prepare('DELETE FROM portal_sessions WHERE user_id=? AND session_hash=?').run(
         requester.id,
         sha256Hex(sessionId),

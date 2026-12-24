@@ -157,7 +157,7 @@ export function openManagementRuntime(
     const configured = githubClientId
       ? createConfiguredPortal(
           db,
-          { origin, registry, localSelections: createLocalSelections(db, dataDir) },
+          { origin, registry, localSelections: createLocalSelections(db, dataDir), keepSignedIn: options.keepSignedIn },
           vault,
           cursorKey,
           fetchWhileOpen,
@@ -216,6 +216,7 @@ export function openManagementRuntime(
       : undefined;
     return {
       origin,
+      cookieMaxAge: configured?.portal.cookieMaxAge,
       setup,
       authorization,
       portal: configured?.portal,

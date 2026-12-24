@@ -192,6 +192,7 @@ shared schema does not by itself make a capability available.
 The [management runtime](../../src/server/core/composition/management-runtime.ts) registers GitHub.com
 with one device-flow GitHub App. The owner claims the instance with an operator code and
 GitHub approval. Sign-in, repository access and Copilot linking have **separate grants**.
+Signing in lasts 8 hours, and in the desktop app [until sign-out](data-model.md#application-tables).
 The [desktop supervisor](diagrams/d1-deployment.md) supplies the native setup
 and vault-key channel. When an existing application database has neither a
 vault nor a native key, the sidecar checks for credential references under
@@ -680,7 +681,7 @@ yet. [ADR 0038](../adr/0038-the-server-drives-the-desktop-app.md) proposes what 
 
 A portal link that asks for a new tab arrives as `open`, so it opens in the app's window
 after the usual check for unsaved work. That window has no second tab for signing in again.
-If a session expires with unsent text on the page, the shell asks before it leaves. GitHub
+If a session ends with unsent text on the page, the shell asks before it leaves. GitHub
 links open in the browser, and files are refused.
 
 The [start screen](../../src-tauri/app/start-screen/) doesn't use these messages. It's the

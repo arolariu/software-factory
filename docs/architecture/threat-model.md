@@ -27,7 +27,7 @@ for actual deployment boundaries:
 | Platform and Copilot grants | Vault and short-lived memory at the point of use ([ADR 0022][a0022]) | Acting as the owner within the grant's scope |
 | The vault key | A key file in the data directory (hosted); Secret Service, DPAPI, or Keychain, unwrapped by the supervisor (desktop) ([ADR 0004][a0004]) | Every grant and MCP secret |
 | MCP secrets | Vault and confirmed HTTPS headers during discovery | The third-party accounts behind MCP servers |
-| Portal session and setup code | The browser's cookie and `factory.sqlite` | Control of the factory |
+| Portal session and setup code | The browser's cookie and `factory.sqlite`. A session ends after 8 hours, and in the desktop app at sign-out ([ADR 0038][a0038]) | Control of the factory |
 | Repositories and work items | GitHub, Azure DevOps | Writes in the owner's name; unreviewed code merged |
 | Factory state, customizations, checkouts | `factory.sqlite`, the blob store, task workspaces | Lost or repeated writes; leaked plans and code; steered sessions |
 | Rate limits and quota | GitHub: 5,000 REST requests an hour per user, shared; Azure DevOps: 200 TSTUs per 5 minutes | Stalled runs and tools |
@@ -234,6 +234,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; a foreign `Host` refused | `main`; rule 15 | Built (token); proposed |
 | B1.10 | S, E | A process or page impersonates the desktop WebView to bypass first-run pairing | Only the channel-authenticated proxy request may receive a bounded setup claim; it does not receive a token or vault key, and owner identity still requires GitHub approval | `desktop-sidecar`; `management/setup` | Built (desktop) |
 | B1.11 | E | A script that got into the portal's page uses the desktop app's own commands | Only the start screen can call them. It comes with the app and shows no outside text. The three commands, retry, show logs and quit, take no arguments. To Tauri the portal has a remote address, and no permission file names one, so Tauri refuses its calls. On Windows, Tauri's script also runs in frames, and any port of `tauri.localhost` passes for the start screen. So no page can frame the start screen, and the app refuses all three commands from the moment the portal is in the window. The window never goes back from there | [ADR 0038][a0038] point 3; [start screen](../../src-tauri/app/src/start_screen.rs) | Built (desktop) |
+| B1.12 | S | Someone uses the session cookie that the desktop app [saves on the computer](../operations.md#where-the-app-keeps-its-data). The session behind it lasts until sign-out | The cookie is useless by itself. The proxy also asks for the window's proof cookie, and the server for the channel token. Both are random, new at each start and never saved. The database has only a hash of the session's ID. Signing in leaves the owner one session and signing out none, so a copy ends with them. What remains: whoever can use the owner's account on the computer can open the app and act as the owner. They could already read its files | [ADR 0038][a0038] point 6; [proxy](../../src-tauri/app/src/proxy.rs) | Built (desktop) |
 | B1.6 | S | Another GitHub account signs in | Other identities refused | [ADR 0011][a0011] rule 1 | Built |
 | B1.7 | I | A token reaches the browser in a DTO, URL or event | None in DTOs or URLs; canaries planted in events (contract test 10) | [Runtime contract][s-rc]; rule 10 | Built (DTOs); proposed |
 | B1.8 | T | An agent's question asks for a secret, or for an unrelated approval | Shown as agent text, never HTML; secrets entered only in Settings | Rules 4, 16 | Proposed |
@@ -374,7 +375,7 @@ ADR 0023 rule 18 asks the owner to sign this list.
 **Not accepted:** running an owner's MCP command on the factory host. Storing
 a definition is separate from authority to run it.
 
-**Containment.** A compromised factory host: stop it, revoke the App in GitHub's "Authorized GitHub Apps" settings (a public device-flow App has no client secret to call GitHub's revoke endpoints), revoke the owner's Entra sessions, which ends refresh tokens, and rotate MCP secrets at their sources.
+**Containment.** A compromised factory host: stop it, revoke the App in GitHub's "Authorized GitHub Apps" settings (a public device-flow App has no client secret to call GitHub's revoke endpoints), revoke the owner's Entra sessions, which ends refresh tokens, and rotate MCP secrets at their sources. If a computer with the desktop app is lost, revoke and rotate the same. That takes away its access to GitHub. The owner stays signed in there, so what's stored on it can still be read.
 
 ## Review checklist for pull requests that touch a boundary
 

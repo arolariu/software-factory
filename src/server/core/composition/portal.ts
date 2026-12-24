@@ -40,11 +40,13 @@ import {
   type RunsOptions,
 } from '../../slices/runs/module.js';
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
+import { DESKTOP_SESSION_COOKIE_MAX_AGE } from '../http/constants.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubRest } from '../provider/github-rest.js';
 import { DEFAULT_GITHUB_API_ORIGIN } from './constants.js';
 import { createDesktopFeed } from './desktop-feed.js';
 import type {
+  ManagementOptions,
   PortalOptions,
   PortalSlicePorts,
 } from './types.js';
@@ -62,7 +64,12 @@ export {
  */
 export function createConfiguredPortal(
   db: SQLite.Database,
-  setup: { origin: string; registry: Registry; localSelections?: ReturnType<typeof createLocalSelections> },
+  setup: {
+    origin: string;
+    registry: Registry;
+    localSelections?: ReturnType<typeof createLocalSelections>;
+    keepSignedIn?: ManagementOptions['keepSignedIn'];
+  },
   vault: CredentialVault,
   cursorKey: Buffer,
   fetcher: typeof fetch = fetch,
@@ -451,6 +458,8 @@ export function createConfiguredPortal(
 
   const portal: PortalOptions = {
     publicOrigin: setup.origin,
+    // The window's cookie lasts as long as the server's session, or the two would disagree on who is signed in.
+    cookieMaxAge: setup.keepSignedIn && DESKTOP_SESSION_COOKIE_MAX_AGE,
     slices: {
       identity: { ...identity, ...(catalog && { copilotCatalog: catalog }) },
       artifacts: {

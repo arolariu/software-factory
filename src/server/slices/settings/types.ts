@@ -107,6 +107,8 @@ interface SetupStorePort {
 export interface SettingsRoutesOptions {
   /** Canonical origin enforced on state-changing requests (`Origin` header + `Secure` cookie flag). */
   readonly origin: string;
+  /** Seconds a browser keeps the session cookie. Without it, the cookie goes when the app closes. */
+  readonly cookieMaxAge?: number | undefined;
   /** First-run pairing and claim store backing `/api/setup/status` and `/api/setup/pair`. */
   readonly setup: SetupStorePort;
   /** Optional GitHub device-flow service; when omitted, only `/api/setup/*` routes are mounted. */

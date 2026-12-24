@@ -133,8 +133,8 @@ fn rejects_duplicate_or_wrong_proofs() {
 #[test]
 fn keeps_cookie_attributes_except_secure() {
     assert_eq!(
-        strip_secure("session=abc; Path=/; HttpOnly; Secure; SameSite=Lax"),
-        "session=abc; Path=/; HttpOnly; SameSite=Lax"
+        strip_secure("session=abc; Max-Age=34560000; Path=/; HttpOnly; Secure; SameSite=Lax"),
+        "session=abc; Max-Age=34560000; Path=/; HttpOnly; SameSite=Lax"
     );
 }
 

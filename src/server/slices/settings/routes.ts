@@ -39,7 +39,7 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
       const session = setup.preSession(sid);
       if (session.sessionId !== undefined) {
         sid = session.sessionId;
-        writeSessionCookie(reply, sid, secureCookie);
+        writeSessionCookie(reply, sid, secureCookie, options.cookieMaxAge);
       }
       setup.grantNativeClaim(sid!);
     }
@@ -73,6 +73,7 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
     options.guards ??
     createSessionGuards({
       origin: options.origin,
+      cookieMaxAge: options.cookieMaxAge,
       resolveRequester: (sid) => identity.resolveRequester(sid),
       verifyCsrf: (sid, token) => identity.verifyCsrf(sid, token),
     });

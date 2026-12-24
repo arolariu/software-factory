@@ -28,6 +28,7 @@ afterEach(async () => {
 async function createSettingsHarness(options: {
   configured?: boolean;
   nativeSetup?: true;
+  cookieMaxAge?: number;
   fetcher?: typeof fetch;
   onVisualEvidenceDisabled?: (at: number) => void;
   syncConnection?: (requester: { id: string }, connectionId: string) => void;
@@ -81,6 +82,7 @@ async function createSettingsHarness(options: {
 
   registerSettingsRoutes(app, {
     origin: ORIGIN,
+    cookieMaxAge: options.cookieMaxAge,
     setup: module.setup,
     authorization: module.authorization,
     settings: module.settings,
@@ -226,6 +228,7 @@ describe('registerSettingsRoutes', () => {
 
     const { app, db, identity, module } = await createSettingsHarness({
       nativeSetup: true,
+      cookieMaxAge: 34_560_000,
       fetcher: wire,
       syncConnection,
       initializeArtifactBranch,
@@ -238,6 +241,7 @@ describe('registerSettingsRoutes', () => {
     // nativeSetup issues pre-session cookie and claim on /api/setup/status, and reuses existing cookie on repeat call
     const nativeStatus = await app.inject('/api/setup/status');
     expect(nativeStatus.json()).toMatchObject({ state: 'unclaimed', paired: true, signInAvailable: true });
+    expect(nativeStatus.headers['set-cookie']).toContain('; Max-Age=34560000; ');
     const preCookie = String(nativeStatus.headers['set-cookie']).split(';')[0]!;
     const repeatNativeStatus = await app.inject({ url: '/api/setup/status', headers: { cookie: preCookie } });
     expect(repeatNativeStatus.headers['set-cookie']).toBeUndefined();
@@ -276,6 +280,7 @@ describe('registerSettingsRoutes', () => {
       headers: preHeaders,
     });
     expect(completeLogin.statusCode).toBe(204);
+    expect(completeLogin.headers['set-cookie']).toContain('; Max-Age=34560000; ');
     const ownerCookie = String(completeLogin.headers['set-cookie']).split(';')[0]!;
     const ownerSid = ownerCookie.split('=')[1]!;
     const ownerRequester = identity!.resolveRequester(ownerSid)!;

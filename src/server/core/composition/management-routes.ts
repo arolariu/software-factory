@@ -23,6 +23,7 @@ export function registerManagementRoutes(
   const guards = identity
     ? createSessionGuards({
         origin: management.origin,
+        cookieMaxAge: management.cookieMaxAge,
         resolveRequester: (sid) => identity.resolveRequester(sid),
         verifyCsrf: (sid, token) => identity.verifyCsrf(sid, token),
       })
@@ -30,6 +31,7 @@ export function registerManagementRoutes(
 
   registerSettingsRoutes(app, {
     origin: management.origin,
+    cookieMaxAge: management.cookieMaxAge,
     setup: management.setup,
     authorization: management.authorization,
     settings: management.settings,

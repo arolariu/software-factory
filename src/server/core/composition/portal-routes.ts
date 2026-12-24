@@ -33,6 +33,7 @@ export function registerPortalRoutes(
 
   const guards = createSessionGuards({
     origin: options?.publicOrigin ?? UNCONFIGURED_PORTAL_ORIGIN,
+    cookieMaxAge: options?.cookieMaxAge,
     resolveRequester: options
       ? (sid) => options.slices.identity.resolveRequester(sid)
       : () => null,

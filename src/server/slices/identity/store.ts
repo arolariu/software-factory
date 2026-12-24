@@ -3,7 +3,7 @@ import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
-import { AUTHENTICATED_SESSION_TTL_MS, PRE_AUTH_SESSION_TTL_MS } from './constants.js';
+import { AUTHENTICATED_SESSION_TTL_MS, PRE_AUTH_SESSION_TTL_MS, SESSION_NEVER_EXPIRES_AT } from './constants.js';
 import { storedProvider, type Registry } from './github-hosts.js';
 import type { VerifiedAuthorization, VerifiedRepository } from './oauth.js';
 import {
@@ -81,10 +81,11 @@ interface IdentityStoreOptions {
   db: SQLite.Database;
   registry: Registry;
   now: () => number;
+  keepSignedIn?: true | undefined;
 }
 
 /** Creates the SQLite persistence store for sessions, identities, delegated grants, and repository access state. */
-export function createIdentityStore({ db, registry, now }: IdentityStoreOptions) {
+export function createIdentityStore({ db, registry, now, keepSignedIn }: IdentityStoreOptions) {
   // Until sign-in a session has no user. From then on it also ends with the owner's portal grant.
   const liveSessions = `SELECT s.* FROM portal_sessions s
     WHERE expires_at>? AND (user_id IS NULL OR EXISTS (
@@ -131,9 +132,15 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
       person,
       registration?.hostId ?? null,
       registration?.binding ?? null,
-      now() + (owner === null ? PRE_AUTH_SESSION_TTL_MS : AUTHENTICATED_SESSION_TTL_MS),
+      keepSignedIn && owner !== null
+        ? SESSION_NEVER_EXPIRES_AT
+        : now() + (owner === null ? PRE_AUTH_SESSION_TTL_MS : AUTHENTICATED_SESSION_TTL_MS),
     );
     return { sessionId: id, csrfToken };
+  }
+
+  function endSessions(owner: string): void {
+    db.prepare('DELETE FROM portal_sessions WHERE user_id=?').run(owner);
   }
 
   function readGrant(
@@ -325,6 +332,7 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
     getSessionByHash,
     hasSession,
     createSession,
+    endSessions,
     getGrant,
     getConnection,
     findConnection,

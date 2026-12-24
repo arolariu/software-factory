@@ -59,6 +59,8 @@ export interface PortalSlicePorts {
 /** Portal HTTP composition envelope passed to `buildApp` and `registerPortalRoutes`. */
 export interface PortalOptions {
   readonly publicOrigin: string;
+  /** Seconds the window keeps the session cookie. Only `keepSignedIn` sets it. */
+  readonly cookieMaxAge?: number | undefined;
   readonly slices: PortalSlicePorts;
 }
 
@@ -83,12 +85,15 @@ export interface ManagementOptions {
   /** Native vault-key loader; the runtime zeroes the returned buffer immediately after opening the vault. */
   readonly loadVaultKey?: ((vaultExists: boolean) => Buffer) | undefined;
   readonly inspectCopilot?: CatalogInspection | undefined;
+  /** Desktop only: a session lasts until sign-out, and the window saves its cookie. */
+  readonly keepSignedIn?: true | undefined;
 }
 
 /** Management HTTP route dependencies wired into `buildApp` and `registerManagementRoutes`. */
 export interface ManagementRoutes {
   readonly localGit?: LocalGitConnector | undefined;
   readonly origin: string;
+  readonly cookieMaxAge?: PortalOptions['cookieMaxAge'];
   readonly setup: SetupStore;
   readonly authorization?: AuthorizationService | undefined;
   readonly settings?: ManagementSettings | undefined;

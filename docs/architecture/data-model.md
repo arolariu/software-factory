@@ -40,6 +40,15 @@ AES-256-GCM binds each encrypted value to its reference and purpose. The marker 
 the key. Vault writes commit separately: on application failure delete the new reference;
 retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
 
+`portal_sessions` holds a hash of each session's ID, never the ID itself. A session
+lasts 15 minutes before sign-in and 8 hours after it. In the desktop app a signed-in one
+lasts until sign-out ([ADR 0038](../adr/0038-the-server-drives-the-desktop-app.md)): its
+`expires_at` is the end of the year 9999. The owner has only one there. Signing in ends
+any other and signing out ends them all, so a lost cookie leaves no session that never
+runs out. A revoked portal grant, a removed GitHub App and a rebind end a session in
+both. Restoring a backup brings back the sessions it holds. On the desktop they don't
+run out, so sign in or out afterwards to end them.
+
 Migrations v47-v48 append non-secret hosted connector metadata after Classic Git v46.
 `connector_profiles` keeps immutable versions under one profile ID; an update names
 both that ID and its expected generation. `repo_connector_bindings` retains the exact
@@ -248,7 +257,9 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 `desktop-storage.json` holds portal storage; `desktop-instance.lock` and
 `desktop-vault-key.lock` coordinate processes. The window's size and place are in
 `.window-state.json`, in the app's configuration folder. On macOS that's the data
-directory too.
+directory too. On Windows and Linux the window's web view keeps its own files in the
+data directory, among them the
+[cookie that keeps the owner signed in](../operations.md#desktop).
 
 `desktop-settings.json` holds the app's own settings, such as its notifications and
 the zoom, and has a version of its own. The app keeps fields it doesn't know. If it

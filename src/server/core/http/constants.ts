@@ -3,6 +3,9 @@ import { OPAQUE_ID_SEGMENT } from '../../../shared/core/constants.js';
 /** Name of the `HttpOnly` cookie carrying the opaque portal session identifier. */
 export const SESSION_COOKIE_NAME = 'factory_session';
 
+/** Seconds (`400 days`) the desktop app's window keeps {@link SESSION_COOKIE_NAME}. No browser keeps a cookie longer. */
+export const DESKTOP_SESSION_COOKIE_MAX_AGE = 34_560_000;
+
 /** Lowercase HTTP request header name carrying the anti-CSRF token for state-changing requests. */
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 

@@ -75,6 +75,14 @@ window, not a browser pointed at the sidecar port.
 Only one copy of the app runs. Starting it again brings its window forward. The
 app remembers the window's size and place.
 
+You stay signed in until you sign out, also after you quit the app or restart the
+computer. So whoever can use your account on this computer can open the app and approve,
+publish and merge in your name. Lock the computer when you leave it, or sign out. The
+window saves a cookie for this ([where](#where-the-app-keeps-its-data)). It's no use by
+itself: each request also needs two secrets that are new at each start of the app and
+never saved. Signing out removes the cookie and ends any copy of it. If you don't open
+the app for 400 days, you have to sign in again.
+
 The window opens at once and shows that the app is starting. If the app can't start,
 for example because the keychain is locked, the window says why. Fix that and choose
 **Try again**. You don't need to restart the app.
@@ -124,11 +132,13 @@ app and never opens that app's data. Its data folder starts empty, so set it up
 like a new installation. Nothing else you build does this: packages and binaries
 from a plain `cargo run` use the installed app's data.
 
-| Native host | Data folder of the installed app |
-|---|---|
-| Linux | `~/.local/share/dev.arolariu.softwarefactory` |
-| Windows | `%LOCALAPPDATA%\dev.arolariu.softwarefactory` |
-| macOS | `~/Library/Application Support/dev.arolariu.softwarefactory` |
+### Where the app keeps its data
+
+| Native host | Data folder of the installed app | Cookie that keeps you signed in |
+|---|---|---|
+| Linux | `~/.local/share/dev.arolariu.softwarefactory` | `cookies` in the data folder, which only your account can open |
+| Windows | `%LOCALAPPDATA%\dev.arolariu.softwarefactory` | In `EBWebView` in the data folder, encrypted for your Windows account |
+| macOS | `~/Library/Application Support/dev.arolariu.softwarefactory` | `~/Library/HTTPStorages/dev.arolariu.softwarefactory.binarycookies` |
 
 ## Repository Sync
 
