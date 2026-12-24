@@ -24,7 +24,7 @@ function world(extra: Connection[] = []) {
   const items = [listed('a', 'checked'), listed('b', 'unchecked'), listed('c', 'unchecked'), ...extra];
   const checkedAt: Record<string, number> = { a: 1_800_000 - minute, b: 1_800_000 - 20 * minute };
   const generations: Record<string, number> = { a: 1, b: 2, c: 3 };
-  const record = (id: string, change: Partial<Connection>) => {
+  const record = (id: string, change: Partial<Pick<Connection, 'state' | 'access'>>) => {
     const index = items.findIndex((item) => item.id === id);
     items[index] = { ...items[index]!, ...change };
   };

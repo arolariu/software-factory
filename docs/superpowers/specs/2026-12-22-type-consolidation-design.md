@@ -44,9 +44,6 @@ refuses to open a database written by a newer version, so an unknown field can o
 API and artifact schemas are too strict to use directly. Each store derives a tolerant version
 or defines a small schema of its own.
 
-A shared schema built with `names()` accepts only the listed values, but its TypeScript type is
-`string`. A store that needs the exact values in its type must get them another way.
-
 **What happens to bad data.** Reading never changes or deletes the bad row.
 
 | Where | Result |

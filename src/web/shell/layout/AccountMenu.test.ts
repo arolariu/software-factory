@@ -24,7 +24,7 @@ const person = (displayName: string): MeDto => ({
   accounts: [],
 });
 const copilotItem = (id: string, accountLabel: string): CopilotAccountsDto['items'][number] => ({
-  id, host: 'github.com', accountLabel, state: 'connected', entitlement: 'active',
+  id, host: 'github.com', accountLabel, state: 'connected', entitlement: 'verified',
 });
 
 it('shows initials for two-word and one-word names, opens on Settings, and closes on Escape', async () => {
