@@ -1,17 +1,5 @@
 -- Issues and pull requests cached from the provider, and the Sync operations that refresh them.
 
-CREATE TABLE repo_snapshots (
-  connection_id TEXT NOT NULL,
-  repo_id TEXT NOT NULL,
-  user_id TEXT NOT NULL,
-  identity_id TEXT NOT NULL,
-  kind TEXT NOT NULL CHECK (kind IN ('work_items', 'pull_requests')),
-  payload_json TEXT NOT NULL CHECK (json_valid(payload_json)),
-  fetched_at INTEGER NOT NULL,
-  PRIMARY KEY (connection_id, kind),
-  FOREIGN KEY (connection_id, repo_id, user_id, identity_id) REFERENCES repo_connections(id, repo_id, user_id, identity_id)
-);
-
 CREATE TABLE repository_sources (
   connection_id TEXT NOT NULL REFERENCES repo_connections(id),
   source TEXT NOT NULL CHECK (source IN ('work_items','pull_requests')),
@@ -21,7 +9,7 @@ CREATE TABLE repository_sources (
   failed INTEGER NOT NULL CHECK (failed IN (0,1)),
   CHECK ((revision IS NULL) = (fetched_at IS NULL)),
   PRIMARY KEY (connection_id, source)
-);
+) STRICT;
 
 CREATE TABLE repository_rows (
   connection_id TEXT NOT NULL,
@@ -31,7 +19,7 @@ CREATE TABLE repository_rows (
   payload TEXT NOT NULL CHECK (json_valid(payload)),
   PRIMARY KEY (connection_id, source, view_state, ordinal),
   FOREIGN KEY (connection_id,source) REFERENCES repository_sources(connection_id,source) ON DELETE CASCADE
-) WITHOUT ROWID;
+) WITHOUT ROWID, STRICT;
 
 CREATE TABLE repository_sync (
   id TEXT PRIMARY KEY NOT NULL,
@@ -43,7 +31,7 @@ CREATE TABLE repository_sync (
   sources TEXT CHECK (sources IS NULL OR json_valid(sources)),
   created_at INTEGER NOT NULL,
   provision_artifact_branch INTEGER NOT NULL DEFAULT 0 CHECK (provision_artifact_branch IN (0, 1))
-);
+) STRICT;
 CREATE UNIQUE INDEX repository_sync_in_flight
   ON repository_sync(connection_id,generation) WHERE state IN ('queued','running');
 CREATE INDEX repository_sync_queue ON repository_sync(state,created_at,id);

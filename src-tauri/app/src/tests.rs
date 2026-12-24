@@ -211,7 +211,7 @@ fn startup_errors_select_actionable_sanitized_messages() {
         ),
         (
             io::Error::other("Desktop readiness failed: Database upgrade blocked."),
-            "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry. If the previous version no longer starts, first restore both databases from the newest backups/pre-migration-vN-... folder, where N is that version's schema number.",
+            "Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version.",
         ),
         (
             io::Error::other("Desktop readiness failed: Credential cleanup failed."),

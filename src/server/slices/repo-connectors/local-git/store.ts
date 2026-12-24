@@ -32,9 +32,9 @@ export function createLocalGitStore(db: SQLite.Database) {
       b.generation,b.root,b.git_dir AS gitDir,b.fs_identity AS identity,b.bare,
       b.target_branch AS targetBranch,b.artifact_branch AS artifactBranch,b.head
     FROM local_git_bindings b
-    JOIN repo_connections c ON c.id=b.connection_id AND c.user_id=b.user_id AND c.generation=b.generation
+    JOIN current_connections c ON c.id=b.connection_id AND c.user_id=b.user_id AND c.generation=b.generation
     JOIN repositories r ON r.id=c.repo_id AND r.provider='local_git' AND r.provider_repo_id=b.repository_id
-    WHERE b.user_id=? AND b.connection_id=? AND c.retired_at IS NULL AND c.removal_requested_at IS NULL`);
+    WHERE b.user_id=? AND b.connection_id=?`);
   const save = db.prepare(`
     INSERT INTO local_git_bindings
       (connection_id,repository_id,user_id,generation,root,git_dir,fs_identity,bare,target_branch,artifact_branch,head)

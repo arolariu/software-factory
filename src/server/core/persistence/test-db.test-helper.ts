@@ -54,13 +54,15 @@ export function openV56TestDb(path?: string): SQLite.Database {
   return db;
 }
 
-/** Leaves a database at `path` that startup must refuse: one too old to upgrade, or one with cleanup that can't finish. */
-export function prepareUpgradeFailure(path: string, failure: 'too-old' | 'cleanup') {
-  const db = openDatabase(path);
+/** Leaves a database at `path` that startup must refuse: one too old to upgrade, one with data that blocks the upgrade, or one with cleanup that can't finish. */
+export function prepareUpgradeFailure(path: string, failure: 'too-old' | 'upgrade' | 'cleanup') {
+  const db = failure === 'upgrade' ? openV56TestDb(path) : openDatabase(path);
   try {
     if (failure === 'too-old') {
       db.exec('CREATE TABLE users (id TEXT)');
       db.pragma('user_version = 29');
+    } else if (failure === 'upgrade') {
+      db.exec("INSERT INTO management_audit (actor, action, occurred_at) VALUES ('a', 'b', 'private value')");
     } else {
       migrate(db);
       db.exec(`

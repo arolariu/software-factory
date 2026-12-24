@@ -107,7 +107,7 @@ export function createTelemetryAndCostsQueries(
   const insightsEpoch = randomUUID();
 
   const hydrationBounds = db.prepare<[], { minimum: number | null; maximum: number | null }>(
-    `SELECT min(s.rowid) AS minimum,max(s.rowid) AS maximum FROM run_sessions s
+    `SELECT min(s.seq) AS minimum,max(s.seq) AS maximum FROM run_sessions s
       JOIN runs r ON r.id=s.run_id
       WHERE r.sync_mode='owned' AND s.session_id IS NOT NULL AND s.session_id<>''`,
   );
@@ -117,10 +117,10 @@ export function createTelemetryAndCostsQueries(
     db.prepare<[number, number, number], SessionRow>(
       `SELECT s.* FROM run_sessions s
     JOIN runs r ON r.id=s.run_id
-    WHERE r.sync_mode='owned' AND s.rowid>=? AND s.rowid<? AND s.session_id IS NOT NULL AND s.session_id<>'' AND (${condition})
+    WHERE r.sync_mode='owned' AND s.seq>=? AND s.seq<? AND s.session_id IS NOT NULL AND s.session_id<>'' AND (${condition})
       AND NOT EXISTS (SELECT 1 FROM run_sessions later WHERE later.run_id=s.run_id AND later.session_id=s.session_id
-        AND (later.created_at>s.created_at OR (later.created_at=s.created_at AND later.rowid>s.rowid)))
-    ORDER BY s.rowid LIMIT ?`,
+        AND (later.created_at>s.created_at OR (later.created_at=s.created_at AND later.seq>s.seq)))
+    ORDER BY s.seq LIMIT ?`,
     );
   const hydrationMissing = hydrationQuery(missingCost);
   const hydrationActive = hydrationQuery(`NOT (${missingCost}) AND s.active=1`);
@@ -132,7 +132,7 @@ export function createTelemetryAndCostsQueries(
   const candidates = db.prepare<[string, number, number], { runId: string; connectionId: string }>(usageCandidatesSql);
   const periodSessions = db.prepare<[string], SessionRow>(`
     SELECT * FROM run_sessions WHERE run_id IN (SELECT value FROM json_each(?))
-    ORDER BY run_id,created_at,rowid`);
+    ORDER BY run_id,created_at,seq`);
   const periodCosts = db.prepare<[string], CostCheckpointRow>(`
     SELECT * FROM run_cost_checkpoints WHERE run_id IN (SELECT value FROM json_each(?))
     ORDER BY run_id,observation_marker,created_at,run_session_id,stage,source,source_id`);
@@ -165,13 +165,13 @@ export function createTelemetryAndCostsQueries(
     'SELECT * FROM run_local_turns WHERE session_row_id=?',
   );
   const localTurnsByRunRows = db.prepare<[string], LocalTurnRow>(
-    'SELECT * FROM run_local_turns WHERE run_id=? ORDER BY created_at ASC,rowid ASC',
+    'SELECT * FROM run_local_turns WHERE run_id=? ORDER BY created_at ASC,seq ASC',
   );
   const activeLocalTurnRows = db.prepare<[], LocalTurnRow>(
-    "SELECT * FROM run_local_turns WHERE status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
+    "SELECT * FROM run_local_turns WHERE status IN ('queued','running') ORDER BY created_at ASC,seq ASC",
   );
   const activeLocalTurnRowsByRun = db.prepare<[string], LocalTurnRow>(
-    "SELECT * FROM run_local_turns WHERE run_id=? AND status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
+    "SELECT * FROM run_local_turns WHERE run_id=? AND status IN ('queued','running') ORDER BY created_at ASC,seq ASC",
   );
   const writeLocalTurn = db.prepare(`UPDATE run_local_turns SET
     result_sha=?,status=?,error_code=?,error_note=?,failure_category=?,error_detail=?,exit_code=?,exit_signal=?,

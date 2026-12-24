@@ -23,7 +23,7 @@ import {
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
 import { INVALID_SCHEMA_MESSAGE } from './core/persistence/constants.js';
 import {
-  assertUpgradable, hasCurrentSchema, migrate, SCHEMA_VERSION, UpgradeTooOldError,
+  assertUpgradable, hasCurrentSchema, migrate, SCHEMA_VERSION, UpgradeBlockedError, UpgradeTooOldError,
 } from './core/persistence/migrations.js';
 import { openDatabase } from './core/persistence/open.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
@@ -109,6 +109,7 @@ export function classifyStartupFailureCode(error: unknown): string | undefined {
   if (error instanceof StartupAssetsError) return 'STARTUP_ASSETS_INVALID';
   if (error instanceof InstanceLockError) return 'INSTANCE_LOCKED';
   if (error instanceof UpgradeTooOldError) return 'UPGRADE_TOO_OLD';
+  if (error instanceof UpgradeBlockedError) return 'UPGRADE_BLOCKED';
   if (error instanceof CredentialCleanupError) return 'CREDENTIAL_CLEANUP_FAILED';
   if (error instanceof OwnerAppError) return 'OWNER_APP_INVALID';
   if (error instanceof CredentialRestoreError || error instanceof ManagementVaultError) return 'VAULT_ERROR';
@@ -406,6 +407,8 @@ export async function runCli(
       stderrStream.write(`Factory startup failed: ${failureCode}\n`);
       if (failureCode === 'UPGRADE_TOO_OLD') {
         stderrStream.write("This database is from an older version, so this build can't upgrade it. Start the build tagged schema-v56 once, then start this one. Nothing was changed.\n");
+      } else if (error instanceof UpgradeBlockedError) {
+        stderrStream.write(`Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version.${error.table ? ` Table: ${error.table}.` : ''}\n`);
       } else if (failureCode === 'CREDENTIAL_CLEANUP_FAILED') {
         stderrStream.write(`${CredentialCleanupError.recovery}\n`);
       } else if (error instanceof CredentialRestoreError) {

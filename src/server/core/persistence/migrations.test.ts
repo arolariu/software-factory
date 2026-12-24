@@ -2,7 +2,7 @@ import type SQLite from 'better-sqlite3';
 import SQLiteDatabase from 'better-sqlite3';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  hasCurrentSchema, migrate, migrations, OLDEST_UPGRADABLE_VERSION, SCHEMA_VERSION, UpgradeTooOldError,
+  hasCurrentSchema, migrate, migrations, OLDEST_UPGRADABLE_VERSION, SCHEMA_VERSION, UpgradeBlockedError, UpgradeTooOldError,
 } from './migrations.js';
 import { createSchema, describeSchema, expectedSchema } from './schema.js';
 import { openV56TestDb } from './test-db.test-helper.js';
@@ -132,6 +132,67 @@ describe('migrate', () => {
     expect(versionOf(db)).toBe(56);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(0);
   });
+});
+
+describe('v57', () => {
+  const rowsOf = (db: SQLite.Database, table: string) => db.prepare(`SELECT * FROM ${table}`).all() as Record<string, unknown>[];
+  const ordered = [['run_sessions', 'id'], ['run_effects', 'id'], ['run_local_turns', 'session_row_id'], ['mcp_tool_listings', 'id']] as const;
+
+  it('keeps the order of rows saved at the same time, also after VACUUM', () => {
+    const db = openV56TestDb();
+    const before = ordered.map(([table, key]) => db.prepare(`SELECT ${key} FROM ${table} WHERE ${key} <> 'listing-a' ORDER BY rowid`).pluck().all());
+    migrate(db);
+    db.exec('VACUUM');
+    expect(ordered.map(([table, key]) => db.prepare(`SELECT ${key} FROM ${table} ORDER BY seq`).pluck().all())).toEqual(before);
+    expect(before[0]).toEqual(['session-c', 'session-b', 'session-a']);
+  });
+
+  it('keeps every row and value it moves', () => {
+    const db = openV56TestDb();
+    const tables = db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name <> 'repo_snapshots'")
+      .pluck().all();
+    const before = new Map(tables.map((table) => [table, rowsOf(db, table)]));
+    migrate(db);
+    for (const table of tables) {
+      const kept = before.get(table)!.filter((row) => row['source'] !== 'runner').map(({ source, ...row }) =>
+        table === 'mcp_tool_listings' ? row : { ...row, ...(source !== undefined && { source }) });
+      const after = rowsOf(db, table).map(({ seq, ...row }) => table === 'run_activity_events' ? { seq, ...row } : row);
+      expect(after, table).toEqual(kept);
+    }
+    expect(describeSchema(db).has('table repo_snapshots')).toBe(false);
+    expect(db.pragma('integrity_check', { simple: true })).toBe('ok');
+  });
+
+  it('drops listings from the removed runner', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    expect(db.prepare('SELECT id FROM mcp_tool_listings ORDER BY seq').pluck().all()).toEqual(['listing-c', 'listing-b']);
+  });
+
+  it('stops at a value of the wrong type and names only the table', () => {
+    const db = openV56TestDb();
+    db.exec("INSERT INTO management_audit (actor, action, occurred_at) VALUES ('a', 'b', 'private text')");
+    const before = db.serialize();
+    const error = captured(() => migrate(db));
+    expect(error).toBeInstanceOf(UpgradeBlockedError);
+    expect(error).toMatchObject({ version: 57, table: 'management_audit' });
+    expect(String(error)).not.toContain('private text');
+    expect(db.serialize().equals(before)).toBe(true);
+    expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+  });
+
+  it('shows current connections without the retired and the ones being removed', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    expect(db.prepare('SELECT id FROM current_connections').pluck().all()).toEqual(['connection-1']);
+  });
+});
+
+it('names no table when a constraint of an unknown table fails', () => {
+  const db = openV56TestDb();
+  const error = captured(() => migrate(db, [{ version: 57, sql: 'CREATE TABLE t (a INTEGER CHECK (a > 0)); INSERT INTO t VALUES (0)' }]));
+  expect(error).toBeInstanceOf(UpgradeBlockedError);
+  expect(error).toMatchObject({ version: 57, table: null });
 });
 
 it('creates the same objects through createSchema and migrate', () => {

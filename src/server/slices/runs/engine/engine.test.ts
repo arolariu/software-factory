@@ -909,7 +909,7 @@ it.each(['completed', 'failed', 'unmeasured', 'detached'] as const)('stops remed
     await tick();
     expect(store.activeSession(run.id, 'implementer', 'p1')).toMatchObject({ id: row.id, sessionId: taskId });
   }
-  const effectsBefore = db.prepare('SELECT kind, subject, state, attempts FROM run_effects WHERE run_id=? ORDER BY rowid').all(run.id);
+  const effectsBefore = db.prepare('SELECT kind, subject, state, attempts FROM run_effects WHERE run_id=? ORDER BY seq').all(run.id);
   const sessionsBefore = store.sessions(run.id).length;
   commands.stop({ id: 'alice' }, run.id);
   await tick();
@@ -940,7 +940,7 @@ it.each(['completed', 'failed', 'unmeasured', 'detached'] as const)('stops remed
   );
   expect(store.activity(run.id, 100).map(({ label }) => label)).toContain(`Copilot remediation: ${expected}`);
   expect(store.sessions(run.id)).toHaveLength(sessionsBefore);
-  expect(db.prepare('SELECT kind, subject, state, attempts FROM run_effects WHERE run_id=? ORDER BY rowid').all(run.id))
+  expect(db.prepare('SELECT kind, subject, state, attempts FROM run_effects WHERE run_id=? ORDER BY seq').all(run.id))
     .toEqual(effectsBefore);
   expect(ports.state.comments).toHaveLength(1);
   expect(ports.state.pulls[0]).toMatchObject({ state: 'open', merged: false });

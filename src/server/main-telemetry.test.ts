@@ -88,6 +88,7 @@ it('records a safe startup failure in telemetry and writes a sanitized failure c
 
 it.each([
   ['too-old', 'UPGRADE_TOO_OLD', "This database is from an older version, so this build can't upgrade it. Start the build tagged schema-v56 once, then start this one. Nothing was changed."],
+  ['upgrade', 'UPGRADE_BLOCKED', "Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version. Table: management_audit."],
   ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'restore both databases from the same backup and use the matching vault key'],
 ] as const)('reports safe recovery instructions for a failed %s', async (failure, code, remedy) => {
   prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), failure);
@@ -102,7 +103,7 @@ it.each([
     expect(process.exitCode).toBe(1);
     expect(message).toContain(`Factory startup failed: ${code}\n`);
     expect(message).toContain(remedy);
-    expect(message).not.toMatch(/private cleanup failure|pending-ref|SQLITE|users/);
+    expect(message).not.toMatch(/private cleanup failure|private value|pending-ref|SQLITE|users/);
     if (failure === 'cleanup') {
       expect(existsSync(join(dataDir, 'management-vault.key'))).toBe(false);
       expect(existsSync(join(dataDir, 'credentials.sqlite'))).toBe(false);
@@ -277,6 +278,19 @@ it('attaches stdout NDJSON and rolling file sink in normal HTTP server mode and 
   expect(parsedFile.every((record) => Value.Check(TelemetryRecordSchema, record))).toBe(true);
   expect(parsedFile.some((r) => r['signal'] === 'trace' && r['name'] === 'server.startup')).toBe(true);
   expect(parsedFile.some((r) => r['signal'] === 'trace' && r['name'] === 'server.shutdown')).toBe(true);
+});
+
+it('emits db.pre_migration_backup span when upgrading an older database schema', async () => {
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
+  prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), 'upgrade');
+
+  await expect(startServer({ dataDir, artifactDir, port: 0, telemetry, attachTelemetryFile: true })).rejects.toThrow('blocked');
+  await telemetry.shutdown();
+
+  const spanNames = telemetry.sink.query({ signal: 'trace' })
+    .map((r) => r.signal === 'trace' ? r.name : '');
+  expect(spanNames).toContain('db.pre_migration_backup');
+  expect(spanNames).toContain('db.migrate');
 });
 
 it('exposes deferred attach helpers from bootstrap.ts without eagerly attaching stdout', async () => {

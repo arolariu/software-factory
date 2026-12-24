@@ -1,4 +1,5 @@
-import type SQLite from 'better-sqlite3';
+import { readFileSync } from 'node:fs';
+import SQLite from 'better-sqlite3';
 import { INVALID_SCHEMA_MESSAGE } from './constants.js';
 import { createSchema, describeSchema, expectedSchema } from './schema.js';
 
@@ -11,11 +12,15 @@ interface Migration {
 /** The oldest schema version that can be upgraded. Older databases need the build tagged `schema-v56` first. */
 export const OLDEST_UPGRADABLE_VERSION = 56;
 
+const readMigration = (file: string) => readFileSync(new URL(`./migrations/${file}`, import.meta.url), 'utf8');
+
 /**
  * Steps that bring an existing database to the current schema. A new database never runs them: it is created
  * from the files in `schema/`. A test checks that both ways lead to the same result.
  */
-export const migrations: readonly Migration[] = [];
+export const migrations: readonly Migration[] = [
+  { version: 57, sql: readMigration('20261224120000-core-one-schema.sql') },
+];
 
 /** Current SQLite `user_version` schema revision. */
 export const SCHEMA_VERSION = OLDEST_UPGRADABLE_VERSION + migrations.length;
@@ -27,6 +32,20 @@ export class UpgradeTooOldError extends Error {
   constructor(version: number) {
     super(`The database schema v${version} is too old to upgrade.`);
     this.version = version;
+  }
+}
+
+/** The stored data breaks a rule of a newer schema. That step and its version were rolled back. */
+export class UpgradeBlockedError extends Error {
+  readonly version: number;
+  /** The table that SQLite named, if it named one. */
+  readonly table: string | null;
+
+  constructor(version: number, cause: Error) {
+    const table = /(?: column |constraint failed: )(?:new_)?(\w+)\.\w+/.exec(cause.message)?.[1] ?? null;
+    super(`The upgrade to schema v${version} is blocked by data in ${table ?? 'the database'}.`);
+    this.version = version;
+    this.table = table;
   }
 }
 
@@ -65,7 +84,14 @@ export function migrate(db: SQLite.Database, steps: readonly Migration[] = migra
   }
 
   const apply = db.transaction(({ version, sql }: Migration) => {
-    db.exec(sql);
+    try {
+      db.exec(sql);
+    } catch (error) {
+      if (error instanceof SQLite.SqliteError && error.code.startsWith('SQLITE_CONSTRAINT')) {
+        throw new UpgradeBlockedError(version, error);
+      }
+      throw error;
+    }
     const fkErrors = db.pragma('foreign_key_check') as unknown[];
     if (fkErrors.length > 0) throw new Error('Migration violated foreign key constraints.');
     db.pragma(`user_version = ${version}`);

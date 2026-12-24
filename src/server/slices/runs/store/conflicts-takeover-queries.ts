@@ -141,7 +141,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     'UPDATE run_pieces SET blocker=?,updated_at=? WHERE run_id=? AND piece_id=?',
   );
   const sessionRows = db.prepare<[string], SessionRow>(
-    'SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,rowid',
+    'SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,seq',
   );
   const pieceRows = db.prepare<[string], PieceRow>(
     'SELECT * FROM run_pieces WHERE run_id=? ORDER BY ordinal',

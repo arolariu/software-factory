@@ -135,8 +135,10 @@ CREATE TABLE run_pieces (
   CHECK ((checks_passed IS NULL) = (checks_total IS NULL))
 ) STRICT;
 
+-- The order of insertion decides between rows with the same time, so it is a column of its own.
 CREATE TABLE run_sessions (
-  id TEXT NOT NULL PRIMARY KEY,
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   piece_id TEXT,
   role TEXT NOT NULL CHECK (role IN ('planner', 'implementer', 'reviewer', 'resolver')),
@@ -235,7 +237,6 @@ CREATE TABLE run_conflict_attempts (
   CHECK ((state = 'completed') = (outcome IS NOT NULL)),
   CHECK ((outcome = 'failed') OR (problem_code IS NULL AND problem_note IS NULL))
 ) STRICT;
-CREATE INDEX run_conflict_attempts_by_run ON run_conflict_attempts(run_id, attempt);
 
 CREATE TABLE run_requests (
   requester_id TEXT NOT NULL REFERENCES users(id),
@@ -267,7 +268,8 @@ CREATE TABLE run_takeover_intents (
 ) STRICT;
 
 CREATE TABLE run_effects (
-  id TEXT NOT NULL PRIMARY KEY,
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   piece_id TEXT,
   kind TEXT NOT NULL CHECK (kind IN ('create_session', 'resume_session', 'create_issue', 'link_sub_issue',
@@ -322,7 +324,6 @@ CREATE INDEX run_activity_events_by_session ON run_activity_events(run_id, sessi
 CREATE UNIQUE INDEX run_activity_events_dedup
   ON run_activity_events(run_id, source_version)
   WHERE source_version IS NOT NULL;
-CREATE INDEX run_activity_events_prune ON run_activity_events(run_id, level) WHERE level >= 4;
 
 CREATE TABLE run_cost_checkpoints (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -357,7 +358,8 @@ CREATE TABLE run_workspaces (
 ) STRICT;
 
 CREATE TABLE run_local_turns (
-  session_row_id TEXT NOT NULL PRIMARY KEY REFERENCES run_sessions(id) ON DELETE CASCADE,
+  seq INTEGER PRIMARY KEY,
+  session_row_id TEXT NOT NULL UNIQUE REFERENCES run_sessions(id) ON DELETE CASCADE,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   pass_kind TEXT NOT NULL CHECK (pass_kind IN ('planner_initial', 'planner_revise', 'planner_fix', 'planner_replan',
     'implement_piece', 'review_piece', 'fix_piece', 'resolve_conflicts', 'fix_visual_evidence')),

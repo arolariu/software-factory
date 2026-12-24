@@ -58,7 +58,7 @@ export function resolvePortalOwnerRequester(db: SQLite.Database): Requester | nu
     ).get(managed.registration_id, managed.provider, `portal:${managed.host}`, managed.subject);
     return owner ? { id: owner.id } : null;
   }
-  const users = db.prepare<[], { id: string }>('SELECT id FROM users ORDER BY rowid ASC LIMIT 2').all();
+  const users = db.prepare<[], { id: string }>('SELECT id FROM users ORDER BY id LIMIT 2').all();
   if (users.length === 1) return { id: users[0]!.id };
   if (users.length > 1) {
     const portalGrants = db.prepare<[], { id: string }>(

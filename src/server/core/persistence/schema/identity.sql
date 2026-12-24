@@ -2,7 +2,7 @@
 
 CREATE TABLE users (
   id TEXT NOT NULL PRIMARY KEY
-);
+) STRICT;
 
 CREATE TABLE identities (
   id TEXT NOT NULL PRIMARY KEY,
@@ -15,7 +15,7 @@ CREATE TABLE identities (
   login TEXT,
   UNIQUE (provider, issuer, subject),
   UNIQUE (id, user_id)
-);
+) STRICT;
 
 CREATE TABLE delegated_grants (
   id TEXT PRIMARY KEY NOT NULL,
@@ -31,14 +31,14 @@ CREATE TABLE delegated_grants (
   UNIQUE (user_id, identity_id, host_id, purpose, registration_binding),
   UNIQUE (id, user_id, purpose),
   UNIQUE (id, user_id, identity_id, purpose)
-);
+) STRICT;
 
 CREATE TABLE copilot_defaults (
   user_id TEXT PRIMARY KEY NOT NULL REFERENCES users(id),
   account_id TEXT NOT NULL,
   purpose TEXT NOT NULL DEFAULT 'copilot' CHECK (purpose = 'copilot'),
   FOREIGN KEY (account_id, user_id, purpose) REFERENCES delegated_grants(id, user_id, purpose)
-);
+) STRICT;
 
 CREATE TABLE portal_sessions (
   session_hash TEXT PRIMARY KEY NOT NULL,
@@ -52,7 +52,7 @@ CREATE TABLE portal_sessions (
   CHECK ((user_id IS NULL) = (host_id IS NULL)),
   CHECK ((user_id IS NULL) = (registration_binding IS NULL)),
   FOREIGN KEY (identity_id, user_id) REFERENCES identities(id, user_id)
-);
+) STRICT;
 CREATE INDEX portal_sessions_expiry ON portal_sessions (expires_at);
 
 CREATE TABLE oauth_intents (
@@ -64,7 +64,7 @@ CREATE TABLE oauth_intents (
   intent_json TEXT NOT NULL CHECK (json_valid(intent_json)),
   verifier TEXT NOT NULL,
   expires_at INTEGER NOT NULL
-);
+) STRICT;
 CREATE INDEX oauth_intents_expiry ON oauth_intents (expires_at);
 
 CREATE TABLE identity_grant_bindings (
@@ -117,7 +117,7 @@ CREATE TABLE repositories (
   canonical_url TEXT NOT NULL,
   name TEXT NOT NULL DEFAULT '',
   UNIQUE (provider, canonical_host, provider_scope, provider_repo_id)
-);
+) STRICT;
 
 CREATE TABLE repo_connections (
   id TEXT NOT NULL PRIMARY KEY,
@@ -130,8 +130,12 @@ CREATE TABLE repo_connections (
   retired_at INTEGER CHECK (retired_at IS NULL OR removal_requested_at IS NULL),
   FOREIGN KEY (identity_id, user_id) REFERENCES identities(id, user_id),
   UNIQUE (id, repo_id, user_id, identity_id)
-);
+) STRICT;
 CREATE UNIQUE INDEX one_current_connection_per_user_repo ON repo_connections (user_id, repo_id) WHERE retired_at IS NULL;
+-- Connections that new work may use.
+CREATE VIEW current_connections AS
+  SELECT id, repo_id, user_id, identity_id, connected_at, generation
+  FROM repo_connections WHERE retired_at IS NULL AND removal_requested_at IS NULL;
 
 CREATE TABLE connection_access (
   connection_id TEXT PRIMARY KEY NOT NULL,
@@ -145,4 +149,4 @@ CREATE TABLE connection_access (
   denied_at INTEGER,
   FOREIGN KEY (connection_id, repo_id, user_id, identity_id) REFERENCES repo_connections(id, repo_id, user_id, identity_id),
   FOREIGN KEY (grant_id, user_id, identity_id, purpose) REFERENCES delegated_grants(id, user_id, identity_id, purpose)
-);
+) STRICT;

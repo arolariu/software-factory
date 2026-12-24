@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
@@ -8,7 +8,7 @@ import { runCli, startServer, verifyContainerData } from './main.js';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { openDatabase } from './core/persistence/open.js';
 import { SCHEMA_VERSION } from './core/persistence/migrations.js';
-import { openMigratedFileTestDb, prepareUpgradeFailure } from './core/persistence/test-db.test-helper.js';
+import { openMigratedFileTestDb, openV56TestDb, prepareUpgradeFailure } from './core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from './slices/identity/credentials.js';
 import { createRegistry } from './slices/identity/github-hosts.js';
 import * as ownerRebind from './slices/settings/owner-rebind.js';
@@ -580,6 +580,34 @@ it('rejects non-loopback HTTP origins and non-interactive setup-code issuance', 
   } finally {
     process.exitCode = previous;
   }
+});
+
+it.each([true, false])('backs up a v56 database, and its vault if there is one, before upgrading it (vault: %s)', async (hasVault) => {
+  // Without an owner or credentials, the fixture starts without a vault that matches it.
+  const db = openV56TestDb(join(dataDir, 'factory.sqlite'));
+  db.exec(`PRAGMA foreign_keys = OFF; DELETE FROM management_owner; DELETE FROM identity_retired_credentials; DELETE FROM mcp_server_secrets;
+    DELETE FROM management_flows; DELETE FROM connection_access; DELETE FROM copilot_defaults; DELETE FROM repo_connector_bindings;
+    DELETE FROM identity_grant_bindings; DELETE FROM delegated_grants`);
+  db.close();
+  if (hasVault) {
+    const vault = openDatabase(join(dataDir, 'credentials.sqlite'));
+    vault.exec('CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (7);');
+    vault.close();
+  }
+
+  const server = await startServer({ dataDir, artifactDir, port: 0 });
+  await server.close();
+
+  const backups = readdirSync(join(dataDir, 'backups'));
+  expect(backups).toEqual([expect.stringMatching(new RegExp(`^pre-migration-v56-to-v${SCHEMA_VERSION}-`))]);
+  const backupDir = join(dataDir, 'backups', backups[0]!);
+  expect(readdirSync(backupDir).sort()).toEqual(hasVault ? ['credentials.sqlite', 'factory.sqlite'] : ['factory.sqlite']);
+  const version = (path: string) => {
+    const file = openDatabase(path);
+    try { return file.pragma('user_version', { simple: true }); } finally { file.close(); }
+  };
+  expect(version(join(backupDir, 'factory.sqlite'))).toBe(56);
+  expect(version(join(dataDir, 'factory.sqlite'))).toBe(SCHEMA_VERSION);
 });
 
 it('refuses a database too old to upgrade without touching it or making a backup', async () => {

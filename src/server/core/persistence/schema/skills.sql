@@ -6,7 +6,7 @@ CREATE TABLE skills (
   origin TEXT NOT NULL CHECK (origin IN ('builtin', 'owner')),
   archived_at INTEGER,
   created_at INTEGER NOT NULL
-);
+) STRICT;
 CREATE UNIQUE INDEX skills_unique_name ON skills (lower(name));
 
 CREATE TABLE skill_versions (
@@ -20,7 +20,7 @@ CREATE TABLE skill_versions (
   note TEXT CHECK (note IS NULL OR length(note) <= 500),
   created_at INTEGER NOT NULL,
   PRIMARY KEY (skill_id, version)
-);
+) STRICT;
 CREATE TRIGGER skill_versions_immutable BEFORE UPDATE ON skill_versions
   BEGIN SELECT RAISE(ABORT, 'skill versions are immutable'); END;
 
@@ -32,6 +32,6 @@ CREATE TABLE skill_files (
   content BLOB NOT NULL,
   PRIMARY KEY (skill_id, version, path),
   FOREIGN KEY (skill_id, version) REFERENCES skill_versions(skill_id, version) ON DELETE CASCADE
-);
+) STRICT;
 CREATE TRIGGER skill_files_immutable BEFORE UPDATE ON skill_files
   BEGIN SELECT RAISE(ABORT, 'skill files are immutable'); END;
