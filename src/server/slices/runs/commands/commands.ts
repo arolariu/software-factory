@@ -11,21 +11,17 @@ import { createDecisionsAndActionsCommands } from './decisions-and-actions.js';
 import {
   createArtifactTakeoverPort,
   createTakeoverCommands,
-  type ArtifactTakeoverPortDeps,
-  type RemoteRunSnapshot,
   type RunTakeoverPort,
 } from './merge-and-takeover.js';
 import { createStartRunCommand } from './start.js';
 
 export {
   createArtifactTakeoverPort,
-  type ArtifactTakeoverPortDeps,
-  type RemoteRunSnapshot,
   type RunTakeoverPort,
 };
 
 /** Dependencies required to compose the `runs` command suite (`start`, `decide`, `act`, `stop`, `takeoverPreview`, `takeover`). */
-export interface RunCommandsDeps {
+interface RunCommandsDeps {
   store: RunStore;
   effects: RunEffects;
   capabilities: RunCapabilities;

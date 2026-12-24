@@ -5,20 +5,6 @@ import type {
   ArtifactBranchState,
   ArtifactNamespace,
 } from '../../../shared/slices/artifacts/manifest.js';
-import type { IdentityProvider, RepoTarget } from '../identity/types.js';
-
-/** Repository connection access context consumed by the `artifacts` slice without importing `repositories` internals. */
-export interface ArtifactRepositoryAccess {
-  id: string;
-  repoId: string;
-  generation: number;
-  grantId: string;
-  provider: IdentityProvider;
-  repositoryId: string;
-  scope: string;
-  target: RepoTarget;
-  subject?: string;
-}
 
 /** Persisted row in `artifact_branches` tracking per-connection artifact-branch state, head SHAs, and ETag. */
 export type ArtifactBranchRecord = {
@@ -249,7 +235,7 @@ export type WorkItemMetadataRecord = {
 };
 
 /** Upsert payload accepted by {@link MetadataStore.upsertWorkItem}. */
-export type UpsertWorkItemMetadataInput = {
+type UpsertWorkItemMetadataInput = {
   connectionId: string;
   workItemKey: string;
   userId: string;
@@ -340,7 +326,7 @@ export interface MetadataStore {
 }
 
 /** Input accepted by {@link ArtifactVisualUploader.upload}. */
-export interface ArtifactVisualUploadInput {
+interface ArtifactVisualUploadInput {
   requesterId: string;
   connectionId: string;
   runId: string;

@@ -1,6 +1,6 @@
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { AuthorizationIntent } from '../../../shared/slices/identity/schemas.js';
-import type { TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
+import type { FlowStatus, TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
 import type { HttpSessionGuards } from '../../core/http/guards.js';
 import type { BackendTelemetry } from '../../core/telemetry/sdk.js';
 import type {
@@ -75,7 +75,7 @@ export interface AuthorizationIdentityPort {
 }
 
 /** Narrow session/CSRF verification port consumed by `registerSettingsRoutes` when `guards` is not pre-built. */
-export interface SettingsIdentityAuthPort {
+interface SettingsIdentityAuthPort {
   resolveRequester(sessionId: string): MaybePromise<Requester | null>;
   verifyCsrf(sessionId: string, token: string): MaybePromise<boolean>;
 }
@@ -94,7 +94,7 @@ export interface DesktopSidecarOptions {
 }
 
 /** Forwarded contract for `SetupStore` defined in `./setup.ts`. */
-export interface SetupStorePort {
+interface SetupStorePort {
   status(): { state: 'unclaimed' | 'claimed' };
   hasClaim(sessionId: string): boolean;
   grantNativeClaim(sessionId: string): void;
@@ -122,10 +122,7 @@ export interface SettingsRoutesOptions {
           expiresAt: number;
           browserInstructions: { url: 'https://github.com/login/device'; userCode: string };
         } | null;
-        status(
-          sessionId: string,
-          id: string,
-        ): { state: 'pending' | 'ready' | 'complete' | 'cancelled' | 'expired' | 'failed' };
+        status(sessionId: string, id: string): FlowStatus;
         cancel(sessionId: string, id: string): void;
         complete(
           sessionId: string,

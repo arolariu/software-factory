@@ -1,5 +1,6 @@
 import { recordCircuitBreak, recordLocalToolCall } from '../../../../../core/telemetry/domain.js';
 import type { SdkEventNormalizer } from '../../../activity/normalize.js';
+import type { RawSdkEvent } from '../../../activity/sdk-catalog.js';
 import type { ActivityEventInput, ActivityIngestPort } from '../../../activity/types.js';
 import type { RunStore } from '../../../store/store.js';
 import type { ActivityKind } from '../../../types.js';
@@ -19,7 +20,6 @@ import {
 } from './constants.js';
 import type {
   CircuitBreakFailure,
-  LocalSdkEvent,
   LocalSdkSession,
   QueuedTurnLaunch,
   SupervisorEventKind,
@@ -112,19 +112,19 @@ export function sanitizeConsoleExtra(
   >;
 }
 
-function isRootEvent(event: LocalSdkEvent): boolean {
-  return !event.agentId && !event.data?.parentToolCallId;
+function isRootEvent(event: RawSdkEvent): boolean {
+  return !event.agentId && !event.data?.['parentToolCallId'];
 }
 
 function isDeltaEvent(type: string): boolean {
   return type.endsWith('_delta') || type.endsWith('.delta');
 }
 
-function isConcludingAssistantMessage(event: LocalSdkEvent): boolean {
-  const toolRequests = event.data?.toolRequests;
+function isConcludingAssistantMessage(event: RawSdkEvent): boolean {
+  const toolRequests = event.data?.['toolRequests'];
   if (Array.isArray(toolRequests) && toolRequests.length > 0) return false;
-  const chunkCount = event.data?.chunkCount;
-  const chunkIndex = event.data?.chunkIndex;
+  const chunkCount = event.data?.['chunkCount'];
+  const chunkIndex = event.data?.['chunkIndex'];
   if (
     typeof chunkCount === 'number' &&
     typeof chunkIndex === 'number' &&
@@ -348,12 +348,12 @@ export function attachSdkSessionObserver(deps: {
     try {
       resetStallTimer();
       const data = event.data ?? {};
-      const toolName = typeof data.toolName === 'string' ? data.toolName : null;
-      const toolCallId = typeof data.toolCallId === 'string' ? data.toolCallId : null;
+      const toolName = typeof data['toolName'] === 'string' ? data['toolName'] : null;
+      const toolCallId = typeof data['toolCallId'] === 'string' ? data['toolCallId'] : null;
 
       let guardRejectedForEvent = false;
-      if (event.type === 'tool.execution_complete' && data.success !== true) {
-        const errInfo = extractToolErrorInfo(data.error);
+      if (event.type === 'tool.execution_complete' && data['success'] !== true) {
+        const errInfo = extractToolErrorInfo(data['error']);
         guardRejectedForEvent =
           (toolCallId !== null && guardRejectedToolCallIds.has(toolCallId)) ||
           errInfo.code === 'denied';
@@ -374,8 +374,8 @@ export function attachSdkSessionObserver(deps: {
         addSessionEvent('tool.start', { 'session.tool_name': toolName });
         nextActivity = { kind: 'tool', label: mapToolLabel(toolName) };
       } else if (event.type === 'tool.execution_complete') {
-        const succeeded = data.success === true;
-        const errInfo = extractToolErrorInfo(data.error);
+        const succeeded = data['success'] === true;
+        const errInfo = extractToolErrorInfo(data['error']);
         const label = toolName ?? 'tool';
         addSessionEvent('tool.complete', {
           'session.tool_name': label,
@@ -422,7 +422,7 @@ export function attachSdkSessionObserver(deps: {
           turnStartedRecorded = true;
           nextActivity = { kind: 'turn_started', label: 'Turn started' };
         } else if (event.type === 'assistant.message') {
-          const content = typeof data.content === 'string' ? data.content.trim() : '';
+          const content = typeof data['content'] === 'string' ? data['content'].trim() : '';
           if (content.length > 0) {
             counters.setLastOutputExcerpt(bridge.safeRedact(content, MAX_EXCERPT_CHARS));
           }

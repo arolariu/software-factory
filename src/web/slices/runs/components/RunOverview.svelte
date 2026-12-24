@@ -1,11 +1,12 @@
 <script lang="ts">
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import { plural } from '../../../shell/queue/scope-sync.js';
   import { creditText } from '../../../shell/ui/units.js';
-  import { formatCreditsCompact, type RunDetail } from '../control-room-client.js';
+  import { formatCreditsCompact } from '../control-room-client.js';
   import { activePieceProgress, revisionsOf, roleCostBreakdown, type LivePull, type TabId } from '../model.js';
 
   const { detail, pull, onFile, onTab }: {
-    detail: RunDetail; pull: LivePull | null; onFile: (path: string) => void; onTab: (tab: TabId) => void;
+    detail: RunDetailDto; pull: LivePull | null; onFile: (path: string) => void; onTab: (tab: TabId) => void;
   } = $props();
   const usage = $derived(detail.run.usage);
   const costs = $derived(roleCostBreakdown(detail.sessions, detail.costs, detail.costTotals));

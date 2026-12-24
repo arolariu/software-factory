@@ -33,7 +33,6 @@ export const McpSettings = Type.Union([
   strictObject({ command: Type.String(), args: Type.Array(Type.String()), env: strings }),
   strictObject({ url: Type.String(), headers: strings }),
 ]);
-export type McpSettings = Static<typeof McpSettings>;
 
 /** Unverified tool entry declared statically on an MCP server version. */
 export const DeclaredToolDto = strictObject({

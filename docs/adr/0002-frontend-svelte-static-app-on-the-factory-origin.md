@@ -91,3 +91,8 @@ and [sitemap](../architecture/diagrams/x1-portal-sitemap.md).
 - 2026-12-18: Accepted [ADR 0036](0036-serve-a-static-sveltekit-portal-from-fastify.md)
   replaces hand-written routing with client-side SvelteKit while keeping static
   delivery, one origin and no frontend server.
+- 2026-12-23: The wire types named under **Contract** come from the TypeBox schemas in
+  `src/shared/slices/*/schemas.ts`, a file beside it for a larger topic such as
+  [brainstorms](../../src/shared/slices/issues/brainstorm.ts), or
+  [`src/shared/core/`](../../src/shared/core/) for those no slice owns.
+  `src/shared/api` no longer exists. The rest of that point stands.

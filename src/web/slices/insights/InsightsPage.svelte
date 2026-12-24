@@ -1,18 +1,18 @@
 <script module lang="ts">
+  import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
-  import type { TimeRange } from '../runs/control-room-client.js';
   import type { InsightsFilter, InsightsMetric } from './model.js';
 
   const useContributions = defineQueue<{
-    range: TimeRange; metric: InsightsMetric; excludeUnknown: boolean; filter: InsightsFilter | null;
+    range: AnalyticsTimeRange; metric: InsightsMetric; excludeUnknown: boolean; filter: InsightsFilter | null;
     elsewhere: ElsewhereBookmark;
   }>();
 </script>
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
+  import type { InsightsDto, InsightsRunDto, InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
@@ -36,13 +36,11 @@
     hasActiveFilters,
     withoutFilter,
     type FilterDimension,
-    type InsightsRun,
     type InsightsRunPoint,
-    type InsightsSummary,
     type InsightsTopRun,
   } from './model.js';
 
-  type Snapshot = { summary: InsightsSummary; range: TimeRange; scope: string | null };
+  type Snapshot = { summary: InsightsDto; range: AnalyticsTimeRange; scope: string | null };
 
   const { read }: { read: typeof readInsights } = $props();
   const shell = useShell();
@@ -62,14 +60,14 @@
     filter: $state.snapshot(filter),
   }));
   let elsewhere = $state.raw(saved?.elsewhere ?? null);
-  let range = $state<TimeRange>(saved?.range ?? '7d');
+  let range = $state<AnalyticsTimeRange>(saved?.range ?? '7d');
   let metric = $state<InsightsMetric>(saved?.metric ?? 'credits');
   let excludeUnknown = $state(saved?.excludeUnknown ?? false);
   let filter = $state<InsightsFilter | null>(null);
   let drawerOpen = $state(false);
   let highlightRunId = $state<string | null>(null);
-  let drillScope = $state<{ range: TimeRange; scope: string | null } | null>(null);
-  let items = $state<InsightsRun[]>([]);
+  let drillScope = $state<{ range: AnalyticsTimeRange; scope: string | null } | null>(null);
+  let items = $state<InsightsRunDto[]>([]);
   let nextCursor = $state<string | null>(null);
   let drillLoading = $state(false);
   let drillError = $state('');
@@ -341,7 +339,7 @@
   }
 
   function onRangeChange(event: Event) {
-    range = (event.currentTarget as HTMLSelectElement).value as TimeRange;
+    range = (event.currentTarget as HTMLSelectElement).value as AnalyticsTimeRange;
     void trackAction('ui.action.insights.range_change', {
       'ui.component': 'InsightsPage',
       'operation.name': range,

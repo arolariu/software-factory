@@ -15,7 +15,7 @@ export interface DiffLine {
 }
 
 /** Bounding options for {@link formatLineDiff}. */
-export interface FormatLineDiffOptions {
+interface FormatLineDiffOptions {
   /** Maximum lines permitted on either input before bailing out with `null` (default `2000`). */
   maxLines?: number;
   /** Maximum characters emitted in the formatted diff before appending truncation marker (default `65536`). */

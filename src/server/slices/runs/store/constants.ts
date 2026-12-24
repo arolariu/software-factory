@@ -1,4 +1,5 @@
-import { ACTIVITY_CATEGORIES, type RunState } from '../types.js';
+import { RUN_ACTIVITY_CATEGORIES } from '../../../../shared/slices/runs/constants.js';
+import type { RunState } from '../types.js';
 
 /** Retention window (`30` days) for debug/trace `run_activity_events` on terminal runs. */
 export const ACTIVITY_EVENT_RETENTION_MS = 30 * 86_400_000;
@@ -13,7 +14,7 @@ export const BLOCKED_RUN_STATES: readonly RunState[] = [
   'needs_recovery',
 ];
 
-/** Run states eligible to be stored as `resume_state` during cross-device factory-managed transfer. */
+/** States that a held run may return to: the only ones that `runs.resume_state` accepts. */
 export const RESUMABLE_RUN_STATES: readonly RunState[] = [
   'planning',
   'awaiting_approval',
@@ -26,7 +27,7 @@ export const RESUMABLE_RUN_STATES: readonly RunState[] = [
 ];
 
 /** Set of valid activity event categories accepted by `activityEvents` query filters. */
-export const ALLOWED_ACTIVITY_CATEGORIES: ReadonlySet<string> = new Set(ACTIVITY_CATEGORIES);
+export const ALLOWED_ACTIVITY_CATEGORIES: ReadonlySet<string> = new Set(RUN_ACTIVITY_CATEGORIES);
 
 /** Maximum character length for `run_activity.label` (`200`). */
 export const MAX_ACTIVITY_LABEL_CHARS = 200;

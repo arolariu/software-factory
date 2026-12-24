@@ -1,45 +1,25 @@
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
-import type { Requester } from '../../../shared/core/types.js';
 import { AgentInvalid, parseAgentMd } from '../../../shared/slices/agents/format.js';
+import type {
+  GenerationClient,
+  GenerationEvent,
+  GenerationSession,
+  MarkdownGenerator,
+  MarkdownGeneratorOptions,
+} from '../../core/copilot/generation.js';
 import {
   createSdk,
   withCopilotRuntime,
-  type Runtime,
   type RuntimeFactory,
 } from '../../core/copilot/runtime.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { domainOperation, recordCapabilityOperation } from '../../core/telemetry/domain.js';
-import { stripSkillMarkdownFence, type CopilotSkillGenerationEvent } from '../skills/module.js';
+import { stripSkillMarkdownFence } from '../skills/module.js';
 import {
   DEFAULT_AGENT_GENERATION_TIMEOUT_MS,
   MAX_AGENT_GENERATION_STOP_TIMEOUT_MS,
 } from './constants.js';
-
-/** Minimal Copilot SDK session event observed during tool-less `.agent.md` proposal generation. */
-export type CopilotAgentGenerationEvent = CopilotSkillGenerationEvent;
-
-type Deny = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
-
-interface GenerationSession {
-  on(handler: (event: CopilotAgentGenerationEvent) => void): () => void;
-  send(input: { prompt: string; clientTurnId: string }): Promise<string>;
-}
-
-/** Copilot SDK runtime client capable of opening a tool-less `.agent.md` proposal session. */
-export interface AgentGenerationClient extends Runtime {
-  createSession(config: { availableTools: []; onPermissionRequest: () => Deny }): Promise<GenerationSession>;
-}
-
-/** Options for {@link createAgentGenerator}. */
-export interface AgentGeneratorOptions {
-  /** Resolves an active Copilot OAuth/user token for `requester`. */
-  token(requester: Requester): Promise<string>;
-  /** Optional SDK runtime factory override for tests. */
-  create?: RuntimeFactory<AgentGenerationClient> | undefined;
-  /** Optional generation deadline in milliseconds (default `65_000`). */
-  timeoutMs?: number | undefined;
-}
 
 /** Builds a prompt fencing untrusted owner `description` text for `.agent.md` proposal generation. */
 export function buildAgentGenerationPrompt(description: string, marker: string = randomUUID()): string {
@@ -71,13 +51,13 @@ function finalReply(
   let messageId: string | undefined;
   let requestStarted = false;
   let reply: { content: string; final: boolean } | undefined;
-  const early: CopilotAgentGenerationEvent[] = [];
-  const isRoot = ({ agentId, data }: CopilotAgentGenerationEvent) => !agentId && !data?.parentToolCallId;
-  const ours = (event: CopilotAgentGenerationEvent) =>
+  const early: GenerationEvent[] = [];
+  const isRoot = ({ agentId, data }: GenerationEvent) => !agentId && !data?.parentToolCallId;
+  const ours = (event: GenerationEvent) =>
     messageId !== undefined && event.data?.originatingMessageId === messageId;
   const finish = (error?: unknown) =>
     error === undefined ? result.resolve(reply!.content) : result.reject(error);
-  const observe = (event: CopilotAgentGenerationEvent) => {
+  const observe = (event: GenerationEvent) => {
     if (!isRoot(event)) return;
     if (event.type === 'session.error') {
       if (event.data?.originatingMessageId !== undefined && !ours(event)) return;
@@ -138,15 +118,10 @@ class CopilotAgentGenerationError extends Error {
   }
 }
 
-const createGenerationSdk = createSdk as unknown as RuntimeFactory<AgentGenerationClient>;
-
-/** Async function generating a validated `.agent.md` proposal without persisting it. */
-export interface AgentGenerator {
-  (requester: Requester, description: string, signal?: AbortSignal): Promise<string>;
-}
+const createGenerationSdk = createSdk as unknown as RuntimeFactory<GenerationClient>;
 
 /** Creates a tool-less Copilot `.agent.md` proposal generator validating output against {@link parseAgentMd}. */
-export function createAgentGenerator(options: AgentGeneratorOptions): AgentGenerator {
+export function createAgentGenerator(options: MarkdownGeneratorOptions): MarkdownGenerator {
   const { token, create = createGenerationSdk, timeoutMs = DEFAULT_AGENT_GENERATION_TIMEOUT_MS } = options;
   return async (requester, description, parent) =>
     domainOperation(

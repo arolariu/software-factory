@@ -1,6 +1,7 @@
 <script lang="ts">
   import { modelProvider } from '../../../../shared/slices/insights/analytics.js';
   import { MODEL_PROVIDERS } from '../../../../shared/slices/insights/constants.js';
+  import type { InsightsDto } from '../../../../shared/slices/insights/schemas.js';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import ShareRing from '../../../shell/ui/ShareRing.svelte';
   import { plural } from '../../../shell/queue/scope-sync.js';
@@ -27,7 +28,6 @@
     type InsightsFilter,
     type InsightsMetric,
     type InsightsRunPoint,
-    type InsightsSummary,
     type InsightsTopRun,
   } from '../model.js';
   import InsightsDistribution from './InsightsDistribution.svelte';
@@ -47,7 +47,7 @@
     onInspectRun,
     onScopeRepo,
   }: {
-    summary: InsightsSummary;
+    summary: InsightsDto;
     filter: InsightsFilter | null;
     onSelect: (filter: InsightsFilter) => void;
     metric?: InsightsMetric;
@@ -184,7 +184,7 @@
     return total ? formatMatrixCell(total) : '—';
   }
 
-  function formatMatrixCell(row: InsightsSummary['models'][number]): string {
+  function formatMatrixCell(row: InsightsDto['models'][number]): string {
     if (tableMetric === 'runs') return String(row.runs);
     if (tableMetric === 'sessions') return String(row.sessions);
     if (tableMetric === 'avg') return formatCreditsCompact(row.averageCreditsPerRun, row.unmeasuredSessions);

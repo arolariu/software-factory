@@ -1,3 +1,5 @@
+import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { record } from '../../core/provider/http.js';
 import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
@@ -25,8 +27,6 @@ import {
 import type {
   IssueChanges,
   IssueEdit,
-  IssueRow,
-  PullRequestRow,
   RepositoryAccess,
   RepositoryProvider,
 } from './types.js';
@@ -91,7 +91,7 @@ export function createAzureDevOpsProvider(
     });
   }
 
-  async function issueRow(data: RecordValue): Promise<IssueRow> {
+  async function issueRow(data: RecordValue): Promise<IssueRowDto> {
     const fields = record(data['fields']);
     if (fields['System.TeamProject'] !== target.project) throw new ApiFailure('NOT_FOUND');
     const category = await stateCategory(
@@ -148,7 +148,7 @@ export function createAzureDevOpsProvider(
     return true;
   }
 
-  function pullRow(data: RecordValue): PullRequestRow {
+  function pullRow(data: RecordValue): PullRequestRowDto {
     const state = data['status'];
     if (state !== 'active' && state !== 'completed' && state !== 'abandoned') throw invalid();
     const author = person(data['createdBy']);
@@ -169,7 +169,7 @@ export function createAzureDevOpsProvider(
 
   return {
     async issues() {
-      const rows: IssueRow[] = [];
+      const rows: IssueRowDto[] = [];
       let after = 0;
       for (let page = 1; page <= maxPages; page++) {
         const selected = await client.get(

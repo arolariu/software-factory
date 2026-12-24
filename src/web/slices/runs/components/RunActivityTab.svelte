@@ -4,7 +4,8 @@
   import { accessProblem } from '../../../shell/http/client.js';
   import ActivitySearch from './ActivitySearch.svelte';
   import ErrorBoundary from '../../../shell/ui/ErrorBoundary.svelte';
-  import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
+  import type { ActivityLevelName } from '../../../../shared/slices/runs/constants.js';
+  import type { RunActivityDto, RunActivityEventDto, RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import {
     openRunActivityStream,
@@ -18,7 +19,6 @@
     sortActivityEventsChronologically,
     surroundingEvents,
     type ActivityFilters,
-    type ActivityLevelName,
   } from '../activity-model.js';
   import {
     EMPTY_ACTIVITY_LEVEL_COUNTS,
@@ -26,11 +26,9 @@
     MIRRORED_ACTIVITY_POLL_INTERVAL_MS,
     TERMINAL_RUN_STATE_SET,
   } from '../constants.js';
-  import type { RunDetail } from '../control-room-client.js';
   import ActivityEventTree from './ActivityEventTree.svelte';
   import ActivityFilterBar from './ActivityFilterBar.svelte';
 
-  type ActivityEvent = RunActivityEventDto;
   type LevelCounts = RunActivityDto['levelCounts'];
 
   let {
@@ -53,8 +51,8 @@
     runState: string;
     workMode: string;
     mirrored?: boolean;
-    pieces: RunDetail['pieces'];
-    sessions: RunDetail['sessions'];
+    pieces: RunDetailDto['pieces'];
+    sessions: RunDetailDto['sessions'];
     selectedSessionId?: string | null;
     onSelectSession?: (id: string | null) => void;
     maxEvents?: number;
@@ -93,7 +91,7 @@
   const isTerminalRun = $derived(TERMINAL_RUN_STATE_SET.has(runState));
   const isMirrored = $derived(mirrored || serverMirrored);
   const query = $derived(search.trim().toLowerCase());
-  const matches = (event: ActivityEvent) => !query || event.title.toLowerCase().includes(query) ||
+  const matches = (event: RunActivityEventDto) => !query || event.title.toLowerCase().includes(query) ||
     Object.keys(event.payload).some((key) => key.toLowerCase().includes(query));
   const filtered = $derived(query ? events.filter(matches) : events);
   const timelineRoots = $derived(buildActivityTimeline(filtered));
@@ -132,7 +130,7 @@
     levelCounts = { ...levelCounts, [level]: levelCounts[level] + 1 };
   }
 
-  function appendEvent(incoming: ActivityEvent): void {
+  function appendEvent(incoming: RunActivityEventDto): void {
     incrementLevelCount(incoming.seq, incoming.level);
     activity.append(incoming, matches(incoming), autoScroll);
     if (activity.frozen || browsingHistory) return;

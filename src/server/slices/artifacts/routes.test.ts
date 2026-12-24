@@ -9,6 +9,7 @@ import type {
   ArtifactBranchDriftResponse,
   ArtifactBranchStatus,
 } from '../../../shared/slices/artifacts/schemas.js';
+import type { RepositoryAccess } from '../repositories/types.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
@@ -17,7 +18,6 @@ import { createFactoryInstanceStore } from '../settings/instance.js';
 import {
   createArtifactsModule,
   createArtifactVisualUploader,
-  type ArtifactRepositoryAccess,
 } from './module.js';
 import { registerArtifactRoutes, type ArtifactRoutesPort } from './routes.js';
 
@@ -286,7 +286,7 @@ describe('artifacts slice routes, module composition, and architectural invarian
         VALUES ('conn-1', 'repo-1', 'alice', 'id-alice', 1000);
     `);
 
-    const connection: ArtifactRepositoryAccess = {
+    const connection: RepositoryAccess = {
       id: 'conn-1',
       repoId: 'repo-1',
       generation: 1,

@@ -120,7 +120,7 @@ export interface RunRoutesPort {
 }
 
 /** Options configuring HTTP route registration for the `runs` vertical slice. */
-export interface RunRoutesOptions {
+interface RunRoutesOptions {
   /** Runs domain port (or lazy resolver), returning `409 CAPABILITY_UNAVAILABLE` when `undefined`. */
   readonly runs?: RunRoutesPort | (() => RunRoutesPort | undefined) | undefined;
   /** Unified session read and Origin/CSRF write guards bound to the portal origin. */

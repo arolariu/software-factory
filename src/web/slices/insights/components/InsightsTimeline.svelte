@@ -2,6 +2,7 @@
   import { max } from 'd3-array';
   import { scaleBand, scaleLinear } from 'd3-scale';
   import { curveMonotoneX, line as d3Line } from 'd3-shape';
+  import type { InsightsDto } from '../../../../shared/slices/insights/schemas.js';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import { RUNTIME_COLORS, RUNTIME_DISPLAY_NAMES, STAGE_COLORS, STAGE_DISPLAY_NAMES } from '../constants.js';
@@ -14,7 +15,6 @@
     type HoverTarget,
     type InsightsFilter,
     type InsightsMetric,
-    type InsightsSummary,
     type InsightsTimelineBucket,
   } from '../model.js';
 
@@ -31,7 +31,7 @@
     expanded = false,
     onExpand,
   }: {
-    summary: InsightsSummary;
+    summary: InsightsDto;
     metric: InsightsMetric;
     excludeUnknown: boolean;
     filter: InsightsFilter | null;

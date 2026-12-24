@@ -198,7 +198,7 @@ export const JobRunYamlSchema = strictObject({
 export type JobRunYamlDocument = Static<typeof JobRunYamlSchema>;
 
 /** Discriminated classification of a canonical `jobs/` artifact-branch file path. */
-export type ClassifiedJobPath =
+type ClassifiedJobPath =
   | { kind: 'job'; jobId: string }
   | { kind: 'version'; jobId: string; version: number }
   | { kind: 'run'; jobId: string; runKey: string };

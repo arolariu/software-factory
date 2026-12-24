@@ -60,7 +60,7 @@ export interface VisualEvidenceUploader {
   }): Promise<{ url: string }>;
 }
 
-export type VisualEvidencePublishResult =
+type VisualEvidencePublishResult =
   | { status: 'none' }
   | { status: 'published'; body: string }
   | { status: 'pending' }

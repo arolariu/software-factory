@@ -37,7 +37,7 @@ const toServerListOptions = ({ archived, cursor, limit }: McpServerListQuery) =>
 });
 
 /** Route registration options for {@link registerMcpServerRoutes}. */
-export interface McpServerRoutesOptions {
+interface McpServerRoutesOptions {
   /** MCP server store backing `/api/settings/mcp-servers*`. */
   readonly servers: McpServerStore;
   /** Guarded remote MCP tool-discovery handler from {@link createMcpServersModule}. */

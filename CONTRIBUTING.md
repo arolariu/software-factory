@@ -57,6 +57,58 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
 - For UI work, read the [product brief](PRODUCT.md) and [design system](DESIGN.md).
   Keep missing data distinct from zero, and reading distinct from acting.
 
+## Where types live
+
+Search for an existing type before adding one. Each type has one definition, in one place:
+
+| Kind | Home | Example |
+|---|---|---|
+| Request or response | `src/shared/slices/<slice>/schemas.ts`, or a file beside it for a larger topic. Derived from its schema with `Static` | `RunDetailDto` |
+| Fixed set of values used in several files | One `as const` list with its derived type, in the owning slice's `constants.ts`: under `src/server/slices/` or `src/web/slices/` if only the server or only the portal uses it, otherwise under `src/shared/slices/`. `src/shared/core/constants.ts` if both use it and no slice owns it | `RUN_MERGE_METHODS`, `MergeMethod` |
+| Server or portal type used by several files | `types.ts` of its slice; `src/server/core/` if several server slices share it | `JobBranchSyncRecord`, `FileEncoding` |
+| Database row | Private to the store that reads it | `WorkItemRow` |
+| What a module needs from another | The `types.ts` of the module that needs it | `IssueIdentityPort` |
+| Used by one file | That file, not exported | `Row`, `Props` |
+
+Use API types under their own name in the portal too. If a server type is identical
+to a `…Dto`, use the `…Dto`. Clear, unique names that don't follow the examples can stay.
+
+[The type check](src/server/core/type-rules.ts) runs with `npm test`. To run it alone, use
+`npm test -- src/server/core/type-rules.test.ts`. Each failure names the rule, the type or
+function, the files and a fix:
+
+| Rule | Fails when | Fix |
+|---|---|---|
+| `duplicate-name` | Two files export a type with the same name | Keep one and import it, or rename the one that means something else |
+| `duplicate-shape` | Two exported types have the same three or more data fields, and at least one is not derived from a schema | Keep one; prefer the one derived from a schema |
+| `unused-export` | No other file uses an exported type. Uses in tests, Svelte files and `.d.ts` files count; an import or re-export alone does not | Remove `export`, or delete the type |
+| `renamed-type` | A type only gives an exported type another name | Use the original name |
+| `unchecked-json` | Server or shared code uses `JSON.parse` as anything but `unknown`, or takes `parse` out of `JSON` | Call `JSON.parse` directly, assign the result to `unknown` and check it before giving it a type |
+
+**Exceptions.** If two types match by chance but mean different things, add an entry to
+[type-rules.exceptions.ts](src/server/core/type-rules.exceptions.ts). Copy `rule` and `subject`
+from the failure, list every file it names in `files` without line numbers, and give a `reason`.
+An exception that no longer matches anything fails too: delete it.
+
+**Known unchecked JSON.** [type-rules.baseline.test.json](src/server/core/type-rules.baseline.test.json)
+lists the `JSON.parse` calls that were there before the check. Don't add new ones. When you fix
+one, delete the entry the test names. If you rename its function or move its file, update the entry
+and keep the list sorted. The [stored JSON work](docs/superpowers/specs/2026-12-22-type-consolidation-design.md)
+will remove this file.
+
+**What the check cannot see:**
+
+- Types declared in Svelte or `.d.ts` files, or imported from a Svelte file.
+- Private copies.
+- Copies under another name that are generic, have fewer than three fields, contain a function,
+  or are sets of values such as `'a' | 'b'`.
+- Unused classes.
+- An unused import in a test or Svelte file, if a variable there or a word in the markup has the same name.
+- A cast in a later statement, other JSON sources such as `response.json()`, and JSON in the portal.
+- A new `JSON.parse` that replaces a listed one in the same function.
+
+The comment on `scanTypeViolations` lists the remaining gaps in how it reads tests and Svelte files.
+
 ## Choose the checks
 
 Start with the smallest check that exercises the change. Put behavior tests
@@ -66,6 +118,7 @@ beside the module in `<module>.test.ts`; use `*.e2e.test.ts` for browser flows.
 |---|---|
 | Guides, architecture or file moves | `npm test -- src/server/core/architecture-rules.test.ts` |
 | Types and Svelte diagnostics | `npm run check` |
+| Added, moved or exported types, or `JSON.parse` | `npm test -- src/server/core/type-rules.test.ts` |
 | Server and shared code | `npm test` or `npm test -- src/server/slices/repositories/sync.test.ts` for one file |
 | Portal components in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
 | Coverage | `npm run coverage` for both suites, or `npm run coverage:server` and `npm run coverage:web` for one |
@@ -87,9 +140,9 @@ runtime. Server tests isolate each file and prebundle TypeBox. The
 promise-based delays with one event-loop turn. Use
 `vi.unmock('node:timers/promises')` in suites that need real process deadlines.
 Don't give a single test its own time limit: the shared limits are there to
-catch a hang, not to measure speed. Files that mostly run Git allow five
-minutes per test, and the Classic Git and brainstorming E2E tests set 150
-seconds. Portal tests load [Selawik](src/web/shell/test-fonts.test-helper.ts) in
+catch a hang, not to measure speed. Files that mostly run Git and the type
+check allow five minutes per test, and the Classic Git and brainstorming E2E
+tests set 150 seconds. Portal tests load [Selawik](src/web/shell/test-fonts.test-helper.ts) in
 place of Segoe UI, so ordinary text wraps the same on every machine. Monospace
 text and symbols such as ≥ still use the machine's own fonts. Their
 `page.viewport()` also [waits two frames](src/web/shell/test-resize.test-helper.ts),

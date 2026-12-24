@@ -4,7 +4,7 @@ import type { LocalWorkItems } from '../repo-connectors/module.js';
 import { createBrainstormService, type BrainstormService, type BrainstormServiceDeps } from './brainstorming/service.js';
 import { createBrainstormStore } from './brainstorming/store.js';
 import { createBrainstormPublisher } from './brainstorming/publisher.js';
-export type { WorkerFactory as BrainstormWorkerFactory } from './brainstorming/pool.js';
+export type { BrainstormWorkerFactory } from './brainstorming/pool.js';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type {
   CloseIssueDto,
@@ -54,7 +54,6 @@ import {
 import {
   createIssueCreateOptionsReader,
   untilAborted,
-  type IssueCreateOptionsDeps,
   type IssueCreateOptionsReader,
 } from './options.js';
 import type { IssueRoutesPort } from './routes.js';
@@ -70,7 +69,7 @@ import type {
   IssueAttachmentEffectsPort,
   IssueIdentityPort,
   IssueMetadataSyncPort,
-  IssueUpdatesStore,
+  IssueUpdatesPort,
   OfflineDraftClient,
   OfflineDraftSession,
   RepositoryDocumentationPort,
@@ -112,7 +111,6 @@ export {
   type FieldDraftContext,
   type FieldDraftResult,
   type IssueAttachmentEffectsPort,
-  type IssueCreateOptionsDeps,
   type IssueCreateOptionsReader,
   type IssueDraftCoordinator,
   type IssueDraftCoordinatorDeps,
@@ -120,7 +118,6 @@ export {
   type IssueMetadataSyncPort,
   type IssueMutations,
   type IssueMutationsDeps,
-  type IssueUpdatesStore,
   type OfflineDraftClient,
   type OfflineDraftSession,
   type RepositoryDocumentationPort,
@@ -131,7 +128,7 @@ export {
 };
 
 /** Configuration dependencies required to construct {@link createIssuesModule}. */
-export interface IssuesModuleOptions {
+interface IssuesModuleOptions {
   readonly cursorKey: Uint8Array;
   readonly connections: BrainstormServiceDeps['connections'];
   readonly catalog?: BrainstormServiceDeps['catalog'];
@@ -147,7 +144,7 @@ export interface IssuesModuleOptions {
   readonly artifactEffects: IssueAttachmentEffectsPort;
   readonly metadataSync: IssueMetadataSyncPort;
   readonly attachments?: ArtifactAttachmentPort | undefined;
-  readonly issueUpdates?: IssueUpdatesStore | undefined;
+  readonly issueUpdates?: IssueUpdatesPort | undefined;
   readonly isVisualEvidenceEnabled?: (() => boolean) | undefined;
   readonly appendVisualEvidenceBonus?: IssueMutationsDeps['appendVisualEvidenceBonus'];
   readonly draftWorkItem?: WorkItemDrafter | undefined;
@@ -171,7 +168,7 @@ export interface IssuesModuleOptions {
 /** Composed `issues` vertical slice module surface. */
 export interface IssuesModule {
   readonly brainstorms: BrainstormService;
-  readonly updates: IssueUpdatesStore;
+  readonly updates: IssueUpdatesPort;
   readonly routesPort: IssueRoutesPort;
   issues(requester: Requester, connectionId: string, query: IssueQueryDto): IssuesSnapshotDto;
   issue(

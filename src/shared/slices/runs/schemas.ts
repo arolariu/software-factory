@@ -63,6 +63,8 @@ const pieceBlocker = names(...PIECE_BLOCKERS);
 const agentState = names(...RUN_AGENT_STATES);
 const sessionRole = names(...RUN_SESSION_ROLES);
 const runStage = names(...RUN_STAGES);
+/** Pipeline stage shown for a run in the portal, derived from the run and its pieces. */
+export type RunStageDto = Static<typeof runStage>;
 const checkState = names(...RUN_CHECK_STATES);
 const pullState = names(...RUN_PULL_STATES);
 const modelName = Type.String({ minLength: 1, maxLength: RUN_MODEL_NAME_MAX_LENGTH });
@@ -128,6 +130,8 @@ const pendingItem = object({
   actionLabel: nonempty,
   externalUrl: nullable(Type.Union([url, localIssueLink, localReviewLink])),
 });
+/** Something a run needs from the owner: a decision in the portal, or an action such as reconnecting. */
+export type PendingItemDto = Static<typeof pendingItem>;
 
 const conflictStage = object({
   outcome: names('skipped', 'running', 'resolved', 'failed'),
@@ -586,15 +590,12 @@ export type MergeRunDto = Static<typeof MergeRunRequest>;
 
 /** Activity verbosity level enum schema. */
 export const RunActivityLevelSchema = Type.Enum([...RUN_ACTIVITY_LEVELS]);
-export type RunActivityLevelDto = Static<typeof RunActivityLevelSchema>;
 
 /** Activity event category enum schema. */
 export const RunActivityCategorySchema = Type.Enum([...RUN_ACTIVITY_CATEGORIES]);
-export type RunActivityCategoryDto = Static<typeof RunActivityCategorySchema>;
 
 /** Activity event status enum schema. */
 export const RunActivityStatusSchema = Type.Enum([...RUN_ACTIVITY_STATUSES]);
-export type RunActivityStatusDto = Static<typeof RunActivityStatusSchema>;
 
 const runActivityRuntimeSource = Type.Enum([...RUN_ACTIVITY_RUNTIME_SOURCES]);
 const activityCategoryAtom = RUN_ACTIVITY_CATEGORIES.join('|');

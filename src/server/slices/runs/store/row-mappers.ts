@@ -1,13 +1,11 @@
 import type SQLite from 'better-sqlite3';
-import type { RunDefaultsDto } from '../../../../shared/slices/runs/schemas.js';
+import type { ActivityCategory, ActivityStatus, RuntimeSource } from '../../../../shared/slices/runs/constants.js';
 import type {
-  ActivityCategory,
   ActivityEventInput,
   ActivityEventRecord,
   ActivityKind,
   ActivityLevel,
   ActivityRecord,
-  ActivityStatus,
   ConflictAttemptRecord,
   ConflictStageOutcome,
   ConflictStageRecord,
@@ -31,7 +29,6 @@ import type {
   RunRecord,
   RunState,
   RunSyncMode,
-  RuntimeSource,
   SessionRecord,
   SessionRole,
   Verdict,
@@ -137,7 +134,6 @@ export type LocalTurnPatch = Partial<Pick<
   | 'retryCount' | 'toolCallCount' | 'failedToolCount' | 'promptSummary' | 'lastOutputExcerpt' | 'statusHistory'
   | 'agentPackage' | 'agentName' | 'startedAt' | 'endedAt' | 'heartbeatAt'
 >> & { agentSkills?: readonly string[]; agentScripts?: readonly string[] };
-export type RunDefaults = RunDefaultsDto;
 export type { InsightsMaterial, InsightsPosition, InsightsScope, NewRunCostCheckpoint };
 
 export type RunRow = {

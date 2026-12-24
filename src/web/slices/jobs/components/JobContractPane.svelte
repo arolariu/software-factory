@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import type { JobDto, JobRepositoryStatusDto } from '../../../../shared/slices/jobs/schemas.js';
+  import type { JobContractDocument } from '../../../../shared/slices/jobs/yaml-schema.js';
   import { useShell } from '../../../shell/context.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { studioSave } from '../../../shell/ui/keys.js';
@@ -30,11 +32,8 @@
     runtimeLabels,
     starterTemplates,
     type FactoryCatalogs,
-    type JobContract,
-    type JobRepositoryStatus,
     type JobTemplate,
     type NewJobFormState,
-    type ScheduledJob,
   } from '../model.js';
 
   let {
@@ -77,11 +76,11 @@
     busy: boolean;
     split?: boolean;
     modelCatalog?: FactoryCatalogs;
-    readyRepos?: readonly JobRepositoryStatus[];
-    initializableRepos?: readonly JobRepositoryStatus[];
-    job?: ScheduledJob | null;
-    selectedJobRepo?: JobRepositoryStatus | null;
-    contract?: JobContract | null;
+    readyRepos?: readonly JobRepositoryStatusDto[];
+    initializableRepos?: readonly JobRepositoryStatusDto[];
+    job?: JobDto | null;
+    selectedJobRepo?: JobRepositoryStatusDto | null;
+    contract?: JobContractDocument | null;
     contractDirty?: boolean;
     savedChanges?: ReadonlyArray<readonly [string, string, string]>;
     selectedTemplate?: JobTemplate;
@@ -95,8 +94,8 @@
     submitting?: boolean;
     pendingCreates?: PendingJobCreate[];
     onViewSaved?: (key: string) => void;
-    jobs?: readonly ScheduledJob[];
-    onInitializeBranch?: (repo: JobRepositoryStatus) => void;
+    jobs?: readonly JobDto[];
+    onInitializeBranch?: (repo: JobRepositoryStatusDto) => void;
     onCreateJob?: (action: JobCreateAction) => void;
     onCancelNewJob?: () => void;
     onMarkNewJobEdited?: () => void;

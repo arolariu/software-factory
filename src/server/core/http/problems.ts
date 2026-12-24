@@ -10,7 +10,7 @@ import { API_PROBLEMS, NO_STORE_CACHE_CONTROL, PROBLEM_CONTENT_TYPE } from './co
 export type ProblemCode = keyof typeof API_PROBLEMS;
 
 /** Structured validation failure attached to `422` problem responses. */
-export interface FieldError {
+interface FieldError {
   field: string;
   code: string;
 }

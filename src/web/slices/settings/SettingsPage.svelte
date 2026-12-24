@@ -1,9 +1,16 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
+  import type {
+    AuthorizationIntent,
+    CatalogModelDto,
+    CopilotAccountsDto,
+    MeDto,
+  } from '../../../shared/slices/identity/schemas.js';
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+  import type { ModelRole } from '../../../shared/slices/runs/constants.js';
   import { DEFAULT_FACTORY_MANAGED_CONCURRENT } from '../../../shared/slices/settings/constants.js';
   import type { FlowStatus, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
+  import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { readCopilotCatalog, requestVersion } from '../../shell/http/client.js';
   import type { Pending } from '../../shell/http/pending.js';
@@ -29,8 +36,8 @@
     MAX_ARTIFACT_POLL_ATTEMPTS, runtimesTabSummary, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
   } from './constants.js';
   import type {
-    ArtifactBranchAction, CatalogModel, CopilotCatalogInspection, DeviceApprovalFlow,
-    PhaseTab, RunDefaults, RunModelsState, RuntimeTab, SettingsSnapshot,
+    ArtifactBranchAction, CopilotCatalogInspection, DeviceApprovalFlow,
+    RunModelsState, RuntimeTab, SettingsSnapshot,
   } from './types.js';
 
   const shell = useShell();
@@ -40,7 +47,7 @@
 
   let activeTab = $state<SettingsTab>('connections');
   let repo = $state('');
-  let phase = $state<PhaseTab>('planner');
+  let phase = $state<ModelRole>('planner');
   let phaseWidth = $state(DEFAULT_PHASE_PANE_WIDTH_PX);
   let runtime = $state<RuntimeTab>('github');
   let width = $state(0);
@@ -53,12 +60,12 @@
   let defaultCopilotAccount = $state<string | null>(null);
   let catalog = $state<CopilotCatalogInspection>();
   let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
-  let savedRunDefaults = $state<RunDefaults | null>(null);
+  let savedRunDefaults = $state<RunDefaultsDto | null>(null);
   let runWorkMode = $state('');
   let plannerModel = $state(''), implementerModel = $state('');
   let reviewerModel = $state(''), mergerModel = $state('');
   let stagedModelNote = $state('');
-  let runModels = $state<CatalogModel[]>([]);
+  let runModels = $state<CatalogModelDto[]>([]);
   let runModelsState = $state<RunModelsState>('loading');
   const runModelLoads = requestVersion();
   const runModelsAccount = $derived(
@@ -124,7 +131,7 @@
     }
   }
 
-  function assignCatalogModelToPhases(model: CatalogModel) {
+  function assignCatalogModelToPhases(model: CatalogModelDto) {
     plannerModel = model.id;
     implementerModel = model.id;
     reviewerModel = model.id;
@@ -163,7 +170,7 @@
     shell.reportDeviceLabel?.(current.deviceLabel);
   }
 
-  function showRunDefaults(defaults: RunDefaults) {
+  function showRunDefaults(defaults: RunDefaultsDto) {
     savedRunDefaults = defaults;
     stagedModelNote = '';
     runWorkMode = defaults.workMode ?? '';

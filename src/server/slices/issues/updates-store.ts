@@ -3,7 +3,7 @@ import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import type { IssueUpdatedDto } from '../../../shared/slices/issues/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import type { IssueUpdatesStore, StartedIssueUpdate } from './types.js';
+import type { IssueUpdatesPort, StartedIssueUpdate } from './types.js';
 
 export type { StartedIssueUpdate };
 
@@ -41,7 +41,7 @@ export const issueUpdateFingerprint = (input: unknown): string =>
 export function createIssueUpdates(
   db: SQLite.Database,
   now: () => number = Date.now,
-): IssueUpdatesStore {
+): IssueUpdatesPort {
   const find = db.prepare<[string, string], UpdateRow>(
     'SELECT * FROM repository_issue_updates WHERE requester_id=? AND request_id=?',
   );

@@ -159,7 +159,7 @@ export const githubRunSpanAttrs = (
 });
 
 /** Dependencies required to construct {@link createJobSlotClaims}. */
-export interface JobSlotClaimsDeps {
+interface JobSlotClaimsDeps {
   store: JobSchedulerDeps['store'];
   artifacts: Pick<ArtifactGitHubService, 'commitArtifacts' | 'getBranchStatus'>;
   sync: Pick<JobSchedulerDeps['sync'], 'syncConnection'>;

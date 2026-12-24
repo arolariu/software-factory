@@ -1,6 +1,13 @@
 import { randomBytes } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type {
+  ExecutionOutcome,
+  JobRuntime,
+  JobStatus,
+  OutputPolicy,
+  ReasoningEffort,
+} from '../../../../shared/slices/jobs/constants.js';
+import type {
   JobArtifactDocument,
   JobContractDocument,
   JobRunDraft,
@@ -13,19 +20,14 @@ import type {
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { LATEST_RUNS_LIMIT } from '../constants.js';
 import type {
-  ExecutionOutcome,
   HydratedJobRecord,
   HydratedJobRun,
   HydratedJobVersion,
   JobBranchSyncRecord,
   JobConnectionProjectionSnapshot,
-  JobRuntime,
-  JobStatus,
   JobStore,
   JobTrigger,
-  OutputPolicy,
   PruneMissingPathsResult,
-  ReasoningEffort,
 } from '../types.js';
 
 type BranchSyncRow = {
@@ -215,7 +217,7 @@ const toJobRun = (row: JobRunRow): HydratedJobRun => ({
 });
 
 /** Subset of {@link JobStore} managing `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, and `job_runs`. */
-export type JobsProjectionQueries = Pick<
+type JobsProjectionQueries = Pick<
   JobStore,
   | 'instanceId'
   | 'projectionGeneration'

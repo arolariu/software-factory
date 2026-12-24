@@ -20,8 +20,9 @@ import {
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
 } from '../../../../shared/slices/artifacts/manifest.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import type { ArtifactBranchStore, ArtifactRepositoryAccess } from '../types.js';
+import type { ArtifactBranchStore } from '../types.js';
 import {
   LEGACY_WORKER_METADATA_PATH,
   MANIFEST_MAX_BYTES,
@@ -227,7 +228,7 @@ export async function validateMetadataFileChange(
 export async function tryFastForward(
   api: GitDataApiClient,
   params: {
-    connection: ArtifactRepositoryAccess;
+    connection: RepositoryAccess;
     ownerAlias: string;
     baseSha: string;
     headSha: string;

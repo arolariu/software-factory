@@ -1,7 +1,7 @@
-import type { TimeRange } from '../runs/control-room-client.js';
+import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
 
 /** Default rolling window selected when opening the Overview page. */
-export const DEFAULT_OVERVIEW_RANGE: TimeRange = '7d';
+export const DEFAULT_OVERVIEW_RANGE: AnalyticsTimeRange = '7d';
 
 /** Background polling interval (ms) for `/api/runs` overview metrics while visible. */
 export const OVERVIEW_POLL_MS = 30_000;

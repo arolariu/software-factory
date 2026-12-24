@@ -1,8 +1,9 @@
 import { expect, it } from 'vitest';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { routeOf } from './routes.js';
-import { canonicalUrl, repositoryLabel, requestedScope, resolveScope, type Connection } from './scope.js';
+import { canonicalUrl, repositoryLabel, requestedScope, resolveScope } from './scope.js';
 
-const connection = (id: string, repoId: string): Connection => ({
+const connection = (id: string, repoId: string): ConnectionItemDto => ({
   id, repoId, name: repoId, provider: 'github', host: 'github.com', repositoryUrl: `https://github.com/contoso/${repoId}`,
   accountLabel: 'me', state: 'connected', access: 'checked',
 });

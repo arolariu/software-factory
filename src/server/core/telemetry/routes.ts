@@ -40,7 +40,7 @@ import type { BackendTelemetry } from './sdk.js';
 import type { TelemetryRecordInput, TelemetrySinkFilter } from './sink.js';
 
 /** Minimal identity session port required by telemetry HTTP routes. */
-export interface TelemetryIdentityPort {
+interface TelemetryIdentityPort {
   resolveRequester(sessionId: string): MaybePromise<Requester | null>;
   verifyCsrf(sessionId: string, token: string): MaybePromise<boolean>;
 }
@@ -63,7 +63,7 @@ export interface TelemetryManagementPort {
 }
 
 /** Options configuring `/api/telemetry/{config,ingest,recent,stream}` route registration. */
-export interface TelemetryRoutesOptions {
+interface TelemetryRoutesOptions {
   telemetry: BackendTelemetry;
   db?: SQLite.Database | undefined;
   sseRegistry?: SseSessionRegistry | undefined;

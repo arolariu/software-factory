@@ -24,10 +24,7 @@ import {
 import type {
   GitHubManagedJobExecutor,
   GitHubManagedLaunchInput,
-  GitHubManagedLaunchResult,
   GitHubManagedPollInput,
-  GitHubManagedPollResult,
-  GitHubManagedReconcileMarkerInput,
   HydratedJobRecord,
   JobRepositoryAccess,
   JobStore,
@@ -36,15 +33,11 @@ import type {
 export type {
   GitHubManagedJobExecutor,
   GitHubManagedLaunchInput,
-  GitHubManagedLaunchResult,
   GitHubManagedPollInput,
-  GitHubManagedPollResult,
-  GitHubManagedReconcileMarkerInput,
-  JobRepositoryAccess as GitHubManagedRepoAccess,
 };
 
 /** Dependencies required to construct {@link createGitHubManagedJobExecutor}. */
-export interface GitHubManagedJobExecutorDeps {
+interface GitHubManagedJobExecutorDeps {
   store: Pick<
     JobStore,
     | 'beginGitHubLaunch'

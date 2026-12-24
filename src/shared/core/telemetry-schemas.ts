@@ -83,17 +83,11 @@ export const TraceLinkSchema = strictObject({
   spanId: spanIdSchema,
 });
 
-/** Causal link to another OpenTelemetry span. */
-export type TraceLink = Static<typeof TraceLinkSchema>;
-
 /** Schema for explicit histogram bucket boundaries and non-negative bucket counts. */
 export const MetricBucketsSchema = strictObject({
   boundaries: Type.Array(Type.Number(), { maxItems: MAX_METRIC_BUCKET_BOUNDARIES }),
   counts: Type.Array(Type.Integer({ minimum: 0 }), { maxItems: MAX_METRIC_BUCKET_COUNTS }),
 });
-
-/** Explicit histogram bucket boundaries and counts for a metric data point. */
-export type MetricBuckets = Static<typeof MetricBucketsSchema>;
 
 const TraceEventSchema = strictObject({
   ts: at,

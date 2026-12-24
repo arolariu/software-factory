@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { ControlRoomRun } from '../runs/control-room-client.js';
-import type { Connection } from '../../shell/queue/scope-sync.js';
+import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
+import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { logIssuesSnapshotFailures } from './api.js';
 import { draftParts } from './edit-values.js';
 import {
@@ -30,7 +31,7 @@ import {
   similarOpenIssues,
   validateComposerFieldDraftResult,
 } from './model.js';
-import type { CreatedIssue, EditedIssue, IssueRow, IssuesData } from './types.js';
+import type { CreatedIssue, EditedIssue, IssuesData } from './types.js';
 
 it('keeps both halves of a supplementary character together at the AI context boundary', () => {
   const prefix = 'x'.repeat(19_999);
@@ -39,7 +40,7 @@ it('keeps both halves of a supplementary character together at the AI context bo
   expect(draftParts(`\u{1F642}${'a'.repeat(19_998)}`).omitted).toBe('');
 });
 
-const connA: Connection = {
+const connA: ConnectionItemDto = {
   id: 'c1',
   repoId: 'r1',
   name: 'contoso/api',
@@ -51,14 +52,14 @@ const connA: Connection = {
   access: 'checked',
 };
 
-const connB: Connection = {
+const connB: ConnectionItemDto = {
   ...connA,
   id: 'c2',
   repoId: 'r2',
   name: 'contoso/web',
 };
 
-const baseIssue: IssueRow = {
+const baseIssue: IssueRowDto = {
   key: '10',
   title: 'Fix search',
   url: 'https://github.com/contoso/api/issues/10',
@@ -74,7 +75,7 @@ const baseIssue: IssueRow = {
 };
 
 it('puts issues with a run first and keeps the newest first within each group', () => {
-  const row = (key: string, day: number, run: IssueRow['run'] = null) =>
+  const row = (key: string, day: number, run: IssueRowDto['run'] = null) =>
     ({ connection: connA, item: { ...baseIssue, key, run, createdAt: `2026-12-0${day}T00:00:00.000Z` } });
   const run = { runId: 'run', relation: 'parent' as const };
   const rows = [row('1', 4), row('2', 1, run), row('3', 5), row('4', 2, run)];
@@ -86,7 +87,7 @@ it('orders two mirrored attempts the same way whichever is listed first', () => 
   const attempt = (runId: string) => ({
     runId, connectionId: 'c1', repoId: 'r1', repoName: 'contoso/api', workItemKey: '10', state: 'working',
     ownership: { syncMode: 'mirrored', deviceId: runId, deviceName: runId, epoch: 1 },
-  }) as unknown as ControlRoomRun;
+  }) as unknown as ControlRoomRunDto;
   const [a, b] = [attempt('run-a'), attempt('run-b')];
   for (const runs of [[a, b], [b, a]]) {
     expect(computeDuplicateRunCollisions(runs, [connA]).map(({ first, second }) => [first.runId, second.runId])).toEqual([['run-a', 'run-b']]);
@@ -332,12 +333,12 @@ describe('issues web slice pure view-model helpers', () => {
       workItemKey: '10',
       state: 'working',
       ownership: { syncMode: 'owned', deviceId: 'd1', deviceName: 'Laptop', epoch: 1 },
-    } as unknown as ControlRoomRun;
+    } as unknown as ControlRoomRunDto;
     const remoteRun = {
       ...localRun,
       runId: 'run-remote',
       ownership: { syncMode: 'mirrored', deviceId: 'd2', deviceName: 'Desktop', epoch: 2 },
-    } as unknown as ControlRoomRun;
+    } as unknown as ControlRoomRunDto;
     expect(computeDuplicateRunCollisions([localRun, remoteRun], [connA])).toHaveLength(1);
   });
 

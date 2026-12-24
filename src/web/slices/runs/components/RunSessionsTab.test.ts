@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import type { RunDetail } from '../control-room-client.js';
+import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
 import RunSessionsTab from './RunSessionsTab.svelte';
 
 let target: HTMLDivElement;
@@ -18,7 +18,7 @@ afterEach(async () => {
   target.remove();
 });
 
-type Session = RunDetail['sessions'][number];
+type Session = RunDetailDto['sessions'][number];
 type Local = NonNullable<Session['local']>;
 
 const at = '2026-12-12T10:05:00.000Z';

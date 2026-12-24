@@ -4,11 +4,12 @@ import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SkillDetail, SkillPage, SkillSaved, SkillVersionFiles } from '../../../shared/slices/skills/schemas.js';
+import type { CustomizationStoreDeps } from '../../core/customization.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { builtInSkills } from './builtins.js';
 import { parseSkill, SkillInvalid } from './format.js';
-import { createSkillStore, type SkillStoreDeps } from './store.js';
+import { createSkillStore } from './store.js';
 
 const owner = { id: 'owner' };
 const guest = { id: 'guest' };
@@ -24,7 +25,7 @@ let db: SQLite.Database;
 const count = (table: string) => db.prepare(`SELECT count(*) FROM ${table}`).pluck().get();
 const audit = () => db.prepare<[], { actor: string; action: string; object_id: string; object_version: number | null }>(
   'SELECT actor,action,object_type,object_id,object_version,occurred_at FROM management_audit ORDER BY id').all();
-const makeStore = (deps: Omit<SkillStoreDeps, 'assertOwner'> = {}) =>
+const makeStore = (deps: Omit<CustomizationStoreDeps, 'assertOwner'> = {}) =>
   createSkillStore(db, { assertOwner: (requester) => assertInstanceOwner(db, requester), ...deps });
 
 beforeEach(() => {

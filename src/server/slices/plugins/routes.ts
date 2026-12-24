@@ -40,7 +40,7 @@ const toPluginListOptions = ({ archived, cursor, limit }: PluginListQuery) => ({
 });
 
 /** Route registration options for {@link registerPluginRoutes}. */
-export interface PluginRoutesOptions {
+interface PluginRoutesOptions {
   /** Plugin store backing `/api/settings/plugins*`. */
   readonly plugins: PluginStore;
   /** Unified session and Origin/CSRF request guards. */

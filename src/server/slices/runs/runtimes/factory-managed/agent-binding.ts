@@ -4,7 +4,7 @@ import { parseAgentMd } from '../../../../../shared/slices/agents/format.js';
 import { builtInAgentPackages, type BuiltInAgentPackage } from '../../../agents/module.js';
 import type { LocalPassKind } from '../../types.js';
 
-export interface PhaseScript {
+interface PhaseScript {
   name: string;
   path: string;
 }
@@ -29,7 +29,7 @@ export interface ResolvedPhaseAgent {
 }
 
 /** Copilot SDK `session.create` configuration binding a factory-managed turn to its bundled phase agent and skills. */
-export interface PhaseSessionAgentConfig {
+interface PhaseSessionAgentConfig {
   enableConfigDiscovery: false;
   enableSkills: true;
   pluginDirectories: readonly string[];

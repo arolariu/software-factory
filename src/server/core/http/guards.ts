@@ -23,7 +23,7 @@ export function ensureCookiePlugin(app: FastifyInstance): void {
 }
 
 /** Dependencies required to construct {@link HttpSessionGuards}. */
-export interface SessionGuardsDeps {
+interface SessionGuardsDeps {
   /** Expected `Origin` header for state-changing requests; `https:` origins also enable `Secure` session cookies. */
   readonly origin: string;
   /** Resolves the signed-in owner principal for `sid`, or `null` when anonymous/expired. */
@@ -33,7 +33,7 @@ export interface SessionGuardsDeps {
 }
 
 /** Verified portal session and resolved owner principal returned by {@link HttpSessionGuards.requireRead} and {@link HttpSessionGuards.requireWrite}. */
-export interface AuthenticatedSession {
+interface AuthenticatedSession {
   readonly requester: Requester;
   readonly sessionId: string;
 }

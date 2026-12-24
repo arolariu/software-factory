@@ -5,6 +5,7 @@ import {
   buildArtifactManifest,
 } from '../../../../shared/slices/artifacts/manifest.js';
 import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { unhydratedDriftHead } from '../branch-store.js';
 import {
@@ -13,7 +14,6 @@ import {
   type ArtifactBranchStore,
   type ArtifactEffect,
   type ArtifactEffectStore,
-  type ArtifactRepositoryAccess,
 } from '../types.js';
 import { toBranchStatus, type GitHubAccessCoordinator } from './access-coordinator.js';
 import {
@@ -69,7 +69,7 @@ export interface ArtifactBranchLifecycle {
   ): Promise<InspectBranchDeltaResult>;
   ensureReadyBranchForWrite(
     requester: Requester,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
     token: string,
     subject: string,
   ): Promise<ArtifactBranchRecord & { branchName: string; ownerAlias: string; lastFactoryCommitSha: string }>;
@@ -119,7 +119,7 @@ export function createArtifactBranchLifecycle(deps: {
 
   async function ensureBoundRecord(
     requester: Requester,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
   ): Promise<{ bound: true; record: ArtifactBranchRecord } | { bound: false; record: ArtifactBranchRecord }> {
     const existing = branches.getForUser(connection.id, requester.id);
     if (existing && existing.ownerAlias !== null && existing.branchName !== null) {
@@ -677,7 +677,7 @@ export function createArtifactBranchLifecycle(deps: {
 
   async function ensureReadyBranchForWrite(
     requester: Requester,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
     token: string,
     subject: string,
   ): Promise<ArtifactBranchRecord & { branchName: string; ownerAlias: string; lastFactoryCommitSha: string }> {

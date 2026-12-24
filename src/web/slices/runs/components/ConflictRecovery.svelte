@@ -1,9 +1,8 @@
 <script lang="ts">
   import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
 
-  type Detail = RunDetailDto;
   let { detail, busy, pending, readonly = false, guidance = $bindable(''), onretry }: {
-    detail: Detail;
+    detail: RunDetailDto;
     busy: boolean;
     pending: boolean;
     readonly?: boolean;

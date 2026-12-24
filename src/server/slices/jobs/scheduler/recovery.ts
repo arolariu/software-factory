@@ -29,7 +29,7 @@ import {
 } from './slot-claims.js';
 
 /** Dependencies required to construct {@link createJobRecoveryCoordinator}. */
-export interface JobRecoveryCoordinatorDeps {
+interface JobRecoveryCoordinatorDeps {
   store: Pick<
     JobSchedulerDeps['store'],
     | 'getJob'
@@ -60,7 +60,7 @@ export interface JobRecoveryCoordinatorDeps {
 }
 
 /** Pending-completion flushing, remote GitHub polling/lease-expiry, and crash recovery operations. */
-export interface JobRecoveryCoordinator {
+interface JobRecoveryCoordinator {
   flushPendingCompletions(requester: Requester): Promise<void>;
   pollOrExpireRunningRuns(requester: Requester): Promise<void>;
   recoverInterrupted(requester: Requester): Promise<void>;

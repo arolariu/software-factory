@@ -1,7 +1,7 @@
 import { domainSyncOperation, recordCapabilityOperation } from '../telemetry/domain.js';
 
 /** Machine-readable customization mutation action recorded in `management_audit`. */
-export type AuditAction =
+type AuditAction =
   | 'SKILL_CREATED'
   | 'SKILL_VERSION_ADDED'
   | 'SKILL_DUPLICATED'
@@ -31,10 +31,10 @@ export type AuditAction =
   | 'LISTING_ACCEPTED';
 
 /** Customization entity category stored in `management_audit.object_type`. */
-export type AuditObjectType = 'skill' | 'agent' | 'mcp_server' | 'plugin';
+type AuditObjectType = 'skill' | 'agent' | 'mcp_server' | 'plugin';
 
 /** Telemetry capability kind emitted on `capability.operation` spans and counters. */
-export type CapabilityOperationKind = 'skill' | 'agent' | 'mcp' | 'plugin';
+type CapabilityOperationKind = 'skill' | 'agent' | 'mcp' | 'plugin';
 
 /** Secret-free metadata row appended to `management_audit` inside customization store transactions. */
 export interface AuditEntry {

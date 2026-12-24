@@ -2,12 +2,12 @@ import { randomUUID } from 'node:crypto';
 import {
   levelToNumber,
   numberToLevel,
+  type ActivityEventInput,
   type ActivityEventQuery,
   type ActivityEventRecord,
   type ActivityLevel,
   type ActivityLevelCounts,
   type LocalTurnRecord,
-  type NewActivityEvent,
   type NewRunCostCheckpoint,
   type RunCostCheckpoint,
   type RunRecord,
@@ -384,7 +384,7 @@ export function createTelemetryAndCostsQueries(
       return (runId === undefined ? activeLocalTurnRows.all() : activeLocalTurnRowsByRun.all(runId)).map(toLocalTurn);
     },
     updateLocalTurn: updateLocalTurn.immediate,
-    appendActivityEvent(input: NewActivityEvent): ActivityEventRecord | null {
+    appendActivityEvent(input: ActivityEventInput): ActivityEventRecord | null {
       const at = input.occurredAt ?? now();
       const row = insertActivityEvent.get(
         input.runId, input.pieceId ?? null, input.sessionRowId ?? null, input.runtimeSource,

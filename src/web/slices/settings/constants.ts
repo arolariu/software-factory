@@ -1,9 +1,9 @@
 import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../shared/slices/artifacts/manifest.js';
 import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import { MODEL_ROLES } from '../../../shared/slices/runs/constants.js';
 import type { FlowStatus, InstanceSettings } from '../../../shared/slices/settings/schemas.js';
 import type {
-  PhaseTab,
   RunModelsState,
   RuntimeLaneOption,
   RuntimeTab,
@@ -15,12 +15,7 @@ import type {
 export const MANAGEMENT_TELEMETRY_COMPONENT = 'Management' as const;
 
 /** Ordered phase tabs rendered in the Agentic Runs workspace. */
-export const SETTINGS_PHASE_TABS: readonly PhaseTab[] = [
-  'planner',
-  'implementer',
-  'reviewer',
-  'merger',
-];
+export const SETTINGS_PHASE_TABS = MODEL_ROLES;
 
 /** Ordered runtime tabs rendered in the Managed Runtimes workspace. */
 export const SETTINGS_RUNTIME_TABS: readonly RuntimeTab[] = ['github', 'factory'];

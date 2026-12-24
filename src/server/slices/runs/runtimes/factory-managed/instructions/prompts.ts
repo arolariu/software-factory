@@ -293,7 +293,7 @@ export const LocalInstructionSpecSchema = Type.Union([
   fixVisualEvidenceSpecSchema,
 ]);
 
-export interface LocalPlanPieceSpec {
+interface LocalPlanPieceSpec {
   id: string;
   title: string;
   scope: string;
@@ -303,23 +303,23 @@ export interface LocalPlanPieceSpec {
   dependsOn: readonly string[];
   visualEvidenceRequired: boolean;
 }
-export interface LocalPlanContextSpec {
+interface LocalPlanContextSpec {
   summary: string;
   goal?: string | undefined;
   nonGoals?: readonly string[] | undefined;
   constraints?: readonly string[] | undefined;
 }
-export interface LocalPiecePosition {
+interface LocalPiecePosition {
   index: number;
   total: number;
 }
-export interface LocalPieceProgressItem {
+interface LocalPieceProgressItem {
   id: string;
   title: string;
   status: 'completed' | 'current' | 'upcoming' | 'skipped';
   dependsOn: readonly string[];
 }
-export interface LocalFailingCheck {
+interface LocalFailingCheck {
   name: string;
   url: string | null;
 }

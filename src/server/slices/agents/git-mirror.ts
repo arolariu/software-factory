@@ -11,7 +11,7 @@ import {
 } from './constants.js';
 
 /** Provenance receipt for a single `.agent.md` commit in the local Git mirror. */
-export interface AgentGitCommit {
+interface AgentGitCommit {
   branch: string;
   path: string;
   commitSha: string;

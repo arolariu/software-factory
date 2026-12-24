@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
-  import type { JobsListResponse } from '../../../shared/slices/jobs/schemas.js';
+  import type { JobDto, JobExecutionDto, JobRepositoryStatusDto, JobsListResponse } from '../../../shared/slices/jobs/schemas.js';
+  import type { JobContractDocument } from '../../../shared/slices/jobs/yaml-schema.js';
   import { useShell } from '../../shell/context.js';
   import { readCopilotCatalog } from '../../shell/http/client.js';
   import { bindRouteRead, type Source } from '../../shell/http/route-read.svelte.js';
@@ -31,9 +32,8 @@
     createInitialNewJobForm, filterJobsList, hasRunningExecution, isRepoReadyForJobs, jobInstructionDraftKey, jobKey, jobRevisionKey,
     loadFactoryCatalogs, nextScheduledRuns, parkInstructionDraft, parkJobDrafts,
     pendingDraftCount, readSavedInstructionDraft, reconcileParkedContract, refreshedJobTarget, restoreJobDrafts,
-    starterTemplates, type DriftReviewState, type FactoryCatalogs, type FilterMode, type JobContract, type JobDraftStore,
-    type JobExecution, type JobRepositoryStatus, type JobTemplate, type LedgerFilter,
-    type NewJobFormState, type RailMode, type ScheduledJob, type StudioTab,
+    starterTemplates, type DriftReviewState, type FactoryCatalogs, type FilterMode, type JobDraftStore,
+    type JobTemplate, type LedgerFilter, type NewJobFormState, type RailMode, type StudioTab,
   } from './model.js';
 
   const { read }: { read: Source<JobsListResponse> } = $props();
@@ -44,7 +44,7 @@
   let inspectorHeight = $state(DEFAULT_INSPECTOR_HEIGHT);
   const split = $derived(width >= SPLIT_WORKBENCH_MIN_WIDTH);
 
-  let jobs = $state<ScheduledJob[]>([]), repositories = $state<JobRepositoryStatus[]>([]);
+  let jobs = $state<JobDto[]>([]), repositories = $state<JobRepositoryStatusDto[]>([]);
   let railMode = $state<RailMode>('jobs'), filterText = $state(''), filterStatus = $state<FilterMode>('all');
   let filterRepository = $state(''), ledgerFilter = $state<LedgerFilter>('All');
   let selectedJobKey = $state<string | null>(null), selectedTemplateId = $state(starterTemplates[0]!.id);
@@ -62,10 +62,10 @@
   let listError = $state(''), syncWarning = $state(''), listed = $state(false);
   const staleJobs = new Set<string>();
 
-  let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
+  let draftContract = $state<JobContractDocument | null>(null), draftInstructions = $state(''), changeNote = $state('');
   let syncedBaseKey = '', syncedJobKey = '', selectionVersion = 0;
   let syncedInstructions = $state('');
-  let syncedContract = $state.raw<JobContract | null>(null);
+  let syncedContract = $state.raw<JobContractDocument | null>(null);
   let newJob = $state<NewJobFormState>(createInitialNewJobForm());
   let modelCatalog = $state.raw<FactoryCatalogs>({ state: 'loading', models: [] });
 
@@ -93,10 +93,10 @@
   $effect(() => drafts?.watch('Jobs', () => contractDirty || instructionsDirty || !!changeNote));
   const savedChanges = $derived(contractDirty && syncedContract && selectedJob ? contractChanges(syncedContract, selectedJob.contract) : []);
 
-  function syncContractFromJob(job: ScheduledJob) {
+  function syncContractFromJob(job: JobDto) {
     draftContract = cloneContract(job.contract); syncedContract = cloneContract(job.contract);
   }
-  function syncInstructionsFromJob(job: ScheduledJob) {
+  function syncInstructionsFromJob(job: JobDto) {
     const latest = job.versions.at(-1);
     inspectedVersion = latest?.version ?? null;
     diffBaseVersion = job.versions.length >= 2 ? job.versions.at(-2)!.version : null;
@@ -104,7 +104,7 @@
   }
   const saveBuffer = () => parkInstructionDraft(drafts, syncedBaseKey, inspectedVersion, draftInstructions, syncedInstructions, changeNote);
   const preserveJob = () => parkJobDrafts(drafts, syncedBaseKey, inspectedVersion, draftInstructions, syncedInstructions, changeNote, draftContract, syncedContract);
-  function openVersion(job: ScheduledJob, entry: ScheduledJob['versions'][number]) {
+  function openVersion(job: JobDto, entry: JobDto['versions'][number]) {
     inspectedVersion = entry.version; syncedInstructions = entry.instructions;
     const key = jobInstructionDraftKey(syncedBaseKey, entry.version);
     [draftInstructions, changeNote] = (drafts && readSavedInstructionDraft(key, drafts)) ?? [entry.instructions, ''];
@@ -112,7 +112,7 @@
     if (entry.version < job.currentVersion) diffBaseVersion = entry.version;
   }
 
-  function syncDraftFromJob(job: ScheduledJob | null, preserveUnsaved = false) {
+  function syncDraftFromJob(job: JobDto | null, preserveUnsaved = false) {
     selectionVersion++;
     if (!preserveUnsaved) preserveJob();
     if (!job) {
@@ -175,10 +175,10 @@
     templateConnectionId = refreshedJobTarget(templateConnectionId, previous, readyRepos, templateReviewed);
     if (!nextJobs.some((job) => jobKey(job) === selectedJobKey)) selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
   }
-  const replaceJob = (updated: ScheduledJob) => {
+  const replaceJob = (updated: JobDto) => {
     const key = jobKey(updated); jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
   };
-  function applySavedEdit(original: ScheduledJob, updated: ScheduledJob, store: JobDraftStore | undefined, submitted?: JobContract) {
+  function applySavedEdit(original: JobDto, updated: JobDto, store: JobDraftStore | undefined, submitted?: JobContractDocument) {
     const before = jobRevisionKey(original), key = jobKey(original);
     if (store && submitted) reconcileParkedContract(store, original, submitted, updated.contract);
     replaceJob(updated);
@@ -221,7 +221,7 @@
     } catch (error) { syncFailed = true; errorNotice = formatJobsError(error, 'Could not sync jobs from GitHub.'); } finally { syncing = false; }
   }
 
-  function saveContract(job: ScheduledJob, contract: JobContract) {
+  function saveContract(job: JobDto, contract: JobContractDocument) {
     if (savedChanges.length) return;
     const store = drafts, submitted = cloneContract(contract);
     return runAction(`Could not save execution contract for ${job.name}.`, async () => {
@@ -233,7 +233,7 @@
     });
   }
 
-  function saveNewVersion(job: ScheduledJob, latestVersion: number) {
+  function saveNewVersion(job: JobDto, latestVersion: number) {
     const store = drafts, version = inspectedVersion, instructions = draftInstructions, submittedNote = changeNote;
     const key = jobInstructionDraftKey(jobKey(job), version);
     return runAction(`Could not save new instruction version for ${job.name}.`, async () => {
@@ -248,7 +248,7 @@
     });
   }
 
-  function togglePause(job: ScheduledJob) {
+  function togglePause(job: JobDto) {
     const nextStatus = job.status === 'active' ? 'paused' : 'active';
     return runAction(`Could not update status for ${job.name}.`, async () => {
       const updated = await runToggleJobAction(job, nextStatus);
@@ -257,7 +257,7 @@
     });
   }
 
-  async function handleRunNow(job: ScheduledJob) {
+  async function handleRunNow(job: JobDto) {
     const version = selectionVersion, needsReview = reviewNeeded;
     const stale = () => syncFailed || !!listError || staleJobs.has(jobKey(job));
     const current = () => stale() || syncing || creating || railMode !== 'jobs' || selectionVersion !== version ||
@@ -275,7 +275,7 @@
     }, 'guarded');
   }
 
-  function resolveDraft(job: ScheduledJob, run: JobExecution, draftId: string, resolution: 'published' | 'discarded', guard?: () => void) {
+  function resolveDraft(job: JobDto, run: JobExecutionDto, draftId: string, resolution: 'published' | 'discarded', guard?: () => void) {
     return runAction('Could not resolve draft.', async () => {
       const updated = await runResolveDraftAction(job, run.runKey, draftId, resolution, guard);
       list.cancel(); replaceJob(updated);
@@ -283,7 +283,7 @@
     }, guard ? 'guarded' : 'write');
   }
 
-  function deleteSelectedJob(job: ScheduledJob) {
+  function deleteSelectedJob(job: JobDto) {
     return runAction(`Could not delete job ${job.name}.`, async () => {
       await runDeleteJobAction(job);
       const remaining = jobs.filter((item) => jobKey(item) !== jobKey(job));
@@ -325,7 +325,7 @@
     } finally { submission = null; operation = null; }
   }
 
-  function handleBranchMutation(repo: JobRepositoryStatus, action: 'initialize' | 'recheck') {
+  function handleBranchMutation(repo: JobRepositoryStatusDto, action: 'initialize' | 'recheck') {
     return runAction(`Could not ${action} artifact branch for ${repo.name}.`, async () => {
       const out = await runBranchMutationAction(repo.connectionId, action);
       const snapshot = out.synced ?? out.listed;
@@ -334,7 +334,7 @@
     });
   }
 
-  function handleOpenDriftReview(repo: JobRepositoryStatus) {
+  function handleOpenDriftReview(repo: JobRepositoryStatusDto) {
     return runAction(`Could not load drift details for ${repo.name}.`, async () => {
       driftReview = { connectionId: repo.connectionId, repoName: repo.name, drift: await runReviewDriftAction(repo.connectionId) };
     });

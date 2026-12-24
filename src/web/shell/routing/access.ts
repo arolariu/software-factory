@@ -1,14 +1,14 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
-import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import type { ConnectionItemDto, ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { ACCESS_CHECK_INTERVAL_MS } from '../constants.js';
 import { readPortal } from '../http/client.js';
-import { sameConnectionBinding, type Connection } from './scope.js';
+import { sameConnectionBinding } from './scope.js';
 
 /** Default background repository access check interval in milliseconds (`10` minutes). */
 export const accessCheckInterval = ACCESS_CHECK_INTERVAL_MS;
 
-function sameBinding(target: Connection, repo: Connection) {
+function sameBinding(target: ConnectionItemDto, repo: ConnectionItemDto) {
   return sameConnectionBinding(repo, target) &&
     repo.accountLabel === target.accountLabel && repo.provider === target.provider &&
     repo.host === target.host && repo.repositoryUrl === target.repositoryUrl &&
@@ -17,16 +17,16 @@ function sameBinding(target: Connection, repo: Connection) {
 }
 
 /** A reused connection ID must not move an outstanding check to another repository or account. */
-export function currentAccessTarget(target: Connection, connections: readonly Connection[]) {
+export function currentAccessTarget(target: ConnectionItemDto, connections: readonly ConnectionItemDto[]) {
   return connections.find((repo) => sameBinding(target, repo));
 }
 
-function revoked(repo: Connection) {
+function revoked(repo: ConnectionItemDto) {
   return repo.state !== 'connected' || repo.access === 'denied';
 }
 
-function byConnection(rows: readonly Connection[]) {
-  const unique = new Map<string, Connection>();
+function byConnection(rows: readonly ConnectionItemDto[]) {
+  const unique = new Map<string, ConnectionItemDto>();
   for (const repo of rows) {
     const prior = unique.get(repo.id);
     // A denial takes precedence over a check, and a check over an unchecked copy.
@@ -36,21 +36,21 @@ function byConnection(rows: readonly Connection[]) {
 }
 
 interface Observation {
-  readonly repo: Connection;
+  readonly repo: ConnectionItemDto;
   readonly bindingRevision: symbol;
   readonly accessRevision: symbol;
 }
 
 /** Only live bindings and the snapshots captured by outstanding reads retain evidence. */
 export interface ConnectionSnapshot {
-  readonly items: readonly Connection[];
+  readonly items: readonly ConnectionItemDto[];
   readonly byId: ReadonlyMap<string, Observation>;
   readonly accessChanged: boolean;
 }
 
 /** Preserve intervening changes per binding, even when access returns to its starting value. */
 export function reconcileConnections(
-  atStart: ConnectionSnapshot | null, current: ConnectionSnapshot | null, returned: readonly Connection[],
+  atStart: ConnectionSnapshot | null, current: ConnectionSnapshot | null, returned: readonly ConnectionItemDto[],
 ): ConnectionSnapshot {
   const merged = byConnection(returned);
   if (atStart && current && atStart !== current) {
@@ -82,7 +82,7 @@ export function reconcileConnections(
   return { items: [...merged.values()], byId, accessChanged };
 }
 
-export function canCheckAccess(repo: Connection | undefined, reason?: 'expired') {
+export function canCheckAccess(repo: ConnectionItemDto | undefined, reason?: 'expired') {
   return repo?.state === 'connected' && (repo.access === 'unchecked' || (reason === 'expired' && repo.access === 'checked'));
 }
 

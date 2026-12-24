@@ -1,5 +1,10 @@
 import { marked } from 'marked';
-import type { DraftedIssueDto, DraftedIssueFieldDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type {
+  DraftedIssueDto,
+  DraftedIssueFieldDto,
+  IssueDetailDto,
+  IssueRowDto,
+} from '../../../shared/slices/issues/schemas.js';
 import {
   ATTACHMENT_MAX_BYTES,
   ATTACHMENT_MAX_COUNT,
@@ -10,14 +15,12 @@ import {
   ISSUE_CREATE_LABELS_MAX_ITEMS,
   ISSUE_LABEL_MAX_LENGTH,
 } from '../../../shared/slices/issues/constants.js';
-import {
-  isRunTerminal,
-  type ControlRoomRun,
-} from '../runs/control-room-client.js';
+import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
+import { isRunTerminal } from '../runs/control-room-client.js';
 import { collisionModes } from '../runs/stop-review.js';
 import {
   splitScopeConnections,
-  type Connection,
   type SnapshotFailure,
   type SyncConnectionsResult,
   type TruncatedSnapshot,
@@ -36,7 +39,6 @@ import type {
   CreatedIssue,
   DuplicateRunCollision,
   EditedIssue,
-  IssueRow,
   IssuesData,
   IssueStateFilter,
   IssueSortKey,
@@ -50,7 +52,7 @@ export function issueRowId(connectionId: string, key: string): string {
 
 /** Builds the canonical shell draft-store slot key for a repository connection. */
 export function composerSlotKey(
-  connection: Pick<Connection, 'id' | 'repoId' | 'generation'> | null,
+  connection: Pick<ConnectionItemDto, 'id' | 'repoId' | 'generation'> | null,
 ): string | null {
   if (!connection) return null;
   const { repoId, id, generation } = connection;
@@ -330,7 +332,7 @@ export function filterIssueRows(
 export function mergeCreatedAndEditedRows(
   base: readonly ScopedIssue[],
   stateFilter: IssueStateFilter,
-  checkedConnections: readonly Connection[],
+  checkedConnections: readonly ConnectionItemDto[],
   editedRows: readonly EditedIssue[],
   createdRows: readonly CreatedIssue[],
 ): ScopedIssue[] {
@@ -382,11 +384,11 @@ export function buildCreatedIssueDetail(
 
 /** Offer a stop only for an unambiguous pair in the same checked repository. */
 export function computeDuplicateRunCollisions(
-  overviewRuns: readonly ControlRoomRun[],
-  checkedConnections: readonly Connection[],
+  overviewRuns: readonly ControlRoomRunDto[],
+  checkedConnections: readonly ConnectionItemDto[],
 ): DuplicateRunCollision[] {
   const checked = new Map(checkedConnections.map((connection) => [connection.id, connection.repoId]));
-  const grouped = new Map<string, ControlRoomRun[]>();
+  const grouped = new Map<string, ControlRoomRunDto[]>();
   for (const run of overviewRuns) {
     if (checked.get(run.connectionId) !== run.repoId || isRunTerminal(run.state) || run.state === 'stopping') {
       continue;
@@ -422,16 +424,16 @@ export async function readIssueQueue(
 /** Reconciles optimistic `editedRows` overlays against fresh snapshot rows and live issue reads. */
 export function reconcileOpenEditedIssues(
   editedRows: readonly EditedIssue[],
-  targets: readonly Connection[],
+  targets: readonly ConnectionItemDto[],
   loaded: {
     entries: readonly ScopedIssue[];
-    unsynced: readonly Connection[];
-    syncing: readonly Connection[];
-    failed: readonly Connection[];
+    unsynced: readonly ConnectionItemDto[];
+    syncing: readonly ConnectionItemDto[];
+    failed: readonly ConnectionItemDto[];
     truncated: readonly TruncatedSnapshot[];
   },
   signal: AbortSignal,
-): Promise<Array<{ edited: EditedIssue; issue?: IssueRow; remove?: boolean }>> {
+): Promise<Array<{ edited: EditedIssue; issue?: IssueRowDto; remove?: boolean }>> {
   return Promise.all(
     editedRows.map(async (edited) => {
       if (
@@ -477,7 +479,7 @@ export function reconcileOpenEditedIssues(
 
 /** Selects the user-facing failure reason for an automatic Sync attempt on `connection`. */
 export function automaticSyncFailureMessage(
-  connection: Connection,
+  connection: ConnectionItemDto,
   outcome: SyncConnectionsResult,
 ): string {
   const failure = outcome.outcomes.find(
@@ -490,9 +492,9 @@ export function automaticSyncFailureMessage(
 /** Merges updated per-connection automatic Sync failure records restricted to checked scope. */
 export function mergeAutomaticSyncFailures(
   current: readonly AutomaticSyncFailureEntry[],
-  replacedTargets: readonly Connection[],
+  replacedTargets: readonly ConnectionItemDto[],
   nextFailures: readonly AutomaticSyncFailureEntry[],
-  checkedConnections: readonly Connection[],
+  checkedConnections: readonly ConnectionItemDto[],
 ): { failures: AutomaticSyncFailureEntry[]; error: string; followedFailure: boolean } {
   const replacedIds = new Set(replacedTargets.map((connection) => connection.id));
   const failuresById = new Map(
@@ -512,13 +514,13 @@ export function mergeAutomaticSyncFailures(
 }
 
 /** Mutable automatic-sync state machine snapshot evaluated on each `IssuesPage` load update. */
-export interface AutomaticSyncEpisodeState {
+interface AutomaticSyncEpisodeState {
   recoveryEpisode: string;
   automaticSyncAttempted: string[];
   automaticSyncError: string;
   automaticSyncErrorFollowedFailure: boolean;
   automaticSyncFailures: AutomaticSyncFailureEntry[];
-  automaticSyncTargets: Connection[];
+  automaticSyncTargets: ConnectionItemDto[];
   backgroundSyncObserved: string[];
 }
 
@@ -549,7 +551,7 @@ export function evaluateAutomaticSyncEpisode(input: {
   state: AutomaticSyncEpisodeState;
 }): {
   next: AutomaticSyncEpisodeState;
-  recover?: { targets: Connection[]; failures: SnapshotFailure[] };
+  recover?: { targets: ConnectionItemDto[]; failures: SnapshotFailure[] };
 } {
   const { episode, scope, data, loadError, activeSyncConnections, activeAutomaticSync } = input;
   const next: AutomaticSyncEpisodeState = {
@@ -673,7 +675,7 @@ export function evaluateAutomaticSyncEpisode(input: {
 
 /** Applies reconciled open-issue results to `createdRows` and `editedRows`. */
 export function applyReconciledEdits(
-  reconciled: ReadonlyArray<{ edited: EditedIssue; issue?: IssueRow; remove?: boolean }>,
+  reconciled: ReadonlyArray<{ edited: EditedIssue; issue?: IssueRowDto; remove?: boolean }>,
   currentEdited: readonly EditedIssue[],
   currentCreated: readonly CreatedIssue[],
 ): { editedRows: EditedIssue[]; createdRows: CreatedIssue[] } {
@@ -697,7 +699,7 @@ export function applyReconciledEdits(
 /** Applies an `IssueEditDialog` saved work item across `rowsOverride`, `editedRows`, and `createdRows`. */
 export function applySavedIssueOverlay(input: {
   entry: ScopedIssue;
-  issue: IssueRow;
+  issue: IssueRowDto;
   baselineRevision: string;
   baseRows: readonly ScopedIssue[];
   editedRows: readonly EditedIssue[];
@@ -721,11 +723,11 @@ export function applySavedIssueOverlay(input: {
 
 /** Evaluates which targets in `stillRelevant` failed after an automatic Sync reload. */
 export function collectFailedRecoveryTargets(
-  stillRelevant: readonly Connection[],
+  stillRelevant: readonly ConnectionItemDto[],
   result: SyncConnectionsResult,
   data: IssuesData | null,
   loadError: string,
-): { failedTargets: Connection[]; entries: AutomaticSyncFailureEntry[] } {
+): { failedTargets: ConnectionItemDto[]; entries: AutomaticSyncFailureEntry[] } {
   const failedTargets = stillRelevant.filter((c) => {
     const outcome = result.outcomes.find((item) => item.connectionId === c.id);
     const targetSyncing = data?.syncing.some((active) => active.id === c.id) ?? false;
@@ -761,11 +763,11 @@ export function shouldPollIssuesPage(
 export function formatAutomaticSyncProgressLabel(input: {
   automaticScopeSyncing: boolean;
   scopeSyncing: boolean;
-  failedRepos: readonly Connection[];
-  syncingRepos: readonly Connection[];
+  failedRepos: readonly ConnectionItemDto[];
+  syncingRepos: readonly ConnectionItemDto[];
   automaticSyncAttempted: readonly string[];
-  automaticSyncTargets: readonly Connection[];
-  automaticScopeTargets: readonly Connection[];
+  automaticSyncTargets: readonly ConnectionItemDto[];
+  automaticScopeTargets: readonly ConnectionItemDto[];
 }): string | null {
   const {
     automaticScopeSyncing,

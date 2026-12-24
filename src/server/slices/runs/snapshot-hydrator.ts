@@ -17,6 +17,7 @@ import { sanitizePlan, sanitizeText, serializeRunSnapshot, type SerializeRunSnap
 import { MAX_STORED_DOCUMENT_CHARS } from './constants.js';
 import { fillPlan, upgradeVerdict, type LegacyVerdict } from './legacy-upgrade.js';
 import { restoreLocalHistory } from './local-checkpoint.js';
+import { RESUMABLE_RUN_STATES } from './store/constants.js';
 import type { RunEffects } from './store/run-effects.js';
 import type {
   HydratedActivity,
@@ -51,7 +52,7 @@ import type {
   Verdict,
 } from './types.js';
 
-export type HydrateRunBlobResult = HydrateRunResult | 'invalid' | 'skipped';
+type HydrateRunBlobResult = HydrateRunResult | 'invalid' | 'skipped';
 export type HydratorConnection = RepositoryAccess & { identityId?: string };
 
 interface HydrateRunSnapshotInput {
@@ -91,16 +92,6 @@ function localProjection(archive: LocalRunArchive, connection: LocalConnection) 
 }
 
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
-const VALID_RESUME_STATES = new Set<RunState>([
-  'planning',
-  'awaiting_approval',
-  'filing',
-  'working',
-  'waiting_for_merge',
-  'resolving_conflicts',
-  'ready_for_review',
-  'stopping',
-]);
 
 function sanitizeNullableNonEmpty(raw: string | null | undefined, maxLength: number): string | null {
   if (raw === null || raw === undefined) return null;
@@ -196,7 +187,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
   if (createdAt === null || updatedAt === null) return null;
 
   const resumeState = snapshot.status.resumeState as RunState | null;
-  if (resumeState !== null && !VALID_RESUME_STATES.has(resumeState)) {
+  if (resumeState !== null && !RESUMABLE_RUN_STATES.includes(resumeState)) {
     return null;
   }
 
@@ -723,7 +714,7 @@ function hydrateProjection(input: Projection): HydrateRunBlobResult {
 }
 
 /** Dependencies required to construct {@link createRunBranchSync}. */
-export interface RunBranchSyncDeps {
+interface RunBranchSyncDeps {
   readonly db: SQLite.Database;
   readonly store: RunStore;
   readonly effects: RunEffects;

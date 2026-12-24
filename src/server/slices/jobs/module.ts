@@ -13,7 +13,6 @@ import {
   createJobDraftPublisher,
   draftPublishMarker,
   type CreatePublishedDraftIssueInput,
-  type JobDraftPublisher,
   type JobDraftPublisherDeps,
   type PublishedDraftIssueResult,
 } from './draft-publisher.js';
@@ -31,7 +30,6 @@ import {
   createGitHubManagedJobExecutor,
   jobRunMarker,
   type GitHubManagedJobExecutor,
-  type GitHubManagedJobExecutorDeps,
 } from './runtimes/github-managed.js';
 import { createJobScheduler, type JobScheduler, type JobSchedulerDeps } from './scheduler/scheduler.js';
 import { createJobStore, jobDraftPublishFingerprint, type JobStore } from './store/store.js';
@@ -60,9 +58,7 @@ export {
   type FactoryManagedJobResult,
   type FactoryManagedJobSession,
   type GitHubManagedJobExecutor,
-  type GitHubManagedJobExecutorDeps,
   type JobConnectionInfo,
-  type JobDraftPublisher,
   type JobDraftPublisherDeps,
   type JobRoutesPort,
   type JobScheduler,
@@ -73,7 +69,7 @@ export {
 };
 
 /** Dependencies required to construct {@link createJobsModule}. */
-export interface JobsModuleDeps
+interface JobsModuleDeps
   extends Pick<
     FactoryManagedJobExecutorDeps,
     'resolveRepository' | 'resolveCopilotToken' | 'readDocumentation' | 'createRuntime' | 'fetcher' | 'now'
@@ -103,7 +99,7 @@ export interface JobsModuleDeps
 }
 
 /** Composed `jobs` vertical slice module surface. */
-export interface JobsModule {
+interface JobsModule {
   readonly port: JobRoutesPort;
   readonly routesPort: JobRoutesPort;
   tick(requester: Requester): Promise<void>;

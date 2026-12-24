@@ -1,6 +1,8 @@
 import type { Requester } from '../../../shared/core/types.js';
 import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
+import type { ModelRole } from '../../../shared/slices/runs/constants.js';
 import type {
+  RunDefaultsDto,
   RunOptionsDto,
   RunOptionsQueryDto,
   StartRunDto,
@@ -12,7 +14,7 @@ import { CAPABILITY_PROBE_LIFETIME_MS, RUN_LIMITS, RUN_WORK_MODES } from './cons
 import { marker } from './instructions/shared-instructions.js';
 import { modelFamily, pickReviewer } from './models.js';
 import { probeGit as defaultProbeGit, type GitProbeResult } from './runtimes/factory-managed/git-exec.js';
-import type { NewRun, RunDefaults } from './store/store.js';
+import type { NewRun } from './store/store.js';
 import {
   RunAccessLost, type GitHubPort, type ModelChoice, type PieceRecord, type RunPorts, type WorkMode,
 } from './types.js';
@@ -29,22 +31,21 @@ export interface CapabilityDeps {
   copilotAccounts(requester: Requester): CopilotAccountsDto;
   models(requester: Requester, accountId: string): Promise<readonly CatalogModel[]>;
   portsFor(requester: Requester, connectionId: string, accountId: string, signal?: AbortSignal): Promise<RunPorts>;
-  defaults(requester: Requester): RunDefaults | undefined;
+  defaults(requester: Requester): RunDefaultsDto | undefined;
   activePieces(repoId: string): readonly ActivePiece[];
   probeGit?: (options: { force: boolean }) => Promise<GitProbeResult>;
   now?: () => number;
 }
 export type RunCapabilities = ReturnType<typeof createRunCapabilities>;
 
-type Options = RunOptionsDto;
-type Availability = Options['start'];
-type Model = Options['models']['items'][number];
+type Availability = RunOptionsDto['start'];
+type Model = RunOptionsDto['models']['items'][number];
 // The probe's verdict: a shared refusal reason, or independent refusal reasons for each work mode.
 interface Probe { start: string | null; githubManaged: string | null; factoryManaged: string | null; transient?: boolean }
 // Everything a start needs once shared checks have passed.
 interface Offer {
   connection: RunConnection; accountId: string; githubManaged: string | null; factoryManaged: string | null;
-  models: CatalogModel[] | null; saved: RunDefaults | undefined;
+  models: CatalogModel[] | null; saved: RunDefaultsDto | undefined;
 }
 type Refusal = { accountId: string | null; reason: string; supported?: readonly WorkMode[] };
 
@@ -65,7 +66,7 @@ function supportedModes(connection: RunConnection): readonly WorkMode[] {
 }
 const issueNumber = /^[1-9][0-9]*$/;
 
-function closed({ accountId, reason, supported = RUN_WORK_MODES }: Refusal): Options {
+function closed({ accountId, reason, supported = RUN_WORK_MODES }: Refusal): RunOptionsDto {
   const refused = unavailable(reason);
   const forMode = (mode: WorkMode) => supported.includes(mode) ? refused : unavailable('PLATFORM_UNSUPPORTED');
   return {
@@ -75,15 +76,15 @@ function closed({ accountId, reason, supported = RUN_WORK_MODES }: Refusal): Opt
   };
 }
 
-function reviewerFor(implementer: string, enabled: readonly string[], saved: RunDefaults | undefined): string {
+function reviewerFor(implementer: string, enabled: readonly string[], saved: RunDefaultsDto | undefined): string {
   return enabled.find((id) => id === saved?.reviewerModel) ?? pickReviewer(implementer, enabled).model;
 }
 
-function plannerFor(implementer: string, enabled: readonly string[], saved: RunDefaults | undefined): string {
+function plannerFor(implementer: string, enabled: readonly string[], saved: RunDefaultsDto | undefined): string {
   return enabled.find((id) => id === saved?.plannerModel) ?? implementer;
 }
 
-function mergerFor(implementer: string, enabled: readonly string[], saved: RunDefaults | undefined): string {
+function mergerFor(implementer: string, enabled: readonly string[], saved: RunDefaultsDto | undefined): string {
   return enabled.find((id) => id === saved?.mergerModel) ?? implementer;
 }
 
@@ -91,7 +92,6 @@ function supports(items: readonly Model[], model: string): boolean {
   return items.some(({ id }) => id === model);
 }
 
-type ModelRole = 'planner' | 'implementer' | 'reviewer' | 'merger';
 function unavailableModel(role: ModelRole) {
   return new ApiFailure('INVALID_REQUEST', undefined, [{ field: `${role}.model`, code: 'MODEL_UNAVAILABLE' }]);
 }
@@ -246,7 +246,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     };
   }
 
-  function present({ connection, accountId, githubManaged, factoryManaged, models, saved }: Offer): Options {
+  function present({ connection, accountId, githubManaged, factoryManaged, models, saved }: Offer): RunOptionsDto {
     const items = (models ?? []).map(({ id, name, supportedEfforts }) => ({
       id, name, family: modelFamily(id), supportedEfforts, workModes: [...supportedModes(connection)],
     }));
@@ -275,7 +275,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
   }
 
   return {
-    async options(requester: Requester, connectionId: string, query: RunOptionsQueryDto): Promise<Options> {
+    async options(requester: Requester, connectionId: string, query: RunOptionsQueryDto): Promise<RunOptionsDto> {
       const offer = await check(requester, connectionId, query);
       return 'reason' in offer ? closed(offer) : present(offer);
     },

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { InsightsDto } from '../../../../shared/slices/insights/schemas.js';
   import { formatAiCreditsUsdEstimate } from '../../../shell/ui/units.js';
   import { pinPanel } from '../../../shell/ui/tooltip.svelte.js';
   import { plural } from '../../../shell/queue/scope-sync.js';
@@ -12,7 +13,6 @@
     periodDelta,
     sparklinePaths,
     type InsightsFilter,
-    type InsightsSummary,
   } from '../model.js';
 
   type SparkKind = 'credits' | 'runs' | 'sessions';
@@ -21,7 +21,7 @@
     summary,
     onSelect,
   }: {
-    summary: InsightsSummary;
+    summary: InsightsDto;
     onSelect: (filter: InsightsFilter) => void;
   } = $props();
 

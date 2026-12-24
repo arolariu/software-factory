@@ -3,7 +3,7 @@ import type { RailId } from '../routing/routes.js';
 import { shortcuts, type ShortcutMode } from './preferences.svelte.js';
 
 /** High-level shell action decoded from a global keyboard shortcut or `G` chord. */
-export type KeyIntent =
+type KeyIntent =
   | { kind: 'palette' }
   | { kind: 'scope' }
   | { kind: 'shortcuts' }

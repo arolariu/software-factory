@@ -9,8 +9,10 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { untrack } from 'svelte';
-  import type { IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
-  import { readRunsOverview, type RunsOverview } from '../runs/control-room-client.js';
+  import type { IssueCreatedDto, IssueDetailDto, IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+  import type { RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
+  import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
+  import { readRunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import type { CollisionGuard } from '../runs/stop-review.js';
   import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
@@ -21,7 +23,7 @@
   import { createFilterReset } from '../../shell/queue/queue-filters.svelte.js';
   import {
     failedSyncTargets, mergeSync, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
-    type Connection, type SnapshotFailure, type TruncatedSnapshot,
+    type SnapshotFailure, type TruncatedSnapshot,
   } from '../../shell/queue/scope-sync.js';
   import { sameConnectionBinding } from '../../shell/routing/scope.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
@@ -45,7 +47,7 @@
     mergeCreatedAndEditedRows, type readIssueQueue, shouldPollIssuesPage,
   } from './model.js';
   import type {
-    AutomaticSyncFailureEntry, ComposerDraftState, CreatedIssue, EditedIssue, IssueRow, IssuesData,
+    AutomaticSyncFailureEntry, ComposerDraftState, CreatedIssue, EditedIssue, IssuesData,
     IssueStateFilter, ScopedIssue, SyncNote, IssueSortKey,
   } from './types.js';
 
@@ -94,7 +96,7 @@
         const { data, freshness, reconciled } = await request(shell.scope, stateFilter, editedRows, signal);
         signal.throwIfAborted();
         const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
-        const retained = (row: { connection: Connection }) => checkedBinding(data.connections, row.connection);
+        const retained = (row: { connection: ConnectionItemDto }) => checkedBinding(data.connections, row.connection);
         starts.retain(data.connections);
         publishedRows = pendingPublications(shell, splitScopeConnections(data.connections, shell.scope).checked, data.rows);
         editedRows = applied.editedRows.filter(retained);
@@ -139,7 +141,7 @@
   const loadedRows = $derived(rowsOverride ?? loader.data?.rows ?? []);
   const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, unsyncedRows).map(starts.withReceipt));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
-  const inCheckedScope = (c: Connection) => checkedBinding(scopeParts.inScope, c);
+  const inCheckedScope = (c: ConnectionItemDto) => checkedBinding(scopeParts.inScope, c);
   const scopedStarts = $derived(starts.publications.filter((pending) => inCheckedScope(pending.connection)));
   const scopedRefusals = $derived(new Map([...starts.refused].filter(([, row]) => loader.currentAccess && inCheckedScope(row.connection))));
   const scopeSyncing = $derived(scopeParts.checked.some((connection) => syncingConnections.includes(connection.id)));
@@ -163,7 +165,7 @@
   });
   const brainstormTargets = $derived(session.brainstormTargets);
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
-  let runSnapshot = $state.raw<{ access: NonNullable<typeof loader.currentAccess>; data: RunsOverview }>();
+  let runSnapshot = $state.raw<{ access: NonNullable<typeof loader.currentAccess>; data: RunsOverviewDto }>();
   const overview = $derived(runSnapshot && runSnapshot.access === loader.currentAccess ? runSnapshot.data : null);
   $effect(() => {
     const access = loader.data?.episode === currentEpisode ? loader.currentAccess : undefined;
@@ -226,7 +228,7 @@
   }
 
   async function handleIssueCreated(
-    created: IssueCreatedDto & { connection: Connection; requestId: string | null; launch: RunLaunchInput | undefined },
+    created: IssueCreatedDto & { connection: ConnectionItemDto; requestId: string | null; launch: RunLaunchInput | undefined },
     ctx: Context,
   ) {
     const { connection, issue, description, requestId, launch } = created;
@@ -280,12 +282,12 @@
     }
   }
 
-  function applyAutoSyncFailures(targets: readonly Connection[], failures: AutomaticSyncFailureEntry[]) {
+  function applyAutoSyncFailures(targets: readonly ConnectionItemDto[], failures: AutomaticSyncFailureEntry[]) {
     const merged = mergeAutomaticSyncFailures(autoSync.automaticSyncFailures, targets, failures, scopeParts.checked);
     autoSync = { ...autoSync, automaticSyncFailures: merged.failures, automaticSyncError: merged.error, automaticSyncErrorFollowedFailure: merged.followedFailure };
   }
 
-  async function recoverIssues(targets: readonly Connection[], episode: string, failures: readonly SnapshotFailure[]) {
+  async function recoverIssues(targets: readonly ConnectionItemDto[], episode: string, failures: readonly SnapshotFailure[]) {
     const eligible = targets.filter((c) => !autoSync.automaticSyncAttempted.includes(c.id) && !syncingConnections.includes(c.id));
     if (eligible.length === 0) return;
     autoSync = {
@@ -349,7 +351,7 @@
     finally { if (generation === snapshotGeneration) loadingMore = false; }
   }
 
-  function handleIssueSaved(issue: IssueRow, baselineRevision: string, entry = editing) {
+  function handleIssueSaved(issue: IssueRowDto, baselineRevision: string, entry = editing) {
     if (!entry) return;
     const next = applySavedIssueOverlay({ entry, issue, baselineRevision, baseRows: rowsOverride ?? loader.data?.rows ?? [], editedRows, createdRows });
     rowsOverride = next.rowsOverride; editedRows = next.editedRows; createdRows = next.createdRows;

@@ -1,3 +1,4 @@
+import type { ActivityStatus } from '../../../shared/slices/runs/constants.js';
 import type { RunActivityEventDto } from '../../../shared/slices/runs/schemas.js';
 import {
   ACTIVITY_DETAIL_COLLAPSE_CHARS,
@@ -5,23 +6,9 @@ import {
   PROGRESS_ACTIVITY_SDK_TYPES,
 } from './constants.js';
 import { formatDurationMs } from './labels.js';
-import type {
-  ActivityCategory,
-  ActivityFilters,
-  ActivityLevelName,
-  ActivityStatus,
-  FoldedActivityNode,
-  RuntimeSource,
-} from './types.js';
+import type { ActivityFilters, FoldedActivityNode } from './types.js';
 
-export type {
-  ActivityCategory,
-  ActivityFilters,
-  ActivityLevelName,
-  ActivityStatus,
-  FoldedActivityNode,
-  RuntimeSource,
-};
+export type { ActivityFilters, FoldedActivityNode };
 
 /** Returns the default filter state for `RunActivityTab`. */
 export function activityDefaults(): ActivityFilters {

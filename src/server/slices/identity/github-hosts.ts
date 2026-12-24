@@ -70,7 +70,7 @@ export interface GitHubHostProfile {
 }
 
 /** Public GitHub App device-flow configuration profile used by self-hosted management setup. */
-export interface GitHubDeviceProfile {
+interface GitHubDeviceProfile {
   hostname: 'github.com';
   label: string;
   deviceClientId: string;

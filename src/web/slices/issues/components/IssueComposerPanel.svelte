@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import type { DraftIssueFieldDto, IssueCreatedDto } from '../../../../shared/slices/issues/schemas.js';
   import { classifyDraftFailure, draftFailureMessage } from '../../../../shared/slices/issues/draft.js';
+  import type { ConnectionItemDto } from '../../../../shared/slices/repositories/schemas.js';
   import type { RunLaunch as RunLaunchInput } from '../../runs/api.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
@@ -14,7 +15,6 @@
   import CharacterCount from './CharacterCount.svelte';
   import AiDraftDiffPanel from './AiDraftDiffPanel.svelte';
   import CustomRunDialog from '../../runs/components/CustomRunDialog.svelte';
-  import type { Connection } from '../../../shell/queue/scope-sync.js';
   import AiAssistance from '../AiAssistance.svelte';
   import {
     fetchIssueCreateOptions, runTracedFieldDraft, runTracedIssueCreate, runTracedWholeDraft,
@@ -36,9 +36,9 @@
     unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime, queueReady = true,
     discarding = false, onDiscard, localCreateRequestId, onIssueCreated, onBrainstorm,
   }: {
-    uid: string; composer: ComposerDraftState; createTargets: readonly Connection[];
+    uid: string; composer: ComposerDraftState; createTargets: readonly ConnectionItemDto[];
     candidates?: readonly ScopedIssue[];
-    selectedCreateConn: Connection | null; editingKey: string | null; composerKey: string | null;
+    selectedCreateConn: ConnectionItemDto | null; editingKey: string | null; composerKey: string | null;
     unsafeToLeave: boolean; runStartBusy: boolean; hasScopedStarts: boolean;
     signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean;
     discarding?: boolean; onDiscard: (trigger: HTMLButtonElement) => void;
@@ -46,7 +46,7 @@
     onBrainstorm?: () => void;
     onIssueCreated: (
       payload: {
-        connection: Connection; issue: IssueCreatedDto['issue'];
+        connection: ConnectionItemDto; issue: IssueCreatedDto['issue'];
         description: IssueCreatedDto['description'];
         requestId: string | null; launch: RunLaunchInput | undefined;
       },

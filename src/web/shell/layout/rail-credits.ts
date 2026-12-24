@@ -4,7 +4,7 @@ import type { CopilotCatalogDto } from '../../../shared/slices/identity/schemas.
 export type CopilotCredits = NonNullable<CopilotCatalogDto['credits']>;
 
 /** Normalized display state for the rail AI credits meter. */
-export type RailCreditsDisplay =
+type RailCreditsDisplay =
   | { kind: 'loading'; text: string }
   | { kind: 'unavailable'; text: string }
   | { kind: 'text'; text: string }

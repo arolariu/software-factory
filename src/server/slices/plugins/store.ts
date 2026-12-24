@@ -19,8 +19,9 @@ import type {
   PluginVersionSummary,
   PluginZipPreview,
 } from '../../../shared/slices/plugins/schemas.js';
+import type { CustomizationStoreDeps, FileEncoding } from '../../core/customization.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
+import { runCapabilityOp } from '../../core/security/customization-audit.js';
 import { readZipArchive, writeZipArchive, ZipArchiveError } from '../../core/security/zip-archive.js';
 import { createCustomizationAuditSink } from '../settings/module.js';
 import { DEFAULT_PLUGIN_PAGE_LIMIT, MAX_PLUGIN_PAGE_LIMIT } from './constants.js';
@@ -31,8 +32,6 @@ import {
   type ImportedServer,
   type ParsedPlugin,
 } from './format.js';
-
-type Encoding = 'text' | 'base64';
 
 interface PluginRecord {
   id: string;
@@ -65,7 +64,7 @@ interface VersionRecord {
 interface FileRecord {
   path: string;
   mode: PluginFileMode;
-  encoding: Encoding;
+  encoding: FileEncoding;
   content: Buffer;
   part_kind: PluginPartKind;
 }
@@ -96,18 +95,6 @@ export interface PluginMcpServerPort {
   ): void;
   listOwnedServerDetails(pluginId: string, activeNames?: ReadonlySet<string>): McpServerDetail[];
   collectOwnedServerVaultRefs(pluginId: string): string[];
-}
-
-/** Dependencies for {@link createPluginStore}. */
-export interface PluginStoreDeps {
-  /** Asserts that `requester` is the singleton instance owner, throwing `ApiFailure('ACCESS_DENIED')` otherwise. */
-  readonly assertOwner: (requester: Requester) => void;
-  /** Optional clock override (ms). */
-  readonly clock?: (() => number) | undefined;
-  /** Optional UUID generator override. */
-  readonly newId?: (() => string) | undefined;
-  /** Optional audit sink recording metadata-only rows into `management_audit`. */
-  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 const latestQuery = `SELECT p.id, p.name, p.description, p.source_kind, p.archived_at,
@@ -161,7 +148,7 @@ export function createPluginStore(
   db: SQLite.Database,
   vault: PluginVaultPort,
   servers: PluginMcpServerPort,
-  deps: PluginStoreDeps,
+  deps: CustomizationStoreDeps,
 ) {
   const { assertOwner, clock = Date.now, newId = randomUUID } = deps;
   const audit = deps.audit ?? createCustomizationAuditSink(db);
@@ -180,7 +167,7 @@ export function createPluginStore(
     {
       path: string;
       mode: PluginFileMode;
-      encoding: Encoding;
+      encoding: FileEncoding;
       bytes: number;
       part_kind: PluginPartKind;
     }
@@ -203,7 +190,7 @@ export function createPluginStore(
       hidden_characters, parts_json, author, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertFile = db.prepare<
-    [string, number, string, PluginFileMode, Encoding, Uint8Array, PluginPartKind]
+    [string, number, string, PluginFileMode, FileEncoding, Uint8Array, PluginPartKind]
   >(
     'INSERT INTO plugin_files (plugin_id, version, path, mode, encoding, content, part_kind) VALUES (?, ?, ?, ?, ?, ?, ?)',
   );

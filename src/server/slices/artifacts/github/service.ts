@@ -54,7 +54,6 @@ import {
   type PutMetadataBatchInput,
   type PutMetadataBatchResult,
   type PutMetadataFile,
-  type RefHeadCheckResult,
   type VerifiedCommitRecord,
 } from './types.js';
 
@@ -78,7 +77,6 @@ export {
   type PutMetadataBatchInput,
   type PutMetadataBatchResult,
   type PutMetadataFile,
-  type RefHeadCheckResult,
   type VerifiedCommitRecord,
 };
 

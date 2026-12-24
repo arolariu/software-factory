@@ -1,7 +1,15 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import CompileType from 'typebox/compile';
 import { Check as CheckSchema, Compile, Meta, type Validator } from 'typebox/schema';
-import { RUN_WORK_MODES } from '../runs/constants.js';
+import {
+  PIECE_BLOCKERS,
+  PIECE_STATES,
+  RUN_AGENT_STATES,
+  RUN_CHECK_STATES,
+  RUN_SESSION_ROLES,
+  RUN_STATES,
+  RUN_WORK_MODES,
+} from '../runs/constants.js';
 import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   ARTIFACT_PROVIDERS,
@@ -58,24 +66,15 @@ const positiveInt = Type.Integer({ minimum: 1 });
 const nonNegativeNumber = Type.Number({ minimum: 0 });
 
 const workModeSchema = Type.Enum(RUN_WORK_MODES);
-const runStateSchema = names(
-  'planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
-  'ready_for_review', 'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping',
-  'rejected', 'stopped', 'failed',
-);
-const pieceStateSchema = names(
-  'pending', 'filed', 'blocked', 'implementing', 'in_review', 'revising',
-  'ready', 'merged', 'closed', 'failed', 'needs_recovery', 'skipped',
-);
-const pieceBlockerSchema = names(
-  'implementer_failed', 'agent_waiting', 'reviewer_failed', 'effect_uncertain',
-  'prerequisite_closed', 'workflow_approval', 'deployment_approval',
-);
-const checksStateSchema = names('awaiting_approval', 'none', 'pending', 'passed', 'failed');
-const sessionRoleSchema = names('planner', 'implementer', 'reviewer', 'resolver');
-const agentTaskStateSchema = names(
-  'queued', 'in_progress', 'completed', 'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled',
-);
+// These lists are part of the published schemas, so adding or reordering a value changes what is written to
+// artifact branches. Existing branches then stop loading unless the earlier schema is still accepted:
+// follow the steps in the failure of the 'pins the published' tests in artifact-github.test.ts.
+const runStateSchema = names(...RUN_STATES);
+const pieceStateSchema = names(...PIECE_STATES);
+const pieceBlockerSchema = names(...PIECE_BLOCKERS);
+const checksStateSchema = names(...RUN_CHECK_STATES);
+const sessionRoleSchema = names(...RUN_SESSION_ROLES);
+const agentTaskStateSchema = names(...RUN_AGENT_STATES);
 const costSourceSchema = names('tasks_api', 'sdk');
 const costStageSchema = names('planning', 'implementation', 'review', 'merge_conflict_solving');
 const effectKindSchema = names(
@@ -402,7 +401,7 @@ export const RunBranchSnapshot = strictObject({
 export type RunBranchSnapshot = Static<typeof RunBranchSnapshot>;
 
 /** Serialized JSON Schema artifact committed under `work-items/schema.json` or `runs/schema.json`. */
-export type BranchMetadataSchemaArtifact = {
+type BranchMetadataSchemaArtifact = {
   repositoryPath: (typeof BRANCH_METADATA_SCHEMA_PATHS)[number];
   namespace: 'work-items' | 'runs';
   source: 'WorkItemBranchMetadata' | 'RunBranchSnapshot';

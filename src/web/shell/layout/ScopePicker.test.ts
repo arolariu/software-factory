@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { Connection } from '../routing/scope.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import ScopePicker from './ScopePicker.svelte';
 import '../../portal.css';
 
@@ -20,19 +20,19 @@ afterEach(async () => {
   target.remove();
 });
 
-const github = (id: string, repoId: string, path: string, more: Partial<Connection> = {}): Connection => ({
+const github = (id: string, repoId: string, path: string, more: Partial<ConnectionItemDto> = {}): ConnectionItemDto => ({
   id, repoId, name: path.split('/')[1] ?? path, provider: 'github', host: 'github.com', repositoryUrl: `https://github.com/${path}`,
   accountLabel: 'me', state: 'connected', access: 'checked', ...more,
 });
 const catalog = github('a', 'ra', 'contoso/catalog-api');
 const portal = github('b:1', 'rb', 'contoso/web-portal');
-const imports: Connection = {
+const imports: ConnectionItemDto = {
   ...github('c', 'rc', 'contoso/import-service'), provider: 'azure_devops', host: 'dev.azure.com',
   repositoryUrl: 'https://dev.azure.com/contoso/imports/_git/import-service',
 };
 
 function show(props: {
-  connections?: readonly Connection[] | null;
+  connections?: readonly ConnectionItemDto[] | null;
   scope?: string | null;
   open?: boolean;
   checking?: ReadonlySet<string>;

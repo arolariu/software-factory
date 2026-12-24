@@ -50,7 +50,7 @@ export function bundleLinks(file: SkillFile): string[] {
 }
 
 /** Annotated figure callout note displayed beside the rendered `SKILL.md` playbook. */
-export interface PlaybookCallout {
+interface PlaybookCallout {
   figure: string;
   title: string;
   detail: string;
@@ -66,7 +66,7 @@ export interface MarkdownAnatomy {
 }
 
 /** Per-file byte and share summary within a skill bundle. */
-export interface BundleFileEntry {
+interface BundleFileEntry {
   path: string;
   encoding: 'text' | 'base64';
   bytes: number;
@@ -88,7 +88,7 @@ export interface BundleSummary {
 }
 
 /** Catalog-level counts across loaded skill rows. */
-export interface StoreSummary {
+interface StoreSummary {
   total: number;
   builtIn: number;
   owner: number;

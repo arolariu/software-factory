@@ -1,9 +1,9 @@
 import { untrack } from 'svelte';
 import type { StartBrainstormDto } from '../../../shared/slices/issues/brainstorm.js';
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import type { ShellPorts } from '../../shell/context.js';
 import { sameConnectionBinding } from '../../shell/routing/scope.js';
-import type { Connection } from '../../shell/queue/scope-sync.js';
 import { abandonAttachmentBatchInBackground } from './api.js';
 import { composerDraftFields, composerSlotKey } from './model.js';
 import { IssueDraft, type ComposerDraftState, type ComposerSnapshot, type CreatedIssue, type LocalCreateRequestId, type ScopedIssue } from './types.js';
@@ -27,11 +27,11 @@ function brainstormSnapshot({ prompt, title, body, labels, batch }: ComposerDraf
 }
 
 export class BrainstormOrigin {
-  readonly connection: Connection;
+  readonly connection: ConnectionItemDto;
   readonly seed: ReturnType<typeof brainstormSnapshot>['seed'];
   readonly started: (id: string) => void;
 
-  constructor(connection: Connection, state: ComposerDraftState, origins: Map<string, string>) {
+  constructor(connection: ConnectionItemDto, state: ComposerDraftState, origins: Map<string, string>) {
     const origin = brainstormSnapshot(state);
     this.connection = connection;
     this.seed = origin.seed;
@@ -49,7 +49,7 @@ class PendingStart {
   }
 }
 
-export function brainstormStarts(shell: ShellPorts, connection: Connection) {
+export function brainstormStarts(shell: ShellPorts, connection: ConnectionItemDto) {
   const store = shell.drafts.forConnection(connection.id);
   const key = `brainstorm-start:${composerSlotKey(connection)}`;
   const read = () => store.read(key, (v): v is PendingStart => v instanceof PendingStart);
@@ -70,7 +70,7 @@ export function brainstormStarts(shell: ShellPorts, connection: Connection) {
 class PublishedIssues extends Map<string, CreatedIssue> {}
 const isPublished = (v: unknown): v is PublishedIssues => v instanceof PublishedIssues;
 
-export function rememberPublication(shell: ShellPorts, connection: Connection, detail: IssueDetailDto) {
+export function rememberPublication(shell: ShellPorts, connection: ConnectionItemDto, detail: IssueDetailDto) {
   const store = shell.drafts.forConnection(connection.id);
   const key = `brainstorm-created:${composerSlotKey(connection)}`;
   const rows = store.read(key, isPublished) ?? new PublishedIssues();
@@ -78,7 +78,7 @@ export function rememberPublication(shell: ShellPorts, connection: Connection, d
   store.put(key, rows);
 }
 
-export function pendingPublications(shell: ShellPorts, checked: readonly Connection[], snapshot: readonly ScopedIssue[]) {
+export function pendingPublications(shell: ShellPorts, checked: readonly ConnectionItemDto[], snapshot: readonly ScopedIssue[]) {
   return checked.flatMap(connection => {
     const store = shell.drafts.forConnection(connection.id);
     const key = `brainstorm-created:${composerSlotKey(connection)}`;
@@ -92,7 +92,7 @@ export function pendingPublications(shell: ShellPorts, checked: readonly Connect
   });
 }
 
-export function retirePublishedDraft(shell: ShellPorts, connection: Connection, boardId: string) {
+export function retirePublishedDraft(shell: ShellPorts, connection: ConnectionItemDto, boardId: string) {
   const key = composerSlotKey(connection);
   if (!key) return;
   const store = shell.drafts.forConnection(connection.id);
@@ -121,7 +121,7 @@ export function createComposerDrafts(
   let pendingCreate: ComposerSnapshot['pendingCreate'] = null;
   let brainstormOrigins = new Map<string, string>();
 
-  function captureBrainstorm(connection: Connection) {
+  function captureBrainstorm(connection: ConnectionItemDto) {
     owner.queues.put('brainstorm-origin', new BrainstormOrigin(connection, state, brainstormOrigins));
   }
 
@@ -157,7 +157,7 @@ export function createComposerDrafts(
     if (snapshot?.open) state.creating = true;
   }
 
-  function switchTo(connection: Connection) {
+  function switchTo(connection: ConnectionItemDto) {
     const key = composerSlotKey(connection);
     if (!key || key === active?.key || unsafe()) return;
     untrack(() => {

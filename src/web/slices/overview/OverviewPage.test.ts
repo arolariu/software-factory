@@ -3,7 +3,7 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import AppShell from '../../routes/Portal.test-helper.svelte';
-import type { RunsOverview } from '../runs/control-room-client.js';
+import type { RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
 import { shellContext } from '../../shell/context.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
@@ -25,7 +25,7 @@ afterEach(async () => {
   target.remove();
 });
 
-const sampleOverview: RunsOverview = {
+const sampleOverview: RunsOverviewDto = {
   days: 7,
   repositories: [
     { id: 'repo-1', connectionId: 'c1', name: 'contoso/catalog-api', provider: 'github' },
@@ -127,7 +127,7 @@ it('fits a busy decision and its action above the laptop fold and the analytical
 });
 
 it('shows piece evidence for the next action and opens a waiting provider approval in a new tab', async () => {
-  const [waiting, building] = sampleOverview.runs as [RunsOverview['runs'][number], RunsOverview['runs'][number]];
+  const [waiting, building] = sampleOverview.runs as [RunsOverviewDto['runs'][number], RunsOverviewDto['runs'][number]];
   const action = { ...waiting.pendingItems[0]!, kind: 'action' as const, pieceId: 'p1', pieceOrdinal: 1 };
   const runs = [
     { ...building, pull: null, pieces: [{ ...building.pieces[0]!, state: 'failed', checks: null }], pendingItems: [{
@@ -137,7 +137,7 @@ it('shows piece evidence for the next action and opens a waiting provider approv
       ...action, id: 'workflow', type: 'workflow_approval' as const, label: 'Workflow approval', actionLabel: 'Approve on GitHub',
       externalUrl: 'https://github.com/contoso/catalog-api/pull/84/checks',
     }] },
-  ] as RunsOverview['runs'];
+  ] as RunsOverviewDto['runs'];
   vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, runs }));
   instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
   await expect.element(page.getByRole('heading', { name: 'Next action' })).toBeVisible();
@@ -401,7 +401,7 @@ it('keeps run decisions primary and appends settled conflict outcomes only to me
     expectedBaseSha: 'base', expectedHeadSha: 'head',
     startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
   };
-  const data: RunsOverview = {
+  const data: RunsOverviewDto = {
     ...sampleOverview,
     runs: [
       {
@@ -579,7 +579,7 @@ it('inspects waiting work elsewhere without adding it to the Overview stage tota
 });
 
 it('renders Active on <deviceName> badges for active mirrored runs in Needs you and Runs in flight', async () => {
-  const mirroredOverview: RunsOverview = {
+  const mirroredOverview: RunsOverviewDto = {
     ...sampleOverview,
     runs: [
       {

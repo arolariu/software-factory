@@ -1,3 +1,5 @@
+import type { MCP_TRANSPORTS } from '../../../shared/slices/mcp-servers/constants.js';
+import type { DeclaredToolDto } from '../../../shared/slices/mcp-servers/schemas.js';
 import { skillNameRegex as skillNamePattern } from '../../../shared/slices/skills/skill-name.js';
 import {
   HEADER_NAME_PATTERN,
@@ -9,7 +11,7 @@ import {
 } from './constants.js';
 
 /** Supported MCP server transport kind (`local`, `http`, or `sse`). */
-export type Transport = 'local' | 'http' | 'sse';
+export type Transport = (typeof MCP_TRANSPORTS)[number];
 
 /** Normalized stdio command, argument, and environment configuration for a `local` MCP server. */
 export interface LocalSettings {
@@ -24,19 +26,13 @@ export interface RemoteSettings {
   headers: Record<string, string>;
 }
 
-/** Static tool declaration attached to an MCP server version. */
-export interface DeclaredTool {
-  name: string;
-  description?: string;
-}
-
 /** Validated owner-authored MCP server definition ready for persistence. */
 export interface ServerDefinition {
   name: string;
   transport: Transport;
   settings: LocalSettings | RemoteSettings;
   timeoutMs: number;
-  declaredTools: DeclaredTool[];
+  declaredTools: DeclaredToolDto[];
 }
 
 /** Parsed MCP server entry from Copilot CLI or VS Code JSON with literal secrets extracted into references. */
@@ -182,14 +178,14 @@ function readSettings(
   };
 }
 
-function readDeclaredTools(tools: unknown, report: Report): DeclaredTool[] {
+function readDeclaredTools(tools: unknown, report: Report): DeclaredToolDto[] {
   if (!Array.isArray(tools)) {
     report('declaredTools', 'TOOL_NAME_INVALID');
     return [];
   }
   const names = new Set<string>();
   const isNewName = (text: string) => toolNamePattern.test(text) && !names.has(text);
-  return tools.map((tool: unknown, index): DeclaredTool => {
+  return tools.map((tool: unknown, index): DeclaredToolDto => {
     const field = `declaredTools[${index}]`;
     const { name, description, roles }: Record<string, unknown> = isRecord(tool) ? tool : {};
     const validName = readText(field, name, 'TOOL_NAME_INVALID', report, isNewName);

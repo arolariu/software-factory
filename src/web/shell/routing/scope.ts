@@ -1,10 +1,7 @@
-import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import type { Route } from './routes.js';
 
-/** Connected repository item returned by `GET /api/connections`. */
-export type Connection = ConnectionsDto['items'][number];
-
-export function sameConnectionBinding(first: Connection, second: Connection): boolean {
+export function sameConnectionBinding(first: ConnectionItemDto, second: ConnectionItemDto): boolean {
   return first.id === second.id && first.repoId === second.repoId && first.generation === second.generation;
 }
 
@@ -17,7 +14,7 @@ export function requestedScope(url: URL): string | undefined {
  * Resolves the effective repository `repoId` (`null` for all repositories) and flags unknown `?repo=` links.
  */
 export function resolveScope({ requested, stored, connections }: {
-  requested: string | undefined; stored: string | null; connections: readonly Connection[] | null;
+  requested: string | undefined; stored: string | null; connections: readonly ConnectionItemDto[] | null;
 }): { repoId: string | null; unknown: boolean } {
   if (connections === null) return { repoId: requested ?? stored, unknown: false };
   const listed = (repoId: string | null) => connections.some((connection) => connection.repoId === repoId);
@@ -39,7 +36,7 @@ export function canonicalUrl(url: URL, route: Route, repoId: string | null): URL
 }
 
 /** Formats a repository connection's concise `owner/repo` or `project/repo` label. */
-export function repositoryLabel({ name, repositoryUrl }: Pick<Connection, 'name' | 'repositoryUrl'>): string {
+export function repositoryLabel({ name, repositoryUrl }: Pick<ConnectionItemDto, 'name' | 'repositoryUrl'>): string {
   try {
     const path = new URL(repositoryUrl).pathname.split('/').filter(Boolean).map(decodeURIComponent);
     if (path.length === 2) return path.join('/');

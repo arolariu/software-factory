@@ -1,9 +1,9 @@
-import type { CreateIssueDto, DraftedIssueDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type { CreateIssueDto, DraftedIssueDto, IssueDetailDto, IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
-import type { ControlRoomRun } from '../runs/control-room-client.js';
+import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
 import type {
-  Connection,
   SnapshotEntry,
   SnapshotFailure,
   SyncConnectionsResult,
@@ -49,13 +49,10 @@ export class IssueDraft {
   }
 }
 
-/** Single synced work-item row DTO. */
-export type IssueRow = IssueDetailDto['issue'];
-
 /** Work-item row paired with its owning repository connection. */
 export interface ScopedIssue {
-  connection: Connection;
-  item: IssueRow;
+  connection: ConnectionItemDto;
+  item: IssueRowDto;
 }
 
 /** Optimistically overlaid edited work-item row awaiting snapshot convergence. */
@@ -71,19 +68,19 @@ export interface CreatedIssue extends ScopedIssue {
 /** Loaded snapshot aggregate rendered by `IssuesPage.svelte`. */
 export interface IssuesData {
   episode: string;
-  connections: Connection[];
-  rows: SnapshotEntry<IssueRow>[];
-  unsynced: Connection[];
-  syncing: Connection[];
-  failed: Connection[];
+  connections: ConnectionItemDto[];
+  rows: SnapshotEntry<IssueRowDto>[];
+  unsynced: ConnectionItemDto[];
+  syncing: ConnectionItemDto[];
+  failed: ConnectionItemDto[];
   failures: SnapshotFailure[];
   truncated: TruncatedSnapshot[];
 }
 
 /** One owner command, retained until a receipt or a definite refusal. */
 export interface PendingRunStart {
-  connection: Connection;
-  issue: IssueRow;
+  connection: ConnectionItemDto;
+  issue: IssueRowDto;
   requestId: string;
   launch: RunLaunchInput | undefined;
   retry: boolean;
@@ -111,7 +108,7 @@ export interface AttachmentRecovery {
 
 /** Per-connection automatic Sync failure banner entry. */
 export interface AutomaticSyncFailureEntry {
-  connection: Connection;
+  connection: ConnectionItemDto;
   message: string;
   loadFailed: boolean;
 }
@@ -119,16 +116,16 @@ export interface AutomaticSyncFailureEntry {
 /** Active attempts on the same issue. An owned attempt comes first; both can be mirrors. */
 export interface DuplicateRunCollision {
   key: string;
-  first: ControlRoomRun;
-  second: ControlRoomRun;
+  first: ControlRoomRunDto;
+  second: ControlRoomRunDto;
 }
 
 /** Scoped status banner note displayed after Sync, issue creation, or issue update. */
 export type SyncNote =
-  | { message: string; connection: Connection }
+  | { message: string; connection: ConnectionItemDto }
   | { message: string; view: object; result?: SyncConnectionsResult };
 
-export type UploadView = {
+type UploadView = {
   id: string; name: string; state: 'uploading' | 'uploaded' | 'failed' | 'uncertain'; receiptId?: string;
 };
 

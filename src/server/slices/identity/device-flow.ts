@@ -17,8 +17,8 @@ import type { Tokens } from './types.js';
 /** Pinned GitHub browser device-code verification URL (`https://github.com/login/device`). */
 export const githubDeviceApproval = GITHUB_DEVICE_APPROVAL_URL;
 
-/** Poll outcome returned by {@link GitHubDeviceFlow.poll}. */
-export type DeviceFlowPollResult =
+/** Outcome of `poll` on the client from {@link createGitHubDeviceFlow}. */
+type DeviceFlowPollResult =
   | { kind: 'pending' | 'slow_down' | 'expired' | 'denied' }
   | { kind: 'authorized'; tokens: Tokens };
 
@@ -151,6 +151,3 @@ export function createGitHubDeviceFlow(fetcher = fetch, clock = Date.now, hostna
     },
   };
 }
-
-/** GitHub device-authorization client returned by {@link createGitHubDeviceFlow}. */
-export type GitHubDeviceFlow = ReturnType<typeof createGitHubDeviceFlow>;

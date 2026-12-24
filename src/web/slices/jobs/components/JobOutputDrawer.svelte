@@ -1,14 +1,13 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import type { JobDto, JobExecutionDto } from '../../../../shared/slices/jobs/schemas.js';
+  import type { JobRunDraft } from '../../../../shared/slices/jobs/yaml-schema.js';
   import { useShell } from '../../../shell/context.js';
   import { discardJobPrompt } from '../job-confirmations.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import {
     jobKey,
     publishedDraftLabel,
-    type JobExecution,
-    type ScheduledJob,
-    type StagedDraft,
   } from '../model.js';
   import JobComparison from './JobComparison.svelte';
   import JobRunEvidence from './JobRunEvidence.svelte';
@@ -28,13 +27,13 @@
     uid: string;
     split: boolean;
     outputHeight: number;
-    job: ScheduledJob;
-    selectedRun: JobExecution;
+    job: JobDto;
+    selectedRun: JobExecutionDto;
     selectedRunNumber: number | null;
     unavailable: boolean;
     busy: boolean;
     syncing: boolean;
-    onResolveDraft: (run: JobExecution, draftId: string, resolution: 'published' | 'discarded', guard?: () => void) => Promise<void>;
+    onResolveDraft: (run: JobExecutionDto, draftId: string, resolution: 'published' | 'discarded', guard?: () => void) => Promise<void>;
   } = $props();
   const shell = useShell();
   const stale = $derived(syncing || unavailable);
@@ -43,7 +42,7 @@
   const selection = $derived({ identity, owner: shell.drafts, access: shell.accessVersion });
   const pin = $derived(JSON.stringify([jobKey(job), job.repositoryId, selectedRunNumber, selectedRun.runKey, shell.accessVersion]));
   const latest = $derived(job.executions.at(-1));
-  let comparison = $state.raw<{ pin: string; pinned: JobExecution; latest: JobExecution }>();
+  let comparison = $state.raw<{ pin: string; pinned: JobExecutionDto; latest: JobExecutionDto }>();
   $effect.pre(() => {
     if (comparison && (unavailable || comparison.pin !== pin || selectedRunNumber === null)) comparison = undefined;
   });
@@ -57,7 +56,7 @@
   let heading: HTMLElement;
   onDestroy(() => { retired = true; });
 
-  async function discard(draft: StagedDraft) {
+  async function discard(draft: JobRunDraft) {
     if (busy || stale || draft.status !== 'pending') return;
     message = '';
     const reviewed = selection, snapshot = JSON.stringify(draft);

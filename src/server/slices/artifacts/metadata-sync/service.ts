@@ -9,6 +9,7 @@ import {
   runSnapshotPath,
   workItemMetadataPath,
 } from '../../../../shared/slices/artifacts/manifest.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { observeMetadataOutbox } from '../../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import type { FactoryInstanceStore } from '../../settings/module.js';
@@ -23,7 +24,6 @@ import {
 import type { ArtifactGitHubService } from '../github/types.js';
 import type {
   ArtifactBranchStore,
-  ArtifactRepositoryAccess,
   MetadataStore,
   WorkItemAttachmentMeta,
   WorkItemMetadataOrigin,
@@ -42,7 +42,7 @@ import { createMetadataOutboxWorker, type LocalCheckpointWriter } from './outbox
 export { onlyUnreadableWorkItems, type HydrateConnectionResult };
 
 /** Input recorded when a work item is created in the portal composer or run-piece filer. */
-export interface RecordCreatedWorkItemInput {
+interface RecordCreatedWorkItemInput {
   workItemKey: string;
   issueUrl: string;
   title: string;
@@ -56,7 +56,7 @@ export interface RecordCreatedWorkItemInput {
 export interface MetadataSyncService {
   recordCreatedWorkItem(
     requester: Requester,
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
     input: RecordCreatedWorkItemInput,
   ): void;
   notifyWorkItemRunChanged(
@@ -96,12 +96,12 @@ export interface MetadataSyncOptions {
   branches: ArtifactBranchStore;
   artifacts: ArtifactGitHubService;
   instance: FactoryInstanceStore;
-  resolveConnection(connectionId: string, requester: Requester): ArtifactRepositoryAccess | undefined;
+  resolveConnection(connectionId: string, requester: Requester): RepositoryAccess | undefined;
   resolveOwnerAlias(requester: Requester): Promise<{ ownerAlias: string }>;
   listWorkItemRuns?: ((connectionId: string, workItemKey: string) => WorkItemBranchMetadata['runs']) | undefined;
   runSerializer?:
     | ((
-        connection: ArtifactRepositoryAccess,
+        connection: RepositoryAccess,
         userId: string,
         runId: string,
       ) => RunBranchSnapshot | null)

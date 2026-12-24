@@ -1,8 +1,8 @@
 import { trace } from '@opentelemetry/api';
+import type { ActivityCategory, ActivityLevelName } from '../../../shared/slices/runs/constants.js';
 import type {
   RunActivityDto,
   RunActivityEventDto,
-  RunActivityLevelDto,
   RunActivityQueryDto,
 } from '../../../shared/slices/runs/schemas.js';
 import { ByIdParams } from '../../../shared/core/schemas.js';
@@ -12,12 +12,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import type { RouteRegistrar } from '../../core/http/route-builder.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../../core/http/sse-registry.js';
 import type { ActivityStreamMessage } from './activity/bus.js';
-import {
-  levelToNumber,
-  numberToLevel,
-  type ActivityCategory,
-  type ActivityLevelName,
-} from './activity/types.js';
+import { levelToNumber, numberToLevel } from './activity/types.js';
 import {
   LAST_EVENT_ID_PATTERN,
   RUN_ACTIVITY_STREAM_ROUTE_PATH,
@@ -40,7 +35,7 @@ export interface RunActivityStreamHandle {
 }
 
 /** Options required to register `GET /api/runs/:id/activity/stream`. */
-export interface RunActivityStreamRouteOptions {
+interface RunActivityStreamRouteOptions {
   /** Resolves the `activityStream` capability port, or throws when unavailable. */
   resolveActivityStream():
     | ((
@@ -203,7 +198,7 @@ export function registerRunActivityStreamRoute(
         return wrote;
       };
 
-      const writeCountUpdate = async (seq: number, level: RunActivityLevelDto): Promise<boolean> => {
+      const writeCountUpdate = async (seq: number, level: ActivityLevelName): Promise<boolean> => {
         if (closed || seq <= lastCountedSeq) return !closed;
         lastCountedSeq = seq;
         return await writeChunk(`event: count\ndata: ${JSON.stringify({ seq, level })}\n\n`);

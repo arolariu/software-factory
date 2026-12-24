@@ -23,7 +23,7 @@ import {
 } from './constants.js';
 
 /** Dependencies required to construct `decide`, `act`, and `stop` command handlers. */
-export interface DecisionsAndActionsDeps {
+interface DecisionsAndActionsDeps {
   readonly store: RunStore;
   readonly effects: RunEffects;
   owned(requester: Requester, runId: string): RunRecord;

@@ -16,7 +16,7 @@ import {
 } from './constants.js';
 
 /** Minimal Copilot SDK client surface required to read model inventory, token pricing, and account quota. */
-export interface CatalogReader {
+interface CatalogReader {
   getAuthStatus(): Promise<{ isAuthenticated: boolean; authType?: string }>;
   listModels(): Promise<unknown>;
   rpc: {

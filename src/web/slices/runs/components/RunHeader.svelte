@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import { icons } from '../../../shell/ui/icons.js';
   import { useShell } from '../../../shell/context.js';
   import PageHeader from '../../../shell/layout/PageHeader.svelte';
@@ -12,7 +13,6 @@
   import {
     isMirroredRun,
     mirroredDeviceLabel,
-    type RunDetail,
   } from '../control-room-client.js';
   import { workModeText } from '../labels.js';
   import { REVIEW_DUPLICATES, collisionReview, detailCollision, type CollisionGuard } from '../stop-review.js';
@@ -41,7 +41,7 @@
     onStopCollisionLocal,
     onStopCollisionRemote,
   }: {
-    detail: RunDetail;
+    detail: RunDetailDto;
     currentDetail: boolean;
     livePull: LivePull | null;
     pullError: string;

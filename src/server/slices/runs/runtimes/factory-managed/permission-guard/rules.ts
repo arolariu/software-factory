@@ -2,7 +2,7 @@ import { existsSync, lstatSync, readlinkSync, realpathSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 
 /** File-edit side descriptor inside a Copilot SDK permission request. */
-export type GuardPermissionFileEdit = {
+type GuardPermissionFileEdit = {
   before?: { path?: string; [key: string]: unknown };
   after?: { path?: string; [key: string]: unknown };
   [key: string]: unknown;

@@ -1,8 +1,9 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import type { MarkdownGenerator, MarkdownGeneratorOptions } from '../../core/copilot/generation.js';
 import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { builtInAgents, type BuiltInAgent } from './builtins.js';
-import { createAgentGenerator, type AgentGenerator, type AgentGeneratorOptions } from './generation.js';
+import { createAgentGenerator } from './generation.js';
 import { createAgentGitMirror, type AgentGitMirror } from './git-mirror.js';
 import { createAgentStore, type AgentStore } from './store.js';
 
@@ -17,14 +18,9 @@ export {
 export {
   buildAgentGenerationPrompt,
   createAgentGenerator,
-  type AgentGenerationClient,
-  type AgentGenerator,
-  type AgentGeneratorOptions,
-  type CopilotAgentGenerationEvent,
 } from './generation.js';
 export {
   createAgentGitMirror,
-  type AgentGitCommit,
   type AgentGitMirror,
 } from './git-mirror.js';
 export {
@@ -34,7 +30,7 @@ export {
 } from './store.js';
 
 /** Configuration dependencies for {@link createAgentsModule}. */
-export interface AgentsModuleOptions {
+interface AgentsModuleOptions {
   /** Open SQLite database backing `agents` and `agent_versions`. */
   readonly db: SQLite.Database;
   /** Owner authorization check invoked before reads and writes. */
@@ -54,14 +50,14 @@ export interface AgentsModuleOptions {
   /** Optional audit sink recording metadata-only rows into `management_audit`. */
   readonly audit?: CustomizationAuditSink | undefined;
   /** Optional Copilot token resolver enabling AI `.agent.md` proposal generation. */
-  readonly generation?: AgentGeneratorOptions | undefined;
+  readonly generation?: MarkdownGeneratorOptions | undefined;
 }
 
 /** Public cross-slice domain module surface produced by {@link createAgentsModule}. */
-export interface AgentsModule {
+interface AgentsModule {
   readonly agents: AgentStore;
   readonly git: AgentGitMirror | undefined;
-  readonly generateAgent: AgentGenerator | undefined;
+  readonly generateAgent: MarkdownGenerator | undefined;
 }
 
 /** Constructs the `agents` domain module, optionally seeding default phase agents and wiring Git mirroring & AI generation. */

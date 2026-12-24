@@ -54,18 +54,23 @@ export const JOB_INSTANCE_ID_PATTERN = '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$';
 
 /** Supported execution runtimes for scheduled jobs. */
 export const JOB_RUNTIMES = ['factory_managed', 'github_managed'] as const;
+export type JobRuntime = (typeof JOB_RUNTIMES)[number];
 
 /** Supported model reasoning-effort tiers for scheduled jobs. */
 export const JOB_REASONING_EFFORTS = ['low', 'medium', 'high'] as const;
+export type ReasoningEffort = (typeof JOB_REASONING_EFFORTS)[number];
 
 /** Supported output policies for scheduled jobs. */
 export const JOB_OUTPUT_POLICIES = ['report_only', 'draft_issues', 'draft_pr'] as const;
+export type OutputPolicy = (typeof JOB_OUTPUT_POLICIES)[number];
 
 /** Lifecycle statuses stored in `job.yaml` documents on the artifact branch. */
 export const JOB_STATUSES = ['active', 'paused', 'deleted'] as const;
+export type JobStatus = (typeof JOB_STATUSES)[number];
 
 /** Lifecycle outcomes stored in `runs/<runKey>.yaml` documents. */
 export const JOB_RUN_OUTCOMES = ['running', 'succeeded', 'needs_decision', 'failed'] as const;
+export type ExecutionOutcome = (typeof JOB_RUN_OUTCOMES)[number];
 
 /** Trigger sources for scheduled job executions. */
 export const JOB_RUN_TRIGGERS = ['schedule', 'manual'] as const;

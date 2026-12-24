@@ -1,9 +1,11 @@
-import { JOB_RUNTIMES } from '../../../shared/slices/jobs/constants.js';
-import type { JobContractDocument } from '../../../shared/slices/jobs/yaml-schema.js';
-
-type JobRuntime = JobContractDocument['runtime'];
-type ReasoningEffort = JobContractDocument['reasoningEffort'];
-type OutputPolicy = JobContractDocument['outputPolicy'];
+import {
+  JOB_OUTPUT_POLICIES,
+  JOB_REASONING_EFFORTS,
+  JOB_RUNTIMES,
+  type JobRuntime,
+  type OutputPolicy,
+  type ReasoningEffort,
+} from '../../../shared/slices/jobs/constants.js';
 
 /** Starter recipe descriptor displayed in the Jobs rail and quick-fill bar. */
 export interface JobTemplate {
@@ -20,7 +22,7 @@ export interface JobTemplate {
 }
 
 /** One-click cron schedule preset displayed in the contract and new-job forms. */
-export interface SchedulePreset {
+interface SchedulePreset {
   label: string;
   cron: string;
 }
@@ -65,10 +67,10 @@ export const LEDGER_FILTERS = ['All', 'Pending', 'Failed'] as const;
 export const JOB_RUNTIMES_LIST = JOB_RUNTIMES;
 
 /** Ordered reasoning-effort choices rendered in segmented controls. */
-export const JOB_EFFORTS_LIST: readonly ReasoningEffort[] = ['low', 'medium', 'high'];
+export const JOB_EFFORTS_LIST = JOB_REASONING_EFFORTS;
 
 /** Ordered output-policy choices rendered in segmented controls. */
-export const JOB_POLICIES_LIST: readonly OutputPolicy[] = ['report_only', 'draft_issues', 'draft_pr'];
+export const JOB_POLICIES_LIST = JOB_OUTPUT_POLICIES;
 
 export const JOB_OUTPUTS: Readonly<Record<JobRuntime, readonly OutputPolicy[]>> = {
   factory_managed: ['report_only', 'draft_issues'],

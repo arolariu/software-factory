@@ -12,8 +12,15 @@ import type {
   SkillSaved,
   SkillVersionFiles,
 } from '../../../shared/slices/skills/schemas.js';
+import type {
+  CustomizationAuthor,
+  CustomizationOrigin,
+  CustomizationStoreDeps,
+  FileEncoding,
+  RevisionProvenance,
+} from '../../core/customization.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
+import { runCapabilityOp } from '../../core/security/customization-audit.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { createCustomizationAuditSink } from '../settings/module.js';
 import { builtInSkills, type BuiltInSkill } from './builtins.js';
@@ -24,17 +31,12 @@ import {
   SkillInvalid,
   skillNamePattern,
   type ParsedSkill,
-  type SkillFileInput,
 } from './format.js';
-
-type Origin = 'builtin' | 'owner';
-type Author = 'release' | 'owner';
-type Encoding = 'text' | 'base64';
 
 interface SkillRecord {
   id: string;
   name: string;
-  origin: Origin;
+  origin: CustomizationOrigin;
   archived_at: number | null;
   version: number;
   content_hash: string;
@@ -47,7 +49,7 @@ interface SkillRecord {
 interface VersionRecord {
   version: number;
   content_hash: string;
-  author: Author;
+  author: CustomizationAuthor;
   note: string | null;
   created_at: number;
   source_release: string | null;
@@ -56,27 +58,8 @@ interface VersionRecord {
 
 interface ContentRecord {
   path: string;
-  encoding: Encoding;
+  encoding: FileEncoding;
   content: Buffer;
-}
-
-interface Provenance {
-  author: Author;
-  sourceRelease: string | null;
-  note: string | null;
-  at: number;
-}
-
-/** Dependencies for {@link createSkillStore}. */
-export interface SkillStoreDeps {
-  /** Asserts that `requester` is the singleton instance owner, throwing `ApiFailure('ACCESS_DENIED')` otherwise. */
-  readonly assertOwner: (requester: Requester) => void;
-  /** Optional clock override (ms). */
-  readonly clock?: (() => number) | undefined;
-  /** Optional UUID generator override. */
-  readonly newId?: (() => string) | undefined;
-  /** Optional audit sink recording metadata-only rows into `management_audit`. */
-  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 const latest = `SELECT s.id, s.name, s.origin, s.archived_at, v.version, v.content_hash, v.description, v.hidden_characters,
@@ -99,7 +82,7 @@ const toRow = (skill: SkillRecord): SkillRow => ({
   updatedAt: iso(skill.updated_at),
 });
 
-function parse(files: readonly SkillFileInput[]): ParsedSkill {
+function parse(files: readonly SkillFile[]): ParsedSkill {
   try {
     return parseSkill(files);
   } catch (error) {
@@ -109,7 +92,7 @@ function parse(files: readonly SkillFileInput[]): ParsedSkill {
 }
 
 /** Creates the SQLite-backed store managing built-in and owner-authored skills and versions. */
-export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
+export function createSkillStore(db: SQLite.Database, deps: CustomizationStoreDeps) {
   const { assertOwner, clock = Date.now, newId = randomUUID } = deps;
   const audit = deps.audit ?? createCustomizationAuditSink(db);
   const byId = db.prepare<[string], SkillRecord>(`${latest} WHERE s.id = ?`);
@@ -121,22 +104,22 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
     `SELECT version, content_hash, author, note, created_at,
     source_release, hidden_characters FROM skill_versions WHERE skill_id = ? ORDER BY version DESC`,
   );
-  const fileSizes = db.prepare<[string, number], { path: string; encoding: Encoding; bytes: number }>(
+  const fileSizes = db.prepare<[string, number], { path: string; encoding: FileEncoding; bytes: number }>(
     'SELECT path, encoding, length(content) AS bytes FROM skill_files WHERE skill_id = ? AND version = ? ORDER BY path',
   );
   const contents = db.prepare<[string, number], ContentRecord>(
     'SELECT path, encoding, content FROM skill_files WHERE skill_id = ? AND version = ? ORDER BY path',
   );
-  const insertSkill = db.prepare<[string, string, Origin, number]>(
+  const insertSkill = db.prepare<[string, string, CustomizationOrigin, number]>(
     'INSERT INTO skills (id, name, origin, created_at) VALUES (?, ?, ?, ?)',
   );
   const insertVersion = db.prepare<
-    [string, number, string, string, number, Author, string | null, string | null, number]
+    [string, number, string, string, number, CustomizationAuthor, string | null, string | null, number]
   >(
     `INSERT INTO skill_versions (skill_id, version, content_hash, description, hidden_characters, author, source_release,
       note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  const insertFile = db.prepare<[string, number, string, Encoding, Uint8Array]>(
+  const insertFile = db.prepare<[string, number, string, FileEncoding, Uint8Array]>(
     'INSERT INTO skill_files (skill_id, version, path, encoding, content) VALUES (?, ?, ?, ?, ?)',
   );
   const setArchivedAt = db.prepare<[number | null, string]>('UPDATE skills SET archived_at = ? WHERE id = ?');
@@ -160,7 +143,7 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
     if (builtInSkills.some((skill) => skill.name === name)) throw new ApiFailure('SKILL_NAME_TAKEN');
   }
 
-  function appendVersion(id: string, version: number, parsed: ParsedSkill, { author, sourceRelease, note, at }: Provenance) {
+  function appendVersion(id: string, version: number, parsed: ParsedSkill, { author, sourceRelease, note, at }: RevisionProvenance) {
     insertVersion.run(id, version, parsed.contentHash, parsed.description, parsed.hiddenCharacters, author, sourceRelease, note, at);
     for (const file of parsed.files) insertFile.run(id, version, file.path, file.encoding, file.bytes);
   }

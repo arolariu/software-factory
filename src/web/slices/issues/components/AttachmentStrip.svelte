@@ -6,10 +6,10 @@
     sanitizeAttachmentDisplayName,
     type AttachmentUploadResponse,
   } from '../../../../shared/slices/artifacts/attachments.js';
+  import type { ConnectionItemDto } from '../../../../shared/slices/repositories/schemas.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import ImageLightbox from '../../../shell/ui/ImageLightbox.svelte';
   import { isPreviewImage } from '../../../shell/ui/markdown.js';
-  import type { Connection } from '../../../shell/queue/scope-sync.js';
   import { COMPOSER_BODY_MAX_LENGTH } from '../constants.js';
   import {
     encodeBytesBase64,
@@ -33,7 +33,7 @@
 
   interface Props {
     uid: string;
-    selectedCreateConn: Connection | null;
+    selectedCreateConn: ConnectionItemDto | null;
     lifetime: AbortSignal;
     aiBusy: boolean;
     bodyPreview: boolean;

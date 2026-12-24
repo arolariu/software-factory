@@ -1,10 +1,18 @@
 import type { Requester } from '../../../shared/core/types.js';
 import type { ArtifactBranchStatus } from '../../../shared/slices/artifacts/schemas.js';
 import type {
+  ExecutionOutcome,
+  JobRuntime,
+  JobStatus,
+  OutputPolicy,
+  ReasoningEffort,
+} from '../../../shared/slices/jobs/constants.js';
+import type {
   CreateJobRequest,
   DeleteJobRequest,
   JobDto,
   JobExecutionDto,
+  JobScheduleProblemDto,
   SaveJobVersionRequest,
   SetJobStatusRequest,
   TriggerJobRunRequest,
@@ -21,6 +29,7 @@ import type {
   JobVersionYamlDocument,
   JobYamlDocument,
 } from '../../../shared/slices/jobs/yaml-schema.js';
+import type { DenyPermission } from '../../core/copilot/generation.js';
 import type { Runtime, RuntimeFactory } from '../../core/copilot/runtime.js';
 import type { ApiFailure } from '../../core/http/problems.js';
 import type { ArtifactGitHubService } from '../artifacts/module.js';
@@ -29,30 +38,11 @@ import type {
   RepositoryDocumentationEntry,
 } from '../repositories/types.js';
 
-/** Execution runtime identifier on a job contract. */
-export type JobRuntime = JobContractDocument['runtime'];
-/** Model reasoning-effort tier on a job contract. */
-export type ReasoningEffort = JobContractDocument['reasoningEffort'];
-/** Output policy on a job contract. */
-export type OutputPolicy = JobContractDocument['outputPolicy'];
-/** Lifecycle status on a `job.yaml` document. */
-export type JobStatus = JobYamlDocument['status'];
-/** Execution outcome on a `runs/<runKey>.yaml` document. */
-export type ExecutionOutcome = JobRunYamlDocument['outcome'];
 /** Trigger source (`schedule` or `manual`) on a `runs/<runKey>.yaml` document. */
 export type JobTrigger = JobRunYamlDocument['trigger'];
 
 /** Per-connection artifact-branch projection sync cursor stored in `job_branch_sync`. */
 export interface JobBranchSyncRecord {
-  connectionId: string;
-  userId: string;
-  syncedHeadSha: string | null;
-  lastSyncedAt: number | null;
-  syncErrorCode: string | null;
-}
-
-/** Input payload for upserting a `job_branch_sync` row. */
-export interface SetJobBranchSyncInput {
   connectionId: string;
   userId: string;
   syncedHeadSha: string | null;
@@ -101,12 +91,6 @@ export interface HydratedJobRun {
   drafts: JobRunDraft[];
 }
 
-/** Skipped schedule diagnostic recorded on `job_records`. */
-export interface JobScheduleProblem {
-  code: string;
-  at: string;
-}
-
 /** Hydrated job record combining `job_records`, `job_versions`, and recent/pending `job_runs`. */
 export interface HydratedJobRecord {
   connectionId: string;
@@ -123,11 +107,11 @@ export interface HydratedJobRecord {
   contract: JobContractDocument;
   versions: HydratedJobVersion[];
   runs: HydratedJobRun[];
-  lastScheduleProblem: JobScheduleProblem | null;
+  lastScheduleProblem: JobScheduleProblemDto | null;
 }
 
 /** Unflushed local execution completion persisted in `job_pending_completions`. */
-export interface JobPendingCompletion {
+interface JobPendingCompletion {
   connectionId: string;
   userId: string;
   jobId: string;
@@ -139,7 +123,7 @@ export interface JobPendingCompletion {
 }
 
 /** Input payload for persisting a completed `factory_managed` run before committing to GitHub. */
-export interface SavePendingCompletionInput {
+interface SavePendingCompletionInput {
   connectionId: string;
   userId: string;
   jobId: string;
@@ -198,9 +182,6 @@ export type StartedDraftPublish =
   | { state: 'perform'; id: string }
   | (Exclude<StartedJobEffect, { state: 'perform' }> & { matchedBy: 'request' | 'target' });
 
-/** Discriminated state returned by `beginGitHubLaunch`. */
-export type StartedGitHubLaunch = StartedJobEffect;
-
 /** Counts of in-flight effect rows transitioned to `uncertain` on startup recovery. */
 export interface RecoverInterruptedJobsResult {
   draftPublishUncertain: number;
@@ -213,7 +194,7 @@ export interface JobStore {
   projectionGeneration(connectionId: string): number;
   getBranchSync(connectionId: string): JobBranchSyncRecord | undefined;
   listBranchSyncsForUser(userId: string): JobBranchSyncRecord[];
-  setBranchSync(input: SetJobBranchSyncInput): JobBranchSyncRecord;
+  setBranchSync(input: JobBranchSyncRecord): JobBranchSyncRecord;
   listCachedBlobShas(connectionId: string): Map<string, string>;
   listCachedDocuments(connectionId: string): Map<string, JobArtifactDocument>;
   replaceConnectionProjection(
@@ -244,7 +225,7 @@ export interface JobStore {
   confirmDraftPublish(id: string, issueNumber: number, issueUrl: string): number;
   failDraftPublish(id: string, code: ApiFailure['code']): void;
   uncertainDraftPublish(id: string, code: ApiFailure['code']): void;
-  beginGitHubLaunch(input: BeginGitHubLaunchInput): StartedGitHubLaunch;
+  beginGitHubLaunch(input: BeginGitHubLaunchInput): StartedJobEffect;
   confirmGitHubLaunch(id: string, issueNumber: number, issueUrl: string): number;
   failGitHubLaunch(id: string, code: ApiFailure['code']): void;
   uncertainGitHubLaunch(id: string, code: ApiFailure['code']): void;
@@ -318,8 +299,6 @@ export interface JobRepositoryAccess {
   connection: RepositoryAccess;
   token: string;
 }
-
-type DenyPermission = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
 
 /** Tool-less Copilot SDK session contract for `factory_managed` job runs. */
 export interface FactoryManagedJobSession {
@@ -402,7 +381,7 @@ export interface GitHubManagedLaunchInput {
 }
 
 /** Tracking-issue coordinates returned when a `github_managed` job launches on GitHub.com. */
-export interface GitHubManagedLaunchResult {
+interface GitHubManagedLaunchResult {
   issueNumber: number;
   issueUrl: string;
 }
@@ -418,7 +397,7 @@ export interface GitHubManagedPollInput {
 }
 
 /** Marker reconciliation input passed to `GitHubManagedJobExecutor.reconcileMarkerIssue`. */
-export interface GitHubManagedReconcileMarkerInput {
+interface GitHubManagedReconcileMarkerInput {
   requester: Requester;
   connectionId: string;
   jobId: string;
@@ -427,7 +406,7 @@ export interface GitHubManagedReconcileMarkerInput {
 }
 
 /** Poll result returned by `GitHubManagedJobExecutor.poll`. */
-export type GitHubManagedPollResult =
+type GitHubManagedPollResult =
   | {
       done: false;
       externalRef: JobRunExternalRef;

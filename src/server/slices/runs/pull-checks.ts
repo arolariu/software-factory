@@ -7,13 +7,13 @@ import type { PhaseContext } from './phase.js';
 import type { GitHubPort, PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
 
 export type Checks = ReturnType<typeof classifyChecks>;
-export type HeldApproval = { pending: boolean; gate: Gate | null; refused: boolean };
-export type CheckValidation = {
+type HeldApproval = { pending: boolean; gate: Gate | null; refused: boolean };
+type CheckValidation = {
   state: 'passed' | 'pending' | 'failed' | 'blocked' | 'base_missing';
   testMerge: { sha: string; headSha: string; baseSha: string } | null;
 };
 
-export type ChecksGitHubPort = Pick<
+type ChecksGitHubPort = Pick<
   GitHubPort,
   'workflowRuns' | 'checkRuns' | 'statuses' | 'branch' | 'compareAncestry'
 >;
@@ -21,7 +21,7 @@ export type ChecksGitHubPort = Pick<
 // Rate limits and lost grants are the engine's to handle.
 const engineFailures = new Set<string>(['RATE_LIMITED', 'AUTH_REQUIRED', 'ACCESS_DENIED']);
 // What a piece in review may wait on the requester for on GitHub, and the note that says so.
-export type Gate = 'workflow_approval' | 'deployment_approval';
+type Gate = 'workflow_approval' | 'deployment_approval';
 /** Human-readable activity notes for workflow and deployment approval gates. */
 export const gateNotes: Record<Gate, string> = {
   workflow_approval: 'Workflow changes need your approval on GitHub',

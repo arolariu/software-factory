@@ -1,8 +1,11 @@
 import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
 import { ANALYTICS_TIME_WINDOW_SPECS, DAY_MS, HOUR_MS } from '../../../shared/slices/insights/constants.js';
 import type {
+  ControlRoomRunDto,
+  PendingItemDto,
   RunsOverviewDto,
   RunsOverviewQueryDto,
+  RunStageDto,
 } from '../../../shared/slices/runs/schemas.js';
 import { RUN_LIMITS, VISUAL_EVIDENCE_ATTENTION_CODE } from './constants.js';
 import { pieceNotes } from './piece-context.js';
@@ -21,10 +24,7 @@ import type {
 } from './types.js';
 import { durableUsage } from './usage.js';
 
-export type ControlRoomRun = RunsOverviewDto['runs'][number];
-export type PendingItem = ControlRoomRun['pendingItems'][number];
-export type RunStage = ControlRoomRun['stage'];
-export type ControlRoomSummary = RunsOverviewDto['summary'];
+type ControlRoomSummary = RunsOverviewDto['summary'];
 
 export interface RunMaterial {
   run: RunRecord;
@@ -44,7 +44,6 @@ const liveStates = new Set<AgentTaskState>(['queued', 'in_progress']);
 const openRounds = new Set(['reviewing', 'posted']);
 const strayLabels = new Set<string>([pieceNotes.planChanged, pieceNotes.reviewChangedCode]);
 
-export type TimeRange = AnalyticsTimeRange;
 interface RangeSpec {
   windowMs: number;
   days: number;
@@ -98,9 +97,9 @@ function buildBuckets(spec: RangeSpec, now: number) {
 }
 
 /** Resolves a `RunsOverviewQueryDto` into its canonical time range and bucket specification. */
-export function resolveTimeRange(query: RunsOverviewQueryDto): { range: TimeRange; spec: RangeSpec } {
-  const candidate = query.range as TimeRange | undefined;
-  const range: TimeRange = candidate && candidate in ANALYTICS_TIME_WINDOW_SPECS ? candidate : (query.days === '30' ? '30d' : '7d');
+export function resolveTimeRange(query: RunsOverviewQueryDto): { range: AnalyticsTimeRange; spec: RangeSpec } {
+  const candidate = query.range as AnalyticsTimeRange | undefined;
+  const range: AnalyticsTimeRange = candidate && candidate in ANALYTICS_TIME_WINDOW_SPECS ? candidate : (query.days === '30' ? '30d' : '7d');
   return { range, spec: ANALYTICS_TIME_WINDOW_SPECS[range] };
 }
 
@@ -114,7 +113,7 @@ export function runPullStatus(run: Pick<RunRecord, 'state' | 'attentionCode' | '
 }
 
 /** Maps a run's lifecycle state and piece states into its high-level control-room stage. */
-export function runStage(run: Pick<RunRecord, 'state'>, pieces: readonly Pick<PieceRecord, 'state'>[]): RunStage {
+export function runStage(run: Pick<RunRecord, 'state'>, pieces: readonly Pick<PieceRecord, 'state'>[]): RunStageDto {
   if (isTerminal(run.state)) return 'done';
   if (run.state === 'planning' || run.state === 'filing') return 'plan';
   if (run.state === 'awaiting_approval') return 'approve';
@@ -138,9 +137,9 @@ export function runPendingItems(
   revisions: readonly RevisionRecord[],
   pieces: readonly PieceRecord[],
   sessions: readonly SessionRecord[],
-): PendingItem[] {
+): PendingItemDto[] {
   if (isTerminal(run.state) || run.state === 'stopping') return [];
-  const items: PendingItem[] = [];
+  const items: PendingItemDto[] = [];
   const latest = revisions.at(-1);
   const pullUrl = run.pull?.url ?? run.issueUrl;
 
@@ -463,7 +462,7 @@ export function runPendingItems(
   });
 }
 
-function summarizeRunUsage(sessions: readonly SessionRecord[], costs: readonly RunCostCheckpoint[]): ControlRoomRun['usage'] {
+function summarizeRunUsage(sessions: readonly SessionRecord[], costs: readonly RunCostCheckpoint[]): ControlRoomRunDto['usage'] {
   let measured: number | null = null;
   let premiumRequests: number | null = null;
   const unmeasuredSessions = new Set<string>();
@@ -477,8 +476,8 @@ function summarizeRunUsage(sessions: readonly SessionRecord[], costs: readonly R
   return { measured, unmeasuredSessions: unmeasuredSessions.size, premiumRequests };
 }
 
-/** Projects a {@link RunMaterial} bundle into a wire {@link ControlRoomRun} card. */
-export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
+/** Projects a {@link RunMaterial} bundle into a wire {@link ControlRoomRunDto} card. */
+export function buildControlRoomRun(material: RunMaterial): ControlRoomRunDto {
   const { run, repoName, revisions, pieces, sessions, rounds, conflictStage } = material;
   const pendingItems = runPendingItems(run, revisions, pieces, sessions);
   const pieceViews = pieces.map((piece) => {
@@ -548,7 +547,7 @@ function median(values: readonly number[]): number | null {
   return Math.round(raw * 100) / 100;
 }
 
-export function periodStart(range: TimeRange, now: number): number {
+export function periodStart(range: AnalyticsTimeRange, now: number): number {
   const spec = ANALYTICS_TIME_WINDOW_SPECS[range];
   return buildBuckets(spec, now)[0]?.start ?? now - spec.windowMs;
 }
@@ -581,11 +580,11 @@ export function periodCredits(start: number, now: number) {
 /** Aggregates control-room KPIs, daily credit/in-flight sparklines, model breakdown, and friction counts. */
 export function summarizeControlRoom(
   materials: readonly RunMaterial[],
-  built: readonly ControlRoomRun[],
-  rangeOrDays: TimeRange | number,
+  built: readonly ControlRoomRunDto[],
+  rangeOrDays: AnalyticsTimeRange | number,
   now: number,
 ): ControlRoomSummary {
-  const range: TimeRange = typeof rangeOrDays === 'number' ? (rangeOrDays === 30 ? '30d' : '7d') : rangeOrDays;
+  const range: AnalyticsTimeRange = typeof rangeOrDays === 'number' ? (rangeOrDays === 30 ? '30d' : '7d') : rangeOrDays;
   const spec = ANALYTICS_TIME_WINDOW_SPECS[range];
   const buckets = buildBuckets(spec, now);
   const cutoff = buckets[0]?.start ?? (now - spec.windowMs);

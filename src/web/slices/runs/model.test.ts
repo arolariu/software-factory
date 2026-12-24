@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import type { RunDetail } from './control-room-client.js';
+import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import {
   activePieceProgress, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, pendingCopy, pieceChecksText, pieceCreditsText,
   revisionDiff, revisionsOf, roleCostBreakdown, runDestination, runTabUrl, skipImpact, sortSessionsForRun, type Piece, type Revision,
@@ -34,7 +34,7 @@ it('separates direct and transitive skip impact across a cyclic diamond and igno
 });
 
 it('uses durable pass costs for the cost table, role cards and pieces', () => {
-  const sessions: RunDetail['sessions'] = [
+  const sessions: RunDetailDto['sessions'] = [
     { id: 'p', sessionId: 'shared', role: 'planner', pieceId: null, model: 'm', state: 'completed', observedAt: null, url: null,
       usage: { source: 'tasks_api', aiCredits: 2, premiumRequests: 1 } },
     { id: 'i', sessionId: 'shared', role: 'implementer', pieceId: 'p1', model: 'm', state: 'completed', observedAt: null, url: null,
@@ -42,7 +42,7 @@ it('uses durable pass costs for the cost table, role cards and pieces', () => {
     { id: 'r', sessionId: 'review', role: 'reviewer', pieceId: 'p1', model: 'm', state: 'completed', observedAt: null, url: null, usage: null },
     { id: 'c', sessionId: 'resolve', role: 'resolver', pieceId: null, model: 'm', state: 'completed', observedAt: null, url: null, usage: null },
   ];
-  const costs: NonNullable<RunDetail['costs']> = [
+  const costs: NonNullable<RunDetailDto['costs']> = [
     { sessionId: 'p', role: 'planner', pieceId: null, aiCredits: 2, premiumRequests: 1, source: 'tasks_api' },
     { sessionId: 'i', role: 'implementer', pieceId: 'p1', aiCredits: 3, premiumRequests: 1, source: 'tasks_api' },
     { sessionId: 'r', role: 'reviewer', pieceId: 'p1', aiCredits: null, premiumRequests: null, source: null },
@@ -64,7 +64,7 @@ it('uses durable pass costs for the cost table, role cards and pieces', () => {
   expect(costTableRows(sessions).map(({ aiCredits }) => aiCredits)).toEqual([2, 5, null, null]);
 });
 
-const baseDetail = (patch: Partial<RunDetail> = {}): RunDetail => ({
+const baseDetail = (patch: Partial<RunDetailDto> = {}): RunDetailDto => ({
   run: {
     runId: 'r1', workItemKey: '42', title: 'Test', issueUrl: 'https://github.com/o/r/issues/42',
     state: 'planning', workMode: 'github_managed', pieceCounts: {}, liveSessions: 0,
@@ -180,7 +180,7 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
   expect(checkBadgeFamily('pending', null)).toBe('working');
   expect(checkBadgeFamily('completed', null)).toBe('waiting');
 
-  const sessions: RunDetail['sessions'] = [
+  const sessions: RunDetailDto['sessions'] = [
     { id: 's1', role: 'planner', pieceId: null, model: 'm1', state: 'completed', observedAt: '2026-12-03T09:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 1.5, premiumRequests: 1 } },
     { id: 's2', role: 'implementer', pieceId: 'p1', model: 'm2', state: 'waiting_for_user', observedAt: '2026-12-03T10:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 2.5, premiumRequests: null } },
     { id: 's3', role: 'reviewer', pieceId: 'p1', model: 'm3', state: 'in_progress', observedAt: null, url: null, usage: null },
@@ -189,7 +189,7 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
   expect(pieceCreditsText(sessions, 'missing')).toBe('—');
   expect(roleCostBreakdown(sessions)).toMatchObject({ max: 2.5, premiumTotal: 1 });
   // Cumulative GitHub task usage shared across two rows with the same sessionId counts only the latest observation once
-  const sharedTaskSessions: RunDetail['sessions'] = [
+  const sharedTaskSessions: RunDetailDto['sessions'] = [
     { id: 'r1', sessionId: 'task-shared', role: 'planner', pieceId: null, model: 'm1', state: 'completed', observedAt: '2026-12-03T09:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 2.0, premiumRequests: 1 } },
     { id: 'r2', sessionId: 'task-shared', role: 'implementer', pieceId: 'p1', model: 'm1', state: 'completed', observedAt: '2026-12-03T10:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 5.0, premiumRequests: 2 } },
     { id: 'r0', sessionId: 'task-shared', role: 'planner', pieceId: null, model: 'm1', state: 'completed', observedAt: '2026-12-03T08:00:00.000Z', url: null, usage: { source: 'tasks_api', aiCredits: 1.0, premiumRequests: 1 } },
@@ -283,7 +283,7 @@ it('shows skipped, running, resolved, and failed conflict-stage outcomes', () =>
 });
 
 it('includes resolver usage in the role breakdown', () => {
-  const sessions: RunDetail['sessions'] = [{
+  const sessions: RunDetailDto['sessions'] = [{
     id: 'resolver-1', sessionId: 'task-1', role: 'resolver', pieceId: null, model: 'auto',
     state: 'completed', observedAt: '2026-12-03T10:00:00.000Z', url: null,
     usage: { source: 'tasks_api', aiCredits: 2.5, premiumRequests: 1 },

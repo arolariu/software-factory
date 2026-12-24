@@ -10,14 +10,14 @@ import type {
   IssueRef, Plan, PullFile, PullInfo, RunPorts, RunRecord, Verdict, WorkflowRunInfo,
 } from './types.js';
 
-export type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
-export interface FakeIssue extends IssueInfo {
+type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
+interface FakeIssue extends IssueInfo {
   authorLogin: string; createdAt: number; subIssueIds: string[]; blockedByIds: string[];
   assignment: { baseBranch: string; instructions: string; model: string } | null;
 }
-export interface FakeComment { id: string; issueNumber: number; authorLogin: string; body: string }
+interface FakeComment { id: string; issueNumber: number; authorLogin: string; body: string }
 export interface FakePull extends PullInfo { files: PullFile[]; complete: boolean; closingIssueNumbers: number[] }
-export interface FakeCopilotReview {
+interface FakeCopilotReview {
   pullNumber: number; headSha: string; providerRef: string; state: 'pending' | 'completed'; findings: Finding[];
   feedback?: CopilotReviewFeedback[];
 }
@@ -47,7 +47,7 @@ export interface FakeState {
   tasks: AgentTask[];
 }
 // Copilot's side of a GitHub-managed run. Times come from state.now.
-export interface FakeCopilot {
+interface FakeCopilot {
   // Opens Copilot's draft pull request closing `closes`, at a first commit holding `files`, with an in-progress task by the
   // requester that lists it. The task URL is https://github.com/org/repo/copilot/tasks/<taskId>.
   openPull(input: { closes: number; files: Record<string, string> }): { pullNumber: number; taskId: string };

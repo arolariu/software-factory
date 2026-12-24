@@ -23,7 +23,7 @@ export interface PullRequestRoutesPort {
 }
 
 /** Options configuring HTTP route registration for the `pull-requests` vertical slice. */
-export interface PullRequestRoutesOptions {
+interface PullRequestRoutesOptions {
   /** Pull request snapshot read port (`503 TEMPORARILY_UNAVAILABLE` when `undefined`). */
   readonly pullRequests?: PullRequestRoutesPort | undefined;
   /** Session read guard bound to the portal origin. */

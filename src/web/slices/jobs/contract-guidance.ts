@@ -1,5 +1,5 @@
+import type { JobRuntime, OutputPolicy } from '../../../shared/slices/jobs/constants.js';
 import { JOB_OUTPUTS, JOBS_ERROR_MESSAGES, OUTPUT_POLICY_LABELS, RUNTIME_LABELS } from './constants.js';
-import type { JobRuntime, OutputPolicy } from './model.js';
 
 export function jobGuidance(runtime: JobRuntime, policy: OutputPolicy): string | null {
   const choices = JOB_OUTPUTS[runtime];

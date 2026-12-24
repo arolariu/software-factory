@@ -1,6 +1,6 @@
-export type VisualEvidenceMode = 'draft' | 'completion';
-export type FrontendClassificationReason = 'label' | 'ui-ux-change';
-export type VisualEvidenceProblemCode =
+type VisualEvidenceMode = 'draft' | 'completion';
+type FrontendClassificationReason = 'label' | 'ui-ux-change';
+type VisualEvidenceProblemCode =
   | 'MISSING_SECTION'
   | 'TOO_FEW_IMAGES'
   | 'UNLABELED_IMAGE'
@@ -13,18 +13,18 @@ export type VisualEvidenceProblemCode =
   | 'PLACEHOLDER_MISMATCH'
   | 'PLACEHOLDER_EVIDENCE';
 
-export interface FrontendClassification {
+interface FrontendClassification {
   isFrontendRelated: boolean;
   reasons: FrontendClassificationReason[];
 }
 
-export interface VisualEvidenceProblem {
+interface VisualEvidenceProblem {
   code: VisualEvidenceProblemCode;
   message: string;
   entryIndex?: number;
 }
 
-export interface VisualEvidenceEntry {
+interface VisualEvidenceEntry {
   syntax: 'markdown' | 'html';
   label: 'before' | 'after' | 'unlabeled';
   altText: string;
@@ -33,12 +33,12 @@ export interface VisualEvidenceEntry {
   isPlaceholder: boolean;
 }
 
-export interface ParsedVisualEvidence {
+interface ParsedVisualEvidence {
   sectionFound: boolean;
   entries: VisualEvidenceEntry[];
 }
 
-export interface VisualEvidenceResult extends ParsedVisualEvidence {
+interface VisualEvidenceResult extends ParsedVisualEvidence {
   valid: boolean;
   problems: VisualEvidenceProblem[];
 }

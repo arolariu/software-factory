@@ -6,14 +6,14 @@
   } from '../../../../shared/slices/issues/constants.js';
   import { brainstormTurns } from '../../../../shared/slices/issues/draft.js';
   import type { DraftIssueDto } from '../../../../shared/slices/issues/schemas.js';
+  import type { ConnectionItemDto } from '../../../../shared/slices/repositories/schemas.js';
   import { useShell } from '../../../shell/context.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
-  import type { Connection } from '../../../shell/queue/scope-sync.js';
   import { boardProblem, brainstormOptions, commandRejected, startBrainstorm, suggestBrainstormModel } from '../brainstorm-api.js';
   import { brainstormStarts, type BrainstormOrigin } from '../composer-drafts.svelte.js';
   import { COMPOSER_PROMPT_MAX_LENGTH } from '../constants.js';
   const { connection, origin, onClose, onStarted }: {
-    connection: Connection;
+    connection: ConnectionItemDto;
     origin: BrainstormOrigin | undefined;
     onClose: () => void;
     onStarted: (id: string) => void;

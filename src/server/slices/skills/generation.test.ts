@@ -1,19 +1,18 @@
 import { expect, it, vi } from 'vitest';
+import type { GenerationClient, GenerationEvent } from '../../core/copilot/generation.js';
 import {
   buildSkillGenerationPrompt,
   createSkillGenerator,
   stripSkillMarkdownFence,
-  type CopilotSkillGenerationEvent,
-  type SkillGenerationClient,
 } from './generation.js';
 
 const skillMd = '---\nname: useful-skill\ndescription: Makes useful things\n---\n\nFollow these instructions.\n';
 
 function fixture(timeoutMs = 1_000) {
-  const listeners = new Set<(event: CopilotSkillGenerationEvent) => void>();
-  const emit = (event: CopilotSkillGenerationEvent) => { for (const listener of listeners) listener(event); };
+  const listeners = new Set<(event: GenerationEvent) => void>();
+  const emit = (event: GenerationEvent) => { for (const listener of listeners) listener(event); };
   const session = {
-    on(handler: (event: CopilotSkillGenerationEvent) => void) {
+    on(handler: (event: GenerationEvent) => void) {
       listeners.add(handler);
       return () => { listeners.delete(handler); };
     },
@@ -24,7 +23,7 @@ function fixture(timeoutMs = 1_000) {
     forceStop: vi.fn(async () => {}),
     getAuthStatus: vi.fn(async () => ({ isAuthenticated: true, authType: 'token', login: 'owner' })),
     listModels: vi.fn(async () => []),
-    createSession: vi.fn(async (_config: Parameters<SkillGenerationClient['createSession']>[0]) => session),
+    createSession: vi.fn(async (_config: Parameters<GenerationClient['createSession']>[0]) => session),
   };
   const create = vi.fn(async (_options: { gitHubToken: string }) => client);
   const token = vi.fn(async () => 'ghu_owner');
@@ -32,7 +31,7 @@ function fixture(timeoutMs = 1_000) {
     generate: createSkillGenerator({ token, create, timeoutMs }) };
 }
 
-function finish(emit: (event: CopilotSkillGenerationEvent) => void, turnId: string, response: string) {
+function finish(emit: (event: GenerationEvent) => void, turnId: string, response: string) {
   emit({ type: 'user.message', data: { clientTurnId: turnId, messageId: 'message-id' } });
   emit({ type: 'assistant.message', data: { originatingMessageId: 'message-id', turnId: '0',
     content: response, toolRequests: [] } });

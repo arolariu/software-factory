@@ -123,9 +123,28 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
   [`src/web/shell/queue/`](../../src/web/shell/queue/) and follow point 8. The Copilot usage
   reader is in [`src/server/core/copilot/`](../../src/server/core/copilot/). The development
   trials are gone, so point 10 has no trial exception.
+- 2026-12-23: Each type has one definition and one home. This adds to points 13 and 15.
+
+  | Kind | Home |
+  |---|---|
+  | Request or response | The shared slice's `schemas.ts`, derived from its schema and named `…Dto` |
+  | Fixed set of values used in several files | One list with its derived type in the owning slice's `constants.ts`: the server or portal slice if only that side uses it, otherwise the shared slice, or `src/shared/core/constants.ts` if no slice owns it |
+  | Server or portal type used by several files | The slice's `types.ts`, or `src/server/core/` if several server slices share it |
+  | Database row | Private to the store that reads it |
+  | What a module needs from another | The `types.ts` of the module that needs it |
+  | Used by one file | That file, not exported |
+
+  [`type-rules.ts`](../../src/server/core/type-rules.ts) checks five rules on every `npm test` run:
+  no two files export a type with the same name (`duplicate-name`); no two exported types have the
+  same fields unless both come from schemas (`duplicate-shape`); another file uses every exported
+  type (`unused-export`); no type only renames an exported one (`renamed-type`); and server and
+  shared code treats `JSON.parse` results as `unknown` (`unchecked-json`). An exception needs a
+  reason. JSON reads older than the check are listed until they are fixed.
+  [Contributing](../../CONTRIBUTING.md#where-types-live) explains the details and limits.
+  Types that never cross a boundary need no runtime schema.
 
 ## References
 
-- [Architecture rules](../../src/server/core/architecture-rules.ts) · [Enforcement tests](../../src/server/core/architecture-rules.test.ts)
+- [Architecture rules](../../src/server/core/architecture-rules.ts) · [Enforcement tests](../../src/server/core/architecture-rules.test.ts) · [Type rules](../../src/server/core/type-rules.ts)
 - [Architecture overview](../architecture/README.md) · [Data model](../architecture/data-model.md) · [C3a server components](../architecture/diagrams/c3a-factory-server-components.md) · [X1 portal sitemap](../architecture/diagrams/x1-portal-sitemap.md)
 - Amended records: [ADR 0002](0002-frontend-svelte-static-app-on-the-factory-origin.md), [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md), [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)

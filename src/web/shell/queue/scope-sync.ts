@@ -1,6 +1,6 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
-import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
+import type { ConnectionItemDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
 import { accessProblem, PortalReadError, problemCode, readPortal } from '../http/client.js';
 import type { Freshness } from '../layout/freshness.js';
 import { logUiEvent } from '../telemetry/logger.js';
@@ -10,19 +10,16 @@ import {
   SCOPE_SYNC_POLL_INTERVAL_MS,
 } from './constants.js';
 
-/** Connected repository item shape returned by `GET /api/connections`. */
-export type Connection = ConnectionsDto['items'][number];
-
 /** Summary of an in-scope repository withheld because its access has not been verified recently. */
-export type WithheldRepo = {
+type WithheldRepo = {
   id: string;
   connectionId: string;
   name: string;
-  provider: Connection['provider'];
+  provider: ConnectionItemDto['provider'];
 };
 
 /** Partitions `connections` into `inScope`, `checked`, and `unchecked` subsets for `scope`. */
-export function splitScopeConnections(connections: readonly Connection[], scope: string | null) {
+export function splitScopeConnections(connections: readonly ConnectionItemDto[], scope: string | null) {
   const inScope = scope === null ? connections : connections.filter((c) => c.repoId === scope);
   const checked = inScope.filter((c) => c.access === 'checked');
   const unchecked: WithheldRepo[] = inScope
@@ -63,13 +60,13 @@ type WireSnapshotPage<Item> = {
 
 /** Continuity cursor for a connection whose snapshot exceeded `MAX_SNAPSHOT_PAGES`. */
 export interface TruncatedSnapshot {
-  connection: Connection;
+  connection: ConnectionItemDto;
   nextCursor: string;
 }
 
 /** Preserve the source page's freshness when combining repositories and cursors. */
 export interface SnapshotEntry<Item> {
-  connection: Connection;
+  connection: ConnectionItemDto;
   item: Item;
   current: boolean;
 }
@@ -78,7 +75,7 @@ type SnapshotPage<Item> = Omit<WireSnapshotPage<Item>, 'items'> & { items: Snaps
 
 /** Per-connection failure reason captured while loading scoped snapshots. */
 export interface SnapshotFailure {
-  connection: Connection;
+  connection: ConnectionItemDto;
   reasonCode: string;
 }
 
@@ -97,7 +94,7 @@ export interface SyncConnectionsResult {
 }
 
 async function readPagesFrom<Item>(
-  connection: Connection,
+  connection: ConnectionItemDto,
   basePath: string,
   signal: AbortSignal,
   startCursor: string | null = null,
@@ -128,14 +125,14 @@ async function readPagesFrom<Item>(
 
 /** Loads bounded snapshot pages across `targets` in parallel and aggregates freshness/truncation state. */
 export async function loadScopedSnapshots<Item>(
-  targets: readonly Connection[],
-  pathFor: (connection: Connection) => string,
+  targets: readonly ConnectionItemDto[],
+  pathFor: (connection: ConnectionItemDto) => string,
   signal: AbortSignal,
 ): Promise<{
   entries: SnapshotEntry<Item>[];
-  unsynced: Connection[];
-  syncing: Connection[];
-  failed: Connection[];
+  unsynced: ConnectionItemDto[];
+  syncing: ConnectionItemDto[];
+  failed: ConnectionItemDto[];
   failures: SnapshotFailure[];
   truncated: TruncatedSnapshot[];
   freshness: Freshness | null;
@@ -149,9 +146,9 @@ export async function loadScopedSnapshots<Item>(
     })),
   );
   const entries: SnapshotEntry<Item>[] = [];
-  const unsynced: Connection[] = [];
-  const syncing: Connection[] = [];
-  const failed: Connection[] = [];
+  const unsynced: ConnectionItemDto[] = [];
+  const syncing: ConnectionItemDto[] = [];
+  const failed: ConnectionItemDto[] = [];
   const failures: SnapshotFailure[] = [];
   const truncated: TruncatedSnapshot[] = [];
   let latestFetched: string | null = null;
@@ -206,7 +203,7 @@ export async function loadScopedSnapshots<Item>(
 /** Fetches additional snapshot page batches from `remaining`, restarting from page 1 on `SNAPSHOT_CHANGED`. */
 export async function loadMoreSnapshotPages<Item>(
   remaining: readonly TruncatedSnapshot[],
-  pathFor: (connection: Connection) => string,
+  pathFor: (connection: ConnectionItemDto) => string,
   signal: AbortSignal,
 ): Promise<{
   entries: SnapshotEntry<Item>[];
@@ -275,7 +272,7 @@ async function waitForSyncOperation(
 export type SyncProgress = (current: number, total: number, name: string) => void;
 type SyncOptions = { trigger?: 'manual' | 'automatic'; onProgress?: SyncProgress };
 
-export function failedSyncTargets(result: SyncConnectionsResult, eligible: readonly Connection[]) {
+export function failedSyncTargets(result: SyncConnectionsResult, eligible: readonly ConnectionItemDto[]) {
   return eligible.filter(({ id, repoId }) => result.outcomes.some((outcome) =>
     outcome.connectionId === id && outcome.repoId === repoId &&
     (outcome.state === 'failed' || outcome.state === 'partial' || outcome.retryable)));
@@ -297,7 +294,7 @@ export function mergeSync(previous: SyncConnectionsResult | undefined, next: Syn
 }
 
 /** Summarize incomplete work by repository without exposing provider responses. */
-export function syncDetails(targets: readonly Connection[], result: SyncConnectionsResult) {
+export function syncDetails(targets: readonly ConnectionItemDto[], result: SyncConnectionsResult) {
   if (result.successful) return '';
   return result.outcomes.map((item) => {
     const repo = targets.find((target) => target.id === item.connectionId && target.repoId === item.repoId);
@@ -310,21 +307,21 @@ export function syncDetails(targets: readonly Connection[], result: SyncConnecti
 
 /** Triggers `POST /api/connections/:id/sync` across `targets` and waits for terminal operation states. */
 export async function syncConnections(
-  targets: readonly Connection[],
+  targets: readonly ConnectionItemDto[],
   signal: AbortSignal,
   detailed: true,
   options?: SyncOptions,
 ): Promise<SyncConnectionsResult>;
 /** Triggers `POST /api/connections/:id/sync` across `targets` and returns a status summary string. */
 export async function syncConnections(
-  targets: readonly Connection[],
+  targets: readonly ConnectionItemDto[],
   signal: AbortSignal,
   detailed?: false,
   options?: SyncOptions,
 ): Promise<string>;
 /** Triggers `POST /api/connections/:id/sync` across `targets` and reports summary or per-connection outcomes. */
 export async function syncConnections(
-  targets: readonly Connection[],
+  targets: readonly ConnectionItemDto[],
   signal: AbortSignal,
   detailed = false,
   options?: SyncOptions,

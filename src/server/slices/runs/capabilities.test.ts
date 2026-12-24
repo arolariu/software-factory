@@ -1,10 +1,9 @@
 import Value from 'typebox/value';
 import { expect, it, vi } from 'vitest';
 import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
-import { RunOptionsResponse, type StartRunDto } from '../../../shared/slices/runs/schemas.js';
+import { RunOptionsResponse, type StartRunDto, type RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { TeamRunSettings } from '../settings/types.js';
-import type { RunDefaults } from './store/store.js';
 import { createRunCapabilities, type ActivePiece, type CatalogModel, type RunConnection } from './capabilities.js';
 import { probeGit, type GitProbeResult } from './runtimes/factory-managed/git-exec.js';
 import { marker } from './instructions/shared-instructions.js';
@@ -56,7 +55,7 @@ function world(gitProbe?: typeof probeGit) {
     repository: { id: '7', defaultBranch: 'main', canPush: true },
     assignable: true as boolean | Error,
     issue: issue as IssueInfo | null,
-    defaults: undefined as RunDefaults | undefined,
+    defaults: undefined as RunDefaultsDto | undefined,
     pieces: [] as ActivePiece[],
     git: { available: true, version: '2.45.0', reasonCode: null } as GitProbeResult,
     clock: 0,

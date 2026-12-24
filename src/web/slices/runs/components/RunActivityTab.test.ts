@@ -1,8 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
-import type { RunDetail } from '../control-room-client.js';
+import type { RunActivityDto, RunActivityEventDto, RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
 import RunActivityTab from './RunActivityTab.svelte';
 import { createActivityWindow } from '../activity-window.svelte.js';
 import '../../../portal.css';
@@ -59,7 +58,7 @@ afterEach(async () => {
   target.remove();
 });
 
-const sessions: RunDetail['sessions'] = [
+const sessions: RunDetailDto['sessions'] = [
   {
     id: 'sess-1',
     sessionId: 'sdk-1',
@@ -107,7 +106,7 @@ const sessions: RunDetail['sessions'] = [
   },
 ];
 
-const pieces: RunDetail['pieces'] = [
+const pieces: RunDetailDto['pieces'] = [
   {
     id: 'p1',
     ordinal: 1,
@@ -1345,7 +1344,7 @@ it('updates live scoped levelCounts via SSE count events and renders structured-
 });
 
 it('displays loaded agentName in the session filter options and omits separator for legacy sessions', async () => {
-  const attributedSessions: RunDetail['sessions'] = [
+  const attributedSessions: RunDetailDto['sessions'] = [
     {
       ...sessions[0]!,
       id: 'sess-attributed',

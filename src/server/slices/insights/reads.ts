@@ -23,7 +23,7 @@ import {
 } from './constants.js';
 
 /** Dependencies required to construct {@link createInsightsReads}. */
-export interface InsightsReadsDeps {
+interface InsightsReadsDeps {
   readonly store: InsightsSourcePort;
   connections(requester: Requester): ConnectionsDto;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';

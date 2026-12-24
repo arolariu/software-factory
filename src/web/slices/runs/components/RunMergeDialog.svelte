@@ -5,9 +5,9 @@
   import { preferences } from '../../../shell/ui/preferences.svelte.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
-  import type { PendingItem, RunDetail } from '../control-room-client.js';
   import { mergeHeadSha, mergeSummaryText, pendingCopy, runMergeLabel, type LivePull } from '../model.js';
-  import type { MergeMethod } from '../types.js';
+  import type { MergeMethod } from '../../../../shared/slices/runs/constants.js';
+  import type { PendingItemDto, RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
 
   let {
     uid,
@@ -23,8 +23,8 @@
     onConfirmMerge,
   }: {
     uid: string;
-    item: PendingItem;
-    detail: RunDetail;
+    item: PendingItemDto;
+    detail: RunDetailDto;
     livePull: LivePull | null;
     mirrored: boolean;
     busy: boolean;

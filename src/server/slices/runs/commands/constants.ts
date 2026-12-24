@@ -15,18 +15,6 @@ export const PROVENANCE_REASON_CODES: Readonly<Record<FileCommitProvenanceReason
   provider_error: 'PROVIDER_ERROR',
 };
 
-/** Run states that pause into `needs_attention` (`LOCAL_SESSION_TRANSFERRED`) when a `factory_managed` run is taken over. */
-export const RESUMABLE_RUN_STATES: ReadonlySet<RunState> = new Set<RunState>([
-  'planning',
-  'awaiting_approval',
-  'filing',
-  'working',
-  'waiting_for_merge',
-  'resolving_conflicts',
-  'ready_for_review',
-  'stopping',
-]);
-
 /** Non-terminal run states eligible for owner-initiated `stop` transitions. */
 export const NONTERMINAL_RUN_STATES: readonly RunState[] = RUN_STATES.filter((state) => !isTerminal(state));
 

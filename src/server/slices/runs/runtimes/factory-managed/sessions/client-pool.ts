@@ -1,9 +1,10 @@
 import { addAbortListener } from 'node:events';
+import type { RuntimeOptions } from '../../../../../core/copilot/runtime.js';
 import { readCopilotUsage } from '../../../../../core/copilot/usage.js';
 import { ApiFailure } from '../../../../../core/http/problems.js';
 import { recordCircuitBreak, recordPermissionDecision } from '../../../../../core/telemetry/domain.js';
 import type { RunStore } from '../../../store/store.js';
-import type { LocalPassKind, SessionUsage } from '../../../types.js';
+import type { LocalPassKind, SessionRole, SessionUsage } from '../../../types.js';
 import { buildPhaseSessionAgentConfig } from '../agent-binding.js';
 import {
   createLocalFactoryTools,
@@ -39,7 +40,6 @@ import type {
   ClassifiedFailure,
   LocalClientFactory,
   LocalSdkClient,
-  LocalSdkClientOptions,
   LocalSdkSession,
   LocalSdkSessionConfig,
   LocalTurnLaunch,
@@ -50,7 +50,7 @@ import type {
 export const createDefaultLocalClient: LocalClientFactory = async (options) => {
   const packageName: string = '@github/copilot-sdk';
   const { CopilotClient } = (await import(packageName)) as {
-    CopilotClient: new (options: LocalSdkClientOptions) => LocalSdkClient;
+    CopilotClient: new (options: RuntimeOptions) => LocalSdkClient;
   };
   return new CopilotClient(options);
 };
@@ -84,9 +84,7 @@ export function buildStrippedEnv(
 }
 
 /** Maps a `LocalPassKind` to its canonical `SessionRole`. */
-export function roleForPass(
-  passKind: LocalPassKind,
-): 'planner' | 'implementer' | 'reviewer' | 'resolver' {
+export function roleForPass(passKind: LocalPassKind): SessionRole {
   if (passKind.startsWith('planner_')) return 'planner';
   if (passKind === 'review_piece') return 'reviewer';
   if (passKind === 'resolve_conflicts' || passKind === 'fix_visual_evidence') return 'resolver';

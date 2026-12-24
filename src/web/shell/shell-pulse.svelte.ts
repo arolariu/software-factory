@@ -1,14 +1,14 @@
 import type { BuildDto } from '../../shared/core/schemas.js';
 import type { RunPulseDto, RunsOverviewDto } from '../../shared/slices/runs/schemas.js';
+import type { ConnectionItemDto } from '../../shared/slices/repositories/schemas.js';
 import { requestVersion } from './http/client.js';
-import type { Connection } from './routing/scope.js';
 import { tracedFetch } from './telemetry/fetch.js';
 
 type PulseRow = RunPulseDto['runs'][number];
 type Row = Pick<PulseRow, 'repoId' | 'repoName' | 'runId' | 'workItemKey' | 'title' | 'state'>
   & Partial<Pick<PulseRow, 'connectionId' | 'stage'>>;
 type Coverage = Pick<RunsOverviewDto, 'repositories' | 'unchecked'>;
-type QueueAccess = { connections: readonly Connection[] } | (Coverage & Partial<Pick<RunsOverviewDto, 'runs'>>);
+type QueueAccess = { connections: readonly ConnectionItemDto[] } | (Coverage & Partial<Pick<RunsOverviewDto, 'runs'>>);
 type Observation = { connectionId: Row['connectionId']; repoId: string; stage: Row['stage']; pending: string[] };
 type AwayChange = { run: PulseRunItem; kind: 'pending' | 'stage' };
 const identity = (run: Row) => JSON.stringify([run.connectionId, run.repoId, run.runId]);

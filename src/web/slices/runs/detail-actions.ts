@@ -8,11 +8,11 @@ import {
   stopRemoteRun,
   stopRun,
 } from './api.js';
-import { isRunTerminal, type RunDetail } from './control-room-client.js';
+import { isRunTerminal } from './control-room-client.js';
 import { mergeReasonText, reasonText } from './labels.js';
 import type { Piece } from './model.js';
 import type { CollisionGuard } from './stop-review.js';
-import type { MergeRunDto } from '../../../shared/slices/runs/schemas.js';
+import type { MergeRunDto, RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 
 const RUN_COMMAND_NOTICE = {
   retry_planning: 'Retrying planning.',
@@ -31,7 +31,7 @@ type Target =
   | { action: 'stop' };
 
 // Compare the reviewed subject, not the object replaced by a successful poll.
-function targetKey(detail: RunDetail, target: Target) {
+function targetKey(detail: RunDetailDto, target: Target) {
   const { run, meta, pendingItems, plan } = detail;
   const owner = detail.ownership ?? run.ownership;
   if (owner?.syncMode === 'mirrored' || isRunTerminal(run.state) || run.state === 'stopping') return;
@@ -57,7 +57,7 @@ function targetKey(detail: RunDetail, target: Target) {
   return JSON.stringify(key);
 }
 
-export function sameRunTarget(before: RunDetail, after: RunDetail, target: Target) {
+export function sameRunTarget(before: RunDetailDto, after: RunDetailDto, target: Target) {
   const key = targetKey(before, target);
   return key !== undefined && key === targetKey(after, target);
 }
@@ -70,12 +70,12 @@ export interface ConflictRetryPending {
 }
 
 /** Reactive bridge hooks supplied by `RunDetailPage.svelte` to {@link createRunDetailActions}. */
-export interface RunDetailActionsHost {
+interface RunDetailActionsHost {
   readonly runId: string;
   readonly signal: AbortSignal;
-  getCurrentDetail(): RunDetail | null;
+  getCurrentDetail(): RunDetailDto | null;
   getCurrentAccess(): object | undefined;
-  getBinding(detail: RunDetail): object;
+  getBinding(detail: RunDetailDto): object;
   getFeedback(): string;
   clearFeedback(): void;
   getRetryPlanningGuidance(): string;
@@ -88,7 +88,7 @@ export interface RunDetailActionsHost {
   clearReviewGuidance(pieceId: string): void;
   getConflictPending(): ConflictRetryPending | null;
   setConflictPending(next: ConflictRetryPending | null): void;
-  setConflictSnapshot(snapshot: RunDetail | null): void;
+  setConflictSnapshot(snapshot: RunDetailDto | null): void;
   getConfirmMerge(): Omit<MergeRunDto, 'requestId'>;
   send<T>(
     work: () => Promise<T>,

@@ -25,6 +25,9 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
 - Keep features in the matching `src/{shared,server,web}/slices/` directories.
   Follow the [import boundaries](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)
   and [architecture checks](src/server/core/architecture-rules.test.ts).
+- Search for an existing type before adding one. Use the `…Dto` for API data, keep
+  single-file types private, and add an exception only with a reason
+  ([where types live](CONTRIBUTING.md#where-types-live)).
 - Use capabilities outside the [runtime adapters](src/server/slices/runs/runtimes/).
   GitHub.com issues support `github_managed` and `factory_managed`; Classic Git
   supports only `factory_managed`. Never silently change runtime.

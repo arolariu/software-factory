@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import type { JobDto, JobExecutionDto } from '../../../../shared/slices/jobs/schemas.js';
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import HighlightText from '../../../shell/ui/HighlightText.svelte';
   import CopyButton from '../../../shell/ui/CopyButton.svelte';
@@ -13,11 +14,9 @@
     outcomeLabel,
     runTileTone,
     runtimeLabels,
-    type JobExecution,
-    type ScheduledJob,
   } from '../model.js';
 
-  const { job, execution }: { job: ScheduledJob; execution: JobExecution } = $props();
+  const { job, execution }: { job: JobDto; execution: JobExecutionDto } = $props();
   const input = $derived(execution.inputSnapshot);
   const links = $derived(externalRefLinks(execution.externalRef));
   const version = $derived(job.versions.find((item) => item.version === execution.version));

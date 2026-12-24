@@ -27,7 +27,7 @@ import {
 import type { LocalToolContextInput } from './factory-tools.js';
 import { renderLocalInstruction, type LocalInstructionSpec } from './instructions/builders.js';
 import { watchLocalPull } from './watch.js';
-import { runBranchName } from './workspace/workspace.js';
+import { runBranchName, type WorkspaceSnapshot } from './workspace/workspace.js';
 
 const planningStates: readonly RunState[] = ['planning', 'needs_attention'];
 const cleared = { attentionCode: null, attentionNote: null } as const;
@@ -79,13 +79,6 @@ function buildPullBody(run: RunRecord, planSummary: string, branchName: string):
     '',
     tag,
   ].join('\n');
-}
-
-interface WorkspaceSnapshot {
-  branchName: string;
-  relativePath: string;
-  baseSha: string;
-  headSha: string;
 }
 
 function isPlanning(ctx: LocalPhaseContext): boolean {

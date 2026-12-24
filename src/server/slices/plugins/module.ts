@@ -16,19 +16,16 @@ export {
   pluginLimits,
   type ImportedServer,
   type ParsedPlugin,
-  type StoredPluginFile,
-  type StrippedSecret,
 } from './format.js';
 export {
   createPluginStore,
   type PluginMcpServerPort,
   type PluginStore,
-  type PluginStoreDeps,
   type PluginVaultPort,
 } from './store.js';
 
 /** Configuration dependencies for {@link createPluginsModule}. */
-export interface PluginsModuleOptions {
+interface PluginsModuleOptions {
   /** Open SQLite database backing `plugins`, `plugin_versions`, and `plugin_files`. */
   readonly db: SQLite.Database;
   /** Encrypted credential vault storing stripped MCP server secrets. */
@@ -46,7 +43,7 @@ export interface PluginsModuleOptions {
 }
 
 /** Public cross-slice domain module surface produced by {@link createPluginsModule}. */
-export interface PluginsModule {
+interface PluginsModule {
   readonly plugins: PluginStore;
 }
 

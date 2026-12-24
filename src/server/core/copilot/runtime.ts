@@ -39,8 +39,11 @@ export type Runtime = AccessReader & {
 /** Async factory constructing an isolated Copilot SDK {@link Runtime}. */
 export type RuntimeFactory<R extends Runtime> = (options: RuntimeOptions) => Promise<R>;
 
-/** What the access check and the catalog use of the `@github/copilot-sdk` `CopilotClient`. Callers that open sessions declare their own client. */
-export interface CopilotRuntime extends Runtime {
+/**
+ * What the access check and the catalog use of the `@github/copilot-sdk` `CopilotClient`.
+ * Agent and skill generation share `GenerationClient` in `generation.ts`. Other callers that open sessions declare their own client.
+ */
+interface CopilotRuntime extends Runtime {
   rpc: {
     account: {
       getQuota(input: Record<never, never>): Promise<unknown>;

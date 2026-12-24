@@ -89,7 +89,7 @@ export interface JobRoutesPort {
 }
 
 /** Options configuring HTTP route registration for the `jobs` vertical slice. */
-export interface JobRoutesOptions {
+interface JobRoutesOptions {
   /** Jobs domain port (or lazy resolver), returning `409 CAPABILITY_UNAVAILABLE` when `undefined`. */
   readonly jobs?: JobRoutesPort | (() => JobRoutesPort | undefined) | undefined;
   /** Unified session read and Origin/CSRF write guards bound to the portal origin. */

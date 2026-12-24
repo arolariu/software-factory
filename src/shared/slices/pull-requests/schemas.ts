@@ -57,9 +57,6 @@ export const PullRequestSchemas = {
 /** Static wire type for `GET /api/connections/:id/pull-requests` query parameters. */
 export type PullRequestsQueryDto = Static<typeof PullRequestsQuery>;
 
-/** Static wire type for a linked pull request session reference. */
-export type PullRequestSessionDto = Static<typeof PullRequestSessionSchema>;
-
 /** Static wire type for a single pull request snapshot row. */
 export type PullRequestRowDto = Static<typeof PullRequestRowSchema>;
 

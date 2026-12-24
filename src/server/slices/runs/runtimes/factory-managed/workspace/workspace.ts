@@ -28,6 +28,14 @@ import {
 
 export { assertValidRemoteUrl, runBranchName };
 
+/** Where a run's local clone is and which commits it was prepared from. */
+export interface WorkspaceSnapshot {
+  branchName: string;
+  relativePath: string;
+  baseSha: string;
+  headSha: string;
+}
+
 /** Result of validating working-tree edits against protected paths and symlink escapes. */
 export type WorkspaceValidation =
   | { ok: true; files: PullFile[] }

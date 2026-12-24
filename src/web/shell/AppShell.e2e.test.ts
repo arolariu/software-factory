@@ -6,13 +6,13 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildArtifactManifest } from '../../shared/slices/artifacts/manifest.js';
 import { COST_BUCKETS } from '../../shared/slices/insights/constants.js';
+import type { RunDetailDto, RunsOverviewDto } from '../../shared/slices/runs/schemas.js';
 import { buildApp } from '../../server/core/app.js';
 import { createConfiguredPortal } from '../../server/core/composition/portal.js';
 import { openCredentialVault } from '../../server/slices/identity/credentials.js';
 import { createRegistry } from '../../server/slices/identity/github-hosts.js';
 import { migrate } from '../../server/core/persistence/migrations.js';
 import { openDatabase } from '../../server/core/persistence/open.js';
-import type { RunDetail, RunsOverview } from '../slices/runs/control-room-client.js';
 import { pulseFixture } from './shell-pulse.test-helper.js';
 
 const scrollsSideways = () => document.documentElement.scrollWidth > innerWidth;
@@ -194,7 +194,7 @@ async function reviewedQueue(page: Page, measured = 0) {
   };
   const connections = [connection];
   const pull = { number: 84, url: `${repositoryUrl}/pull/84` };
-  const run: RunsOverview['runs'][number] = {
+  const run: RunsOverviewDto['runs'][number] = {
     runId: 'run-42', workItemKey: '42', issueUrl: `${repositoryUrl}/issues/42`,
     title: `Check manifest ${'longIdentifier'.repeat(10)}`, repoId: 'r1', connectionId: 'c1', repoName: connection.name,
     state: 'working', stage: 'build', workMode: 'github_managed', liveSessions: 1, attention: null, pendingItems: [],
@@ -202,7 +202,7 @@ async function reviewedQueue(page: Page, measured = 0) {
     usage: { measured, unmeasuredSessions: 1, premiumRequests: null },
     hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
   };
-  const overview: RunsOverview = {
+  const overview: RunsOverviewDto = {
     days: 30, repositories: [{ id: 'r1', connectionId: 'c1', name: connection.name, provider: 'github' }],
     unchecked: [], runs: [run], summary: {
       runsInFlight: 1, activeSessions: 1, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null,
@@ -213,7 +213,7 @@ async function reviewedQueue(page: Page, measured = 0) {
   };
   const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
   const model = { model: 'gpt-5', reasoningEffort: null };
-  const detail: RunDetail = {
+  const detail: RunDetailDto = {
     run: { ...run, pieceCounts: {} }, pull, meta: { connectionId: 'c1', repoId: 'r1', repoName: connection.name, startedBy: 'owner', createdAt: at },
     planner: model, implementer: model, reviewer: { ...model, sameFamily: true }, conflictStage: null,
     attention: null, pendingItems: [], plan: null, previousPlan: null, revisions: [], revisionsLeft: 1,
@@ -459,7 +459,7 @@ test('guards traversal between two Issues entries with the same URL', async ({ p
 
 test('discards approved run feedback even when the new queue records its scope', async ({ page }) => {
   const { detail } = await reviewedQueue(page);
-  const review: RunDetail = {
+  const review: RunDetailDto = {
     ...detail, run: { ...detail.run, state: 'awaiting_approval' },
     plan: { revision: 1, summary: 'Review manifest', pieces: [], decision: null, feedback: null, documents: null, outsideFiles: null },
     pendingItems: [{ id: 'plan', kind: 'decision', type: 'plan_approval', label: 'Plan approval', detail: 'Plan v1',

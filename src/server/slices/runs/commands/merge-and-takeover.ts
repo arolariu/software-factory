@@ -26,6 +26,7 @@ import { neutralizeGitHubText } from '../instructions/shared-instructions.js';
 import { compactRunBranchSnapshot } from '../snapshot-codec.js';
 import { encodeCheckpoint } from '../local-checkpoint.js';
 import { isTerminal } from '../states.js';
+import { RESUMABLE_RUN_STATES } from '../store/constants.js';
 import type { RequestKind, RunStore, RunTakeoverIntent } from '../store/store.js';
 import type { RunRecord, RunState } from '../types.js';
 import {
@@ -37,12 +38,11 @@ import {
   MAX_TAKEOVER_PIECE_TITLE_CHARS,
   MAX_TAKEOVER_PREVIEW_PIECES,
   PROVENANCE_REASON_CODES,
-  RESUMABLE_RUN_STATES,
 } from './constants.js';
 
 /** Remote run snapshot blob and commit metadata read from the repository artifact branch. */
 type LocalProof = NonNullable<TakeoverPreviewDto['local']>;
-export type RemoteRunSnapshot = {
+type RemoteRunSnapshot = {
   snapshot: RunBranchSnapshot;
   blobSha: string;
   headSha: string;
@@ -87,7 +87,7 @@ export interface RunTakeoverPort {
 }
 
 /** Dependencies required to build {@link createArtifactTakeoverPort}. */
-export interface ArtifactTakeoverPortDeps {
+interface ArtifactTakeoverPortDeps {
   readonly store: RunStore;
   readonly artifacts: Pick<
     ArtifactGitHubService,
@@ -279,7 +279,7 @@ function encodeTakeoverSnapshot(
 }
 
 /** Dependencies required to construct `takeoverPreview` and `takeover` command handlers. */
-export interface TakeoverCommandsDeps {
+interface TakeoverCommandsDeps {
   readonly store: RunStore;
   owned(requester: Requester, runId: string): RunRecord;
   fingerprint(kind: RequestKind, target: string, input: unknown): string;
@@ -568,7 +568,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
                 state: 'needs_attention' as const,
                 attentionCode: 'LOCAL_SESSION_TRANSFERRED',
                 attentionNote: null,
-                resumeState: RESUMABLE_RUN_STATES.has(remoteState)
+                resumeState: RESUMABLE_RUN_STATES.includes(remoteState)
                   ? remoteState
                   : remote.snapshot.status.resumeState,
               }

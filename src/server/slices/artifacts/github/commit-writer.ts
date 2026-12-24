@@ -7,6 +7,7 @@ import {
   assertArtifactPath,
   type ArtifactNamespace,
 } from '../../../../shared/slices/artifacts/manifest.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import {
   ArtifactRequestIdReuseError,
@@ -15,7 +16,6 @@ import {
   type ArtifactBranchStore,
   type ArtifactEffect,
   type ArtifactEffectStore,
-  type ArtifactRepositoryAccess,
 } from '../types.js';
 import { withArtifactCasSpan, type GitHubAccessCoordinator } from './access-coordinator.js';
 import type { ArtifactBranchLifecycle } from './branch-lifecycle.js';
@@ -51,12 +51,12 @@ type NormalizedCommitFile = {
 };
 
 /** Candidate-ref CAS commit writer backing `putArtifact` and `commitArtifacts`. */
-export interface ArtifactCommitWriter {
+interface ArtifactCommitWriter {
   putArtifact(
     requester: Requester,
     connectionId: string,
     input: PutArtifactInput,
-  ): Promise<{ effect: ArtifactEffect; branch: ArtifactBranchRecord; connection: ArtifactRepositoryAccess }>;
+  ): Promise<{ effect: ArtifactEffect; branch: ArtifactBranchRecord; connection: RepositoryAccess }>;
   commitArtifacts(
     requester: Requester,
     connectionId: string,
@@ -64,7 +64,7 @@ export interface ArtifactCommitWriter {
   ): Promise<{
     effect: ArtifactEffect;
     branch: ArtifactBranchRecord;
-    connection: ArtifactRepositoryAccess;
+    connection: RepositoryAccess;
     commitSha: string;
     fileShas: Record<string, string>;
   }>;
@@ -97,7 +97,7 @@ export function createArtifactCommitWriter(deps: {
   ): Promise<{
     effect: ArtifactEffect;
     branch: ArtifactBranchRecord;
-    connection: ArtifactRepositoryAccess;
+    connection: RepositoryAccess;
     commitSha: string;
     fileShas: Record<string, string>;
   }> {

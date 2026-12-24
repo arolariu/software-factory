@@ -1,10 +1,11 @@
+import type { ActivityStatus } from '../../../../shared/slices/runs/constants.js';
 import { MAX_FILE_EDITS_PER_TOOL, SUMMARY_MAX_CHARS } from './constants.js';
 import { fitActivityPayload, MAX_CONSOLE_INLINE_CHARS, redactAndTruncate } from '../../../core/security/activity-redact.js';
 import type { SdkEventRule } from './sdk-catalog.js';
-import type { ActivityLevel, ActivityStatus } from './types.js';
+import type { ActivityLevel } from './types.js';
 
 /** Extracted level, status, title, and structured payload for a normalized SDK event. */
-export interface ExtractedFields {
+interface ExtractedFields {
   level: ActivityLevel;
   status: ActivityStatus;
   title: string;

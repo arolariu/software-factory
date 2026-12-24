@@ -1,10 +1,11 @@
 <script lang="ts">
-  import { formatCreditsCompact, type RunDetail } from '../control-room-client.js';
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
+  import { formatCreditsCompact } from '../control-room-client.js';
   import { costTableRows } from '../model.js';
   import { creditText, formatAiCreditsUsdEstimate } from '../../../shell/ui/units.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
 
-  const { detail }: { detail: RunDetail } = $props();
+  const { detail }: { detail: RunDetailDto } = $props();
   const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
   let usd = $state(false);
   const rows = $derived(costTableRows(detail.sessions, detail.costs));

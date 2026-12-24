@@ -12,6 +12,7 @@ import {
   type AttachmentUploadRequest as UploadInput,
   type AttachmentUploadResponse,
 } from '../../../../shared/slices/artifacts/attachments.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { GIT_SHA_40_PATTERN, SHA256_HEX_64_PATTERN } from '../constants.js';
@@ -20,11 +21,10 @@ import {
   ArtifactRequestIdReuseError,
   type ArtifactEffect,
   type ArtifactEffectStore,
-  type ArtifactRepositoryAccess,
 } from '../types.js';
 import { validateAttachmentImage } from './image-validation.js';
 
-type MediaReceipt = { effect: ArtifactEffect; connection: Pick<ArtifactRepositoryAccess, 'target' | 'repositoryId'> };
+type MediaReceipt = { effect: ArtifactEffect; connection: Pick<RepositoryAccess, 'target' | 'repositoryId'> };
 
 export interface ArtifactMediaPort extends Pick<ArtifactGitHubService,
   'readArtifactBlob' | 'abandonEffect' | 'abandonAttachmentBatch'> {
@@ -33,7 +33,7 @@ export interface ArtifactMediaPort extends Pick<ArtifactGitHubService,
 }
 
 /** Dependencies required to construct {@link createArtifactAttachmentService}. */
-export interface ArtifactAttachmentServiceOptions {
+interface ArtifactAttachmentServiceOptions {
   artifacts: ArtifactMediaPort;
   effects: Pick<ArtifactEffectStore, 'get' | 'findByKey'>;
 }

@@ -82,7 +82,7 @@ export interface JobDraftPublisherDeps {
 }
 
 /** Effect-ledger-backed service publishing or discarding staged job drafts. */
-export interface JobDraftPublisher {
+interface JobDraftPublisher {
   publishDraft(
     requester: Requester,
     connectionId: string,

@@ -19,8 +19,6 @@ import { appendStatusHistory, executeSupervisedTurn } from './turn-runner.js';
 import type {
   LocalClientFactory,
   LocalSdkClient,
-  LocalSdkClientOptions,
-  LocalSdkEvent,
   LocalSdkSession,
   LocalSdkSessionConfig,
   LocalSessionSupervisor,
@@ -43,8 +41,6 @@ export {
   sanitizeConsoleExtra,
   type LocalClientFactory,
   type LocalSdkClient,
-  type LocalSdkClientOptions,
-  type LocalSdkEvent,
   type LocalSdkSession,
   type LocalSdkSessionConfig,
   type LocalSessionSupervisor,

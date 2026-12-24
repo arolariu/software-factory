@@ -9,7 +9,7 @@ import {
 import { ANALYTICS_TIME_WINDOW_SPECS, COST_BUCKETS, INSIGHTS_STAGES } from '../../../shared/slices/insights/constants.js';
 import type {
   InsightsDto,
-  InsightsRunsDto,
+  InsightsRunDto,
   InsightsRunsQueryDto,
 } from '../../../shared/slices/insights/schemas.js';
 import { RUN_WORK_MODES } from '../../../shared/slices/runs/constants.js';
@@ -34,10 +34,9 @@ type BucketRows = InsightsDto['costBuckets'];
 type TimelineBucket = NonNullable<InsightsDto['timeline']>[number];
 type RunPoint = NonNullable<InsightsDto['distribution']>['runPoints'][number];
 type TopRun = NonNullable<InsightsDto['topRuns']>[number];
-type Run = InsightsRunsDto['items'][number];
 
 /** Single attributed cost/session allocation slice within a run's observation window. */
-export interface InsightsAllocation {
+interface InsightsAllocation {
   readonly sessionId: string;
   readonly model: string;
   readonly stage: InsightsStage;
@@ -48,14 +47,14 @@ export interface InsightsAllocation {
 }
 
 /** Per-run projection yielded to the visitor callback in {@link summarizeInsights}. */
-export interface InsightsRun {
-  readonly run: Omit<Run, 'selection'>;
+interface AttributedRun {
+  readonly run: Omit<InsightsRunDto, 'selection'>;
   readonly allocations: readonly InsightsAllocation[];
   readonly position: InsightsPosition;
 }
 
 /** Scope parameters for {@link summarizeInsights}. */
-export interface SummarizeInsightsScope {
+interface SummarizeInsightsScope {
   readonly requesterId: string;
   readonly connectionIds: readonly string[];
   readonly repoId?: string;
@@ -147,9 +146,9 @@ const contribution = (value: Local) => ({
 
 /** Computes the filtered `selection` breakdown for a run's allocations under `filter`, or `null` when excluded. */
 export function selectedUsage(
-  rows: InsightsRun['allocations'],
+  rows: AttributedRun['allocations'],
   filter: InsightsRunsQueryDto,
-): Run['selection'] | null {
+): InsightsRunDto['selection'] | null {
   const from = filter.from === undefined ? -Infinity : Date.parse(filter.from);
   const to = filter.to === undefined ? Infinity : Date.parse(filter.to);
   const result = local();
@@ -299,7 +298,7 @@ function allocations(
 export function summarizeInsights(
   source: Pick<InsightsSourcePort, 'insightsMaterials'>,
   scope: SummarizeInsightsScope,
-  visit?: (run: InsightsRun) => unknown,
+  visit?: (run: AttributedRun) => unknown,
 ): Omit<InsightsDto, 'range' | 'repositories' | 'unchecked' | 'priorTotals'> {
   const start = scope.now - ANALYTICS_TIME_WINDOW_SPECS[scope.range].windowMs;
   const totals = empty();

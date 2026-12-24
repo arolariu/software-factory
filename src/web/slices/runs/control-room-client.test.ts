@@ -1,11 +1,12 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import type { ControlRoomRunDto, RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
+import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
 import PiecesBar from './components/PiecesBar.svelte';
 import {
   conflictStageLabel, formatCreditsCompact, isRunTerminal, oldestPendingAt, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
   resolvePullRequestRun, runProgressRank, scopeOverview, stageLabel, stageOccupancy, timeRangeLabel, timeRanges,
-  type ControlRoomRun, type RunsOverview, type TimeRange,
 } from './control-room-client.js';
 
 let target: HTMLDivElement;
@@ -23,7 +24,7 @@ afterEach(async () => {
   target.remove();
 });
 
-const makeRun = (patch: Partial<ControlRoomRun> = {}): ControlRoomRun => ({
+const makeRun = (patch: Partial<ControlRoomRunDto> = {}): ControlRoomRunDto => ({
   runId: 'run-1', connectionId: 'c1', repoId: 'r1', repoName: 'org/catalog-api', workItemKey: '42',
   title: 'Fix pagination', issueUrl: 'https://github.com/org/catalog-api/issues/42',
   state: 'working', workMode: 'github_managed', stage: 'build', attention: null, pendingItems: [],
@@ -62,7 +63,7 @@ it('formats credits, stages, pull status chips, pending families, and progress r
   expect(stageLabel('unknown_stage')).toBe('Unknown');
   expect(timeRangeLabel('1h')).toBe('Last 1 hour');
   expect(timeRangeLabel('10y')).toBe('Last 10 years');
-  expect(timeRangeLabel('bad' as TimeRange)).toBe('Last 7 days');
+  expect(timeRangeLabel('bad' as AnalyticsTimeRange)).toBe('Last 7 days');
   expect(timeRanges.map(({ id }) => id)).toEqual([
     '1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y',
   ]);
@@ -176,7 +177,7 @@ it('builds pending queues sorted decisions-first and computes scoped overview to
   const queue = pendingQueue([r1, r3]);
   expect(queue.map((e) => e.item.kind)).toEqual(['decision', 'decision', 'action']);
 
-  const overview: RunsOverview = {
+  const overview: RunsOverviewDto = {
     days: 7,
     repositories: [{ id: 'repo-1', connectionId: 'c1', name: 'org/catalog-api', provider: 'github' }],
     unchecked: [],

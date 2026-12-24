@@ -1,14 +1,15 @@
 import { tick, untrack } from 'svelte';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { createInspectionTracker } from './inspection-tracker.svelte.js';
-import type { Connection, TruncatedSnapshot } from './scope-sync.js';
+import type { TruncatedSnapshot } from './scope-sync.js';
 
-type Row = { connection: Connection; item: { key: string } };
+type Row = { connection: ConnectionItemDto; item: { key: string } };
 type Inspection<T> = {
   expanded: () => string | null;
   close: (entry: T) => void;
-  checked: () => readonly Connection[];
+  checked: () => readonly ConnectionItemDto[];
   partial: () => readonly TruncatedSnapshot[];
-  unavailable: () => readonly Connection[];
+  unavailable: () => readonly ConnectionItemDto[];
 };
 
 /** Keep the reading order, not an old copy of the rows or their permissions. */

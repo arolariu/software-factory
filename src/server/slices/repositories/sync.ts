@@ -1,10 +1,19 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
-import { IssuesSnapshotResponse, type IssueDetailDto, type IssueDetailQueryDto, type IssueQueryDto, type IssueUpdatedDto, type IssuesSnapshotDto, type UpdateIssueDto } from '../../../shared/slices/issues/schemas.js';
+import { IssuesSnapshotResponse } from '../../../shared/slices/issues/schemas.js';
+import type {
+  IssueDetailDto,
+  IssueDetailQueryDto,
+  IssueQueryDto,
+  IssueRowDto,
+  IssuesSnapshotDto,
+  IssueUpdatedDto,
+  UpdateIssueDto,
+} from '../../../shared/slices/issues/schemas.js';
 import type { OperationAcceptedDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
-import { PullRequestsResponse, type PullRequestsQueryDto, type PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
+import { PullRequestsResponse, type PullRequestRowDto, type PullRequestsQueryDto, type PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { domainOperation, markActiveDomainFailure } from '../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
@@ -24,9 +33,7 @@ import type {
   ArtifactBranchSyncHooks,
   IssueChanges,
   IssueEdit,
-  IssueRow,
   IssueUpdatesPort,
-  PullRequestRow,
   BoundRepositoryAccess as RepositoryAccess,
   RepositoryAccessPorts,
   RepositoryAutoSyncPolicy,
@@ -77,7 +84,7 @@ type Job = {
   sources: string | null;
   provision_artifact_branch: number;
 };
-type SettledSources = [PromiseSettledResult<IssueRow[]>, PromiseSettledResult<PullRequestRow[]>];
+type SettledSources = [PromiseSettledResult<IssueRowDto[]>, PromiseSettledResult<PullRequestRowDto[]>];
 
 /** Default automatic repository Sync recovery policy (`enabled: true`, `cooldownMs: 60_000`). */
 export const defaultRepositoryAutoSyncPolicy: Readonly<RepositoryAutoSyncPolicy> = {
@@ -424,7 +431,7 @@ export function createRepositoryService({
   function save(
     active: RepositoryAccess,
     kind: Source,
-    rows: IssueRow[] | PullRequestRow[],
+    rows: IssueRowDto[] | PullRequestRowDto[],
   ) {
     db.prepare(
       `INSERT INTO repository_sources VALUES (?,?,?,?,?,0) ON CONFLICT(connection_id,source) DO UPDATE SET
@@ -438,7 +445,7 @@ export function createRepositoryService({
     rows.forEach((row, index) => {
       const viewState =
         kind === 'work_items'
-          ? classifyIssueView(row as IssueRow)
+          ? classifyIssueView(row as IssueRowDto)
           : row.state === 'merged'
             ? 'closed'
             : row.state;
@@ -629,9 +636,9 @@ export function createRepositoryService({
   return {
     automaticSyncPolicy: automaticSync,
     issues: (requester: Requester, id: string, query: IssueQueryDto) =>
-      snapshot<IssueRow>(requester, id, 'work_items', query),
+      snapshot<IssueRowDto>(requester, id, 'work_items', query),
     pullRequests: (requester: Requester, id: string, query: PullRequestsQueryDto) =>
-      snapshot<PullRequestRow>(requester, id, 'pull_requests', query),
+      snapshot<PullRequestRowDto>(requester, id, 'pull_requests', query),
     async issue(requester: Requester, id: string, key: string, query: IssueDetailQueryDto) {
       return live(requester, id, async (client, found) => {
         const limit = pageLimit(query);

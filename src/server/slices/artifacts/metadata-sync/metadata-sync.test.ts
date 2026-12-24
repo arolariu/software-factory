@@ -9,6 +9,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ARTIFACT_MANIFEST_PATH, buildArtifactManifest, RUN_METADATA_SCHEMA_PATH, WORK_ITEM_METADATA_SCHEMA_PATH } from '../../../../shared/slices/artifacts/manifest.js';
 import { getBranchMetadataSchemaArtifacts, parseWorkItemBranchMetadata, WORK_ITEM_METADATA_MAX_BYTES, type RunBranchSnapshot, type WorkItemBranchMetadata } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import * as branchMetadata from '../../../../shared/slices/artifacts/branch-metadata.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { createFactoryInstanceStore } from '../../settings/instance.js';
 import { openMigratedFileTestDb } from '../../../core/persistence/test-db.test-helper.js';
@@ -18,7 +19,6 @@ import { createArtifactEffectStore } from '../effect-store.js';
 import { createArtifactGitHubService } from '../github/service.js';
 import type { ArtifactGitHubService, PutMetadataBatchInput } from '../github/types.js';
 import { createMetadataStore } from '../metadata-store.js';
-import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
 import { createMetadataSyncService } from './service.js';
 
 const requester = { id: 'user-1' };

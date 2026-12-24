@@ -73,7 +73,6 @@ export const ByJobParams = strictObject({
   ...ByIdParams.properties,
   jobId: Type.String({ pattern: jobIdPattern }),
 });
-export type ByJobParamsDto = Static<typeof ByJobParams>;
 
 /** Route parameter schema for `/api/connections/:id/jobs/:jobId/runs/:runKey/drafts/:draftId/*` endpoints. */
 export const ByJobDraftParams = strictObject({
@@ -81,7 +80,6 @@ export const ByJobDraftParams = strictObject({
   runKey: Type.String({ pattern: runKeyPattern }),
   draftId: JobRunDraftSchema.properties.id,
 });
-export type ByJobDraftParamsDto = Static<typeof ByJobDraftParams>;
 
 /** Wire DTO schema for a saved job instruction version. */
 export const JobInstructionVersionDto = strictObject({

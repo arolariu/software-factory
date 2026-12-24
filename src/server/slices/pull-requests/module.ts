@@ -6,7 +6,7 @@ import type {
 import type { PullRequestRoutesPort } from './routes.js';
 
 /** Configuration dependencies for {@link createPullRequestsModule}. */
-export interface PullRequestsModuleOptions {
+interface PullRequestsModuleOptions {
   /** Snapshot reader delegated to `repositories.pullRequests`. */
   readPullRequests(
     requester: Requester,
@@ -16,7 +16,7 @@ export interface PullRequestsModuleOptions {
 }
 
 /** Composed `pull-requests` vertical slice module surface. */
-export interface PullRequestsModule {
+interface PullRequestsModule {
   readonly routesPort: PullRequestRoutesPort;
   pullRequests(
     requester: Requester,

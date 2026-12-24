@@ -144,7 +144,7 @@ export function createJob(
 }
 
 /** Input payload for {@link updateJobContract} (`requestId` generated automatically). */
-export type UpdateJobContractInput = Omit<UpdateJobContractRequest, 'requestId'>;
+type UpdateJobContractInput = Omit<UpdateJobContractRequest, 'requestId'>;
 
 /** Updates a job's execution contract (`PATCH /api/connections/:id/jobs/:jobId/contract`). */
 export function updateJobContract(
@@ -164,7 +164,7 @@ export function updateJobContract(
 }
 
 /** Input payload for {@link saveJobVersion} (`requestId` generated automatically). */
-export type SaveJobVersionInput = Omit<SaveJobVersionRequest, 'requestId'>;
+type SaveJobVersionInput = Omit<SaveJobVersionRequest, 'requestId'>;
 
 /** Saves a new immutable instruction version (`POST /api/connections/:id/jobs/:jobId/versions`). */
 export function saveJobVersion(
@@ -184,7 +184,7 @@ export function saveJobVersion(
 }
 
 /** Input payload for {@link setJobStatus} (`requestId` generated automatically). */
-export type SetJobStatusInput = Omit<SetJobStatusRequest, 'requestId'>;
+type SetJobStatusInput = Omit<SetJobStatusRequest, 'requestId'>;
 
 /** Pauses or resumes a scheduled job (`POST /api/connections/:id/jobs/:jobId/status`). */
 export function setJobStatus(
@@ -204,7 +204,7 @@ export function setJobStatus(
 }
 
 /** Input payload for {@link deleteJob} (`requestId` generated automatically). */
-export type DeleteJobInput = Omit<DeleteJobRequest, 'requestId'>;
+type DeleteJobInput = Omit<DeleteJobRequest, 'requestId'>;
 
 /** Tombstones a scheduled job (`DELETE /api/connections/:id/jobs/:jobId`). */
 export function deleteJob(
@@ -287,7 +287,7 @@ export function discardJobDraft(
 }
 
 /** Pagination and cancellation options for {@link getBranchDrift}. */
-export interface GetBranchDriftOptions {
+interface GetBranchDriftOptions {
   offset?: number;
   limit?: number;
   signal?: AbortSignal;

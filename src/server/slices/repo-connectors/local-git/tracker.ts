@@ -17,8 +17,8 @@ import { branchHead, commitRefs, isAncestor, objectId, type GitRoot, type RefCha
 import { checkLocalConfig, checkRepository } from './repository.js';
 import { createLocalGitStore, type LocalBinding, type LocalOperation } from './store.js';
 
-export type LocalTarget = Omit<LocalBinding, 'head'>;
-export interface TrackerMutation {
+type LocalTarget = Omit<LocalBinding, 'head'>;
+interface TrackerMutation {
   entries: readonly LocalEntry[];
   value: string;
   refs?: readonly RefChange[];

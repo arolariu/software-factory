@@ -1,11 +1,12 @@
 <script lang="ts">
+  import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import { tabKeys } from '../../../shell/ui/keys.js';
   import { runTabs } from '../model.js';
-  import type { LivePull, RunDetail, TabId } from '../types.js';
+  import type { LivePull, TabId } from '../types.js';
 
   const { uid, detail, livePull, activeTab, onSelectTab }: {
     uid: string;
-    detail: RunDetail;
+    detail: RunDetailDto;
     livePull: LivePull | null;
     activeTab: TabId;
     onSelectTab: (tab: TabId) => void;

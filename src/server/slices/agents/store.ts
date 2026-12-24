@@ -11,33 +11,36 @@ import {
   agentNameRegex,
   parseAgentMd,
   renameAgentMd,
-  type AgentPhase,
   type ParsedAgent,
 } from '../../../shared/slices/agents/format.js';
 import type {
   AddAgentVersion,
   AgentDetail,
   AgentPage,
+  AgentPhase,
   AgentRow,
   AgentSaved,
   AgentVersionContent,
   CreateAgent,
 } from '../../../shared/slices/agents/schemas.js';
+import type {
+  CustomizationAuthor,
+  CustomizationOrigin,
+  CustomizationStoreDeps,
+  RevisionProvenance,
+} from '../../core/customization.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
+import { runCapabilityOp } from '../../core/security/customization-audit.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { createCustomizationAuditSink } from '../settings/module.js';
 import { builtInAgents, type BuiltInAgent } from './builtins.js';
 import { DEFAULT_AGENT_PAGE_LIMIT, MAX_AGENT_PAGE_LIMIT } from './constants.js';
 import type { AgentGitMirror } from './git-mirror.js';
 
-type Origin = 'builtin' | 'owner';
-type Author = 'release' | 'owner';
-
 interface AgentRecord {
   id: string;
   name: string;
-  origin: Origin;
+  origin: CustomizationOrigin;
   source_agent: string | null;
   version: number;
   content_hash: string;
@@ -57,7 +60,7 @@ interface AgentRecord {
 interface VersionRecord {
   version: number;
   content_hash: string;
-  author: Author;
+  author: CustomizationAuthor;
   note: string | null;
   created_at: number;
   source_release: string | null;
@@ -74,28 +77,12 @@ interface ContentRecord {
   git_commit_sha: string | null;
 }
 
-interface Provenance {
-  author: Author;
-  sourceRelease: string | null;
-  note: string | null;
-  gitBranch: string;
-  gitPath: string;
-  gitCommitSha: string | null;
-  at: number;
-}
+type AgentProvenance = RevisionProvenance & { gitBranch: string; gitPath: string; gitCommitSha: string | null };
 
 /** Dependencies for {@link createAgentStore}. */
-export interface AgentStoreDeps {
-  /** Asserts that `requester` is the singleton instance owner, throwing `ApiFailure('ACCESS_DENIED')` otherwise. */
-  readonly assertOwner: (requester: Requester) => void;
-  /** Optional clock override (ms). */
-  readonly clock?: (() => number) | undefined;
-  /** Optional UUID generator override. */
-  readonly newId?: (() => string) | undefined;
+export interface AgentStoreDeps extends CustomizationStoreDeps {
   /** Optional local Git mirror committing `.agent.md` changes to `software-factory/agents`. */
   readonly git?: AgentGitMirror | undefined;
-  /** Optional audit sink recording metadata-only rows into `management_audit`. */
-  readonly audit?: CustomizationAuditSink | undefined;
 }
 
 const sortKeyExpr = `(CASE a.origin WHEN 'builtin' THEN '0' ELSE '1' END || '-' ||
@@ -157,7 +144,7 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
     `SELECT version, agent_md, git_branch, git_path, git_commit_sha
      FROM agent_versions WHERE agent_id = ? AND version = ?`,
   );
-  const insertAgent = db.prepare<[string, string, Origin, string | null, number]>(
+  const insertAgent = db.prepare<[string, string, CustomizationOrigin, string | null, number]>(
     'INSERT INTO agents (id, name, origin, source_agent, created_at) VALUES (?, ?, ?, ?, ?)',
   );
   const insertVersion = db.prepare<
@@ -172,7 +159,7 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
       string,
       string,
       number,
-      Author,
+      CustomizationAuthor,
       string | null,
       string | null,
       string,
@@ -221,7 +208,7 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
     version: number,
     parsed: ParsedAgent,
     agentMd: string,
-    provenance: Provenance,
+    provenance: AgentProvenance,
   ): void {
     insertVersion.run(
       id,

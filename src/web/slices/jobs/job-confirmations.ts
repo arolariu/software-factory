@@ -1,11 +1,12 @@
 import { SvelteMap } from 'svelte/reactivity';
-import type { CreateJobRequest } from '../../../shared/slices/jobs/schemas.js';
+import type { CreateJobRequest, JobDto, JobExecutionDto, JobRepositoryStatusDto } from '../../../shared/slices/jobs/schemas.js';
+import type { JobRunDraft } from '../../../shared/slices/jobs/yaml-schema.js';
 import type { ShellPorts } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { JobsApiError, runCreateJobAction, runSyncJobsAction, runTriggerJobAction, type CreateJobInput } from './api.js';
 import {
   contractsEqual, hasRunningExecution, isRepoReadyForJobs, jobKey, jobRevisionKey, jobTargetKey, outputPolicyHints, outputPolicyLabels,
-  runtimeLabels, type JobDraftStore, type JobExecution, type JobRepositoryStatus, type JobTemplate, type ScheduledJob, type StagedDraft,
+  runtimeLabels, type JobDraftStore, type JobTemplate,
 } from './model.js';
 
 export const REVIEW_JOB = 'The job, selection or access changed. Sync and review the saved job again.';
@@ -35,17 +36,17 @@ function createRequests(store: JobDraftStore) {
   return requests;
 }
 
-function verifiedRepo(repo: JobRepositoryStatus) {
+function verifiedRepo(repo: JobRepositoryStatusDto) {
   return isRepoReadyForJobs(repo) && !repo.syncErrorCode && !!repo.syncedHeadSha &&
     repo.syncedHeadSha === repo.artifactBranch?.lastFactoryCommitSha && repo.syncedHeadSha === repo.artifactBranch.observedHeadSha;
 }
 
-function savedCreation(repo: JobRepositoryStatus, request: CreateJobRequest, jobs: readonly ScheduledJob[]) {
+function savedCreation(repo: JobRepositoryStatusDto, request: CreateJobRequest, jobs: readonly JobDto[]) {
   return jobs.find((job) => job.connectionId === repo.connectionId && job.repositoryId === repo.repositoryId &&
     job.targetRepo === repo.name && job.name === request.name);
 }
 
-function confirmsCreation(job: ScheduledJob, repo: JobRepositoryStatus, request: CreateJobRequest) {
+function confirmsCreation(job: JobDto, repo: JobRepositoryStatusDto, request: CreateJobRequest) {
   const first = job?.versions?.[0];
   return first?.version === 1 && first.instructions === request.instructions && !!job.id &&
     job.connectionId === repo.connectionId && job.repositoryId === repo.repositoryId && job.targetRepo === repo.name &&
@@ -54,7 +55,7 @@ function confirmsCreation(job: ScheduledJob, repo: JobRepositoryStatus, request:
     !job.contract.skills.length && !job.contract.mcpServers.length && Array.isArray(job.executions);
 }
 
-export function pendingJobCreates(drafts: ShellPorts['drafts'], repositories: readonly JobRepositoryStatus[], jobs: readonly ScheduledJob[]) {
+export function pendingJobCreates(drafts: ShellPorts['drafts'], repositories: readonly JobRepositoryStatusDto[], jobs: readonly JobDto[]) {
   return repositories.flatMap((repo) => {
     const requests = createHolds.get(drafts.forConnection(repo.connectionId));
     const key = jobTargetKey(repo), hold = requests?.get(key);
@@ -75,7 +76,7 @@ export type JobCreateAction =
 
 export async function submitJobCreate(
   shell: ShellPorts, signal: AbortSignal, action: JobCreateAction,
-  current: () => { repo: JobRepositoryStatus | undefined; jobs: readonly ScheduledJob[] }, dispatch: () => void,
+  current: () => { repo: JobRepositoryStatusDto | undefined; jobs: readonly JobDto[] }, dispatch: () => void,
 ) {
   const { repo } = current(), { retry } = action;
   if (!repo) return;
@@ -118,7 +119,7 @@ export async function submitJobCreate(
   }
 }
 
-export function discardJobPrompt(job: ScheduledJob, run: JobExecution, draft: StagedDraft): ConfirmRequest {
+export function discardJobPrompt(job: JobDto, run: JobExecutionDto, draft: JobRunDraft): ConfirmRequest {
   return {
     title: 'Discard this staged draft?',
     message: `Discard “${draft.title}” in ${job.targetRepo}, ${job.name} execution #${run.number}?`,
@@ -127,7 +128,7 @@ export function discardJobPrompt(job: ScheduledJob, run: JobExecution, draft: St
   };
 }
 
-export function savedJobForReview(job: ScheduledJob | null, repo: JobRepositoryStatus | null): ScheduledJob | null {
+export function savedJobForReview(job: JobDto | null, repo: JobRepositoryStatusDto | null): JobDto | null {
   if (!job || !repo || !verifiedRepo(repo) ||
       job.connectionId !== repo.connectionId || job.repositoryId !== repo.repositoryId || job.targetRepo !== repo.name) return null;
   return job;
@@ -179,7 +180,7 @@ export async function syncJobsForReview(drafts: ShellPorts['drafts'], signal: Ab
   };
 }
 
-export function savedJobPrompt(job: ScheduledJob): ConfirmRequest {
+export function savedJobPrompt(job: JobDto): ConfirmRequest {
   const { targetBranch, runtime, outputPolicy } = job.contract;
   return {
     title: 'Run the saved job?',
@@ -192,7 +193,7 @@ export function savedJobPrompt(job: ScheduledJob): ConfirmRequest {
 }
 
 /** A poll can observe a new definition or even finish this execution before the POST returns. */
-export function includeJobRun(jobs: readonly ScheduledJob[], job: ScheduledJob, execution: JobExecution): ScheduledJob[] {
+export function includeJobRun(jobs: readonly JobDto[], job: JobDto, execution: JobExecutionDto): JobDto[] {
   return jobs.map((latest) => {
     if (jobKey(latest) !== jobKey(job) || latest.repositoryId !== job.repositoryId ||
         latest.executions.some((run) => run.runKey === execution.runKey)) return latest;
@@ -201,7 +202,7 @@ export function includeJobRun(jobs: readonly ScheduledJob[], job: ScheduledJob, 
 }
 
 export async function reviewJobRun(
-  shell: ShellPorts, current: () => ScheduledJob | null, job: ScheduledJob, needsReview: boolean, signal: AbortSignal,
+  shell: ShellPorts, current: () => JobDto | null, job: JobDto, needsReview: boolean, signal: AbortSignal,
 ) {
   const { drafts, accessVersion } = shell;
   const store = drafts.forConnection(job.connectionId);

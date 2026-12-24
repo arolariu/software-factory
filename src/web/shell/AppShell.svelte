@@ -2,6 +2,7 @@
   import { onMount, untrack, type Snippet } from 'svelte';
   import type { BuildDto } from '../../shared/core/schemas.js';
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
+  import type { ConnectionItemDto } from '../../shared/slices/repositories/schemas.js';
   import { formatCreditsCompact, isRunTerminal, stageLabel } from '../slices/runs/control-room-client.js';
   import {
     SCOPE_STORAGE_KEY,
@@ -31,7 +32,7 @@
   import { buildCommands, type Command } from './routing/commands.js';
   import { createNavigation, restoreScroll, type PortalRouter } from './routing/navigation.svelte.js';
   import { railEntries, railHref, settingsSection, type RailId } from './routing/routes.js';
-  import { canonicalUrl, requestedScope, resolveScope, sameConnectionBinding, type Connection } from './routing/scope.js';
+  import { canonicalUrl, requestedScope, resolveScope, sameConnectionBinding } from './routing/scope.js';
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
   import { icons } from './ui/icons.js';
@@ -95,7 +96,7 @@
     workspaceVersion++;
   }
 
-  function retireLostConnections(next: readonly Connection[]) {
+  function retireLostConnections(next: readonly ConnectionItemDto[]) {
     const lost = connections?.filter((previous) => previous.access === 'checked' &&
       !next.some((item) => sameConnectionBinding(item, previous) && item.access === 'checked'));
     if (!lost?.length) return;
@@ -121,7 +122,7 @@
   let Shortcuts = $state<typeof import('./feedback/ShortcutsDialog.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
-  type AccessEntry = { target: Connection | undefined; state: AccessProgress['state'] };
+  type AccessEntry = { target: ConnectionItemDto | undefined; state: AccessProgress['state'] };
   let accessBatch = $state<AccessEntry[]>([]);
   let accessExpired = $state(false);
   const accessProgress = $derived(accessBatch.flatMap(({ target, state }) => target ? [{ id: target.id, state }] : []));
@@ -335,7 +336,7 @@
     refreshSession: loadSession,
   });
 
-  function applyConnections(atStart: ConnectionSnapshot | null, returned: readonly Connection[], refreshSummary = false) {
+  function applyConnections(atStart: ConnectionSnapshot | null, returned: readonly ConnectionItemDto[], refreshSummary = false) {
     const next = reconcileConnections(atStart, connectionSnapshot, returned);
     retireLostConnections(next.items);
     for (const item of accessBatch) {

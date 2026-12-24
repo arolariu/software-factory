@@ -5,11 +5,12 @@ import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { MAX_SKILL_BODY_BYTES } from './constants.js';
-import { builtInSkills, createSkillsModule, type SkillGenerator } from './module.js';
+import { builtInSkills, createSkillsModule } from './module.js';
 import { registerSkillRoutes } from './routes.js';
 
 const ORIGIN = 'http://localhost:3000';
@@ -49,7 +50,7 @@ describe('registerSkillRoutes', () => {
       skills,
       guards,
       assertOwner,
-      generate: generate as SkillGenerator,
+      generate: generate as MarkdownGenerator,
     });
   });
 

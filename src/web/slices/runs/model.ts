@@ -1,3 +1,5 @@
+import { RUN_SESSION_ROLES } from '../../../shared/slices/runs/constants.js';
+import type { PendingItemDto, RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import { MAX_PIECE_REVIEW_ROUNDS, RUN_DETAIL_TABS } from './constants.js';
 import { pullStatus } from './labels.js';
 import type { ConflictRetryPending } from './detail-actions.js';
@@ -5,8 +7,6 @@ import {
   conflictStageLabel,
   formatCreditsCompact,
   isRunTerminal,
-  type PendingItem,
-  type RunDetail,
 } from './control-room-client.js';
 import type {
   GroupedCheck,
@@ -61,7 +61,7 @@ export class RunDraft {
     this.fields = fields;
   }
 
-  discardResolvedReplies(pending: readonly PendingItem[]) {
+  discardResolvedReplies(pending: readonly PendingItemDto[]) {
     const { pieces, reviews } = this.fields;
     for (const id of Object.keys(pieces)) {
       if (!pending.some((item) => item.type === 'retry_piece' && item.pieceId === id)) delete pieces[id];
@@ -99,7 +99,7 @@ export function runHashDestination(hash: string): TabId | undefined {
   return runTabs.find((tab) => tab === destination);
 }
 
-const PENDING_COPIES: Partial<Record<PendingItem['type'], string>> = {
+const PENDING_COPIES: Partial<Record<PendingItemDto['type'], string>> = {
   merge_ready: 'Check the current revision on GitHub or refresh the run before merging.',
   question:
     'Copilot is waiting for your reply on GitHub. Answer it there and Software Factory will continue automatically.',
@@ -160,7 +160,7 @@ export function pullDiffStats(pull: LivePull): string | null {
 }
 
 /** Returns the head SHA verified by `livePull` for head-bound merge confirmation, or `''` when unloaded. */
-export function mergeHeadSha(detail: RunDetail, livePull: LivePull | null): string {
+export function mergeHeadSha(detail: RunDetailDto, livePull: LivePull | null): string {
   if (detail.localGit && (!livePull?.filesComplete || livePull.state !== 'open' || livePull.merged ||
     !livePull.mergeable || !livePull.baseSha ||
     livePull.baseRef !== detail.localGit.targetRef || detail.localGit.checkpointPending ||
@@ -169,7 +169,7 @@ export function mergeHeadSha(detail: RunDetail, livePull: LivePull | null): stri
   return livePull?.headSha ?? '';
 }
 
-export function runMergeLabel(detail: RunDetail, pull: LivePull | null): string {
+export function runMergeLabel(detail: RunDetailDto, pull: LivePull | null): string {
   if (!pull) {
     const recorded = pullStatus(detail.run.state, detail.attention?.code ?? null);
     if (recorded === 'Merged' || recorded === 'Closed') return recorded;
@@ -194,13 +194,13 @@ const CHECK_LABELS: Record<string, string> = {
   passed: 'Passed',
 };
 
-/** Resolves explanatory copy for a `PendingItem`. */
-export function pendingCopy(item: PendingItem, attentionNote: string | null): string {
+/** Resolves explanatory copy for a `PendingItemDto`. */
+export function pendingCopy(item: PendingItemDto, attentionNote: string | null): string {
   return PENDING_COPIES[item.type] ?? attentionNote ?? item.detail;
 }
 
 /** Normalizes `detail.revisions` (falling back to `[detail.plan]` when `revisions` is omitted). */
-export function revisionsOf(detail: RunDetail): readonly Revision[] {
+export function revisionsOf(detail: RunDetailDto): readonly Revision[] {
   if (detail.revisions) return detail.revisions;
   return detail.plan ? [{ ...detail.plan, decidedAt: null, createdAt: detail.run.updatedAt }] : [];
 }
@@ -272,9 +272,9 @@ function pieceInProgress(piece: Piece) {
 
 /** Builds the 6-stage `Station[]` progress strip for `RunDetailPage`. */
 export function buildStations(
-  detail: RunDetail,
+  detail: RunDetailDto,
   revisions: readonly Revision[],
-  pending: readonly PendingItem[],
+  pending: readonly PendingItemDto[],
   livePull: LivePull | null = null,
 ): Station[] {
   const { run, pieces, plan, pull } = detail;
@@ -414,9 +414,9 @@ export function buildStations(
   ];
 }
 
-function dedupeTaskSessions(sessions: RunDetail['sessions']): RunDetail['sessions'] {
-  const latestByTask = new Map<string, RunDetail['sessions'][number]>();
-  const untasked: RunDetail['sessions'] = [];
+function dedupeTaskSessions(sessions: RunDetailDto['sessions']): RunDetailDto['sessions'] {
+  const latestByTask = new Map<string, RunDetailDto['sessions'][number]>();
+  const untasked: RunDetailDto['sessions'] = [];
   for (const session of sessions) {
     const taskId = session.sessionId ?? null;
     if (!taskId) {
@@ -433,11 +433,10 @@ function dedupeTaskSessions(sessions: RunDetail['sessions']): RunDetail['session
 
 /** Aggregates AI credit and premium request totals by session role for `RunOverview`. */
 export function roleCostBreakdown(
-  sessions: RunDetail['sessions'],
-  costs?: RunDetail['costs'],
-  totals?: RunDetail['costTotals'],
+  sessions: RunDetailDto['sessions'],
+  costs?: RunDetailDto['costs'],
+  totals?: RunDetailDto['costTotals'],
 ) {
-  const roles = ['planner', 'implementer', 'reviewer', 'resolver'] as const;
   const deduped =
     costs === undefined
       ? dedupeTaskSessions(sessions).map((session) => ({
@@ -447,7 +446,7 @@ export function roleCostBreakdown(
           premiumRequests: session.usage?.premiumRequests ?? null,
         }))
       : costs;
-  const rows = roles.map((role) => {
+  const rows = RUN_SESSION_ROLES.map((role) => {
     const matching = sessions.filter((s) => s.role === role);
     const counted = deduped.filter((s) => s.role === role);
     let credits: number | null = null;
@@ -474,7 +473,7 @@ export function roleCostBreakdown(
 }
 
 /** Projects per-session cost table rows for `RunCostTab`. */
-export function costTableRows(sessions: RunDetail['sessions'], costs?: RunDetail['costs']) {
+export function costTableRows(sessions: RunDetailDto['sessions'], costs?: RunDetailDto['costs']) {
   return sessions.flatMap((session) => {
     if (costs === undefined) {
       return [
@@ -519,9 +518,9 @@ export function pieceChecksText(piece: Piece): { text: string; failed: boolean }
 
 /** Formats measured AI credits attributed to `pieceId`. */
 export function pieceCreditsText(
-  sessions: RunDetail['sessions'],
+  sessions: RunDetailDto['sessions'],
   pieceId: string,
-  costs?: RunDetail['costs'],
+  costs?: RunDetailDto['costs'],
 ): string {
   const matching = (
     costs === undefined
@@ -562,7 +561,7 @@ export function revisionDiff(prev: Revision, next: Revision) {
 }
 
 /** Summarizes current active piece progress for `RunOverview`. */
-export function activePieceProgress(pieces: readonly Piece[], state: RunDetail['run']['state']) {
+export function activePieceProgress(pieces: readonly Piece[], state: RunDetailDto['run']['state']) {
   if (pieces.length === 0) return { active: false, label: '—', round: '—' };
   const current = !isRunTerminal(state) && pieces.find(pieceInProgress);
   if (current) {
@@ -582,7 +581,7 @@ export function activePieceProgress(pieces: readonly Piece[], state: RunDetail['
 }
 
 /** Sorts sessions for `RunDetailPage` (`waiting_for_user` first, then active, then most recently observed). */
-export function sortSessionsForRun(sessions: RunDetail['sessions']): RunDetail['sessions'] {
+export function sortSessionsForRun(sessions: RunDetailDto['sessions']): RunDetailDto['sessions'] {
   const rank = (state: string | null) =>
     state === 'waiting_for_user' ? 0 : state === 'in_progress' || state === 'queued' ? 1 : 2;
   return sessions.toSorted(

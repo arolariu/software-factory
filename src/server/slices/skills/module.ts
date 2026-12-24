@@ -1,8 +1,9 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import type { MarkdownGenerator, MarkdownGeneratorOptions } from '../../core/copilot/generation.js';
 import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { builtInSkills, type BuiltInSkill } from './builtins.js';
-import { createSkillGenerator, type SkillGenerator, type SkillGeneratorOptions } from './generation.js';
+import { createSkillGenerator } from './generation.js';
 import { createSkillStore, type SkillStore } from './store.js';
 
 export {
@@ -20,27 +21,19 @@ export {
   skillLimits,
   skillNamePattern,
   type ParsedSkill,
-  type SkillFileInput,
-  type SkillFrontmatter,
-  type StoredFile,
 } from './format.js';
 export {
   buildSkillGenerationPrompt,
   createSkillGenerator,
   stripSkillMarkdownFence,
-  type CopilotSkillGenerationEvent,
-  type SkillGenerationClient,
-  type SkillGenerator,
-  type SkillGeneratorOptions,
 } from './generation.js';
 export {
   createSkillStore,
   type SkillStore,
-  type SkillStoreDeps,
 } from './store.js';
 
 /** Configuration dependencies for {@link createSkillsModule}. */
-export interface SkillsModuleOptions {
+interface SkillsModuleOptions {
   /** Open SQLite database backing `skills`, `skill_versions`, and `skill_files`. */
   readonly db: SQLite.Database;
   /** Owner authorization check invoked before reads and writes. */
@@ -56,13 +49,13 @@ export interface SkillsModuleOptions {
   /** Optional audit sink recording metadata-only rows into `management_audit`. */
   readonly audit?: CustomizationAuditSink | undefined;
   /** Optional Copilot token resolver enabling AI `SKILL.md` proposal generation. */
-  readonly generation?: SkillGeneratorOptions | undefined;
+  readonly generation?: MarkdownGeneratorOptions | undefined;
 }
 
 /** Public cross-slice domain module surface produced by {@link createSkillsModule}. */
-export interface SkillsModule {
+interface SkillsModule {
   readonly skills: SkillStore;
-  readonly generate: SkillGenerator | undefined;
+  readonly generate: MarkdownGenerator | undefined;
 }
 
 /** Constructs the `skills` domain module, optionally seeding bundled skills and wiring AI generation. */

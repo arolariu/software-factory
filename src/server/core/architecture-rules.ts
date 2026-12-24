@@ -38,7 +38,7 @@ const STATIC_FROM_CLAUSE_PATTERN =
 const DIRECT_IMPORT_PATTERN = /(?:^|[^.$\w])import\s*(?:\(\s*__STR_(\d+)__\s*\)|__STR_(\d+)__)/g;
 
 /** Machine-readable rule identifiers emitted by {@link scanArchitectureViolations}. */
-export type ArchitectureRuleId =
+type ArchitectureRuleId =
   | 'missing-scoped-dir'
   | 'max-file-lines'
   | 'no-barrel-index'
@@ -47,7 +47,7 @@ export type ArchitectureRuleId =
   | 'no-cross-slice-internal-import';
 
 /** Single architectural invariant violation discovered while scanning source files. */
-export interface ArchitectureViolation {
+interface ArchitectureViolation {
   /** Machine-readable identifier of the violated rule. */
   readonly rule: ArchitectureRuleId;
   /** POSIX-normalized path of the offending file or missing directory relative to `rootDir`. */
@@ -61,7 +61,7 @@ export interface ArchitectureViolation {
 }
 
 /** Configuration options for {@link scanArchitectureViolations}. */
-export interface ScanArchitectureOptions {
+interface ScanArchitectureOptions {
   /** Root directory to inspect (either the repository root containing `src/` or `src/` itself). */
   readonly rootDir: string;
   /** Optional directory subset (relative to `rootDir`) enforced during incremental migration waves. */

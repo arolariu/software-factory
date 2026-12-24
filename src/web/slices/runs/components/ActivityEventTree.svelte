@@ -1,15 +1,12 @@
 <script lang="ts">
-  import type { RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
+  import type { RunActivityEventDto, RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import When from '../../../shell/ui/When.svelte';
   import HighlightText from '../../../shell/ui/HighlightText.svelte';
   import { formatActivityNodeMeta } from '../activity-model.js';
   import { ACTIVITY_CATEGORY_TAGS, ACTIVITY_LEVEL_TAGS } from '../constants.js';
-  import type { RunDetail } from '../control-room-client.js';
   import { passKindText } from '../labels.js';
   import type { FoldedActivityNode } from '../types.js';
   import ActivityPayloadInspector from './ActivityPayloadInspector.svelte';
-
-  type ActivityEvent = RunActivityEventDto;
 
   const {
     viewMode,
@@ -22,11 +19,11 @@
   }: {
     viewMode: 'timeline' | 'raw';
     timelineRoots: readonly FoldedActivityNode[];
-    chronologicalEvents: readonly ActivityEvent[];
-    sessions: RunDetail['sessions'];
+    chronologicalEvents: readonly RunActivityEventDto[];
+    sessions: RunDetailDto['sessions'];
     activeSessionFilter: string | null;
     query: string;
-    contextSeq: number | null; surrounding: readonly ActivityEvent[]; onContext: (seq: number) => void;
+    contextSeq: number | null; surrounding: readonly RunActivityEventDto[]; onContext: (seq: number) => void;
   } = $props();
 
   let expandedDetails = $state<Record<string, boolean>>({});

@@ -50,7 +50,7 @@ import {
 } from './otlp-builders.js';
 
 /** Service resource metadata attached when forwarding browser telemetry to OTLP collectors. */
-export interface BrowserOtlpServiceConfig {
+interface BrowserOtlpServiceConfig {
   serviceName: string;
   serviceVersion: string;
   deploymentEnvironment: string;
@@ -58,7 +58,7 @@ export interface BrowserOtlpServiceConfig {
 }
 
 /** Optional OTLP trace, metric, and log exporters receiving sanitized browser telemetry. */
-export interface BrowserOtlpExporters {
+interface BrowserOtlpExporters {
   trace?: SpanExporter | undefined;
   metric?: PushMetricExporter | undefined;
   log?: LogRecordExporter | undefined;
@@ -97,7 +97,7 @@ type AggregatedBrowserSeries =
     };
 
 /** Bounded cumulative metric series aggregator for forwarding browser delta metrics to OTLP. */
-export interface BrowserMetricAggregator {
+interface BrowserMetricAggregator {
   ingest(records: readonly BrowserMetricIngestRecord[]): MetricData[];
   size(): number;
 }

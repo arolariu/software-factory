@@ -14,6 +14,7 @@ import {
   ARTIFACT_MANIFEST_PATH,
   branchMetadataSchemaPaths,
 } from '../../../../shared/slices/artifacts/manifest.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
 import type { FactoryInstanceStore } from '../../settings/module.js';
@@ -36,7 +37,6 @@ import type {
 } from '../github/types.js';
 import type {
   ArtifactBranchStore,
-  ArtifactRepositoryAccess,
   MetadataOutboxItem,
   MetadataStore,
   WorkItemMetadataRecord,
@@ -55,7 +55,7 @@ function serializeJsonBytes(value: unknown): Buffer {
 }
 
 /** Outbox flusher and ready-branch poller for `MetadataSyncService`. */
-export interface MetadataOutboxWorker {
+interface MetadataOutboxWorker {
   flushDueOutbox(signal?: AbortSignal): Promise<void>;
   pollBranches(signal?: AbortSignal): Promise<void>;
 }
@@ -71,10 +71,10 @@ export function createMetadataOutboxWorker(deps: {
   instance: FactoryInstanceStore;
   hydrator: MetadataHydrator;
   listReadyBranches(): Array<{ connection_id: string; user_id: string }>;
-  resolveConnection(connectionId: string, requester: Requester): ArtifactRepositoryAccess | undefined;
+  resolveConnection(connectionId: string, requester: Requester): RepositoryAccess | undefined;
   resolveOwnerAlias(requester: Requester): Promise<{ ownerAlias: string }>;
   listWorkItemRuns?: ((connectionId: string, workItemKey: string) => WorkItemBranchMetadata['runs']) | undefined;
-  runSerializer?: ((connection: ArtifactRepositoryAccess, userId: string, runId: string) => RunBranchSnapshot | null) | undefined;
+  runSerializer?: ((connection: RepositoryAccess, userId: string, runId: string) => RunBranchSnapshot | null) | undefined;
   onRunSnapshotSynced?: ((runId: string, blobSha: string, syncedVersion?: number) => void) | undefined;
   isRunPublished?: ((runId: string) => boolean) | undefined;
   localCheckpointWriter?: LocalCheckpointWriter | undefined;
@@ -134,7 +134,7 @@ export function createMetadataOutboxWorker(deps: {
   }
 
   function serializeWorkItem(
-    connection: ArtifactRepositoryAccess,
+    connection: RepositoryAccess,
     ownerAlias: string,
     record: WorkItemMetadataRecord,
   ): Buffer | null {

@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { RUN_ACTIVITY_CATEGORIES, type ActivityCategory } from '../../../../shared/slices/runs/constants.js';
 import {
   SDK_EVENT_CLASSIFICATIONS,
   createSdkEventNormalizer,
   type RawSdkEvent,
 } from './normalize.js';
 import { MAX_ACTIVITY_PAYLOAD_JSON_CHARS, MAX_CONSOLE_INLINE_CHARS } from '../../../core/security/activity-redact.js';
-import { ACTIVITY_CATEGORIES, type ActivityCategory } from './types.js';
 
 function readAllSdkEventTypes(): string[] {
   const dtsPath = resolve(
@@ -65,7 +65,7 @@ describe('SDK_EVENT_CLASSIFICATIONS exhaustiveness (@github/copilot-sdk@1.0.34)'
     const classifiedKeys = Object.keys(SDK_EVENT_CLASSIFICATIONS);
     expect(classifiedKeys).toHaveLength(158);
 
-    const validCategories = new Set<string>(ACTIVITY_CATEGORIES);
+    const validCategories = new Set<string>(RUN_ACTIVITY_CATEGORIES);
     const missing: string[] = [];
     const fellBackToOther: string[] = [];
 

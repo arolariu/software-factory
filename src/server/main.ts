@@ -10,7 +10,8 @@ import { accessSync, constants, copyFileSync, mkdirSync, readFileSync, statSync 
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
-import { buildApp, type BuildAppOptions, type BuildMetadata } from './core/app.js';
+import type { BuildDto } from '../shared/core/schemas.js';
+import { buildApp, type BuildAppOptions } from './core/app.js';
 import {
   CLI_STOP_DEADLINE_MS,
   DEFAULT_GITHUB_CLIENT_ID,
@@ -63,7 +64,7 @@ interface StartupOptions {
 }
 
 /** Optional telemetry and stdio stream overrides supplied to {@link runCli}. */
-export interface CliRuntimeOptions {
+interface CliRuntimeOptions {
   telemetry?: BackendTelemetry;
   stdout?: TelemetryStdoutStream;
   stderr?: Pick<NodeJS.WriteStream, 'write'>;
@@ -121,7 +122,7 @@ function readAssets(artifactDir: string) {
     if (!statSync(join(artifactDir, 'web', 'index.html')).isFile() || !statSync(join(artifactDir, 'web', 'assets')).isDirectory()) {
       throw new Error('Invalid compiled asset path.');
     }
-    return JSON.parse(readFileSync(join(artifactDir, 'build.json'), 'utf8')) as BuildMetadata;
+    return JSON.parse(readFileSync(join(artifactDir, 'build.json'), 'utf8')) as BuildDto;
   } catch {
     throw new StartupAssetsError('The compiled portal assets or build metadata are missing or invalid.');
   }

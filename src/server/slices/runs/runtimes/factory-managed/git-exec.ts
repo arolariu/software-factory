@@ -38,7 +38,7 @@ export class GitExecError extends Error {
   }
 }
 
-export interface GitErrorClassification {
+interface GitErrorClassification {
   scope: 'local' | 'remote';
   lockedPaths: string[];
 }

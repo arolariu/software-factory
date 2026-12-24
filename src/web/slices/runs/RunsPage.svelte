@@ -1,11 +1,11 @@
 <script module lang="ts">
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
-  import type { RunStage } from './control-room-client.js';
+  import type { ControlRoomRunDto, RunsOverviewDto, RunStageDto } from '../../../shared/slices/runs/schemas.js';
 
   type SortKey = 'progress' | 'updated' | 'credits' | 'newest' | 'waiting';
   const useRunQueue = defineQueue<{
-    stageFilter: RunStage | null;
+    stageFilter: RunStageDto | null;
     needsOnly: boolean;
     failedChecksOnly: boolean;
     mirroredOnly: boolean;
@@ -61,12 +61,10 @@
     scopeOverview,
     stageOccupancy,
     stageLabel,
-    type ControlRoomRun,
-    type RunsOverview,
   } from './control-room-client.js';
   import { createPageLoader, type PageSource } from './page-loader.svelte.js';
 
-  const { read }: { read: PageSource<RunsOverview> } = $props();
+  const { read }: { read: PageSource<RunsOverviewDto> } = $props();
   const shell = useShell();
   const uid = $props.id();
 
@@ -84,7 +82,7 @@
     selected: [...selectedIds],
   }));
   let elsewhere = $state.raw(saved?.elsewhere ?? null);
-  let stageFilter = $state<RunStage | null>(saved ? saved.stageFilter : activeStages.find((stage) => stage.id === initial.get('stage'))?.id ?? null);
+  let stageFilter = $state<RunStageDto | null>(saved ? saved.stageFilter : activeStages.find((stage) => stage.id === initial.get('stage'))?.id ?? null);
   let needsOnly = $state(saved?.needsOnly ?? initial.get('needs') === '1');
   let failedChecksOnly = $state(saved?.failedChecksOnly ?? initial.get('checks') === 'failed');
   let mirroredOnly = $state(saved?.mirroredOnly ?? initial.get('mirrored') === '1');
@@ -111,7 +109,7 @@
   let results = $state.raw<StopResult[]>([]);
   const outcomes = { accepted: 'Accepted', refused: 'Refused', unconfirmed: 'Unconfirmed', not_sent: 'Not sent' };
   const uncertain = new SvelteSet<string>();
-  let recheckAfter = $state.raw<RunsOverview | null>(null);
+  let recheckAfter = $state.raw<RunsOverviewDto | null>(null);
   let anchor: string | undefined;
   function viewLink() {
     const url = new URL('/runs', location.origin);
@@ -127,7 +125,7 @@
     return url.href;
   }
 
-  const loader = createPageLoader<RunsOverview>(
+  const loader = createPageLoader<RunsOverviewDto>(
     { key: 'factory:runs', source: () => read },
     'Runs could not be loaded. Try again.',
     { watchScope: 'retain', pollMs: RUNS_PAGE_POLL_MS },
@@ -190,7 +188,7 @@
     stageFilter !== null || needsOnly || failedChecksOnly || maxRoundsOnly || mirroredOnly || query.trim().length > 0,
   );
 
-  function filterAndSort(runs: readonly ControlRoomRun[]): ControlRoomRun[] {
+  function filterAndSort(runs: readonly ControlRoomRunDto[]): ControlRoomRunDto[] {
     const q = query.trim().toLowerCase();
     const list = runs.filter((run) => {
       if (stageFilter !== null && run.stage !== stageFilter) return false;
@@ -216,12 +214,12 @@
     });
   }
 
-  function partitionRuns(runs: readonly ControlRoomRun[]) {
-    const needs: ControlRoomRun[] = [];
-    const ready: ControlRoomRun[] = [];
-    const working: ControlRoomRun[] = [];
-    const waiting: ControlRoomRun[] = [];
-    const finished: ControlRoomRun[] = [];
+  function partitionRuns(runs: readonly ControlRoomRunDto[]) {
+    const needs: ControlRoomRunDto[] = [];
+    const ready: ControlRoomRunDto[] = [];
+    const working: ControlRoomRunDto[] = [];
+    const waiting: ControlRoomRunDto[] = [];
+    const finished: ControlRoomRunDto[] = [];
     for (const run of runs) {
       if (isRunTerminal(run.state)) finished.push(run);
       else if (run.pendingItems.length > 0) needs.push(run);
@@ -259,12 +257,12 @@
     query = '';
   }
 
-  function selectable(run: ControlRoomRun) {
+  function selectable(run: ControlRoomRunDto) {
     const current = eligible.get(run.runId);
     return !!current && !uncertain.has(run.runId) && run.state !== 'stopping' && (!buffered.hasBufferedUpdate || sameTargets([run], [current]));
   }
 
-  function toggleSelect(runId: string, visible: readonly ControlRoomRun[], range = false) {
+  function toggleSelect(runId: string, visible: readonly ControlRoomRunDto[], range = false) {
     if (stopping || review) return;
     const ids = visible.filter(selectable).map((run) => run.runId);
     const end = ids.indexOf(runId);
@@ -322,7 +320,7 @@
     if (checkbox && !checkbox.disabled) { event.preventDefault(); checkbox.click(); }
   }
 
-  function checksSummary(run: ControlRoomRun): { text: string; failed: boolean } {
+  function checksSummary(run: ControlRoomRunDto): { text: string; failed: boolean } {
     const counts = run.pieces.map((p) => p.checkCounts).filter((c) => c !== null);
     if (counts.length === 0) {
       return { text: run.hasFailedChecks ? 'Failed' : '—', failed: run.hasFailedChecks };
@@ -332,12 +330,12 @@
     return { text: `${passed}/${total}`, failed: run.hasFailedChecks };
   }
 
-  function settledConflict(run: ControlRoomRun): string | null {
+  function settledConflict(run: ControlRoomRunDto): string | null {
     const outcome = run.conflictStage?.outcome;
     return outcome === 'skipped' || outcome === 'resolved' ? conflictStageLabel(run.conflictStage) : null;
   }
 
-  function statusFor(run: ControlRoomRun) {
+  function statusFor(run: ControlRoomRunDto) {
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
       const conflict = first.type === 'merge_ready' ? settledConflict(run) : null;

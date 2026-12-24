@@ -10,14 +10,12 @@ import type { FactoryInstanceStore } from '../settings/module.js';
 import { validateAttachmentImage } from './attachments/image-validation.js';
 import {
   validateIssueAttachments,
-  type AttachmentPublicationInput,
 } from './attachments/publication.js';
 import {
   createArtifactAttachmentService,
   mediaUrl,
   type ArtifactMediaPort,
   type ArtifactAttachmentService,
-  type ArtifactAttachmentServiceOptions,
 } from './attachments/service.js';
 import { createArtifactBranchStore } from './branch-store.js';
 import {
@@ -48,7 +46,6 @@ import {
   type PutMetadataBatchInput,
   type PutMetadataBatchResult,
   type PutMetadataFile,
-  type RefHeadCheckResult,
   type VerifiedCommitRecord,
 } from './github/service.js';
 import { createMetadataStore } from './metadata-store.js';
@@ -58,7 +55,6 @@ import {
   type HydrateConnectionResult,
   type MetadataSyncOptions,
   type MetadataSyncService,
-  type RecordCreatedWorkItemInput,
 } from './metadata-sync/service.js';
 import type { ArtifactRoutesPort } from './routes.js';
 import {
@@ -73,9 +69,7 @@ import {
   type ArtifactEffectStore,
   type ArtifactEvidence,
   type ArtifactEvidenceKind,
-  type ArtifactRepositoryAccess,
   type ArtifactVisualUploader,
-  type ArtifactVisualUploadInput,
   type AttachmentBatch,
   type AttachmentBatchState,
   type DueOutboxGroup,
@@ -84,7 +78,6 @@ import {
   type MetadataStore,
   type NewArtifactEffect,
   type SyncedBlobRecord,
-  type UpsertWorkItemMetadataInput,
   type WorkItemAttachmentMeta,
   type WorkItemDraftMeta,
   type WorkItemMetadataOrigin,
@@ -107,7 +100,6 @@ export {
   validateAttachmentImage,
   validateIssueAttachments,
   type ArtifactAttachmentService,
-  type ArtifactAttachmentServiceOptions,
   type ArtifactBranchRecord,
   type ArtifactMediaPort,
   type ArtifactBranchStore,
@@ -121,13 +113,10 @@ export {
   type ArtifactGitHubErrorCode,
   type ArtifactGitHubOptions,
   type ArtifactGitHubService,
-  type ArtifactRepositoryAccess,
   type ArtifactTreeEntry,
   type ArtifactVisualUploader,
-  type ArtifactVisualUploadInput,
   type AttachmentBatch,
   type AttachmentBatchState,
-  type AttachmentPublicationInput,
   type CommitArtifactFile,
   type CommitArtifactsInput,
   type DriftDiffOptions,
@@ -149,10 +138,7 @@ export {
   type PutMetadataBatchInput,
   type PutMetadataBatchResult,
   type PutMetadataFile,
-  type RecordCreatedWorkItemInput,
-  type RefHeadCheckResult,
   type SyncedBlobRecord,
-  type UpsertWorkItemMetadataInput,
   type VerifiedCommitRecord,
   type WorkItemAttachmentMeta,
   type WorkItemDraftMeta,
@@ -193,7 +179,7 @@ export function createArtifactVisualUploader(
 }
 
 /** Configuration dependencies required to construct {@link createArtifactsModule}. */
-export interface ArtifactsModuleOptions {
+interface ArtifactsModuleOptions {
   readonly mediaFor?: (owner: Requester, id: string) => ArtifactMediaPort | undefined;
   readonly db: SQLite.Database;
   readonly instance: FactoryInstanceStore;
@@ -217,7 +203,7 @@ export interface ArtifactsModuleOptions {
 }
 
 /** Composed `artifacts` vertical slice module surface. */
-export interface ArtifactsModule {
+interface ArtifactsModule {
   readonly branches: ArtifactBranchStore;
   readonly effects: ArtifactEffectStore;
   readonly metadata: MetadataStore;

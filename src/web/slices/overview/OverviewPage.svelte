@@ -1,16 +1,17 @@
 <script module lang="ts">
-  import type { RunStage, TimeRange } from '../runs/control-room-client.js';
+  import type { ControlRoomRunDto, RunDetailDto, RunsOverviewDto, RunStageDto } from '../../../shared/slices/runs/schemas.js';
+  import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
 
-  const useOverview = defineQueue<{ range: TimeRange; selectedStage: RunStage | null; elsewhere: ElsewhereBookmark }>();
+  const useOverview = defineQueue<{ range: AnalyticsTimeRange; selectedStage: RunStageDto | null; elsewhere: ElsewhereBookmark }>();
 </script>
 
 <script lang="ts">
   import When from '../../shell/ui/When.svelte';
   import {
     activeStages, conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pullStatusChip, type readOverview, runProgressRank, scopeOverview,
-    stageLabel, stageOccupancy, timeRangeLabel, timeRanges, type ControlRoomRun, type RunDetail, type RunsOverview,
+    stageLabel, stageOccupancy, timeRangeLabel, timeRanges,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { readRun } from '../runs/api.js';
@@ -58,9 +59,9 @@
 
   const { saved, remember } = useOverview(() => ({ range, selectedStage, elsewhere }));
   let elsewhere = $state.raw(saved?.elsewhere ?? null);
-  let range = $state<TimeRange>(saved?.range ?? DEFAULT_OVERVIEW_RANGE);
-  let selectedStage = $state<RunStage | null>(saved?.selectedStage ?? null);
-  const loader = createPageLoader<RunsOverview>(
+  let range = $state<AnalyticsTimeRange>(saved?.range ?? DEFAULT_OVERVIEW_RANGE);
+  let selectedStage = $state<RunStageDto | null>(saved?.selectedStage ?? null);
+  const loader = createPageLoader<RunsOverviewDto>(
     { key: 'factory:overview', source: () => {
       const request = read;
       return async (signal) => ({ data: await request(range, shell.scope)(signal) });
@@ -78,7 +79,7 @@
   const next = $derived(projection?.queue[0]);
   const planRun = $derived(next?.item.type === 'plan_approval' ? next.run.runId : null);
   const revision = $derived(next?.run.planRevisions);
-  let plan = $state.raw<RunDetail['plan'] | undefined>();
+  let plan = $state.raw<RunDetailDto['plan'] | undefined>();
   $effect(() => {
     plan = undefined;
     const version = revision;
@@ -99,12 +100,12 @@
     return `${scopeText} · your runs only`;
   });
 
-  function settledConflict(run: ControlRoomRun): string | null {
+  function settledConflict(run: ControlRoomRunDto): string | null {
     const outcome = run.conflictStage?.outcome;
     return outcome === 'skipped' || outcome === 'resolved' ? conflictStageLabel(run.conflictStage) : null;
   }
 
-  function runChip(run: ControlRoomRun) {
+  function runChip(run: ControlRoomRunDto) {
     if (run.pendingItems.length > 0) {
       const first = run.pendingItems[0]!;
       const conflict = first.type === 'merge_ready' ? settledConflict(run) : null;
@@ -129,7 +130,7 @@
   }
 
   function onRangeChange(event: Event) {
-    range = (event.currentTarget as HTMLSelectElement).value as TimeRange;
+    range = (event.currentTarget as HTMLSelectElement).value as AnalyticsTimeRange;
     void loader.load().then(buffered.flush);
   }
 </script>

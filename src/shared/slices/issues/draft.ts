@@ -14,7 +14,7 @@ export function brainstormTurns(agents: number) {
 export type DraftFailureCategory = (typeof DRAFT_FAILURE_CATEGORIES)[number];
 
 /** Whole-draft AI assistance mode (`generate` vs `enhance`). */
-export type DraftMode = (typeof DRAFT_MODES)[number];
+type DraftMode = (typeof DRAFT_MODES)[number];
 
 const draftFailureCategories = new Set<DraftFailureCategory>(DRAFT_FAILURE_CATEGORIES);
 

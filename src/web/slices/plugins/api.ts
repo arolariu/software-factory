@@ -22,7 +22,7 @@ import {
 } from './constants.js';
 
 /** Optional starter parts included when scaffolding a new plugin in the Portal IDE. */
-export interface StarterOptions {
+interface StarterOptions {
   agent: boolean;
   skill: boolean;
   mcp: boolean;

@@ -75,7 +75,7 @@ function messageFor(reply: HttpReply, id: number): Record<string, unknown> {
 }
 
 /** Optional budget and telemetry overrides for {@link listRemoteTools}. */
-export interface ListRemoteToolsOptions {
+interface ListRemoteToolsOptions {
   /** Whole-handshake deadline in milliseconds (defaults to `15_000`, capped by `endpoint.timeoutMs`). */
   readonly deadlineMs?: number | undefined;
   /** Maximum cursor pages read from `tools/list` (defaults to `10`). */

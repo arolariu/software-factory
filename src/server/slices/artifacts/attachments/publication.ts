@@ -11,7 +11,7 @@ import type { ArtifactEffectStore } from '../types.js';
 import { mediaUrl } from './service.js';
 
 /** Input parameters validated by {@link validateIssueAttachments} before publishing a work-item body. */
-export type AttachmentPublicationInput = {
+type AttachmentPublicationInput = {
   store: Pick<ArtifactEffectStore, 'get' | 'isAttachmentBatchPublishable'>;
   requester: Requester;
   connectionId: string;

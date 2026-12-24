@@ -8,7 +8,7 @@ import {
 } from 'd3-sankey';
 import { scaleLinear } from 'd3-scale';
 import { area as d3Area, curveMonotoneX, line as d3Line } from 'd3-shape';
-import type { InsightsDto, InsightsRunsDto, InsightsRunsQueryDto } from '../../../shared/slices/insights/schemas.js';
+import type { InsightsDto, InsightsRunsQueryDto } from '../../../shared/slices/insights/schemas.js';
 import {
   modelProvider,
   type CostBucketId,
@@ -27,16 +27,12 @@ import {
 
 export type { CostBucketId, ModelProvider };
 
-/** Wire DTO for `GET /api/insights`. */
-export type InsightsSummary = InsightsDto;
-/** Single run item DTO inside `GET /api/insights/runs`. */
-export type InsightsRun = InsightsRunsDto['items'][number];
-/** Single timeline bucket DTO inside `InsightsSummary['timeline']`. */
-export type InsightsTimelineBucket = NonNullable<InsightsSummary['timeline']>[number];
-/** Single scatter point DTO inside `InsightsSummary['distribution']`. */
-export type InsightsRunPoint = NonNullable<InsightsSummary['distribution']>['runPoints'][number];
-/** Single highest-cost run DTO inside `InsightsSummary['topRuns']`. */
-export type InsightsTopRun = NonNullable<InsightsSummary['topRuns']>[number];
+/** Single timeline bucket DTO inside `InsightsDto['timeline']`. */
+export type InsightsTimelineBucket = NonNullable<InsightsDto['timeline']>[number];
+/** Single scatter point DTO inside `InsightsDto['distribution']`. */
+export type InsightsRunPoint = NonNullable<InsightsDto['distribution']>['runPoints'][number];
+/** Single highest-cost run DTO inside `InsightsDto['topRuns']`. */
+export type InsightsTopRun = NonNullable<InsightsDto['topRuns']>[number];
 /** Primary visualization metric selector on the Insights page. */
 export type InsightsMetric = 'credits' | 'usd' | 'sessions' | 'runs';
 /** Dimension lens selector on the Contribution panel. */
@@ -56,7 +52,7 @@ export interface InsightsFilter {
 }
 
 type Flow = Pick<
-  InsightsSummary['modelStages'][number],
+  InsightsDto['modelStages'][number],
   'stage' | 'model' | 'credits' | 'sessions' | 'runs' | 'unmeasuredSessions'
 >;
 
@@ -88,12 +84,12 @@ export interface HoverTarget {
 }
 
 type ContributionAggregate =
-  | InsightsSummary['models'][number]
-  | InsightsSummary['stages'][number]
-  | InsightsSummary['costBuckets'][number];
+  | InsightsDto['models'][number]
+  | InsightsDto['stages'][number]
+  | InsightsDto['costBuckets'][number];
 
 /** Normalized row rendered in the Contribution chart/table. */
-export interface ContributionRow {
+interface ContributionRow {
   id: string;
   label: string;
   aggregate: ContributionAggregate;
@@ -113,14 +109,14 @@ export interface ContributionRow {
 }
 
 /** Run measurement completeness breakdown (`fullyMeasured`, `partlyMeasured`, `notMeasured`). */
-export interface MeasurementBreakdown {
+interface MeasurementBreakdown {
   fullyMeasured: number;
   partlyMeasured: number;
   notMeasured: number;
 }
 
 /** Split between attributed model credits and `Unknown` model credits. */
-export interface AttributionSplit {
+interface AttributionSplit {
   knownCredits: number;
   unknownCredits: number;
   knownPercent: number;
@@ -130,13 +126,13 @@ export interface AttributionSplit {
 }
 
 /** Period-over-period delta badge descriptor. */
-export interface DeltaReadout {
+interface DeltaReadout {
   label: string;
   tone: 'up' | 'good' | 'flat';
 }
 
 /** Node datum passed to `d3-sankey` for stage-to-model flow rendering. */
-export interface SankeyNodeData {
+interface SankeyNodeData {
   id: string;
   dim: 'stage' | 'model';
   key: string;
@@ -150,7 +146,7 @@ export interface SankeyNodeData {
 }
 
 /** Link datum passed to `d3-sankey` for stage-to-model ribbons. */
-export interface SankeyLinkData {
+interface SankeyLinkData {
   source: string;
   target: string;
   value: number;
@@ -302,7 +298,7 @@ export function measurementBreakdown(
 }
 
 /** Computes attributed vs `Unknown` model credit shares from `summary`. */
-export function attributionSplit(summary: InsightsSummary): AttributionSplit {
+export function attributionSplit(summary: InsightsDto): AttributionSplit {
   let knownCredits = 0;
   let unknownCredits = 0;
   let hasUnknown = false;
@@ -355,7 +351,7 @@ export function periodDelta(
 }
 
 /** SVG path and point geometry for an inline KPI sparkline. */
-export interface SparklineGeometry {
+interface SparklineGeometry {
   line: string;
   area: string;
   points: Array<{ x: number; y: number; value: number; index: number }>;
@@ -429,7 +425,7 @@ export function hasActiveFilters(filter: InsightsFilter | null): boolean {
 export type FilterDimension = Exclude<keyof InsightsFilter, 'from' | 'to' | 'timeLabel'> | 'time';
 
 /** Builds display chips for all active dimensions in `filter`. */
-export function filterChips(filter: InsightsFilter, summary: InsightsSummary) {
+export function filterChips(filter: InsightsFilter, summary: InsightsDto) {
   const chips: { dimension: FilterDimension; label: string; value: string }[] = [];
   if (filter.timeLabel) chips.push({ dimension: 'time', label: 'Time', value: filter.timeLabel });
   if (filter.provider) {
@@ -465,7 +461,7 @@ export function withoutFilter(filter: InsightsFilter, dimension: FilterDimension
 
 /** Projects `summary` into normalized {@link ContributionRow} entries for `lens`. */
 export function contributionRows(
-  summary: InsightsSummary,
+  summary: InsightsDto,
   lens: ContributionLens,
   excludeUnknown = false,
 ): ContributionRow[] {
@@ -541,7 +537,7 @@ export function contributionRows(
 }
 
 /** Computed Sankey node/link layout returned by {@link buildSankeyLayout}. */
-export interface ComputedSankey {
+interface ComputedSankey {
   nodes: Array<SankeyNode<SankeyNodeData, SankeyLinkData>>;
   links: Array<SankeyLink<SankeyNodeData, SankeyLinkData> & { path: string }>;
   basis: 'credits' | 'sessions' | 'runs';

@@ -1,5 +1,6 @@
 import { context, SpanKind, SpanStatusCode, trace, type Span } from '@opentelemetry/api';
-import type { RunActivityCategoryDto, RunActivityDto, RunActivityEventDto, RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
+import type { ActivityCategory, ActivityLevelName } from '../../../shared/slices/runs/constants.js';
+import type { RunActivityDto, RunActivityEventDto } from '../../../shared/slices/runs/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import {
   BROWSER_TRACER_NAME,
@@ -28,9 +29,9 @@ export const DEFAULT_STABLE_CONNECTION_MS = DEFAULT_STABLE_ACTIVITY_CONNECTION_M
 const NON_RETRYABLE_STATUS_SET = new Set<number>(NON_RETRYABLE_ACTIVITY_POLL_STATUSES);
 
 /** Filter and pagination options for {@link readRunActivity}. */
-export interface ReadRunActivityOptions {
-  minLevel?: RunActivityLevelDto | undefined;
-  categories?: readonly RunActivityCategoryDto[] | undefined;
+interface ReadRunActivityOptions {
+  minLevel?: ActivityLevelName | undefined;
+  categories?: readonly ActivityCategory[] | undefined;
   sessionId?: string | null | undefined;
   pieceId?: string | null | undefined;
   afterSeq?: number | undefined;
@@ -40,15 +41,15 @@ export interface ReadRunActivityOptions {
 }
 
 /** Incremental level-count update frame delivered over SSE for filtered-out events. */
-export interface ActivityLevelCountUpdate {
+interface ActivityLevelCountUpdate {
   seq: number;
-  level: RunActivityLevelDto;
+  level: ActivityLevelName;
 }
 
 /** Options and callbacks passed to {@link openRunActivityStream}. */
-export interface OpenRunActivityStreamOptions {
-  minLevel?: RunActivityLevelDto | undefined;
-  categories?: readonly RunActivityCategoryDto[] | undefined;
+interface OpenRunActivityStreamOptions {
+  minLevel?: ActivityLevelName | undefined;
+  categories?: readonly ActivityCategory[] | undefined;
   sessionId?: string | null | undefined;
   pieceId?: string | null | undefined;
   afterSeq?: number | undefined;
@@ -394,7 +395,7 @@ export function openRunActivityStream(
       markConnectionHealthy();
       if (parsed.seq <= lastCountSeq) return;
       lastCountSeq = parsed.seq;
-      options.onLevelCount?.({ seq: parsed.seq, level: parsed.level as RunActivityLevelDto });
+      options.onLevelCount?.({ seq: parsed.seq, level: parsed.level as ActivityLevelName });
     } catch {
       logUiEvent('warn', 'UI_SSE_MALFORMED_FRAME', { 'run.id': runId });
     }

@@ -1,11 +1,12 @@
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { railEntries, type RailId } from './routes.js';
-import { repositoryLabel, type Connection } from './scope.js';
+import { repositoryLabel } from './scope.js';
 import type { PulseRunItem } from '../shell-pulse.svelte.js';
 import { goTargets, singleKeyLabel } from '../ui/keys.js';
 import type { ShortcutMode } from '../ui/preferences.svelte.js';
 
 /** Discriminated action executed when an entry in the command palette is selected. */
-export type CommandAction =
+type CommandAction =
   | { kind: 'navigate'; href: string }
   | { kind: 'scope'; repoId: string | null }
   | { kind: 'check-access'; connectionId: string }
@@ -35,7 +36,7 @@ const pageKeywords: Partial<Record<RailId, string>> = {
 /** Builds the ordered list of page, repository-scope, and action commands for the command palette. */
 export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecision, railCollapsed, mode = 'on' }: {
   hrefs: Record<RailId, string>;
-  connections: readonly Connection[] | null;
+  connections: readonly ConnectionItemDto[] | null;
   scope: string | null;
   activeRuns?: readonly PulseRunItem[];
   nextDecision?: PulseRunItem | undefined;

@@ -1,5 +1,5 @@
 /** A provider patch may omit the file header or end mid-hunk. */
-export type DiffLineKind = 'meta' | 'hunk' | 'add' | 'del' | 'ctx';
+type DiffLineKind = 'meta' | 'hunk' | 'add' | 'del' | 'ctx';
 export interface ParsedDiffLine {
   kind: DiffLineKind;
   text: string;

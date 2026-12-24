@@ -22,7 +22,7 @@ export function listSkills(archived: boolean, cursor: string | undefined, signal
 }
 
 /** Raw file bytes read from a browser `<input type="file">` selection. */
-export interface SelectedFile {
+interface SelectedFile {
   path: string;
   bytes: Uint8Array;
 }

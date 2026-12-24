@@ -67,7 +67,6 @@ export type {
   FactoryManagedJobInput,
   FactoryManagedJobResult,
   FactoryManagedJobSession,
-  JobRepositoryAccess as FactoryManagedRepoAccess,
 };
 
 const fence = '```';

@@ -10,7 +10,7 @@ interface Worker {
   open(member: BrainstormMember, token: string, signal: AbortSignal, checkAccess: () => void): Promise<Peer>;
   close(): Promise<void | { stopped: Promise<void> }>;
 }
-export type WorkerFactory = () => Promise<Worker>;
+export type BrainstormWorkerFactory = () => Promise<Worker>;
 export interface PeerLease {
   readonly peers: readonly (Peer | undefined)[];
   readonly stopped: Promise<void>;
@@ -37,7 +37,7 @@ export async function forEachPeer(count: number, visit: (index: number, slot: nu
   await Promise.all(peerSlots(count, visit));
 }
 
-export function createBrainstormPool(factory: WorkerFactory) {
+export function createBrainstormPool(factory: BrainstormWorkerFactory) {
   const idle: Worker[] = [];
   const leases = new Set<PeerLease>();
   const unconfirmed = new Map<Worker, (() => void) | undefined>();
@@ -181,4 +181,3 @@ export function createBrainstormPool(factory: WorkerFactory) {
     },
   };
 }
-export type BrainstormPool = ReturnType<typeof createBrainstormPool>;

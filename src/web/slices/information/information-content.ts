@@ -20,7 +20,7 @@ export type InformationRecordId =
   | 'factory-review';
 
 /** Label/value fact entry rendered in the Field notes column of an Information record. */
-export interface InformationField {
+interface InformationField {
   label: string;
   value: string;
 }
@@ -39,7 +39,7 @@ export interface InformationRecord {
 }
 
 /** Accordion section header metadata and default record target. */
-export interface InformationSection {
+interface InformationSection {
   id: InformationSectionId;
   label: string;
   context: string;
@@ -47,7 +47,7 @@ export interface InformationSection {
 }
 
 /** Visual station role on the RuntimeSwitchyard diagram. */
-export type InformationMapNodeKind = 'origin' | 'junction' | 'runtime' | 'stage' | 'destination';
+type InformationMapNodeKind = 'origin' | 'junction' | 'runtime' | 'stage' | 'destination';
 
 /** Interactive station button metadata rendered on the RuntimeSwitchyard route map. */
 export interface InformationMapNode {

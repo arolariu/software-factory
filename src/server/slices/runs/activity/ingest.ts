@@ -24,13 +24,13 @@ import {
 export { DEFAULT_ACTIVITY_TIER_CAPS };
 
 type CappedActivityLevel = 3 | 4 | 5;
-export type CappedActivityLevelName = 'info' | 'debug' | 'trace';
+type CappedActivityLevelName = 'info' | 'debug' | 'trace';
 
-export type ActivityIngestStore = Pick<RunStore, 'appendActivityEvent' | 'markActivityFinalized'> &
+type ActivityIngestStore = Pick<RunStore, 'appendActivityEvent' | 'markActivityFinalized'> &
   Partial<Pick<RunStore, 'afterCommit' | 'setActivityBus'>>;
 
 /** Dependencies required to construct {@link createActivityIngest}. */
-export interface ActivityIngestDeps {
+interface ActivityIngestDeps {
   store: ActivityIngestStore;
   bus: ActivityEventBus;
   now?: () => number;

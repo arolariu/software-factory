@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { InsightsDto } from '../../../../shared/slices/insights/schemas.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import { usageTooltip } from '../usage-tooltip.js';
   import {
@@ -9,7 +10,6 @@
     outcomeTone,
     type InsightsFilter,
     type InsightsRunPoint,
-    type InsightsSummary,
   } from '../model.js';
 
   const {
@@ -20,7 +20,7 @@
     expanded = false,
     onExpand,
   }: {
-    summary: InsightsSummary;
+    summary: InsightsDto;
     filter: InsightsFilter | null;
     onSelect: (next: InsightsFilter) => void;
     onInspectRun: (run: InsightsRunPoint) => void;

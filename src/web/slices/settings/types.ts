@@ -13,11 +13,8 @@ export type SettingsSnapshot = {
   settings: InstanceSettings;
   connections: ConnectionsDto['items'] | undefined;
   accounts?: CopilotAccountsDto | undefined;
-  defaults?: Outcome<RunDefaults | 'unsupported'>;
+  defaults?: Outcome<RunDefaultsDto | 'unsupported'>;
 });
-
-/** Selectable role tab inside the Agentic Runs phase workspace. */
-export type PhaseTab = 'planner' | 'implementer' | 'reviewer' | 'merger';
 
 /** Selectable managed-runtime tab inside the Managed Runtimes panel. */
 export type RuntimeTab = 'github' | 'factory';
@@ -38,12 +35,6 @@ export interface DeviceApprovalFlow {
     readonly userCode: string;
   };
 }
-
-/** Persisted default work-mode and per-phase model selections for new runs. */
-export type RunDefaults = RunDefaultsDto;
-
-/** Single Copilot model entry returned by `/api/copilot/accounts/:id/catalog`. */
-export type CatalogModel = NonNullable<CopilotCatalogDto['models']>[number];
 
 /** Loading/availability lifecycle state for the run-defaults model catalog dropdowns. */
 export type RunModelsState = 'loading' | 'unlinked' | 'reauth' | 'failed' | 'ready';

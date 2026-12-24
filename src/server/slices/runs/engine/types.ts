@@ -1,3 +1,4 @@
+import type { MergeRunDto } from '../../../../shared/slices/runs/schemas.js';
 import type { ActivityIngestPort } from '../activity/types.js';
 import type { EffectsRunner } from '../effects-runner.js';
 import type { Phase, PhaseContext } from '../phase.js';
@@ -7,23 +8,14 @@ import type { VisualEvidenceUploader } from '../runtimes/factory-managed/visual-
 import type { GitWorkspacePort } from '../runtimes/factory-managed/workspace/workspace.js';
 import type { RunEffects } from '../store/run-effects.js';
 import type { RunStore } from '../store/store.js';
-import type { MergeMethod, RunAccess, RunRecord, RunState, WorkMode } from '../types.js';
+import type { RunAccess, RunRecord, RunState, WorkMode } from '../types.js';
 
 /** Factory-managed local runtime dependencies injected into {@link createRunEngine}. */
-export interface LocalEngineDeps {
+interface LocalEngineDeps {
   workspace: GitWorkspacePort;
   supervisor: LocalSessionSupervisor;
   workspacesRoot: string;
   visualUploader?: VisualEvidenceUploader | null;
-}
-
-/** Input payload for `engine.mergeRun(...)`. */
-export interface MergeRunInput {
-  requestId: string;
-  method: MergeMethod;
-  expectedHeadSha: string;
-  expectedBaseSha?: string;
-  expectedEpoch?: number;
 }
 
 /** Result returned by `engine.mergeRun(...)`. */
@@ -31,7 +23,7 @@ export interface MergeRunResult {
   status: 'merged' | 'uncertain';
 }
 
-export type PhaseName = 'githubPlanning' | 'githubPieces' | 'githubConflicts' | 'githubWatch';
+type PhaseName = 'githubPlanning' | 'githubPieces' | 'githubConflicts' | 'githubWatch';
 export type LocalPhaseName =
   | 'factoryPlanning'
   | 'factoryWatch'
@@ -100,7 +92,7 @@ export interface RunEngine {
   mergeRun(
     requesterId: string,
     runId: string,
-    input: MergeRunInput,
+    input: MergeRunDto,
     signal?: AbortSignal,
   ): Promise<MergeRunResult>;
   advanceFinalizations(signal?: AbortSignal): Promise<void>;

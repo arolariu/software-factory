@@ -19,7 +19,7 @@
   import RunSessionsTab from './components/RunSessionsTab.svelte';
   import TakeoverDialog from './components/TakeoverDialog.svelte';
   import { RUN_DETAIL_POLL_MS, TERMINAL_RUN_STATE_SET } from './constants.js';
-  import { isMirroredRun, type RunDetail } from './control-room-client.js';
+  import { isMirroredRun } from './control-room-client.js';
   import { createRunDetailActions, RunReviewError, sameRunTarget } from './detail-actions.js';
   import { createRunInputs } from './run-inputs.svelte.js';
   import { reasonText } from './labels.js';
@@ -37,9 +37,10 @@
   import { createReviewedPull } from './reviewed-pull.svelte.js';
   import type { FileJump } from './file-position.js';
   import { CollisionReviewError } from './stop-review.js';
-  import type { MergeMethod } from './types.js';
+  import type { MergeMethod } from '../../../shared/slices/runs/constants.js';
+  import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 
-  const { runId, read }: { runId: string; read: PageSource<RunDetail> } = $props();
+  const { runId, read }: { runId: string; read: PageSource<RunDetailDto> } = $props();
 
   const shell = useShell();
   const uid = $props.id();
@@ -63,7 +64,7 @@
   let mergeMethod = $state<MergeMethod>('squash');
 
   let busy = $state(false);
-  let conflictRetrySnapshot = $state<RunDetail | null>(null);
+  let conflictRetrySnapshot = $state<RunDetailDto | null>(null);
   let notice = $state('');
   let problem = $state('');
   let confirmingSkipPieceId = $state<string | null>(null);
@@ -103,7 +104,7 @@
     problem = 'The revision changed. Refresh the run and review the pull request before merging.';
   }
 
-  const loader = createPageLoader<RunDetail>(
+  const loader = createPageLoader<RunDetailDto>(
     { key: 'factory:run', source: () => read },
     'This run could not be loaded. It may have been removed or access may have changed.',
     {
@@ -114,8 +115,8 @@
 
   const inputs = createRunInputs(shell, untrack(() => runId), () => loader.data);
   const currentDetail = $derived(loader.currentAccess && loader.data?.run.runId === runId ? loader.data : null);
-  const getBinding = (detail: RunDetail) => detail.meta ? shell.drafts.forConnection(detail.meta.connectionId) : shell.drafts;
-  let previousDetail: RunDetail | null = null;
+  const getBinding = (detail: RunDetailDto) => detail.meta ? shell.drafts.forConnection(detail.meta.connectionId) : shell.drafts;
+  let previousDetail: RunDetailDto | null = null;
   const livePull = $derived(currentDetail ? reviewed.pull : null);
   const repoId = $derived(loader.data?.meta?.repoId);
   $effect.pre(() => {
@@ -207,7 +208,7 @@
     send,
   });
 
-  function handleTakenOver(detail: RunDetail) {
+  function handleTakenOver(detail: RunDetailDto) {
     notice = detail.localGit ? (detail.run.state === 'stopped' ? 'Attempt retired.' : 'Run recovered. Recheck or retry to continue.')
       : 'Run taken over on this device.';
     problem = '';

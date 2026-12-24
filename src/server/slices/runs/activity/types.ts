@@ -1,44 +1,11 @@
-/** Ordered activity verbosity level names from `1` (`error`) to `5` (`trace`). */
-export const ACTIVITY_LEVEL_NAMES = ['error', 'warn', 'info', 'debug', 'trace'] as const;
-export type ActivityLevelName = (typeof ACTIVITY_LEVEL_NAMES)[number];
+import type {
+  ActivityCategory,
+  ActivityLevelName,
+  ActivityStatus,
+  RuntimeSource,
+} from '../../../../shared/slices/runs/constants.js';
+
 export type ActivityLevel = 1 | 2 | 3 | 4 | 5;
-
-/** Allowed semantic categories for unified run activity events. */
-export const ACTIVITY_CATEGORIES = [
-  'lifecycle',
-  'tool',
-  'subagent',
-  'skill',
-  'message',
-  'reasoning',
-  'permission',
-  'hook',
-  'mcp',
-  'context',
-  'usage',
-  'error',
-  'other',
-] as const;
-export type ActivityCategory = (typeof ACTIVITY_CATEGORIES)[number];
-
-/** Allowed execution statuses for unified run activity events. */
-export const ACTIVITY_STATUSES = [
-  'running',
-  'succeeded',
-  'failed',
-  'denied',
-  'cancelled',
-  'info',
-] as const;
-export type ActivityStatus = (typeof ACTIVITY_STATUSES)[number];
-
-/** Allowed runtime origin sources for unified run activity events. */
-export const RUNTIME_SOURCES = [
-  'factory_managed',
-  'github_managed',
-  'engine',
-] as const;
-export type RuntimeSource = (typeof RUNTIME_SOURCES)[number];
 
 const LEVEL_TO_NUMBER: Readonly<Record<ActivityLevelName, ActivityLevel>> = {
   error: 1,
@@ -82,8 +49,6 @@ export interface ActivityEventInput {
   payload: Record<string, unknown>;
   occurredAt?: number;
 }
-
-export type NewActivityEvent = ActivityEventInput;
 
 export interface ActivityEventRecord {
   seq: number;

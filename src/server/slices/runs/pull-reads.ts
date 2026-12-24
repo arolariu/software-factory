@@ -30,7 +30,7 @@ const PULL_ACCESS_PROBLEM: Readonly<Record<AccessLostCode, ApiFailure['code']>> 
 };
 
 /** Dependencies required to construct {@link createRunPullReads}. */
-export interface RunPullReadsDeps {
+interface RunPullReadsDeps {
   readonly store: RunStore;
   readonly access: RunAccessService;
   readonly identity: AccessIdentity;

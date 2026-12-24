@@ -53,7 +53,7 @@ function decodeUtf8OrNull(bytes: Buffer): string | null {
 }
 
 /** Drift diff pagination and acknowledgement operations for `ArtifactGitHubService`. */
-export interface ArtifactDriftInspector {
+interface ArtifactDriftInspector {
   getDriftDiff(
     requester: Requester,
     connectionId: string,

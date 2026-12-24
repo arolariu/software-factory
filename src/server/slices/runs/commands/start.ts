@@ -6,7 +6,7 @@ import type { RunCapabilities } from '../capabilities.js';
 import type { Receipt, RequestKind, RunStore } from '../store/store.js';
 
 /** Dependencies required to construct the `start` run command handler. */
-export interface StartRunCommandDeps {
+interface StartRunCommandDeps {
   readonly store: RunStore;
   readonly capabilities: RunCapabilities;
   fingerprint(kind: RequestKind, target: string, input: unknown): string;

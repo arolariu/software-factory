@@ -1,10 +1,11 @@
 <script lang="ts">
   import { DEFAULT_DIFF_MAX_CHARS, DEFAULT_DIFF_MAX_LINES } from '../../../../shared/core/constants.js';
+  import type { JobExecutionDto } from '../../../../shared/slices/jobs/schemas.js';
   import LineChanges from '../../../shell/ui/LineChanges.svelte';
-  import { formatDuration, formatRunCredits, outcomeLabel, type JobExecution } from '../model.js';
+  import { formatDuration, formatRunCredits, outcomeLabel } from '../model.js';
 
-  const { pinned, latest }: { pinned: JobExecution; latest: JobExecution } = $props();
-  const output = (run: JobExecution) => [run.summary, run.output?.reportMarkdown].filter(Boolean).join('\n\n');
+  const { pinned, latest }: { pinned: JobExecutionDto; latest: JobExecutionDto } = $props();
+  const output = (run: JobExecutionDto) => [run.summary, run.output?.reportMarkdown].filter(Boolean).join('\n\n');
   const before = $derived(output(pinned)), after = $derived(output(latest));
   const tooLong = (text: string) => text.length > DEFAULT_DIFF_MAX_CHARS || text.split('\n').length > DEFAULT_DIFF_MAX_LINES;
 </script>

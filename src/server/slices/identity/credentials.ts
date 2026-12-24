@@ -205,7 +205,7 @@ export function openApplicationVault(db: SQLite.Database, path: string, material
 }
 
 /** Transaction staging handle passed to {@link withVaultCompensation} callbacks. */
-export interface StagedVaultScope {
+interface StagedVaultScope {
   /** Writes `tokens` to the vault and schedules compensation deletion if the enclosing callback throws. */
   put(binding: string, tokens: unknown): string;
   /** Marks a superseded vault `ref` for deletion only after the enclosing callback completes without throwing. */
