@@ -6,6 +6,7 @@ use std::{
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpSocket,
     runtime::Handle,
     sync::mpsc::{UnboundedReceiver, unbounded_channel},
 };
@@ -17,6 +18,8 @@ const SERVER_CONSTANTS: &str = include_str!("../../../../src/server/core/http/co
 /// What a web view accepts when it loads a page.
 const PAGE: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 const ANSWER: &str = "from the server";
+/// Instead of answering with this, a fake server closes the connection, as one that crashes does.
+const CRASHES: StatusCode = StatusCode::IM_A_TEAPOT;
 
 /// A request as the server received it.
 struct Seen {
@@ -39,8 +42,9 @@ async fn fake_server(answer: fn(&str) -> StatusCode) -> (u16, UnboundedReceiver<
                 async move {
                     let (parts, body) = request.into_parts();
                     let path = parts.uri.path().to_string();
+                    let status = answer(&path);
                     let reply = Response::builder()
-                        .status(answer(&path))
+                        .status(status)
                         .header(SET_COOKIE, "session=new; Path=/; HttpOnly; Secure")
                         .body(Full::<Bytes>::from(ANSWER))
                         .unwrap();
@@ -50,7 +54,10 @@ async fn fake_server(answer: fn(&str) -> StatusCode) -> (u16, UnboundedReceiver<
                         headers: parts.headers,
                         body,
                     });
-                    Ok::<_, hyper::Error>(reply)
+                    if status == CRASHES {
+                        return Err(io::Error::other("crashed").into());
+                    }
+                    Ok::<_, BoxError>(reply)
                 }
             });
             tokio::spawn(http1::Builder::new().serve_connection(TokioIo::new(stream), service));
@@ -257,7 +264,55 @@ async fn a_request_under_way_fails_with_its_server() {
         // The server stops, and its connections with it.
         drop((request, server));
     });
-    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+    assert_unavailable(&answer, 502);
+}
+
+#[tokio::test]
+async fn a_page_that_loses_its_server_comes_back_as_it_does_without_one() {
+    let proxy = start_proxy(FakeNative::none()).await;
+    let without_a_server = load(&proxy, "/runs/3f?tab=plan").await;
+    let (crashing, mut seen) = fake_server(|_| CRASHES).await;
+    let silent = silent_port();
+    for port in [crashing, silent.local_addr().unwrap().port()] {
+        proxy.attach(port, Zeroizing::new("ab".repeat(32)));
+        let page = load(&proxy, "/runs/3f?tab=plan").await;
+        assert_eq!(undated(&page), undated(&without_a_server));
+    }
+    assert_eq!(seen.try_recv().unwrap().path, "/runs/3f");
+}
+
+#[tokio::test]
+async fn other_requests_that_lose_their_server_get_an_error_the_portal_can_read() {
+    let proxy = start_proxy(FakeNative::none()).await;
+    let (crashing, _) = fake_server(|_| CRASHES).await;
+    let silent = silent_port();
+    for port in [crashing, silent.local_addr().unwrap().port()] {
+        proxy.attach(port, Zeroizing::new("ab".repeat(32)));
+        assert_unavailable(&get(&proxy, "/api/me").await, 502);
+    }
+}
+
+#[tokio::test]
+async fn a_chosen_folder_that_loses_its_server_gets_the_same_error() {
+    let (port, mut seen) = fake_server(|path| match path {
+        PICK_ROUTE => StatusCode::NO_CONTENT,
+        _ => CRASHES,
+    })
+    .await;
+    let proxy = start_proxy(FakeNative::choosing("/work/repo")).await;
+    proxy.attach(port, Zeroizing::new("ab".repeat(32)));
+
+    assert_unavailable(&post(&proxy, PICK_ROUTE, "{}").await, 502);
+    assert_eq!(seen.try_recv().unwrap().path, PICK_ROUTE);
+    let selected = seen.try_recv().unwrap();
+    assert_eq!(selected.path, "/api/connectors/local/selected");
+}
+
+/// A port that nobody listens on. No other test gets it as long as this socket has it.
+fn silent_port() -> TcpSocket {
+    let socket = TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    socket
 }
 
 #[tokio::test]
@@ -493,10 +548,17 @@ async fn a_page_loaded_without_a_server_tries_again_until_there_is_one() {
 #[tokio::test]
 async fn without_a_server_other_requests_get_an_error_like_the_servers_own() {
     let proxy = start_proxy(FakeNative::none()).await;
-    let answer = get(&proxy, "/api/me").await;
+    assert_unavailable(&get(&proxy, "/api/me").await, 503);
+    assert!(SERVER_CONSTANTS.contains("TEMPORARILY_UNAVAILABLE: [503, 'Temporarily unavailable']"));
+}
+
+fn assert_unavailable(answer: &str, status: u16) {
     let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-    assert!(head.starts_with("HTTP/1.1 503"), "{head}");
-    assert!(head.contains("content-type: application/problem+json; charset=utf-8"));
+    assert!(head.starts_with(&format!("HTTP/1.1 {status}")), "{head}");
+    assert!(
+        head.contains("content-type: application/problem+json; charset=utf-8"),
+        "{answer}"
+    );
     assert!(head.contains("cache-control: no-store"));
     assert!(!head.contains("refresh"));
 
@@ -506,12 +568,17 @@ async fn without_a_server_other_requests_get_an_error_like_the_servers_own() {
         json!({
             "type": "about:blank",
             "title": "Temporarily unavailable",
-            "status": 503,
+            "status": status,
             "code": "TEMPORARILY_UNAVAILABLE",
             "requestId": "desktop",
         })
     );
-    assert!(SERVER_CONSTANTS.contains("TEMPORARILY_UNAVAILABLE: [503, 'Temporarily unavailable']"));
+}
+
+/// An answer without the time it was sent, which can differ between two that are the same.
+fn undated(answer: &str) -> String {
+    let lines = answer.lines().filter(|line| !line.starts_with("date: "));
+    lines.collect::<Vec<_>>().join("\n")
 }
 
 #[tokio::test]

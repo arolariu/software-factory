@@ -50,7 +50,7 @@ const HOP_HEADERS: [HeaderName; 9] = [
 ];
 /// Paths that start with one of these don't lead to pages. The server has the same list.
 const RESERVED_SEGMENTS: [&str; 4] = ["api", "auth", "healthz", "assets"];
-/// What the window gets when it loads a page while there's no server.
+/// What the window gets when it loads a page that no server can send.
 const STARTING_AGAIN: &str = r#"<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
@@ -60,9 +60,6 @@ const STARTING_AGAIN: &str = r#"<!doctype html>
 <p>Software Factory is starting again.</p>
 </html>
 "#;
-/// What every other request gets then. The server's own errors look like this, so the portal can
-/// read it.
-const UNAVAILABLE: &str = r#"{"type":"about:blank","title":"Temporarily unavailable","status":503,"code":"TEMPORARILY_UNAVAILABLE","requestId":"desktop"}"#;
 
 type BoxError = Box<dyn StdError + Send + Sync>;
 type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
@@ -268,23 +265,23 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
     if request.uri().path() == STORAGE_ROUTE {
         return handle_storage_request(request, state.storage.as_deref()).await;
     }
+    // When the window loads a page, an error would be a dead end. It gets a page that tries again.
+    let page = is_page_navigation(&request).then(|| request.uri().clone());
+    let unanswered = |status| match &page {
+        Some(address) => starting_again(address, &state.proxy_origin),
+        None => unavailable(status),
+    };
     // Taken once: while this request waits, another server can take over.
     let Some(server) = state.server.borrow().clone() else {
-        return without_server(&request, &state.proxy_origin);
+        return unanswered(StatusCode::SERVICE_UNAVAILABLE);
     };
     let Some(prepared) = prepare_request(request, &server) else {
         return empty(StatusCode::NOT_FOUND);
     };
     let pick = (prepared.method() == Method::POST && prepared.uri().path() == PICK_ROUTE)
         .then(|| prepared.headers().clone());
-    let upstream = match state.client.request(prepared).await {
-        Ok(response) => response,
-        Err(_) => {
-            return response(
-                StatusCode::BAD_GATEWAY,
-                Full::new(Bytes::from_static(b"Factory is unavailable.")).boxed_unsync(),
-            );
-        }
+    let Ok(upstream) = state.client.request(prepared).await else {
+        return unanswered(StatusCode::BAD_GATEWAY);
     };
     if let Some(headers) = pick
         && upstream.status() == StatusCode::NO_CONTENT
@@ -294,29 +291,38 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
     prepare_response(upstream, &state.proxy_authority)
 }
 
-/// The answer while there's no server to ask.
-fn without_server(request: &Request<Incoming>, proxy_origin: &str) -> Response<ProxyBody> {
-    let is_page = is_page_navigation(request);
-    let (content_type, body) = if is_page {
-        ("text/html; charset=utf-8", STARTING_AGAIN)
-    } else {
-        ("application/problem+json; charset=utf-8", UNAVAILABLE)
-    };
-    let mut answer = response(
+/// Answers a page load that no server can answer. The window has no button to try again, so the
+/// page loads itself again every second.
+fn starting_again(address: &Uri, proxy_origin: &str) -> Response<ProxyBody> {
+    let mut page = uncached(
         StatusCode::SERVICE_UNAVAILABLE,
-        Full::new(Bytes::from_static(body.as_bytes())).boxed_unsync(),
+        "text/html; charset=utf-8",
+        STARTING_AGAIN,
     );
-    let headers = answer.headers_mut();
-    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    // The window has no button to try again, so the page loads itself again every second. Without
-    // an address here, Chromium would only scroll if the page's own has a fragment. That part gets
-    // lost, because the proxy never sees it.
-    let again = format!("1; url={proxy_origin}{}", request.uri());
-    if is_page && let Ok(again) = HeaderValue::from_str(&again) {
-        headers.insert(REFRESH, again);
+    // Without an address here, Chromium would only scroll if the page's own has a fragment. That
+    // part gets lost, because the proxy never sees it.
+    let again = format!("1; url={proxy_origin}{address}");
+    if let Ok(again) = HeaderValue::from_str(&again) {
+        page.headers_mut().insert(REFRESH, again);
     }
-    answer
+    page
+}
+
+/// Answers any other request that no server can answer. The server's own errors look like this, so
+/// the portal can read it.
+fn unavailable(status: StatusCode) -> Response<ProxyBody> {
+    let problem = serde_json::json!({
+        "type": "about:blank",
+        "title": "Temporarily unavailable",
+        "status": status.as_u16(),
+        "code": "TEMPORARILY_UNAVAILABLE",
+        "requestId": "desktop",
+    });
+    uncached(
+        status,
+        "application/problem+json; charset=utf-8",
+        problem.to_string(),
+    )
 }
 
 /// Whether the window is loading a page. The server decides it the same way, in `isPageNavigation`
@@ -397,7 +403,7 @@ async fn pick_repository(
     let client = Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
     match client.request(request).await {
         Ok(reply) => prepare_response(reply, &state.proxy_authority),
-        Err(_) => empty(StatusCode::BAD_GATEWAY),
+        Err(_) => unavailable(StatusCode::BAD_GATEWAY),
     }
 }
 
@@ -533,6 +539,18 @@ fn response(status: StatusCode, body: UnsyncBoxBody<Bytes, Infallible>) -> Respo
 
 fn empty(status: StatusCode) -> Response<ProxyBody> {
     response(status, Full::new(Bytes::new()).boxed_unsync())
+}
+
+fn uncached(
+    status: StatusCode,
+    content_type: &'static str,
+    body: impl Into<Bytes>,
+) -> Response<ProxyBody> {
+    let mut answer = response(status, Full::new(body.into()).boxed_unsync());
+    let headers = answer.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    answer
 }
 
 fn box_body(body: Incoming) -> ProxyBody {
