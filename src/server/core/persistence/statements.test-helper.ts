@@ -137,7 +137,7 @@ export function checkStatements(
       const scanned = /^SCAN (\w+)/.exec(step)?.[1];
       if (scanned === undefined) continue;
       const table = largeTables.find((name) => name === scanned
-        || new RegExp(`\\b${name} (?:AS )?${scanned}\\b`, 'i').test(sql));
+        || new RegExp(`\\b${name} (?:AS )?["[]?${scanned}\\b`, 'i').test(sql));
       if (table && !isAccepted(sql)) problems.push(`${table}: this statement reads the whole table. ${sql}`);
     }
   }

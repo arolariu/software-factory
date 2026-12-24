@@ -35,6 +35,8 @@ it('rejects reading all of a large table, also through an alias', () => {
   expect(check('SELECT * FROM run_activity_events e WHERE e.title = ?')).toEqual([
     'run_activity_events: this statement reads the whole table. SELECT * FROM run_activity_events e WHERE e.title = ?',
   ]);
+  expect(check('SELECT * FROM run_activity_events AS "e" WHERE e.title = ?')).toHaveLength(1);
+  expect(check('SELECT * FROM run_activity_events [e] WHERE e.title = ?')).toHaveLength(1);
   expect(check('SELECT count(*) FROM run_activity_events')).toHaveLength(1);
   expect(check('SELECT sum(level) FROM run_activity_events LIMIT 1')).toHaveLength(1);
   expect(check('SELECT level FROM run_activity_events WHERE level + 0 = ?')).toHaveLength(1);
