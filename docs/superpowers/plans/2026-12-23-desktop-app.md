@@ -24,6 +24,9 @@
 | 8. Staying signed in | 28 | One sign-in lasts until you sign out. |
 | 9. Moving around | 29–32 | Back, forward, reload, zoom, find and the macOS menu. |
 
+Task 28 runs right after Task 14. The tray may show titles only while the owner is signed in, and the server can only tell
+if its session and the window's cookie live equally long.
+
 ## Before you start
 
 - **Start once PR #178 is merged,** as the owner asked. Rebase onto it first, then check the
@@ -1393,7 +1396,8 @@ Three small reads that only touch the database, because they run every five seco
   Run: `ts src/server/core/composition/desktop-status.test.ts src/server/slices/settings/desktop-sidecar.test.ts`.
   Expected: FAIL, then PASS. Start it right after `ready` is written, and stop it before the server closes. Gather inside
   `runWithTelemetrySuppressed` (`core/telemetry/fastify.ts`): every SQL statement is traced, and a timer that runs every
-  five seconds would fill the telemetry.
+  five seconds would fill the telemetry. Export `DesktopFeed` or move it to `composition/types.ts`. Call `ended()` in every
+  round, also while the app is behind: that's when it notices that the owner signed out.
 
 - [ ] **Step 3: Document and commit**
 
@@ -2264,6 +2268,10 @@ logs. Export the same report twice from **Insights**, then show the second file.
   Run: `ts src/server/core/http/guards.test.ts src/server/slices/identity src/server/slices/settings/desktop-sidecar.test.ts`
   and `rust -p factory-desktop-app proxy::`. Expected: FAIL, then PASS. Only sign-in sessions last. The
   15-minute session before sign-in stays as it is. Renew in `GET /api/me`, which the portal reads each time it opens.
+
+  On the desktop, signing in ends the owner's other sessions, and signing out ends all of them. Otherwise one lost cookie
+  leaves a session that never runs out, and the app would count the owner as signed in for good. Test both with
+  `hasSession`, and that a hosted factory keeps today's behavior.
 
 - [ ] **Step 3: Document and commit**
 
