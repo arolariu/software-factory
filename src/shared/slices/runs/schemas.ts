@@ -1,5 +1,6 @@
 import Type, { type Static } from 'typebox';
-import { ANALYTICS_TIME_WINDOW_IDS } from '../insights/constants.js';
+import { ANALYTICS_TIME_WINDOW_IDS } from '../../core/time-windows.js';
+import { CONNECTOR_KINDS } from '../repo-connectors/constants.js';
 import { localIssueLink, localReviewLink } from '../repo-connectors/local-git.js';
 import {
   at,
@@ -11,7 +12,6 @@ import {
   strictObject,
   urlSchema as url,
 } from '../../core/schemas.js';
-import { WithheldRepositorySchema } from '../repositories/schemas.js';
 import {
   ACTIVITY_LIMIT_PATTERN,
   ACTIVITY_SEQ_PATTERN,
@@ -355,6 +355,14 @@ export const RunAcceptedResponse = object({
   state: Type.Literal('planning'),
 });
 export type RunAcceptedDto = Static<typeof RunAcceptedResponse>;
+
+/** Schema for a repository withheld from cross-repository reads because its access is unverified. */
+export const WithheldRepositorySchema = object({
+  id,
+  connectionId: id,
+  name: nonempty,
+  provider: names(...CONNECTOR_KINDS),
+});
 
 /** Query-string schema for `GET /api/runs/overview`. */
 export const RunsOverviewQuery = object({

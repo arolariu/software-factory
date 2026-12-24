@@ -6,7 +6,7 @@ import { createRunStore } from '../../store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../../activity/bus.js';
 import { createActivityIngest } from '../../activity/ingest.js';
 import { createEffectsRunner } from '../../effects-runner.js';
-import { createFakePorts, seedRun, planOf } from '../../fake-ports.js';
+import { createFakePorts, seedRun, planOf } from '../../fake-ports.test-helper.js';
 import type { PhaseContext } from '../../phase.js';
 import type { AgentTask, Plan, SessionRecord, SessionRole } from '../../types.js';
 import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';

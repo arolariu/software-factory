@@ -1,0 +1,6 @@
+{
+  "tags": ["server/repositories"],
+  "exports": ["module", "types", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "imports": ["server/identity"],
+  "tables": ["repo_snapshots", "repository_rows", "repository_sources", "repository_sync"]
+}

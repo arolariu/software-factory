@@ -1,0 +1,4 @@
+{
+  "tags": ["shared/agents"],
+  "imports": ["shared/skills"]
+}

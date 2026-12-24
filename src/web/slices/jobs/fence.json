@@ -1,0 +1,4 @@
+{
+  "tags": ["web/jobs"],
+  "exports": [{ "modules": ["JobsPage.svelte", "api"], "accessibleTo": "web/composition" }]
+}

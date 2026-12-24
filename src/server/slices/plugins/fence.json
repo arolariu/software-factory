@@ -1,0 +1,6 @@
+{
+  "tags": ["server/plugins"],
+  "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }],
+  "imports": ["server/mcp-servers", "server/settings", "server/skills"],
+  "tables": ["plugin_files", "plugin_versions", "plugins"]
+}

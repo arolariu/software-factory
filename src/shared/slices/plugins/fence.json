@@ -1,0 +1,4 @@
+{
+  "tags": ["shared/plugins"],
+  "imports": ["shared/mcp-servers", "shared/skills"]
+}

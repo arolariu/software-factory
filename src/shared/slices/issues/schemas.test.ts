@@ -1,6 +1,6 @@
 import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
-import { ATTACHMENT_MAX_COUNT } from '../artifacts/constants.js';
+import { ATTACHMENT_MAX_COUNT } from '../../core/constants.js';
 import {
   CloseIssueRequest,
   CreateIssueRequest,

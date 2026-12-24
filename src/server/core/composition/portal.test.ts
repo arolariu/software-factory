@@ -22,12 +22,12 @@ import { createRunEffects } from '../../slices/runs/store/run-effects.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
 import { createArtifactBranchStore, createArtifactEffectStore, createMetadataStore } from '../../slices/artifacts/module.js';
 import type { Plan, WorkMode } from '../../slices/runs/types.js';
-import type { CatalogInspection } from '../../slices/identity/copilot-catalog.js';
+import type { CatalogInspection } from '../../slices/identity/module.js';
 import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
   type WorkItemDrafter, type WorkItemFieldDrafter,
 } from '../../slices/issues/module.js';
-import { planOf } from '../../slices/runs/fake-ports.js';
+import { planOf } from '../../slices/runs/fake-ports.test-helper.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));

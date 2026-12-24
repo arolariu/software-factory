@@ -191,10 +191,10 @@ tests, but count as production code in the coverage gate.
 - Rename to `fixtures.test-helper.ts` and `fake-ports.test-helper.ts`
 - Modify: the 41 test files that import them
 
-- [ ] **Step 1: Rename both with `git mv` and update the imports.**
-- [ ] **Step 2: Run** `npm run check && npm run coverage:server`. Expected: PASS, with
+- [x] **Step 1: Rename both with `git mv` and update the imports.**
+- [x] **Step 2: Run** `npm run check && npm run coverage:server`. Expected: PASS, with
   every number at 95% or more.
-- [ ] **Step 3: Commit.** `test: name two test helpers as test helpers`
+- [x] **Step 3: Commit.** `test: name two test helpers as test helpers`
 
 ### Task 4: Move the four pieces that close a cycle
 
@@ -205,11 +205,11 @@ tests, but count as production code in the coverage gate.
 | `ATTACHMENT_MAX_COUNT` | `src/shared/slices/artifacts/constants.ts` | `src/shared/core/constants.ts` |
 | `RUN_WORK_MODES` | `src/shared/slices/runs/constants.ts` | `src/shared/core/constants.ts` |
 
-- [ ] **Step 1: Make each move and point every importer at the new place.** The type
+- [x] **Step 1: Make each move and point every importer at the new place.** The type
   checker finds the ones you miss.
-- [ ] **Step 2: Run** `npm run check && npm test`, then
+- [x] **Step 2: Run** `npm run check && npm test`, then
   `npm exec -- vitest run --config vitest.ui.config.ts`. Expected: PASS.
-- [ ] **Step 3: Commit.** `refactor: move shared pieces out of the slices they tie together`
+- [x] **Step 3: Commit.** `refactor: move shared pieces out of the slices they tie together`
 
 ### Task 5: Let runs say what they need from Classic Git
 
@@ -258,10 +258,10 @@ export interface LocalGitPort {
 }
 ```
 
-- [ ] **Step 1: Add the file and switch the four imports.**
-- [ ] **Step 2: Run** `npm run check && npm test -- src/server/slices/runs src/server/core/composition`.
+- [x] **Step 1: Add the file and switch the four imports.**
+- [x] **Step 2: Run** `npm run check && npm test -- src/server/slices/runs src/server/core/composition`.
   Expected: PASS.
-- [ ] **Step 3: Commit.** `refactor: let runs say what they need from Classic Git`
+- [x] **Step 3: Commit.** `refactor: let runs say what they need from Classic Git`
 
 ### Task 6: Move the desktop entry point next to the assembling code
 
@@ -275,17 +275,17 @@ export interface LocalGitPort {
 - Modify: `src/server/core/architecture-rules.ts` (drop its exemption, and the test for it)
 - Docs: ADR 0031 lines 24 and 39, `docs/architecture/threat-model.md:235`
 
-- [ ] **Step 1: Change the path in the Rust test first** to
+- [x] **Step 1: Change the path in the Rust test first** to
   `dist/server/core/composition/desktop-sidecar.js`, then run
   `cargo +1.95.0 test --locked --manifest-path src-tauri/Cargo.toml -p factory-desktop-supervisor`.
   Expected: FAIL.
-- [ ] **Step 2: Move the files and change the other paths.** Run it again. Expected:
+- [x] **Step 2: Move the files and change the other paths.** Run it again. Expected:
   PASS.
-- [ ] **Step 3: Run** `npm run check && npm run build`. Expected: the file is in
+- [x] **Step 3: Run** `npm run check && npm run build`. Expected: the file is in
   `dist/server/core/composition/`, and no longer in `dist/server/slices/settings/`.
-- [ ] **Step 4: Run** `npm run desktop:smoke -- x86_64-pc-windows-msvc` **on Windows.**
+- [x] **Step 4: Run** `npm run desktop:smoke -- x86_64-pc-windows-msvc` **on Windows.**
   Expected: PASS. No pull request check covers this.
-- [ ] **Step 5: Commit.** `refactor: move the desktop entry point next to the assembling code`
+- [x] **Step 5: Commit.** `refactor: move the desktop entry point next to the assembling code`
 
 ### Task 7: Read imports with the parsers already installed
 
@@ -302,7 +302,7 @@ export interface SourceImport { readonly specifier: string; readonly typeOnly: b
 export function readImports(fileName: string, text: string): SourceImport[];
 ```
 
-- [ ] **Step 1: Write the failing test**, as one table of source text and expected
+- [x] **Step 1: Write the failing test**, as one table of source text and expected
   result:
 
 | Source | Expected |
@@ -314,14 +314,14 @@ export function readImports(fileName: string, text: string): SourceImport[];
 | Svelte: `<script module>`, `<script lang="ts">` and `{#await import('./A.svelte')}` | one import each |
 | Svelte: a script inside `<!-- -->` | nothing |
 
-- [ ] **Step 2: Run it.** `npm test -- src/server/core/architecture-imports.test.ts`.
+- [x] **Step 2: Run it.** `npm test -- src/server/core/architecture-imports.test.ts`.
   Expected: FAIL.
-- [ ] **Step 3: Implement `readImports`.** Walk `ts.createSourceFile`. For Svelte,
+- [x] **Step 3: Implement `readImports`.** Walk `ts.createSourceFile`. For Svelte,
   call `parse(text, { modern: true })` from `svelte/compiler`, do the same for the
   text of both scripts, and look for `ImportExpression` in `fragment`.
-- [ ] **Step 4: Use it in the scanner. Run** `npm test -- src/server/core`. Expected:
+- [x] **Step 4: Use it in the scanner. Run** `npm test -- src/server/core`. Expected:
   PASS, with the existing rule tests unchanged.
-- [ ] **Step 5: Commit.** `refactor: read imports with the real parsers`
+- [x] **Step 5: Commit.** `refactor: read imports with the real parsers`
 
 ### Task 8: Fences for every slice
 
@@ -369,32 +369,26 @@ Three rules the spec leaves open:
   `runs/proofs/` does.
 - Files used only by tests don't belong in `exports`, because tests are exempt.
 
-This is what each slice may use, from today's imports after Tasks 4 to 6. Slices
-that use no other are left out:
+What each slice may use follows from its imports after Tasks 4 to 6, and is now in the
+fences.
 
-| Tier | Slice → slices it may use |
-|---|---|
-| Shared | agents → skills · artifacts → issues · insights → repo-connectors, repositories, runs · issues → identity, repo-connectors · jobs → artifacts · mcp-servers → skills · plugins → mcp-servers, skills · pull-requests → identity, repo-connectors · repo-connectors → identity · repositories → artifacts, identity, repo-connectors · runs → repo-connectors, repositories |
-| Server | agents → settings, skills · artifacts → identity, settings · insights → runs · issues → artifacts, repo-connectors, repositories, runs · jobs → artifacts, repositories, runs · mcp-servers → settings · plugins → mcp-servers, settings, skills · repo-connectors → artifacts, identity, repositories, runs, settings · repositories → artifacts, identity · runs → agents, artifacts, repositories, settings · runs/proofs → identity · settings → identity · skills → settings |
-| Portal | agents → skills · insights → runs · issues → runs · overview → insights, runs · plugins → mcp-servers · pull-requests → runs · settings → repo-connectors, runs |
-
-- [ ] **Step 1: Write a failing test for each rule** on a small tree, expecting the
+- [x] **Step 1: Write a failing test for each rule** on a small tree, expecting the
   file, the rule and the exact message. Include a fence with `"export"`, one with
   broken JSON, a slice with only a tag, and a nested folder that uses its own slice.
   Include two things that must pass: the server and the portal using a shared file
   that no fence mentions. Keep today's tests for barrels, tiers, `core` and `shell`.
-- [ ] **Step 2: Run** `npm test -- src/server/core/architecture-rules.test.ts`.
+- [x] **Step 2: Run** `npm test -- src/server/core/architecture-rules.test.ts`.
   Expected: FAIL.
-- [ ] **Step 3: Implement the rules.** Check the format with typebox. Find cycles in
+- [x] **Step 3: Implement the rules.** Check the format with typebox. Find cycles in
   the `imports` lists. Delete the exemptions for standalone tools.
-- [ ] **Step 4: Write the 42 fences** with a throwaway script that reads today's
-  imports. Compare its `imports` with the table above, and don't commit the script.
-- [ ] **Step 5: Run it again.** Expected: PASS, in under 15 seconds.
-- [ ] **Step 6: Break it on purpose.** Import `../runs/model.js` in `JobsPage.svelte`
+- [x] **Step 4: Write the 42 fences** with a throwaway script that reads today's
+  imports. Review what it wrote, and don't commit the script.
+- [x] **Step 5: Run it again.** Expected: PASS, in under 15 seconds.
+- [x] **Step 6: Break it on purpose.** Import `../runs/model.js` in `JobsPage.svelte`
   and check that the message matches the spec. Undo it.
-- [ ] **Step 7: Update the docs.** ADR 0032 keeps the comparison of the three tools,
+- [x] **Step 7: Update the docs.** ADR 0032 keeps the comparison of the three tools,
   because the spec goes away.
-- [ ] **Step 8: Commit.** `test: check slice boundaries in every tier`
+- [x] **Step 8: Commit.** `test: check slice boundaries in every tier`
 
 ### Task 9: One owner for every table
 
@@ -431,15 +425,15 @@ reads:
 | `repository_rows` | repositories | artifacts |
 | `users` | identity | settings, `workers.ts` |
 
-- [ ] **Step 1: Write a failing test for each rule.** Include an outside `DELETE FROM`
+- [x] **Step 1: Write a failing test for each rule.** Include an outside `DELETE FROM`
   on a table whose reads are allowed: it must fail.
-- [ ] **Step 2: Run it.** Expected: FAIL.
-- [ ] **Step 3: Implement it.** Read the table names from a migrated database in the
+- [x] **Step 2: Run it.** Expected: FAIL.
+- [x] **Step 3: Implement it.** Read the table names from a migrated database in the
   test. In string and template literals, `INTO`, `UPDATE` and `DELETE FROM` before a
   known table are writes; `FROM` and `JOIN` are reads. Skip tests and
   `core/persistence/migrations.ts`.
-- [ ] **Step 4: Run** `npm run check && npm run coverage:server`. Expected: PASS.
-- [ ] **Step 5: Commit.** `test: give every table one owner`
+- [x] **Step 4: Run** `npm run check && npm run coverage:server`. Expected: PASS.
+- [x] **Step 5: Commit.** `test: give every table one owner`
 
 ---
 

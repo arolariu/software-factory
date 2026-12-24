@@ -49,21 +49,6 @@ export const PRIVATE_KEY_FILE_MODE = 0o600;
 /** POSIX group/other permission mask (`0077`) forbidden on `management-vault.key`. */
 export const GROUP_OR_OTHER_PERMISSION_MASK = 0o077;
 
-/** Exact byte length of the private binary startup frame piped into `desktop-sidecar` (`32 + 32`). */
-export const DESKTOP_STARTUP_FRAME_BYTES = 64;
-
-/** Byte offset splitting the 32-byte desktop channel token from the 32-byte vault key. */
-export const DESKTOP_CHANNEL_TOKEN_BYTES = 32;
-
-/** Maximum wait time (ms) for the parent supervisor to deliver the 64-byte desktop startup frame. */
-export const DESKTOP_STARTUP_FRAME_TIMEOUT_MS = 10_000;
-
-/** Error message raised when the desktop sidecar startup frame is truncated, oversized, or timed out. */
-export const INVALID_DESKTOP_STARTUP_FRAME_MESSAGE = 'Invalid desktop startup frame.';
-
-/** Error message raised when unexpected bytes arrive on the desktop sidecar lifetime control pipe. */
-export const INVALID_DESKTOP_CONTROL_STREAM_MESSAGE = 'Invalid desktop control stream.';
-
 /** Filename of the primary SQLite database inside a Factory data directory. */
 export const FACTORY_DATABASE_FILENAME = 'factory.sqlite';
 

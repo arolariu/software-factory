@@ -1,10 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { Requester } from '../../../shared/core/types.js';
-import {
-  costBucketFor,
-  type AnalyticsTimeRange,
-} from '../../../shared/slices/insights/analytics.js';
-import { ANALYTICS_TIME_WINDOW_SPECS } from '../../../shared/slices/insights/constants.js';
+import { ANALYTICS_TIME_WINDOW_SPECS, type AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
+import { costBucketFor } from '../../../shared/slices/insights/analytics.js';
 import type {
   InsightsDto,
   InsightsQueryDto,

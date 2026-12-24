@@ -1,0 +1,5 @@
+{
+  "tags": ["shared/artifacts"],
+  "exports": ["manifest", "schemas"],
+  "imports": ["shared/issues", "shared/runs"]
+}

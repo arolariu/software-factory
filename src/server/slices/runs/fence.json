@@ -1,0 +1,24 @@
+{
+  "tags": ["server/runs"],
+  "exports": ["module", "types", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "imports": ["server/agents", "server/artifacts", "server/repositories", "server/settings"],
+  "tables": [
+    "run_activity",
+    "run_activity_events",
+    "run_conflict_attempts",
+    "run_conflict_stages",
+    "run_cost_checkpoints",
+    "run_defaults",
+    "run_effects",
+    "run_local_history",
+    "run_local_turns",
+    "run_pieces",
+    "run_plan_revisions",
+    "run_requests",
+    "run_review_rounds",
+    "run_sessions",
+    "run_takeover_intents",
+    "run_workspaces",
+    "runs"
+  ]
+}

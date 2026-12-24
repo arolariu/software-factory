@@ -14,7 +14,7 @@ import type { RunCapabilities } from '../capabilities.js';
 import { createRunCommands } from './commands.js';
 import { pieceActions, runActions } from '../states.js';
 import type { Plan, WorkMode } from '../types.js';
-import { planOf } from '../fake-ports.js';
+import { planOf } from '../fake-ports.test-helper.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });

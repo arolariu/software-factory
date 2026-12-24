@@ -1,0 +1,9 @@
+{
+  "tags": ["web/skills"],
+  "exports": [
+    "FrontmatterNotice.svelte",
+    "constants",
+    "frontmatter",
+    { "modules": ["SkillsPage.svelte", "api"], "accessibleTo": "web/composition" }
+  ]
+}

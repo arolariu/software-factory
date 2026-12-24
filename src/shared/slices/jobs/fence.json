@@ -1,0 +1,4 @@
+{
+  "tags": ["shared/jobs"],
+  "imports": ["shared/artifacts"]
+}

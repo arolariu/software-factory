@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createFakePorts, fakeBaseMainSha } from '../../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha } from '../../fake-ports.test-helper.js';
 import { toPullRequestHostPort, type PullRequestHostPort } from './host-port.js';
 
 const allowedMethods: readonly (keyof PullRequestHostPort)[] = [

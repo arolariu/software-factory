@@ -6,7 +6,7 @@ import { RECONCILE_DELAY_MS } from './constants.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
 import { copilotReviewSubject, createEffectsRunner, describeEffect, RunStopping } from './effects-runner.js';
-import { createFakePorts, seedRun, type FakePull, planOf } from './fake-ports.js';
+import { createFakePorts, seedRun, type FakePull, planOf } from './fake-ports.test-helper.js';
 import { createGitHubPort } from './github/github-port.js';
 import { createGitHubRest } from '../../core/provider/github-rest.js';
 import { marker } from './instructions/shared-instructions.js';

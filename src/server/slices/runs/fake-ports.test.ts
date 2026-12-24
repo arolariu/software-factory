@@ -1,6 +1,6 @@
 import { setImmediate } from 'node:timers/promises';
 import { expect, it } from 'vitest';
-import { createFakePorts, fakeBaseMainSha, type FakePull } from './fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, type FakePull } from './fake-ports.test-helper.js';
 import type { AgentTask } from './types.js';
 import { fileIdFor } from './pull-file.js';
 

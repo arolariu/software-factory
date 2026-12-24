@@ -59,6 +59,36 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
 - For UI work, read the [product brief](PRODUCT.md) and [design system](DESIGN.md).
   Keep missing data distinct from zero, and reading distinct from acting.
 
+## Fences between slices
+
+Each slice has a `fence.json`. This is the one of the server's `skills`:
+
+```json
+{
+  "tags": ["server/skills"],
+  "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "imports": ["server/settings"],
+  "tables": ["skill_files", "skill_versions", "skills"]
+}
+```
+
+- `exports` names the files that other slices may use, without `.ts`. So `page-loader.svelte`
+  stands for `page-loader.svelte.ts`. A file with `accessibleTo` is only for the code named there.
+- `imports` names the slices of the same tier that this one uses.
+- `tables` names the database tables of this slice. No other code may change them, or read them
+  unless `sharedReads` in [the test](src/server/core/architecture-rules.test.ts) still allows it.
+
+[The check](src/server/core/architecture-rules.ts) runs with `npm test`. To run it alone, use
+`npm test -- src/server/core/architecture-rules.test.ts`. A failure says what to change. A new
+entry in `exports` or `imports` ties two slices together, so say why in the pull request. The
+rules are points 6 to 11 of [ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md).
+
+**What the check cannot see:**
+
+- An import whose path is put together at run time, `import.meta.glob`, and `@import` in CSS.
+- In SQL, a table after a comma, keywords in small letters, and a query put together from several strings.
+- What a test uses. Tests in a slice may use any other slice and any table.
+
 ## Where types live
 
 Search for an existing type before adding one. Each type has one definition, in one place:

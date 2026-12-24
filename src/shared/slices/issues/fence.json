@@ -1,0 +1,5 @@
+{
+  "tags": ["shared/issues"],
+  "exports": ["constants"],
+  "imports": ["shared/identity", "shared/repo-connectors"]
+}

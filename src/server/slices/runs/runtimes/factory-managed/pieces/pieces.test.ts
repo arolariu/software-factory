@@ -11,7 +11,7 @@ import { createActivityIngest } from '../../../activity/ingest.js';
 import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
-import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.test-helper.js';
 import { reviewPath } from '../../github-managed/documents.js';
 import { upgradeStoredRuns, type LegacyPlan } from '../../../legacy-upgrade.js';
 import { pieceInstructionContext, pieceNotes } from '../../../piece-context.js';

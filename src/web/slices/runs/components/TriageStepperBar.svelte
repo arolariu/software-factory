@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { PulseRunItem } from '../../shell/shell-pulse.svelte.js';
+  import type { PulseRunItem } from '../../../shell/shell-pulse.svelte.js';
 
   const { queue, currentRunId }: {
     queue: readonly Pick<PulseRunItem, 'decisionLabel' | 'decisionCount' | 'runId' | 'workItemKey' | 'repoName' | 'href'>[];

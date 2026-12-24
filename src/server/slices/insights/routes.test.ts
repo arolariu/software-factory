@@ -9,7 +9,7 @@ import { createSessionGuards } from '../../core/http/guards.js';
 import { sendProblem } from '../../core/http/problems.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../core/persistence/open.js';
-import { seedRun } from '../runs/fake-ports.js';
+import { seedRun } from '../runs/fake-ports.test-helper.js';
 import { createRunStore } from '../runs/store/store.js';
 import { createInsightsModule } from './module.js';
 import { registerInsightsRoutes, type InsightsRoutesPort } from './routes.js';

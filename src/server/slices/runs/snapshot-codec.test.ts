@@ -18,7 +18,7 @@ import type {
   RunRecord,
   SessionRecord,
 } from './types.js';
-import { planOf, verdictOf } from './fake-ports.js';
+import { planOf, verdictOf } from './fake-ports.test-helper.js';
 
 const instance: FactoryInstanceIdentity = {
   instanceId: 'device-uuid-1',

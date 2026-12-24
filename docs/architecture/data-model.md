@@ -10,8 +10,9 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
 **`v56`**) and registered SQL are the source of truth for columns, constraints and
-indexes. Use the owning module's operations rather than writing another module's tables
-directly.
+indexes. Each table has one owner, the slice whose `fence.json` lists it. Use the owning
+module's operations: `npm test` fails if other code writes the table, or starts to read it
+([point 11 of ADR 0032](../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)).
 
 | Responsibility | Tables in `factory.sqlite` |
 |---|---|
@@ -326,6 +327,7 @@ its old build needs a [pre-migration backup](../operations.md#upgrade-or-roll-ba
 2. Append the next contiguous version to [migrations.ts](../../src/server/core/persistence/migrations.ts).
    **Registration order wins**, not the filename timestamp. Update required tables and
    indexes and the [upgrade tests](../../src/server/core/persistence/migrations.test.ts).
+   Add a new table to `tables` in the `fence.json` of the slice that owns it.
 3. [Startup](../../src/server/main.ts) backs up an older nonempty schema before workers
    start. Each migration runs in its own immediate transaction, including its optional
    backfill and `foreign_key_check`. SQLite `user_version` tracks progress. A newer

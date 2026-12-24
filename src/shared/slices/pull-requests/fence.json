@@ -1,0 +1,4 @@
+{
+  "tags": ["shared/pull-requests"],
+  "imports": ["shared/identity", "shared/repo-connectors"]
+}

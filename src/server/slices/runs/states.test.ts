@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { RUN_STATES } from './constants.js';
 import { deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
 import type { PieceBlocker, PieceRecord, RevisionRecord, RunRecord, RunState } from './types.js';
-import { planOf } from './fake-ports.js';
+import { planOf } from './fake-ports.test-helper.js';
 
 const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord => ({
   runId: 'run-1', pieceId, ordinal: 1, title: `Piece ${pieceId}`, scope: 'Scope', acceptanceChecks: ['Tests pass'], dependsOn: [],

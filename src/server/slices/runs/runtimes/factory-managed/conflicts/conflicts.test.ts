@@ -9,7 +9,7 @@ import { createActivityIngest } from '../../../activity/ingest.js';
 import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
-import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from '../../../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from '../../../fake-ports.test-helper.js';
 import type { PhaseContext } from '../../../phase.js';
 import { visualEvidenceAttention } from '../../../pull-checks.js';
 import { visualEvidenceSubjectPrefix } from '../../../states.js';

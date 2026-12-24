@@ -1,0 +1,4 @@
+{
+  "tags": ["web/information"],
+  "exports": [{ "modules": "InformationPage.svelte", "accessibleTo": "web/composition" }]
+}

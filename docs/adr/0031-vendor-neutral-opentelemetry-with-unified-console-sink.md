@@ -21,7 +21,7 @@ Operators can also configure OTLP export without rebuilding the portal.
 - [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) forbids opt-in feature flags; observability must work out of the box with no external observability stack and remain controllable solely through standard `OTEL_*` variables.
 - [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) and [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) require that tokens, vault secrets, cookies, authorization headers, prompts, transcripts, query strings, SQL parameters, and raw untrusted platform or agent text never leak into events, logs, or telemetry exports.
 - [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) requires exact version pins rather than ranges.
-- `src/server/slices/settings/desktop-sidecar.ts` communicates readiness (`ready <port>`) to the Tauri Rust supervisor over `process.stdout`, and CLI subcommands (`setup-code`, `rebind-github-app`) emit operator output on `stdout`. Eagerly writing telemetry to `stdout` at module import time would corrupt both protocols.
+- `src/server/core/composition/desktop-sidecar.ts` communicates readiness (`ready <port>`) to the Tauri Rust supervisor over `process.stdout`, and CLI subcommands (`setup-code`, `rebind-github-app`) emit operator output on `stdout`. Eagerly writing telemetry to `stdout` at module import time would corrupt both protocols.
 
 ## Decision
 

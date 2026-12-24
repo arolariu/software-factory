@@ -2,8 +2,9 @@ import Value from 'typebox/value';
 import { deflateSync } from 'node:zlib';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
+import { ATTACHMENT_MAX_COUNT } from '../../../../shared/core/constants.js';
 import {
-  ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT, ATTACHMENT_MAX_DISPLAY_NAME,
+  ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_DISPLAY_NAME,
   AttachmentUploadRequest, AttachmentUploadResponse, AttachmentValidationError, createAttachmentPath,
   sanitizeAttachmentDisplayName, validateAttachmentCount,
   type AttachmentMimeType,
