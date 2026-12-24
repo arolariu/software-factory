@@ -1,5 +1,6 @@
-use std::{io::ErrorKind, sync::Arc, time::Instant};
+use std::{io::ErrorKind, process::ExitStatus, sync::Arc, time::Instant};
 
+use factory_desktop_supervisor::EndedBeforeReady;
 use http::StatusCode;
 use log::{Level, Log, Metadata, Record};
 use tauri::{Manager as _, async_runtime::block_on};
@@ -248,6 +249,27 @@ fn startup_errors_select_actionable_sanitized_messages() {
         (
             io::Error::other("Desktop readiness failed: Credential cleanup failed."),
             "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.",
+        ),
+        (
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Desktop readiness failed: Invalid desktop readiness frame.",
+            ),
+            "The Software Factory installation is incomplete. Repair or reinstall the application, then try again.",
+        ),
+        (
+            io::Error::other(EndedBeforeReady {
+                status: ExitStatus::default(),
+                reason: None,
+            }),
+            "Software Factory could not start. Verify the installation and data directory, then try again.",
+        ),
+        (
+            io::Error::other(EndedBeforeReady {
+                status: ExitStatus::default(),
+                reason: Some("Packaged portal files are missing or invalid.".into()),
+            }),
+            "The Software Factory installation is incomplete. Repair or reinstall the application, then try again.",
         ),
         (
             io::Error::other("unclassified private failure C:\\private\\token"),
@@ -514,9 +536,11 @@ fn a_log_that_breaks_later_does_not_stop_the_app() {
         fn enabled(&self, _: &Metadata) -> bool {
             true
         }
+
         fn log(&self, _: &Record) {
             panic!("the disk is full and the terminal is gone");
         }
+
         fn flush(&self) {}
     }
 

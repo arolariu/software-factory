@@ -5,6 +5,12 @@ const MAX_READINESS_BYTES: u64 = 33;
 fn read_startup_line(output: impl Read) -> io::Result<Vec<u8>> {
     let mut line = Vec::with_capacity(MAX_READINESS_BYTES as usize);
     BufReader::new(output.take(MAX_READINESS_BYTES)).read_until(b'\n', &mut line)?;
+    if line.is_empty() {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "The desktop sidecar closed its output without a start-up line.",
+        ));
+    }
 
     let startup_error = match line.as_slice() {
         b"error owner\n" => Some(

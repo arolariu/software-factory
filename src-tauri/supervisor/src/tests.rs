@@ -9,11 +9,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use factory_desktop_vault_key::VaultKey;
+
 use super::{
-    Sidecar, environment_is_allowed,
+    EndedBeforeReady, Sidecar, environment_is_allowed,
     platform::{InstanceLock, OwnedChild, RuntimePaths},
     readiness::{read_key_request, read_ready},
-    sidecar_command, watch_sidecar_output,
+    sidecar_command, start_process, watch_sidecar_output,
 };
 
 #[cfg(any(unix, windows))]
@@ -296,6 +298,90 @@ fn each_start_gets_exactly_its_own_arguments() {
         arguments(Some("client"), true),
         [script, "--vault-key-preflight", "data", "client"]
     );
+}
+
+/// A channel token that is one line, so that a shell can read it.
+const TOKEN: &[u8; 32] = b"0123456789012345678901234567890\n";
+
+/// Stands in for the server. It reads its token, says this and ends with exit code 3. After an error it
+/// takes a moment to end, like the real one, which still has its own record to write.
+fn fake_server(root: &Path, says: &str) -> Command {
+    let lines = root.join("lines");
+    fs::write(&lines, says).unwrap();
+    let is_error = says.starts_with("error");
+    let mut command;
+    if cfg!(windows) {
+        command = Command::new("cmd");
+        // A space before the first `&` would be a prompt, and end up in the output.
+        command.args(["/c", "set", "/p", "token=&type"]).arg(lines);
+        if is_error {
+            command.args(["&ping", "-n", "2", "127.0.0.1", ">nul"]);
+        }
+        command.args(["&exit", "3"]);
+    } else {
+        command = Command::new("sh");
+        command.args(["-c", r#"read -r token; cat "$0"; sleep "$1"; exit 3"#]);
+        command.arg(lines).arg(if is_error { "1" } else { "0" });
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
+/// Starts it, with the vault-key check or without, and returns what went wrong.
+fn failed_start(says: &str, checks_key: bool, token: &[u8]) -> io::Error {
+    let root = tempfile::tempdir().unwrap();
+    let command = |preflight| {
+        assert_eq!(preflight, checks_key);
+        fake_server(root.path(), says)
+    };
+    let load_key = |check: &mut dyn FnMut() -> io::Result<()>| {
+        if checks_key {
+            check()?;
+            // Time to end before it gets the key. If that's too short, the step after that notices.
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(VaultKey::new([2; 32]))
+    };
+    start_process(command, token, load_key).err().unwrap()
+}
+
+#[test]
+fn a_server_that_ends_before_it_is_ready_leaves_its_exit_code() {
+    // A pipe can't hold this much, so the server ends while the app is still writing.
+    let endless = TOKEN.repeat(1 << 15);
+    let silent = "The desktop sidecar ended before it was ready";
+    let reason = "The Factory sidecar could not start";
+    for (says, checks_key, token, expected) in [
+        ("", false, TOKEN.as_slice(), silent),
+        ("", false, &endless, silent),
+        ("", true, TOKEN, silent),
+        ("key\n", true, TOKEN, silent),
+        ("error startup\n", false, TOKEN, reason),
+        ("error startup\n", true, TOKEN, reason),
+    ] {
+        let error = failed_start(says, checks_key, token);
+        let end = EndedBeforeReady::in_error(&error)
+            .unwrap_or_else(|| panic!("{says:?}, {checks_key}: {error}"));
+        assert_eq!(end.status.code(), Some(3), "{says:?}, {checks_key}");
+        // Nothing comes before it, so the vault key doesn't get the blame.
+        assert!(error.to_string().starts_with(expected), "{error}");
+    }
+}
+
+#[test]
+fn a_wrong_line_is_not_taken_for_an_end() {
+    for (says, checks_key) in [("hello\n", false), ("hello\n", true), ("key\n", false)] {
+        let error = failed_start(says, checks_key, TOKEN);
+        let text = error.to_string();
+        assert!(
+            text.contains("Invalid desktop readiness"),
+            "{says:?}: {text}"
+        );
+        assert!(EndedBeforeReady::in_error(&error).is_none(), "{says:?}");
+    }
 }
 
 #[test]

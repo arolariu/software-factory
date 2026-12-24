@@ -3,6 +3,7 @@
 
 use std::{
     io,
+    panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
     process::ExitStatus,
     sync::{
@@ -13,13 +14,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use factory_desktop_supervisor::Sidecar;
+use factory_desktop_supervisor::{EndedBeforeReady, Sidecar};
 use zeroize::Zeroizing;
 
 use crate::issue::StartupIssue;
 
-/// Stopping a server by force takes about this long. The app is exiting then, and the system ends a
-/// server that's left.
+/// Stopping a server by force takes about this long. The app is exiting then and doesn't wait any
+/// longer. Windows ends a server that's left. Linux sends it a signal, and on macOS it only sees its
+/// input close. One that hangs can miss both, outlive the app and keep the data folder locked.
 const STOP_LIMIT: Duration = Duration::from_secs(10);
 
 /// How often to start a server that keeps stopping, and how long to wait each time.
@@ -280,16 +282,25 @@ fn run_once(
         move || shared.change(|_| exited.store(true, Ordering::Relaxed))
     };
     let began = Instant::now();
-    let started = start(ServerSignals {
+    let signals = ServerSignals {
         on_exit: Box::new(on_exit),
+    };
+    // A panic would end this thread. Nobody would start the server then, or say that it's gone.
+    let started = catch_unwind(AssertUnwindSafe(|| start(signals))).unwrap_or_else(|_| {
+        log::error!("Starting the server panicked.");
+        Err(io::Error::other("The start panicked."))
     });
     let ready = Instant::now();
     let took = ready - began;
     let mut server = match started {
         Ok(server) => server,
         Err(error) => {
-            let (issue, kind) = (StartupIssue::from_error(&error), error.kind());
-            log::warn!("The server failed to start after {took:.1?}: {issue:?} ({kind:?}).");
+            let issue = StartupIssue::from_error(&error);
+            let why = EndedBeforeReady::in_error(&error).map_or_else(
+                || format!("{:?}", error.kind()),
+                |end| end.status.to_string(),
+            );
+            log::warn!("The server failed to start after {took:.1?}: {issue:?} ({why}).");
             return (!shared.is_stopping()).then_some(issue);
         }
     };
@@ -328,7 +339,7 @@ mod tests {
         thread::ThreadId,
     };
 
-    use Step::{Crashes, Fails, FailsWith, Hangs, Runs};
+    use Step::{Crashes, EndsEarly, Fails, FailsWith, Hangs, Panics, Runs};
 
     use super::*;
 
@@ -339,6 +350,9 @@ mod tests {
         Crashes,
         Fails,
         FailsWith(ErrorKind, &'static str),
+        /// Ends with exit code 9 before it's ready, as the supervisor reports it.
+        EndsEarly,
+        Panics,
         /// Meets the test at the barrier twice, then takes the next step.
         Hangs(Arc<Barrier>),
     }
@@ -398,6 +412,13 @@ mod tests {
             match step {
                 Fails => return Err(io::Error::other("invented")),
                 FailsWith(kind, text) => return Err(io::Error::new(kind, text)),
+                EndsEarly => {
+                    return Err(io::Error::other(EndedBeforeReady {
+                        status: exit_code(9),
+                        reason: None,
+                    }));
+                }
+                Panics => panic!("invented"),
                 Crashes => self.crash(),
                 Runs | Hangs(_) => {}
             }
@@ -455,8 +476,7 @@ mod tests {
 
         fn stop(&mut self) -> io::Result<ExitStatus> {
             self.script.script().last_was_stopped = true;
-            // Exit code 3. Unix keeps it in the second byte.
-            Ok(ExitStatus::from_raw(if cfg!(windows) { 3 } else { 3 << 8 }))
+            Ok(exit_code(3))
         }
     }
 
@@ -464,6 +484,12 @@ mod tests {
         fn drop(&mut self) {
             self.script.script().folder_is_locked = false;
         }
+    }
+
+    fn exit_code(code: u8) -> ExitStatus {
+        let code = code.into();
+        // Unix keeps it in the second byte.
+        ExitStatus::from_raw(if cfg!(windows) { code } else { code << 8 })
     }
 
     /// What the keeper reported, in order.
@@ -664,10 +690,19 @@ mod tests {
             ErrorKind::WouldBlock,
             "Desktop instance lock failed: operation would block",
         );
+        const REMOVED: Step = FailsWith(
+            ErrorKind::NotFound,
+            "Desktop runtime paths failed: not found",
+        );
         for (steps, issue) in [
             ([Runs, Fails, Fails, LOCKED], StartupIssue::AlreadyRunning),
+            ([Runs, Fails, Fails, REMOVED], StartupIssue::Runtime),
             // It ran before, so there's nothing wrong with the installation.
             ([Runs, LOCKED, Fails, Fails], StartupIssue::RuntimeExited),
+            (
+                [Runs, EndsEarly, EndsEarly, EndsEarly],
+                StartupIssue::RuntimeExited,
+            ),
         ] {
             let server = Scripted::new(steps);
             let (_keeper, events) = server.keep(quick());
@@ -679,6 +714,7 @@ mod tests {
         for (step, issue) in [
             (LOCKED, StartupIssue::AlreadyRunning),
             (Fails, StartupIssue::Unknown),
+            (EndsEarly, StartupIssue::Unknown),
         ] {
             let (_keeper, events) = Scripted::new([step]).keep(quick());
             assert!(matches!(events.receive(), ServerEvent::Failed(found) if found == issue));
@@ -722,6 +758,21 @@ mod tests {
             assert_eq!(server.starts(), 1);
         }
     }
+
+    #[test]
+    fn a_start_that_panics_counts_as_one_that_failed() {
+        Recorder::start();
+        let server = Scripted::new([Panics, Runs, Panics, Runs]);
+        let (keeper, events) = server.keep(quick());
+        assert_eq!(events.next(), "Failed");
+        keeper.retry();
+        assert_eq!(events.next(), "Ready");
+        server.crash();
+        assert_eq!(events.take(3), ["Restarting", "Restarting", "Ready"]);
+        let lines = Recorder::lines_of(&server);
+        assert!(lines.iter().any(|line| line.contains("panicked")));
+    }
+
     #[test]
     fn the_log_says_why_a_server_stopped_but_nothing_private() {
         Recorder::start();
@@ -731,7 +782,7 @@ mod tests {
                 ErrorKind::PermissionDenied,
                 r"Desktop vault key failed: C:\Users\owner\acme\web-portal",
             ),
-            Fails,
+            EndsEarly,
             Fails,
         ]);
         let (keeper, events) = server.keep(quick());
@@ -749,6 +800,7 @@ mod tests {
         assert!(holds(&["INFO", "started in"]), "{lines:#?}");
         assert!(holds(&["WARN", "RuntimeExited", ": 3)"]), "{lines:#?}");
         assert!(holds(&["WARN", "Vault", "PermissionDenied"]), "{lines:#?}");
+        assert!(holds(&["WARN", "failed to start", ": 9)"]), "{lines:#?}");
         assert!(holds(&["WARN", "again in 1ms"]), "{lines:#?}");
         assert!(holds(&["ERROR", "gave up: RuntimeExited"]), "{lines:#?}");
         assert!(!holds(&["acme"]) && !holds(&["channel"]), "{lines:#?}");

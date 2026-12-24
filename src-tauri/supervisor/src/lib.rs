@@ -1,11 +1,11 @@
 use std::{
     env,
     ffi::OsStr,
-    fmt::Write as _,
+    fmt::{self, Write as _},
     io::{self, Read, Write},
     mem,
     path::Path,
-    process::{ChildStdout, Command, ExitStatus, Stdio},
+    process::{ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -15,6 +15,7 @@ use std::{
     time::Duration,
 };
 
+use factory_desktop_vault_key::VaultKey;
 use zeroize::Zeroizing;
 
 use platform::{InstanceLock, OwnedChild, RuntimePaths};
@@ -26,13 +27,46 @@ mod readiness;
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// The sidecar ended while it was starting.
+#[derive(Debug)]
+pub struct EndedBeforeReady {
+    pub status: ExitStatus,
+    /// What the sidecar said was wrong, if it said anything.
+    pub reason: Option<String>,
+}
+
+impl EndedBeforeReady {
+    pub fn in_error(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
+impl fmt::Display for EndedBeforeReady {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.reason {
+            Some(reason) => formatter.write_str(reason),
+            None => write!(
+                formatter,
+                "The desktop sidecar ended before it was ready ({}).",
+                self.status
+            ),
+        }
+    }
+}
+
+impl std::error::Error for EndedBeforeReady {}
+
 fn startup_error(stage: &'static str, error: io::Error) -> io::Error {
+    // The sidecar's end is the problem then, and not the vault key or whatever else was next.
+    if EndedBeforeReady::in_error(&error).is_some() {
+        return error;
+    }
     io::Error::new(error.kind(), format!("Desktop {stage} failed: {error}"))
 }
 
 pub struct Sidecar {
     child: OwnedChild,
-    control: Option<std::process::ChildStdin>,
+    control: Option<ChildStdin>,
     lock: Option<InstanceLock>,
     token: Zeroizing<[u8; 32]>,
     port: u16,
@@ -41,6 +75,7 @@ pub struct Sidecar {
 
 impl Sidecar {
     /// Starts the bundled runtime. Both paths must come from the native app, never from a web request.
+    /// If the sidecar ends before it's ready, the error holds [`EndedBeforeReady`].
     pub fn start(
         stage: &Path,
         data_dir: &Path,
@@ -75,43 +110,11 @@ impl Sidecar {
         getrandom::fill(token.as_mut_slice())
             .map_err(|_| io::Error::other("Could not generate the desktop channel token."))?;
 
-        let launch = |preflight: bool| -> io::Result<_> {
-            let command = sidecar_command(&runtime, &data_dir, github_client_id, preflight);
-            let mut child = OwnedChild::spawn(command)
-                .map_err(|error| startup_error("sidecar launch", error))?;
-            let mut input = child
-                .take_stdin()
-                .ok_or_else(|| io::Error::other("Desktop control pipe is unavailable."))?;
-            let output = child
-                .take_stdout()
-                .ok_or_else(|| io::Error::other("Desktop readiness pipe is unavailable."))?;
-            input
-                .write_all(token.as_slice())
-                .map_err(|error| startup_error("startup frame", error))?;
-            Ok((child, input, output))
-        };
-
-        // Keep the same sidecar and its database lock through key publication.
-        let mut checked = None;
-        let key = factory_desktop_vault_key::load_or_initialize(&data_dir, || {
-            let (child, input, output) = launch(true)?;
-            let ((), output) = wait_for_frame(output, |pipe| read_key_request(pipe))?;
-            checked = Some((child, input, output));
-            Ok(())
-        })
-        .map_err(|error| startup_error("vault key", error))?;
-        let (child, mut input, output) = match checked {
-            Some(process) => process,
-            None => launch(false)?,
-        };
-        input
-            .write_all(key.as_slice())
-            .and_then(|_| input.flush())
-            .map_err(|error| startup_error("startup frame", error))?;
-        drop(key);
-
-        let (port, remaining_output) = wait_for_frame(output, |pipe| read_ready(pipe))
-            .map_err(|error| startup_error("readiness", error))?;
+        let (child, input, output, port) = start_process(
+            |preflight| sidecar_command(&runtime, &data_dir, github_client_id, preflight),
+            token.as_slice(),
+            |check| factory_desktop_vault_key::load_or_initialize(&data_dir, check),
+        )?;
         let started = Self {
             child,
             control: Some(input),
@@ -120,7 +123,7 @@ impl Sidecar {
             port,
             stopping: Arc::new(AtomicBool::new(false)),
         };
-        watch_sidecar_output(remaining_output, Arc::clone(&started.stopping), on_exit);
+        watch_sidecar_output(output, Arc::clone(&started.stopping), on_exit);
         Ok(started)
     }
 
@@ -144,6 +147,67 @@ impl Sidecar {
         self.lock.take();
         Ok(status)
     }
+}
+
+/// Starts the process and takes it through its start-up lines, until it has a port. `load_key` can have
+/// the vault key checked first, and then the same process carries on.
+fn start_process(
+    command: impl Fn(bool) -> Command,
+    token: &[u8],
+    load_key: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<VaultKey>,
+) -> io::Result<(OwnedChild, ChildStdin, ChildStdout, u16)> {
+    let launch = |preflight: bool| -> io::Result<_> {
+        let mut child = OwnedChild::spawn(command(preflight))
+            .map_err(|error| startup_error("sidecar launch", error))?;
+        let mut input = child
+            .take_stdin()
+            .ok_or_else(|| io::Error::other("Desktop control pipe is unavailable."))?;
+        let output = child
+            .take_stdout()
+            .ok_or_else(|| io::Error::other("Desktop readiness pipe is unavailable."))?;
+        or_its_end(input.write_all(token), &mut child)
+            .map_err(|error| startup_error("startup frame", error))?;
+        Ok((child, input, output))
+    };
+
+    // Keep the same sidecar and its database lock through key publication.
+    let mut checked = None;
+    let key = load_key(&mut || {
+        let (mut child, input, output) = launch(true)?;
+        let asked = wait_for_frame(output, |pipe| read_key_request(pipe));
+        let ((), output) = or_its_end(asked, &mut child)?;
+        checked = Some((child, input, output));
+        Ok(())
+    })
+    .map_err(|error| startup_error("vault key", error))?;
+    let (mut child, mut input, output) = match checked {
+        Some(process) => process,
+        None => launch(false)?,
+    };
+    let written = input.write_all(key.as_slice()).and_then(|()| input.flush());
+    or_its_end(written, &mut child).map_err(|error| startup_error("startup frame", error))?;
+    drop(key);
+
+    let ready = wait_for_frame(output, |pipe| read_ready(pipe));
+    let (port, output) =
+        or_its_end(ready, &mut child).map_err(|error| startup_error("readiness", error))?;
+    Ok((child, input, output, port))
+}
+
+/// A step also fails because the sidecar has ended, or is about to. Then this says how it ended, and
+/// why, if the sidecar said so.
+fn or_its_end<T>(step: io::Result<T>, child: &mut OwnedChild) -> io::Result<T> {
+    step.map_err(|error| {
+        let reason = match error.kind() {
+            io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof => None,
+            // It said what's wrong. It still writes its own record of that, and then it ends.
+            io::ErrorKind::Other => Some(error.to_string()),
+            _ => return error,
+        };
+        child.stop_tree(STOP_TIMEOUT).map_or(error, |status| {
+            io::Error::other(EndedBeforeReady { status, reason })
+        })
+    })
 }
 
 fn sidecar_command(
