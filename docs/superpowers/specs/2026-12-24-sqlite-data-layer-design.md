@@ -1,7 +1,7 @@
 # SQLite data layer
 
 **Date:** 2026-12-24
-**Status:** Draft, waiting for the owner's approval. Nothing here is built.
+**Status:** Approved by the owner on 2026-12-24. Nothing here is built yet.
 
 One readable schema replaces 56 piled-up migrations. SQLite enforces the rules it can enforce.
 Lists stored as JSON become tables. A tested guide explains all of it.
