@@ -1576,6 +1576,8 @@ Three small reads that only touch the database, because they run every five seco
     portal's address.
   - `tray_is_available` asks D-Bus on Linux whether `org.kde.StatusNotifierWatcher` has an owner. It's true elsewhere.
 
+  - `TrayItem` and `TrayView` hold titles, so write their `Debug` by hand like in `protocol/src/debug.rs`.
+
 - [ ] **Step 4: Check the Linux package carries its tray library**
 
   After `npm run desktop:package` on Linux or in the workflow:
@@ -1684,6 +1686,8 @@ Three small reads that only touch the database, because they run every five seco
   - One new item uses its own label and address. Several become a summary, which opens the `list_href` of a run if one
     is among them, else of the first item.
   - A click calls `show(app, Some(href))`.
+  - `Notice` holds a title, so write its `Debug` by hand. Show a notification from a thread of its own: on Linux it waits
+    for D-Bus, and on the keeper's thread that would hold up a restart.
 
 - [ ] **Step 4: Commit** `feat(desktop): notify when something needs you`
 
