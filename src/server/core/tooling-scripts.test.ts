@@ -3,9 +3,9 @@ import { EventEmitter, once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Process lifecycle tests need real deadlines.
 vi.unmock('node:timers/promises');
@@ -506,5 +506,158 @@ setTimeout(() => process.exit(1), 10000);
     expect(() => buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha } }))
       .toThrow(/no SQL migrations/i);
     expect(existsSync(join(fakeRoot, 'dist/build.json'))).toBe(false);
+  });
+});
+
+interface DesktopBundler {
+  bundleDesktopServer: (options: { input: string; outDir: string; migrations: string }) =>
+    Promise<{ loaded: string[]; bundled: string[] }>;
+  keepOnlyPackages: (nodeModules: string, names: readonly string[]) => void;
+  thirdPartyLicenses: (nodeModules: string, folders: readonly string[], names: readonly string[]) => string;
+}
+
+describe('desktop server bundle', () => {
+  let bundleDesktopServer: DesktopBundler['bundleDesktopServer'];
+  let keepOnlyPackages: DesktopBundler['keepOnlyPackages'];
+  let thirdPartyLicenses: DesktopBundler['thirdPartyLicenses'];
+  let root: string;
+  let nodeModules: string;
+  let outDir: string;
+  let migrations: string;
+
+  beforeAll(async () => {
+    const script = pathToFileURL(resolve(repoRoot, 'scripts/bundle-desktop-server.mjs')).href;
+    ({ bundleDesktopServer, keepOnlyPackages, thirdPartyLicenses } = await import(script) as DesktopBundler);
+  });
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'sf-desktop-bundle-'));
+    nodeModules = join(root, 'node_modules');
+    outDir = join(root, 'stage');
+    migrations = join(root, 'migrations');
+    mkdirSync(migrations);
+    writeFileSync(join(migrations, '001-first.sql'), 'CREATE TABLE invented (x INT);\n');
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const run = (file: string, args: string[]) => execFileSync(file, args, { encoding: 'utf8' });
+
+  const bundle = (entry: string) => {
+    writeFileSync(join(root, 'desktop-sidecar.js'), entry);
+    return bundleDesktopServer({ input: join(root, 'desktop-sidecar.js'), outDir, migrations });
+  };
+
+  /** Installs invented packages. Each one names those it needs. */
+  function install(packages: Record<string, string[]>, kind = 'dependencies') {
+    for (const [folder, needed] of Object.entries(packages)) {
+      mkdirSync(join(nodeModules, folder), { recursive: true });
+      const name = folder.split('/node_modules/').at(-1);
+      writeFileSync(join(nodeModules, folder, 'package.json'), JSON.stringify({
+        name, version: '1.0.0', license: 'MIT', type: 'module', main: 'index.js',
+        [kind]: Object.fromEntries(needed.map((other) => [other, '1.0.0'])),
+      }));
+      writeFileSync(join(nodeModules, folder, 'index.js'), `export default () => '${name}';\n`);
+    }
+  }
+
+  const installed = () => readdirSync(nodeModules, { recursive: true, encoding: 'utf8' })
+    .map((file) => file.replaceAll('\\', '/'))
+    .filter((file) => file.endsWith('/package.json'))
+    .map(dirname)
+    .sort();
+
+  it('bundles the desktop server without starting a second one', async () => {
+    writeFileSync(join(root, 'main.js'), "if (import.meta.main) console.log('second server');\nexport const name = 'desktop';");
+    writeFileSync(join(root, 'desktop-sidecar.js'), "import { name } from './main.js';\nif (import.meta.main) console.log(name);");
+    await bundleDesktopServer({ input: join(root, 'desktop-sidecar.js'), outDir, migrations });
+    expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('desktop\n');
+    expect(readdirSync(join(outDir, 'migrations'))).toEqual(['001-first.sql']);
+  });
+
+  it('runs with only the packages that it still loads', async () => {
+    install({
+      left: ['part'], 'left/node_modules/part': [], part: [], unused: [], mermaid: [],
+      sharp: ['detect'], detect: [], koffi: [], '@fastify/otel': [], '@opentelemetry/sdk-node': [],
+    });
+    writeFileSync(join(nodeModules, 'left/index.js'), "import part from 'part';\nexport default () => `left with its ${part()}`;");
+    writeFileSync(join(root, 'package.json'), JSON.stringify({
+      type: 'module',
+      dependencies: { left: '1', unused: '1', mermaid: '1', sharp: '1', '@fastify/otel': '1', '@opentelemetry/sdk-node': '1' },
+    }));
+
+    const { loaded, bundled } = await bundle(`
+      import left from 'left';
+      import sharp from 'sharp';
+      import unused from 'unused';
+      const { default: koffi } = await import('koffi');
+      console.log([left(), sharp(), koffi()].join(', '));
+    `);
+    expect(loaded).toEqual(['@fastify/otel', '@opentelemetry/sdk-node', 'koffi', 'sharp']);
+    expect(bundled).toEqual(['left', 'left/node_modules/part']);
+
+    keepOnlyPackages(nodeModules, loaded);
+    expect(installed()).toEqual([...loaded, 'detect'].sort());
+    expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('left with its part, sharp, koffi\n');
+  });
+
+  it('still loads every package that telemetry names at run time', async () => {
+    copyFileSync(join(repoRoot, 'package.json'), join(root, 'package.json'));
+    const { loaded } = await bundle('console.log();');
+    const telemetry = readFileSync(join(repoRoot, 'src/server/core/telemetry/sdk.ts'), 'utf8');
+    const named = Array.from(telemetry.matchAll(/'([^']+)': typeof import\(/g), ([, name]) => name);
+    expect(named).toContain('@fastify/otel');
+    expect(loaded).toEqual(expect.arrayContaining(named));
+  });
+
+  it('names the packages that glob brings along in its own file', async () => {
+    const files = JSON.stringify(resolve(repoRoot, 'node_modules/@fastify/static/index.js'));
+    const { bundled } = await bundle(`import ${files};`);
+    expect(bundled).toEqual(expect.arrayContaining(['glob', 'lru-cache', 'minipass', 'path-scurry']));
+  });
+
+  it('fails if the app would miss an import', async () => {
+    await expect(bundle("import 'not-installed';")).rejects.toThrow("Could not resolve 'not-installed'");
+  });
+
+  it('keeps only the packages the bundled server still loads', () => {
+    install({ koffi: ['@koromix/koffi-win32-x64'], '@koromix/koffi-win32-x64': [], mermaid: ['d3'], d3: [] });
+    keepOnlyPackages(nodeModules, ['koffi']);
+    expect(installed()).toEqual(['@koromix/koffi-win32-x64', 'koffi']);
+  });
+
+  it('follows every kind of dependency to the copy that Node would load', () => {
+    install({
+      hook: ['lexer'], 'hook/node_modules/lexer': ['grammar', 'words'], 'hook/node_modules/grammar': [],
+      'hook/node_modules/unused': [], lexer: [], grammar: [], words: [], api: [],
+      '@img/this-system': [], '@mermaid/parser': [],
+    });
+    install({ sharp: ['@img/this-system', '@img/another-system'] }, 'optionalDependencies');
+    install({ otel: ['api', 'not-installed'] }, 'peerDependencies');
+    keepOnlyPackages(nodeModules, ['hook', 'sharp', 'otel']);
+    expect(installed()).toEqual([
+      '@img/this-system', 'api', 'hook', 'hook/node_modules/grammar', 'hook/node_modules/lexer', 'otel', 'sharp', 'words',
+    ]);
+    expect(readdirSync(nodeModules)).not.toContain('@mermaid');
+  });
+
+  it('deletes nothing if a package to keep is missing', () => {
+    install({ mermaid: [] });
+    expect(() => keepOnlyPackages(nodeModules, ['koffi'])).toThrow('koffi');
+    expect(installed()).toEqual(['mermaid']);
+  });
+
+  it('collects the license of every bundled package that is not kept', () => {
+    install({ left: [], 'left/node_modules/part': [], semver: [], sharp: ['semver'] });
+    writeFileSync(join(nodeModules, 'left/LICENSE.md'), 'Copyright the authors of left\r\n\r\nInvented terms\r\n');
+    writeFileSync(join(nodeModules, 'left/NOTICE'), '\nIncludes invented work\n');
+    const licenses = () => thirdPartyLicenses(nodeModules, ['left/node_modules/part', 'left', 'semver'], ['sharp']);
+    const line = '='.repeat(80);
+    expect(licenses()).toBe([
+      line, 'left 1.0.0', line, '', 'Copyright the authors of left', '', 'Invented terms', '', 'Includes invented work', '',
+      line, 'part 1.0.0', line, '', 'License: MIT', '',
+    ].join('\n'));
+
+    writeFileSync(join(nodeModules, 'left/node_modules/part/package.json'), '{"name":"part","version":"1.0.0"}');
+    expect(licenses).toThrow('part');
   });
 });

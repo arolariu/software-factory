@@ -250,7 +250,15 @@ fn development_builds_keep_their_own_data() {
         })
     );
     let script = include_str!("../../../scripts/package-desktop-sidecar.sh");
-    assert!(script.contains("--config src-tauri/app/tauri.dev.conf.json"));
+    let (before, rest) = script
+        .split_once("\nif [[ $mode == dev ]]; then\n")
+        .unwrap();
+    let (development, after) = rest.split_once("\nfi\n").unwrap();
+    assert!(development.contains("--config src-tauri/app/tauri.dev.conf.json"));
+    // Anywhere else, a package could get the development build's identifier.
+    for elsewhere in [before, after] {
+        assert!(!elsewhere.contains("tauri.dev.conf.json"));
+    }
 }
 
 #[test]

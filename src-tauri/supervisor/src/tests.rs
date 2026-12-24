@@ -457,13 +457,13 @@ fn stage() -> PathBuf {
         .into()
 }
 
-fn status(port: u16, native_token: Option<&str>) -> u16 {
+fn status(port: u16, path: &str, native_token: Option<&str>) -> u16 {
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     let mut pipe = TcpStream::connect_timeout(&address.into(), Duration::from_secs(2)).unwrap();
     pipe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     write!(
         pipe,
-        "GET /healthz HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n"
     )
     .unwrap();
     if let Some(token) = native_token {
@@ -581,16 +581,29 @@ fn packaged_sidecar_starts_and_stops() {
     let mut child = Sidecar::start(&stage, data.path(), None).unwrap();
 
     assert!(child.port() > 0);
-    assert_eq!(status(child.port(), None), 404);
-    assert_eq!(
-        status(child.port(), Some(child.channel_token().as_str())),
-        200
-    );
+    let token = child.channel_token();
+    assert_eq!(status(child.port(), "/healthz", None), 404);
+    assert_eq!(status(child.port(), "/healthz", Some(&token)), 200);
     assert!(child.stop().unwrap().success());
     drop(child);
 
     let mut restarted = Sidecar::start(&stage, data.path(), None).unwrap();
     assert!(restarted.stop().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires a desktop staging directory with the packaged Node runtime"]
+fn packaged_server_records_telemetry() {
+    let data = TestDataDir::new();
+    let mut child = Sidecar::start(&stage(), data.path(), None).unwrap();
+    let token = child.channel_token();
+    assert_eq!(status(child.port(), "/api/build", Some(&token)), 200);
+    assert!(child.stop().unwrap().success());
+
+    let records = fs::read_to_string(data.path().join("telemetry").join("otel.ndjson")).unwrap();
+    for name in [r#""server.startup""#, r#""GET /api/build""#] {
+        assert!(records.contains(name), "{name} is missing");
+    }
 }
 
 #[test]
@@ -623,7 +636,7 @@ fn forced_supervisor_exit_kills_descendants() {
         .spawn()
         .expect("could not start forced-exit supervisor fixture");
     let sidecar_port = read_marker(&mut fixture, "ready ").parse::<u16>().unwrap();
-    assert_eq!(status(sidecar_port, None), 404);
+    assert_eq!(status(sidecar_port, "/healthz", None), 404);
 
     fixture.kill().unwrap();
     fixture.wait().unwrap();

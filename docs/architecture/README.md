@@ -166,7 +166,8 @@ shared schema does not by itself make a capability available.
   desktop sidecar and development CLIs. Test fixtures and the architecture
   scanner stay out of the compiled application. Rebuilds clear the server and
   shared output before compiling. [Build artifacts](../../scripts/build-artifacts.mjs)
-  include migrations, bundled agent packages and build metadata.
+  include migrations, bundled agent packages and build metadata. The desktop app ships
+  the compiled sidecar as [a bundle](../../scripts/bundle-desktop-server.mjs) of a few files.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a
