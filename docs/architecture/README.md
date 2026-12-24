@@ -662,6 +662,45 @@ values, and upgrades idle branches that still use them.
 | [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default. |
 | [Desktop](../../src-tauri/) | Tauri shell and native proxy. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. |
 
+### Desktop messages
+
+The desktop app sends events to the portal. The other messages are defined but not used
+yet. [ADR 0038](../adr/0038-the-server-drives-the-desktop-app.md) proposes what they're for.
+
+1. [`send`](../../src-tauri/app/src/window.rs) hands an event to the page.
+   [`PageEvents`](../../src-tauri/app/src/page.rs) keeps it until the portal has loaded.
+   Other pages, such as the blank one the window starts on, can't take events.
+2. The app's start-up script puts `window.__factoryDesktop` in the page. Its first event,
+   `host`, names the system. Later ones wait there until the portal listens. Anything in the
+   page can change this object, so the app never relies on it.
+3. [`desktop.ts`](../../src/web/shell/desktop.ts) checks each event, and the shell acts on
+   it. No other file in the portal looks for the app. Pages use `useShell().desktop`, whose
+   `platform` is null in a browser.
+
+A portal link that asks for a new tab arrives as `open`, so it opens in the app's window
+after the usual check for unsaved work. That window has no second tab for signing in again.
+If a session expires with unsent text on the page, the shell asks before it leaves. GitHub
+links open in the browser, and files are refused.
+
+**To add a message,** start with [the schemas](../../src/shared/core/desktop.ts), which
+define what TypeScript and Rust send each other. The tests of both languages read
+[the same samples](../../src/shared/core/desktop.samples.json) and fail until both know the
+message.
+
+1. Add its schema to `DESKTOP_MESSAGES`, in the channel it travels on.
+2. Add samples to that channel. `current` needs every field and every listed value, and one
+   message without each optional field. `refused` holds what a reader must not accept.
+3. Add it to the channel's enum in [the Rust crate](../../src-tauri/protocol/src/lib.rs),
+   and its name to `TYPES`.
+4. Send it with `desktopMessage` or the Rust enum, which can't build anything else. Read it
+   with the crate's `read`, or in the portal with `readDesktopEvent`. Readers ignore fields
+   and skip types they don't know.
+
+**Version 1 can grow** by message types, optional fields, and values in the lists marked
+open. **Start version 2** to rename, remove or retype a field, to make one required, or to
+change what one means. Then change the number in both languages together. It belongs to the
+contract, not to a release. The app and its server ship together, so they don't negotiate.
+
 ## Where the design goes further
 
 - [ADR 0030](../adr/0030-factory-managed-local-sdk-orchestrator.md) describes the

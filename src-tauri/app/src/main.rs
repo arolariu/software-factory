@@ -11,6 +11,7 @@ compile_error!(
 pub mod adapter;
 mod external;
 mod native;
+mod page;
 mod proxy;
 mod storage;
 mod window;
@@ -210,7 +211,8 @@ fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
                 )
                 .build(),
         )
-        .manage(adapter);
+        .manage(adapter)
+        .manage(Arc::new(page::PageEvents::default()));
 
     let app = builder
         .setup(move |app| {

@@ -3,6 +3,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { AccessCheckRequestDto } from '../../shared/slices/repositories/schemas.js';
 import AppShell from '../routes/Portal.test-helper.svelte';
+import { fakeDesktop } from './desktop.test-helper.js';
+import type { PortalRouter } from './routing/navigation.svelte.js';
+import { testRouter } from './routing/navigation.test-helper.js';
 import { pulseFixture } from './shell-pulse.test-helper.js';
 import { accessProblem, PortalReadError, problemCode, problemFields, readCopilotCatalog } from './http/client.js';
 import { shortcuts, shortcutStorageKey } from './ui/preferences.svelte.js';
@@ -33,6 +36,7 @@ afterEach(async () => {
   app = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  delete window.__factoryDesktop;
   history.replaceState(null, '', originalUrl);
   document.title = originalTitle;
   sessionStorage.removeItem('factory.scope');
@@ -41,11 +45,12 @@ afterEach(async () => {
   target.remove();
 });
 
-function show(path: string, build = Response.json({ revision: null, builtAt: null, runUrl: null }), reply = signedOut) {
+function show(path: string, build = Response.json({ revision: null, builtAt: null, runUrl: null }), reply = signedOut,
+  router?: () => PortalRouter) {
   history.replaceState(null, '', path);
   const wire = vi.fn(async (url: string, init?: RequestInit) => url === '/api/build' ? build : reply(url, init));
   vi.stubGlobal('fetch', wire);
-  app = mount(AppShell, { target });
+  app = mount(AppShell, { target, props: router ? { router: router() } : {} });
   return wire;
 }
 
@@ -2549,4 +2554,87 @@ it('stays idle on Information without repositories', async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   const expected = ['/api/build', '/api/auth/csrf', '/api/me', '/api/connections', '/api/copilot/accounts'];
   expect(wire.mock.calls.map(([url]) => url).filter((url) => !expected.includes(url))).toEqual([]);
+});
+
+const openInApp = (href: string) => ({ v: 1, type: 'open', data: { href } });
+
+it('opens what the app asks for in this window, and asks first if that would lose an edit', async () => {
+  // The first one was chosen before the portal had started.
+  const desktop = fakeDesktop('windows', openInApp('/settings'));
+  editableSession('/overview');
+  const device = await factoryDevice();
+  await device.fill('Unsaved host');
+  desktop.receive(openInApp('/insights?repo=ra'));
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  expect(where()).toBe('/settings');
+  await expect.element(device).toHaveValue('Unsaved host');
+  desktop.receive(openInApp('/insights?repo=ra'));
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect.poll(where).toBe('/insights?repo=ra');
+  expect(current()).toEqual(['Insights']);
+  history.back();
+  await expect.poll(where).toBe('/settings');
+  await unmount(app!);
+  app = undefined;
+  desktop.receive(openInApp('/jobs'));
+  expect(where()).toBe('/settings');
+});
+
+// Kit takes a moment to load a page, and a later navigation takes its place.
+function slowRouter(loaded: Promise<void>) {
+  const { router } = testRouter();
+  const { goto } = router;
+  let latest = {};
+  router.goto = async (url, options) => {
+    const mine = latest = {};
+    if (!options.shallow) await loaded;
+    if (mine === latest) await goto(url, options);
+  };
+  return router;
+}
+
+it('opens what the app asked for before the start, although the shell records the scope meanwhile', async () => {
+  const loaded = Promise.withResolvers<void>();
+  fakeDesktop('linux', openInApp('/settings'));
+  show('/overview?repo=rb', undefined, connected(), () => slowRouter(loaded.promise));
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  loaded.resolve();
+  await expect.poll(where).toBe('/settings');
+});
+
+// The session ends while the owner writes, so the text exists only on this page.
+async function refusedWorkItem() {
+  let expired = false;
+  show('/issues?repo=ra&new=1', undefined, (url, init) => {
+    if (expired) return new Response(null, { status: 401 });
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return Response.json({ items: [catalog] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    return connected([catalog])(url, init);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Not sent yet');
+  expired = true;
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Copy unsaved text' })).toBeVisible();
+  return title;
+}
+
+it('asks in the app before sign-in takes the place of unsent text', async () => {
+  const desktop = fakeDesktop('macos');
+  const title = await refusedWorkItem();
+  await expect.element(page.getByRole('link', { name: 'Open sign-in', exact: true })).toHaveAttribute('href', '/settings');
+  desktop.receive(openInApp('/settings'));
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(title).toHaveValue('Not sent yet');
+  await expect.element(page.getByRole('button', { name: 'Copy unsaved text' })).toBeVisible();
+});
+
+it('leaves sign-in to a new tab in a browser, and asks nothing', async () => {
+  await refusedWorkItem();
+  await expect.element(page.getByRole('link', { name: 'Open sign-in in a new tab', exact: true })).toHaveAttribute('target', '_blank');
+  await railLink('Settings').click();
+  await expect.poll(where).toBe('/settings');
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
 });

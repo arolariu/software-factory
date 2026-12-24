@@ -13,6 +13,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Operator** | The person administering the host, issuing a setup code or restoring a backup. Not a second portal role. |
 | **Team** | The people who collaborate in the repository, not a collection of agents or users of one factory. |
 | **Portal** | The Svelte application the owner uses in a browser or desktop window. |
+| **Desktop app** | Software Factory installed as an app on Windows, macOS or Linux. It runs the server on the owner's computer and shows the **portal** in its own window ([ADR 0038](docs/adr/0038-the-server-drives-the-desktop-app.md)). |
 | **Device identity** | An instance ID and device label that distinguish installations owned by the same person. |
 | **Portal session** | An authenticated browser session. Not a Copilot session or a GitHub grant. |
 | **Linked authorization** | Authorizing another repository or Copilot principal without changing the portal owner. |
@@ -76,6 +77,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Merger**, **resolver** | The model setting and the session role used to resolve conflicts. Neither authorizes the final merge. |
 | **Conflict attempt** | One automatic or owner-guided pass at resolving conflicts on the run's PR. A retry is not a new run. |
 | **Needs you** | The portal's pending decisions and actions, such as approving a plan, retrying a piece or confirming a merge. |
+| **Waiting item** | **Proposed:** one thing the **desktop app** counts and shows as waiting for the owner. It's a **run** that needs you, a **scheduled job** with drafts to publish, or a **brainstorm** that is ready, has an unconfirmed publication or stopped by itself. |
 | **Run pulse** | The portal-wide summary of active **runs**, **Needs you** items and credit usage over the last seven days. Unlike **Activity** or a historical report, it does not list past events or completed runs. |
 | **Stage totals** | A snapshot of **runs** in flight in the selected repositories, grouped by current stage. **Held** means the run has no current production stage. These are not cumulative milestones. |
 | **Reviewed head** | The specific pull request revision the **owner** is inspecting. New commits make the previous review insufficient for a merge. |
@@ -105,7 +107,7 @@ permissions, limits and model selection.
 | **Runtime contract**, **runtime adapter** | The shared expectations for capabilities, availability, lifecycle and events, and the integration for one runtime. See [ADR 0037](docs/adr/0037-two-execution-runtimes.md). |
 | **Capability**, **availability** | What an integration can do, and whether it can do so now for this repository and owner. |
 | **Copilot SDK**, **Copilot runtime** | The library a host uses to manage Copilot sessions, and the process it drives. |
-| **Local session** | The agent loop runs locally. Model calls still go to GitHub's Copilot service. |
+| **Local session** | An agent at work on the factory's own computer: the current turn of a **factory-managed** run, a factory-managed job or a **brainstorm** in progress. It stops when the server stops. Model calls still go to GitHub's Copilot service. |
 | **Task workspace** | The checkout in `workspaces/<run-id>/` for a factory-managed run. Shell tools run on the host. |
 | **Drafting session** | Tool-less local session for text generation. *Offline* in older designs means no agent repository access, not no network. |
 | **Agent task** | GitHub's API resource for cloud agent work. Not a factory run. |

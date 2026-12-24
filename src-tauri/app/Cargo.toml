@@ -12,6 +12,7 @@ path = "src/main.rs"
 [dependencies]
 bytes.workspace = true
 cookie.workspace = true
+factory-desktop-protocol.workspace = true
 factory-desktop-supervisor.workspace = true
 getrandom.workspace = true
 http.workspace = true

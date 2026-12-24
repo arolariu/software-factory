@@ -267,6 +267,36 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(join(web, 'routes', '+layout.svelte'))).toBe(true);
   });
 
+  // The desktop app's dialog plugin replaces `alert` and `confirm` in the page with functions that return a promise.
+  // A promise is always true, so `if (confirm('Delete it?'))` would go ahead without an answer.
+  it('never asks the owner with the browser\'s own alert, confirm or prompt', () => {
+    const browserDialogs = (source: string): string[] =>
+      // A name followed by its parameters and a type or a body declares a method. It isn't a call.
+      [...source.matchAll(/(?<![\w$.])((?:window|globalThis)\.)?(alert|confirm|prompt)(?:\?\.)?\((?![^()]*\)(?::| \{))/g)]
+        .filter(([, browser, name]) =>
+          browser || !new RegExp(`(?:function|const|let|var|import) (?:\\{[^}]*\\b)?${name}\\b`).test(source))
+        .map(([call]) => call);
+    for (const source of [
+      'if (confirm("Delete it?")) remove();',
+      'const name = known ? prompt("Name") : "";',
+      '<button onclick={() => alert("Saved")}>Save</button>',
+      'function confirm() {}\nwindow.confirm?.("Delete it?");',
+    ]) expect(browserDialogs(source), source).toHaveLength(1);
+    for (const source of [
+      'if (!await shell.confirm?.(request)) return;',
+      'function confirm() { start(); }\nconfirm();',
+      'let { run, confirm }: Props = $props();\nconfirm();',
+      'interface Shell { confirm(request: ConfirmRequest): Promise<boolean> }',
+    ]) expect(browserDialogs(source), source).toEqual([]);
+
+    const files = globSync('src/web/**/*.{ts,svelte}', { cwd: repoRoot })
+      .map((file) => file.replaceAll('\\', '/'))
+      .filter((file) => !/\.(?:test|test-helper)\./.test(file));
+    expect(files).toContain('src/web/shell/AppShell.svelte');
+    expect(files.flatMap((file) =>
+      browserDialogs(readFileSync(resolve(repoRoot, file), 'utf8')).map((call) => `${file}: ${call}`))).toEqual([]);
+  });
+
   it('enforces zero violations across the entire src/ tree, exact top-level tier directories, and composition budgets', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/shell/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/http/client.ts'))).toBe(true);

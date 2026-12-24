@@ -1,0 +1,110 @@
+import type { DesktopPageEvent } from '../../shared/core/desktop.js';
+import { logUiEvent } from './telemetry/logger.js';
+
+// Only types come from the contract. Its values would bring TypeBox into the portal, and its schemas are for senders:
+// they refuse a field that a later app may add.
+type EventData<T extends DesktopPageEvent['type']> = Extract<DesktopPageEvent, { type: T }>['data'];
+type DesktopPlatform = EventData<'host'>['platform'];
+type CommandName = EventData<'command'>['name'];
+
+interface DesktopHandlers {
+  open(href: string): void;
+  saved(file: EventData<'saved'>): void;
+  saveFailed(name: string): void;
+  command(name: CommandName): void;
+}
+
+/** The desktop app that shows this page. */
+export interface Desktop {
+  /** Null in a browser. */
+  readonly platform: DesktopPlatform | null;
+  /** Passes on the app's events. The first to listen also gets those that came before. Call the result to stop. */
+  listen(handlers: Partial<DesktopHandlers>): () => void;
+}
+
+declare global {
+  interface Window {
+    /** The app's start-up script sets this up. See `receiver_script` in `src-tauri/app/src/page.rs`. */
+    __factoryDesktop?: { readonly events: unknown[] };
+  }
+}
+
+const version: DesktopPageEvent['v'] = 1;
+// The compiler compares these two with the contract.
+const platforms: Readonly<Record<DesktopPlatform, true>> = { windows: true, macos: true, linux: true };
+const commands: Readonly<Record<CommandName, true>> = { back: true, forward: true, reload: true, find: true };
+
+// One leading slash, because `//host` and `/\host` leave the portal. No control characters, because `new URL` drops
+// tabs and line breaks, which turns `/<tab>/host` into `//host`.
+const portalPath = /^\/(?![/\\])\P{Cc}*$/u;
+
+const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isOneOf = <T extends string>(names: Readonly<Record<T, true>>, value: unknown): value is T =>
+  typeof value === 'string' && Object.hasOwn(names, value);
+
+/**
+ * Reads one event from the app, or returns null if the portal can't use it. A later version 1 can have more fields, so
+ * this checks the ones the portal uses and leaves out the rest.
+ */
+export function readDesktopEvent(value: unknown): DesktopPageEvent | null {
+  if (!isObject(value)) return null;
+  const { v, type, data } = value;
+  if (v !== version || !isObject(data)) return null;
+  const { platform, href, id, name } = data;
+  switch (type) {
+    case 'host': return isOneOf(platforms, platform) ? { v, type, data: { platform } } : null;
+    case 'open': return typeof href === 'string' && portalPath.test(href) ? { v, type, data: { href } } : null;
+    case 'saved': return typeof id === 'string' && typeof name === 'string' ? { v, type, data: { id, name } } : null;
+    case 'saveFailed': return typeof name === 'string' ? { v, type, data: { name } } : null;
+    case 'command': return isOneOf(commands, name) ? { v, type, data: { name } } : null;
+    default: return null;
+  }
+}
+
+function handle(event: DesktopPageEvent, handlers: Partial<DesktopHandlers>): void {
+  switch (event.type) {
+    case 'open': handlers.open?.(event.data.href); break;
+    case 'saved': handlers.saved?.(event.data); break;
+    case 'saveFailed': handlers.saveFailed?.(event.data.name); break;
+    case 'command': handlers.command?.(event.data.name); break;
+  }
+}
+
+/** Finds the desktop app around the page. In a browser there is none, and nothing ever happens. */
+export function createDesktop(target: Window = window): Desktop {
+  const app = target.__factoryDesktop;
+  if (!app) return { platform: null, listen: () => () => {} };
+  const { events } = app;
+  // The start-up script puts `host` first. It stays there, so whoever asks next finds the platform too.
+  const host = readDesktopEvent(events[0]);
+  const listeners = new Set<Partial<DesktopHandlers>>();
+  const skipped = new Set<string>();
+
+  function deliver() {
+    if (!listeners.size) return;
+    for (const message of events.splice(1)) {
+      const event = readDesktopEvent(message);
+      if (event) for (const handlers of listeners) handle(event, handlers);
+      else skip(message);
+    }
+  }
+
+  // Logs each type once, and never what's in the message.
+  function skip(message: unknown) {
+    const type = isObject(message) ? String(message['type']) : 'none';
+    if (skipped.has(type)) return;
+    skipped.add(type);
+    logUiEvent('warn', 'UI_DESKTOP_EVENT_SKIPPED', { 'operation.name': type });
+  }
+
+  target.addEventListener('factory-desktop', deliver);
+  return {
+    platform: host?.type === 'host' ? host.data.platform : null,
+    listen(handlers) {
+      listeners.add(handlers);
+      deliver();
+      return () => { listeners.delete(handlers); };
+    },
+  };
+}

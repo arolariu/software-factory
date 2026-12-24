@@ -9,6 +9,8 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 
+use crate::page;
+
 pub const STORAGE_ROUTE: &str = "/__factory_desktop_storage";
 pub const MAX_STORAGE_BYTES: usize = 1024 * 1024;
 const STORAGE_FILE: &str = "desktop-storage.json";
@@ -55,8 +57,9 @@ impl DesktopStorage {
         Ok(())
     }
 
-    /// Generates a WebView initialization script that hydrates `factory.*` `localStorage` keys
-    /// once per app launch and mirrors subsequent mutations back to `DesktopStorage`.
+    /// Generates a WebView initialization script for the portal's pages. It sets up the place where
+    /// the app's events arrive, hydrates `factory.*` `localStorage` keys once per app launch and
+    /// mirrors subsequent mutations back to `DesktopStorage`.
     pub fn init_script(&self, origin: &str, launch_nonce: &str) -> io::Result<String> {
         let snapshot = self.snapshot_json()?;
         let origin_json = serde_json::to_string(origin)
@@ -66,9 +69,11 @@ impl DesktopStorage {
         let route_json = serde_json::to_string(STORAGE_ROUTE)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
         let authoritative = self.existed_on_open;
+        let receiver = page::receiver_script();
         Ok(format!(
             r#"(function() {{
   if (window.location.origin !== {origin_json}) return;
+  {receiver}
   const storage = window.localStorage;
   const proto = Storage.prototype;
   const origSet = proto.setItem;
@@ -222,6 +227,30 @@ mod tests {
             reopened.snapshot_json().unwrap(),
             r#"{"factory.jobs.v1":"[{\"id\":\"1\"}]","factory.shortcuts":"off"}"#
         );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn tells_only_the_portal_which_system_it_runs_on() {
+        let dir = temp_dir("script");
+        let script = DesktopStorage::open(&dir)
+            .unwrap()
+            .init_script("http://127.0.0.1:43123", "invented")
+            .unwrap();
+        let platform = if cfg!(windows) {
+            "windows"
+        } else if cfg!(target_os = "macos") {
+            "macos"
+        } else {
+            "linux"
+        };
+        let host =
+            format!(r#"events: [{{"v":1,"type":"host","data":{{"platform":"{platform}"}}}}],"#);
+        let (guard, rest) = script.split_once("window.__factoryDesktop = {").unwrap();
+        assert!(
+            guard.contains(r#"if (window.location.origin !== "http://127.0.0.1:43123") return;"#)
+        );
+        assert!(rest.contains(&host), "{rest}");
         fs::remove_dir_all(dir).unwrap();
     }
 }

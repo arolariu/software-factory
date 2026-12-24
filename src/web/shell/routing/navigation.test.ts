@@ -197,6 +197,26 @@ it('keeps the page mounted with remount: false', () => {
   expect(navigation.visit).toBe(0);
 });
 
+it.each([
+  ['is there', (page: PromiseWithResolvers<void>) => page.resolve()],
+  ['turns out to be missing', (page: PromiseWithResolvers<void>) => page.reject(new Error('No such page'))],
+])('is loading from the moment it is asked for a page until that page %s', async (_end, finish) => {
+  const page = Promise.withResolvers<void>();
+  vi.spyOn(navigation.router, 'goto').mockReturnValueOnce(page.promise);
+  const opened = navigation.go('/next');
+  // The router doesn't say so yet. Kit's needs a few steps before it does.
+  expect([navigation.router.loading, navigation.loading]).toEqual([false, true]);
+  finish(page);
+  await opened.catch(() => {});
+  expect(navigation.loading).toBe(false);
+});
+
+it('is not loading while it only records something on this entry', async () => {
+  const recorded = navigation.go('/start', { replace: true, remount: false, shallow: true });
+  expect(navigation.loading).toBe(false);
+  await recorded;
+});
+
 it('keeps the current entry when a non-recoverable edit blocks leaving', async () => {
   navigation.go('/editing');
   const release = navigation.guardLeave(() => true);

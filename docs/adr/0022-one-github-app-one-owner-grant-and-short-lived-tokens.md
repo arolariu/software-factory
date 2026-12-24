@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0005 point 3", "0005 point 5"]
-amended_by: []
+amended_by: ["0038"]
 ---
 
 # The factory uses one GitHub App, one owner grant from sign-in, and short-lived tokens

@@ -945,6 +945,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "cookie",
+ "factory-desktop-protocol",
  "factory-desktop-supervisor",
  "gdkx11",
  "getrandom 0.3.4",

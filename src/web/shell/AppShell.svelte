@@ -10,6 +10,7 @@
     WIDE_SHELL_MEDIA_QUERY,
   } from './constants.js';
   import { createDrafts, provideShell, type AccessProgress, type PortalEntry } from './context.js';
+  import { createDesktop } from './desktop.js';
   import { createConfirmController } from './feedback/confirm.svelte.js';
   import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
@@ -58,6 +59,7 @@
   }), () => drafts.queues, () => drafts.areas().length > 0);
   const toasts = createToastQueue();
   const pulse = createShellPulse(isRunTerminal);
+  const desktop = createDesktop();
   const route = $derived(router.route);
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
@@ -83,6 +85,8 @@
   const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${bookmark}:${workspaceVersion}:${navigation.reentry}`);
   // A live editor can load before the owner is known. It cannot park work yet.
   navigation.guardLeave(() => !me && drafts.hasLiveEdits());
+  // In the app, sign-in replaces this page, and an expired session then retires parked drafts. The text is only here.
+  navigation.guardLeave(() => desktop.platform !== null && !!pulse.authRescue?.unsavedText);
   function retireDrafts() {
     review = null;
     deviceLabel = '';
@@ -304,6 +308,7 @@
   });
 
   provideShell({
+    desktop,
     pulse,
     reportDeviceLabel(label) { deviceLabel = label; },
     get drafts() { return drafts; },
@@ -583,7 +588,7 @@
   // After the effect above, so a remounting link to an unknown repository still says so.
   $effect(() => {
     // A shallow goto during a Kit transition would supersede its commit and discard callbacks.
-    if (router.loading) return;
+    if (navigation.loading) return;
     const state: PortalEntry = {};
     if (recorded !== undefined) state.scope = recorded;
     let canonical: URL | null = null;
@@ -614,7 +619,9 @@
     const summaryTimer = setInterval(() => {
       if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal, true);
     }, SUMMARY_POLL_MS);
+    const stopListening = desktop.listen({ open: (href) => { void navigation.go(href); } });
     return () => {
+      stopListening();
       clearInterval(summaryTimer);
       pulse.dispose();
       wide.removeEventListener('change', syncWide);

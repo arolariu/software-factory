@@ -47,7 +47,7 @@
     {#if pulse.authRescue.unsavedText}
       <CopyButton text={pulse.authRescue.unsavedText} label="Copy unsaved text" quiet />
     {/if}
-    <a href="/settings" target="_blank" rel="noopener noreferrer">Open sign-in in a new tab</a>
+    <a href="/settings" target="_blank" rel="noopener noreferrer">Open sign-in{shell.desktop.platform ? '' : ' in a new tab'}</a>
   </NoticeBanner>
 {/if}
 {#if pulse.offline}

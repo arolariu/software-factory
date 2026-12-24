@@ -1,11 +1,18 @@
+use std::sync::Arc;
+
+use factory_desktop_protocol::{PageEvent, PortalPath};
 use tauri::{
     AppHandle, LogicalPosition, Manager as _, PhysicalPosition, PhysicalRect, PhysicalSize,
     Position, Runtime, WebviewUrl, WebviewWindow,
-    webview::{NewWindowResponse, WebviewWindowBuilder},
+    webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder},
 };
 use url::Url;
 
-use crate::{adapter::WindowBinding, external};
+use crate::{
+    adapter::{DesktopOrigin, WindowBinding},
+    external,
+    page::PageEvents,
+};
 
 pub const MAIN: &str = "main";
 const APP_NAME: &str = "Software Factory";
@@ -17,6 +24,8 @@ pub fn open_window<R: Runtime>(
     let origin = binding.origin;
     let navigation_origin = origin.clone();
     let new_window_origin = origin.clone();
+    let page_origin = origin.clone();
+    let app = handle.clone();
     let window_builder =
         WebviewWindowBuilder::new(handle, MAIN, WebviewUrl::External("about:blank".parse()?))
             .title(APP_NAME)
@@ -34,10 +43,19 @@ pub fn open_window<R: Runtime>(
                 false
             })
             .on_new_window(move |url, _| {
-                if !new_window_origin.allows_navigation(&url) {
-                    open_external(&url);
+                match portal_path(&url, &new_window_origin) {
+                    Some(href) => send(&app, &PageEvent::Open { href }),
+                    // This refuses files. On Windows, a file dropped beside a drop zone arrives
+                    // here, and nothing else keeps it out of the window.
+                    None => open_external(&url),
                 }
                 NewWindowResponse::Deny
+            })
+            .on_page_load(move |window, page| {
+                let events = window.state::<Arc<PageEvents>>();
+                for script in page_loaded(&events, &page_origin, page.url(), page.event()) {
+                    let _ = window.eval(script);
+                }
             })
             .on_document_title_changed(|window, title| {
                 let _ = window.set_title(&window_title(&title, 0));
@@ -204,6 +222,43 @@ fn without_count(title: &str) -> &str {
     }
 }
 
+/// Sends an event to the page, now or once the portal has loaded.
+pub fn send<R: Runtime>(app: &AppHandle<R>, event: &PageEvent) {
+    let script = app.state::<Arc<PageEvents>>().deliver(event);
+    if let (Some(script), Some(window)) = (script, app.get_webview_window(MAIN)) {
+        let _ = window.eval(script);
+    }
+}
+
+/// Follows the window from page to page, and returns the scripts to run in this one. The window
+/// also shows pages that aren't the portal's, such as the blank one it starts on. They can't take
+/// events, so they don't count.
+fn page_loaded(
+    events: &PageEvents,
+    origin: &DesktopOrigin,
+    url: &Url,
+    event: PageLoadEvent,
+) -> Vec<String> {
+    if !origin.allows_navigation(url) {
+        return Vec::new();
+    }
+    match event {
+        PageLoadEvent::Started => {
+            events.page_started();
+            Vec::new()
+        }
+        PageLoadEvent::Finished => events.page_finished(),
+    }
+}
+
+/// The part of a portal address that the page can open: its path, search and hash.
+fn portal_path(url: &Url, origin: &DesktopOrigin) -> Option<PortalPath> {
+    if !origin.allows_navigation(url) {
+        return None;
+    }
+    url[url::Position::BeforePath..].to_owned().try_into().ok()
+}
+
 fn open_external(url: &Url) {
     if external::should_open_externally(url) {
         let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
@@ -213,7 +268,6 @@ fn open_external(url: &Url) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::DesktopOrigin;
 
     #[test]
     fn window_title_carries_one_count() {
@@ -254,6 +308,62 @@ mod tests {
         open_window(app.handle(), binding).unwrap();
         let window = app.get_webview_window(MAIN).unwrap();
         assert_eq!(window.url().unwrap().as_str(), "http://127.0.0.1:43123/");
+    }
+
+    fn open(href: &str) -> PageEvent {
+        PageEvent::Open {
+            href: href.to_owned().try_into().unwrap(),
+        }
+    }
+
+    #[test]
+    fn a_link_for_a_new_tab_keeps_its_path_only_if_it_stays_on_the_portal() {
+        let origin = DesktopOrigin::loopback(43123).unwrap();
+        for (address, path) in [
+            ("http://127.0.0.1:43123", Some("/")),
+            ("http://127.0.0.1:43123/settings", Some("/settings")),
+            (
+                "http://127.0.0.1:43123/issues?repo=r1&issue=7#comments",
+                Some("/issues?repo=r1&issue=7#comments"),
+            ),
+            // Without its address, this path would lead away from the portal.
+            ("http://127.0.0.1:43123//evil.example/", None),
+            ("http://127.0.0.1:43124/settings", None),
+            ("https://github.com/login/device", None),
+            // A file dropped on the page.
+            ("file:///C:/Downloads/plugin.zip", None),
+            ("about:blank", None),
+        ] {
+            let found = portal_path(&address.parse().unwrap(), &origin);
+            assert_eq!(found.as_ref().map(PortalPath::as_str), path, "{address}");
+        }
+    }
+
+    #[test]
+    fn events_wait_for_the_portal_and_not_for_the_pages_before_it() {
+        let app = tauri::test::mock_app();
+        app.manage(Arc::new(PageEvents::default()));
+        // From the tray, for example, before there's a window.
+        send(app.handle(), &open("/runs/3f"));
+
+        let events = app.state::<Arc<PageEvents>>();
+        let origin = DesktopOrigin::loopback(43123).unwrap();
+        let load = |address: &str| {
+            let url = address.parse().unwrap();
+            let started = page_loaded(&events, &origin, &url, PageLoadEvent::Started);
+            assert!(started.is_empty(), "{address}");
+            page_loaded(&events, &origin, &url, PageLoadEvent::Finished)
+        };
+        for before in [
+            "about:blank",
+            "tauri://localhost/index.html",
+            "http://127.0.0.1:43124/",
+        ] {
+            assert!(load(before).is_empty(), "{before}");
+            assert_eq!(events.deliver(&open("/jobs")), None, "{before}");
+        }
+        assert_eq!(load("http://127.0.0.1:43123/overview").len(), 4);
+        assert!(events.deliver(&open("/jobs")).is_some());
     }
 
     fn screen(x: i32, y: i32, width: u32, height: u32) -> (PhysicalRect<i32, u32>, f64) {
