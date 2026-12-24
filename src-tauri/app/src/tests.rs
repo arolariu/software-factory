@@ -34,6 +34,7 @@ use crate::{
     page::PageEvents,
     proxy::tests::{FakeNative, fake_server, send, temp_dir},
     server::{RestartPolicy, RunningServer, ServerEvent, ServerKeeper},
+    settings::SettingsStore,
     start_screen::{self, StartScreen, start_script},
     try_again,
     window::{self, MAIN},
@@ -610,6 +611,26 @@ fn the_window_opens_even_if_the_data_folder_cannot_and_says_so() {
     assert_eq!(start.page_finished(), says(StartupIssue::DataDirectory));
     assert_eq!(app.webview_windows().len(), 1);
     std::fs::remove_file(data).unwrap();
+}
+
+#[test]
+fn the_settings_open_without_the_data_folder_and_work_once_it_does() {
+    let (app, data) = mock_app("settings");
+    // The log would stay open in a folder that this test removes.
+    log::set_max_level(log::LevelFilter::Info);
+    // A file is where the folder should be.
+    std::fs::remove_dir(&data).unwrap();
+    std::fs::write(&data, "").unwrap();
+    crate::start(app.handle()).unwrap();
+    let settings = app.state::<Arc<SettingsStore>>();
+    let change = || settings.change(|settings| settings.keep_awake = false);
+    assert!(change().is_err());
+
+    std::fs::remove_file(&data).unwrap();
+    std::fs::create_dir(&data).unwrap();
+    change().unwrap();
+    assert!(!SettingsStore::open(&data).get().keep_awake);
+    std::fs::remove_dir_all(data).unwrap();
 }
 
 #[test]

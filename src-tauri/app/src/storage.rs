@@ -171,7 +171,8 @@ fn parse_entries(bytes: &[u8]) -> Option<BTreeMap<String, String>> {
     Some(map)
 }
 
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Replaces a JSON file in one step. If anything goes wrong, the old file is still there.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let temp = path.with_extension("json.tmp");
     let mut options = OpenOptions::new();
     options.write(true).create(true).truncate(true);

@@ -250,6 +250,11 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 `.window-state.json`, in the app's configuration folder. On macOS that's the data
 directory too.
 
+`desktop-settings.json` holds the app's own settings, such as its notifications and
+the zoom, and has a version of its own. The app keeps fields it doesn't know. If it
+can't use what's in the file, it works with the defaults. The next change then keeps
+the old content beside the new file, as `desktop-settings.old.json`.
+
 ## Migrations
 
 [Version 54](../../src/server/core/persistence/migrations/20261221093000-core-two-runtimes.sql)

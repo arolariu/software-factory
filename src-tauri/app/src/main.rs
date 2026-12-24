@@ -16,6 +16,7 @@ mod native;
 mod page;
 mod proxy;
 mod server;
+mod settings;
 mod start_screen;
 mod storage;
 mod window;
@@ -41,6 +42,7 @@ use adapter::DesktopAdapter;
 use issue::{StartupFailure, StartupIssue};
 use page::PageEvents;
 use server::{RestartPolicy, ServerEvent, ServerKeeper};
+use settings::SettingsStore;
 use start_screen::StartScreen;
 
 const STARTUP_EXIT_CODE: i32 = 1;
@@ -132,6 +134,7 @@ fn set_up(app: &AppHandle, launched: Instant) {
 /// Opens the window and starts the server. Only what the window needs comes before it. If that fails,
 /// the window opens all the same, and says so. Returns the time when it was open.
 fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Instant> {
+    open_settings(app);
     let had_portal = app.state::<Arc<DesktopAdapter>>().binding().is_ok();
     let portal = open_portal(app);
     if portal.is_ok() && !had_portal {
@@ -145,6 +148,15 @@ fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Instant> {
         start_screen::show(app, Some(issue));
     }
     Ok(opened)
+}
+
+/// Opens the app's own settings, unless they're open. If the system can't say where the data folder is,
+/// the window opens without them and says what's wrong. The next try comes here again.
+fn open_settings<R: Runtime>(app: &AppHandle<R>) {
+    let are_open = app.try_state::<Arc<SettingsStore>>().is_some();
+    if !are_open && let Ok(data) = app.path().app_local_data_dir() {
+        app.manage(Arc::new(SettingsStore::open(&data)));
+    }
 }
 
 /// Opens the data folder, with the page's saved storage, and takes the portal's address.
