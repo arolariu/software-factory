@@ -10,7 +10,7 @@ CREATE TABLE repository_issue_updates (
   connection_generation INTEGER NOT NULL CHECK (connection_generation > 0),
   state TEXT NOT NULL CHECK (state IN ('in_flight', 'confirmed', 'uncertain', 'failed')),
   provider_ref TEXT CHECK (provider_ref IS NULL OR length(provider_ref) BETWEEN 1 AND 200),
-  result_json TEXT CHECK (result_json IS NULL OR length(result_json) BETWEEN 1 AND 20000),
+  result_json TEXT CHECK (result_json IS NULL OR (length(result_json) BETWEEN 1 AND 20000 AND json_valid(result_json))),
   problem_code TEXT CHECK (problem_code IS NULL OR length(problem_code) BETWEEN 1 AND 80),
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -27,8 +27,7 @@ CREATE TABLE issue_brainstorms (
   repository_id TEXT NOT NULL,
   account_id TEXT NOT NULL,
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 256),
-  seed TEXT CHECK (seed IS NULL OR json_valid(seed)),
-  roster TEXT NOT NULL CHECK (json_valid(roster) AND json_array_length(roster) BETWEEN 2 AND 20),
+  seed_json TEXT CHECK (seed_json IS NULL OR json_valid(seed_json)),
   state TEXT NOT NULL CHECK (state IN ('discussing','paused','ready','archived','publishing','uncertain','published')),
   sequence INTEGER NOT NULL CHECK (sequence > 0),
   guidance_sequence INTEGER NOT NULL CHECK (guidance_sequence BETWEEN 1 AND sequence),
@@ -40,6 +39,23 @@ CREATE TABLE issue_brainstorms (
   display_name TEXT CHECK (display_name IS NULL OR length(display_name) BETWEEN 1 AND 256)
 ) STRICT;
 CREATE INDEX issue_brainstorms_scoped ON issue_brainstorms(owner_id,connection_id,generation,updated_at DESC,id);
+
+CREATE TABLE issue_brainstorm_peers (
+  board_id TEXT NOT NULL REFERENCES issue_brainstorms(id),
+  peer INTEGER NOT NULL CHECK (peer BETWEEN 1 AND 20),
+  model TEXT NOT NULL,
+  reasoning_effort TEXT,
+  credits REAL,
+  usage_incomplete INTEGER NOT NULL CHECK (usage_incomplete IN (0,1)),
+  PRIMARY KEY (board_id,peer)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE issue_brainstorm_missing_context (
+  board_id TEXT NOT NULL REFERENCES issue_brainstorms(id),
+  ordinal INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  PRIMARY KEY (board_id,ordinal)
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE issue_brainstorm_posts (
   board_id TEXT NOT NULL REFERENCES issue_brainstorms(id),
@@ -85,7 +101,7 @@ CREATE TABLE issue_brainstorm_versions (
   version INTEGER NOT NULL,
   round INTEGER NOT NULL,
   guidance_sequence INTEGER NOT NULL,
-  candidate TEXT NOT NULL CHECK (json_valid(candidate)),
+  candidate_json TEXT NOT NULL CHECK (json_valid(candidate_json)),
   digest TEXT NOT NULL,
   PRIMARY KEY (board_id,version),
   UNIQUE (board_id,round)
@@ -116,7 +132,7 @@ CREATE TABLE issue_brainstorm_publications (
   effect_id TEXT NOT NULL UNIQUE,
   version INTEGER NOT NULL,
   state TEXT NOT NULL CHECK (state IN ('reserved','in_flight','uncertain','confirmed','failed')),
-  result TEXT CHECK (result IS NULL OR json_valid(result)),
+  result_json TEXT CHECK (result_json IS NULL OR json_valid(result_json)),
   created_at INTEGER NOT NULL,
-  CHECK ((state='confirmed') = (result IS NOT NULL))
+  CHECK ((state='confirmed') = (result_json IS NOT NULL))
 ) STRICT;

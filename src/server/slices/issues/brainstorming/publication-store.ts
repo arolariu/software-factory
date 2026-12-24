@@ -15,7 +15,7 @@ export function createPublicationStore(db: SQLite.Database, now: () => number, n
   const pending = db.prepare<[string], PublicationIntent>(`
     SELECT board_id AS id,effect_id AS effectId,version,created_at AS createdAt,state
     FROM issue_brainstorm_publications WHERE board_id=? AND state IN ('reserved','in_flight','uncertain')`);
-  const settlePublication = db.prepare(`UPDATE issue_brainstorm_publications SET state=?,result=?
+  const settlePublication = db.prepare(`UPDATE issue_brainstorm_publications SET state=?,result_json=?
     WHERE board_id=? AND effect_id=? AND (state IN ('in_flight','uncertain') OR (state='reserved' AND ?='failed'))`);
   const settleBoard = db.prepare(
     `UPDATE issue_brainstorms SET state=?,problem=?,sequence=sequence+1,updated_at=? WHERE id=?`,

@@ -3,6 +3,8 @@
   "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }],
   "imports": ["server/artifacts", "server/repo-connectors", "server/repositories", "server/runs"],
   "tables": [
+    "issue_brainstorm_missing_context",
+    "issue_brainstorm_peers",
     "issue_brainstorm_posts",
     "issue_brainstorm_publications",
     "issue_brainstorm_requests",

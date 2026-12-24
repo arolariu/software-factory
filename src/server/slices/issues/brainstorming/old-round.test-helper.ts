@@ -6,11 +6,11 @@ interface OldRound {
   votes?: readonly number[];
   state?: 'discussing' | 'paused' | 'ready';
 }
-interface BoardRow { roster: string; sequence: number; guidance: number; round: number; remaining: number; version: number }
+interface BoardRow { sequence: number; guidance: number; round: number; remaining: number; version: number }
 
 /** Adds a round to a board as builds before checkpoints saved it: with votes on the draft, but no checkpoint or steps. */
 export function addOldRound(db: SQLite.Database, id: string, { proposals = [], draft, votes = [], state = 'discussing' }: OldRound) {
-  const board = db.prepare<[string], BoardRow>(`SELECT roster,sequence,guidance_sequence AS guidance,round,remaining,version
+  const board = db.prepare<[string], BoardRow>(`SELECT sequence,guidance_sequence AS guidance,round,remaining,version
     FROM issue_brainstorms WHERE id=?`).get(id)!;
   const round = board.round + 1;
   let { sequence, version } = board;
@@ -29,10 +29,10 @@ export function addOldRound(db: SQLite.Database, id: string, { proposals = [], d
     post('agree', peer, 'Checked');
   }
   const answered = new Set([...proposals, ...votes, ...(draft ? [1] : [])]);
-  const roster = (JSON.parse(board.roster) as { peer: number; usageIncomplete: boolean }[])
-    .map((member) => ({ ...member, usageIncomplete: member.usageIncomplete || answered.has(member.peer) }));
-  db.prepare('UPDATE issue_brainstorms SET roster=?,sequence=?,round=?,remaining=?,version=?,state=?,problem=? WHERE id=?')
-    .run(JSON.stringify(roster), state === 'paused' ? sequence + 1 : sequence, round, board.remaining - 1, version, state,
+  const unmeasured = db.prepare('UPDATE issue_brainstorm_peers SET usage_incomplete=1 WHERE board_id=? AND peer=?');
+  for (const peer of answered) unmeasured.run(id, peer);
+  db.prepare('UPDATE issue_brainstorms SET sequence=?,round=?,remaining=?,version=?,state=?,problem=? WHERE id=?')
+    .run(state === 'paused' ? sequence + 1 : sequence, round, board.remaining - 1, version, state,
       state === 'paused' ? 'DRAFT_TIMEOUT' : null, id);
 }
 
@@ -56,6 +56,6 @@ export function checkpointOldRounds(db: SQLite.Database): void {
       GROUP BY r.board_id, r.round, p.peer;
     UPDATE issue_brainstorm_rounds AS r SET stage = 'verdict' WHERE context_digest = ''
       AND (SELECT count(*) FROM issue_brainstorm_steps s WHERE s.board_id = r.board_id AND s.round = r.round)
-        = (SELECT json_array_length(b.roster) FROM issue_brainstorms b WHERE b.id = r.board_id);
+        = (SELECT count(*) FROM issue_brainstorm_peers p WHERE p.board_id = r.board_id);
   `);
 }

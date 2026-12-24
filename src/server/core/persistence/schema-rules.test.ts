@@ -12,9 +12,6 @@ const tables = db.prepare<[], { name: string; strict: number }>(
   "SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name",
 ).all();
 
-/** Still without a check, because the table is not rebuilt yet. */
-const uncheckedJson = ['repository_issue_updates.result_json'];
-
 it('defines the tables and views of a slice in the schema file of that slice', () => {
   const root = resolve(import.meta.dirname, '../..');
   const files = readdirSync(resolve(import.meta.dirname, 'schema'));
@@ -40,7 +37,7 @@ it('checks that JSON columns hold JSON', () => {
     .pluck().all(table)
     .filter((column) => !schema.get(`table ${table}`)!.includes(`json_valid ( ${column} )`))
     .map((column) => `${table}.${column}`));
-  expect(unchecked.sort()).toEqual(uncheckedJson);
+  expect(unchecked.sort()).toEqual([]);
 });
 
 it('never repeats an index', () => {

@@ -144,6 +144,9 @@ interface ColumnChanges {
 }
 const columnChanges: Readonly<Record<string, ColumnChanges>> = {
   agent_versions: { moved: ['skills_json', 'tools_json'] },
+  issue_brainstorm_publications: { renamed: { result: 'result_json' } },
+  issue_brainstorm_versions: { renamed: { candidate: 'candidate_json' } },
+  issue_brainstorms: { moved: ['seed', 'roster'], added: ['seed_json'] },
   job_records: {
     moved: ['skills_json', 'mcp_servers_json'], times: ['created_at', 'updated_at', 'deleted_at', 'last_schedule_error_at'],
   },
@@ -453,6 +456,53 @@ describe('v59 agents and plugins', () => {
     expect(() => db.exec("UPDATE plugin_versions SET note = 'x'")).toThrow('plugin versions are immutable');
     db.exec("DELETE FROM agents WHERE id = 'agent-1'");
     expect(db.prepare('SELECT (SELECT count(*) FROM agent_version_skills) + (SELECT count(*) FROM agent_version_tools)').pluck().get()).toBe(0);
+  });
+});
+
+describe('v59 brainstorms and issue edits', () => {
+  it('moves peers and missing context out of a discussion', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    const all = (sql: string) => db.prepare(sql).raw().all();
+    expect(all('SELECT * FROM issue_brainstorm_peers')).toEqual([
+      ['board-1', 1, 'model-a', 'high', 1.5, 0], ['board-1', 2, 'model-b', null, null, 1],
+    ]);
+    expect(all('SELECT * FROM issue_brainstorm_missing_context')).toEqual([['board-1', 1, 'recent_issues']]);
+    expect(all('SELECT seed_json FROM issue_brainstorms')).toEqual([
+      ['{"title":"Faster imports","body":"Large files time out.","labels":["performance"]}'],
+    ]);
+  });
+
+  it('keeps an erased discussion and one without missing context as they are', () => {
+    const db = openV56TestDb();
+    const seed = '{ "prompt": "Spaces stay" }';
+    db.prepare(`INSERT INTO issue_brainstorms SELECT 'board-2', owner_id, connection_id, generation, provider, repository_id, account_id,
+      title, ?, roster, state, sequence, guidance_sequence, round, remaining, version, problem, updated_at, display_name FROM issue_brainstorms`).run(seed);
+    db.exec("UPDATE issue_brainstorms SET seed = NULL WHERE id = 'board-1'");
+    migrate(db);
+    expect(db.prepare('SELECT id, seed_json FROM issue_brainstorms ORDER BY id').raw().all()).toEqual([['board-1', null], ['board-2', seed]]);
+    expect(db.prepare('SELECT count(*) FROM issue_brainstorm_missing_context').pluck().get()).toBe(0);
+    expect(db.prepare('SELECT count(*) FROM issue_brainstorm_peers').pluck().get()).toBe(4);
+  });
+
+  const peer = { model: 'm', reasoningEffort: null, credits: null };
+  const member = (changes: object) => JSON.stringify([{ peer: 1, ...peer, ...changes }, { peer: 2, ...peer }]);
+  it.each([
+    ['issue_brainstorm_peers', 'issue_brainstorms', 'roster', member({ model: undefined })],
+    ['issue_brainstorm_peers', 'issue_brainstorms', 'roster', member({ peer: '1' })],
+    ['issue_brainstorm_peers', 'issue_brainstorms', 'roster', member({ reasoningEffort: 5 })],
+    ['issue_brainstorm_peers', 'issue_brainstorms', 'roster', member({ credits: '1' })],
+    ['issue_brainstorm_peers', 'issue_brainstorms', 'roster', member({ usageIncomplete: 1 })],
+    ['issue_brainstorm_peers', 'issue_brainstorms', 'roster', '[1,2]'],
+    ['issue_brainstorm_missing_context', 'issue_brainstorms', 'seed', '{"missingContext":[5]}'],
+    ['issue_brainstorm_missing_context', 'issue_brainstorms', 'seed', '{"missingContext":"labels"}'],
+    ['repository_issue_updates', 'repository_issue_updates', 'result_json', '{'],
+  ])('stops at a discussion or issue edit it can\'t read and names %s (%s.%s = %s)', (table, source, column, value) => {
+    const db = openV56TestDb();
+    db.prepare(`UPDATE ${source} SET ${column} = ?`).run(value);
+    const before = db.serialize();
+    expect(captured(() => migrate(db))).toMatchObject({ constructor: UpgradeBlockedError, version: 59, table });
+    expect(db.serialize().equals(before)).toBe(true);
   });
 });
 

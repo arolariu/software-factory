@@ -105,8 +105,8 @@ must match the schema, name its columns and not read a whole large table. An ind
 | Table | What it holds | Kept until |
 |---|---|---|
 | `repository_issue_updates` | Edits to issues, recorded before they are sent | Kept |
-| `issue_brainstorms` | A private discussion: its state, idea and peers | Kept. The private text goes 30 days after publication. |
-| `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes` | What was said, checkpoints of each round, and drafts with their votes | 30 days after publication |
+| `issue_brainstorms`, `issue_brainstorm_peers` | A private discussion: its state, its idea, and its peers with the credits they used | Kept. The private text goes 30 days after publication. |
+| `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_missing_context` | What was said, checkpoints of each round, drafts with their votes, and which parts of the repository could not be read | 30 days after publication |
 | `issue_brainstorm_requests` | Commands already carried out, so that a repeated one does nothing | Kept |
 | `issue_brainstorm_publications` | The one issue a discussion may create | Kept |
 
@@ -189,10 +189,10 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 | `job_pending_completions.run_doc_json` | A document waiting to be published |
 | `mcp_server_versions.settings_json`, `mcp_server_versions.declared_tools_json` | The shape depends on the transport. Compared as a whole. |
 | `mcp_tool_listings.tools_json` | Contains the server's own JSON Schemas |
-| `issue_brainstorms.seed`, `issue_brainstorm_versions.candidate` | Private drafts |
-| `issue_brainstorm_publications.result`, `repository_issue_updates.result_json`, `local_git_operations.result` | Receipts, returned as they were saved |
+| `issue_brainstorms.seed_json`, `issue_brainstorm_versions.candidate_json` | Private drafts |
+| `issue_brainstorm_publications.result_json`, `repository_issue_updates.result_json`, `local_git_operations.result` | Receipts, returned as they were saved |
 | `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.context` | Sign-in state that lives for minutes |
-| `repository_sync.sources`, `work_item_metadata.draft_meta_json`, `work_item_metadata.attachments_json`, `issue_brainstorms.roster` | Small lists and records. They become columns and tables. |
+| `repository_sync.sources`, `work_item_metadata.draft_meta_json`, `work_item_metadata.attachments_json` | Small lists and records. They become columns and tables. |
 
 `run_local_history.bytes` also holds JSON, but as a blob: its exact bytes are part of a digest.
 

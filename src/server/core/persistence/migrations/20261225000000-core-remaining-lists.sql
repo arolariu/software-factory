@@ -321,3 +321,62 @@ DROP TABLE plugin_versions;
 ALTER TABLE new_plugin_versions RENAME TO plugin_versions;
 CREATE TRIGGER plugin_versions_immutable BEFORE UPDATE ON plugin_versions
   BEGIN SELECT RAISE(ABORT, 'plugin versions are immutable'); END;
+
+CREATE TABLE issue_brainstorm_peers (
+  board_id TEXT NOT NULL REFERENCES issue_brainstorms(id),
+  peer INTEGER NOT NULL CHECK (peer BETWEEN 1 AND 20),
+  model TEXT NOT NULL,
+  reasoning_effort TEXT,
+  credits REAL,
+  usage_incomplete INTEGER NOT NULL CHECK (usage_incomplete IN (0,1)),
+  PRIMARY KEY (board_id,peer)
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE issue_brainstorm_missing_context (
+  board_id TEXT NOT NULL REFERENCES issue_brainstorms(id),
+  ordinal INTEGER NOT NULL,
+  source TEXT NOT NULL,
+  PRIMARY KEY (board_id,ordinal)
+) STRICT, WITHOUT ROWID;
+INSERT INTO issue_brainstorm_peers (board_id, peer, model, reasoning_effort, credits, usage_incomplete)
+  SELECT id,
+    CASE json_type(member, '$.peer') WHEN 'integer' THEN member ->> '$.peer' END,
+    CASE json_type(member, '$.model') WHEN 'text' THEN member ->> '$.model' END,
+    CASE WHEN coalesce(json_type(member, '$.reasoningEffort'), 'null') IN ('null', 'text') THEN member ->> '$.reasoningEffort' ELSE x'' END,
+    CASE WHEN coalesce(json_type(member, '$.credits'), 'null') IN ('null', 'integer', 'real') THEN member ->> '$.credits' ELSE x'' END,
+    CASE coalesce(json_type(member, '$.usageIncomplete'), 'false') WHEN 'true' THEN 1 WHEN 'false' THEN 0 END
+  FROM (SELECT b.id, CASE e.type WHEN 'object' THEN e.value ELSE '{}' END AS member FROM issue_brainstorms b, json_each(b.roster) e);
+INSERT INTO issue_brainstorm_missing_context (board_id, ordinal, source)
+  SELECT b.id, e.key + 1, CASE e.type WHEN 'text' THEN e.value END
+  FROM issue_brainstorms b, json_each(b.seed, '$.missingContext') e WHERE json_type(b.seed, '$.missingContext') = 'array'
+  UNION ALL SELECT id, 1, NULL FROM issue_brainstorms WHERE json_type(seed, '$.missingContext') <> 'array';
+UPDATE issue_brainstorms SET seed = json_remove(seed, '$.missingContext') WHERE json_type(seed, '$.missingContext') IS NOT NULL;
+ALTER TABLE issue_brainstorms DROP COLUMN roster;
+ALTER TABLE issue_brainstorms RENAME COLUMN seed TO seed_json;
+ALTER TABLE issue_brainstorm_versions RENAME COLUMN candidate TO candidate_json;
+ALTER TABLE issue_brainstorm_publications RENAME COLUMN result TO result_json;
+
+CREATE TABLE new_repository_issue_updates (
+  id TEXT NOT NULL PRIMARY KEY,
+  requester_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  connection_id TEXT NOT NULL REFERENCES repo_connections(id) ON DELETE CASCADE,
+  work_item_key TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  request_hash TEXT NOT NULL,
+  connection_generation INTEGER NOT NULL CHECK (connection_generation > 0),
+  state TEXT NOT NULL CHECK (state IN ('in_flight', 'confirmed', 'uncertain', 'failed')),
+  provider_ref TEXT CHECK (provider_ref IS NULL OR length(provider_ref) BETWEEN 1 AND 200),
+  result_json TEXT CHECK (result_json IS NULL OR (length(result_json) BETWEEN 1 AND 20000 AND json_valid(result_json))),
+  problem_code TEXT CHECK (problem_code IS NULL OR length(problem_code) BETWEEN 1 AND 80),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (requester_id, request_id),
+  CHECK ((state = 'confirmed') = (provider_ref IS NOT NULL AND result_json IS NOT NULL))
+) STRICT;
+INSERT INTO new_repository_issue_updates (id, requester_id, connection_id, work_item_key, request_id, request_hash, connection_generation,
+    state, provider_ref, result_json, problem_code, created_at, updated_at)
+  SELECT id, requester_id, connection_id, work_item_key, request_id, request_hash, connection_generation, state, provider_ref,
+    CASE WHEN result_json IS NULL OR json_valid(result_json) THEN result_json ELSE x'' END, problem_code, created_at, updated_at
+  FROM repository_issue_updates ORDER BY rowid;
+DROP TABLE repository_issue_updates;
+ALTER TABLE new_repository_issue_updates RENAME TO repository_issue_updates;
