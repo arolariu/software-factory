@@ -294,6 +294,7 @@ export function createRuns(deps: CreateRunsDeps) {
     access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
     activityBus,
+    workspacesRoot: workspacesRoot ?? '',
     now,
   });
 

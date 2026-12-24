@@ -28,8 +28,7 @@ desktop, the owner stays signed in until they sign out.
 >   folder, the app's data or its logs. The owner stays signed in until sign-out, also when
 >   the app or the computer restarts. Before quitting, the app asks the page whether
 >   something is unsaved.
-> - **Not built yet:** buttons for a run's folder and for a saved file, and zoom and quit
->   from the page. The **Desktop** tab in Settings uses the other actions.
+> - **Not built yet:** showing a saved file, and zoom and quit from the page.
 
 ## Context
 

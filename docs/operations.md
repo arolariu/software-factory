@@ -112,6 +112,10 @@ session runs on this computer, the app keeps it awake, unless you turn that off.
 can still turn off, and closing the lid still sends it to sleep. The tab shows the app's
 version too, and opens the data folder and the logs.
 
+The page of a factory-managed run has a **Show workspace in Explorer** button in the app,
+which opens the folder where the run's agents work. On macOS it says Finder, and on Linux
+Files. If there's no folder to show, the button says why.
+
 If the server stops by itself, the app starts it again after 1, 5 and then 15
 seconds. The page stays open and says that the factory is restarting. The fourth
 time within five minutes, the app asks whether to try again, show the logs or quit.

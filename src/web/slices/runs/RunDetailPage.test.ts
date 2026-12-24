@@ -7,6 +7,7 @@ import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shar
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import { DISPLAY_KEYS } from '../../shell/constants.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
+import { fakeDesktop } from '../../shell/desktop.test-helper.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { createNavigation } from '../../shell/routing/navigation.test-helper.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
@@ -29,6 +30,7 @@ beforeEach(() => {
 afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
+  delete window.__factoryDesktop;
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -2114,6 +2116,55 @@ it('distinguishes a pending merge decision from blocked or missing live evidence
   await expect.element(merge).not.toBeInTheDocument();
   await expect.element(page.getByText('PR #84 · Review required')).toBeVisible();
   await expect.element(page.getByText('Review required', { exact: true })).toBeVisible();
+});
+
+/** Opens a factory-managed run, and returns what the page then sends. */
+function showLocalRun(workspace: RunDetailDto['workspace'], reply = () => Response.json({ v: 1, type: 'done', data: {} })) {
+  const sent: [url: string, body: unknown][] = [];
+  const notifyToast = vi.fn();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'csrf' });
+    if (init?.method === 'POST') { sent.push([url, JSON.parse(String(init.body))]); return reply(); }
+    return Response.json(url.endsWith('/pull') ? {}
+      : { ...sampleDetail, run: { ...sampleDetail.run, workMode: 'factory_managed' }, ...(workspace && { workspace }) });
+  });
+  instance = mount(RunDetailPage, {
+    target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ notifyToast }),
+  });
+  return { sent, notifyToast };
+}
+
+it("shows a run's workspace from the app", async () => {
+  fakeDesktop('macos');
+  const { sent, notifyToast } = showLocalRun(ok);
+  await page.getByRole('button', { name: 'Show workspace in Finder' }).click();
+  await expect.poll(() => sent).toEqual([['/api/desktop/reveal', { target: 'workspace', runId: 'run-43' }]]);
+  expect(notifyToast).not.toHaveBeenCalled();
+});
+
+it('says why there is no workspace to show', async () => {
+  fakeDesktop('windows');
+  const { sent } = showLocalRun({ available: false, reasonCode: 'WORKSPACE_ELSEWHERE' });
+  const button = page.getByRole('button', { name: 'Show workspace in Explorer' });
+  await expect.element(button).toHaveAttribute('aria-disabled', 'true');
+  await expect.element(button).toHaveAccessibleDescription('The workspace is on another computer.');
+  await button.click({ force: true });
+  expect(sent).toEqual([]);
+});
+
+it('says so when the workspace went away in the meantime', async () => {
+  fakeDesktop('linux');
+  const { notifyToast } = showLocalRun(ok, () => Response.json({ code: 'WORKSPACE_GONE' }, { status: 409 }));
+  await page.getByRole('button', { name: 'Show workspace in Files' }).click();
+  await vi.waitFor(() => expect(notifyToast).toHaveBeenCalledExactlyOnceWith(
+    { kind: 'error', message: 'The workspace is gone. The factory removes it some time after a run ends.' }));
+});
+
+it.each(['in a browser', 'for a run on GitHub'])('has no workspace button %s', async (where) => {
+  if (where === 'for a run on GitHub') fakeDesktop('windows');
+  showLocalRun(where === 'in a browser' ? ok : undefined);
+  await expect.element(page.getByRole('button', { name: 'Refresh run' })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: /^Show workspace/ })).not.toBeInTheDocument();
 });
 
 function localReview() {

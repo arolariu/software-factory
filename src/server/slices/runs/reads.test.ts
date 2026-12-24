@@ -1,5 +1,5 @@
 import SQLite from 'better-sqlite3';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Value from 'typebox/value';
@@ -1229,4 +1229,24 @@ it('populates sessions[].local telemetry on detail() for factory_managed runs, o
   expect(mirroredRes.finalized).toBe(false);
 
   expect(() => reads.activity({ id: 'bob' }, localRunId, {})).toThrowError();
+});
+
+it("says whether a run's workspace can be shown", () => {
+  const { db, clock, store, create, reads: withoutWorkspaces } = fixture();
+  const workspacesRoot = mkdtempSync(join(tmpdir(), 'factory-run-reads-'));
+  directories.push(workspacesRoot);
+  const reads = createRunReads({ store, effects: createRunEffects(db), access: () => 'valid', workspacesRoot, now: () => clock.now });
+  const workspace = (runId: string) => {
+    const detail = reads.detail(alice, runId);
+    expect(Value.Check(RunDetailResponse, detail)).toBe(true);
+    return detail.workspace;
+  };
+  const local = create(42, 1_000);
+  expect(workspace(local)).toEqual({ available: false, reasonCode: 'WORKSPACE_NOT_READY' });
+  store.upsertWorkspace({ runId: local, branchName: 'factory/42', workspacePath: local, state: 'ready' });
+  mkdirSync(join(workspacesRoot, local));
+  // Never the path itself.
+  expect(workspace(local)).toEqual({ available: true });
+  expect(workspace(create(43, 2_000, { workMode: 'github_managed' }))).toBeUndefined();
+  expect(withoutWorkspaces.detail(alice, local)).not.toHaveProperty('workspace');
 });

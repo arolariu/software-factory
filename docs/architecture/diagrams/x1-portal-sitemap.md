@@ -61,6 +61,7 @@ flowchart LR
   Settings --> Phases["Agentic Runs · Planner / Implementer / Reviewer / Merger"]
   Phases --> Defaults["Review runtime and model defaults"]
   Settings --> Managed["Managed Runtimes · GitHub / Factory"]
+  Settings --> Desktop["Desktop · only in the desktop app"]
   Shell --> Missing["Unknown portal page · Page not found"]
 ```
 
