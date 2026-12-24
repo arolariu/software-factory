@@ -62,13 +62,9 @@ const settings = {
 
 /** Schema for the app's own settings. */
 export const DesktopSettings = strictObject(settings);
-/** The app's own settings. */
-export type DesktopSettings = Static<typeof DesktopSettings>;
 
 /** Schema for the settings with the app's version and data folder. */
 export const DesktopSettingsView = strictObject({ ...settings, version: text(64), dataFolder: text(4_096) });
-/** The settings with the app's version and data folder. */
-export type DesktopSettingsView = Static<typeof DesktopSettingsView>;
 
 /** Schema for what to show in the system's file manager. A saved file is named by the ID the app gave the page. */
 export const DesktopReveal = Type.Union([
@@ -76,8 +72,6 @@ export const DesktopReveal = Type.Union([
   strictObject({ target: Type.Literal('saved'), id: text(64) }),
   strictObject({ target: Type.Enum(['data', 'logs']) }),
 ]);
-/** What to show in the system's file manager. */
-export type DesktopReveal = Static<typeof DesktopReveal>;
 
 // TypeBox types an empty object as `object`, so `quit` would compile with any data.
 const empty = Type.Unsafe<Record<string, never>>(EmptySchema);
