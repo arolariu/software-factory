@@ -1417,7 +1417,7 @@ Three small reads that only touch the database, because they run every five seco
   }
   #[test]
   fn a_start_without_a_version_1_status_fails() {
-      for line in ["", "hello\n", "{\"v\":2,\"type\":\"status\",\"data\":{}}\n", ENDED] {
+      for line in ["hello\n", "{\"v\":2,\"type\":\"status\",\"data\":{}}\n", ENDED] {
           let error = read_first_status(&mut line.as_bytes()).unwrap_err();
           assert!(error.to_string().contains("Invalid desktop readiness"), "{line}");
       }
@@ -1444,7 +1444,9 @@ Three small reads that only touch the database, because they run every five seco
   - Today `read_startup_line` wraps the pipe in a reader limited to 33 bytes, which can swallow the start of
     the next line. Make one `BufReader<ChildStdout>` per start and pass it to `read_key_request`,
     `read_ready`, `read_first_status` and the watcher.
-  - "Invalid desktop readiness" already maps to "The Software Factory installation is incomplete".
+  - "Invalid desktop readiness" already maps to "The Software Factory installation is incomplete". A
+    pipe that ends before the first `status` is `EndedBeforeReady`, like any other end during a start (Task 9), and not
+    a broken installation. Test that too.
   - The watching thread only parses and passes messages on. It must never wait for the window: Node writes to
     pipes synchronously on macOS and Linux, so a full pipe would freeze the server.
   - Log an unknown type once per start, escaped and cut to 64 characters, because it's the sender's own text. Log each
