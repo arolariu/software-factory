@@ -1,4 +1,4 @@
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { instrumentDatabase, type DbInstance } from '../telemetry/sqlite.js';
 import { migrate, migrations } from './migrations.js';
@@ -43,6 +43,15 @@ export function openMigratedTestDb(options?: {
 export function openMigratedFileTestDb(path: string, instance?: DbInstance): SQLite.Database {
   writeFileSync(path, getMigratedSnapshot());
   return openDatabase(path, instance);
+}
+
+/** Opens the frozen v56 database with rows in every table, in memory or as a new file at `path`. */
+export function openV56TestDb(path?: string): SQLite.Database {
+  const db = path === undefined ? new SQLite(':memory:') : openDatabase(path);
+  db.pragma('foreign_keys = OFF');
+  db.exec(readFileSync(new URL('./fixtures/v56.sql', import.meta.url), 'utf8'));
+  db.pragma('foreign_keys = ON');
+  return db;
 }
 
 /** Opens an in-memory database at an earlier schema version, for tests that upgrade data in place. */
