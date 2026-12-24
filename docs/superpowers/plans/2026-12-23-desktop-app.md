@@ -1649,12 +1649,14 @@ Three small reads that only touch the database, because they run every five seco
 
 - [ ] **Step 3: Implement**
 
-  - Add the `tray-icon` feature to `tauri`. `tauri::include_image!` reads the icons at build time, so `image-png` isn't
-    needed. Menu, top to bottom: heading, items, the submenu, progress, a line, **Open Software Factory**, **Settings**,
-    **Quit**. An item's menu ID is `open:<href>`. **See all** opens the first item's `list_href`.
-  - A left click opens the window on Windows, and opens the menu on macOS and Linux.
+  - Add the `tray-icon` and `linux-ksni` features to `tauri`. With the second one, the tray speaks D-Bus itself on Linux.
+    Without it, Tauri loads the appindicator library, panics where that's missing, and can't report a click.
+  - `tauri::include_image!` reads the icons at build time, so `image-png` isn't needed.
+  - Menu, top to bottom: heading, items, the submenu, progress, a line, **Open Software Factory**, **Settings**, **Quit**.
+    An item's menu ID is `open:<href>`. **See all** opens the first item's `list_href`.
+  - A left click opens the window on Windows and Linux, and the menu on macOS. GNOME always opens the menu.
   - The title, badge and tray all use `view.waiting`. The badge is `set_overlay_icon` on Windows and
-    `set_badge_count` elsewhere. The count goes in the tooltip on Windows and beside the icon on macOS and Linux.
+    `set_badge_count` elsewhere. The count goes in the tooltip on Windows and Linux, and beside the icon on macOS.
   - Windows drops the badge together with the taskbar button, so set it again whenever the window is created or shown.
   - Badge colors: decisions `#ffc061` with `#242949` digits, actions `#535b76` with white. Draw digits from a small
     bitmap font in the file. The tray icon gets a dot in the same color with a white ring whenever something waits.
@@ -1664,19 +1666,12 @@ Three small reads that only touch the database, because they run every five seco
   - `set_phase` with anything but `Running` drops the status. After **Try again** nothing is reported until the server is
     ready or fails, so set the phase to starting there.
   - Menus change on the main thread. `follow_server` may only queue that, never wait for it.
-  - The app must run without a tray. On Linux the tray's library is loaded at run time, and its crate panics if there's
-    none: catch that, log it, and go on. Keep whether there's a tray, because Task 20 asks.
-  - GTK takes `_` in a menu for a shortcut, so `fix_login` can lose its underscore. Check what the menu crate does on
-    Linux, and double it there if needed.
+  - The app must run without a tray. Creating one fails on Linux without a D-Bus session: log that and go on. Keep whether
+    there's a tray, because Task 20 asks.
+  - The menu crate already keeps an `_` in a title. Only `&` needs doubling.
   - `TrayItem` and `TrayView` hold titles, so write their `Debug` by hand like in `protocol/src/debug.rs`.
 
-- [ ] **Step 4: Check the Linux package carries its tray library**
-
-  After `npm run desktop:package` on Linux or in the workflow:
-  `./Software*.AppImage --appimage-extract >/dev/null && find squashfs-root -name '*appindicator*'`.
-  Expected: at least one file. If there's none, add it to `bundle.linux.appimage.files`.
-
-- [ ] **Step 5: Run and commit**
+- [ ] **Step 4: Run and commit**
 
   Run: `rust -p factory-desktop-app`. Expected: PASS.
 
@@ -1684,7 +1679,7 @@ Three small reads that only touch the database, because they run every five seco
 ### Task 18: Notifications
 
 **Files:**
-- Create: `src-tauri/app/src/notify.rs`, and `src-tauri/app/src/notify_windows.rs` if Step 1 works
+- Create: `src-tauri/app/src/{notify,notify_windows}.rs`
 - Modify: `src-tauri/app/src/main.rs`, both `Cargo.toml` files, `Cargo.lock`, `docs/operations.md`
 - Test: `notify.rs` tests
 
@@ -1704,14 +1699,16 @@ Three small reads that only touch the database, because they run every five seco
   pub fn escape_markup(text: &str) -> String;     // used on Linux
   ```
 
-- [ ] **Step 1: Find out whether a late click can work on Windows**
+- [ ] **Step 1: Leave room for a late click on Windows**
 
-  This needs a person, or Computer Use, at a Windows desktop. In a scratch crate that isn't committed, show a
-  toast with the `windows` crate 0.62.2 (`Data_Xml_Dom`, `UI_Notifications`) under PowerShell's app ID. Keep the
-  `ToastNotification` and its `Activated` handler alive. Let it slide away, open the notification centre, click it.
-  - It reports the click: use this in `notify_windows.rs`, and keep the last 50 toasts alive.
-  - It doesn't: use the plugin, and write in `docs/operations.md` that on Windows a click opens the item only while
-    the notification is on screen.
+  The plugin stops listening once a notification has left the screen. So on Windows, show it with the `windows` crate
+  0.62.2 (`Data_Xml_Dom`, `UI_Notifications`) and keep the last 50 `ToastNotification`s with their `Activated` handlers.
+  A click in the notification centre can then still arrive while the app runs. Nobody could try that yet, because it needs
+  an unlocked desktop. At worst this does what the plugin does, so it doesn't have to wait. Write in `docs/operations.md`
+  that a click opens the item, and leave the late click to the list of things to try by hand.
+
+  Windows shows nothing for an app ID without a Start menu shortcut. Installed, the app has one with its identifier. A
+  development build uses PowerShell's ID, as the plugin does.
 
 - [ ] **Step 2: Write the failing tests**
 
@@ -1770,7 +1767,8 @@ Three small reads that only touch the database, because they run every five seco
 
 - [ ] **Step 3: Run, implement, run**
 
-  Run: `rust -p factory-desktop-app notify::`. Expected: FAIL, then PASS. "In front" means visible and focused.
+  Run: `rust -p factory-desktop-app notify::`. Expected: FAIL, then PASS. "In front" means visible and focused. Follow the
+  window's `Focused` events for that. Asking the window would wait for it, and statuses arrive on the server's thread.
 
   - New means not in the previous status, which survives a server restart. If the previous list was cut short and the
     total didn't grow, nothing is new.
@@ -1778,8 +1776,15 @@ Three small reads that only touch the database, because they run every five seco
     is among them, else of the first item.
   - An ending can arrive before the first status of a start, if the app was busy.
   - A click calls `show(app, Some(href))`.
-  - `Notice` holds a title, so write its `Debug` by hand. Show a notification from a thread of its own: on Linux it waits
-    for D-Bus, and on the keeper's thread that would hold up a restart.
+  - `Notice` holds a title, so write its `Debug` by hand.
+  - The server's thread never waits for a notification, or a restart would. The plugin already shows its own in the
+    background.
+  - On macOS and Linux, use the plugin. `on_action` reports the click, with what the notification was given in `extra`.
+    Register it before the first notification: without a handler, the plugin reports nothing for those already shown.
+  - Register the plugin without the script it puts into every page. On those two systems that script asks the app something
+    at each page load. The portal may not call the app, so each load would end in an unhandled rejection, which the portal
+    records as an error. A small type that implements `tauri::plugin::Plugin` and passes on only `name` and `initialize`
+    does it. Test that the pages of a mock app get no script from it.
 
 - [ ] **Step 4: Commit** `feat(desktop): notify when something needs you`
 

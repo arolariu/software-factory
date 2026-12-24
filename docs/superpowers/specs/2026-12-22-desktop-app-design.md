@@ -208,7 +208,7 @@ Quit
   the portal's own prefix, so the numbers always match.
 - On Windows a hidden window has no taskbar button, so no badge. The tray icon
   therefore gets a dot whenever something waits. The count is in its tooltip on
-  Windows, and beside it on macOS and Linux.
+  Windows and Linux, and beside it on macOS.
 - On Windows the app draws the badge: amber when a decision is waiting and neutral
   when only actions are, as in the [product rules](../../../PRODUCT.md), with digits
   at 4.5:1 contrast. macOS and Linux choose the badge color themselves.
