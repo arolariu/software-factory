@@ -18,7 +18,7 @@ of current work, not a separate run state machine.
 
 **STORY:** Filter the queue, compare progress and measured usage, then follow the owner action or open a run. Keep mirrored work read-only and bulk stop explicitly confirmed.
 
-**FIRST VIEWPORT:** Search, sort, stage and attention filters precede aligned rows: repository and issue, Plan, Approve, Build, Review, Resolve conflicts, Merge, state, credits and action. Wrap secondary facts at laptop width without losing checks, pieces, PR or age.
+**FIRST VIEWPORT:** Stage filters, then search, attention filters and sort precede aligned rows: repository and issue, Plan, Approve, Build, Review, Resolve conflicts, Merge, state, credits and action. Wrap secondary facts at laptop width without losing checks, pieces, PR or age.
 
 ## Interpretation
 

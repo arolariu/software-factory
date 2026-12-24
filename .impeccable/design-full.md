@@ -70,7 +70,7 @@ components:
   button-primary:
     backgroundColor: "{colors.action-indigo}"
     textColor: "{colors.on-action}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   button-primary-hover:
@@ -78,7 +78,7 @@ components:
   button-secondary:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   button-secondary-hover:
@@ -86,19 +86,19 @@ components:
   button-danger:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.destructive-red}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   button-danger-tinted:
     backgroundColor: "{colors.destructive-tint}"
     textColor: "{colors.destructive-red}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   button-destructive:
     backgroundColor: "{colors.destructive-red}"
     textColor: "{colors.on-action}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   field:
@@ -142,12 +142,12 @@ components:
     rounded: "{rounded.surface}"
   proof-row-selected:
     backgroundColor: "{colors.violet-selection}"
-    padding: "6px 8px"
+    padding: "4px 8px"
   dialog:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
     rounded: "{rounded.surface}"
-    padding: "{spacing.inset}"
+    padding: "12px 16px"
 ---
 
 # Design System: Software Factory
@@ -156,7 +156,7 @@ components:
 
 **Creative North Star: "Production Proof"**
 
-Production Proof is a compact, light-only workbench: a pale proof rail, a lilac header, and clean white record sheets. The shell stays small so more records and their metadata fit on screen.
+Production Proof is a compact, light workbench: a pale proof rail, a lilac header, and clean white record sheets. The shell stays small so more records and their metadata fit on screen.
 
 An issue opens in place without starting a run. Keep the queue visible and distinguish reading, starting work and confirming a destructive action. Use the [shared CSS](../src/web/portal.css) and [portal components](../src/web/) for current behavior.
 
@@ -169,11 +169,11 @@ provenance of any shipped raster assets.
 - Pale proof rail, lilac header, and flat, ruled record surfaces.
 - Violet selection and an inline evidence sheet that keeps the queue in place.
 - Amber only when a human answer is needed; red for destructive actions.
-- One light palette at every width, independent of OS theme.
+- One light palette at every width, independent of OS theme. Only the raw activity log and the brainstorm star field are dark.
 
 ## Colors
 
-Cool paper tones keep the work area quiet; saturated color communicates action, selection, or consequence. Use this light palette only.
+Cool paper tones keep the work area quiet; saturated color communicates action, selection, or consequence. Use this light palette, except for the raw activity log and the brainstorm star field.
 
 ### Primary
 
@@ -187,13 +187,13 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ### Tertiary
 
-- **Question Amber** marks a decision the owner owes. A required action such as reconnecting uses a neutral outline. Both can appear in **Needs you**.
+- **Question Amber** marks a decision the owner owes. A required action such as reconnecting uses a neutral outline, except in Insights outcomes, which show it in amber. Both can appear in **Needs you**.
 - **Destructive Red** distinguishes a destructive action from reading the record. Name the consequence in the confirmation.
 - Use [status families](../src/web/shell/ui/status-families.ts) and the [product brief](../PRODUCT.md) for state labels and colors. Always include words. Unknown states use a dashed outline, not the blue working state.
 
 ### Neutral
 
-- **Cool Canvas** surrounds the records. **Record Surface** is white. **Quiet Surface** backs metadata chips, neutral hovers, and disabled dialog fields.
+- **Cool Canvas** surrounds the records. **Record Surface** is white. **Quiet Surface** backs metadata chips, neutral hovers and disabled buttons.
 - **Ink** carries titles and content; **Muted Ink** carries supporting text. Use **Divider** for sheet edges and row rules, and the stronger **Control Stroke** where an actionable field or button must be visible.
 
 ### Named Rules
@@ -206,7 +206,7 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 **Body Font:** Segoe UI, with Aptos, Calibri, platform, and sans-serif fallbacks.
 
-**Label/Mono Font:** Use the UI stack for metadata and question labels. Use Consolas with Courier New, Courier, and monospace fallbacks for build provenance and session codes.
+**Label/Mono Font:** Use the UI stack for metadata and question labels. Use Consolas with Courier New, Courier, and monospace fallbacks for build provenance, commits, branches and paths.
 
 **Character:** A compact UI hierarchy makes the page title easy to find without competing with dense records. Tabular numerals keep usage, counts, and dates easy to compare.
 
@@ -225,9 +225,9 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ## Layout
 
-The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail with a flexible workspace. Its [top bar](../src/web/shell/layout/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**. At 640px and below, hide "this week" in the credits label but keep it in the accessible name.
+The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail, which can collapse to 48px from 768px up, with a flexible workspace. Its [top bar](../src/web/shell/layout/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**. At 640px and below, hide "this week" in the credits label but keep it in the accessible name.
 
-In [Overview](surfaces/src-web-slices-overview-overviewpage-svelte.md), put the next decision and its evidence beside the remaining requests and work in progress. Place current stage counts and the three reporting panels below. The [Runs stage map](surfaces/src-web-slices-runs-runspage-svelte.md) shows position, not a promise that earlier checks passed.
+In [Overview](surfaces/src-web-slices-overview-overviewpage-svelte.md), put the next decision and its evidence beside the remaining requests and work in progress. Place current stage counts and the four reporting panels below. The [Runs stage map](surfaces/src-web-slices-runs-runspage-svelte.md) shows position, not a promise that earlier checks passed.
 
 Keep each queue on one ruled sheet. [Issues](../src/web/slices/issues/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. Under the [pull request query bar](surfaces/src-web-slices-pull-requests-pullrequestspage-svelte.md), target at least 18 complete **single-line** rows at 1080 × 720 and 24 at 1440 × 900. Longer titles and [calendar dates](../src/web/shell/ui/when.ts) can wrap and reduce the visible count. Keep the action accessible without scrolling sideways.
 
@@ -250,8 +250,9 @@ Use `--radius` (4px) for controls, sheets, fields and flags. Keep the account av
 ### Buttons
 
 - **Primary:** Use `.primary` for starting, sending or saving. Standard controls have a 28px minimum height, compact list buttons 24px and roomy controls 32px.
-- **Secondary:** Use outlined controls for view, sync and dismiss actions. Give icon-only controls an accessible name.
-- **Destructive:** Use `.danger-action` and ask for confirmation before destructive work. See **Stop run** in [run detail](../src/web/slices/runs/RunDetailPage.svelte).
+- **Secondary:** Use outlined controls for view, sync and cancel actions. Give icon-only controls an accessible name.
+- **Quiet:** Use `.quiet-action` for low-emphasis actions inside a row, notice or panel, such as Dismiss or Clear filters.
+- **Destructive:** Use `.danger-action` and ask for confirmation before destructive work. See **Stop run** in [run detail](../src/web/slices/runs/components/RunHeader.svelte).
 - **Keyboard focus:** Use a Link Blue outline (2px with a 2px offset); hover and selection are not substitutes for it.
 
 ### Chips
@@ -282,7 +283,9 @@ Use the [pane divider](../src/web/shell/layout/PaneDivider.svelte) between a reg
 
 ### Freshness
 
-- Put the last successful read beside **Refresh**. During an initial read, withhold the count. Show a neutral, bordered notice when data is stale or unavailable. Use **Retry** after an initial failure; never substitute an empty list or zero count for a failed read. Fresh reads with no matches and fresh reads with no records use distinct text.
+- Show the last successful read in the top bar as **Synced** or **Stale since**, or show **Unavailable**. During an initial read, withhold the count.
+- If the first read fails, show a neutral, bordered panel with **Retry**. If a later read fails, keep the data; Overview, Runs and Insights also show a notice with **Retry**.
+- Never substitute an empty list or zero count for a failed read. Fresh reads with no matches and fresh reads with no records use distinct text.
 
 ## Do's and Don'ts
 

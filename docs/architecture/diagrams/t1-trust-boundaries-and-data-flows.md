@@ -9,6 +9,7 @@ flowchart TB
   App <-->|Application records including private boards| DB[("factory.sqlite")]
   App <-->|Purpose-bound credentials| Vault[("Encrypted vault")]
   App <-->|Device flows, API and Git| GitHub["GitHub.com"]
+  Owner -->|Loads the owner's profile picture| GitHub
   App -->|Issue edits, plan and review files, PR updates| Repo["Target repository"]
   App -->|Approved directory, verified refs| Local["Same-host Git repository"]
   Local -->|Committed source and untrusted tracker records| App

@@ -3,8 +3,8 @@ status: proposed
 date: 2026-12-10
 supersedes: ["0013"]
 superseded_by: []
-amends: ["0010", "0004"]
-amended_by: []
+amends: ["0004", "0010", "0018 point 13"]
+amended_by: ["0034"]
 ---
 
 # Factory-managed runs use a multi-phase local Copilot SDK orchestrator with workspace shell tools
@@ -17,7 +17,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 - [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md)
   (superseded) described a single file-only session. The earlier cloud-session
   implementation could not launch that work from the factory host.
-- Meanwhile, `github_managed` evolved into a full single-draft-PR workflow (`src/server/runs/github-managed/*`) with `plan-v2` planning and owner approval, sequential piece implementation, `verdict-v2` review and fix rounds, pre-merge conflict resolution (issue #76), visual-evidence enforcement (issue #77), durable cost checkpoints (issue #98), and owner-initiated in-portal merge ([ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)).
+- Meanwhile, `github_managed` evolved into a full single-draft-PR workflow (`src/server/slices/runs/runtimes/github-managed/*`) with `plan-v2` planning and owner approval, sequential piece implementation, `verdict-v2` review and fix rounds, pre-merge conflict resolution (issue #76), visual-evidence enforcement (issue #77), durable cost checkpoints (issue #98), and owner-initiated in-portal merge ([ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)).
 - Relying exclusively on GitHub's cloud coding agent couples run orchestration to GitHub-only agent APIs and excludes repositories where Copilot cloud agent is unavailable, as well as future local Git, Azure DevOps, and GitLab repositories.
 - On 10 December 2026 the owner approved full multi-phase local SDK orchestration with workspace shell tools behind platform-neutral workspace and pull-request ports, shipping GitHub repositories first.
 
@@ -37,7 +37,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
    - **`GitWorkspacePort`** (`workspace/workspace.ts`, `git-exec.ts`): per-run local workspace lifecycle (`ensureWorkspace`, `resetToHead`, `validateChanges`, `diffFiles`, `readFile`, `commitAll`, `push`, `syncBaseAndTestMerge`, `startConflictMerge`, `scanConflictMarkers`, `cleanup`).
    - **`PullRequestHostPort`** (`host-port.ts`): issue reads, branch heads, draft PR creation (`createPull`), PR body updates (`updatePull`), head lookup (`findPullByHead`), pull/check/status/workflow reads, `approveWorkflowRun`, `markReadyForReview`, and `mergePull`—excluding all Copilot cloud-agent methods.
    - **`LocalSessionSupervisor`** (`sessions/supervisor.ts`): asynchronous in-process `@github/copilot-sdk` turn execution, FIFO concurrency scheduling, live activity streaming, SDK usage/cost capture, timeouts, and abort handling off the run-engine tick loop.
-7. Phase 1 implements `PullRequestHostPort` for GitHub repositories. Future non-GitHub connectors implement the same `GitWorkspacePort` and `PullRequestHostPort` contracts.
+7. `PullRequestHostPort` is implemented for GitHub and [Classic Git](0034-classic-git-local-repositories.md). Other hosted connectors implement the same `GitWorkspacePort` and `PullRequestHostPort` contracts.
 
 ### Workspace shell tools, permission guard, and trust boundary
 
@@ -55,7 +55,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 ### Visual evidence publication
 
 12. When visual evidence is enabled, local `implement_piece` and `fix_visual_evidence` sessions MUST stage before/after images and a schema-checked `manifest.json` under `.software-factory/visual-evidence/`.
-13. Before committing, the factory MUST validate staged images via `sharp` (`attachment-image-validation.ts`), upload them to the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) via `ArtifactStore` to obtain commit-pinned token-free raw URLs, delete `.software-factory/visual-evidence/` so binary screenshots never enter the PR branch, and update `pull.body`'s `## Before and after` section through an idempotent `update_pull_body` ledger effect. If the artifact branch is unavailable or drifted, the factory discards the staging directory and holds `VISUAL_EVIDENCE_INVALID` for owner recovery.
+13. Before committing, the factory MUST validate staged images via `sharp` (`artifacts/attachments/image-validation.ts`), upload them to the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) via `ArtifactStore` to obtain commit-pinned token-free raw URLs, delete `.software-factory/visual-evidence/` so binary screenshots never enter the PR branch, and update `pull.body`'s `## Before and after` section through an idempotent `update_pull_body` ledger effect. If the artifact branch is unavailable or drifted, the factory discards the staging directory and holds `VISUAL_EVIDENCE_INVALID` for owner recovery.
 
 ### Persistence, limits, and recovery
 
@@ -102,7 +102,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 - **Cost:** The factory host runs local builds/tests and stores temporary clones under `<data>/workspaces/<run-id>/`, and the container image adds Debian Bookworm's `git` package.
 - **Cost (risk AR7):** Workspace shell tools run as the factory OS user without
   an OS sandbox. Do not use this mode for untrusted repositories.
-- **Open work:** non-GitHub adapters for `GitWorkspacePort` and `PullRequestHostPort`.
+- **Open work:** adapters for hosted platforms other than GitHub.
 
 ## Diagrams
 

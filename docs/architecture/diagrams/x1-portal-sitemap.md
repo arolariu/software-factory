@@ -67,7 +67,8 @@ flowchart LR
 The [route tree](../../../src/web/routes/) loads each page's slice under one layout.
 The [alias hook](../../../src/web/hooks.ts) maps `/` to Overview, `/setup` and
 `/settings/{factory,copilot,repository}` to Settings, and
-`/settings/{jobs,plugins}` to their top-level pages. These are not extra rail entries. The old crew and compute
+`/settings/{jobs,plugins}` to their top-level pages. None adds a rail entry; the rail's
+**Plugins** link uses `/settings/plugins`. The old crew and compute
 fragments open the matching section; shortcut fragments open the rail dialog.
 Run links can select a tab by fragment and keep the originating queue's scope
 on its history entry. **Elsewhere** opens in place, using the same run summary
@@ -79,8 +80,9 @@ Selecting Settings in the rail from a Settings tab re-enters the page and
 asks before discarding unsaved edits. Switching tabs alone keeps those edits.
 Information links can select a published topic, for
 example `/information?record=github-plan&short=1#information-report`. Searches,
-ordinary drafts, queue filters and selected file paths stay in memory. Kit may
-save numeric scroll offsets and history bookkeeping in tab storage.
+ordinary drafts, queue filters and selected file paths stay in memory. The shell
+saves the chosen repository in tab storage. Kit may also save numeric scroll offsets
+and history bookkeeping there.
 [Brainstorm boards](m3-draft-states.md) are private server records, not
 navigation state. The **Issues** link opens the queue. Its chevron reveals
 the **Brainstorming** child without navigating. The library follows scope.

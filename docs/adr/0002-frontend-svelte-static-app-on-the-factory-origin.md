@@ -95,4 +95,11 @@ and [sitemap](../architecture/diagrams/x1-portal-sitemap.md).
   `src/shared/slices/*/schemas.ts`, a file beside it for a larger topic such as
   [brainstorms](../../src/shared/slices/issues/brainstorm.ts), or
   [`src/shared/core/`](../../src/shared/core/) for those no slice owns.
-  `src/shared/api` no longer exists. The rest of that point stands.
+  `src/shared/api` no longer exists.
+- 2026-12-24, matching the code: the portal also runs some shared code in the browser, such as
+  [agent files](../../src/shared/slices/agents/format.ts), [image checks](../../src/shared/slices/artifacts/attachments.ts)
+  and [cron expressions](../../src/shared/slices/jobs/cron.ts). It gives quick feedback; the server
+  still validates every request.
+- 2026-12-24: [run activity](../../src/web/slices/runs/activity-client.ts) and
+  [brainstorms](../../src/web/slices/issues/brainstorm-api.ts) use `EventSource` today. One
+  stream for the whole factory is still proposed (ADR 0020).

@@ -7,7 +7,8 @@ Factory-side names (modules, tables, columns, routes, event and notice kinds, co
 ## Intent
 
 The portal already reads snapshots and uses separate streams for
-[per-run activity](../../architecture/diagrams/s3-poll-event-log-live-update.md)
+[per-run activity](../../architecture/diagrams/s3-poll-event-log-live-update.md),
+[brainstorms](../../architecture/diagrams/s4-draft-and-publish-a-work-item.md)
 and [telemetry](../../telemetry.md). There is no factory-wide `/api/events`
 endpoint. ADR 0020 proposes one resumable stream per tab, shared poll budgets
 and change notices that tell a page which records to read again.
@@ -51,7 +52,7 @@ Checked 29 November 2026:
 |---|---|
 | Events | `change_notices` and its append port; the event hub; the stream behind `GET /api/events`; the poll scheduler, `poll_cursors` and the rate budgets |
 | Runs (ADR 0018) | `run_events`, appended through `RunHost.append`, with their `run.listed` and `needs_you.changed` notices; `session.progress` compaction |
-| Connectors (ADR 0015) | Platform reads and conditional requests; the snapshot tables and `connection_access` |
+| Connectors (ADR 0015) | Platform reads and conditional requests. `repositories` owns the snapshot tables and `identity` owns `connection_access` |
 | Every module that changes what the portal shows | Its notices, through `events`' port, inside its own transaction |
 
 Each table has one owner (ADR 0021), so `events` reads run events through `runs`' port. The scheduler runs on ADR 0003's 500 ms single-flight worker tick, beside Sync and the run engine's `advance` (C3a).
@@ -211,7 +212,7 @@ A 304 changes no snapshot row, and an incremental read that reaches `main`'s 20-
 
 **Access.** Every successful platform read with a connection's grant (a poll's 200 or 304, a Sync, a run's read) records `access_verified_at`. `main`'s rule stays: lists verified more than 15 minutes ago read as `ACCESS_UNVERIFIED`, and reading a page never renews access (PR #20); the 5-minute cadence gives three chances inside the window. A 403 or 404 on the repository records `denied_at`: reads answer `ACCESS_DENIED`, and run options show `ACCESS_LOST` (ADR 0015). As PR #20 decides, such a repository drops out of cross-repository summaries with **Check access** instead of failing them ("2 of 3 repositories").
 
-**Rate budgets.** One budget per platform host and account: GitHub per host (github.com or a `<tenant>.ghe.com`) and per `x-ratelimit-resource`; Azure DevOps per organization. GitHub's limit belongs to the user across all their tokens and apps, so this replaces the connectors design's "one limiter per grant"; reading the remaining quota from every answer also accounts for the owner's other tools.
+**Rate budgets.** One budget per platform host and account: GitHub per host (github.com or a `<tenant>.ghe.com`) and per `x-ratelimit-resource`; Azure DevOps per organization. GitHub's limit belongs to the user across all their tokens and apps, so one budget covers all grants; reading the remaining quota from every answer also accounts for the owner's other tools.
 
 | Signal | Effect |
 |---|---|
@@ -220,7 +221,7 @@ A 304 changes no snapshot row, and an incremental read that reaches `main`'s 20-
 | GitHub 403 or 429 on a secondary limit, remaining 0, or a GraphQL 200 with a rate-limit error | Every call to that host and resource waits: `retry-after`; else the reset when remaining is 0; else at least 60 s, with backoff |
 | Content-creating writes | At most 60 a minute and 400 an hour (headroom under 80 and 500); more wait |
 | Azure DevOps `X-RateLimit-Remaining` under 20 % of `X-RateLimit-Limit`, or an `X-RateLimit-Delay` | Background polls pause until `X-RateLimit-Reset` |
-| Azure DevOps 429 | Every call to that organization waits `Retry-After` (at least 1 s, as the connectors design says) |
+| Azure DevOps 429 | Every call to that organization waits `Retry-After` (at least 1 s) |
 | Always | At most 8 requests in flight per host and account |
 
 A waiting caller is busy with `RATE_LIMITED` and a resume time (ADR 0015 rule 10); nothing fails. When the budget is tight, owner actions (Sync, **Create**, run operations) go first, then effects and their reconciliation, then run polls, then background polls. Budgets live in memory; after a restart the first answers rebuild them.
@@ -245,11 +246,11 @@ A waiting caller is busy with `RATE_LIMITED` and a resume time (ADR 0015 rule 10
 | Insights | Notices | `run.listed`, at most once a minute |
 | Configure run | Notices | `run_options.changed`, `grant.changed`: `GET /api/connections/{id}/run-options` |
 | Agents, Skills, Plugins, MCP servers | Notices | `customization.changed` |
-| Settings › Account, Connections, Copilot, Factory | Notices | `connection.changed`, `grant.changed`, `settings.changed` |
+| Settings › Connections, Agentic Runs, Managed Runtimes | Notices | `connection.changed`, `grant.changed`, `settings.changed` |
 
 While a run is active, its page also re-reads the run every 60 s, the only timed read of a live page, so "Status from GitHub, 12 s ago" stays true.
 
-**Fallback.** The stream has failed when its `EventSource` closes for good, or when no `ready` arrives within 10 s of opening (a buffering proxy). The tab then reads its page's REST endpoints every 15 s, as `main` does, shows **Polled**, and tries a stream again every 60 s and whenever it is shown; on `ready` it stops polling and re-reads once. Each fallback read, and each `ready` after a reconnect, also reads `GET /api/build`, and the tab reloads when the build differs ([ADR 0024](../../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) rule 11).
+**Fallback.** The stream has failed when its `EventSource` closes for good, or when no `ready` arrives within 10 s of opening (a buffering proxy). The tab then reads its page's REST endpoints every 15 s, shows **Polled**, and tries a stream again every 60 s and whenever it is shown; on `ready` it stops polling and re-reads once. Each fallback read, and each `ready` after a reconnect, also reads `GET /api/build`, and the tab offers **Reload when ready** when the build differs ([ADR 0024](../../adr/0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) rule 11).
 
 **Hidden tabs.** A tab hidden for 5 minutes closes its stream and stops polling; shown again, it reopens with `after`.
 

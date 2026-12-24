@@ -21,7 +21,7 @@ The owner writes a new work item in the factory with Copilot's help, as a draft 
 
 - [ADR 0037](0037-two-execution-runtimes.md) keeps drafting tool-free and separate from owner customizations.
 - [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): publishing a work item starts from the owner's click (rule 7), and an action is unavailable only when a real precondition fails (rule 6).
-- `main` (d690a20) has no drafting, no create-issue route and no draft tables. Its repository providers only read, and sync stores per-connection snapshots of work items and pull requests.
+- When this was written, `main` (d690a20) had no drafting and no create-issue route. Today the composer drafts in one shot, brainstorms keep a discussion ([ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md)), and the factory creates and edits GitHub and Classic Git issues. There are still no draft tables.
 - PR #22 found that tool-less model sessions inside the factory work. Its planner ends with a JSON plan checked against a strict schema, with one correction turn; it marks issue text off as untrusted data and neutralizes agent text (`@` mentions, `<!--`, `&` references) before posting it.
 - PR #20 offers a "New issue" action that uses the owner's grant, without Copilot. The skill and MCP server stores (PR #21) don't mention drafting.
 - On 29 November 2026 the owner settled drafting's engine, that drafts live in the factory, that **Create** publishes through the connector, and that drafting gets no customizations.
@@ -67,13 +67,13 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design
 
 ## Consequences
 
-- **Good:** drafting needs only tool-less sessions, which PR #22 found working inside the factory, so it doesn't wait for the file-tool results of ADR 0013's spike, only for its image and desktop checks.
+- **Good:** drafting needs only tool-less sessions, which PR #22 found working inside the factory, so it needs no file tools.
 - **Good:** nothing reaches a platform before **Create**, and the marker and the ledger make **Create** happen once.
 - **Good:** the owner can still write and publish a work item by hand when Copilot is unavailable.
 - **Cost:** the session sees the snapshot, not the code. Sync must start carrying repository metadata, work-item types, labels or tags, areas, iterations and issue templates (ADR 0015).
 - **Cost:** three new tables, and a stored conversation whose retention ADR 0021 has to set.
 - **Risk:** a hidden instruction in a selected work item can steer the draft. Fencing, neutralization and the owner's reading before **Create** are the mitigations; ADR 0023 reviews them.
-- **Follow-ups:** the [connectors and Azure DevOps design](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) supplies `createWorkItem`, the markers and the drafting vocabulary in sync (Wave 2); ADR 0020 makes draft events change notices, ADR 0021 sets the migration and retention, and ADR 0004 gains an amendment entry for the stored conversation (Wave 3); the `src/server/drafts/` module (proposed) after acceptance.
+- **Follow-ups:** for ordinary drafts, the tables and states (rules 7 and 8), naming the version to publish (rule 12) and one `create_work_item` effect with a marker (rules 11 and 13) are still open. The code is in [`issues/drafting/`](../../src/server/slices/issues/drafting/).
 
 ## Diagrams
 

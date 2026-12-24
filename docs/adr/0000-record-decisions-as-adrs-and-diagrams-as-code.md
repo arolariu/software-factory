@@ -91,6 +91,11 @@ Every decision that shapes how Software Factory is built is written as an archit
 - The Excalidraw sets (`software-factory`, `github-team-runs`, `skill-and-mcp-stores`, `byoc-runner`) become overview art. Facts in them that still matter are redrawn in Mermaid during Waves 1–3, and the diagram index tracks which.
 - Agents get a stop rule (rule 18) instead of guessing between conflicting documents.
 
+## Amendments
+
+- 2026-12-24: `docs/superpowers/research/` and the Excalidraw files are gone. Both are in git
+  history. Mermaid is the only diagram source, so the diagram index tracks no Excalidraw sets.
+
 ## References
 
 - [ADR index](README.md) · [Template](template.md) · [Diagram index](../architecture/diagrams/README.md) · [Glossary](../../GLOSSARY.md)

@@ -9,11 +9,12 @@ Drafting and running an issue are separate operations.
 
 The [composer and edit dialog](../../../src/web/slices/issues/) request a complete suggestion
 or a single field from `POST /api/connections/:id/issues/draft` or `…/draft-field`.
-The server can read bounded repository documentation over GitHub REST and includes it
-as untrusted context. The [local drafting session](../../../src/server/slices/issues/drafting/drafter.ts)
+The server can read bounded repository documentation over GitHub REST, or from the
+local repository for Classic Git, and includes it as untrusted context. The [local drafting session](../../../src/server/slices/issues/drafting/drafter.ts)
 has no tools. It still contacts Copilot. Invalid output must not replace the owner's
 edits. Publishing uses separate create or update routes. An attachment upload can
-write to the artifact branch first. See [S4](../../architecture/diagrams/s4-draft-and-publish-a-work-item.md).
+write to the artifact branch first. [Brainstorms](../../adr/0035-work-item-brainstorms-use-a-private-message-board.md)
+already store a discussion, versions and publication receipts; ordinary drafts do not. See [S4](../../architecture/diagrams/s4-draft-and-publish-a-work-item.md).
 
 ## Proposed conversation
 

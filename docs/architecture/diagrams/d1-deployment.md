@@ -13,7 +13,7 @@ flowchart TB
   Image --> HostData[("Private /data volume")]
   Child --> NativeData[("Desktop databases")]
   Child -.->|Request new key only when no vault is required| Proxy
-  Proxy --> NativeKey[("OS key store")]
+  Proxy --> NativeKey[("Keychain, Secret Service or DPAPI-protected file")]
 ```
 
 The three deployments are alternatives, not replicas sharing a database.

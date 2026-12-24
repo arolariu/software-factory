@@ -42,7 +42,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 ### The factory's own surfaces
 
 10. The portal and the server ship in one build (ADR 0002; [ADR 0005](0005-how-the-parts-connect.md) point 9), so [HTTP routes](../../src/server/core/http/) MUST NOT carry a version. Problem and reason codes MUST stay stable: never renamed, given a new meaning or reused. _[proposed]_
-11. An open portal tab MUST reload when `GET /api/build` (`main`) reports another build; it checks whenever its event stream reconnects (ADR 0020) and on each fallback poll. _[proposed]_
+11. When `GET /api/build` reports another build, an open tab MUST offer **Reload when ready** and MUST NOT discard unsaved work. _[proposed]_
 12. The factory MUST refuse a database newer than its build ([ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md)). _[settled]_
 13. What "newer" means, and migration names, MUST follow [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (`MIGRATION_UNKNOWN`). _[proposed]_
 

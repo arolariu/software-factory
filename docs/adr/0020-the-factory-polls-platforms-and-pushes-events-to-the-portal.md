@@ -13,9 +13,9 @@ The factory learns what changed on GitHub and Azure DevOps by polling them, one 
 
 ## Context
 
-- [ADR 0005](0005-how-the-parts-connect.md) (proposed) refreshes lists only when the owner selects **Sync** and polls active runs, one poll in flight per run (point 6). It persists first, then pushes server-sent events, one stream per tab; run activity replays from its sequence number, change notices carry none, and GitHub-managed run pages get no activity (point 7).
-- The portal reads snapshots and has separate streams for [per-run activity](../architecture/diagrams/s3-poll-event-log-live-update.md)
-  and [telemetry](../architecture/diagrams/t2-telemetry-flow.md). The unified
+- [ADR 0005](0005-how-the-parts-connect.md) (proposed) has the server poll providers without a public webhook (point 6) and forbids announcing an uncommitted change (point 7).
+- The portal reads snapshots and has separate streams for [per-run activity](../architecture/diagrams/s3-poll-event-log-live-update.md),
+  [brainstorms](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) and [telemetry](../architecture/diagrams/t2-telemetry-flow.md). The unified
   cross-run event hub below remains proposed.
 - PR #22 polls a run every 30 s while active and 60 s otherwise, one poll in flight, and maps rate limits (R28). [PR #20](https://github.com/arolariu/software-factory/pull/20) designs the portal for server-sent events, else polling: "An event only tells the page to read again".
 - Wave 2's [runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md#normalized-run-events) proposes the run-event envelope and catalog until this record; [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) left open where draft events belong.
@@ -53,7 +53,7 @@ The [events and live updates design](../superpowers/specs/2026-11-29-events-and-
 15. Replay MUST run from the cursor while the events are retained; a cursor that is older, unknown or from an earlier epoch MUST get a `STREAM_RESET` event, and the page re-reads everything it shows. _[proposed]_
 16. Run events MUST live as long as their run, except that `session.progress` is compacted 30 days after the run ends, keeping each session's first and last; change notices are kept 7 days. _[proposed]_
 17. The server MUST send a keep-alive comment every 15 s and `retry: 3000`, and MUST end a portal session's streams with a final event at sign-out and when the session expires. Hosted deployments SHOULD serve HTTP/2 at the ingress (ADR 0005); the desktop serves HTTP/1.1 on loopback. _[proposed]_
-18. When the stream can't connect or deliver (a buffering proxy, for example), the portal MUST read its REST endpoints every 15 s, as `main` does, and say that it isn't live. The top bar's live indicator MUST show the stream's state, and lists MUST show when each connection was last checked. _[proposed]_
+18. When the stream can't connect or deliver (a buffering proxy, for example), the portal MUST read its REST endpoints every 15 s and say that it isn't live. The top bar's live indicator MUST show the stream's state, and lists MUST show when each connection was last checked. _[proposed]_
 
 ## Considered options
 

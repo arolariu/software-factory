@@ -60,10 +60,10 @@ To disable the telemetry SDK and browser collection instead, use
 |---|---|
 | `OTEL_SDK_DISABLED` | `true` or `1` disables telemetry. Default: enabled. |
 | `OTEL_SERVICE_NAME` | Defaults to `software-factory`; the browser adds `-web`. |
-| `OTEL_RESOURCE_ATTRIBUTES` | Comma-separated `key=value` pairs, including `deployment.environment.name`. Never include secrets. |
+| `OTEL_RESOURCE_ATTRIBUTES` | Comma-separated `key=value` pairs. `deployment.environment.name` defaults to `NODE_ENV`, or `development` if that is unset. Never include secrets. |
 | `OTEL_TRACES_SAMPLER` | `always_on`, `always_off`, `traceidratio` or their `parentbased_` forms. Default: `parentbased_always_on`. |
 | `OTEL_TRACES_SAMPLER_ARG` | Ratio from 0 to 1 for ratio samplers. The [server sampler](../src/server/core/telemetry/sdk.ts) defaults to 1. |
-| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` (default) adds export when an endpoint is configured, `console` keeps local output, `none` disables that SDK exporter. |
+| `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER`, `OTEL_LOGS_EXPORTER` | `otlp` (default) writes locally and also exports when an endpoint is configured. `console` writes locally only. `none` drops that signal everywhere: local output, browser records and export. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | No remote endpoint by default. For HTTP, the SDK appends `/v1/traces`, `/v1/metrics` or `/v1/logs`. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` (default), `http/json` or `grpc`. |
 | `OTEL_METRIC_EXPORT_INTERVAL` | Milliseconds, default `10000`, minimum `1000`. |
@@ -72,3 +72,7 @@ Per-signal `OTEL_EXPORTER_OTLP_<SIGNAL>_ENDPOINT` and
 `OTEL_EXPORTER_OTLP_<SIGNAL>_PROTOCOL` override the shared values. Replace
 `<SIGNAL>` with `TRACES`, `METRICS` or `LOGS`. Use the **full** URL, including
 the signal path, for an HTTP endpoint override.
+
+The exporters also read the standard `OTEL_EXPORTER_OTLP_HEADERS`, `_TIMEOUT`, `_COMPRESSION`,
+`_CERTIFICATE`, `_CLIENT_CERTIFICATE` and `_CLIENT_KEY` variables, shared or per signal, and
+`_INSECURE` for gRPC. Put collector credentials in `OTEL_EXPORTER_OTLP_HEADERS`.

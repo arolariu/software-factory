@@ -169,6 +169,8 @@ Apart from `tables`, the files keep the good-fences format, so switching later s
   reason. JSON reads older than the check are listed until they are fixed.
   [Contributing](../../CONTRIBUTING.md#where-types-live) explains the details and limits.
   Types that never cross a boundary need no runtime schema.
+- 2026-12-24: `repo-connectors` is a slice in all three tiers (point 4). Its portal part has no page
+  of its own; Settings uses it (point 5).
 
 ## References
 

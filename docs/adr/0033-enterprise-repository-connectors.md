@@ -22,7 +22,7 @@ that enterprise connections are available.
 ## Context
 
 - Management setup registers one public device-flow GitHub App on GitHub.com.
-  Existing provider and legacy identity code is not an enterprise setup workflow.
+  Existing provider code is not an enterprise setup workflow.
 - Personal and corporate profiles can use the same hostname. A hostname cannot
   prove an App registration, authenticated principal or native repository identity.
 - GitHub Enterprise cloud includes managed organizations on GitHub.com and
@@ -93,7 +93,8 @@ that enterprise connections are available.
 - **Cost:** profile replacement and unresolved effects need explicit recovery;
   legacy rows cannot always be upgraded automatically.
 - **Cost:** tenant policy can make secretless hosted authorization unavailable.
-- **Follow-ups:** complete the approved plan, native handoff and provider adapters.
+- **Follow-ups:** plan Tasks 2–4 are on `main`, but no route calls them yet. Complete the
+  rest of the plan, the native handoff and the provider adapters.
   Required live proofs remain deferred at the owner's request and still block
   final acceptance/merge. Do not claim mocked tests prove parity.
 

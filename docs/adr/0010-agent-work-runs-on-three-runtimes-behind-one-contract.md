@@ -4,7 +4,7 @@ date: 2026-12-21
 supersedes: ["0001"]
 superseded_by: ["0037"]
 amends: ["0005 point 4", "0005 point 5"]
-amended_by: ["0018", "0030"]
+amended_by: ["0018", "0030", "0034"]
 ---
 
 # Agent work runs on one of three runtimes behind one run contract

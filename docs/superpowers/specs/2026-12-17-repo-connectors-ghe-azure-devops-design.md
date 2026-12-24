@@ -2,9 +2,9 @@
 
 **Date:** 2026-12-17
 
-**Status:** Approved by the owner for implementation planning. Product implementation has not started.
+**Status:** Approved by the owner. URL inspection, profile and grant storage and linked GitHub device sign-in are on `main`, but no route calls them. The rest has not started. The [plan](../plans/2026-12-17-repo-connectors-ghe-azure-devops.md) tracks each task, and [ADR 0033](../../adr/0033-enterprise-repository-connectors.md) proposes the decision.
 
-**Baseline:** Schema v45 and the [current architecture](../../architecture/README.md), not the unimplemented parts of earlier proposals.
+**Baseline when written:** Schema v45 (`main` is at v56) and the [current architecture](../../architecture/README.md), not the unimplemented parts of earlier proposals.
 
 ## 1. Intent and confirmed product choices
 
@@ -42,7 +42,7 @@ The implementation must preserve existing GitHub.com behavior. These choices do 
 
 For Connections, three separate connector tabs would avoid a shared form but hide repositories and broken artifact branches. Setup tabs above a combined list would retain visibility but add chrome. The owner selected the **profiles strip + unified URL bar + combined list** instead.
 
-This is a project, not a small provider addition. The implementation plan follows design approval; neither the plan nor product code is included here.
+This is a project, not a small provider addition.
 
 ## 3. What exists and what is missing
 
@@ -50,13 +50,13 @@ The source contains useful provider implementations, but the live management set
 
 | Area | Existing implementation | Missing for this design |
 |---|---|---|
-| Startup and authorization | [Management composition](../../../src/server/core/composition/management-runtime.ts) registers GitHub.com. The [CLI](../../../src/server/main.ts) reads no identity configuration file. The [registry](../../../src/server/slices/identity/github-hosts.ts) knows GHE cloud and Entra registrations. | Owner-managed profiles; multiple registrations on the same host; host-aware device flow; Entra public-client flow; linked-principal renewal and removal |
-| Identity and credentials | [Identity](../../../src/server/slices/identity/module.ts) owns delegated grants, connection access, refresh coordination and vault references. Current [device flow](../../../src/server/slices/identity/device-flow.ts) and [Settings authorization](../../../src/server/slices/settings/authorization.ts) assume GitHub.com. | Extend this existing ownership rather than build a second credential store/refresh implementation inside connectors |
+| Startup and authorization | [Management composition](../../../src/server/core/composition/management-runtime.ts) registers GitHub.com. The [CLI](../../../src/server/main.ts) reads no identity configuration file. The [registry](../../../src/server/slices/identity/github-hosts.ts) knows GHE cloud and Entra registrations. | Owner-managed profiles and their routes; Entra public-client flow; renewal and removal of linked principals in the portal |
+| Identity and credentials | [Identity](../../../src/server/slices/identity/module.ts) owns delegated grants, connection access, refresh coordination and vault references. [Settings authorization](../../../src/server/slices/settings/authorization.ts) assumes GitHub.com; [linked authorization](../../../src/server/slices/identity/linked-authorization.ts) uses the profile's host. | Extend this existing ownership rather than build a second credential store/refresh implementation inside connectors |
 | Azure Boards | [ADO provider](../../../src/server/slices/repositories/azure-devops.ts) reads project work items, details and comments, reads repository PRs, and revision-checks title/description edits with reconciliation. | Scoped discovery with completeness metadata; create/comment/close lifecycle; process-aware fields and state transitions; connector-based run admission |
 | Discovery bounds | [Constants](../../../src/server/slices/repositories/constants.ts) set 20 pages and 100 ADO rows per page. Exhaustion currently raises `ACCESS_UNVERIFIED`. | Represent bounded results explicitly. This is roughly 2,000 fetched rows before refusal, not a 20,000-row repository limit; WIQL platform limits are separate. |
 | Documentation | Existing GitHub/GHE documentation indexing is bounded. | Azure Repos indexing with equivalent byte, request, depth and time bounds |
 | Artifacts and jobs | [Artifact adapter](../../../src/server/slices/artifacts/github/service.ts) supports GitHub cloud hosts. Factory-managed jobs have some GHE coverage. Shared artifact formats and other paths remain GitHub-specific. | ADO storage/provenance proofs, schema compatibility and adapter integration; job coverage does not prove enterprise Copilot entitlement |
-| Run admission and host operations | [Capabilities](../../../src/server/slices/runs/capabilities.ts) and [access](../../../src/server/slices/runs/access.ts) require GitHub.com. [Run records](../../../src/server/slices/runs/types.ts) contain GitHub-specific actor, issue and repository assumptions. | Provider-neutral admission, repository identity, work-item identity, authors, remotes, PR checks and completion; not just a renamed port |
+| Run admission and host operations | [Capabilities](../../../src/server/slices/runs/capabilities.ts) and [access](../../../src/server/slices/runs/access.ts) accept GitHub.com and Classic Git only. [Run records](../../../src/server/slices/runs/types.ts) contain GitHub-specific actor, issue and repository assumptions. | Provider-neutral admission, repository identity, work-item identity, authors, remotes, PR checks and completion; not just a renamed port |
 
 ### Correct platform assumptions
 
@@ -161,7 +161,7 @@ Handle a validated resource claims challenge with the supported Entra claims mec
 
 - Refreshing credentials for the **same** validated principal and registration does not change the binding generation or duplicate work.
 - Changing account, tenant, host or App registration cannot inherit the old binding. Reject mismatched renewal, or require an explicit replace/reconnect action that creates a new generation.
-- Removal/revocation prevents new dispatch and token issuance. Use owning modules to durably suspend future job dispatch and move active runs through existing engine recovery/stop behavior. Do not invent a `needs_auth` run wire state.
+- Removal/revocation prevents new dispatch and token issuance. Use owning modules to durably suspend future job dispatch and move active runs through existing engine recovery/stop behavior. Use the existing `needs_auth` run state; do not invent another.
 - Preserve non-secret historical bindings and effects. An in-flight request can still succeed remotely after local removal; record/reconcile its original outcome without reviving the run or attributing it to a new principal.
 - Uncertain effects require reauthorization as the original principal, or explicit owner recovery when that is impossible. A replacement account must not blindly retry them.
 - Show affected runs/jobs and the required recovery before confirming replacement/removal. Never silently transfer scheduled work.
@@ -210,7 +210,7 @@ The `artifacts` module retains manifest/schema validation, effect reservation, e
 
 - Keep the artifact branch an orphan lineage with no source-tree copy. Keep the stable portal-owner branch alias distinct from the linked principal used to write it. The alias is a locator, never ownership proof.
 - **Preserve GitHub behavior:** initial orphan creation uses the existing Git Data path; subsequent updates use GraphQL `createCommitOnBranch` with `expectedHeadOid`, preserving GitHub-verified signed commits. A generic Git Data update is not an equivalent replacement.
-- Preserve full ancestry/diff completeness, verified signature and immutable authenticated author/committer checks for GitHub owner fast-forward and takeover, along with existing path/schema/referential limits. Name/email matching cannot satisfy them.
+- Preserve full ancestry/diff completeness, verified signature and immutable authenticated author/committer checks for GitHub owner fast-forward and takeover, along with existing path/schema/referential limits. Name/email matching cannot satisfy them. Today unverified commits that change only metadata also fast-forward ([ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md#amendments)).
 - ADO ref/push operations are a candidate for expected-old-head CAS and orphan-root creation. Exact root-parent semantics, stale-ref failure, ambiguous success reconciliation and protection behavior require live contract proofs.
 - ADO provenance must establish a provider-authenticated actor mapped to the bound principal, commit membership in the authenticated push and complete ancestry. Git commit author/email alone is spoofable. Do not claim that a push record is sufficient before proving the full chain.
 - Unknown provenance, incomplete comparison or foreign content causes explicit drift/recovery. It cannot automatically hydrate executable state, step down a locally owned run or authorize takeover. If ADO cannot supply sufficient evidence, revise this design with the owner before merging parity; do not lower GitHub's controls or hide the missing proof behind a capability switch.
@@ -264,7 +264,7 @@ Connectivity checks use the actual repository and selected Copilot service requi
 
 ## 10. Persistence and upgrade compatibility
 
-The [data model](../../architecture/data-model.md) remains authoritative. Append timestamped migrations after v45, register contiguous versions and update upgrade tests and the container allowlist. Do not edit merged SQL.
+The [data model](../../architecture/data-model.md) remains authoritative. Append timestamped migrations after v56, register contiguous versions and update upgrade tests and the owning slice's `fence.json`. Do not edit merged SQL.
 
 - `repo-connectors` owns non-secret profiles, application configuration and connection bindings, including immutable repository/native scope IDs and binding generations.
 - `identity` owns any new linked-principal/grant tables or extensions, credential references, OAuth intents and grant status. Connector tables reference identity records through agreed identifiers, not a parallel credential lifecycle.
@@ -337,7 +337,7 @@ These are merge criteria, not runtime preview switches. Use synthetic, non-secre
 | PRs, policies and completion | Native work-item links; head/iteration-bound checks; blocking policies; stale-head rejection; queued/failed completion; timeout reconciliation; no automatic merge or policy bypass |
 | Runtime integration | Factory-managed on both enterprise GitHub targets and ADO; independent Copilot entitlement/host proofs; every offered GitHub-managed task/review/workflow operation proved on its host |
 | Git credential custody | Basic and bearer clone/branch-clone/push; no credentials on argv/disk/agent environment; isolated push configuration; raw/encoded redaction; expired/revoked/old-epoch and principal-mismatch refusal |
-| Upgrades and branch formats | v45 upgrade, preserved dotcom active runs/receipts, ambiguous legacy recovery, old/new snapshot validation, mismatched repository/principal/epoch rejection, no silent interpretation of unsupported formats |
+| Upgrades and branch formats | Upgrade from the current schema, preserved dotcom active runs/receipts, ambiguous legacy recovery, old/new snapshot validation, mismatched repository/principal/epoch rejection, no silent interpretation of unsupported formats |
 
 If a foundational proof fails, report the concrete protocol/policy limitation and revise the dependent design before implementation/merge. Do not replace a failed parity requirement with success-shaped partial support.
 
@@ -357,13 +357,13 @@ The builder check raised eight material questions. They are resolved here as eng
 
 The owner separately resolved the consequential auth choice: remain secretless, accepting hosted device-flow policy limitations.
 
-After approval, the builder must produce an ordered plan covering proofs first, module extraction with GitHub.com regression protection, identity/storage compatibility, enterprise/ADO adapters, domain and runtime integration and the portal. Settle internal file decomposition, exact method names, DDL and adapter test harnesses there; do not reopen the confirmed product scope.
+The [implementation plan](../plans/2026-12-17-repo-connectors-ghe-azure-devops.md) covers proofs first, module extraction with GitHub.com regression protection, identity/storage compatibility, enterprise/ADO adapters, domain and runtime integration and the portal. It settles file decomposition, method names, DDL and test harnesses; it does not reopen the confirmed product scope.
 
 Follow [ADR 0000](../../adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md). Accepted Decision sections remain unchanged. Formalize linked repository principals and protocol/storage/trust choices in proposed decisions or explicit amendments; revise the competing proposals in [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) and [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), and the implemented-but-proposed slice catalog in [ADR 0032](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md). A proposal is not acceptance.
 
-Implementation must update the [ADR index](../../adr/README.md), [glossary](../../../GLOSSARY.md), [overview](../../architecture/README.md), [runtime matrix](../../architecture/runtime-capability-matrix.md), [data model](../../architecture/data-model.md), [threat model](../../architecture/threat-model.md) and [affected Mermaid diagrams](../../architecture/diagrams/README.md). This draft does not rewrite current-state documentation as if the feature had shipped.
+Implementation must update the [ADR index](../../adr/README.md), [glossary](../../../GLOSSARY.md), [overview](../../architecture/README.md), [runtime matrix](../../architecture/runtime-capability-matrix.md), [data model](../../architecture/data-model.md), [threat model](../../architecture/threat-model.md) and [affected Mermaid diagrams](../../architecture/diagrams/README.md).
 
-Preserve sibling imports through `module.js`/`types.js`, implementation files below the repository's size guard, no `index.ts` barrels, exact dependency/protocol pins and Bash repository automation. Update architecture assertions for moved inputs and `.containerignore` for every required new/moved build input. Use focused tests, existing type/build checks and the separate server/shared and UI 95% coverage gates.
+Preserve sibling imports through `module.js`/`types.js`, implementation files below the repository's size guard, no `index.ts` barrels, exact dependency/protocol pins and Bash repository automation. Update architecture assertions for moved inputs, and `.containerignore` only for build inputs outside `src/`. Use focused tests, existing type/build checks and the separate server/shared and UI 95% coverage gates.
 
 ## 14. Primary platform references
 

@@ -56,6 +56,8 @@ are vault values, never application columns. Superseded and terminal vault refer
 remain tracked until deletion succeeds; reconstruction retries cleanup. Poll reservations,
 expiry and terminal receipt retention are bounded. The table deliberately has no
 cascading session foreign key that could orphan its vault references on logout.
+No route or page creates profiles, connector bindings or linked authorizations yet
+([ADR 0033](../adr/0033-enterprise-repository-connectors.md)).
 
 Classic Git v46 keeps the host path and filesystem identity in the installation.
 There is no repository token. A prepared operation records the intended Git
@@ -148,9 +150,9 @@ It has **repository visibility**, not vault privacy. It can contain:
 
 | Namespace | Content |
 |---|---|
-| `attachments/` | Validated issue screenshots and run evidence. References are pinned to the uploaded content. Unused uploads can remain in Git. |
+| `attachments/` | Validated issue screenshots. References are pinned to the uploaded content. Unused uploads can remain in Git. |
 | `work-items/<key>.json` and `runs/<run-id>.json` | Work-item provenance (64 KiB) and [run snapshots](../../src/server/slices/runs/snapshot-codec.ts) (512 KiB), including instructions, feedback and retry guidance. |
-| `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. |
+| `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. `jobs/<run-id>/visual-evidence/` holds screenshots from factory-managed issue runs. |
 | `workers/` | Reserved by both manifest versions. [Owner-verified sync](diagrams/s13-artifact-sync.md) can pass historical additions without reading or publishing their contents. |
 
 The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the
@@ -167,8 +169,9 @@ stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.js
 and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
 `history/<run-id>/{plans,decisions,reviews}/` records and their digests. The
 writer publishes a new checkpoint and its new records in one commit. Coalescing
-outbox rows does not coalesce decisions or review attempts. The code, plan
-documents and reviews live on the run branch, not in the tracker tree.
+outbox rows does not coalesce decisions or review attempts. The code and the
+Markdown plan and review documents live on the run branch. The tracker keeps
+structured copies of plans, decisions and verdicts.
 The commit adding a run pins its starting issue revision. Older pull-request
 bodies in the same history can prove a superseded screenshot publication.
 After an interrupted acknowledgement, a later checkpoint can build on the
@@ -182,11 +185,14 @@ when copying a tracker.
 The [GitHub adapter](../../src/server/slices/artifacts/github/service.ts) serializes
 writes against the expected branch head. [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts)
 checks changes from other instances and drains an [outbox](../../src/server/slices/artifacts/metadata-sync/outbox-worker.ts)
-that coalesces local metadata updates. On a changed head, verify provenance and
-contents before accepting a fast-forward and reconsidering pending writes. A
-verified owner fast-forward can advance local state. Unexpected changes can
-put the branch in drift: inspect the diff before acknowledging it. Do not
-force-push or use the branch as a database backup.
+that coalesces local metadata updates. On a changed head it checks the contents and
+the linear history before it accepts a fast-forward and reconsiders pending writes.
+A change under `jobs/` also needs the owner's verified signature on **every** new commit.
+A change to only the manifest, attachments, work items or run snapshots does
+[not need one](../../src/server/slices/artifacts/github/provenance.ts), so anyone who can push
+to the branch can add a valid record. A claim on a run that this installation owns always needs
+the owner's signature. Anything else puts the branch in drift: inspect the diff before
+acknowledging it. Do not force-push or use the branch as a database backup.
 
 For [job creation](diagrams/s15-job-claims.md), a failed verification read
 can return a provider error such as HTTP 429 with `X-Effect-State: uncertain`.
@@ -214,9 +220,11 @@ describe the formats; a repository cannot override the [local schemas](../../src
 or [size limits](../../src/shared/slices/artifacts/constants.ts).
 
 A mirrored run is read-only. [Takeover](diagrams/s14-run-takeover.md) binds
-the request to an ownership epoch and, for resume, the reviewed snapshot blob.
+the request to an ownership epoch and the reviewed snapshot blob.
 `run_takeover_intents` preserves the pending handoff across a lost response.
-The old installation checks ownership before further external writes.
+The old installation checks ownership before further external writes. On GitHub, the
+write goes ahead with a warning if the branch or provider is unavailable; recorded drift
+or an unverified change holds it. Classic Git holds the write in both cases.
 Jobs Sync can advance `last_factory_commit_sha` without reading runs or work
 items. Before serializing any queued update, the outbox hydrates that head if it
 differs from `last_hydrated_commit_sha`. Otherwise a stale local record would

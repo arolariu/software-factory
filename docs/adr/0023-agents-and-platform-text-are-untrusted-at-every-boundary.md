@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0031"]
+amended_by: ["0031", "0034"]
 ---
 
 # Agents and platform text are untrusted at every boundary
@@ -83,6 +83,15 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 ## Diagrams
 
 [T1 · Trust boundaries and data flows](../architecture/diagrams/t1-trust-boundaries-and-data-flows.md)
+
+## Amendments
+
+- 2026-12-14, proposed [ADR 0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md)
+  adds telemetry sanitization.
+- 2026-12-17, proposed [ADR 0034](0034-classic-git-local-repositories.md) adds Classic Git.
+- 2026-12-24, implementation note on rule 8: the
+  [neutralizer](../../src/server/core/security/text-neutralizer.ts) is shared code outside the
+  connectors. It handles `@`, `&` references and `<!--`, not other raw HTML.
 
 ## References
 

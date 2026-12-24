@@ -24,9 +24,9 @@ stateDiagram-v2
 
 Archive and restore apply to the whole entry. Stored versions are immutable.
 Duplicate a built-in skill to edit a copy. Edit plugin-owned server definitions
-in the plugin. Saving another version does not purge servers already archived
-outside the current package. Reintroducing a definition reuses its record;
-deleting the whole plugin removes its servers and their secrets.
+in the plugin. Saving a plugin version without one of its active servers deletes that
+server with its history and secrets. An archived server stays, and adding its definition
+again reuses its record. Deleting the whole plugin removes its servers and their secrets.
 The owner can inspect and export content without granting a run access to it.
 
 Listing uses the server's confirmed secrets. Changing the target requires
@@ -35,8 +35,8 @@ Plugins and MCP servers share the [listing review](../../../src/web/slices/mcp-s
 An [upgraded listing](../data-model.md#migrations) from a retired source
 remains inspectable. Its last accepted tools still supply the comparison
 baseline. An old proposal cannot be accepted or counted as a pending decision.
-Local and SSE definitions show declared tools only. Listing and acceptance
-never invoke a tool.
+Local and SSE servers cannot be listed. They show their declared tools and any upgraded
+listing. Listing and acceptance never invoke a tool.
 
 ## Sources
 

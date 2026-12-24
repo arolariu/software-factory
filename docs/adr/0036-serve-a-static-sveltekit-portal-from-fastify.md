@@ -11,7 +11,7 @@ amended_by: []
 
 SvelteKit builds the Svelte 5 portal as static files and manages routing and page
 reads in the browser. The factory keeps one Fastify application server for those
-files, authentication, the JSON API, event streams and workers. This proposal
+files, authentication, the JSON API, event streams and workers. This decision
 changes the frontend framework, not deployment or ownership of the data.
 
 ## Context
@@ -51,7 +51,7 @@ desktop use the same portal and do not need separate backends.
 
 - **Custom SPA plus a smaller read.** Less migration work, but leaves the
   navigation and data-loading conventions in application code.
-- **Static SvelteKit plus Fastify.** Chosen for this proposal. Standard page
+- **Static SvelteKit plus Fastify.** Chosen. Standard page
   composition without a second application server.
 - **Server-rendered Kit handler or separate frontend backend.** May improve
   first render or support different clients, but introduces another request

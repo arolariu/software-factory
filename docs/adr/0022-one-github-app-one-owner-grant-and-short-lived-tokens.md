@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0005 point 3", "0005 point 5"]
-amended_by: []
+amended_by: ["0033"]
 ---
 
 # The factory uses one GitHub App, one owner grant from sign-in, and short-lived tokens
@@ -16,10 +16,10 @@ Signing in with GitHub, through the device flow of the factory's one GitHub App,
 
 ## Context
 
-- `main` (d690a20) keeps three device-flow grants of one account in `delegated_grants` (`portal`, `repository`, `copilot`), so the owner approves three times. Its management mode works on github.com only; the legacy mode, with an OAuth app and a client secret per purpose, is the only way to `<tenant>.ghe.com` and Azure DevOps.
+- `main` (d690a20) keeps three device-flow grants of one account in `delegated_grants` (`portal`, `repository`, `copilot`), so the owner approves three times. Managed setup works on github.com only. The file-configured mode is gone, so no build reaches `<tenant>.ghe.com` or Azure DevOps.
 - On 29 November 2026 the owner settled that signing in with GitHub gives the factory Copilot, and one owner holds every grant ([ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md)).
 - Platform facts, checked 29 November 2026 (sources in the design): GitHub user tokens last 8 hours and refresh tokens 6 months; a refresh ends the old pair; device-flow tokens refresh without the client secret, but the revoke API needs it; every user token of an App has the same reach and shares the user's 5,000 requests per hour. Entra access tokens last 60 to 90 minutes and can't be revoked, but Azure DevOps may reject one early (continuous access evaluation).
-- [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) leaves Entra's fallback flow to this record; ADR 0011 leaves it the legacy mode.
+- [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) leaves Entra's fallback flow to this record; ADR 0011 left it the legacy mode, since removed.
 
 ## Decision
 
@@ -70,7 +70,7 @@ The [identity and tokens design](../superpowers/specs/2026-11-29-identity-and-to
 - **Good:** each grant stays on one host, so a rotation never ends another host's tokens, and a leaked GitHub token dies at the next rotation without a client secret.
 - **Cost:** `copilot_defaults`, the Copilot account choice and `COPILOT_REPO_IDENTITY_MISMATCH` go. A vault restored from a backup holds GitHub refresh tokens rotated since, so those grants need renewal.
 - **Risk:** every sign-in leaves a token chain that only the owner can end at GitHub, under Authorized GitHub Apps, which ends them all; spike I2 checks whether GitHub caps them. Device-code phishing against a hosted portal (ADR 0023).
-- **Follow-ups:** the design, S1 and S12, glossary rows, an amendment entry on ADR 0005 (Wave 3); the migrations the design lists, one per owning module (ADR 0021); spikes I1 to I6; removing the legacy mode before ADR 0018's first pull request.
+- **Follow-ups:** the design, S1 and S12, glossary rows, an amendment entry on ADR 0005 (Wave 3); the migrations the design lists, one per owning module (ADR 0021); spikes I1 to I6.
 
 ## Diagrams
 
@@ -84,6 +84,11 @@ The [identity and tokens design](../superpowers/specs/2026-11-29-identity-and-to
   the portal identity it would have created at sign-in, for the same user, and drops the
   table. An existing portal identity keeps its user. Device flow for `<tenant>.ghe.com` and
   the single owner grant are still proposed.
+- 2026-12-17, proposed [ADR 0033](0033-enterprise-repository-connectors.md): linked repository and
+  Copilot principals with their own profiles replace the one-App, one-account model in rules 2 and
+  4–7. Rule 19 changes too: native desktop sign-in may use PKCE, hosted sign-in may not.
+- 2026-12-24, implementation note: rules 1, 8, 9 and 17 describe the code. Rules 10, 11, 14 and 16 do
+  not: a token is refreshed only after it expires, and a portal session lasts 8 hours.
 
 ## References
 

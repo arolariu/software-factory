@@ -12,14 +12,16 @@ flowchart TB
     Server -->|Supervises| SDK["Local Copilot runtime"]
     Server -->|Git operations| Work["Run workspace"]
     SDK -->|Issue-run file and shell tools| Work
+    Server -->|Committed refs, tracker and local merges| Classic["Classic Git repository"]
   end
   Server -->|API and Git| GitHub["GitHub.com"]
   Server -->|Guarded HTTPS tool listing| MCP["Remote HTTPS MCP servers"]
+  Server -->|Optional export| Collector["OTLP collector"]
   SDK --> Copilot["Copilot service"]
   classDef product fill:#1168bd,color:#fff
   classDef outside fill:#6b6b6b,color:#fff
   class UI,Server,Web,App,Vault,Work product
-  class GitHub,Copilot,SDK,MCP outside
+  class GitHub,Copilot,SDK,MCP,Classic,Collector outside
 ```
 
 Blue represents product components and storage; grey represents external software

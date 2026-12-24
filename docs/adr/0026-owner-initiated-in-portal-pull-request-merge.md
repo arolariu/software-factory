@@ -4,7 +4,7 @@ date: 2026-12-03
 supersedes: []
 superseded_by: []
 amends: ["0011", "0012"]
-amended_by: []
+amended_by: ["0034"]
 ---
 
 # Owner-initiated in-portal pull request merge
@@ -28,6 +28,17 @@ The owner may explicitly merge a GitHub-managed run's pull request from inside S
 
 - **Good:** The owner completes the full run lifecycle inside Software Factory with transactional auditability in `run_effects` and `run_activity`, while GitHub branch rules and permissions remain enforced.
 - **Cost:** Requires `pull_requests: write` on the owner's repository grant and adds one forward-only migration (`013-run-merge-effect.sql`) extending `run_effects.kind` with `'merge_pull'`.
+
+## Amendments
+
+- 2026-12-24, matching the code:
+  - Rule 3: if the head moved, the evidence is stale or the pull request has conflicts, the run goes
+    back to `resolving_conflicts`. A visual evidence problem holds it. Only a refusal by GitHub or
+    Git leaves it in `ready_for_review`.
+  - The merge also serves factory-managed runs ([ADR 0037](0037-two-execution-runtimes.md) rule 3) and
+    Classic Git ([ADR 0034](0034-classic-git-local-repositories.md), proposed). Classic Git allows only
+    the `merge` method and also checks the base commit.
+  - Starting a run also needs `contents: write`.
 
 ## References
 

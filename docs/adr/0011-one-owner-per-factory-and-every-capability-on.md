@@ -62,6 +62,14 @@ A Software Factory instance belongs to one person, its owner: the GitHub account
 - 2026-12-21: [ADR 0037](0037-two-execution-runtimes.md) retires the
   examples about pairing compute in rules 1, 6 and 7. The one-owner,
   availability and explicit consent requirements are unchanged.
+- 2026-12-24, matching the code:
+  - Rules 4 and 8 have exceptions. **Team runs** can be `off` or `factory_managed` only, **Disable
+    repository authorization** turns repository access off, `FACTORY_REPOSITORY_AUTO_SYNC=0` turns
+    automatic recovery off, and visual evidence checks are off by default.
+  - `POST /api/auth/:provider/start` always answers `CAPABILITY_UNAVAILABLE`, so
+    `GET /auth/:provider/callback` never has a sign-in to finish.
+  - The removals listed under Consequences are done, apart from the **Team runs** setting. The items
+    about paired hosts no longer apply. ADR 0009 is retired, and ADRs 0022 and 0023 are proposals.
 
 ## References
 

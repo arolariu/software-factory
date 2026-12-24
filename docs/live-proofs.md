@@ -10,6 +10,10 @@ approved for these checks. Do not use production grants or repositories.
 Keep receipts, keys, addresses and device codes private. The examples use
 `$proof_dir` for an existing private directory **outside** the checkout.
 
+The wrappers below run TypeScript directly from `src/` on Node 24, so they need no build. Pass
+`--dist` or set `FACTORY_USE_DIST=1` to check the compiled `dist/` files instead. The container
+image and the desktop package do not include these tools.
+
 ## Work-item brainstorming
 
 After `npm run build`, `npm run test:browser -- Brainstorm.e2e.test.ts`
@@ -20,67 +24,28 @@ multi-page history and one creation despite a lost response. The synced
 Classic Git cases retry only the writer. With unavailable GitHub context,
 the owner must confirm twenty fresh verdicts and one writer turn.
 It checks for zero coding runs and no private guidance in browser storage,
-telemetry or the published issue. It does **not** verify live Copilot
-entitlement, model concurrency or real GitHub writes.
+telemetry or the published issue. The [container smoke check](../scripts/container-smoke.sh)
+restores a paused 20-agent board after replacement and backup.
 
-The migration suite restores a v52 backup with historical votes, five
-suggestions and creation receipts. The service suite checks that explicit
-review of five saved suggestions costs six normal turns, whereas five
-saved idea verdicts with unchanged context need only the writer.
+None of this verifies live Copilot entitlement, model concurrency or real GitHub writes.
+These checks are still open. With separate approval, repeat
+[the flow](operations.md#brainstorm-a-work-item) on desktop and in the container against a
+disposable repository, within an agreed usage budget. Capture only counts, timings, versions
+and outcomes, never board text or grants.
 
-**Earlier draft-vote protocol, Windows, 2026-12-19.** These timings predate
-fresh verdict sessions. They are not benchmarks for the new workflow.
-One authorized live round per size
-used the built discussion service's worker pool, SDK 1.0.34, GPT-6 Luna
-with reasoning off, the same short synthetic idea and an in-memory board.
-No repository content, publisher, retries or extra rounds. Round time
-measures the first dispatch through the last model response. Total time
-also includes catalog verification, setup and teardown.
-
-| Peers | Model calls | Sessions per client | Round | Total | Measured AI credits |
-|---:|---:|---:|---:|---:|---:|
-| 5 | 11 | 2 / 2 / 1 | 10.30 s | 13.74 s | 0.2470 |
-| 10 | 21 | 4 / 3 / 3 | 13.15 s | 16.91 s | 0.5147 |
-| 20 | 41 | 7 / 7 / 6 | 25.17 s | 33.51 s | 1.1985 |
-
-All 35 sessions contributed and reviewed version 1. All votes agreed.
-Each case peaked at three concurrent calls, no two on the same client.
-Every session reported usage and closed; no client or temporary home
-remained. These are single observations, not latency or price guarantees.
-They do not exercise the packaged portal's login, live interruption, or
-connector writes.
-
-**Packaged recovery, same date.** The staged Windows sidecar passed the
-supervisor's startup, exclusive ownership, forced-exit and restart tests.
-The [Podman smoke check](../scripts/container-smoke.sh) used a disposable
-[managed instance](../src/server/core/composition/portal.image.test.ts) and
-verified a paused 20-agent board after replacement and SQLite backup/restore.
-Separate cold-start checks in the staged Windows runtime and the read-only,
-network-disabled Linux image started and retired three blank SDK clients
-without opening a model session. These are readiness checks, not evidence
-of an authenticated model turn on both platforms.
-
-With separate approval, repeat [the flow](operations.md#brainstorm-a-work-item)
-on desktop and in the container against a disposable repository. Verify blank
-workers make no idle model calls, both chosen models and efforts are honored,
-two peers overlap, cancellation releases capacity and a later discussion
-does not inherit context. With a separately agreed usage budget, check
-larger groups: independent sessions and usage on the same client, no more
-than three simultaneous turns, no queued turns after stop, and no peer
-silently dropped. Steer during a turn and confirm that the original send
-settles and the SDK acknowledges cancellation before a different session
-uses that process. Keep a test objection open to check the three-round
-pause. Verify fresh review sessions exclude each peer's own proposal,
-and that a writer timeout keeps the verdicts without publishing anything.
-Check one issue and no extra run after approval and a lost response.
-Capture only counts, timings, versions and outcomes, never board text or grants.
+- **Workers:** blank workers make no idle model calls, both chosen models and efforts are
+  honored, two peers overlap, and a later discussion does not inherit context.
+- **Larger groups:** sessions stay independent on a shared client, at most three turns run at
+  once, no queued turn runs after a stop, and no peer is silently dropped.
+- **Steering:** the original send settles and the SDK acknowledges cancellation before a
+  different session uses that process.
+- **Verdicts:** fresh review sessions exclude each peer's own proposal, an open objection
+  pauses after three rounds, and a writer timeout keeps the verdicts without publishing.
+- **Publication:** approval creates one issue and no run, also after a lost response.
 
 ## Factory-managed workspace
 
-In a source checkout on Node 24, the script executes `src/server/` TypeScript
-modules directly without requiring `npm run build` (pass `--dist` or set
-`FACTORY_USE_DIST=1` to verify compiled `dist/` artifacts instead). For the
-offline Git workspace, permission and change-validation checks, explicitly
+For the offline Git workspace, permission and change-validation checks, explicitly
 clear both optional credentials:
 
 ```bash
@@ -94,12 +59,12 @@ the model. A live turn can run commands on this host.
 ## GitHub and Copilot proofs
 
 Use an interactive development terminal and set `FACTORY_GITHUB_CLIENT_ID` to
-the public client ID of a GitHub App with device flow enabled. Build first.
+the public client ID of a GitHub App with device flow enabled.
 
 ### Check Copilot access
 
 Use the [portal catalog](../README.md#check-copilot-access) for a linked
-account. For an independent SDK check from a development build, run:
+account. For an independent SDK check from a source checkout, run:
 
 ```bash
 bash scripts/check-copilot-access.sh
@@ -107,11 +72,7 @@ bash scripts/check-copilot-access.sh
 
 This [CLI check](../src/server/slices/identity/copilot-access.ts) uses a fresh
 device approval and reports authentication and model counts, not a subscription
-name. It sends no prompt. The production container omits this CLI.
-
-This wrapper and the team-run one below execute TypeScript directly from
-`src/` by default. Pass `--dist` or set `FACTORY_USE_DIST=1` to run the
-compiled `dist/` files.
+name. It sends no prompt.
 
 For the following proofs, install the app on the disposable repository and
 replace the example owner, name and immutable numeric IDs.

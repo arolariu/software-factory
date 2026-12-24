@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0010 point 5", "0005 point 8"]
-amended_by: ["0029"]
+amended_by: ["0029", "0030"]
 ---
 
 # Runs follow one state machine and write through one effect ledger
@@ -15,7 +15,7 @@ A run is one work item on one connection, bound to one runtime, and every run on
 
 - [ADR 0037](0037-two-execution-runtimes.md) puts both execution modes behind one contract. The engine owns the lifecycle and effect reconciliation.
 - The [runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) (Wave 2) proposed the states, operations, Needs you kinds and effects provisionally, adding `decidePlan`, `retry` and `advance`.
-- `main`'s supervised task engine (PR #13) reserves a command, claims it once and confirms it by evidence; a restart mid-effect means `needs_recovery`, never an automatic retry. A partial unique index keeps one active task per work item.
+- `main`'s first task engine (PR #13) reserved a command, claimed it once and confirmed it by evidence. A restart mid-effect meant `needs_recovery`, never an automatic retry. Migration v56 removed that engine; runs keep the same discipline.
 - PR #22 built a run store, an effect ledger unique per run, kind and subject, and single-flight ticks, with rulings on stopping (R37, R68), attempts (R46, R78) and retries (R79, R91). Its planner and reviewer were factory-created cloud sessions, which the SDK refuses. Its ledger has no state for an effect given up unsettled (R86, R91), so its schema can only end one as `failed`.
 - [PR #20](https://github.com/arolariu/software-factory/pull/20)'s portal shows a "Merge needed" item that the Wave 2 Needs you kinds lack.
 - [ADR 0005](0005-how-the-parts-connect.md) (proposed) has the server compute state, actions and attention (point 2) and reserve every effect before making it (point 8).
@@ -25,10 +25,11 @@ A run is one work item on one connection, bound to one runtime, and every run on
 
 Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a default the owner accepted on 29 November 2026 · _[proposed]_ new here, open for the owner's decision.
 
-The following rules describe the **target design**. For current transitions, holds,
+The following rules describe the **target design**. Rules 1–3, 6, 8, 10, 12–14, 16, 17, 19
+and 20 already describe the code. For current transitions, holds,
 stop semantics and receipts, use the [run engine guide](../superpowers/specs/2026-11-29-run-engine-design.md).
-The wire field remains `workMode`, runs start in `planning`, and `resolving_conflicts`
-precedes readiness. [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)
+The wire field remains `workMode`, runs start in `planning`, there is no `steer` or `answer`,
+and `resolving_conflicts` precedes readiness. [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)
 proposes a shared event catalog.
 
 ### The run

@@ -1,8 +1,8 @@
 # Architecture diagrams
 
 Start with [C1](c1-system-context.md) for who talks to whom or the
-[architecture overview](../README.md) for a tour of the code. Each diagram is one
-Mermaid block. Keep the source here rather than committing a second rendered copy
+[architecture overview](../README.md) for a tour of the code. The diagrams are Mermaid
+text. Keep the source here rather than committing a second rendered copy
 ([ADR 0000](../../adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md)).
 
 ## Current system
@@ -28,4 +28,4 @@ endpoints or execution modes).
 
 | Design | Views |
 |---|---|
-| Persistent drafts and consolidated grants | [M3 · Draft states](m3-draft-states.md) · [S12 · Token lifecycle](s12-token-lifecycle.md) |
+| Consolidated grants | [S12 · Token lifecycle](s12-token-lifecycle.md) |

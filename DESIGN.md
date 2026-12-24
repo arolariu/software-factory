@@ -70,7 +70,7 @@ components:
   button-primary:
     backgroundColor: "{colors.action-indigo}"
     textColor: "{colors.on-action}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   button-primary-hover:
@@ -78,7 +78,7 @@ components:
   button-secondary:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   button-secondary-hover:
@@ -86,19 +86,19 @@ components:
   button-danger:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.destructive-red}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   button-danger-tinted:
     backgroundColor: "{colors.destructive-tint}"
     textColor: "{colors.destructive-red}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   button-destructive:
     backgroundColor: "{colors.destructive-red}"
     textColor: "{colors.on-action}"
-    typography: "{typography.body}"
+    typography: "{typography.row-title}"
     rounded: "{rounded.control}"
     padding: ".3rem .7rem"
   field:
@@ -142,12 +142,12 @@ components:
     rounded: "{rounded.surface}"
   proof-row-selected:
     backgroundColor: "{colors.violet-selection}"
-    padding: "6px 8px"
+    padding: "4px 8px"
   dialog:
     backgroundColor: "{colors.record-surface}"
     textColor: "{colors.ink}"
     rounded: "{rounded.surface}"
-    padding: "{spacing.inset}"
+    padding: "12px 16px"
 ---
 
 # Design System: Software Factory

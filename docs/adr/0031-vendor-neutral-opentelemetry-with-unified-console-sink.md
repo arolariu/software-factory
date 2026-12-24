@@ -1,7 +1,7 @@
 ---
 status: proposed
 date: 2026-12-14
-supersedes: ["issue-decisions.md#runs-evidence-and-cost"]
+supersedes: []
 superseded_by: []
 amends: ["0023"]
 amended_by: ["0036"]
@@ -43,7 +43,7 @@ Operators can also configure OTLP export without rebuilding the portal.
 
 ### Browser instrumentation, ingest security, and optional OTLP fan-out
 
-8. `src/web/main.ts` MUST bootstrap browser telemetry (`src/web/shell/telemetry/bootstrap/bootstrap.ts`) before mounting Svelte, recording `ui.document.load` (via `PerformanceNavigationTiming`), in-app navigation (`ui.navigate`), explicit owner workflows (`trackAction`), same-origin API fetches (`tracedFetch` injecting W3C `traceparent`), live run-console SSE lifecycle (`ui.sse.console`), global `error` / `unhandledrejection` events, and `logUiEvent()` logs.
+8. `src/web/main.ts` MUST bootstrap browser telemetry (`src/web/shell/telemetry/bootstrap/bootstrap.ts`) before mounting Svelte, recording `ui.document.load` (via `PerformanceNavigationTiming`), in-app navigation (`ui.navigate`), explicit owner workflows (`trackAction`), same-origin API fetches (`tracedFetch` injecting W3C `traceparent`), live run-activity SSE lifecycle (`ui.sse.activity`), global `error` / `unhandledrejection` events, and `logUiEvent()` logs.
 9. The server MUST expose `GET /api/telemetry/config` as a public, non-secret, `Cache-Control: no-store` JSON snapshot (`enabled`, `serviceName`, `serviceVersion`, `deploymentEnvironment`, `samplingRatio`, `ingestPath`, `flushIntervalMs`). When `enabled === false`, the browser batcher MUST discard buffered records and become a no-op.
 10. Browser telemetry MUST batch to `POST /api/telemetry/ingest` (TypeBox-validated JSON, max `50` records per batch, `64 KB` / `65_536` bytes body limit, `600` records/minute rate limit returning `429`). Every ingest request MUST satisfy uniform same-origin verification (`Origin` matching the canonical origin and `Sec-Fetch-Site: same-origin` when present), valid `X-CSRF-Token`, and either an authenticated owner session or an unclaimed setup pre-session. Page unload flushes MUST use `fetch('/api/telemetry/ingest', { method: 'POST', keepalive: true, headers: { 'X-CSRF-Token': ... } })` rather than `navigator.sendBeacon` so CSRF enforcement stays uniform.
 11. When `OTEL_EXPORTER_OTLP_*` endpoints are configured, the server MUST run OTLP exporters in parallel with the local NDJSON sink behind the same sanitization gate and MUST forward sanitized browser records preserving their exact `traceId`, `spanId`, `parentSpanId`, timestamps, and resource `service.name: '<serviceName>-web'` so external OTLP backends render full browser-to-server traces.

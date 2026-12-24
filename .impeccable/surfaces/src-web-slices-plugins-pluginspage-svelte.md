@@ -16,7 +16,7 @@ archive and delete versioned packages.
 **THESIS:** Keep package contents and pending MCP setup visible while editing.
 
 **OWN-WORLD:** Follow the [portal](portal.md). Use an explicit setup action
-for missing secrets, blue for included parts, amber
+for missing secrets, green for ready packages and configured servers, amber
 only for decisions, and solid red for `Delete permanently`.
 Use monospace for paths, hashes and code.
 
@@ -30,7 +30,7 @@ and tabbed editor.
 ## Inspection
 
 Keep the selected package, version and file when the register collapses.
-Use `Agents`, `Skills`, `MCP servers` and `Docs & scripts` to filter or
+Use `Agents`, `Skills`, `MCP Servers` and `Docs & Scripts` to filter or
 inspect the package. Keep `Edit`, `Preview`, `Diff` and `MCP` distinct.
 Show pending configuration beside the file tools. Preserve import review
 and confirmation of deletion.

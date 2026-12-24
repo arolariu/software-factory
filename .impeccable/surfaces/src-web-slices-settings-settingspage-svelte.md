@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-slices-settings-settingspage-svelte"
 primary_target: "src/web/slices/settings/SettingsPage.svelte"
-related_targets: ["src/web/slices/settings/components/AgenticSettingsTab.svelte","src/web/slices/settings/components/RuntimesSettingsTab.svelte"]
+related_targets: ["src/web/slices/settings/components/AgenticSettingsTab.svelte","src/web/slices/settings/components/RuntimesSettingsTab.svelte","src/web/slices/settings/components/ConnectionsSettingsTab.svelte","src/web/slices/settings/components/SetupClaimPanel.svelte","src/web/slices/repo-connectors/LocalGitConnect.svelte"]
 ---
 
 # Software Factory Settings page
@@ -30,16 +30,17 @@ Reflow the controls without colliding labels or status badges.
 
 ## Surface specifics
 
-- Connections keeps identity, GitHub App access, repository and artifact
-  branch status, Copilot accounts, catalog, quota and recovery controls.
+- Connections keeps identity, GitHub App access, Classic Git repositories,
+  repository and artifact branch status, Copilot accounts, catalog, quota and
+  recovery controls. **Use for all phases** in the catalog stages one model for
+  every role until the owner saves.
 - Agentic Runs has Planner, Implementer, Reviewer and Merger sub-tabs, each
-  with its own model. Do not offer `Match all to Planner`. Keep the work
-  mode and model save together. Link to Agents, Skills, Plugins and MCP
+  with its own model. Keep the work mode and model save together. Link to Agents, Skills, Plugins and MCP
   servers for editing and inspection, not for authorizing execution.
 - Managed Runtimes has GitHub and Factory tabs. Keep permissions and
   cloud model restrictions visible. Preserve device labels, local
   concurrency (1-8), all three team policies and frontend evidence settings.
-- The shell footer opens the shortcut dialog instead of Preferences. Preserve
+- The shell footer opens the shortcut dialog. Preserve
   signed-out access, keyboard navigation, visible focus, unsaved fields,
   prior deep links, version conflicts and CSRF protection. Route old
   shortcut hashes to the dialog, not an empty panel.

@@ -4,7 +4,7 @@ date: 2026-12-21
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0015", "0017", "0022"]
+amended_by: ["0017"]
 ---
 
 # Retired: Per-lease credentials

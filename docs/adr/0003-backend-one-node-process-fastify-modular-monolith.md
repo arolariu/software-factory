@@ -91,7 +91,7 @@ The decision covers:
 
 ## Amendments
 
-- 2026-12-14, implementation reference: [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
+- 2026-12-14, implementation reference: [ADR 0037](0037-two-execution-runtimes.md)
   replaced the original GitHub-only execution assumption. See the [current module map](../architecture/README.md#building-blocks),
   [portal routes](../../src/server/core/composition/portal-routes.ts), [container image](../../Containerfile) and
   [process diagram](../architecture/diagrams/c2-containers.md)
@@ -100,3 +100,11 @@ The decision covers:
   reorganizes the in-process Fastify monolith into `src/server/core/` (HTTP, persistence,
   security, telemetry and `composition/`) and `src/server/slices/<slice>/` vertical slices
   with automated dependency and file-size enforcement.
+- 2026-12-24, matching the code:
+  - **Operation loop.** Sync, run commands other than merge, and brainstorm commands answer `202`
+    with a `Location`. Creating and editing GitHub issues, attachments, artifact branch setup, job
+    runs and merges write inside the request. A plain new issue has no reserved effect.
+  - **Copilot SDK runtime.** Each factory-managed turn starts its own runtime in a fresh home and
+    stops it afterwards ([turn runner](../../src/server/slices/runs/runtimes/factory-managed/sessions/turn-runner.ts)).
+    The development trials are gone.
+  - The server also starts `git`.

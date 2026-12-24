@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0005 point 5"]
-amended_by: []
+amended_by: ["0033", "0034"]
 ---
 
 # Each platform has one connector behind one port, and Azure DevOps work is written with the owner's Entra grant
@@ -17,7 +17,7 @@ The factory reaches each platform through a connector behind a common port. Writ
 
 ## Context
 
-- `main` (d690a20) reads both platforms through read-only providers in `src/server/repositories/`. Its Azure DevOps reads use REST API 7.1 on `dev.azure.com` and WIQL over the whole project, count only Completed and Removed as closed, have no CI data, and work only in the legacy identity mode (Entra, repository purpose). Nothing writes; no route creates a work item.
+- When this was written, `main` (d690a20) only read both platforms. Today the [repository slice](../../src/server/slices/repositories/) also edits GitHub issues, and its Azure DevOps provider can edit a title and description. No build can connect Azure DevOps: managed setup registers GitHub.com only.
 - PR #22 writes to GitHub through its own GitHub port, with the effect ledger, hidden markers, rate-limit handling and text neutralization.
 - [ADR 0037](0037-two-execution-runtimes.md) restricts GitHub-managed execution to GitHub.com. Azure DevOps authorization and execution remain proposals.
 - Drafts (ADR 0014), factory-managed runs (ADR 0030) and GitHub-managed runs (ADR 0012) all need writes.
@@ -40,7 +40,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 5. The port's operations are `sync`, `getWorkItem`, `createWorkItem`, `updateWorkItem`, `createChildWorkItem`, `linkWorkItems`, `comment`, `openPullRequest`, `getPullRequest` (state, head, checks or policies) and `gitCredentials(purpose)`, plus `pushBranch`, `getBranchHead`, `findEffect`, `checkAccess` and `capabilities`. Today's read-only providers become the read half, and PR #22's GitHub client and generic writes become the GitHub write half. _[proposed]_
 6. Every write MUST go through the effect ledger: the caller reserves the effect; the connector performs exactly that write and confirms it by the platform's reference. A connector MUST NOT write on its own, MUST NOT repeat an uncertain write before `findEffect` settles it, and MUST NOT take a search that hit its page bound as proof of absence. _[proposed]_
 7. Callers MUST NOT branch on a platform's name; they MAY branch on a connector's declared capabilities. _[proposed]_
-8. Both connectors map to one model: issue ↔ work item; labels ↔ tags; assignees ↔ Assigned To (one person); milestone ↔ iteration; Proposed and In Progress ↔ open, Resolved and Completed ↔ closed, Removed ↔ closed as not planned; sub-issues ↔ child work items; checks and statuses ↔ pull-request statuses and branch policies; `Fixes #n` ↔ a work-item link on the pull request. The factory MUST NOT write `AB#n`. _[proposed]_
+8. Both connectors map to one model: issue ↔ work item; labels ↔ tags; assignees ↔ Assigned To (one person); milestone ↔ iteration; Proposed, In Progress and Resolved ↔ open, Completed ↔ closed, Removed ↔ closed as not planned; sub-issues ↔ child work items; checks and statuses ↔ pull-request statuses and branch policies; `Fixes #n` ↔ a work-item link on the pull request. The factory MUST NOT write `AB#n`. _[proposed]_
 9. Each write with a text field MUST carry a reconciliation marker naming its effect and its run or draft: a hidden HTML comment on GitHub, and on Azure DevOps too if spike CN3 shows that it survives there, else a visible footer line. Pull requests are also found by their source branch. _[proposed]_
 10. Connectors MUST honour `Retry-After` and rate-limit headers on both platforms. Throttling, including Azure DevOps throttling by throughput units (TSTUs), makes the caller `busy`; it MUST NOT fail a run or an effect. _[proposed]_
 
@@ -60,13 +60,13 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 - **Personal access tokens.** Rejected: long-lived secrets the owner manages by hand.
 - **A service principal or managed identity.** Rejected: writes must be the owner's (ADR 0011).
 - **Rely on token rotation to cut access.** Rejected for Azure DevOps: a refresh does not end the previous Entra token.
-- **Authorization code with PKCE.** Kept as the fallback: `main`'s 27 November research preferred it on desktop and rated Entra's device flow on hosted instances "Fallback only; expect refusals". Spike CN2 measures it; ADR 0022 (proposed) decides.
+- **Authorization code with PKCE.** Kept for native desktop sign-in only ([ADR 0033](0033-enterprise-repository-connectors.md) rule 4).
 
 ## Consequences
 
 - **Good:** Azure DevOps gets writes and runs with the same effect ledger, events and portal as GitHub; drafts publish on both platforms; one contract test suite covers both connectors.
 - **Good:** refresh tokens stay in the vault; the connector uses short-lived access tokens.
-- **Cost:** a lossy mapping (one assignee, milestones versus iterations, Resolved now closed where `main` counts it open, states per process). The portal shows platform fields through capabilities.
+- **Cost:** a lossy mapping (one assignee, milestones versus iterations, states per process). The portal shows platform fields through capabilities.
 - **Cost:** the owner registers an Entra application; tenants that restrict user consent need an administrator (assumption, spike CN2).
 - **Risk:** rule 16's accepted risk. Conditional Access may block the device flow (spike CN2). Entra tokens for git on Azure Repos and marker survival are assumptions until spikes CN1 and CN3 pass; a failed spike blocks merging what depends on it (ADR 0011 rule 5).
 - **Amends** ADR 0005 point 5 by proposing a connector for Azure DevOps.
@@ -75,6 +75,13 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 ## Diagrams
 
 [S2 · Connect and Sync](../architecture/diagrams/s2-connect-a-repository-and-sync.md)
+
+## Amendments
+
+- 2026-12-17, proposed [ADR 0033](0033-enterprise-repository-connectors.md): profiles and linked
+  principals replace the organization grant in rule 13 and the instance client ID in rule 14. Native
+  desktop sign-in may use PKCE; hosted sign-in may not. Resolved work items stay open (rule 8).
+- 2026-12-17, proposed [ADR 0034](0034-classic-git-local-repositories.md) adds Classic Git.
 
 ## References
 

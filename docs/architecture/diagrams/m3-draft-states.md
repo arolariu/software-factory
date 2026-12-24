@@ -10,6 +10,7 @@ stateDiagram-v2
   discussing --> ready : Unanimous idea verdicts and matching saved draft
   paused --> discussing : Continue one round or confirm recovery
   ready --> discussing : Refine for one round
+  ready --> paused : Late guidance saved
   discussing --> archived : Archive
   paused --> archived : Archive
   ready --> archived : Archive

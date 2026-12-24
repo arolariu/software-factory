@@ -68,8 +68,7 @@ Compile each schema once. The activity log can load hundreds of rows, so measure
 before and after.
 
 This applies to `src/server` and `src/shared`. The portal keeps trusting responses from its
-own server, which already validates them, and keeps validation code out of the browser
-([ADR 0002](../../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md)).
+own server, which already validates them, and needs no second check there.
 
 **Main risk:** an old but usable row may fail a new schema. Before each store changes, run its
 schemas over a copy of the owner's `factory.sqlite`. Every existing row must pass. If one does
@@ -84,7 +83,7 @@ not, fix the stored-data schema, not the row.
   `main.ts#readAssets` and page cursors in `repositories/cursors.ts#decode`. Those reads need a check too.
 - The rule does not see a cast in a later statement. `const v: unknown = JSON.parse(x)` followed by
   `v as T` passes, so review for it.
-- At the end, delete the baseline, its tests in `type-rules.test.ts`, its line in `.containerignore`
+- At the end, delete the baseline, its tests in `type-rules.test.ts`
   and its paragraph in `CONTRIBUTING.md`. The repository test then expects no violations.
 
 ## Delivery

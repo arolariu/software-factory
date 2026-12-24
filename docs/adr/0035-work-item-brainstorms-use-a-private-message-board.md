@@ -90,9 +90,8 @@ is visible to repository readers.
 - **Cost:** twenty peers normally use 123 model turns over three rounds,
   up to 132 with corrections. Opening fresh sessions adds latency.
   Recovery on a new installation requires the factory backup.
-- **Follow-up:** the [Windows worker benchmarks](../live-proofs.md#work-item-brainstorming)
-  verify bounded concurrency, not packaged authentication or publication.
-  Repeat the remaining live checks before shipping.
+- **Follow-up:** brainstorms have shipped. The [remaining live checks](../live-proofs.md#work-item-brainstorming),
+  such as packaged authentication and publication, are still open.
 
 ## Diagrams
 

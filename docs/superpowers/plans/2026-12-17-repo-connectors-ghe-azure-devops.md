@@ -10,7 +10,7 @@
 
 **Spec:** [Approved connector design](../specs/2026-12-17-repo-connectors-ghe-azure-devops-design.md).
 
-**Plan status:** Approved for native execution. The owner subsequently deferred live target/application setup and requested locally testable implementation without those proofs for now. Commands and expected results below are instructions, not claims that tests or live proofs have run.
+**Plan status:** Approved for native execution. Tasks 2–4 are on `main`, but no route calls their code yet. Task 1 is partly done: ADR 0033 exists as a proposal, and the live proofs have not run. Tasks 5–18, 20 and 21 have not started. Task 19 was removed with the BYOC runtime. The owner deferred live target/application setup and asked for locally testable implementation without those proofs for now. Commands and expected results below are instructions, not claims that tests or live proofs have run.
 
 ## Global Constraints
 
@@ -20,10 +20,10 @@
 - Preserve the two-runtime contract in ADR 0037. Connector support does not grant new session or tool permissions.
 - External writes require explicit owner intent, persistent reservation and reconciliation. `unknown` is not `absent`. Merge/completion requires explicit owner confirmation and the reviewed head.
 - Keep identity as the sole vault/refresh owner. Preserve GitHub signed GraphQL artifact CAS, complete provenance validation and isolated host Git pushes.
-- Provider values remain `github` and `azure_devops`; connector kinds are `github`, `github_enterprise`, `azure_devops`.
-- Use Node `24.22.3`, npm `12.2.3`, TypeScript `6.0.3` and the existing exact dependency pins. No dependency installation unless a validation command reports a missing dependency or a manifest change requires it.
-- Planning baseline was v45. Parallel Classic Git work registered v46; enterprise storage now appends v47-v48. Append timestamped SQL and contiguous registry versions; never edit a merged migration. Recheck the live registry before each later migration; renumber only unmerged additions if the base advances.
-- Sibling imports use `module.js`/`types.js`; no `index.ts` barrels; implementation files stay below the existing size guard. Every new/moved build input needs the explicit `.containerignore` allowlist entries.
+- Provider values remain `github` and `azure_devops`; connector kinds are `github`, `github_enterprise`, `azure_devops`. Classic Git added the provider and kind `local_git`; the hosted kinds are in `HOSTED_CONNECTOR_KINDS`.
+- Use the Node, npm, TypeScript and dependency versions pinned in [package.json](../../../package.json). No dependency installation unless a validation command reports a missing dependency or a manifest change requires it.
+- `main` is at schema v56. Follow the [migration procedure](../../architecture/data-model.md#migrations): append SQL with a current UTC timestamp, register it at the next free version and list new tables in the owner's `fence.json`. Never edit a merged migration. Recheck the registry before each one.
+- Sibling imports use `module.js`/`types.js`; no `index.ts` barrels; implementation files stay below the existing size guard. List new shared files and imports in the slice's `fence.json`. The image takes all of `src/`, so only build inputs outside it need a `.containerignore` entry.
 - Keep server/shared and UI coverage gates at 95% for each metric. Repository automation is Bash; Rust validation uses `--locked`.
 - No secrets, raw provider payloads, private code, personal data or transcripts in receipts, fixtures, logs or proof output. Use synthetic identities and minimal sanitized observations.
 - All code tasks follow red/green: add the named failing assertions, run the focused command and observe the expected behavioral failure, implement, rerun successfully, then run `npm run check` for TypeScript/Svelte changes.
@@ -59,7 +59,7 @@ Use the following names consistently; define their TypeBox DTOs in shared schema
 
 ```ts
 type ConnectorKind = 'github' | 'github_enterprise' | 'azure_devops';
-type Availability = { available: true } | { available: false; reasonCode: string };
+type ConnectorAvailability = { available: true } | { available: false; reasonCode: string };
 type Reconciliation<T> =
   | { state: 'found'; value: T }
   | { state: 'absent' }
@@ -80,6 +80,8 @@ Identity's public `types.ts` defines `GrantBinding = { grantId: string; registra
 
 `createRepoConnectorsModule(options: RepoConnectorsOptions): RepoConnectorsModule` takes the application database, injected public identity operations, `fetcher`, `now` and owning-module invalidation callbacks. Identity receives registration descriptors through composition, never this module's store. The connector module produces `inspectRepository(requester: Requester, input: { url: string; profileId?: string }): Promise<RepositoryInspection>` and `forConnection(requester: Requester, connectionId: string): Promise<BoundRepoConnector>`. `RepositoryInspection` contains canonical target, candidate profile IDs and operation availability, not credentials. The final `BoundRepoConnector` exposes `binding` and cohesive `reads`, `writes`, `artifacts`, `pulls`, `source` and `git` ports, defined in their owning tasks. Dispatch rechecks the binding.
 
+`repo-connectors` already uses `artifacts`, `identity`, `repositories`, `runs` and `settings`, and slices cannot use each other in a circle. So those slices never import it: each declares the port it needs in its own `types.ts`, and `src/server/core/composition/` passes the connector in.
+
 Introduce types and production ports with their owning task, not as undefined forward references or throwing placeholders: Task 7 exposes profiles/inspection/lifecycle; Task 8 first adds `forConnection` with `binding`/`reads`; Tasks 11-13 and 18 add their implemented ports and callers atomically. Every checkpoint must compile and preserve its existing callers.
 
 Use existing `IssueRowDto`, `IssueDetailDto`, `IssueChanges`, documentation bounds and run file/check DTOs through public types. Do not copy their fields into a second model just to move files.
@@ -88,7 +90,7 @@ Use existing `IssueRowDto`, `IssueDetailDto`, `IssueChanges`, documentation boun
 
 ## Task 1: Resolve protocol proofs and record the proposed decision
 
-**Files:** Create `docs/adr/0033-linked-repository-connectors-and-secretless-enterprise-access.md`; modify `docs/adr/{README,0015-one-connector-per-platform-and-azure-devops-writes,0022-one-github-app-one-owner-grant-and-short-lived-tokens}.md`. Add sanitized evidence references to the approved spec without changing its requirements.
+**Files:** `docs/adr/0033-enterprise-repository-connectors.md` (written, proposed); modify `docs/adr/{README,0015-one-connector-per-platform-and-azure-devops-writes,0022-one-github-app-one-owner-grant-and-short-lived-tokens}.md`. Add sanitized evidence references to the approved spec without changing its requirements.
 
 **Interfaces:** Consumes spec section 12; produces a pass/unsupported/blocked result for every platform assumption before dependent code is merged. A blocked proof is not a successful capability.
 
@@ -104,7 +106,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 2: Add safe URL inspection and non-secret DTOs
 
-**Files:** Create `src/shared/slices/repo-connectors/{constants,schemas,url-parser,url-parser.test,schemas.test}.ts`; update `.containerignore`.
+**Files:** Create `src/shared/slices/repo-connectors/{constants,schemas,url-parser,url-parser.test,schemas.test}.ts`.
 
 **Interfaces:** Produces `inspectRepositoryUrl(raw: string): RepositoryUrlInspection`; `RepositoryUrlInspection` contains `canonicalUrl`, `provider`, `host`, `scope`, `project: string | null`, `name` and candidate connector kinds. Profile selection is not a parser side effect.
 
@@ -117,7 +119,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 3: Persist profiles and immutable grant bindings
 
-**Files:** Create connector `types.ts`, `profiles-store.ts`, `profiles-store.test.ts`; identity `grant-bindings.ts`, `grant-bindings.test.ts`; migrations `20261217100000-identity-grant-bindings.sql` (v47) and `20261217100100-repo-connectors-profiles-bindings.sql` (v48) under `src/server/core/persistence/migrations/`. Modify identity `module.ts`/`types.ts`, migration registry/tests and `.containerignore`.
+**Files:** Create connector `types.ts`, `profiles-store.ts`, `profiles-store.test.ts`; identity `grant-bindings.ts`, `grant-bindings.test.ts`; migrations `20261217100000-identity-grant-bindings.sql` (v47) and `20261217100100-repo-connectors-profiles-bindings.sql` (v48) under `src/server/core/persistence/migrations/`. Modify identity `module.ts`/`types.ts` and the migration registry/tests.
 
 **Interfaces:** Identity produces `readGrantBinding(requester: Requester, grantId: string): GrantBinding | undefined` and `assertGrantBinding(requester: Requester, expected: GrantBinding): void`; connectors produce `saveProfile(requester: Requester, input: ProfileInput, profileId?: string): ConnectorProfile` and `readBinding(requester: Requester, connectionId: string): AuthorizationBinding | undefined`. An update names its target profile ID outside the strict input body and supplies its expected generation; Task 7 passes the route target. `ConnectorProfile` is `ProfileInput` without `expectedGeneration`, plus `id` and `generation`. Identity owns grant fields; connector rows own profile/connection fields. Legacy Azure capture remains unavailable until Task 5 validates tenant/object/native-principal mapping.
 
@@ -130,7 +132,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 4: Make linked GitHub device authorization host/profile aware
 
-**Files:** Modify identity `{github-hosts,device-flow,module,oauth,types}.ts` and their existing tests; settings authorization consumers; composition `management-runtime.ts`/`portal.ts`. Add identity `linked-authorization.ts`/`linked-authorization.test.ts`, strict shared flow schemas and migration `20261217100200-identity-linked-authorization.sql` (v49), registry/readiness/upgrade coverage and `.containerignore`.
+**Files:** Modify identity `{github-hosts,device-flow,module,oauth,types}.ts` and their existing tests; settings authorization consumers; composition `management-runtime.ts`/`portal.ts`. Add identity `linked-authorization.ts`/`linked-authorization.test.ts`, strict shared flow schemas and migration `20261217100200-identity-linked-authorization.sql` (v49) and registry/readiness/upgrade coverage.
 
 **Interfaces:** Identity adds `beginLinkedAuthorization(requester: Requester, sessionId: string, input: { profileId: string; purpose: 'repository' | 'copilot'; connectionId?: string }): Promise<LinkedFlowDto>`, `pollLinkedAuthorization(requester: Requester, flowId: string): Promise<LinkedFlowDto>` and `cancelLinkedAuthorization(requester: Requester, flowId: string): LinkedFlowDto`. `LinkedFlowDto` is a strict shared discriminated DTO: pending with validated verification URL/code/expiry, authorized with a grant ID, or failed with a sanitized reason; never tokens. Consume current public profile descriptors through composition, not connector internals. Identity owns durable intents and vault cleanup; grant persistence confirms an intent in the same application transaction. Connector routes and portal exposure belong to later tasks.
 
@@ -156,20 +158,20 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 6: Implement genuine desktop-native PKCE without hosted fallback
 
-**Files:** Create identity `entra-native-flow.ts`/`entra-native-flow.test.ts`; modify `src/server/main.ts`/`main.test.ts`, settings `desktop-sidecar.ts`/`desktop-sidecar.test.ts`, composition `management-runtime.ts`/tests, and identity public options. Extend `src-tauri/app/src/tests.rs` only if native external-navigation integration changes.
+**Files:** Create identity `entra-native-flow.ts`/`entra-native-flow.test.ts`; modify `src/server/main.ts`/`main.test.ts`, composition `desktop-sidecar.ts`/`desktop-sidecar.test.ts` and `management-runtime.ts`/tests, and identity public options. Extend `src-tauri/app/src/tests.rs` only if native external-navigation integration changes.
 
 **Interfaces:** Composition supplies `nativeAuthorization: { loopback: true } | null` only from the existing authenticated desktop startup path, not request headers/configuration supplied by the browser. Identity adds `beginNativeEntraAuthorization(requester: Requester, sessionId: string, profileId: string): Promise<{ flowId: string; authorizationUrl: string }>`; completion is observed through Task 4's flow DTO.
 
 - [ ] Add `refuses native flow on hosted runtime`, `rejects callback state replay and wrong intent` and `does not expose tokens to browser`:
   `expect(hostedResult.reasonCode).toBe('NATIVE_AUTH_UNAVAILABLE')`; `expect(redeemCount).toBe(1)`; `expect(browserResponse).not.toHaveProperty('accessToken')`.
-- [ ] Run `npm test -- src/server/slices/identity/entra-native-flow.test.ts src/server/slices/settings/desktop-sidecar.test.ts src/server/main.test.ts src/server/core/composition/management-runtime.test.ts`; expect failure.
+- [ ] Run `npm test -- src/server/slices/identity/entra-native-flow.test.ts src/server/core/composition/desktop-sidecar.test.ts src/server/main.test.ts src/server/core/composition/management-runtime.test.ts`; expect failure.
 - [ ] Use a separate, bounded IPv4 loopback callback listener owned by the native sidecar and the proved native redirect registration; do not weaken the existing desktop-channel guard to admit browser callbacks. Keep state/verifier/nonce and code exchange in identity; bind handoff to the authenticated desktop owner intent. Close listener on completion, cancel or expiry. Keep Microsoft login in the system browser and no PKCE secrets on argv/disk.
 - [ ] Rerun tests, `npm run check` and `npm run desktop:smoke`; verify the approved native flow on supported desktop targets before merge. A browser on another computer cannot complete this as hosted auth.
 - [ ] Commit: `feat: support native Entra PKCE on desktop`.
 
 ## Task 7: Expose owner-only profiles, inspection and lifecycle operations
 
-**Files:** Create connector `module.ts`, `routes.ts`, `routes.test.ts`, `lifecycle.ts`, `lifecycle.test.ts`; modify composition `{management-runtime,management-routes,portal-routes}.ts`/existing tests and owning identity/run/job public invalidation ports.
+**Files:** Create connector `lifecycle.ts`, `lifecycle.test.ts`; extend `module.ts`, `types.ts`, `routes.ts`, `routes.test.ts`, which Classic Git already uses. Register each route with `access: 'owner'`. Modify composition `{management-runtime,management-routes,portal-routes}.ts`/existing tests and owning identity/run/job public invalidation ports.
 
 **Interfaces:** Produce the module methods in the shared decisions plus `profileImpact(requester: Requester, profileId: string): ProfileImpact` and `removeProfile(requester: Requester, profileId: string, input: { confirmed: true; expectedGeneration: number }): void`. `ProfileImpact` lists affected connection/run/job IDs and unresolved effects, not provider payloads. Register `/api/connectors/profiles`, `/api/connectors/inspect` and linked-flow start/poll/cancel routes using existing auth/Origin/CSRF guards.
 
@@ -182,7 +184,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 8: Extract GitHub read/documentation protocols behind the real seam
 
-**Files:** Move repository `github.ts` and GitHub documentation protocol helpers into connector `shared-github/{reads,documentation}.ts`; create `github/connector.ts`, `github-enterprise/connector.ts` and colocated tests. Modify repositories `adapters.ts`, `module.ts`, `types.ts`, identity repository verification wiring and architecture tests/allowlist.
+**Files:** Move repository `github.ts` and GitHub documentation protocol helpers into connector `shared-github/{reads,documentation}.ts`; create `github/connector.ts`, `github-enterprise/connector.ts` and colocated tests. Modify repositories `adapters.ts`, `module.ts`, `types.ts`, identity repository verification wiring, architecture tests and `fence.json`.
 
 **Interfaces:** `ConnectorReadsPort` produces `listWorkItems(query: DiscoveryQuery): Promise<DiscoveryBatch<IssueRowDto>>`, `listPullRequests(query: { cursor: string | null }): Promise<DiscoveryBatch<PullRequestRowDto>>`, `workItem(key: string, limit: number, cursor: string | null): Promise<IssueDetailDto>`, `projectMetadata(): Promise<ConnectorProjectMetadata>` and `indexDocumentation(options: { ref?: string; selection: RepositoryDocumentationSelectionOptions }): Promise<RepositoryDocumentationIndex>`. Reuse `PullRequestRowDto` from `src/shared/slices/pull-requests/schemas.ts`. Define `ConnectorProjectMetadata` from existing labels/assignees plus native types/states/areas/iterations, with explicit field availability. Add coverage to documentation results; preserve existing consumers through typed adapters.
 
@@ -194,7 +196,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 9: Add bounded ADO reads, metadata and documentation
 
-**Files:** Create connector `azure-devops/{client,reads,documentation}.ts` and colocated tests; move reusable repository `azure-devops.ts` reads into that adapter; update the adapter factory and allowlist.
+**Files:** Create connector `azure-devops/{client,reads,documentation}.ts` and colocated tests; move reusable repository `azure-devops.ts` reads into that adapter; update the adapter factory and `fence.json`.
 
 **Interfaces:** Implements `ConnectorReadsPort`; Azure `scopeId` is the immutable organization/collection identity, `workItemId` is the native ID and the connection separately pins project/repository IDs. The client exposes guarded request/page operations internally, not to other slices.
 
@@ -208,7 +210,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 10: Preserve native work items across partial and overlapping discovery
 
-**Files:** Create repositories `native-work-items.ts`/`native-work-items.test.ts`; modify `sync.ts`/`sync.test.ts`, `cursors.ts`, repository/issue shared schemas and constants. Append `20261217100300-repositories-native-work-item-discovery.sql` (v51), registry/tests/allowlist. v49 is linked authorization; v50 is reserved for the concurrent Classic Git run-history migration. Check the live registry before each append.
+**Files:** Create repositories `native-work-items.ts`/`native-work-items.test.ts`; modify `sync.ts`/`sync.test.ts`, `cursors.ts`, repository/issue shared schemas and constants. Append `<timestamp>-repositories-native-work-item-discovery.sql`, registry/tests/`fence.json`.
 
 **Interfaces:** Repository sync consumes `DiscoveryBatch<IssueRowDto>`. Produce `upsertNativeWorkItem(ref: NativeWorkItemRef, row: IssueRowDto): void` and `recordDiscoveryMembership(connectionId: string, ref: NativeWorkItemRef, coverage: DiscoveryCoverage): void` through the repository module. Add coverage to source/snapshot DTOs; cursors bind query version, scope and observation window.
 
@@ -221,7 +223,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 11: Implement native work-item writes with uncertain-outcome reconciliation
 
-**Files:** Create connector `azure-devops/writes.ts`/tests and `shared-github/writes.ts`/tests; modify issues `{mutations,types,updates-store,module,options}.ts`, existing routes tests and shared issue schemas. Append `20261217100400-issues-connector-effects.sql` (v52), registry/tests/allowlist.
+**Files:** Create connector `azure-devops/writes.ts`/tests and `shared-github/writes.ts`/tests; modify issues `{mutations,types,updates-store,module,options}.ts`, existing routes tests and shared issue schemas. Append `<timestamp>-issues-connector-effects.sql`, registry/tests/`fence.json`.
 
 **Interfaces:** `ConnectorWritesPort` produces `mutateWorkItem(command: WorkItemCommand): Promise<WorkItemMutationResult>` and `reconcileWorkItem(effect: WorkItemEffect): Promise<Reconciliation<WorkItemMutationResult>>`. Define `WorkItemCommand` as create/update/comment/close discriminated cases with request marker; update/close include native ref and expected revision. Create includes title/body/type/Area/Iteration/required field values; reuse existing change DTOs for supported edits. `WorkItemMutationResult` contains native ref, resulting revision and provider reference. `WorkItemEffect` is the immutable persisted command/actor context, without credentials.
 
@@ -247,15 +249,15 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 13: Separate artifact policy from GitHub storage without weakening signatures
 
-**Files:** Move artifact GitHub `git-data-client.ts`/`commit-writer.ts` protocol implementation into connector `shared-github/artifacts.ts` and focused helpers; create artifact `service.ts`/`service.test.ts`; modify artifact `module.ts`, current GitHub lifecycle/provenance/reconciler/types and tests. Append `20261217100500-artifacts-provenance-context.sql` (v53), registry/tests/allowlist.
+**Files:** Move artifact GitHub `git-data-client.ts`/`commit-writer.ts` protocol implementation into connector `shared-github/artifacts.ts` and focused helpers; create artifact `service.ts`/`service.test.ts`; modify artifact `module.ts`, current GitHub lifecycle/provenance/reconciler/types and tests. Append `<timestamp>-artifacts-provenance-context.sql`, registry/tests/`fence.json`.
 
 **Interfaces:** `ArtifactGitPort` produces `readRef(ref: string): Promise<string | null>`, `readTree(sha: string): Promise<readonly ArtifactTreeEntry[]>`, `readBlob(sha: string, maxBytes: number): Promise<Uint8Array>`, `commit(input: ArtifactCommitInput): Promise<ArtifactCommitResult>` and `provenance(sha: string): Promise<ArtifactProvenance>`. Commit input has ref, nullable expected head, message and bounded file entries; result has commit/blob SHAs. Provenance is verified/unknown/invalid with immutable actor fingerprint, parent/commit membership evidence and completeness; artifact policy, not the DTO label alone, decides trust.
 
-- [ ] Add `existing branch writes use signed expectedHeadOid` and `unverified external head remains drifted`:
+- [ ] Add `existing branch writes use signed expectedHeadOid` and `unverified head that touches jobs/ or an unknown path remains drifted`:
   `expect(graphqlVariables.expectedHeadOid).toBe(lastFactoryHead)`; `expect(restUpdateExistingRefCalls).toBe(0)`; `expect(status.state).toBe('drifted')`.
 - [ ] Run `npm test -- src/server/slices/artifacts src/server/slices/repo-connectors/shared-github`; expect extraction contract tests to fail while existing assertions retain their expectations.
 - [ ] Move only provider protocols. Keep orphan creation distinct from signed GraphQL updates; keep schemas, drift review, effect states and owner fast-forward/takeover policy in artifacts. Attach immutable authority context to artifact effects; no bypass by user email or stable alias.
-- [ ] Rerun tests and `npm run check`; retain all existing GitHub provenance/CAS/reconciliation tests, including ancestry and file-count limits.
+- [ ] Rerun tests and `npm run check`; retain all existing GitHub provenance/CAS/reconciliation tests, including ancestry and file-count limits. Today unverified commits that change only metadata still fast-forward ([ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md#amendments)); decide whether Azure DevOps gets that path too.
 - [ ] Commit: `refactor: separate artifact trust policy from GitHub protocols`.
 
 ## Task 14: Add proved ADO artifact CAS and authenticated provenance
@@ -286,9 +288,9 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 16: Version snapshots and preserve cross-device authority
 
-**Files:** Modify shared artifacts `{manifest,branch-metadata,schemas}.ts`/tests; runs `{snapshot-codec,snapshot-hydrator}.ts`/tests; artifact metadata-sync service/tests. Append `20261217100600-runs-connector-bindings.sql` (v54), registry/tests/allowlist.
+**Files:** Modify shared artifacts `{manifest,branch-metadata,schemas}.ts`/tests; runs `{snapshot-codec,snapshot-hydrator}.ts`/tests; artifact metadata-sync service/tests. Append `<timestamp>-runs-connector-bindings.sql`, registry/tests/`fence.json`.
 
-**Interfaces:** Add explicit v2 execution-bearing run/work-item metadata formats with `authorityFingerprint` and native target identity; retain v1 readers for proven legacy dotcom records. Keep manifest v1/v2 formats unless their own contract changes; new ADO provider values and v2 execution documents must be rejected by old readers, never partially interpreted. Run store gains immutable binding/native target fields while retaining legacy requester fields until old readers are retired.
+**Interfaces:** Add explicit v2 execution-bearing run/work-item metadata formats with `authorityFingerprint` and native target identity; retain v1 readers for proven legacy dotcom records. Keep manifest v1/v2 formats unless their own contract changes; new ADO provider values and v2 execution documents must be rejected by old readers, never partially interpreted. Run store gains immutable binding/native target fields while retaining legacy requester fields until old readers are retired. When the published run schema changes, add the previous hash to `PREVIOUS_RUN_SCHEMA_SHA256` in `artifacts/github/manifest-ops.ts`.
 
 - [ ] Add `new device maps portable authority not local profile ID`, `unknown provenance cannot step down owned run` and `legacy dotcom run still resumes`:
   `expect(mapped.localProfileId).not.toBe(remoteLocalProfileId)`; `expect(localRun.syncMode).toBe('owned')` on unknown evidence; `expect(legacyResume.available).toBe(true)` only for the proven legacy binding.
@@ -299,7 +301,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 17: Extend artifact-backed scheduled jobs to connectors
 
-**Files:** Modify jobs `{module,types,sync,draft-publisher}.ts`/tests, `scheduler/`, `runtimes/{factory-managed,github-managed}.ts`/tests and shared job YAML schemas/tests. Append `20261217100700-jobs-authorization-bindings.sql` (v55), registry/tests/allowlist.
+**Files:** Modify jobs `{module,types,sync,draft-publisher}.ts`/tests, `scheduler/`, `runtimes/{factory-managed,github-managed}.ts`/tests and shared job YAML schemas/tests. Append `<timestamp>-jobs-authorization-bindings.sql`, registry/tests/`fence.json`.
 
 **Interfaces:** Jobs consume the connector reads/writes and provider-neutral artifact module. Persist pinned `AuthorizationBinding` references locally and portable authority in execution-bearing branch formats. Keep current runtime/output policy values and slot-claim interface.
 
@@ -312,7 +314,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 18: Generalize run admission and factory-managed host integration
 
-**Files:** Modify runs `{access,capabilities,types,checks,plan}.ts`/tests, `commands/{start,merge-and-takeover}.ts`/tests, `runtimes/factory-managed/{host-port,context,git-exec,redact}.ts`/tests, `github/{github-port,agent-tasks}.ts`, GitHub-managed adapters/tests and phase callers. Create connector `git-access.ts`/tests, `shared-github/source.ts`, `azure-devops/source.ts` and ADO pipeline guard helpers/tests. Update shared run DTOs and fake ports.
+**Files:** Modify runs `{access,capabilities,types,checks}.ts`/tests, `instructions/plan-v2.ts`, `commands/{start,merge-and-takeover}.ts`/tests, `runtimes/factory-managed/{host-port,context,git-exec}.ts`/tests, `src/server/core/security/activity-redact.ts`, `github/{github-port,agent-tasks}.ts`, GitHub-managed adapters/tests and phase callers. Create connector `git-access.ts`/tests, `shared-github/source.ts`, `azure-devops/source.ts` and ADO pipeline guard helpers/tests. Update shared run DTOs and fake ports.
 
 **Interfaces:** `LocalRunAccessPorts.host` becomes a real domain interface, not `Pick<GitHubPort,...>`; consume `ConnectorPullsPort`, direct native item reads and normalized check evidence. Add `ConnectorSourcePort` with `branch(ref: string): Promise<{ sha: string } | null>`, `hasCommit(sha: string): Promise<boolean>`, `compare(base: string, head: string): Promise<{ ancestry: 'identical' | 'ahead' | 'behind' | 'diverged'; files: readonly PullFile[]; complete: boolean }>`, `fileForScan(path: string, sha: string): Promise<FileScan>` and `ownerComments(ref: NativeWorkItemRef): Promise<readonly string[]>`; a missing/unknown ancestry is an explicit failure, not a fabricated complete result. Reuse the public run `FileScan` type. `GitCredential` is a discriminated Basic/Bearer type with token/expiry and no token in the URL. `withGitCredential<T>(requester: Requester, binding: AuthorizationBinding, purpose: 'clone' | 'fetch' | 'push', perform: (credential: GitCredential) => Promise<T>): Promise<T>` rechecks binding immediately before controlled execution.
 
@@ -325,7 +327,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 20: Build the selected unified Connections and native work UX
 
-**Files:** Create web connector `{api,types,constants}.ts`, `ConnectorProfilesStrip.svelte`, `SmartRepoConnectForm.svelte` and colocated tests. Modify settings `components/ConnectionsSettingsTab.svelte`, `SettingsPage.svelte`/tests/API; issues composer/edit/model/tests; jobs and run launch/detail clients/components/tests. Shared DTO changes belong to their owning tasks, not ad hoc UI-only shapes.
+**Files:** Extend the web connector slice (`src/web/slices/repo-connectors/`, today only Classic Git) with `{api,types,constants}.ts`, `ConnectorProfilesStrip.svelte`, `SmartRepoConnectForm.svelte` and colocated tests. Modify settings `components/ConnectionsSettingsTab.svelte`, `SettingsPage.svelte`/tests/API; issues composer/edit/model/tests; jobs and run launch/detail clients/components/tests. Shared DTO changes belong to their owning tasks, not ad hoc UI-only shapes.
 
 **Interfaces:** The connector API client exposes typed profile/inspection/flow/scope operations matching Task 7's routes. Components consume the shared DTOs and callbacks; they never receive a grant token. ADO Area/Type inputs use authenticated project metadata and preserve existing draft state.
 
@@ -338,7 +340,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 21: Verify end-to-end compatibility and update shipped architecture
 
-**Files:** Create `src/web/slices/repo-connectors/connections.e2e.test.ts`; extend existing composition, migration, snapshot and end-to-end tests. Update `GLOSSARY.md`, `docs/adr/README.md`, `docs/architecture/{README,runtime-capability-matrix,data-model,threat-model}.md` and affected diagrams in `docs/architecture/diagrams/`. Check `.containerignore` and desktop/container build inputs.
+**Files:** Create `src/web/slices/repo-connectors/connections.e2e.test.ts`; extend existing composition, migration, snapshot and end-to-end tests. Update `GLOSSARY.md`, `docs/adr/README.md`, `docs/architecture/{README,runtime-capability-matrix,data-model,threat-model}.md` and affected diagrams in `docs/architecture/diagrams/`. Check `.containerignore` only for build inputs outside `src/`.
 
 **Interfaces:** No new product interface. Map every spec section 12 proof row to actual test/live evidence and every newly offered operation to a real precondition.
 
@@ -346,7 +348,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 - [ ] Run `npm run build`, then `npm run test:browser -- src/web/slices/repo-connectors/connections.e2e.test.ts`; expect new integrated cases to expose any missing wiring, then make only directly related fixes.
 - [ ] Run `npm run check`, `npm test`, `npm exec -- vitest run --config vitest.ui.config.ts`, `npm run coverage`, `npm run desktop:smoke` and the documented Linux `bash scripts/container-smoke.sh` in its supported environment. Expect pass and both independent 95% coverage gates; report unavailable environments honestly rather than assuming success.
 - [ ] Repeat owner-authorized live contract proofs through production paths for EMU, GHE cloud and ADO. Verify cross-device sync/takeover, two-device job claims, explicit head-bound merge and grant replacement recovery. Stop on any failed foundational proof; do not ship a silent fallback or flag.
-- [ ] Update architecture/ADR status to describe only behavior actually verified and shipped; keep accepted Decisions intact. Add linked repository principal, connector profile, authorization binding and bounded discovery terminology. Reconcile moved-file assertions and all allowlist inputs.
+- [ ] Update architecture/ADR status to describe only behavior actually verified and shipped; keep accepted Decisions intact. Add linked repository principal, connector profile, authorization binding and bounded discovery terminology. Reconcile moved-file assertions and every slice's `fence.json`.
 - [ ] Commit: `test: verify enterprise connectors and document shipped behavior`. Obtain the chosen final review and owner acceptance before integration; do not merge automatically.
 
 ## Self-review and handoff
@@ -360,6 +362,6 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 - Sections 12-14: proof evidence and architecture/decision handoff in Tasks 1/21.
 - All five Review Focus cases have named tests. Public method/type names above are the vocabulary for subsequent tasks; implementation may split internals but must update dependent signatures atomically.
 
-**Execution order:** Task 1 first. At the owner's subsequent request, its live-target setup and remote proofs are deferred: locally testable implementation may proceed, but unverified contracts must remain explicitly unverified and all required live evidence still blocks Task 21 acceptance/merge. This does not authorize remote writes, weaker trust checks or shipping a disabled capability. Tasks 2-21 are listed in dependency-safe integration order; a worker may prepare independent tests in parallel only after the relevant interfaces are fixed. Do not dispatch workers that independently redesign the common seam.
+**Execution order:** Task 1 first. At the owner's subsequent request, its live-target setup and remote proofs are deferred: locally testable implementation may proceed, but unverified contracts must remain explicitly unverified and all required live evidence still blocks Task 21 acceptance/merge. This does not authorize remote writes, weaker trust checks or shipping a disabled capability. Tasks 2–18, 20 and 21 are listed in dependency-safe integration order; a worker may prepare independent tests in parallel only after the relevant interfaces are fixed. Do not dispatch workers that independently redesign the common seam.
 
 **Execution approval:** The owner selected native execution. No product code, dependency installation, remote proof writes or git commits were performed by writing this plan.
