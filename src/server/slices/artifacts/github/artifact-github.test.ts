@@ -3406,11 +3406,12 @@ describe('artifact-github', () => {
   const readRunSchema = (version: string) =>
     readFileSync(new URL(`../${version}-run-schema.test.json`, import.meta.url));
   type RunSnapshotSample = ReturnType<typeof sampleRunSnapshot>;
+  interface JsonSchema { properties: Record<string, JsonSchema>; items: JsonSchema; enum: string[] }
   const previousRunSchemas = [
     {
       version: 'v53',
       retired: (run: RunSnapshotSample) => ({ ...run, config: { ...run.config, workMode: 'byoc' } }),
-      enumOf: (schema: any): string[] => schema.properties.config.properties.workMode.enum,
+      enumOf: (schema: JsonSchema) => schema.properties['config']!.properties['workMode']!.enum,
     },
     {
       version: 'v54',
@@ -3421,7 +3422,7 @@ describe('artifact-github', () => {
           problemCode: null, attempts: 1, reservedAt: '2026-12-10T10:00:00.000Z', updatedAt: '2026-12-10T10:00:00.000Z',
         }],
       }),
-      enumOf: (schema: any): string[] => schema.properties.effects.items.properties.kind.enum,
+      enumOf: (schema: JsonSchema) => schema.properties['effects']!.items.properties['kind']!.enum,
     },
   ];
 
@@ -6954,6 +6955,21 @@ describe('artifact-github', () => {
         reasonCode: 'EXTERNAL_COMMITS_DETECTED',
       });
       missingCommitFix.hooks.onGetRepoCommit = undefined;
+
+      // An account ID that isn't a number or text is nobody's, even if it reads like the owner's -> drifted
+      const listIdFix = createFixture({ subject: '1001' });
+      const listIdSha = listIdFix.seedBranch(branchName, activeJobFiles(listIdFix.validManifestText()));
+      listIdFix.hooks.onGetRepoCommit = () => Response.json({
+        sha: listIdSha,
+        parents: [],
+        author: { id: [1001] },
+        committer: { id: 19864447, login: 'web-flow' },
+        commit: { verification: { verified: true } },
+      });
+      expect(await listIdFix.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      });
     });
 
     it('PR #113 Thread #23: enforces job/version/run referential integrity on adoption, fast-forward, drift diff, and acknowledgeDrift', async () => {

@@ -135,13 +135,13 @@ type Store = ReturnType<typeof createBrainstormStore>;
 const send = (store: Store, id: string, input: { action: 'archive' | 'resume' | 'continue' } | { action: 'post'; text: string }) =>
   store.command(binding, id, { ...input, requestId: input.action, expectedSequence: store.read(binding, id).sequence });
 
-function upgraded(peers: readonly number[], { pause = true, then }: { pause?: boolean; then?: (store: Store, id: string) => void } = {}) {
+function upgraded(peers: readonly number[], { pause = true, next }: { pause?: boolean; next?: (store: Store, id: string) => void } = {}) {
   const db = openTestDbAtVersion(55);
   onTestFinished(() => { db.close(); });
   const before = createBrainstormStore(db);
   const { id } = before.start(binding, input);
   addOldRound(db, id, { proposals: peers, state: pause ? 'paused' : 'discussing' });
-  then?.(before, id);
+  next?.(before, id);
   migrate(db);
   const store = createBrainstormStore(db);
   return { store, id, key: { id, round: 1, guidanceSequence: 1 }, read: () => store.read(binding, id) };
@@ -193,7 +193,7 @@ it('collects only the missing proposal for an upgraded round that restarted befo
 });
 
 it('keeps an archived discussion archived, then offers its saved proposals after Resume', () => {
-  const { store, id, read } = upgraded([1, 2], { then: (before, board) => send(before, board, { action: 'archive' }) });
+  const { store, id, read } = upgraded([1, 2], { next: (before, board) => send(before, board, { action: 'archive' }) });
   const saved = read();
   expect(saved.state).toBe('archived');
   expect(saved.recovery).toBeUndefined();
@@ -208,7 +208,7 @@ it('keeps an archived discussion archived, then offers its saved proposals after
 });
 
 it.each([true, false])('treats a round that received guidance before the upgrade as finished (paused: %s)', pause => {
-  const { store, id, read } = upgraded([1, 2], { pause, then: (before, board) => send(before, board, { action: 'post', text: 'All pages' }) });
+  const { store, id, read } = upgraded([1, 2], { pause, next: (before, board) => send(before, board, { action: 'post', text: 'All pages' }) });
   store.recoverInterrupted();
   expect(read()).toMatchObject({ state: 'paused', round: 1, decisionBasis: 'draft' });
   expect(read().recovery).toBeUndefined();

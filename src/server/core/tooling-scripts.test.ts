@@ -256,6 +256,23 @@ describe('tooling scripts', () => {
     expect(chunks.join('')).toContain('SIGKILL');
   });
 
+  it('says which tasks run-parallel.mjs stopped after another one failed', async () => {
+    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
+      runParallelTasks: (
+        tasks: readonly { label: string; command: string }[],
+        options: { write: (text: string) => void },
+      ) => Promise<{ exitCode: number }>;
+    };
+    const node = JSON.stringify(process.execPath);
+    let output = '';
+    const { exitCode } = await runParallelTasks([
+      { label: 'server', command: `${node} -e "process.exit(3)"` },
+      { label: 'web', command: `${node} -e "setInterval(() => {}, 1000)"` },
+    ], { write: (text) => { output += text; } });
+    expect(exitCode).toBe(3);
+    expect(output).toMatch(/^=== \[server\] \([\d.]+s\) ===\n=== \[web\] \([\d.]+s, stopped\) ===\n$/);
+  });
+
   it('cleans up children and exits non-zero when run-parallel.mjs abort signal or SIGTERM fires', async () => {
     const { existsSync, readFileSync } = await import('node:fs');
     const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {

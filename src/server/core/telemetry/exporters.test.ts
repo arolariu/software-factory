@@ -40,6 +40,7 @@ const mockedExporters = vi.hoisted(() => new Map<string, unknown>());
 vi.mock('node:module', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:module')>();
   return {
+    // oxlint-disable-next-line typescript/no-misused-spread -- its types call this module a class
     ...actual,
     createRequire(from: string | URL) {
       const load = actual.createRequire(from);
