@@ -1753,7 +1753,7 @@ Click a notification late. Sign out: the tray says so and no title is left in it
   Run: `rust -p factory-desktop-app window::`. Expected: FAIL, then PASS.
 
   - `CloseRequested` calls `api.prevent_close()`, hides or minimizes, and records `close_notice_shown`. It no
-    longer stops the server.
+    longer stops the server. `SettingsStore::change` waits for the disk, so call it on a thread of its own here.
   - `RunEvent::ExitRequested { code: None, .. }` means the last window went away, so prevent it. A `Some` code is
     our own exit. `RunEvent::Exit` still stops the server, which covers shutting down the computer.
   - On macOS, `RunEvent::Reopen { has_visible_windows: false, .. }` calls `show(app, None)`.
@@ -1888,7 +1888,7 @@ Click a notification late. Sign out: the tray says so and no title is left in it
     window and use `Notifier::new(true)`. Without a tray, open the window minimized instead. A second launch with
     the argument doesn't bring the window forward.
   - If the settings file couldn't be read at the start, leave the registration alone. "Off" is only the default then, not
-    the owner's choice.
+    the owner's choice. `SettingsStore::problem()` tells.
   - Use `keepawake` with `display(false).idle(true).sleep(false)` while `keep_awake` is on and local sessions run.
     Create and drop it on the main thread, because Windows ties the request to the thread that made it.
 
