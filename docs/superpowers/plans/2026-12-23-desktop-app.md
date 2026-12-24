@@ -801,6 +801,7 @@ The proxy's port is the page's address. It has to outlive the server for the pag
 - Create: `src-tauri/app/src/server.rs`, `src-tauri/app/src/issue.rs` (move `StartupIssue` and
   `StartupFailure` here)
 - Modify: `src-tauri/app/src/{main,adapter,tests}.rs`, both `Cargo.toml` files, `Cargo.lock`,
+  `src/web/slices/mcp-servers/McpServerDetail.svelte`,
   `docs/operations.md`, `docs/architecture/diagrams/d1-deployment.md`
 - Test: `server.rs` tests
 
@@ -893,6 +894,8 @@ The proxy's port is the page's address. It has to outlive the server for the pag
   `Warn`, and `Info` for our own crates. Log how long the window and the server took to appear, each stop
   with its issue, each restart and giving up. In `docs/operations.md`, also say that packages and plain `cargo run`
   binaries use the installed app's data, and only `npm run desktop:dev` doesn't.
+  In the portal, `McpServerDetail.svelte` (`explainListing`) reads `reasons[0]!`, so **List tools** fails without a
+  message while there's no server. Fall back to the general message there, with a test.
 
 - [ ] **Step 5: Run the tests and try it**
 
