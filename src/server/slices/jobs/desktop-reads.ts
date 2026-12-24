@@ -29,10 +29,13 @@ export function createJobDesktopReads(db: SQLite.Database, now: () => number): J
         AND (r.outcome = 'failed' OR (r.outcome = 'succeeded' AND r.drafts_json = '[]'))
       ORDER BY r.finished_at, r.run_number`,
   );
-  // If the app quits during a run and can't reach the branch afterwards, the run stays `running`. Its claim still ends.
+  // `running` can outlast the work. If the app quits during a run and can't reach the branch afterwards, only the claim
+  // ends. A finished run has its result in `job_pending_completions` until the branch takes it.
   const local = db.prepare<[string], number>(
     `SELECT count(*) FROM job_runs r
-      WHERE r.outcome = 'running' AND r.runtime = 'factory_managed' AND r.lease_expires_at > ? AND ${claimedHere}`,
+      WHERE r.outcome = 'running' AND r.runtime = 'factory_managed' AND r.lease_expires_at > ? AND ${claimedHere}
+        AND NOT EXISTS (SELECT 1 FROM job_pending_completions p
+          WHERE p.connection_id = r.connection_id AND p.job_id = r.job_id AND p.run_key = r.run_key)`,
   ).pluck();
 
   return {

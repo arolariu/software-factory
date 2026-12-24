@@ -119,6 +119,17 @@ it('counts the jobs at work on this computer until their claim runs out', () => 
   expect(reads.localSessions()).toBe(0);
 });
 
+it('stops counting a job once its result is saved, even while the branch has yet to take it', () => {
+  const { store, reads, addJob, addRun } = fixture();
+  const running = { claimedByInstanceId: store.instanceId(), outcome: 'running', finishedAt: null } as const;
+  addJob('daily');
+  addRun('daily', 1, running);
+  addRun('daily', 2, running);
+  expect(reads.localSessions()).toBe(2);
+  store.savePendingCompletion({ connectionId: 'c1', userId: 'u1', jobId: 'daily', runKey: 'run-1', runDoc: runOf('daily', 1, {}) });
+  expect(reads.localSessions()).toBe(1);
+});
+
 it('writes nothing, not even an ID for a computer that has none yet', () => {
   const { db, reads, addJob, addRun } = fixture();
   addJob('daily');
