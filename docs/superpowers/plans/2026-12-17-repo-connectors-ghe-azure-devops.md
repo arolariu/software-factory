@@ -10,7 +10,7 @@
 
 **Spec:** [Approved connector design](../specs/2026-12-17-repo-connectors-ghe-azure-devops-design.md).
 
-**Plan status:** Approved for native execution. Tasks 2–4 are on `main`, but no route calls their code yet. Task 1 is partly done: ADR 0033 exists as a proposal, and the live proofs have not run. Tasks 5–18, 20 and 21 have not started. Task 19 was removed with the BYOC runtime. The owner deferred live target/application setup and asked for locally testable implementation without those proofs for now. Commands and expected results below are instructions, not claims that tests or live proofs have run.
+**Plan status:** Approved for native execution. Tasks 2–4 are on `main`. Task 3's grant bindings are in use, but no route calls the rest of their code yet. Task 1 is partly done: ADR 0033 exists as a proposal, and the live proofs have not run. Tasks 5–18, 20 and 21 have not started. Task 19 was removed with the BYOC runtime. The owner deferred live target/application setup and asked for locally testable implementation without those proofs for now. Commands and expected results below are instructions, not claims that tests or live proofs have run.
 
 ## Global Constraints
 

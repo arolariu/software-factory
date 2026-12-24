@@ -76,7 +76,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 ## Consequences
 
 - **Good:** storing definitions is independent of permission to run code. Tool discovery does not invoke tools.
-- **Cost:** the owner's own mentions are broken when published, and images in platform text show as links.
+- **Cost:** the owner's own mentions are broken when published, and the portal leaves out images in platform text, apart from screenshots it uploaded.
 - **Risk:** a local build runs as the factory OS user. Keep untrusted repositories away from factory-managed execution.
 - **Follow-ups:** verify neutralization and portal headers and keep the privacy canaries and connector tests current.
 

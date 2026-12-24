@@ -53,7 +53,7 @@ The portal has failed, however polished it looks, if it:
 
 Use the [nine status families](src/web/shell/ui/status-families.ts) with colour and words:
 
-- Needs your decision is amber, and only a decision the person owes gets an amber status chip. Insights outcomes that need the owner, brainstorm objections, hidden-character flags and a plugin's missing-secret border also use amber. Needs your action takes a neutral outline with explicit words. Both appear in Needs you.
+- Needs your decision is amber, and only a decision the person owes gets an amber status chip. Amber also marks Insights outcomes that need the owner, brainstorm objections and a paused discussion, hidden characters in skills and MCP tools, a conflict hold on the run's stage strip, files outside the plan, and a plugin's missing secret. Needs your action takes a neutral outline with explicit words. Both appear in Needs you.
 - Working is blue, Ready is green and Waiting is slate; Done and Stopped take green and slate ink with no fill; Failed is red.
 - An unverified or unrecognized state is Unknown: a dashed outline and muted ink, never amber and never a raw code.
 - A held run's family follows its pending items, so its Runs group, Needs you and the needs-you pill agree. Any decision makes it Needs your decision; otherwise any action makes it Needs your action. With neither, Runs groups it under Waiting, but its chip there still names the hold (Needs you or Reconnect required); the run page uses the reason instead.

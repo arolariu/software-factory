@@ -93,8 +93,8 @@ that enterprise connections are available.
 - **Cost:** profile replacement and unresolved effects need explicit recovery;
   legacy rows cannot always be upgraded automatically.
 - **Cost:** tenant policy can make secretless hosted authorization unavailable.
-- **Follow-ups:** plan Tasks 2–4 are on `main`, but no route calls them yet. Complete the
-  rest of the plan, the native handoff and the provider adapters.
+- **Follow-ups:** plan Tasks 2–4 are on `main`. Grant bindings are in use, but no route calls
+  URL inspection, connector profiles or linked authorization yet. Complete the rest of the plan, the native handoff and the provider adapters.
   Required live proofs remain deferred at the owner's request and still block
   final acceptance/merge. Do not claim mocked tests prove parity.
 

@@ -87,8 +87,9 @@ The [identity and tokens design](../superpowers/specs/2026-11-29-identity-and-to
 - 2026-12-17, proposed [ADR 0033](0033-enterprise-repository-connectors.md): linked repository and
   Copilot principals with their own profiles replace the one-App, one-account model in rules 2 and
   4–7. Rule 19 changes too: native desktop sign-in may use PKCE, hosted sign-in may not.
-- 2026-12-24, implementation note: rules 1, 8, 9 and 17 describe the code. Rules 10, 11, 14 and 16 do
-  not: a token is refreshed only after it expires, and a portal session lasts 8 hours.
+- 2026-12-24, implementation note: rules 1, 8 and 9 describe the code, and so does rule 17 except its
+  last sentence: the rebind accepts only the same GitHub account. Rules 10, 11, 14 and 16 do not
+  describe it: a token is refreshed only after it expires, and a portal session lasts 8 hours.
 
 ## References
 

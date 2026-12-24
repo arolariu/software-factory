@@ -101,9 +101,10 @@ The decision covers:
   security, telemetry and `composition/`) and `src/server/slices/<slice>/` vertical slices
   with automated dependency and file-size enforcement.
 - 2026-12-24, matching the code:
-  - **Operation loop.** Sync, run commands other than merge, and brainstorm commands answer `202`
-    with a `Location`. Creating and editing GitHub issues, attachments, artifact branch setup, job
-    runs and merges write inside the request. A plain new issue has no reserved effect.
+  - **Operation loop.** Sync, starting a run, plan decisions, run actions, Stop and brainstorm
+    commands answer `202` with a `Location`. Creating and editing GitHub issues, attachments,
+    artifact branch setup, job runs, takeovers and merges write inside the request. A plain new
+    issue has no reserved effect.
   - **Copilot SDK runtime.** Each factory-managed turn starts its own runtime in a fresh home and
     stops it afterwards ([turn runner](../../src/server/slices/runs/runtimes/factory-managed/sessions/turn-runner.ts)).
     The development trials are gone.

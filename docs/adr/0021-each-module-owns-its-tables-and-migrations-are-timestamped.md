@@ -86,7 +86,7 @@ the current registry. See [E1](../architecture/diagrams/e1-data-model.md) and th
 ## Amendments
 
 - 2026-12-16: Proposed [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
-  places each module's table operations inside its slice (`store.ts`, `*-store.ts` or `store/`) while
+  places each module's table operations inside its slice, mostly in `store.ts`, `*-store.ts` or `store/`, while
   retaining the central migration runner in `src/server/core/persistence/migrations.ts`.
 - 2026-12-24: Point 11 of [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
   records the owner of each table in the slice's `fence.json`, and a test checks it.

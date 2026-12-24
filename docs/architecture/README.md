@@ -42,8 +42,9 @@ what belongs to that connection. An **unchecked** repository counts as lost acce
 account read clears nothing.
 
 **Requests.** The [portal HTTP client](../../src/web/shell/http/client.ts) handles traced JSON
-reads, and CSRF-protected writes for agents, skills, plugins and MCP servers. Jobs and Settings
-have their own helpers. A change and its CSRF read share one trace and one cancellation signal.
+reads, and CSRF-protected writes for agents, skills, plugins and MCP servers. Other slices, such as
+issues, runs, Jobs and Settings, have their own write helpers. A change and its CSRF read share one
+trace and one cancellation signal.
 On the server, [composition routes](../../src/server/core/composition/portal-routes.ts) and each
 slice's `routes.ts` bind the request and response schemas in
 [src/shared/slices](../../src/shared/slices/) to module operations. Authentication,
@@ -58,7 +59,7 @@ The [navigation fallback](../../src/server/core/http/navigation.ts) never captur
 
 **Server build.** The [TypeScript build](../../tsconfig.build.json) starts from the server,
 the desktop sidecar and the development CLIs. [Build artifacts](../../scripts/build-artifacts.mjs)
-add the database files, the bundled agent packages and build metadata. Ship the server and portal
+add the SQL migrations, the bundled agent packages and build metadata. Ship the server and portal
 output together.
 
 **Startup and shutdown.** [Server startup](../../src/server/main.ts) locks the data directory,
@@ -87,11 +88,11 @@ grant to its app registration and account. [Connecting](diagrams/s2-connect-a-re
 queues a read-only [Sync](../../src/server/slices/repositories/sync.ts). On a writable repository it
 also starts a **write** in the background: it creates the owner's artifact branch.
 
-Sync publishes a snapshot only after the whole fetch succeeds. The queue admits one pending or
-running Sync per connection generation, and an unavailable source can schedule its own recovery.
-Each source has its own 15-minute window, so fresh pull requests do not make an old issue list
-readable. [Access checks](../../src/web/shell/routing/access.ts) run one at a time, and only a
-returned result confirms access.
+Sync publishes a source's snapshot only after that source's whole fetch succeeds; issues and pull
+requests succeed or fail separately. The queue admits one pending or running Sync per connection
+generation, and an unavailable source can schedule its own recovery. Each source has its own
+15-minute window, so fresh pull requests do not make an old issue list readable. **Check remaining repositories** [checks them one at a time](../../src/web/shell/routing/access.ts),
+and only a returned result confirms access.
 
 [Classic Git](../operations.md#classic-git) uses a
 [host selection](../../src/server/slices/repo-connectors/local-git/selection.ts), not a URL. The desktop
@@ -103,6 +104,7 @@ local issue and pull request lists.
 
 Disconnecting asks for confirmation and rechecks the owner and connection first. The API takes a
 connection ID, not a generation, so it cannot detect a reconnect that the portal has not seen yet.
+Removing an MCP secret has the same limit: the request carries no revision.
 
 Groundwork for enterprise hosts exists on the server, but no route or page uses it: a
 [URL inspector](../../src/shared/slices/repo-connectors/url-parser.ts),
@@ -122,11 +124,12 @@ fences them as untrusted input. No checkout is needed. The
 [drafting session](../../src/server/slices/issues/drafting/drafter.ts) has no tools; it still calls
 Copilot over the network.
 
-Nothing is saved until the owner publishes. The
+The draft's text is not saved until the owner publishes it or starts a brainstorm. The
 [draft store](../../src/web/slices/issues/composer-drafts.svelte.ts) keeps editable fields and
 confirmed upload receipts in memory per connection. Uploading a screenshot writes to the artifact
-branch **before** the issue exists, so pasted and dropped files wait in a
-[local review](../../src/web/slices/issues/components/ScreenshotReview.svelte) first. The
+branch **before** the issue exists. Pasted and dropped files wait in a
+[local review](../../src/web/slices/issues/components/ScreenshotReview.svelte) first; files chosen with
+**Attach screenshot** upload at once. The
 [issue editor](../../src/web/slices/issues/IssueEditDialog.svelte) can apply a reviewed draft or a
 single-field suggestion, but never saves on its own. [S4](diagrams/s4-draft-and-publish-a-work-item.md)
 shows the sequence, including suggestion review, save conflicts and request-ID reuse.
@@ -185,7 +188,8 @@ The [run states](diagrams/m1-run-states.md), [documents, commands and recovery](
 and each runtime's sequence ([S5](diagrams/s5-github-managed-run.md), [S6](diagrams/s6-factory-managed-run.md))
 have their own pages. Owner decisions are rechecked before they are sent ([S10](diagrams/s10-needs-you.md)).
 
-[Request receipts](../../src/server/slices/runs/states.ts) deduplicate owner commands. The
+[Request receipts](../../src/server/slices/runs/store/defaults-queries.ts) deduplicate owner commands, and
+[available actions](../../src/server/slices/runs/states.ts) depend on the run's state, blockers and ownership. The
 [effect ledger](../../src/server/slices/runs/store/run-effects.ts) reserves a write before it is sent. A
 restart moves an interrupted write to `uncertain`, and the engine looks for evidence instead of assuming
 that it failed ([M6](diagrams/m6-effect-ledger-entry.md)). Stopping a run does not promise that a remote
@@ -211,11 +215,13 @@ signed file identifier. The [pull reads](../../src/server/slices/runs/pull-reads
 around the [GitHub](../../src/server/slices/runs/github/github-port.ts) or
 [local](../../src/server/slices/repo-connectors/local-git/source.ts) read. An unchanged revision returns
 `NOT_FOUND` for a missing path; a changed one returns `SNAPSHOT_CHANGED`. A failed pull request or run read
-withdraws the merge confirmation; a failed file read only offers **Retry**. See the
+withdraws the merge confirmation, and so does a file read that finds a changed revision. Any other failed
+file read only offers **Retry**. See the
 [evidence boundary](threat-model.md#boundaries).
 
 **Checks and cost.** [Check counts](../../src/server/slices/runs/checks.ts) count only successes as passed;
-skipped and neutral checks stay in the total and do not block. [Cost checkpoints](../../src/server/slices/runs/costs.ts)
+skipped and neutral checks stay in the total and do not block. Piece counts saved by older builds can
+include both as passes. [Cost checkpoints](../../src/server/slices/runs/costs.ts)
 preserve measured usage, and a [startup pass](../../src/server/slices/runs/hydrate-costs.ts) can fill gaps without
 delaying readiness. [Insights](../../src/server/slices/insights/reads.ts) turns this history into summaries and
 paged drill-downs. Its [attribution](../../src/server/slices/insights/attribution.ts) applies time, provider,

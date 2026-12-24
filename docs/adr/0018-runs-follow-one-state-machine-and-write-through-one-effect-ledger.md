@@ -25,8 +25,11 @@ A run is one work item on one connection, bound to one runtime, and every run on
 
 Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a default the owner accepted on 29 November 2026 · _[proposed]_ new here, open for the owner's decision.
 
-The following rules describe the **target design**. Rules 1–3, 6, 8, 10, 12–14, 16, 17, 19
-and 20 already describe the code. For current transitions, holds,
+The following rules describe the **target design**. Rules 1, 2, 8, 14, 17, 19 and 20 already
+describe the code. These describe it in part: artifact writes have their own ledger (3), the `409`
+has no link to the active run (6), the owner's Refresh also runs a tick (10), an abandoned effect
+is stored as `failed` (12), an uncertain write for a piece blocks only that piece (13), and Stop
+never sends reserved effects but leaves them reserved (16). For current transitions, holds,
 stop semantics and receipts, use the [run engine guide](../architecture/run-engine.md).
 The wire field remains `workMode`, runs start in `planning`, there is no `steer` or `answer`,
 and `resolving_conflicts` precedes readiness. [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)

@@ -110,7 +110,7 @@ reads share the pending Sync for that connection generation.
 
 | [Recovery setting](../src/server/slices/repositories/sync.ts) | Default | Meaning |
 |---|---|---|
-| `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` disables automatic recovery only. Manual Sync remains available. |
+| `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` turns off the server's automatic recovery. Manual Sync remains available, and the Issues page still retries a failed read. |
 | `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` | `60000` | Positive integer milliseconds between automatic attempts for the connection. |
 
 Connecting a writable GitHub repository **also** creates its
@@ -348,9 +348,10 @@ It can hold active work; it does not move a run to another runtime. See the
 - **Team runs are off:** use **Open settings**, then sync issues after changing the
   policy. This does not start work on an issue that was published without a run offer.
 - **No answer:** the start may have been accepted. Collapsing the row does not cancel
-  it. Reopen the issue to see a late confirmation or **Retry start**, which keeps the
-  original request and settings. Use it rather than creating a second issue or choosing
-  another runtime.
+  it. Reopen the issue to see a late confirmation or **Retry start**. If you chose the run
+  while publishing the issue, use **Retry starting run** in the notice above the list. Both
+  keep the original request and settings. Use them rather than creating a second issue or
+  choosing another runtime.
 - **Access was lost before the answer:** Issues forgets the request, but the server may
   have accepted it. Choose **Check access** or reconnect, then **Sync** and look for the
   run before starting again. The server refuses a second start while a run is active on

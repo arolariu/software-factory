@@ -169,11 +169,11 @@ provenance of any shipped raster assets.
 - Pale proof rail, lilac header, and flat, ruled record surfaces.
 - Violet selection and an inline evidence sheet that keeps the queue in place.
 - Amber only when a human answer is needed; red for destructive actions.
-- One light palette at every width, independent of OS theme. Only the raw activity log and the brainstorm star field are dark.
+- One light palette at every width, independent of OS theme. Only the raw activity log, the brainstorm star field and tooltips are dark.
 
 ## Colors
 
-Cool paper tones keep the work area quiet; saturated color communicates action, selection, or consequence. Use this light palette, except for the raw activity log and the brainstorm star field.
+Cool paper tones keep the work area quiet; saturated color communicates action, selection, or consequence. Use this light palette, except for the raw activity log, the brainstorm star field and tooltips.
 
 ### Primary
 
@@ -187,7 +187,7 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ### Tertiary
 
-- **Question Amber** marks a decision the owner owes. A required action such as reconnecting uses a neutral outline, except in Insights outcomes, which show it in amber. Both can appear in **Needs you**.
+- **Question Amber** marks a decision the owner owes. A required action such as reconnecting uses a neutral outline. The [product brief](../PRODUCT.md) lists the exceptions, such as Insights outcomes. Both can appear in **Needs you**.
 - **Destructive Red** distinguishes a destructive action from reading the record. Name the consequence in the confirmation.
 - Use [status families](../src/web/shell/ui/status-families.ts) and the [product brief](../PRODUCT.md) for state labels and colors. Always include words. Unknown states use a dashed outline, not the blue working state.
 
@@ -283,8 +283,9 @@ Use the [pane divider](../src/web/shell/layout/PaneDivider.svelte) between a reg
 
 ### Freshness
 
-- Show the last successful read in the top bar as **Synced** or **Stale since**, or show **Unavailable**. During an initial read, withhold the count.
-- If the first read fails, show a neutral, bordered panel with **Retry**. If a later read fails, keep the data; Overview, Runs and Insights also show a notice with **Retry**.
+- The top bar shows **Synced** with the time of the last good read, **Stale since** with the time a later read failed, or **Unavailable**. Library pages, Jobs, Brainstorming, Information and Settings show none of these. During an initial read, withhold the count.
+- On Overview, Runs, Issues, Pull requests and Insights, a failed first read shows a neutral, bordered panel with **Retry**. A later failure keeps the data; Overview, Runs and Insights also show a notice with **Retry**.
+- Jobs, MCP servers, Brainstorming and Settings show a red alert with a retry button instead. Agents, Plugins and Skills show an alert without one. Brainstorming also clears its list.
 - Never substitute an empty list or zero count for a failed read. Fresh reads with no matches and fresh reads with no records use distinct text.
 
 ## Do's and Don'ts

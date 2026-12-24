@@ -17,7 +17,7 @@ archive and delete versioned packages.
 
 **OWN-WORLD:** Follow the [portal](portal.md). Use an explicit setup action
 for missing secrets, green for ready packages and configured servers, amber
-only for decisions, and solid red for `Delete permanently`.
+for decisions and a server that needs a secret, and solid red for `Delete permanently`.
 Use monospace for paths, hashes and code.
 
 **STORY:** Open a package, filter its files, inspect a diff, set write-only

@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-17
 
-**Status:** Approved by the owner. URL inspection, profile and grant storage and linked GitHub device sign-in are on `main`, but no route calls them. The rest has not started. The [plan](../plans/2026-12-17-repo-connectors-ghe-azure-devops.md) tracks each task, and [ADR 0033](../../adr/0033-enterprise-repository-connectors.md) proposes the decision.
+**Status:** Approved by the owner. URL inspection, profile and grant storage and linked GitHub device sign-in are on `main`. Only grant storage is in use; no route calls the others. The rest has not started. The [plan](../plans/2026-12-17-repo-connectors-ghe-azure-devops.md) tracks each task, and [ADR 0033](../../adr/0033-enterprise-repository-connectors.md) proposes the decision.
 
 **Baseline when written:** Schema v45 (`main` is at v56) and the [current architecture](../../architecture/README.md), not the unimplemented parts of earlier proposals.
 

@@ -191,6 +191,8 @@ checks changes from other instances and drains an [outbox](../../src/server/slic
 that coalesces local metadata updates. On a changed head it checks the contents and
 the linear history before it accepts a fast-forward and reconsiders pending writes.
 A change under `jobs/` also needs the owner's verified signature on **every** new commit.
+Known gap: a new installation does not recognize screenshots under
+`jobs/<run-id>/visual-evidence/` and reports `FOREIGN_BRANCH_CONTENT`, even if the owner signed them.
 A change to only the manifest, attachments, work items or run snapshots does
 [not need one](../../src/server/slices/artifacts/github/provenance.ts), so anyone who can push
 to the branch can add a valid record. A claim on a run that this installation owns always needs
@@ -223,11 +225,12 @@ describe the formats; a repository cannot override the [local schemas](../../src
 or [size limits](../../src/shared/slices/artifacts/constants.ts).
 
 A mirrored run is read-only. [Takeover](diagrams/s14-run-takeover.md) binds
-the request to an ownership epoch and the reviewed snapshot blob.
+the request to an ownership epoch and the reviewed snapshot blob. The blob is optional only when
+an API call stops a GitHub run.
 `run_takeover_intents` preserves the pending handoff across a lost response.
 The old installation checks ownership before further external writes. On GitHub, the
-write goes ahead with a warning if the branch or provider is unavailable; recorded drift
-or an unverified change holds it. Classic Git holds the write in both cases.
+write goes ahead with a warning if the provider is unavailable, and without a check if the
+branch is not ready; recorded drift or an unverified change holds it. Classic Git holds the write in both cases.
 Jobs Sync can advance `last_factory_commit_sha` without reading runs or work
 items. Before serializing any queued update, the outbox hydrates that head if it
 differs from `last_hydrated_commit_sha`. Otherwise a stale local record would
@@ -250,7 +253,7 @@ transaction. A verified takeover cancels the previous owner's update.
 | `management-vault.key` | Local and hosted vault key. Escrow separately. A database backup alone cannot decrypt credentials. |
 | `backups/pre-migration-v<from>-to-v<to>-<timestamp>/` | Automatic SQLite backups before upgrading an existing schema. Includes the vault if present, never the key. No built-in three-backup rotation. |
 | `.factory-instance.sqlite` | Instance lock, not application data. |
-| `workspaces/<run-id>/` | Local Git workspace. Subject to cleanup, with a 24-hour retention window on designated failures. Not a source for restoring run state. |
+| `workspaces/<run-id>/` | Local Git workspace. Deleted when the run ends, or 24 hours after it needs attention. Not a source for restoring run state. |
 | `agents-git/` | [Local agent Git history](../../src/server/slices/agents/git-mirror.ts). Protect it as repository content. |
 | `telemetry/otel.ndjson` | Rolling diagnostic output. Treat it as private even after sanitization. |
 

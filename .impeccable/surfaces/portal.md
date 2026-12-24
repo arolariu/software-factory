@@ -15,7 +15,7 @@ describe the Svelte portal. The
 
 **THESIS:** A personal control room that shows, in one look, what needs you, what is moving and what it cost. It refuses a dashboard of tiles and a chat-first agent surface.
 
-**OWN-WORLD:** Production Proof, light except for the raw activity log and the brainstorm star field. Folded factory mark, pale rail, lilac command bar, white ruled sheets, indigo primary actions and violet selection. Amber for decisions only, neutral outlines for operations, blue for working, green for ready, slate for waiting, red for failed and a dashed outline for unknown. Segoe UI with tabular figures, compact 13px lists and 14px reading text.
+**OWN-WORLD:** Production Proof, light except for the raw activity log, the brainstorm star field and tooltips. Folded factory mark, pale rail, lilac command bar, white ruled sheets, indigo primary actions and violet selection. Amber for decisions and the exceptions in the [product brief](../../PRODUCT.md), neutral outlines for operations, blue for working, green for ready, slate for waiting, red for failed and a dashed outline for unknown. Segoe UI with tabular figures, compact 13px lists and 14px reading text.
 
 **STORY:** See outstanding decisions across all repositories, even when scoped. Reach the exact record within two clicks, decide and return without losing context. Reading never launches work.
 

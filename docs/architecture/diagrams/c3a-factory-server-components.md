@@ -78,9 +78,10 @@ Arrows show principal dependencies, not every call. The local SDK uses a reposit
 workspace for factory-managed issue runs, not for drafting. The owner libraries
 store definitions independently of both execution paths. Only the server reads
 confirmed MCP header secrets for tool discovery.
-The profile metadata and the shared connector contract are groundwork for enterprise
-hosts. No route or page uses them yet
-([ADR 0033](../../adr/0033-enterprise-repository-connectors.md)).
+The profile metadata, the URL inspector and the profile and linked-flow schemas are groundwork
+for enterprise hosts. No route or page uses them yet
+([ADR 0033](../../adr/0033-enterprise-repository-connectors.md)). The same shared folder also
+holds the host patterns that Identity uses and the Classic Git request schemas.
 
 Sources: [management runtime](../../../src/server/core/composition/management-runtime.ts),
 [shared connector contract](../../../src/shared/slices/repo-connectors/),

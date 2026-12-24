@@ -146,7 +146,7 @@
       "Pale proof rail, lilac header, and flat, ruled record surfaces.",
       "Violet selection and an inline evidence sheet that keeps the queue in place.",
       "Amber only when a human answer is needed; red for destructive actions.",
-      "One light palette at every width, independent of OS theme. Only the raw activity log and the brainstorm star field are dark."
+      "One light palette at every width, independent of OS theme. Only the raw activity log, the brainstorm star field and tooltips are dark."
     ],
     "rules":[
       {"name":"The Question-Only Amber Rule","body":"Reserve amber for work waiting on a human answer; do not use it for ordinary progress, selection, or emphasis.","section":"colors"},

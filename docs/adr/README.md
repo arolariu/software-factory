@@ -45,7 +45,7 @@ new record from the [template](template.md).
 | [0030](0030-factory-managed-local-sdk-orchestrator.md) | Factory-managed runs plan, build, review and resolve conflicts locally | Built. See the [sequence](../architecture/diagrams/s6-factory-managed-run.md) |
 | [0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) | Sanitized OpenTelemetry output, with no external service needed | Built. See [telemetry](../telemetry.md) |
 | [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slices with checked boundaries | Built. See the [building blocks](../architecture/README.md#building-blocks) |
-| [0033](0033-enterprise-repository-connectors.md) | Connect GitHub Enterprise and Azure DevOps with linked accounts | Started: no route uses it yet. See the [plan](../superpowers/plans/2026-12-17-repo-connectors-ghe-azure-devops.md) |
+| [0033](0033-enterprise-repository-connectors.md) | Connect GitHub Enterprise and Azure DevOps with linked accounts | Started: only grant bindings are in use. See the [plan](../superpowers/plans/2026-12-17-repo-connectors-ghe-azure-devops.md) |
 | [0034](0034-classic-git-local-repositories.md) | Run against a Git repository on the factory host | Built. See the [owner guide](../operations.md#classic-git) |
 | [0035](0035-work-item-brainstorms-use-a-private-message-board.md) | Brainstorm a work item with several agents on a private board | Built. See the [owner guide](../operations.md#brainstorm-a-work-item) |
 

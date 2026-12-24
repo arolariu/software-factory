@@ -82,7 +82,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Reviewed head** | The specific pull request revision the **owner** is inspecting. New commits make the previous review insufficient for a merge. |
 | **Viewed this revision** | The **owner**'s local mark for a changed file at one base and **reviewed head**. It is not approval to merge. |
 | **Blocker**, **resume state** | What prevents work from continuing and where it can return after the hold clears. |
-| **Retry**, **recheck** | A retry repeats planning, a piece, review, conflicts or visual evidence. A recheck looks for evidence without repeating the work. |
+| **Retry**, **recheck** | A retry repeats planning, a piece, review, conflicts or visual evidence. A recheck reads the current evidence and lets the run go on, which can start new agent work. |
 | **Request ID**, **receipt** | The identifier for a command and the recorded outcome used to answer a repeat. |
 | **Advance** | One internal step in which the engine observes and progresses a due run. |
 | **Effect ledger** | The record of external writes by kind and subject. An uncertain outcome must be reconciled rather than blindly retried. |
