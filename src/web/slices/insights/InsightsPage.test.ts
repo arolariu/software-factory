@@ -324,7 +324,7 @@ it('keeps long analytics labels and exact tables inside a 320px workspace', asyn
 it('offers to widen scope for an action elsewhere without including it in the scoped totals', async () => {
   const pulse = createShellPulse();
   const action = { runId: 'other', repoId: 'r3', connectionId: 'c3', repoName: 'shop', title: 'Check taxes', workItemKey: '7',
-    state: 'working', pendingItems: [{ kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' }] };
+    state: 'working' as const, pendingItems: [{ kind: 'action' as const, id: 'retry', label: 'Retry', since: '2026-12-01' }] };
   pulse.recordPulse(pulseFixture({ runs: [action, { ...action, repoId: 'r2', connectionId: 'c2', runId: 'hidden', title: 'Unchecked work' }] }));
   const setScope = vi.fn();
   vi.stubGlobal('fetch', async () => Response.json({ ...summary,

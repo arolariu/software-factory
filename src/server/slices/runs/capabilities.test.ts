@@ -409,7 +409,7 @@ it('uses the saved defaults while they are available', async () => {
     reviewer: { model: 'gpt-5-mini' }, merger: { model: 'claude-sonnet-4' },
   });
   state.defaults = {
-    workMode: 'nonsense', plannerModel: 'gemini-2.5-pro', implementerModel: 'gemini-2.5-pro', reviewerModel: 'retired-model',
+    workMode: 'nonsense' as never, plannerModel: 'gemini-2.5-pro', implementerModel: 'gemini-2.5-pro', reviewerModel: 'retired-model',
     mergerModel: 'retired-model',
   };
   expect((await capabilities.options(requester, 'conn', {})).defaults).toEqual({
@@ -687,7 +687,7 @@ it('never calls github.copilotAssignable on a cold probe cache when admitting fa
 
 it('refuses an unknown work mode with CAPABILITY_UNAVAILABLE', async () => {
   const { capabilities } = world();
-  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'copilot_managed' }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'copilot_managed' as never }))).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 });
 
 it('refuses a start when access is lost after the probe', async () => {

@@ -113,7 +113,7 @@
     return STAGE_DISPLAY_NAMES[stage] ?? stage;
   }
 
-  function changeDimension(dimension: keyof InsightsFilter, event: Event) {
+  function changeDimension(dimension: Exclude<keyof InsightsFilter, 'provider'>, event: Event) {
     const selected = (event.currentTarget as HTMLSelectElement).value;
     const next: InsightsFilter = { ...filter };
     if (dimension === 'model' && selected) delete next.provider;

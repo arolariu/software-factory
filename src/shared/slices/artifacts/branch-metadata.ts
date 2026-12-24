@@ -1,6 +1,7 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import CompileType from 'typebox/compile';
 import { Check as CheckSchema, Compile, Meta, type Validator } from 'typebox/schema';
+import { names, nullable, strictObject } from '../../core/schemas.js';
 import {
   PIECE_BLOCKERS,
   PIECE_STATES,
@@ -32,11 +33,6 @@ export {
 
 const utf8Encoder = new TextEncoder();
 const utf8ByteLength = (text: string) => utf8Encoder.encode(text).byteLength;
-
-const strictObject = <P extends Record<string, TSchema>>(properties: P) =>
-  Type.Object(properties, { additionalProperties: false });
-const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null()]);
-const names = <const T extends readonly string[]>(...values: T) => Type.Enum(values);
 
 const isoUtcTimestamp = Type.String({
   format: 'date-time',

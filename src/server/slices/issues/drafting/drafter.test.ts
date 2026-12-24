@@ -705,7 +705,7 @@ it('validates input, picks a connected GitHub.com account when default is unset,
   const fallbackDrafter = createWorkItemDrafter({
     copilotAccounts: () => ({
       items: [
-        { id: 'acc-reauth', accountLabel: 'Expired', host: 'github.com', state: 'reauth_required', entitlement: 'unverified' },
+        { id: 'acc-reauth', accountLabel: 'Expired', host: 'github.com', state: 'needs_auth', entitlement: 'unverified' },
         { id: 'acc-ghe', accountLabel: 'Enterprise', host: 'ghe.example.com', state: 'connected', entitlement: 'verified' },
         { id: 'acc-ok', accountLabel: 'Personal', host: 'github.com', state: 'connected', entitlement: 'verified' },
       ],

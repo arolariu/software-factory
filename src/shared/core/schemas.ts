@@ -24,7 +24,7 @@ export const strictObject = <P extends Record<string, TSchema>>(properties: P) =
 export const nullable = <T extends TSchema>(schema: T) => Type.Union([schema, Type.Null()]);
 
 /** Builds a literal string-union enum schema from a tuple of wire values. */
-export const names = <const T extends readonly string[]>(...values: T) => Type.Enum(values);
+export const names = <const T extends readonly string[]>(...values: T) => Type.Enum<[...T]>(values);
 
 /** Schema for an opaque URL-safe entity identifier (`1..128` characters). */
 export const id = Type.String({ pattern: OPAQUE_ID_PATTERN });

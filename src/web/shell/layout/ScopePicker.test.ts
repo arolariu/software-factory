@@ -20,9 +20,9 @@ afterEach(async () => {
   target.remove();
 });
 
-const github = (id: string, repoId: string, path: string, more: Partial<ConnectionItemDto> = {}): ConnectionItemDto => ({
+const github = (id: string, repoId: string, path: string): ConnectionItemDto => ({
   id, repoId, name: path.split('/')[1] ?? path, provider: 'github', host: 'github.com', repositoryUrl: `https://github.com/${path}`,
-  accountLabel: 'me', state: 'connected', access: 'checked', ...more,
+  accountLabel: 'me', state: 'connected', access: 'checked',
 });
 const catalog = github('a', 'ra', 'contoso/catalog-api');
 const portal = github('b:1', 'rb', 'contoso/web-portal');
