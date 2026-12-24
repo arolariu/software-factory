@@ -2,7 +2,6 @@ import { isDeepStrictEqual } from 'node:util';
 import type { Requester } from '../../../shared/core/types.js';
 import type { LocalPull, LocalRunArchive } from '../../../shared/slices/artifacts/local-records.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import type { LocalGitConnector } from '../repo-connectors/module.js';
 import type { FactoryInstanceStore } from '../settings/module.js';
 import type { AccessIdentity } from './access.js';
 import type { RunTakeoverPort } from './commands/commands.js';
@@ -15,7 +14,7 @@ import { restoreLocalHistory } from './local-checkpoint.js';
 import { documentPaths, reviewPath } from './runtimes/github-managed/documents.js';
 import { hydrateLocalRun } from './snapshot-hydrator.js';
 import type { RunStore } from './store/store.js';
-import type { GitHubPort, RunRecord } from './types.js';
+import type { GitHubPort, LocalGitPort, RunRecord } from './types.js';
 
 function unavailable(): never {
   throw new ApiFailure('TAKEOVER_UNAVAILABLE');
@@ -113,7 +112,7 @@ export async function verifyLocalRecovery(
 }
 
 export function createLocalRecovery(
-  connector: LocalGitConnector, store: RunStore, instance: FactoryInstanceStore, identity: AccessIdentity,
+  connector: LocalGitPort, store: RunStore, instance: FactoryInstanceStore, identity: AccessIdentity,
   engine: Pick<RunEngine, 'refreshRun'>, flush: (runId: string) => Promise<void> | undefined,
 ) {
   function hydrate(owner: Requester, id: string, archive: LocalRunArchive) {
