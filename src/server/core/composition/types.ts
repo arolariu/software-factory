@@ -10,7 +10,7 @@ import type {
   MetadataSyncService,
 } from '../../slices/artifacts/module.js';
 import type { ArtifactRoutesPort } from '../../slices/artifacts/routes.js';
-import type { CatalogInspection } from '../../slices/identity/copilot-catalog.js';
+import type { CatalogInspection } from '../../slices/identity/module.js';
 import type { IdentityPort } from '../../slices/identity/types.js';
 import type { InsightsRoutesPort } from '../../slices/insights/routes.js';
 import type { IssueRoutesPort } from '../../slices/issues/routes.js';

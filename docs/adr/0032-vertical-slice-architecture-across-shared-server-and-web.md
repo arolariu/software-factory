@@ -59,11 +59,15 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
    import from `src/web/slices/**` and MUST NOT import runtime values from
    `src/shared/slices/**`; type-only wire DTO imports (`import type`) from
    `src/shared/slices/**` are permitted for global shell chrome.
-9. `src/web/**` (excluding `*.e2e.test.ts`) MUST NOT import from `src/server/**`.
+9. `src/web/**` and `src/server/**` MUST NOT import from each other, except in
+   `*.e2e.test.ts` files and in server tests. Production code MUST NOT import tests or
+   test helpers.
 10. Every slice MUST have a `fence.json`, and a folder inside a slice MAY have its own.
     - `exports` names the files that other slices may use. Every other file is private.
     - `imports` names the slices of the same tier that this one uses.
     - Slices MUST NOT use each other in a circle, and an entry that nothing uses MUST go.
+    - A slice MUST NOT use the code that assembles the app. That code passes in what the
+      slice needs.
     - On the server, a slice MUST offer only `module.ts` and `types.ts` to other slices.
       They work together through narrow ports, wired by `src/server/core/composition/`.
     - A file with `accessibleTo` is only for the code named there. For the code that
@@ -105,8 +109,8 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
   and invites cross-domain coupling inside shared route and store folders. Rejected.
 - **Separate npm workspace packages per slice.** Enforces boundaries via `package.json`,
   but adds TypeScript project-reference churn, build orchestration overhead and duplicate
-  config for a single-process monolith. Rejected; an in-repo AST/import scanner enforces
-  the same boundaries in milliseconds.
+  config for a single-process monolith. Rejected; a test in this repository enforces the
+  same boundaries in seconds.
 - **Vertical slices under `src/{shared,server,web}/slices/<slice>/` with a thin acyclic `core/` / `shell/`.**
   Co-locates each capability's schemas, SQL, domain rules, HTTP routes and UI while
   preserving one Node process, one SQLite database and one Vite bundle. Chosen.
@@ -116,11 +120,11 @@ For checking the fences, three tools got the same 33 imports that break into the
 
 | Option | Found | Time | Trade-off |
 |---|---:|---:|---|
-| **Our own test, with the parsers already installed.** Chosen | 33 of 33 | 4 s | About 480 lines to look after, including the table check |
+| **Our own test, with the parsers already installed.** Chosen | 33 of 33 | 4 s | About 500 lines to look after, including the table check |
 | [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) | 30 of 33 | 13 s | A new dependency that misses type-only imports in Svelte files |
 | [good-fences-rs](https://github.com/Adjective-Object/good-fences-rs-core) | 0 of 33 | 0.6 s | Skips Svelte files and imports that end in `.js`, without a warning |
 
-The files keep the good-fences format, so switching later stays possible.
+Apart from `tables`, the files keep the good-fences format, so switching later stays possible.
 
 ## Consequences
 
@@ -145,7 +149,7 @@ The files keep the good-fences format, so switching later stays possible.
   redirects. The queue helpers that the work pages share live in
   [`src/web/shell/queue/`](../../src/web/shell/queue/) and follow point 8. The Copilot usage
   reader is in [`src/server/core/copilot/`](../../src/server/core/copilot/). The development
-  trials are gone, so point 10 has no trial exception.
+  trials are gone.
 - 2026-12-23: Each type has one definition and one home. This adds to points 13 and 15.
 
   | Kind | Home |

@@ -86,7 +86,7 @@ src/web/slices/jobs/JobsPage.svelte uses runs/model, which the runs slice keeps 
 Use one of its public files, or add "model" to src/web/slices/runs/fence.json.
 ```
 
-## Six moves that remove every cycle
+## Seven moves that remove every cycle
 
 I checked these against the imports of 24 December. Two more cycles arrived with
 [#180](https://github.com/arolariu/software-factory/pull/180) that day, one in shared code and
@@ -99,7 +99,8 @@ needs of the artifact records. With that, no slice cycle is left in any tier.
 | `TriageStepperBar.svelte` | Portal `overview` | Portal `runs` |
 | The time windows, such as "Last 7 days" | Shared `insights` | Shared `core` |
 | The limit of ten attachments | Shared `artifacts` | Shared `core` |
-| The two work modes | Shared `runs` | Shared `core` |
+| The schema for withheld repositories | Shared `repositories` | Shared `runs` |
+| What repositories need from the artifact records, written as a small interface | The metadata store's own type, in server `artifacts` | Server `repositories` |
 | What runs need from Classic Git, written as a small interface | The connector's own type, in server `repo-connectors` | Server `runs`, which `repo-connectors` then implements |
 | `desktop-sidecar.ts`, the desktop app's entry point | Server `settings` | Server `core/composition` |
 
@@ -198,7 +199,7 @@ Three pull requests, in this order:
 
 1. **Container inputs and the inventory.** The smallest, and it ends most of the
    conflicts between branches.
-2. **The six moves, fences and tables.**
+2. **The seven moves, fences and tables.**
 3. **The linter.**
 
 [ADR 0032](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)

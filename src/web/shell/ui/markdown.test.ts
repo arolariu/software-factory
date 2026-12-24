@@ -11,6 +11,10 @@ it('keeps provider HTML to the portal allowlist', () => {
   )).toBe('<p title="t">Provider <a href="https://example.com" target="_blank" rel="noopener noreferrer" data-external="true">link</a></p>');
 });
 
+it('shows nothing for a frameset', () => {
+  expect(sanitizeHtml('<frameset></frameset>')).toBe('');
+});
+
 it('keeps code inert and adds only trusted callout and checklist chrome after sanitization', () => {
   const code = '</script><img src=x onerror=alert(1)>\nsecond';
   const [block, prose] = splitMarkdownSegments('```html\n' + code +
