@@ -19,6 +19,7 @@ http = "=1.6.0"
 http-body-util = "=0.1.5"
 hyper = { version = "=1.13.0", features = ["client", "server", "http1"] }
 hyper-util = { version = "=0.1.21", features = ["client-legacy", "http1", "tokio"] }
+keepawake = "=0.6.1"
 keyring = { version = "=4.2.0", default-features = false }
 libc = "=0.2.183"
 log = "=0.4.35"
@@ -28,6 +29,7 @@ sha2 = "=0.11.3"
 rfd = { version = "=0.18.0", default-features = false }
 tauri = { version = "=2.13.1", default-features = false, features = ["wry", "compression", "common-controls-v6", "x11", "dbus", "tray-icon", "linux-ksni"] }
 tauri-build = "=2.8.1"
+tauri-plugin-autostart = "=2.7.0"
 tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-log = "=2.10.2"
 tauri-plugin-notification = "=2.8.1"

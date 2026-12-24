@@ -33,7 +33,7 @@ use crate::{
     adapter::{DesktopAdapter, DesktopOrigin},
     choices, chosen, enter_portal, follow_app, follow_focus, follow_server,
     issue::{StartupFailure, StartupIssue},
-    notify::{Notice, tests::ended},
+    notify::{Notice, Notifier, tests::ended},
     page::PageEvents,
     proxy::tests::{FakeNative, fake_server, send, temp_dir},
     question,
@@ -619,7 +619,7 @@ fn the_window_opens_even_if_the_data_folder_cannot_and_says_so() {
     std::fs::remove_dir(&data).unwrap();
     std::fs::write(&data, "").unwrap();
     let start = app.state::<Arc<StartScreen>>();
-    crate::start(app.handle()).unwrap();
+    crate::start(app.handle(), false).unwrap();
     assert_eq!(start.page_finished(), says(StartupIssue::DataDirectory));
     // The file is still in the way.
     try_again(app.handle());
@@ -636,7 +636,7 @@ fn the_settings_open_without_the_data_folder_and_work_once_it_does() {
     // A file is where the folder should be.
     std::fs::remove_dir(&data).unwrap();
     std::fs::write(&data, "").unwrap();
-    crate::start(app.handle()).unwrap();
+    crate::start(app.handle(), false).unwrap();
     let settings = app.state::<Arc<SettingsStore>>();
     let change = || settings.change(|settings| settings.keep_awake = false);
     assert!(settings.problem().is_some());
@@ -656,7 +656,7 @@ fn the_very_first_start_has_no_problem_with_the_settings() {
     // The log would stay open in a folder that this test removes.
     log::set_max_level(log::LevelFilter::Info);
     std::fs::remove_dir(&data).unwrap();
-    crate::start(app.handle()).unwrap();
+    crate::start(app.handle(), false).unwrap();
     assert_eq!(app.state::<Arc<SettingsStore>>().problem(), None);
     app.state::<Arc<DesktopAdapter>>().stop();
     app.state::<Arc<ServerKeeper>>().stop();
@@ -682,10 +682,12 @@ fn settings_that_could_not_be_read_get_another_chance() {
 
         match chance {
             "a ready server" => {
-                follow_server(app.handle().clone(), |_, _| {})(ServerEvent::Ready {
-                    port: 43123,
-                    channel: channel(),
-                })
+                follow_server(app.handle().clone(), Notifier::new(false), |_, _| {})(
+                    ServerEvent::Ready {
+                        port: 43123,
+                        channel: channel(),
+                    },
+                )
             }
             "a retry with a server" => {
                 adapter.attach(43123, channel());
@@ -729,7 +731,7 @@ fn a_restart_changes_the_server_and_not_the_window() {
     let start = app.state::<Arc<StartScreen>>();
     let first = adapter.binding().unwrap();
 
-    let report = follow_server(app.handle().clone(), |_, _| {});
+    let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
     let ready = || {
         let (port, _) = block_on(fake_server(|_| StatusCode::OK));
         ServerEvent::Ready {
@@ -806,7 +808,7 @@ fn trying_again_starts_the_server_or_only_opens_the_portal() {
             Ok(Box::new(Running))
         }),
         RestartPolicy::default(),
-        follow_server(app.handle().clone(), |_, _| {}),
+        follow_server(app.handle().clone(), Notifier::new(false), |_, _| {}),
     )
     .unwrap();
     app.manage(Arc::new(server));
@@ -837,7 +839,7 @@ fn trying_again_starts_the_server_or_only_opens_the_portal() {
 fn the_tray_goes_by_what_the_server_does_and_says() {
     let (app, data) = started_app("tray");
     let board = app.state::<Arc<StatusBoard>>();
-    let report = follow_server(app.handle().clone(), |_, _| {});
+    let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
     let heading = || board.view().heading;
     assert_eq!(heading(), "Starting");
     report(ServerEvent::Ready {
@@ -869,10 +871,14 @@ fn the_tray_goes_by_what_the_server_does_and_says() {
 fn the_owner_hears_only_what_the_window_does_not_show() {
     let (app, data) = started_app("notices");
     let (shown, notices) = mpsc::channel();
-    let report = follow_server(app.handle().clone(), move |_, notice: &Notice| {
-        let href = notice.href.as_ref().unwrap();
-        shown.send(href.as_str().to_owned()).unwrap();
-    });
+    let report = follow_server(
+        app.handle().clone(),
+        Notifier::new(false),
+        move |_, notice: &Notice| {
+            let href = notice.href.as_ref().unwrap();
+            shown.send(href.as_str().to_owned()).unwrap();
+        },
+    );
     let failed = || ServerEvent::Message(PipeMessage::Ended(ended("run:a", Outcome::Failed)));
     // It can come before the first status.
     report(failed());
@@ -907,7 +913,7 @@ fn the_owner_hears_only_what_the_window_does_not_show() {
 fn an_app_that_gives_up_early_says_so_on_the_start_screen() {
     let (app, data) = started_app("gave-up");
     let start = app.state::<Arc<StartScreen>>();
-    let report = follow_server(app.handle().clone(), |_, _| {});
+    let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
     let problem = says(StartupIssue::RuntimeExited);
     // A question would panic here, because this app has no dialogs.
     report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
@@ -927,7 +933,7 @@ fn an_app_that_gives_up_early_says_so_on_the_start_screen() {
     let (app, data) = mock_app("gave-up-later");
     let start = app.state::<Arc<StartScreen>>();
     start.portal_started();
-    follow_server(app.handle().clone(), |_, _| {})(ServerEvent::GaveUp(
+    follow_server(app.handle().clone(), Notifier::new(false), |_, _| {})(ServerEvent::GaveUp(
         StartupIssue::RuntimeExited,
     ));
     window::open(app.handle()).unwrap();
@@ -990,6 +996,18 @@ fn main_window(app: &AppHandle<MockRuntime>) -> WebviewWindow<MockRuntime> {
     app.get_webview_window(MAIN).unwrap()
 }
 
+/// Without a tray, the taskbar has to show that the app runs. The mock app has none.
+#[test]
+fn at_sign_in_the_app_opens_its_window_only_if_there_is_no_tray() {
+    let (app, data) = mock_app("at-sign-in");
+    // The log would stay open in a folder that this test removes.
+    log::set_max_level(log::LevelFilter::Info);
+    assert!(crate::start(app.handle(), true).unwrap().is_some());
+    assert_eq!(app.webview_windows().len(), 1);
+    app.state::<Arc<DesktopAdapter>>().stop();
+    app.state::<Arc<ServerKeeper>>().stop();
+    std::fs::remove_dir_all(data).unwrap();
+}
 #[test]
 fn closing_the_window_keeps_it_and_the_app() {
     let (app, data) = started_app("closed");
@@ -1032,9 +1050,13 @@ fn the_app_runs_without_a_window_until_it_quits() {
 fn an_owner_who_sees_no_window_gets_a_notice_when_the_app_gives_up() {
     let (app, data) = mock_app("gave-up-unseen");
     let (shown, notices) = mpsc::channel();
-    let report = follow_server(app.handle().clone(), move |_, notice: &Notice| {
-        shown.send(notice.title.clone()).unwrap();
-    });
+    let report = follow_server(
+        app.handle().clone(),
+        Notifier::new(false),
+        move |_, notice: &Notice| {
+            shown.send(notice.title.clone()).unwrap();
+        },
+    );
     for stopped in [ServerEvent::Failed, ServerEvent::GaveUp] {
         report(stopped(StartupIssue::RuntimeExited));
         let title = notices.recv_timeout(Duration::from_secs(30)).unwrap();
@@ -1050,7 +1072,7 @@ fn an_owner_who_sees_no_window_gets_a_notice_when_the_app_gives_up() {
 fn an_app_that_exits_opens_nothing_any_more() {
     let (app, data) = mock_app("exiting");
     app.state::<Arc<DesktopAdapter>>().stop();
-    let report = follow_server(app.handle().clone(), |_, _| {});
+    let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
     // The question would panic here, because this app has no dialogs.
     report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
     window::open(app.handle()).unwrap();

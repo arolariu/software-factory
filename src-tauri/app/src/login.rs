@@ -1,0 +1,109 @@
+//! Starting together with the computer. Off until the owner turns it on.
+
+use std::{error::Error, sync::Arc, thread};
+
+use tauri::{AppHandle, Manager as _, Runtime, plugin::TauriPlugin};
+use tauri_plugin_autostart::ManagerExt as _;
+
+use crate::settings::SettingsStore;
+
+/// The system starts the app with this argument when the owner signs in to the computer. Nobody is
+/// waiting for a window then.
+const AT_SIGN_IN: &str = "--at-sign-in";
+
+pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
+    tauri_plugin_autostart::Builder::new()
+        .arg(AT_SIGN_IN)
+        .build()
+}
+
+pub fn is_at_sign_in(arguments: impl IntoIterator<Item = String>) -> bool {
+    arguments.into_iter().any(|argument| argument == AT_SIGN_IN)
+}
+
+#[derive(Debug, PartialEq)]
+enum Registration {
+    Enable,
+    Disable,
+    Leave,
+}
+
+/// Registers again at each start, because the app may have moved. An AppImage is just a file.
+fn registration(wanted: bool, registered: bool) -> Registration {
+    match (wanted, registered) {
+        (true, _) => Registration::Enable,
+        (false, true) => Registration::Disable,
+        (false, false) => Registration::Leave,
+    }
+}
+
+/// Lets the system start the app at sign-in, or no longer.
+pub fn apply<R: Runtime>(app: &AppHandle<R>, wanted: bool) -> Result<(), Box<dyn Error>> {
+    let system = app.autolaunch();
+    match registration(wanted, system.is_enabled()?) {
+        Registration::Enable => system.enable()?,
+        Registration::Disable => system.disable()?,
+        Registration::Leave => {}
+    }
+    Ok(())
+}
+
+/// Brings the system in line with the owner's choice, in the background.
+pub fn renew<R: Runtime>(app: &AppHandle<R>) {
+    let app = app.clone();
+    thread::spawn(move || {
+        let Some(wanted) = choice(app.try_state::<Arc<SettingsStore>>().as_deref()) else {
+            return;
+        };
+        if let Err(error) = apply(&app, wanted) {
+            log::warn!("The app can't change whether it starts at sign-in: {error}.");
+        }
+    });
+}
+
+/// What the owner chose. None if the file couldn't be read: "off" is only the default then.
+fn choice(settings: Option<&Arc<SettingsStore>>) -> Option<bool> {
+    let settings = settings?;
+    // In this order. The server's thread may read the file in between, and the other order could pair
+    // the default with "no problem".
+    let problem = settings.problem();
+    let wanted = settings.get().start_at_login;
+    problem.is_none().then_some(wanted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proxy::tests::temp_dir;
+
+    #[test]
+    fn registers_again_at_every_start_because_the_app_may_have_moved() {
+        assert_eq!(registration(true, true), Registration::Enable);
+        assert_eq!(registration(true, false), Registration::Enable);
+        assert_eq!(registration(false, true), Registration::Disable);
+        assert_eq!(registration(false, false), Registration::Leave);
+    }
+
+    #[test]
+    fn knows_who_started_it() {
+        let arguments = |arguments: &[&str]| arguments.iter().map(|it| (*it).to_owned()).collect();
+        let is_quiet = |list: Vec<String>| is_at_sign_in(list);
+        assert!(is_quiet(arguments(&["app.exe", "--at-sign-in"])));
+        assert!(!is_quiet(arguments(&["app.exe"])));
+        assert!(!is_quiet(arguments(&["app.exe", "--at-sign-in-page"])));
+    }
+
+    #[test]
+    fn settings_that_cannot_be_read_are_not_a_choice() {
+        let data = temp_dir("login");
+        let file = data.join("desktop-settings.json");
+        let read = || choice(Some(&Arc::new(SettingsStore::open(&data))));
+        assert_eq!(choice(None), None);
+        assert_eq!(read(), Some(false));
+        std::fs::write(&file, r#"{"v":1,"startAtLogin":true}"#).unwrap();
+        assert_eq!(read(), Some(true));
+        std::fs::write(&file, "not a file of ours").unwrap();
+        assert_eq!(read(), None);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+}

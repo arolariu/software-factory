@@ -11,7 +11,7 @@ use tauri::{
 };
 
 use crate::{
-    badge, quit,
+    awake, badge, quit,
     status::{StatusBoard, TrayItem, TrayView},
     window::{self, MAIN},
 };
@@ -81,6 +81,7 @@ pub fn tell<R: Runtime>(app: &AppHandle<R>, change: impl FnOnce(&StatusBoard)) {
     change(&board);
     let handle = app.clone();
     let _ = app.run_on_main_thread(move || {
+        awake::follow(&handle);
         let Some(view) = board.news() else {
             return;
         };

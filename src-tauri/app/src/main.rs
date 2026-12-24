@@ -9,10 +9,12 @@ compile_error!(
 );
 
 pub mod adapter;
+mod awake;
 mod badge;
 mod external;
 mod issue;
 mod logging;
+mod login;
 mod native;
 mod notify;
 #[cfg(windows)]
@@ -90,11 +92,16 @@ fn finish_startup(
 
 fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
     let launched = Instant::now();
+    let at_sign_in = login::is_at_sign_in(std::env::args());
     let builder = tauri::Builder::default()
         // Keep this first: a second copy has to end before it touches anything.
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            quit::launched_again(app);
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+            // Nobody asked for a window at sign-in.
+            if !login::is_at_sign_in(arguments) {
+                quit::launched_again(app);
+            }
         }))
+        .plugin(login::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
@@ -118,7 +125,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
             start_screen::quit
         ]))
         .setup(move |app| {
-            set_up(app.handle(), launched);
+            set_up(app.handle(), launched, at_sign_in);
             Ok(())
         });
     #[cfg(not(windows))]
@@ -141,24 +148,34 @@ fn context<R: Runtime>() -> Context<R> {
     tauri::generate_context!()
 }
 
-fn set_up(app: &AppHandle, launched: Instant) {
+fn set_up(app: &AppHandle, launched: Instant, at_sign_in: bool) {
     #[cfg(not(windows))]
     notify::follow_clicks(app);
-    match start(app) {
-        Ok(opened) => log::info!(
+    if at_sign_in {
+        tray::create(app);
+    }
+    match start(app, at_sign_in) {
+        Ok(Some(opened)) => log::info!(
             "The window opened {:.1?} after the app started.",
             opened - launched
         ),
+        Ok(None) => log::info!("The app started in the tray."),
         Err(error) => fail_without_window(app, &error),
     }
     app.state::<Arc<StartScreen>>().set_up();
-    // After the window, which the owner is waiting for.
-    tray::create(app);
+    if !at_sign_in {
+        // After the window, which the owner is waiting for.
+        tray::create(app);
+    }
+    login::renew(app);
 }
 
 /// Opens the window and starts the server. Only what the window needs comes before it. If that fails,
 /// the window opens all the same, and says so. Returns the time when it was open.
-fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Instant> {
+///
+/// At sign-in nobody is waiting for the window, so the tray is enough. Without one, the window starts
+/// out minimized.
+fn start<R: Runtime>(app: &AppHandle<R>, at_sign_in: bool) -> tauri::Result<Option<Instant>> {
     let had_portal = app.state::<Arc<DesktopAdapter>>().binding().is_ok();
     let portal = open_portal(app);
     // After the data folder. Without one, nobody can tell whether there are settings.
@@ -167,16 +184,23 @@ fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Instant> {
         // If there's a window already, it was made without the portal's address.
         window::close_to_reopen(app)?;
     }
-    window::open(app)?;
-    let opened = Instant::now();
+    let opened = if at_sign_in && tray::is_available(app) {
+        None
+    } else {
+        window::open(app)?;
+        Some(Instant::now())
+    };
+    if at_sign_in && let Some(window) = app.get_webview_window(window::MAIN) {
+        let _ = window.minimize();
+    }
     logging::open_log(app);
     let settings = app.try_state::<Arc<SettingsStore>>();
     if let Some(problem) = settings.and_then(|settings| settings.problem()) {
         log::warn!("The defaults apply for now, because the settings file {problem}.");
     }
-    if let Err(issue) = portal.and_then(|()| start_server(app)) {
-        start_screen::show(app, Some(issue));
+    if let Err(issue) = portal.and_then(|()| start_server(app, at_sign_in)) {
         set_phase(app, Phase::Stopped);
+        say_it_stopped(app, issue, &notify::show_notice);
     }
     Ok(opened)
 }
@@ -203,7 +227,7 @@ fn open_portal<R: Runtime>(app: &AppHandle<R>) -> Result<(), StartupIssue> {
         .map_err(|error| StartupIssue::from_error(&error))
 }
 
-fn start_server<R: Runtime>(app: &AppHandle<R>) -> Result<(), StartupIssue> {
+fn start_server<R: Runtime>(app: &AppHandle<R>, at_sign_in: bool) -> Result<(), StartupIssue> {
     let spawn = || -> Result<_, Box<dyn Error>> {
         let stage = app.path().resource_dir()?.join("runtime");
         let data = app.path().app_local_data_dir()?;
@@ -211,7 +235,7 @@ fn start_server<R: Runtime>(app: &AppHandle<R>) -> Result<(), StartupIssue> {
         Ok(ServerKeeper::spawn(
             server::packaged_server(stage, data, client_id),
             RestartPolicy::default(),
-            follow_server(app.clone(), notify::show_notice),
+            follow_server(app.clone(), Notifier::new(at_sign_in), notify::show_notice),
         )?)
     };
     let server = spawn().map_err(|error| StartupIssue::from_error(error.as_ref()))?;
@@ -236,7 +260,7 @@ fn try_again<R: Runtime>(app: &AppHandle<R>) {
         server.retry();
     } else {
         let turn = start_screen.turn();
-        let started = start(app);
+        let started = start(app, false);
         drop(turn);
         if let Err(error) = started {
             fail_without_window(app, &error);
@@ -256,10 +280,11 @@ fn set_phase<R: Runtime>(app: &AppHandle<R>, phase: Phase) {
 /// The tests bring their own `show_notice`, so that nothing shows up on this desktop.
 fn follow_server<R: Runtime>(
     app: AppHandle<R>,
+    notifier: Notifier,
     show_notice: impl Fn(&AppHandle<R>, &Notice) + Send + Sync + 'static,
 ) -> impl Fn(ServerEvent) + Send + 'static {
     let show_notice = Arc::new(show_notice);
-    let notifier = Mutex::new(Notifier::new(false));
+    let notifier = Mutex::new(notifier);
     let show_news = Arc::clone(&show_notice);
     let notify = move |app: &AppHandle<R>, message: &PipeMessage| {
         let settings = app.try_state::<Arc<SettingsStore>>();
