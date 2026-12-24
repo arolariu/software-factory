@@ -383,6 +383,7 @@ fn debug_output_shows_types_and_counts() {
     );
     assert_eq!(format!("{:?}", portal_path("/runs/3f")), "PortalPath(..)");
 }
+
 #[test]
 fn has_the_same_numbers_as_typescript() {
     assert_eq!(VERSION, number_in_typescript("DESKTOP_MESSAGE_VERSION"));

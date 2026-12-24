@@ -19,7 +19,7 @@ use factory_desktop_protocol::PipeMessage;
 use factory_desktop_vault_key::VaultKey;
 use zeroize::Zeroizing;
 
-pub use output::describe;
+pub use output::{LogLimit, describe};
 
 use output::read_messages;
 use platform::{InstanceLock, OwnedChild, RuntimePaths};
@@ -272,7 +272,7 @@ fn wait_for_status<R: BufRead + Send + 'static>(
 ) -> io::Result<(PipeMessage, R)> {
     wait_for_frame(output, limit, |pipe| read_first_status(pipe)).map_err(|error| {
         match error.kind() {
-            io::ErrorKind::TimedOut => no_status_error("nothing came"),
+            io::ErrorKind::TimedOut => no_status_error("no whole line came"),
             _ => error,
         }
     })

@@ -94,9 +94,10 @@ Closing that question tries again, so text you haven't saved stays on the page.
 
 The logs are in `telemetry` in the data folder: `desktop.log` from the app and
 [`otel.ndjson`](telemetry.md) from its server. The app's log says how long the window
-and the server took to appear, when and why the server stopped, and when a run or job
-ended. It never holds titles, or paths and addresses from your work. The app keeps three
-older files, and starts a new one at 2 MB. If it can't write a log, it runs without one.
+and the server took to appear, when and why the server stopped and, up to a limit, when a
+run or job ended. It never holds titles, or paths and addresses from your work. The app
+keeps three older files, and starts a new one at 2 MB. If it can't write a log, it runs
+without one.
 
 | Native host | Target for the package and smoke scripts | Package | Vault key |
 |---|---|---|---|

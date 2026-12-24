@@ -70,23 +70,32 @@ pub(crate) fn read_line(mut output: impl BufRead) -> io::Result<Option<Read<Pipe
     }))
 }
 
+/// Counts something that a broken server can repeat forever, so that it doesn't fill the log.
+#[derive(Default)]
+pub struct LogLimit(u64);
+
+impl LogLimit {
+    /// Counts one more, and returns the count if this one goes in the log. The first ten do, and after
+    /// them only the 100th, the 1,000th and so on.
+    pub fn count(&mut self) -> Option<u64> {
+        self.0 += 1;
+        let is_due = self.0 <= 10 || self.0 == 10_u64.pow(self.0.ilog10());
+        is_due.then_some(self.0)
+    }
+}
+
 /// What the app skipped since the server started. Something's wrong with the server then, and that may
 /// go on forever, so the log gets only part of it.
 #[derive(Default)]
 struct Skipped {
-    lines: u64,
+    lines: LogLimit,
     types: HashSet<String>,
 }
 
 impl Skipped {
-    /// Logs the first ten lines, and after them only the 100th, the 1,000th and so on.
     fn line(&mut self, reason: &str) {
-        self.lines += 1;
-        if self.lines <= 10 || self.lines == 10_u64.pow(self.lines.ilog10()) {
-            log::warn!(
-                "The app skipped a line from the server: {reason} ({} so far).",
-                self.lines
-            );
+        if let Some(count) = self.lines.count() {
+            log::warn!("The app skipped a line from the server: {reason} ({count} so far).");
         }
     }
 

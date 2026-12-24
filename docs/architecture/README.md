@@ -692,7 +692,8 @@ reads. The app never answers there. It stops the server by closing the server's 
    server doesn't belong to this app. Any later line that the app can't read is skipped, and
    its log says why without quoting it.
 6. [`server.rs`](../../src-tauri/app/src/server.rs) hands on the messages in order, and only
-   those of the server that runs now. Nothing in the app shows them yet.
+   those of the server that runs now. While the app is busy, only the newest status and the
+   last 100 endings wait. Nothing in the app shows them yet.
 
 Nothing else may write to that output. The server's log goes to a file. The app must keep
 reading: on Windows a full pipe stops the whole server until there's room again. So the

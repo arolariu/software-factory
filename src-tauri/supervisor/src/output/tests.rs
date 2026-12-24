@@ -60,13 +60,25 @@ fn a_pipe_that_ends_before_the_first_status_has_no_wrong_line() {
 }
 
 #[test]
-fn a_server_that_stays_silent_after_ready_is_not_this_apps() {
-    let (output, _open) = io::pipe().unwrap();
-    let error = wait_for_status(BufReader::new(output), Duration::from_millis(1))
-        .err()
-        .unwrap();
-    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-    assert!(error.to_string().contains("Invalid desktop readiness"));
+fn a_server_that_sends_no_whole_line_after_ready_is_not_this_apps() {
+    let half = &STATUS[..STATUS.len() / 2];
+    let endless = "x".repeat(2 * MAX_LINE_BYTES);
+    for sent in ["", half, &endless] {
+        // Nothing comes after it, but the pipe stays open.
+        let (silence, _open) = io::pipe().unwrap();
+        let output = BufReader::new(io::Cursor::new(sent.to_owned()).chain(silence));
+        let lines = logged_by(|| {
+            let error = wait_for_status(output, Duration::from_millis(1))
+                .err()
+                .unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert!(error.to_string().contains("Invalid desktop readiness"));
+        });
+        assert_eq!(
+            lines,
+            ["WARN The server has to begin with a status, but it didn't: no whole line came."]
+        );
+    }
 }
 
 /// Every message in this output.

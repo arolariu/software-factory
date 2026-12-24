@@ -71,6 +71,28 @@ impl Scripted {
         (keeper, Events(events))
     }
 
+    /// Keeps the server for an app that's busy with each message until it may go on, or until nobody
+    /// is left to tell it. Returns the messages after the first one, which it's busy with already.
+    fn keep_for_a_busy_app(&self) -> (ServerKeeper, mpsc::Receiver<PipeMessage>, mpsc::Sender<()>) {
+        let (send, messages) = mpsc::channel();
+        let (go_on, goes_on) = mpsc::channel();
+        let server = self.clone();
+        let keeper = ServerKeeper::spawn(
+            Box::new(move |signals| server.start(signals)),
+            quick(),
+            move |event| {
+                if let ServerEvent::Message(message) = event {
+                    let _ = send.send(message);
+                    let _ = goes_on.recv_timeout(Duration::from_secs(30));
+                }
+            },
+        )
+        .unwrap();
+        let first = messages.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert_eq!(first, status(1));
+        (keeper, messages, go_on)
+    }
+
     fn start(&self, signals: ServerSignals) -> io::Result<Box<dyn RunningServer>> {
         let mut step = {
             let mut script = self.script();
@@ -161,7 +183,7 @@ impl RunningServer for ScriptedServer {
 
     fn stop(&mut self) -> io::Result<ExitStatus> {
         // Nobody listens to it any more.
-        self.script.say(self.port.into(), ended());
+        self.script.say(self.port.into(), ended(99));
         self.script.script().last_was_stopped = true;
         Ok(exit_code(3))
     }
@@ -184,9 +206,9 @@ fn status(local_sessions: usize) -> PipeMessage {
     })
 }
 
-fn ended() -> PipeMessage {
+fn ended(run: usize) -> PipeMessage {
     PipeMessage::Ended(Ended {
-        id: "run:9c".into(),
+        id: format!("run:{run}"),
         kind: ItemKind::Run,
         outcome: Outcome::Failed,
         label: "Secret label".into(),
@@ -194,6 +216,14 @@ fn ended() -> PipeMessage {
         place: "acme/web-portal #198".into(),
         href: "/runs/9c".to_owned().try_into().unwrap(),
     })
+}
+
+/// Tells messages apart, which `{:?}` doesn't.
+fn name(message: &PipeMessage) -> String {
+    match message {
+        PipeMessage::Status(status) => format!("status {}", status.local_sessions),
+        PipeMessage::Ended(ended) => format!("ended {}", ended.id),
+    }
 }
 
 fn exit_code(code: u8) -> ExitStatus {
@@ -388,10 +418,10 @@ fn the_last_messages_before_a_crash_still_count() {
     let (_keeper, events) = server.keep(quick());
     assert_eq!(events.next(), "Ready");
     assert_eq!(events.next_message(), status(1));
-    server.say(1, ended());
+    server.say(1, ended(6));
     server.say(1, status(7));
     server.crash();
-    assert_eq!(events.next_message(), ended());
+    assert_eq!(events.next_message(), ended(6));
     assert_eq!(events.next_message(), status(7));
     assert_eq!(events.take(2), ["Restarting", "Ready"]);
 }
@@ -413,29 +443,48 @@ fn what_an_older_server_says_does_not_count() {
 #[test]
 fn a_busy_app_does_not_hold_up_the_server() {
     let server = Scripted::new([Runs]);
-    let (send, messages) = mpsc::channel();
-    let (go_on, goes_on) = mpsc::channel::<()>();
-    let running = server.clone();
-    let _keeper = ServerKeeper::spawn(
-        Box::new(move |signals| running.start(signals)),
-        quick(),
-        move |event| {
-            if let ServerEvent::Message(message) = event {
-                let _ = send.send(message);
-                let _ = goes_on.recv_timeout(Duration::from_secs(30));
-            }
-        },
-    )
-    .unwrap();
-    let next = || messages.recv_timeout(Duration::from_secs(30)).unwrap();
-    assert_eq!(next(), status(1));
-    // The app is still at it.
+    let (_keeper, messages, go_on) = server.keep_for_a_busy_app();
     let before = Instant::now();
     server.say(1, status(7));
-    server.say(1, ended());
+    server.say(1, ended(8));
     assert!(before.elapsed() < Duration::from_secs(15));
     drop(go_on);
-    assert_eq!([next(), next()], [status(7), ended()]);
+    let next = || messages.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert_eq!([next(), next()], [status(7), ended(8)]);
+}
+
+#[test]
+fn a_busy_app_gets_only_the_newest_status_and_the_last_endings() {
+    let server = Scripted::new([Runs]);
+    let (_keeper, messages, go_on) = server.keep_for_a_busy_app();
+    for round in 1..=1_000 {
+        server.say(1, status(round));
+        server.say(1, ended(round));
+    }
+    drop(go_on);
+    let next = || messages.recv_timeout(Duration::from_secs(30)).unwrap();
+    let got: Vec<_> = (0..101).map(|_| name(&next())).collect();
+    let mut expected: Vec<_> = (901..=1_000).map(|run| name(&ended(run))).collect();
+    // It was said just before the last ending.
+    expected.insert(99, "status 1000".into());
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn an_app_that_exits_gets_no_more_messages() {
+    let server = Scripted::new([Runs]);
+    let (keeper, messages, go_on) = server.keep_for_a_busy_app();
+    for run in 1..=50 {
+        server.say(1, ended(run));
+    }
+    let next = || messages.recv_timeout(Duration::from_secs(30));
+    // The app exits while it's busy with the first of them.
+    go_on.send(()).unwrap();
+    assert_eq!(next(), Ok(ended(1)));
+    keeper.stop_within(Duration::from_millis(1));
+    drop(go_on);
+    assert_eq!(next(), Err(mpsc::RecvTimeoutError::Disconnected));
+    assert!(server.last_was_stopped());
 }
 
 #[test]
@@ -564,7 +613,7 @@ fn the_log_says_why_a_server_stopped_but_nothing_private() {
     ]);
     let (keeper, events) = server.keep(quick());
     assert_eq!(events.take(2), ["Ready", "Message"]);
-    server.say(1, ended());
+    server.say(1, ended(9));
     server.crash();
     assert_eq!(events.take(5).last(), Some(&"GaveUp"));
     keeper.stop();
@@ -586,6 +635,25 @@ fn the_log_says_why_a_server_stopped_but_nothing_private() {
     for absent in ["acme", "Secret", "/runs", "channel", "waiting"] {
         assert!(!holds(&[absent]), "{absent}: {lines:#?}");
     }
+}
+
+#[test]
+fn a_server_that_repeats_an_ending_does_not_fill_the_log() {
+    Recorder::start();
+    let server = Scripted::new([Runs]);
+    let (keeper, events) = server.keep(quick());
+    assert_eq!(events.take(2), ["Ready", "Message"]);
+    for _ in 0..1_000 {
+        server.say(1, ended(9));
+        // The log comes before the app.
+        assert_eq!(events.next(), "Message");
+    }
+    keeper.stop();
+    let lines = Recorder::lines_of(&server);
+    let endings: Vec<_> = lines.iter().filter(|line| line.contains("ended")).collect();
+    // The first ten, the 100th and the 1,000th.
+    assert_eq!(endings.len(), 12);
+    assert!(endings[11].contains("1000"), "{}", endings[11]);
 }
 
 #[test]

@@ -2,6 +2,7 @@
 //! keeps stopping.
 
 use std::{
+    collections::VecDeque,
     io, mem,
     panic::{AssertUnwindSafe, catch_unwind},
     path::PathBuf,
@@ -12,7 +13,7 @@ use std::{
 };
 
 use factory_desktop_protocol::PipeMessage;
-use factory_desktop_supervisor::{EndedBeforeReady, Sidecar, describe};
+use factory_desktop_supervisor::{EndedBeforeReady, LogLimit, Sidecar, describe};
 use zeroize::Zeroizing;
 
 use crate::issue::StartupIssue;
@@ -21,6 +22,9 @@ use crate::issue::StartupIssue;
 /// longer. Windows ends a server that's left. Linux sends it a signal, and on macOS it only sees its
 /// input close. One that hangs can miss both, outlive the app and keep the data folder locked.
 const STOP_LIMIT: Duration = Duration::from_secs(10);
+
+/// How many endings wait while the app is busy. The server keeps as many for an app that's behind.
+const ENDINGS_MAX: usize = 100;
 
 /// How often to start a server that keeps stopping, and how long to wait each time.
 pub struct RestartPolicy {
@@ -60,7 +64,8 @@ pub enum ServerEvent {
         port: u16,
         channel: Zeroizing<String>,
     },
-    /// The server that's ready said something. It begins with a status.
+    /// The server that's ready said something. If the app was busy, it gets only the newest status and
+    /// the last endings.
     Message(PipeMessage),
     /// The first start failed. The next one waits for [`ServerKeeper::retry`].
     Failed(StartupIssue),
@@ -125,7 +130,7 @@ pub struct ServerKeeper {
 
 impl ServerKeeper {
     /// Starts the server. `report` runs on the server's thread, so it must never wait for the owner
-    /// or the window. Meanwhile messages pile up, and a server that stops isn't started again.
+    /// or the window. Meanwhile older messages get lost, and a server that stops isn't started again.
     pub fn spawn(
         start: StartServer,
         policy: RestartPolicy,
@@ -200,9 +205,29 @@ struct Inbox(Mutex<Told>);
 
 #[derive(Default)]
 struct Told {
-    messages: Vec<PipeMessage>,
+    messages: VecDeque<PipeMessage>,
     /// The server ended by itself. Its messages come before that.
     has_exited: bool,
+}
+
+impl Told {
+    /// Adds a message. If too many of its kind wait already, the oldest of them goes. Only the newest
+    /// status counts, and a server that floods must not fill the memory.
+    fn add(&mut self, message: PipeMessage) {
+        let limit = match message {
+            PipeMessage::Status(_) => 1,
+            PipeMessage::Ended(_) => ENDINGS_MAX,
+        };
+        let is_alike =
+            |other: &PipeMessage| mem::discriminant(other) == mem::discriminant(&message);
+        let alike = self.messages.iter().filter(|other| is_alike(other)).count();
+        if alike == limit
+            && let Some(oldest) = self.messages.iter().position(is_alike)
+        {
+            self.messages.remove(oldest);
+        }
+        self.messages.push_back(message);
+    }
 }
 
 impl Inbox {
@@ -224,10 +249,14 @@ impl Shared {
         result
     }
 
-    /// Waits until there's something in the inbox, and takes it out. None: the app is exiting.
-    fn take_from(&self, inbox: &Inbox) -> Option<Told> {
+    /// Waits for the server's next message, and takes it out of the inbox. None: the server has ended,
+    /// or the app is exiting. Then it doesn't matter what's still in there.
+    fn next_message(&self, inbox: &Inbox) -> Option<PipeMessage> {
         self.wait_until(|state| state.is_stopping() || !inbox.is_empty());
-        (!self.is_stopping()).then(|| mem::take(&mut *inbox.told()))
+        if self.is_stopping() {
+            return None;
+        }
+        inbox.told().messages.pop_front()
     }
 
     fn wait_until(&self, reached: impl Fn(&State) -> bool) {
@@ -317,7 +346,7 @@ fn run_once(
     let inbox = Arc::new(Inbox::default());
     let on_message = {
         let (shared, inbox) = (Arc::clone(shared), Arc::clone(&inbox));
-        move |message| shared.change(|_| inbox.told().messages.push(message))
+        move |message| shared.change(|_| inbox.told().add(message))
     };
     let on_exit = {
         let (shared, inbox) = (Arc::clone(shared), Arc::clone(&inbox));
@@ -354,17 +383,15 @@ fn run_once(
             channel: server.channel(),
         });
     }
-    while let Some(told) = shared.take_from(&inbox) {
-        for message in told.messages {
-            // Not a status, because one comes every minute.
-            if let PipeMessage::Ended(_) = message {
-                log::info!("The server says: {}.", describe(&message));
-            }
-            report(ServerEvent::Message(message));
+    let mut endings = LogLimit::default();
+    while let Some(message) = shared.next_message(&inbox) {
+        // Not a status, because one comes every minute.
+        if let PipeMessage::Ended(_) = message
+            && let Some(count) = endings.count()
+        {
+            log::info!("The server says: {} (ending {count}).", describe(&message));
         }
-        if told.has_exited {
-            break;
-        }
+        report(ServerEvent::Message(message));
     }
     let ran = ready.elapsed();
     let end = match server.stop() {

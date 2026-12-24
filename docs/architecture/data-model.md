@@ -251,7 +251,7 @@ transaction. A verified takeover cancels the previous owner's update.
 | `workspaces/<run-id>/` | Local Git workspace. Subject to cleanup, with a 24-hour retention window on designated failures. Not a source for restoring run state. |
 | `agents-git/` | [Local agent Git history](../../src/server/slices/agents/git-mirror.ts). Protect it as repository content. |
 | `telemetry/otel.ndjson` | Rolling diagnostic output. Treat it as private even after sanitization. |
-| `telemetry/desktop.log` | The desktop app's own log. It says when and why the server stopped and when a run or job ended, and holds no titles or tokens. |
+| `telemetry/desktop.log` | The desktop app's own log. It says when and why the server stopped and, up to a limit, when a run or job ended. It holds no titles or tokens. |
 
 On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key store
 (including `desktop-vault.key.dpapi` on Windows), not `management-vault.key`.
