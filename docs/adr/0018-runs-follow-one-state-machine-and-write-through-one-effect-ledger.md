@@ -14,7 +14,7 @@ A run is one work item on one connection, bound to one runtime, and every run on
 ## Context
 
 - [ADR 0037](0037-two-execution-runtimes.md) puts both execution modes behind one contract. The engine owns the lifecycle and effect reconciliation.
-- The [runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) (Wave 2) proposed the states, operations, Needs you kinds and effects provisionally, adding `decidePlan`, `retry` and `advance`.
+- An earlier runtime contract design (Wave 2) proposed the states, operations, Needs you kinds and effects provisionally, adding `decidePlan`, `retry` and `advance`.
 - `main`'s first task engine (PR #13) reserved a command, claimed it once and confirmed it by evidence. A restart mid-effect meant `needs_recovery`, never an automatic retry. Migration v56 removed that engine; runs keep the same discipline.
 - PR #22 built a run store, an effect ledger unique per run, kind and subject, and single-flight ticks, with rulings on stopping (R37, R68), attempts (R46, R78) and retries (R79, R91). Its planner and reviewer were factory-created cloud sessions, which the SDK refuses. Its ledger has no state for an effect given up unsettled (R86, R91), so its schema can only end one as `failed`.
 - [PR #20](https://github.com/arolariu/software-factory/pull/20)'s portal shows a "Merge needed" item that the Wave 2 Needs you kinds lack.
@@ -27,7 +27,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 The following rules describe the **target design**. Rules 1–3, 6, 8, 10, 12–14, 16, 17, 19
 and 20 already describe the code. For current transitions, holds,
-stop semantics and receipts, use the [run engine guide](../superpowers/specs/2026-11-29-run-engine-design.md).
+stop semantics and receipts, use the [run engine guide](../architecture/run-engine.md).
 The wire field remains `workMode`, runs start in `planning`, there is no `steer` or `answer`,
 and `resolving_conflicts` precedes readiness. [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)
 proposes a shared event catalog.
@@ -85,7 +85,7 @@ proposes a shared event catalog.
 - **Good:** one list of states for the portal, the API and the tests; no write lost or made twice across retries, stops and restarts; everything that waits on the owner in one place.
 - **Cost:** every effect kind needs a rule for the evidence that settles it; every state change writes the run, its event, its Needs you items and its change notices in one transaction; a follow-up after the end means a new run.
 - **Risk:** an uncertain effect waits for the owner's Recheck, which can hold a run; a GitHub-managed run can stay `stopping` until its agent task ends if GitHub offers no cancel (ADR 0012's spike).
-- **Implementation:** the [run engine](../superpowers/specs/2026-11-29-run-engine-design.md)
+- **Implementation:** the [run engine](../architecture/run-engine.md)
   starts runs in `planning` and records abandoned effects as `failed` with a reason.
   [ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md) describes separate job effects.
 
@@ -107,6 +107,6 @@ proposes a shared event catalog.
 
 ## References
 
-- [Run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) · [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md)
-- [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
+- [Run engine](../architecture/run-engine.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md)
+- [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
 - [issue runs](../architecture/README.md#plan-implement-review-and-merge) · PR #22, the run engine and rulings R37 to R97: https://github.com/arolariu/software-factory/pull/22

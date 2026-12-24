@@ -83,7 +83,7 @@ example `/information?record=github-plan&short=1#information-report`. Searches,
 ordinary drafts, queue filters and selected file paths stay in memory. The shell
 saves the chosen repository in tab storage. Kit may also save numeric scroll offsets
 and history bookkeeping there.
-[Brainstorm boards](m3-draft-states.md) are private server records, not
+[Brainstorm boards](m3-brainstorm-states.md) are private server records, not
 navigation state. The **Issues** link opens the queue. Its chevron reveals
 the **Brainstorming** child without navigating. The library follows scope.
 Opening a session checks its

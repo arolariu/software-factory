@@ -34,5 +34,5 @@ eligible holds. A merge seen on the platform completes a run from any live state
 except `stopping`. The diagram omits compatibility states `filing` and `waiting_for_merge`.
 `queued` can describe a task or turn, not a new run.
 
-[Run types](../../../src/server/slices/runs/types.ts) · [Engine design](../../superpowers/specs/2026-11-29-run-engine-design.md) ·
+[Run types](../../../src/server/slices/runs/types.ts) · [Run engine](../run-engine.md) ·
 [Owner actions](s10-needs-you.md) · [Merge decision](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md)

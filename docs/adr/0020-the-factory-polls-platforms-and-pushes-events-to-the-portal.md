@@ -18,7 +18,7 @@ The factory learns what changed on GitHub and Azure DevOps by polling them, one 
   [brainstorms](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) and [telemetry](../architecture/diagrams/t2-telemetry-flow.md). The unified
   cross-run event hub below remains proposed.
 - PR #22 polls a run every 30 s while active and 60 s otherwise, one poll in flight, and maps rate limits (R28). [PR #20](https://github.com/arolariu/software-factory/pull/20) designs the portal for server-sent events, else polling: "An event only tells the page to read again".
-- Wave 2's [runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md#normalized-run-events) proposes the run-event envelope and catalog until this record; [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) left open where draft events belong.
+- Wave 2's runtime contract proposed the run-event envelope and catalog until this record; [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) left open where draft events belong.
 - Checked 29 November 2026 (sources in the design): `EventSource` resumes with `Last-Event-ID` and can't set headers; without HTTP/2 a browser allows 6 such connections per host, across tabs. A GitHub user token shares the owner's 5,000 requests an hour with their other apps, and a `304` to a conditional request doesn't count.
 - On 29 November 2026 the owner accepted as defaults: polling without inbound webhooks, persisting before announcing, server-sent events, and no tokens, secrets, prompts or transcripts in events.
 
@@ -79,6 +79,6 @@ The [events and live updates design](../superpowers/specs/2026-11-29-events-and-
 
 ## References
 
-- [Events and live updates design](../superpowers/specs/2026-11-29-events-and-live-updates-design.md) · [Runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Connectors and Azure DevOps design](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) · [Glossary](../../GLOSSARY.md)
+- [Events and live updates design](../superpowers/specs/2026-11-29-events-and-live-updates-design.md) · [Run engine](../architecture/run-engine.md#normalized-run-events) · [Enterprise and Azure DevOps connectors](../superpowers/specs/2026-12-17-repo-connectors-ghe-azure-devops-design.md) · [Glossary](../../GLOSSARY.md)
 - [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
 - Platform facts, checked 29 November 2026, and the assumptions behind this record, each with its spike, are in the design.

@@ -34,7 +34,7 @@ Checked 29 November 2026.
 | The agent tasks API accepts user-to-server tokens only | [Cloud agent API](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/use-cloud-agent-via-the-api) |
 | Entra access tokens last 60 to 90 minutes, refresh tokens 90 days (24 hours for single-page apps). Revoking sign-in sessions ends refresh tokens; access tokens live until expiry, except under continuous access evaluation (CAE) | [Refresh tokens](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens) |
 | Azure DevOps supports CAE: it may reject a token early, and clients must handle a 401 with a claims challenge | [Azure DevOps and Conditional Access](https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/conditional-access-policies) |
-| Entra has the device authorization grant; Azure DevOps takes its tokens for `499b84ac-1321-427f-aa17-267ca6975798`; a refresh doesn't revoke the old token | General knowledge; [connectors design](2026-11-29-connectors-and-azure-devops-design.md) |
+| Entra has the device authorization grant; Azure DevOps takes its tokens for `499b84ac-1321-427f-aa17-267ca6975798`; a refresh doesn't revoke the old token | General knowledge; [connectors design](2026-12-17-repo-connectors-ghe-azure-devops-design.md#15-carried-over-from-the-2026-11-29-design) |
 
 **Assumptions**, each confirmed by a [spike](#proofs-and-spikes-before-building):
 
@@ -253,7 +253,7 @@ and [separate grants](../../architecture/diagrams/s1-sign-in-claim-and-grants.md
 | `DEVICE_FLOW_DISABLED`, `TOKEN_EXPIRY_OFF` | Flow outcome (new) | The App blocks the device flow, or its tokens never expire |
 | `AUTH_REQUIRED` | `401` (ADR 0005) | No valid portal session |
 
-Reasons travel in `409 CAPABILITY_UNAVAILABLE` (ADR 0011 rule 6), a `needs_auth` run's `state_reason` and its `grant_renewal` item; `GRANT_MISSING` stays as the contract spec has it. `main`'s `COPILOT_REPO_IDENTITY_MISMATCH` retires.
+Reasons travel in `409 CAPABILITY_UNAVAILABLE` (ADR 0011 rule 6), a `needs_auth` run's `state_reason` and its `grant_renewal` item; `GRANT_MISSING` stays. `main`'s `COPILOT_REPO_IDENTITY_MISMATCH` retires.
 
 ## Failure handling and recovery
 
@@ -268,7 +268,7 @@ Reasons travel in `409 CAPABILITY_UNAVAILABLE` (ADR 0011 rule 6), a `needs_auth`
 
 ## Trust and permissions
 
-- The App asks for the union of every runtime's permissions ([connectors design](2026-11-29-connectors-and-azure-devops-design.md#trust-and-permissions)); every token reaches the same, one grant or three.
+- The App asks for the union of every runtime's permissions ([connectors design](2026-12-17-repo-connectors-ghe-azure-devops-design.md#permissions-and-hosts)); every token reaches the same, one grant or three.
 - **Device-code phishing** (`main`'s research): anyone who reaches a hosted portal can start a sign-in and ask the owner to approve its code. The code page says to enter only codes started in this browser, flow starts are rate-limited (`management_flow_admission`), and [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) owns the threat.
 - The factory-managed runtime child holds the owner grant's token on the same host as the vault and its key. Shell commands run as the factory's OS user, without a sandbox (ADR 0030 rule 10); ADR 0023's zones are the boundary.
 
@@ -325,5 +325,5 @@ replacement signature, timers, HTTP details, owner-change command and fix texts.
 ## References
 
 - [Storage](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md) · [Local execution](../../adr/0030-factory-managed-local-sdk-orchestrator.md) · [Drafting](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
-- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed sequence](../../architecture/diagrams/s5-github-managed-run.md) · [events](2026-11-29-events-and-live-updates-design.md) · [deployment modes](../../architecture/README.md#deployment)
+- [Run engine](../../architecture/run-engine.md) · [GitHub-managed sequence](../../architecture/diagrams/s5-github-managed-run.md) · [events](2026-11-29-events-and-live-updates-design.md) · [deployment modes](../../architecture/README.md#deployment)
 - [S1](../../architecture/diagrams/s1-sign-in-claim-and-grants.md) · [S12](../../architecture/diagrams/s12-token-lifecycle.md) · [Glossary](../../../GLOSSARY.md)

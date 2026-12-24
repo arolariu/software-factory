@@ -97,7 +97,7 @@ reserved through preflight. GitHub marks it in flight immediately before the
 create request; Classic Git does so in the transaction preparing the tracker
 operation. A proven refusal permits a new approval, not an automatic retry.
 
-On [recovery](diagrams/m3-draft-states.md) an interrupted discussion pauses.
+On [recovery](diagrams/m3-brainstorm-states.md) an interrupted discussion pauses.
 In-flight steps retain a usage gap. An explicit retry validates the reviewed
 plan against the current sequence, context and attempt. Changed or unverifiable context
 requires fresh verdicts. A round saved before checkpoints has an empty context
@@ -118,7 +118,7 @@ expire. Protect backups separately: pruning the database does not edit them.
   excluding `stopping` and terminal states. Mirrored rows can coexist. Only one plan
   revision per run can have decision `approve`.
 - `run_plan_revisions` and `run_review_rounds` hold plans and verdicts in the
-  [v2 formats](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents).
+  [v2 formats](run-engine.md#plan-and-review-documents).
   Startup [rewrites older ones](../../src/server/slices/runs/legacy-upgrade.ts)
   in one transaction per run. If a run fails, it stays unchanged, the log records
   `RUN_UPGRADE_FAILED` with its ID, and the next start tries again. Incomplete
@@ -164,7 +164,10 @@ manifest and schemas up to date. An idle branch in an older format
 [Upgrade installations that share a branch together](../operations.md#upgrade-or-roll-back):
 older builds report the newer schema as drift.
 
-For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
+For [Classic Git](../operations.md#classic-git), the manifest holds a repository UUID and an owner
+marker, a hash of that UUID and the owner's immutable GitHub identity. A rename keeps the tracker,
+and another account cannot inherit it. The marker detects a mismatch; it does not prove who wrote
+a record. A distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
 stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
 and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
 `history/<run-id>/{plans,decisions,reviews}/` records and their digests. The

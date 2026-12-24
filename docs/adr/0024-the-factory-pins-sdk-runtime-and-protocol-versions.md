@@ -69,5 +69,5 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 ## References
 
-- [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [Glossary](../../GLOSSARY.md)
+- [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md) · [Glossary](../../GLOSSARY.md)
 - Checked 29 November 2026: [MCP 2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog) · [Copilot SDK plugin directories](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/plugin-directories)

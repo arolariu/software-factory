@@ -188,7 +188,7 @@ successful publication, discarding the draft or losing access retires the reques
 A brainstorm receipt does not settle a separate pending Classic Git submission.
 [Classic Git](../../operations.md#classic-git) stores complete issues and comments on
 the artifact branch. A failed suggestion does not replace the current editor contents.
-[M3](m3-draft-states.md) covers pausing, archiving, continuing one round and
+[M3](m3-brainstorm-states.md) covers pausing, archiving, continuing one round and
 rechecking an uncertain creation. Leaving the workspace only detaches the view.
 
 [Issues page](../../../src/web/slices/issues/IssuesPage.svelte) · [Composer](../../../src/web/slices/issues/components/IssueComposerPanel.svelte) ·

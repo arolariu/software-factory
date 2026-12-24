@@ -71,7 +71,7 @@ packaging and desktop entry points; a static build alone is not proof of parity.
   [ADR 0000, rule 12](0000-record-decisions-as-adrs-and-diagrams-as-code.md#lifecycle)
   because [work-item brainstorming](0035-work-item-brainstorms-use-a-private-message-board.md)
   merged first. The decision is unchanged.
-- [Design and acceptance criteria](../superpowers/specs/2026-12-18-sveltekit-static-portal-design.md)
+- [Design and acceptance criteria](https://github.com/arolariu/software-factory/blob/a87f8565f26feeb97c33f5b6bf5a3583f12ef514/docs/superpowers/specs/2026-12-18-sveltekit-static-portal-design.md)
 - [ADR 0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) and
   [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
 - [Static SPA](https://svelte.dev/docs/kit/single-page-apps),

@@ -12,7 +12,7 @@ text. Keep the source here rather than committing a second rendered copy
 | Process boundaries | [C1 · Context](c1-system-context.md) · [C2 · Processes](c2-containers.md) · [D1 · Deployment](d1-deployment.md) |
 | Components | [C3a · Server](c3a-factory-server-components.md) |
 | Portal | [X1 · Sitemap](x1-portal-sitemap.md) · [S1 · Claim and grants](s1-sign-in-claim-and-grants.md) · [S2 · Connect and Sync](s2-connect-a-repository-and-sync.md) |
-| Work items | [S4 · Draft or brainstorm an issue](s4-draft-and-publish-a-work-item.md) · [M3 · Brainstorm states](m3-draft-states.md) |
+| Work items | [S4 · Draft or brainstorm an issue](s4-draft-and-publish-a-work-item.md) · [M3 · Brainstorm states](m3-brainstorm-states.md) |
 | From issue to PR | [S5 · GitHub-managed](s5-github-managed-run.md) · [S6 · Factory-managed](s6-factory-managed-run.md) |
 | Classic Git | [S2 · Approve a repository](s2-connect-a-repository-and-sync.md) · [S6 · Clone and merge](s6-factory-managed-run.md) · [S13 · Save history](s13-artifact-sync.md) · [S14 · Recover or retire](s14-run-takeover.md) |
 | Run progress | [M1 · Run states](m1-run-states.md) · [M2 · GitHub agent tasks](m2-github-agent-task-states.md) · [S3 · Live activity](s3-poll-event-log-live-update.md) |

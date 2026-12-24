@@ -95,6 +95,11 @@ Every decision that shapes how Software Factory is built is written as an archit
 
 - 2026-12-24: `docs/superpowers/research/` and the Excalidraw files are gone. Both are in git
   history. Mermaid is the only diagram source, so the diagram index tracks no Excalidraw sets.
+- 2026-12-24, owner request ("remove what has been superseded and consolidate all files"): a
+  superseded or deprecated record leaves this folder once the register's [Retired](README.md#retired)
+  table holds its number, what it proposed, its replacement and a link to its full text in git
+  history. Rule 3 stands: a number is never reused. Records in force can keep naming a retired number
+  in their text and front matter.
 
 ## References
 

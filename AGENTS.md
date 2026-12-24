@@ -9,9 +9,8 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
    Follow links there to the implementation, rather than guessing module names.
 2. Read the [ADR index](docs/adr/README.md) and each decision the change touches.
    Read the relevant spec and plan if there is one. A proposal is not a shipped feature.
-3. For runs, read the [capability matrix](docs/architecture/runtime-capability-matrix.md),
-   [runtime contract](docs/superpowers/specs/2026-11-29-runtime-contract-design.md) and
-   [run engine design](docs/superpowers/specs/2026-11-29-run-engine-design.md).
+3. For runs, read the [capability matrix](docs/architecture/runtime-capability-matrix.md)
+   and the [run engine guide](docs/architecture/run-engine.md).
    Confirm wire values, states and limits against the [shared constants](src/shared/slices/runs/constants.ts),
    [schemas](src/shared/slices/runs/schemas.ts) and [server types](src/server/slices/runs/types.ts).
 4. Before changing storage, read the [data model](docs/architecture/data-model.md).

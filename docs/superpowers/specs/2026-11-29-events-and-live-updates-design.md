@@ -1,6 +1,6 @@
 # Events and live updates
 
-**Status:** Proposed for review, 29 November 2026. Details [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed). Builds on [ADR 0005](../../adr/0005-how-the-parts-connect.md) points 6 and 7, the [runtime contract](2026-11-29-runtime-contract-design.md), the [connectors and Azure DevOps design](2026-11-29-connectors-and-azure-devops-design.md), [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) and [PR #20](https://github.com/arolariu/software-factory/pull/20)'s control room.
+**Status:** Proposed for review, 29 November 2026. Details [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed). Builds on [ADR 0005](../../adr/0005-how-the-parts-connect.md) points 6 and 7, the [run engine](../../architecture/run-engine.md), the [connector design](2026-12-17-repo-connectors-ghe-azure-devops-design.md), [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) and [PR #20](https://github.com/arolariu/software-factory/pull/20)'s control room.
 
 Factory-side names (modules, tables, columns, routes, event and notice kinds, codes, limits) are proposed. Run states and Needs you kinds are ADR 0018's, grants and portal sessions [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)'s, and tables follow [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md).
 
@@ -62,7 +62,7 @@ Each table has one owner (ADR 0021), so `events` reads run events through `runs`
 Both are written in the transaction of the change they report; listeners hear of them only after the commit; a rollback leaves none.
 
 **Proposed run events** use `{ id, runId, seq, at, kind, phase, sessionId?, source, data }`
-with `seq` gapless per run. Unlike this proposal, the [current activity stream](2026-11-29-runtime-contract-design.md#normalized-run-events)
+with `seq` gapless per run. Unlike this proposal, the [current activity stream](../../architecture/run-engine.md#normalized-run-events)
 allows gaps between sequence values.
 
 | Group | Kinds |
@@ -191,7 +191,7 @@ Compaction leaves gaps in `seq`, but never under a live stream: only runs that e
 | Situation | Next poll |
 |---|---|
 | A GitHub-managed run: an active task, a pending review or an effect in flight; otherwise | 30 s; 60 s ([ADR 0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md)) |
-| A factory-managed run with an open pull request | 60 s (proposed here; ADR 0013 sets none) |
+| A factory-managed run with an open pull request | 60 s (proposed here; ADR 0030 sets none) |
 | A connection, in the background | 5 minutes after its last check, with ±10 % jitter |
 | A connection the factory just wrote to, or whose work item or pull request a run saw change | At once, folded into one poll |
 | The owner's **Sync** | At once, as a full read |
@@ -232,7 +232,7 @@ A waiting caller is busy with `RATE_LIMITED` and a resume time (ADR 0015 rule 10
 
 **Order and duplicates.** Each part arrives in order, and the two parts interleave freely. The client keeps the newest notice id and run `seq` it applied, and drops anything at or below them. A `run` frame whose `seq` isn't the next one makes the page re-read the run.
 
-**Re-reads.** A page re-reads what a frame names and never renders state from the frame, with at most one read per resource in flight and one more queued, so a burst costs at most two reads. The Activity tab appends a `run` frame as it is, because it is the stored record a reload returns (runtime contract acceptance 6). Lists hold their rows while focus or the pointer is in them and offer "3 updates" (PR #20).
+**Re-reads.** A page re-reads what a frame names and never renders state from the frame, with at most one read per resource in flight and one more queued, so a burst costs at most two reads. The Activity tab appends a `run` frame as it is, because it is the stored record a reload returns. Lists hold their rows while focus or the pointer is in them and offer "3 updates" (PR #20).
 
 | Page ([X1](../../architecture/diagrams/x1-portal-sitemap.md)) | Stream | Re-reads on |
 |---|---|---|
@@ -264,7 +264,7 @@ Migrations are timestamped (ADR 0021).
 
 - **`change_notices`** (owner `events`): `id` (integer, `AUTOINCREMENT`), `at`, `kind`, `data_json` (at most 2 KB). No foreign keys: a notice may name something since removed. Index on `at`.
 - **`poll_cursors`** (owner `events`): `connection_id`, `resource` (`work_items`, `pull_requests`, `metadata`), `generation` (the connection's; a new one resets the row), `etag`, `watermark`, `last_checked_at`, `last_changed_at`, `last_full_at`, `next_poll_at`, `failures`, `last_problem`. Key `(connection_id, resource)`; index on `next_poll_at`.
-- **Elsewhere:** `run_events` as the runtime contract has it (owner `runs`), plus `runs.events_compacted_at`; `connection_access.access_verified_at` and `denied_at` (`main`), written by polls through `connectors`' port; `repository_rows.item_key`, unique per connection and source.
+- **Elsewhere:** `run_events` (owner `runs`), plus `runs.events_compacted_at`; `connection_access.access_verified_at` and `denied_at` (`main`), written by polls through `connectors`' port; `repository_rows.item_key`, unique per connection and source.
 
 1. A run event or change notice is committed in the transaction of the change it reports, and no listener hears of it earlier; a rolled-back change leaves none.
 2. Notice ids grow in commit order and are never reused; `seq` is gapless per run when written.
@@ -283,7 +283,7 @@ and [HTTP routes](../../../src/server/slices/runs/routes.ts).
 | Route | Contract |
 |---|---|
 | `GET /api/events` | `?run&after`; `text/event-stream`; the frames above. Before opening: `401 AUTH_REQUIRED`, `404`, `503 ACCESS_UNVERIFIED` |
-| `GET /api/runs/{id}/events` (runtime contract) | `?after={seq}&limit` (at most 100); adds `compacted` |
+| `GET /api/runs/{id}/events` | `?after={seq}&limit` (at most 100); adds `compacted` |
 | `GET /api/connections`, `GET /api/connections/{id}` | Gain `freshness`: `lastCheckedAt`, `lastChangedAt`, `lastFullAt`, `nextCheckAt`, `problem?`, `retryAt?`, `access` (`verified`, `unverified`, `denied`), `accessVerifiedAt` |
 | `POST /api/connections/{id}/sync` (exists) | Unchanged contract (`202` and an operation); a full read that resets the cursors and ends with notices |
 
@@ -346,7 +346,7 @@ A failed spike blocks merging what depends on it (ADR 0011 rule 5).
 11. Planted tokens, prompts, message text and draft text never appear in `change_notices`, `run_events` or a stream.
 12. Compaction keeps each session's first and last `session.progress` and every other kind.
 13. A connection with no successful read for 15 minutes reads as `ACCESS_UNVERIFIED`, leaves cross-repository totals with **Check access**, and returns after the next good poll.
-14. The live Activity tab never shows an event that a reload doesn't (runtime contract acceptance 6).
+14. The live Activity tab never shows an event that a reload doesn't.
 
 ## Left to the builder
 
@@ -355,5 +355,5 @@ The hub's code; batch sizes; debounce timings within the rules above; the epoch'
 ## References
 
 - [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md), and the ADRs linked where they decide a point.
-- [Persistent drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [Run engine](2026-11-29-run-engine-design.md) · [Identity and tokens](2026-11-29-identity-and-tokens-design.md)
+- [Drafting](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [Run engine](../../architecture/run-engine.md) · [Identity and tokens](2026-11-29-identity-and-tokens-design.md)
 - Diagrams: [S2](../../architecture/diagrams/s2-connect-a-repository-and-sync.md) · [S3](../../architecture/diagrams/s3-poll-event-log-live-update.md) · [X1](../../architecture/diagrams/x1-portal-sitemap.md) · [C3a](../../architecture/diagrams/c3a-factory-server-components.md) · [Data model](../../architecture/data-model.md) · [Glossary](../../../GLOSSARY.md)

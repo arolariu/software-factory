@@ -10,7 +10,7 @@ the intended architecture. A proposal, a diagram of a future interaction, or a t
 shared schema does not by itself make a capability available.
 
 [System context](diagrams/c1-system-context.md) · [Processes](diagrams/c2-containers.md) ·
-[Runtime comparison](runtime-capability-matrix.md) · [Data model](data-model.md) ·
+[Runtime comparison](runtime-capability-matrix.md) · [Run engine](run-engine.md) · [Data model](data-model.md) ·
 [Trust boundaries](threat-model.md) · [Diagram index](diagrams/README.md) · [Glossary](../../GLOSSARY.md)
 
 ## From the browser to the server
@@ -146,7 +146,7 @@ commit the browser gets a notice, then reads the private board; if that read fai
 last applied sequence. Leaving detaches the view, not the server job. Only owner approval invokes the
 [publisher](../../src/server/slices/issues/brainstorming/publisher.ts). See the
 [owner guide](../operations.md#brainstorm-a-work-item) for steps and limits,
-[M3](diagrams/m3-draft-states.md) for states and recovery, and
+[M3](diagrams/m3-brainstorm-states.md) for states and recovery, and
 [proposed ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md).
 
 ### Plan, implement, review and merge
@@ -181,7 +181,7 @@ access check needs a fresh runtime choice. The
    also checks the reviewed base, the ownership epoch and that no worktree has the target or artifact branch
    checked out.
 
-The [run states](diagrams/m1-run-states.md), [documents, commands and recovery](../superpowers/specs/2026-11-29-run-engine-design.md)
+The [run states](diagrams/m1-run-states.md), [documents, commands and recovery](run-engine.md)
 and each runtime's sequence ([S5](diagrams/s5-github-managed-run.md), [S6](diagrams/s6-factory-managed-run.md))
 have their own pages. Owner decisions are rechecked before they are sent ([S10](diagrams/s10-needs-you.md)).
 

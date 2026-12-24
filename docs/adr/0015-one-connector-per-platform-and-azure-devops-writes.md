@@ -85,7 +85,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 ## References
 
-- [Connectors and Azure DevOps spec](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) · [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md)
-- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0037](0037-two-execution-runtimes.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
+- [Enterprise and Azure DevOps connectors](../superpowers/specs/2026-12-17-repo-connectors-ghe-azure-devops-design.md), which carries over the [original design](https://github.com/arolariu/software-factory/blob/a87f8565f26feeb97c33f5b6bf5a3583f12ef514/docs/superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) · [Run engine](../architecture/run-engine.md)
+- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0037](0037-two-execution-runtimes.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md) · [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
 - [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md)
-- Platform facts (checked 29 November 2026) and the assumptions behind this record, each with its spike, are in the spec.
+- The assumptions behind this record and their spikes CN1–CN7 are in the [connector design](../superpowers/specs/2026-12-17-repo-connectors-ghe-azure-devops-design.md#15-carried-over-from-the-2026-11-29-design).

@@ -16,7 +16,7 @@ The factory server is one Node.js 24 process written in strict TypeScript.
 - A durable, in-process operation loop carries out every external effect.
 - The only process the server starts itself is the Copilot SDK runtime, which it runs as a child when it needs one.
 
-**Why one process.** The factory coordinates work rather than executing it: GitHub-hosted Copilot runs the agents ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md)). So the server's job is identity, decisions, evidence and recovery for a single instance. Splitting that into an API, workers and a queue would add deployment units and credential hand-offs long before there is load to spread.
+**Why one process.** The factory coordinates work rather than executing it: GitHub-hosted Copilot runs the agents ([ADR 0001](https://github.com/arolariu/software-factory/blob/59739383e9ee037070380f1a4a4a7dbc7623c9e7/docs/adr/0001-github-runs-github-managed-or-factory-managed.md)). So the server's job is identity, decisions, evidence and recovery for a single instance. Splitting that into an API, workers and a queue would add deployment units and credential hand-offs long before there is load to spread.
 
 **Why Node.js and TypeScript.** The Copilot SDK is a Node package. One language across the server, the portal and the wire schemas means no type is ever copied by hand from one side to the other.
 

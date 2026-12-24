@@ -373,3 +373,99 @@ Preserve sibling imports through `module.js`/`types.js`, implementation files be
 - Microsoft: [Azure DevOps delegated Entra integration](https://learn.microsoft.com/en-us/azure/devops/integrate/get-started/authentication/entra-oauth?view=azure-devops) and [Azure Repos Git authentication](https://learn.microsoft.com/en-us/azure/devops/repos/git/auth-overview?view=azure-devops).
 
 These references establish authentication/platform constraints. They are not substitutes for the repository-specific live contract proofs above.
+
+## 15. Carried over from the 2026-11-29 design
+
+This design replaced *Connectors and Azure DevOps* of 29 November 2026, which is in git history. These
+parts of it still apply. Where they disagree with sections 1–12, those sections win.
+
+### Assumptions and spikes
+
+Run these on a disposable organization and repository. They refine the proofs in
+[section 12](#12-proof-and-acceptance-matrix). A failed spike blocks merging what depends on it.
+
+| Spike | What it must show |
+|---|---|
+| **CN1 · Entra token for git** | A clone and a new-branch push work with a device-flow token from the image and the Windows desktop host. Record Basic (and the username) or bearer. Nothing stores the token. |
+| **CN2 · Device flow and grant** | A public client completes the flow with the scopes `499b84ac-1321-427f-aa17-267ca6975798/.default`, `offline_access`, `openid`, `profile` and `email`. Record token lifetimes, what each refresh returns, whether the old refresh token still works, the ID-token claims, whether the tenant is known before sign-in, whether one token reaches all projects, the API hosts, the permissions of an account that is not an administrator, and Conditional Access or consent refusals. |
+| **CN3 · Markers** | An HTML comment survives creation, a web edit and an API read in a work-item description and comment, and in a pull-request description and thread. WIQL finds the item by creator, creation time and title. The visible footer works as a fallback. |
+| **CN4 · Types per process** | On Basic, Agile, Scrum, CMMI and one inherited process, the connector reads the types, states and categories. IDs are unique across projects. |
+| **CN5 · Pull requests** | One request creates a draft with a work-item link. State, statuses and policy evaluations are readable with an Entra token. Measure the description limit. |
+| **CN6 · Throttling** | Record the codes and headers and map them to `RATE_LIMITED`. |
+| **CN7 · GitHub push** | A push works with the owner's token. Record the permissions it needs, including for workflow files. |
+
+### How each write is confirmed and found again
+
+| Write | Confirmed by | After an unknown outcome, look for |
+|---|---|---|
+| Create a work item | ID and URL | The marker, among the owner's items since the reservation |
+| Edit a work item | The new revision | The fields |
+| Comment | Comment ID | The marker, among comments since the reservation |
+| Push a branch, never forced | The remote head is the commit | The same SHA means found, no branch means absent, another SHA means unknown |
+| Open a draft pull request | Number and URL | Pull requests from the source branch with the marker |
+
+The marker ends the text, after neutralization, so it is the only live HTML comment in it. Today's runs write
+`<!-- software-factory run=<run-id> subject=<subject> -->`.
+
+1. Search only what the owner's account created since the reservation minus 5 minutes. A marker in someone
+   else's text never matches.
+2. Read at most 3 pages of 100. Reaching that limit means `unknown`, never `absent`.
+3. A pull request on the expected branch without the marker is not the factory's. The owner decides.
+4. If a field strips HTML comments, end it with a visible line such as `Software Factory · run <run-id>`.
+   Do not use a tag per write: every new tag joins the project's list.
+
+### Field mapping
+
+| Factory | GitHub issue | Azure DevOps work item |
+|---|---|---|
+| Key | Repository and number | Organization and ID, so connections in one project share keys |
+| Title, body | `title`, `body` (Markdown) | `System.Title`, `System.Description` (HTML; render Markdown and escape raw HTML) |
+| Type, area | None | `System.WorkItemType`, `System.AreaPath` |
+| Labels | Labels in the snapshot only | `System.Tags` |
+| Assignee | `assignees`, many | `System.AssignedTo`, one; a write sends at most one |
+| Iteration | Milestone | `System.IterationPath` |
+| State | `state`, `state_reason` | `System.State` and its category |
+| Revision | `updated_at` | `System.Rev`, which guards edits |
+
+Map states by category, so custom states work:
+
+| Category | Reads as | Default names |
+|---|---|---|
+| Proposed | open | To Do (Basic), New (Agile), New and Approved (Scrum), Proposed (CMMI) |
+| In Progress | open | Doing (Basic), Active (Agile and CMMI), Committed and In Progress (Scrum) |
+| Resolved | open | Resolved (Agile and CMMI) |
+| Completed | closed | Done (Basic and Scrum), Closed (Agile and CMMI) |
+| Removed | closed, not planned | Removed (Agile and Scrum) |
+
+For pull requests, active reads as open, completed as merged and abandoned as closed. Statuses and policy
+evaluations are the checks; blocking policies are required. An unrecognized state is `unknown` and never
+counts as passed. Link work items through the pull request, never with `AB#n`.
+
+The metadata source holds the default branch, description and languages. On GitHub it adds labels,
+milestones and issue templates; on Azure DevOps it adds the process, types with their states and categories,
+tags, areas and iterations.
+
+### Errors
+
+| Error | Means | The write | Then |
+|---|---|---|---|
+| `RATE_LIMITED` | Throttled | Stays reserved | Busy until `Retry-After`, at least 1 second |
+| `GRANT_EXPIRED`, `GRANT_REVOKED` | No token | Stays reserved | The run needs `needs_auth` |
+| `ACCESS_DENIED` | A permission is missing | `failed` | Needs attention, naming the permission |
+| `NOT_FOUND` | Gone, or a redirect, which is never followed | `failed` | Needs attention |
+| `VALIDATION` | The platform refused the input | `failed` | Needs attention, with the platform's reason |
+| `CONFLICT` | The revision moved, or the branch or pull request exists | Not repeated | Look for it: ours is confirmed, anything else needs attention |
+| `UNAVAILABLE` | A network failure or 5xx before sending | Stays reserved | Retry with backoff |
+| `UNCERTAIN` | Maybe received | `uncertain` | Look for it first; `unknown` means `needs_recovery` |
+
+### Permissions and hosts
+
+- **Azure DevOps:** read code, work items and pull requests; Contribute and Create branch on the repository;
+  Contribute to pull requests; Edit work items in the area.
+- **GitHub App:** Contents, Issues, Pull requests and Actions, read and write; Checks, Commit statuses and
+  Metadata, read. See the [runtime matrix](../../architecture/runtime-capability-matrix.md#admission-and-defaults)
+  for what each runtime checks.
+- Send tokens only to `dev.azure.com`, the API hosts CN2 lists and Entra's sign-in host. Never follow a redirect.
+- Each owner registers their own Entra application. One registration published for every instance was not
+  chosen: every instance would depend on one publisher's registration and consent.
+- Recommend protecting the default branch, so a leaked token can't push to it directly.

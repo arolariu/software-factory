@@ -11,7 +11,7 @@ amended_by: ["0026"]
 
 > **Implementation scope.** Rules 1–6, 8, 9, 12, 14, 16 and 17 describe the code. These differ:
 >
-> - Rule 7: the [validators](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents)
+> - Rule 7: the [validators](../architecture/run-engine.md#plan-and-review-documents)
 >   expect `docs/plans/issue-<number>/plan.md` and `adr.md`.
 > - Rule 10: see the [current reason codes](../../src/server/slices/runs/capabilities.ts).
 > - Rule 11: the factory unassigns Copilot and assigns it again instead of refusing.
@@ -25,7 +25,7 @@ A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud
 ## Context
 
 - [ADR 0037](0037-two-execution-runtimes.md) requires GitHub-managed execution through GitHub APIs, with one run contract and explicit owner confirmation for merge.
-- PRs #17 and #22 built an earlier design ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md), superseded) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0037 rule 4 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
+- PRs #17 and #22 built an earlier design (retired ADR 0001) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0037 rule 4 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
 - The [GitHub-managed phases](../../src/server/slices/runs/runtimes/github-managed/) use issue
   assignment for planning and mentions for later work. Assignment and visibility
   of a task do not guarantee a usable PR, approved workflows or a valid verdict.
@@ -128,5 +128,5 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 
 ## References
 
-- [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
+- [Run engine](../architecture/run-engine.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
 - GitHub, checked 29 November 2026: [Copilot cloud agent through the API](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/use-cloud-agent-via-the-api) · [Copilot code review REST API](https://docs.github.com/en/rest/pulls/copilot-code-review) · [Ask Copilot to make changes to any pull request](https://github.blog/changelog/2026-03-24-ask-copilot-to-make-changes-to-any-pull-request/)

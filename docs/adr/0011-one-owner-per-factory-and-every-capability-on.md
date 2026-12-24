@@ -73,5 +73,5 @@ A Software Factory instance belongs to one person, its owner: the GitHub account
 
 ## References
 
-- [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
+- [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0037](0037-two-execution-runtimes.md)
 - [Glossary](../../GLOSSARY.md): owner, operator, precondition

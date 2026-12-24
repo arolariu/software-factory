@@ -54,6 +54,7 @@ an unsigned branch cannot silently transfer execution authority.
 
 ## References
 
-- [Classic Git design](../superpowers/specs/2026-12-17-classic-git-connector-design.md)
+- [Owner guide](../operations.md#classic-git) · [Tracker format](../architecture/data-model.md#artifact-branch) ·
+  [Run takeover](../architecture/diagrams/s14-run-takeover.md) · [Original design](https://github.com/arolariu/software-factory/blob/a87f8565f26feeb97c33f5b6bf5a3583f12ef514/docs/superpowers/specs/2026-12-17-classic-git-connector-design.md)
 - [Runtime contract](0037-two-execution-runtimes.md)
 - [Explicit merge](0026-owner-initiated-in-portal-pull-request-merge.md)
