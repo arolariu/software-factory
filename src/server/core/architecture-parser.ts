@@ -39,11 +39,27 @@ function readTypeScript(text: string): SourceImport[] {
     }
     ts.forEachChild(node, visit);
   };
-  visit(ts.createSourceFile('source.ts', text, {
+  visit(parseTypeScript(text));
+  return imports;
+}
+
+function parseTypeScript(text: string): ts.SourceFile {
+  return ts.createSourceFile('source.ts', text, {
     languageVersion: ts.ScriptTarget.Latest,
     jsDocParsingMode: ts.JSDocParsingMode.ParseNone,
-  }));
-  return imports;
+  });
+}
+
+/** Reads every string and template of a TypeScript file. What a template fills in becomes a `?`. */
+export function readStrings(text: string): string[] {
+  const strings: string[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteralLike(node)) strings.push(node.text);
+    if (ts.isTemplateExpression(node)) strings.push([node.head, ...node.templateSpans.map(({ literal }) => literal)].map((part) => part.text).join('?'));
+    ts.forEachChild(node, visit);
+  };
+  visit(parseTypeScript(text));
+  return strings;
 }
 
 /** The parts of Svelte's syntax tree that name another module, in both scripts and in the markup. */

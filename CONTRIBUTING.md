@@ -44,10 +44,10 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
   feature internals. Connect slices through narrow ports at the composition
   roots. The [architecture checks](src/server/core/architecture-rules.test.ts)
   enforce import boundaries, file budgets and the ban on `index.ts` barrels.
-- Each slice's `fence.json` names the files that other slices may use and the slices it
-  uses. A failure says what to change. A new entry ties two slices together, so say why
-  in the pull request. The format is point 10 of
-  [ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md).
+- Each slice's `fence.json` names the files that other slices may use, the slices it uses
+  and the tables it owns. A failure says what to change. A new entry in `exports` or
+  `imports` ties two slices together, so say why in the pull request. The rules are points
+  10 and 11 of [ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md).
 - Keep dependency and protocol versions exact. Keep `type-fest` although `src/`
   never imports it: Mermaid's published types need it but do not declare it, and
   `skipLibCheck` is off. Use Bash for automation and

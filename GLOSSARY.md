@@ -127,8 +127,8 @@ permissions, limits and model selection.
 | Term | Meaning |
 |---|---|
 | **Vertical slice** | One business capability organized end-to-end across shared contracts, server store/domain/routes and portal UI, rather than split across horizontal technical layers ([ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)). |
-| **Fence** | The `fence.json` of a slice. It names the files that other slices may use and the slices it uses itself. The [architecture checks](src/server/core/architecture-rules.test.ts) enforce it ([ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)). |
-| **Owner module** | The slice store responsible for writing a table. Other slices use its narrow module operations. |
+| **Fence** | The `fence.json` of a slice. It names the files that other slices may use, the slices it uses itself and the tables it owns. The [architecture checks](src/server/core/architecture-rules.test.ts) enforce it ([ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)). |
+| **Owner module** | The slice responsible for a table, as listed in its fence. Other slices use its narrow module operations. |
 | **Migration** | A forward-only SQL step registered by contiguous version in [migrations.ts](src/server/core/persistence/migrations.ts). |
 | **Backup pair** | Consistent copies of the application and credential databases. Escrow the vault key separately. |
 | **Pin** | An exact dependency version, revision or digest. |

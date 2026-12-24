@@ -1,5 +1,6 @@
 {
   "tags": ["server/mcp-servers"],
   "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
-  "imports": ["server/settings"]
+  "imports": ["server/settings"],
+  "tables": ["mcp_server_secrets", "mcp_server_versions", "mcp_servers", "mcp_tool_listings"]
 }

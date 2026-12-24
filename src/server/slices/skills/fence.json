@@ -1,5 +1,6 @@
 {
   "tags": ["server/skills"],
   "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
-  "imports": ["server/settings"]
+  "imports": ["server/settings"],
+  "tables": ["skill_files", "skill_versions", "skills"]
 }

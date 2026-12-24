@@ -8,6 +8,7 @@ import { Value } from 'typebox/value';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 import { scanArchitectureViolations } from './architecture-rules.js';
+import { openMigratedTestDb } from './persistence/test-db.test-helper.js';
 
 function lines(count: number, line = 'export const value = 1;'): string {
   return `${Array.from({ length: count }, (_, idx) => `${line} // ${idx}`).join('\n')}\n`;
@@ -21,11 +22,12 @@ describe('scanArchitectureViolations', () => {
   function makeTree(files: Record<string, string>): string {
     const root = mkdtempSync(join(tmpdir(), 'factory-arch-rules-'));
     tempDirs.push(root);
-    const fences = Object.keys(files).flatMap((file) => {
+    const fences: Record<string, string> = {};
+    for (const file of Object.keys(files)) {
       const [folder, tier, slice] = /^src\/(\w+)\/slices\/([\w-]+)\//.exec(file) ?? [];
-      return folder ? [[`${folder}fence.json`, JSON.stringify({ tags: [`${tier}/${slice}`] })]] : [];
-    });
-    for (const [path, content] of Object.entries({ ...Object.fromEntries(fences), ...files })) {
+      if (folder) fences[`${folder}fence.json`] = JSON.stringify({ tags: [`${tier}/${slice}`] });
+    }
+    for (const [path, content] of Object.entries({ ...fences, ...files })) {
       mkdirSync(dirname(join(root, path)), { recursive: true });
       writeFileSync(join(root, path), content, 'utf8');
     }
@@ -33,7 +35,6 @@ describe('scanArchitectureViolations', () => {
   }
 
   const scan = (files: Record<string, string>) => scanArchitectureViolations({ rootDir: makeTree(files) });
-  const summarize = (violations: ReturnType<typeof scan>) => violations.map(({ rule, file }) => ({ rule, file }));
 
   afterEach(() => {
     for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
@@ -157,6 +158,7 @@ describe('scanArchitectureViolations', () => {
       ['{ "tags": ["web/x"], "export": ["model"] }', "/export isn't allowed"],
       ['{ "tags": ["web/x"], "imports": "web/y" }', '/imports must be array'],
       ['{ "tags": ["web/y"] }', 'its tag has to be "web/x"'],
+      ['{ "tags": ["web/x"], "tables": ["runs"] }', 'only a server slice owns tables'],
       ['{ "tags": ["web/x"], }', 'Expected double-quoted property name in JSON at position 21 (line 1 column 22)'],
     ])('says what is wrong with %s', (fence, problem) => {
       expect(scan({ 'src/web/slices/x/fence.json': fence, 'src/web/slices/x/model.ts': '' })).toEqual([{
@@ -284,6 +286,91 @@ describe('scanArchitectureViolations', () => {
       ]);
     });
   });
+
+  describe('tables', () => {
+    const scanTables = (files: Record<string, string>, names: string[], sharedReads: Record<string, string[]> = {}) =>
+      scanArchitectureViolations({ rootDir: makeTree(files), tables: { names, sharedReads } });
+
+    it('gives every table exactly one owner', () => {
+      expect(scanTables({
+        'src/server/slices/jobs/fence.json': '{ "tags": ["server/jobs"], "tables": ["runs"] }',
+        'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "tables": ["runs", "gone"] }',
+      }, ['runs', 'users'])).toEqual([
+        {
+          rule: 'unowned-table',
+          file: 'src/server/core/persistence/migrations.ts',
+          message: 'No slice owns the table "users". Add it to "tables" in the fence of the slice that writes it.',
+        },
+        {
+          rule: 'shared-table',
+          file: 'src/server/slices/runs/fence.json',
+          message: 'The table "runs" is in two fences: server/jobs and server/runs. Keep it in one.',
+        },
+        {
+          rule: 'unused-entry',
+          file: 'src/server/slices/runs/fence.json',
+          message: 'src/server/slices/runs/fence.json lists the table "gone", which doesn\'t exist. Remove it.',
+        },
+      ]);
+    });
+
+    it('keeps the tables of a slice from other code', () => {
+      expect(scanTables({
+        'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "tables": ["runs"] }',
+        'src/server/slices/runs/store.ts': "export const sql = 'UPDATE runs SET state=?';\n",
+        'src/server/core/persistence/migrations.ts': "export const sql = 'UPDATE runs SET state=?';\n",
+        'src/server/core/telemetry/routes.ts': "export const sql = 'INSERT INTO runs VALUES (?)';\n",
+        'src/server/slices/jobs/labels.ts': "export const hint = 'Pick one from runs';\n",
+        'src/server/slices/jobs/store.ts': 'export const sql = `SELECT 1\n  FROM job_records j JOIN runs r ON r.id=j.run_id`;\n',
+        'src/server/slices/jobs/store.test.ts': "export const sql = 'DELETE FROM runs';\n",
+      }, ['runs'])).toEqual([
+        {
+          rule: 'foreign-table',
+          file: 'src/server/core/telemetry/routes.ts',
+          message: 'src/server/core/telemetry/routes.ts changes the table "runs", which belongs to server/runs.\nAsk that slice through its module.',
+        },
+        {
+          rule: 'foreign-table',
+          file: 'src/server/slices/jobs/store.ts',
+          message: 'src/server/slices/jobs/store.ts reads the table "runs", which belongs to server/runs.\nAsk that slice through its module.',
+        },
+      ]);
+    });
+
+    it('counts the tables a file names when its SQL fills one in', () => {
+      expect(scanTables({
+        'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "tables": ["run_pieces", "runs"] }',
+        'src/server/slices/jobs/clear.ts': "for (const table of ['run_pieces', 'job_runs']) db.exec(`DELETE FROM ${table} WHERE id=1`);\n",
+        'src/server/slices/jobs/labels.ts': "export const kind = 'runs';\n",
+      }, ['run_pieces', 'runs'])).toEqual([{
+        rule: 'foreign-table',
+        file: 'src/server/slices/jobs/clear.ts',
+        message: 'src/server/slices/jobs/clear.ts changes the table "run_pieces", which belongs to server/runs.\nAsk that slice through its module.',
+      }]);
+    });
+
+    it('lets listed code read a table but not change it, until it no longer reads it', () => {
+      expect(scanTables({
+        'src/server/slices/runs/fence.json': '{ "tags": ["server/runs"], "tables": ["runs"] }',
+        'src/server/slices/jobs/store.ts': "export const sql = 'SELECT 1 FROM runs';\n",
+        'src/server/core/telemetry/routes.ts': "export const sql = 'DELETE FROM runs';\n",
+        'src/server/slices/insights/reads.ts': "export const sql = ['SELECT 1 FROM runs', 'UPDATE runs SET state=?'];\n",
+      }, ['runs'], { runs: ['server/insights', 'server/jobs', 'src/server/core/telemetry/routes.ts'] })).toEqual([
+        {
+          rule: 'foreign-table',
+          file: 'src/server/core/telemetry/routes.ts',
+          message: 'src/server/core/telemetry/routes.ts changes the table "runs", which belongs to server/runs.\nAsk that slice through its module.',
+        },
+        {
+          rule: 'unused-shared-read',
+          file: 'src/server/core/telemetry/routes.ts',
+          message: 'src/server/core/telemetry/routes.ts no longer reads the table "runs". Remove it from the list of shared reads.',
+        },
+        expect.objectContaining({ rule: 'foreign-table', file: 'src/server/slices/insights/reads.ts' }),
+      ]);
+    });
+  });
+
   it('keeps the portal template and route entries in the web build and generated files outside src', () => {
     const web = resolve(import.meta.dirname, '../../web');
     expect(readdirSync(web).sort()).toEqual([
@@ -315,8 +402,27 @@ describe('scanArchitectureViolations', () => {
     'src/web/slices/skills/SkillDetail.svelte': 600,
   };
 
+  // Code that still reads a table of another slice. A new reader fails, so this list can only get shorter.
+  const [workers, telemetry] = ['src/server/core/composition/workers.ts', 'src/server/core/telemetry/routes.ts'];
+  const sharedReads = {
+    artifact_branches: ['server/repo-connectors', 'server/repositories'],
+    delegated_grants: ['server/settings', workers, telemetry],
+    identities: ['server/repo-connectors', 'server/settings', workers, telemetry],
+    management_flows: ['server/identity'],
+    management_owner: ['server/identity', 'server/repo-connectors', workers, telemetry],
+    mcp_server_secrets: ['server/identity'],
+    portal_sessions: ['server/artifacts'],
+    repo_connections: ['server/artifacts', 'server/jobs', 'server/repo-connectors'],
+    repositories: ['server/repo-connectors', 'server/runs'],
+    repository_rows: ['server/artifacts'],
+    users: ['server/settings', workers],
+  };
+
   it('finds no violations in this repository', () => {
-    expect(scanArchitectureViolations({ rootDir: repoRoot, limits })).toEqual([]);
+    const db = openMigratedTestDb();
+    const names = db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").pluck().all();
+    db.close();
+    expect(scanArchitectureViolations({ rootDir: repoRoot, limits, tables: { names, sharedReads } })).toEqual([]);
   });
 
   it('keeps shared and server code in core and slices', () => {

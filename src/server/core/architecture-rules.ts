@@ -3,7 +3,7 @@ import { join, posix, relative } from 'node:path';
 import Type, { type Static } from 'typebox';
 import { Value } from 'typebox/value';
 import { strictObject } from '../../shared/core/schemas.js';
-import { readImports } from './architecture-imports.js';
+import { readImports, readStrings } from './architecture-parser.js';
 
 type ArchitectureRuleId =
   | 'max-file-lines'
@@ -19,12 +19,16 @@ type ArchitectureRuleId =
   | 'undeclared-slice'
   | 'server-public-file'
   | 'slice-cycle'
-  | 'unused-entry';
+  | 'unused-entry'
+  | 'unowned-table'
+  | 'shared-table'
+  | 'foreign-table'
+  | 'unused-shared-read';
 
 /** One broken rule. */
 interface ArchitectureViolation {
   readonly rule: ArchitectureRuleId;
-  /** The file, slice or limit that breaks it, relative to `rootDir`. */
+  /** The file, slice, limit or reader of a table that breaks it. Paths are relative to `rootDir`. */
   readonly file: string;
   /** Says what is wrong and what to do next. */
   readonly message: string;
@@ -37,7 +41,16 @@ interface ScanArchitectureOptions {
   readonly rootDir: string;
   /** The most lines a file may have. A path ending in `/` covers a folder, and the longest match decides. */
   readonly limits?: Readonly<Record<string, number>>;
+  /** Without this, nothing about tables is checked. */
+  readonly tables?: {
+    /** Every table of the database. */
+    readonly names: readonly string[];
+    /** Code outside the owner that may still read a table: the tag of a slice, or a file outside the slices. */
+    readonly sharedReads: Readonly<Record<string, readonly string[]>>;
+  };
 }
+
+const MIGRATIONS = 'src/server/core/persistence/migrations.ts';
 
 const DEFAULT_LIMITS: Readonly<Record<string, number>> = { 'src/': 1000 };
 
@@ -49,7 +62,7 @@ const ASSEMBLERS: Readonly<Record<string, RegExp>> = {
 
 const oneOrMore = Type.Union([Type.String(), Type.Array(Type.String())]);
 
-/** `fence.json`: what others may use of a slice, and which slices of its tier it uses itself. */
+/** `fence.json`: what others may use of a slice, which slices of its tier it uses itself, and the tables it owns. */
 const FenceSchema = strictObject({
   tags: Type.Tuple([Type.String()]),
   exports: Type.Optional(Type.Array(Type.Union([
@@ -57,6 +70,7 @@ const FenceSchema = strictObject({
     strictObject({ modules: oneOrMore, accessibleTo: oneOrMore }),
   ]))),
   imports: Type.Optional(Type.Array(Type.String())),
+  tables: Type.Optional(Type.Array(Type.String())),
 });
 
 /** A file that others may use. */
@@ -74,7 +88,7 @@ interface Area {
   /** `src/server/slices/runs/`. */
   readonly folder: string;
   /** Missing if the file is missing or invalid, which is reported on its own. */
-  readonly fence?: { readonly offers: readonly Offer[]; readonly imports: readonly string[] };
+  readonly fence?: { readonly offers: readonly Offer[]; readonly imports: readonly string[]; readonly tables: readonly string[] };
 }
 
 /** The entries of all fences that some import needs. */
@@ -92,7 +106,7 @@ const tierOf = (path: string) => path.split('/')[1];
 const nameOf = ({ tag }: Area) => tag.slice(tag.indexOf('/') + 1);
 
 /** Scans `src/` and returns every place that breaks a rule of ADR 0032, sorted by file. */
-export function scanArchitectureViolations({ rootDir, limits }: ScanArchitectureOptions): ArchitectureViolation[] {
+export function scanArchitectureViolations({ rootDir, limits, tables }: ScanArchitectureOptions): ArchitectureViolation[] {
   const violations: ArchitectureViolation[] = [];
   const report: Report = (rule, file, message, lineCount) => {
     violations.push({ rule, file, message, ...(lineCount !== undefined && { lineCount }) });
@@ -107,6 +121,7 @@ export function scanArchitectureViolations({ rootDir, limits }: ScanArchitecture
   const used = checkImports(sources, areas, report);
   for (const area of areas) checkEntries(area, used, report);
   checkCycles(areas, report);
+  if (tables) checkTables(sources, areas, tables, report);
   return violations.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
@@ -166,7 +181,8 @@ function parseFence(text: string, tag: string): Required<Area>['fence'] | string
     return `${instancePath || 'it'} ${keyword === 'boolean' ? "isn't allowed" : message}`;
   }
   if (value.tags[0] !== tag) return `its tag has to be "${tag}"`;
-  return { offers: (value.exports ?? []).flatMap(toOffers), imports: value.imports ?? [] };
+  if (value.tables && !tag.startsWith('server/')) return 'only a server slice owns tables';
+  return { offers: (value.exports ?? []).flatMap(toOffers), imports: value.imports ?? [], tables: value.tables ?? [] };
 }
 
 function toOffers(entry: NonNullable<Static<typeof FenceSchema>['exports']>[number]): Offer[] {
@@ -301,4 +317,65 @@ function checkCycles(areas: readonly Area[], report: Report): void {
       'Move what they share into one of them, or into core.');
     return;
   }
+}
+
+/** Checks that every table has one owner, and that other code reads it only where that is still allowed. */
+function checkTables(
+  sources: ReadonlyMap<string, string>,
+  areas: readonly Area[],
+  { names, sharedReads }: NonNullable<ScanArchitectureOptions['tables']>,
+  report: Report,
+): void {
+  const owners = new Map<string, Area>();
+  for (const area of areas) {
+    const path = `${area.folder}fence.json`;
+    for (const table of area.fence?.tables ?? []) {
+      const other = owners.get(table);
+      if (other) report('shared-table', path, `The table "${table}" is in two fences: ${other.tag} and ${area.tag}. Keep it in one.`);
+      else if (names.includes(table)) owners.set(table, area);
+      else report('unused-entry', path, `${path} lists the table "${table}", which doesn't exist. Remove it.`);
+    }
+  }
+  for (const table of names) {
+    if (!owners.has(table)) report('unowned-table', MIGRATIONS, `No slice owns the table "${table}". Add it to "tables" in the fence of the slice that writes it.`);
+  }
+
+  const unusedReads = new Set(Object.entries(sharedReads).flatMap(([table, readers]) => readers.map((reader) => `${reader} ${table}`)));
+  const allowedReads = new Set(unusedReads);
+  for (const [file, text] of sources) {
+    if (!/^src\/server\/.*\.ts$/.test(file) || isTest(file) || file === MIGRATIONS) continue;
+    const reader = areas.find(({ folder }) => file.startsWith(folder))?.tag ?? file;
+    for (const { table, verb } of readTableUse(text)) {
+      const owner = owners.get(table);
+      if (!owner || file.startsWith(owner.folder)) continue;
+      const read = `${reader} ${table}`;
+      if (verb === 'reads' && allowedReads.has(read)) {
+        unusedReads.delete(read);
+        continue;
+      }
+      report('foreign-table', file, `${file} ${verb} the table "${table}", which belongs to ${owner.tag}.\nAsk that slice through its module.`);
+    }
+  }
+  for (const read of unusedReads) {
+    const [reader, table] = read.split(' ') as [string, string];
+    report('unused-shared-read', reader, `${reader} no longer reads the table "${table}". Remove it from the list of shared reads.`);
+  }
+}
+
+/**
+ * Returns each table that the SQL in a file reads or changes, once per verb. SQL keywords are always in capitals here.
+ * If the SQL fills in the table, it can be any table that the file names in a string of its own.
+ */
+function readTableUse(text: string): { readonly table: string; readonly verb: 'reads' | 'changes' }[] {
+  const reads = new Set<string>();
+  const changes = new Set<string>();
+  const strings = readStrings(text);
+  for (const [, keyword, table] of strings.join(';').matchAll(/\b(INTO|UPDATE|DELETE\s+FROM|FROM|JOIN)\s+(\w+|\?)/g)) {
+    const found = keyword === 'FROM' || keyword === 'JOIN' ? reads : changes;
+    for (const name of table === '?' ? strings : [table!]) found.add(name);
+  }
+  return [
+    ...[...reads].map((table) => ({ table, verb: 'reads' as const })),
+    ...[...changes].map((table) => ({ table, verb: 'changes' as const })),
+  ];
 }

@@ -1,5 +1,14 @@
 {
   "tags": ["server/artifacts"],
   "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
-  "imports": ["server/identity", "server/repositories", "server/settings"]
+  "imports": ["server/identity", "server/repositories", "server/settings"],
+  "tables": [
+    "artifact_branches",
+    "artifact_effects",
+    "artifact_metadata_outbox",
+    "artifact_ownership_holds",
+    "attachment_batches",
+    "synced_artifact_blobs",
+    "work_item_metadata"
+  ]
 }

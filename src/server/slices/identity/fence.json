@@ -6,5 +6,19 @@
     { "modules": "copilot-catalog", "accessibleTo": ["server/composition", "server/runs/proofs"] },
     { "modules": "routes", "accessibleTo": "server/composition" },
     { "modules": ["copilot-access", "device-flow"], "accessibleTo": "server/runs/proofs" }
+  ],
+  "tables": [
+    "connection_access",
+    "copilot_defaults",
+    "delegated_grants",
+    "identities",
+    "identity_grant_bindings",
+    "identity_linked_flows",
+    "identity_retired_credentials",
+    "oauth_intents",
+    "portal_sessions",
+    "repo_connections",
+    "repositories",
+    "users"
   ]
 }

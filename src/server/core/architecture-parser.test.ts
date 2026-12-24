@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readImports } from './architecture-imports.js';
+import { readImports, readStrings } from './architecture-parser.js';
 
 const value = { specifier: './a.js', typeOnly: false };
 const type = { specifier: './a.js', typeOnly: true };
@@ -53,5 +53,11 @@ describe('readImports', () => {
       { specifier: './Later.svelte', typeOnly: false },
       { specifier: './row.js', typeOnly: true },
     ]);
+  });
+});
+
+describe('readStrings', () => {
+  it('reads strings and templates without what they fill in, and no comments', () => {
+    expect(readStrings("// 'no'\nconst a = 'one', b = \"two\", c = `three ${`four ${a}`} five`;")).toEqual(['one', 'two', 'three ? five', 'four ?']);
   });
 });

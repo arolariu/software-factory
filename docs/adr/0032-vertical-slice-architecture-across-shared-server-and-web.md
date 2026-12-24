@@ -72,14 +72,15 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
       `AppShell.svelte`).
     - Shared slices are open to the server and the portal, colocated tests may use
       anything, and a folder with its own fence may use the slice around it.
-11. Each slice's `store/` MUST remain the sole writer of its owned tables in
-    `factory.sqlite`; central forward-only migrations remain registered in
-    `src/server/core/persistence/migrations.ts` ([ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)).
-    As a documented transactional exception, `src/server/slices/identity/store.ts` retains
-    the atomic OAuth/device-flow connection-and-grant upsert across `repositories`,
-    `repo_connections`, `connection_access` and `delegated_grants` alongside
-    `src/server/slices/repositories/`, while customization slices record metadata-only
-    audit rows into `management_audit` through `src/server/slices/settings/`.
+11. Every table in `factory.sqlite` MUST have one owner: the server slice that lists it
+    under `tables` in its `fence.json`.
+    - Other code MUST NOT write the table. It asks the owner's module instead.
+    - Other code MUST NOT read it either, apart from the readers that
+      `architecture-rules.test.ts` still lists. That list MUST only get shorter.
+    - `identity` owns `repositories`, `repo_connections`, `connection_access` and
+      `delegated_grants`, because it writes a connection and its grant in one transaction.
+    - Forward-only migrations stay registered in `src/server/core/persistence/migrations.ts`
+      ([ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)).
 
 ### File naming, size ceilings and enforcement
 
@@ -94,8 +95,8 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
     tests list files and folders with a smaller limit. Unit tests MUST be colocated beside
     the modules they verify.
 15. `src/server/core/architecture-rules.ts` and `src/server/core/architecture-rules.test.ts`
-    MUST verify the top-level directory layout, dependency boundaries, fences, barrel ban
-    and line-count ceilings on every `npm test` run. Every failure MUST say what to do next.
+    MUST verify the top-level directory layout, dependency boundaries, fences, table owners,
+    barrel ban and line-count ceilings on every `npm test` run. Every failure MUST say what to do next.
 
 ## Considered options
 
@@ -115,7 +116,7 @@ For checking the fences, three tools got the same 33 imports that break into the
 
 | Option | Found | Time | Trade-off |
 |---|---:|---:|---|
-| **Our own test, with the parsers already installed.** Chosen | 33 of 33 | 4 s | About 380 lines to look after |
+| **Our own test, with the parsers already installed.** Chosen | 33 of 33 | 4 s | About 480 lines to look after, including the table check |
 | [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) | 30 of 33 | 13 s | A new dependency that misses type-only imports in Svelte files |
 | [good-fences-rs](https://github.com/Adjective-Object/good-fences-rs-core) | 0 of 33 | 0.6 s | Skips Svelte files and imports that end in `.js`, without a warning |
 
