@@ -1,8 +1,12 @@
 use std::{
     path::PathBuf,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
+use factory_desktop_protocol::{Action, Reply, Reveal};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -12,9 +16,11 @@ use tokio::{
 };
 
 use super::*;
+use crate::actions::ActionError;
 
 /// The server's side of what the proxy has to do in the same way.
 const SERVER_CONSTANTS: &str = include_str!("../../../../src/server/core/http/constants.ts");
+const CONTRACT: &str = include_str!("../../../../src/shared/core/desktop.ts");
 /// What a web view accepts when it loads a page.
 const PAGE: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 const ANSWER: &str = "from the server";
@@ -30,31 +36,39 @@ pub(crate) struct Seen {
 
 /// Stands in for the server. Every answer sets a session cookie, as signing in does.
 pub(crate) async fn fake_server(answer: fn(&str) -> StatusCode) -> (u16, UnboundedReceiver<Seen>) {
+    serve(move |path| {
+        Response::builder()
+            .status(answer(path))
+            .header(SET_COOKIE, "session=new; Path=/; HttpOnly; Secure")
+            .body(Full::from(ANSWER))
+            .unwrap()
+    })
+    .await
+}
+
+async fn serve(
+    answer: impl Fn(&str) -> Response<Full<Bytes>> + Clone + Send + Sync + 'static,
+) -> (u16, UnboundedReceiver<Seen>) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let (report, seen) = unbounded_channel();
     tokio::spawn(async move {
         loop {
             let (stream, _) = listener.accept().await.unwrap();
-            let report = report.clone();
+            let (report, answer) = (report.clone(), answer.clone());
             let service = service_fn(move |request: Request<Incoming>| {
-                let report = report.clone();
+                let (report, answer) = (report.clone(), answer.clone());
                 async move {
                     let (parts, body) = request.into_parts();
                     let path = parts.uri.path().to_string();
-                    let status = answer(&path);
-                    let reply = Response::builder()
-                        .status(status)
-                        .header(SET_COOKIE, "session=new; Path=/; HttpOnly; Secure")
-                        .body(Full::<Bytes>::from(ANSWER))
-                        .unwrap();
+                    let reply = answer(&path);
                     let body = body.collect().await?.to_bytes();
                     let _ = report.send(Seen {
                         path,
                         headers: parts.headers,
                         body,
                     });
-                    if status == CRASHES {
+                    if reply.status() == CRASHES {
                         return Err(io::Error::other("crashed").into());
                     }
                     Ok::<_, BoxError>(reply)
@@ -71,6 +85,9 @@ pub(crate) async fn fake_server(answer: fn(&str) -> StatusCode) -> (u16, Unbound
 pub(crate) struct FakeNative {
     folder: Option<PathBuf>,
     picks: AtomicUsize,
+    /// Why the app can't do what the server approved.
+    fault: Option<ActionError>,
+    actions: Mutex<Vec<Action>>,
 }
 
 impl FakeNative {
@@ -85,6 +102,17 @@ impl FakeNative {
         })
     }
 
+    fn failing(fault: ActionError) -> Arc<Self> {
+        Arc::new(Self {
+            fault: Some(fault),
+            ..Self::default()
+        })
+    }
+
+    fn actions(&self) -> Vec<Action> {
+        self.actions.lock().unwrap().clone()
+    }
+
     /// How often the folder picker opened.
     fn picks(&self) -> usize {
         self.picks.load(Ordering::Relaxed)
@@ -97,6 +125,13 @@ impl Native for FakeNative {
         Handle::current().block_on(async {});
         self.picks.fetch_add(1, Ordering::Relaxed);
         self.folder.clone()
+    }
+
+    fn act(&self, action: Action) -> Result<Reply, ActionError> {
+        // Neither may this run on a thread that serves requests.
+        Handle::current().block_on(async {});
+        self.actions.lock().unwrap().push(action);
+        self.fault.map_or(Ok(Reply::Done {}), Err)
     }
 }
 
@@ -306,6 +341,114 @@ async fn a_chosen_folder_that_loses_its_server_gets_the_same_error() {
     assert_eq!(seen.try_recv().unwrap().path, PICK_ROUTE);
     let selected = seen.try_recv().unwrap();
     assert_eq!(selected.path, "/api/connectors/local/selected");
+}
+
+const REVEAL_ROUTE: &str = "/api/desktop/reveal";
+const REVEAL: &str =
+    r#"{"v":1,"type":"reveal","data":{"target":"workspace","path":"/work/secret"}}"#;
+
+/// What the page gets when the server gives this answer, and the actions that the app performed.
+async fn answered(
+    native: Arc<FakeNative>,
+    path: &str,
+    status: StatusCode,
+    marked: bool,
+    body: &str,
+) -> (String, Vec<Action>) {
+    let body = Bytes::from(body.to_owned());
+    let (port, _) = serve(move |_| {
+        let mut answer = Response::new(Full::new(body.clone()));
+        *answer.status_mut() = status;
+        if marked {
+            let headers = answer.headers_mut();
+            headers.insert(ACTION_HEADER, HeaderValue::from_static("1"));
+        }
+        answer
+    })
+    .await;
+    let proxy = start_proxy(native.clone()).await;
+    proxy.attach(port, Zeroizing::new("ab".repeat(32)));
+    let page = post(&proxy, path, r#"{"target":"workspace","runId":"r1"}"#).await;
+    (page, native.actions())
+}
+
+#[tokio::test]
+async fn an_approved_action_is_performed_and_never_reaches_the_page() {
+    let (page, actions) = answered(
+        FakeNative::none(),
+        REVEAL_ROUTE,
+        StatusCode::OK,
+        true,
+        REVEAL,
+    )
+    .await;
+    let (head, body) = page.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains("content-type: application/json; charset=utf-8"));
+    assert!(head.contains("cache-control: no-store"));
+    assert!(!head.contains(ACTION_HEADER));
+    assert_eq!(body, r#"{"v":1,"type":"done","data":{}}"#);
+    let path = "/work/secret".into();
+    assert_eq!(actions, [Action::Reveal(Reveal::Workspace { path })]);
+    assert!(CONTRACT.contains(&format!("DESKTOP_ACTION_HEADER = '{ACTION_HEADER}'")));
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_for_the_app_goes_to_the_page() {
+    for (path, status, marked) in [
+        (REVEAL_ROUTE, StatusCode::FORBIDDEN, true),
+        (REVEAL_ROUTE, StatusCode::OK, false),
+        // Nothing else on the server can approve an action.
+        ("/api/build", StatusCode::OK, true),
+    ] {
+        let (page, actions) = answered(FakeNative::none(), path, status, marked, REVEAL).await;
+        let expected = format!("HTTP/1.1 {}", status.as_u16());
+        assert!(
+            page.starts_with(&expected) && page.ends_with(REVEAL),
+            "{page}"
+        );
+        assert!(actions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_action_that_the_app_cannot_read_is_an_error() {
+    let too_long = format!("{REVEAL}{}", " ".repeat(MAX_ACTION_BYTES));
+    for action in [
+        "not JSON",
+        r#"{"v":2,"type":"reveal","data":{"target":"data"}}"#,
+        r#"{"v":1,"type":"format","data":{}}"#,
+        &too_long,
+    ] {
+        let (page, actions) = answered(
+            FakeNative::none(),
+            REVEAL_ROUTE,
+            StatusCode::OK,
+            true,
+            action,
+        )
+        .await;
+        assert_problem(&page, 502, "Internal server error", "INTERNAL_ERROR");
+        assert!(actions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_action_that_fails_gets_an_error_like_the_servers_own() {
+    for (fault, status, title, code) in [
+        (ActionError::NotFound, 404, "Not found", "NOT_FOUND"),
+        (
+            ActionError::Failed,
+            500,
+            "Internal server error",
+            "INTERNAL_ERROR",
+        ),
+    ] {
+        let native = FakeNative::failing(fault);
+        let (page, _) = answered(native, REVEAL_ROUTE, StatusCode::OK, true, REVEAL).await;
+        assert_problem(&page, status, title, code);
+        assert!(SERVER_CONSTANTS.contains(&format!("{code}: [{status}, '{title}']")));
+    }
 }
 
 /// A port that nobody listens on. No other test gets it as long as this socket has it.
@@ -553,6 +696,15 @@ async fn without_a_server_other_requests_get_an_error_like_the_servers_own() {
 }
 
 fn assert_unavailable(answer: &str, status: u16) {
+    assert_problem(
+        answer,
+        status,
+        "Temporarily unavailable",
+        "TEMPORARILY_UNAVAILABLE",
+    );
+}
+
+fn assert_problem(answer: &str, status: u16, title: &str, code: &str) {
     let (head, body) = answer.split_once("\r\n\r\n").unwrap();
     assert!(head.starts_with(&format!("HTTP/1.1 {status}")), "{head}");
     assert!(
@@ -567,9 +719,9 @@ fn assert_unavailable(answer: &str, status: u16) {
         problem,
         json!({
             "type": "about:blank",
-            "title": "Temporarily unavailable",
+            "title": title,
             "status": status,
-            "code": "TEMPORARILY_UNAVAILABLE",
+            "code": code,
             "requestId": "desktop",
         })
     );

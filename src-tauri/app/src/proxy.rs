@@ -3,6 +3,7 @@ use std::{
 };
 
 use bytes::Bytes;
+use factory_desktop_protocol::Read;
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri,
     header::{
@@ -24,6 +25,7 @@ use tokio::{
 use zeroize::Zeroizing;
 
 use crate::{
+    actions::ActionError,
     native::Native,
     storage::{DesktopStorage, MAX_STORAGE_BYTES, STORAGE_ROUTE, StorageWriteError},
 };
@@ -32,6 +34,11 @@ const PROOF_COOKIE: &str = "factory_desktop_proxy";
 const CHANNEL_HEADER: &str = "x-factory-desktop-channel";
 const NATIVE_SELECTION: &str = "x-factory-native-selection";
 const PICK_ROUTE: &str = "/api/connectors/local/pick";
+/// What the page can ask the app to do, once the server agrees.
+const ACTION_ROUTES: &str = "/api/desktop/";
+/// The server marks its answer with this if it's meant for the app.
+const ACTION_HEADER: &str = "x-factory-desktop-action";
+const MAX_ACTION_BYTES: usize = 64 * 1024;
 const DESKTOP_HOST: &str = "factory.localhost";
 const DESKTOP_ORIGIN: &str = "https://factory.localhost";
 const DEFAULT_PROXY_PORT: u16 = 27_419;
@@ -280,6 +287,7 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
     };
     let pick = (prepared.method() == Method::POST && prepared.uri().path() == PICK_ROUTE)
         .then(|| prepared.headers().clone());
+    let asks_the_app = prepared.uri().path().starts_with(ACTION_ROUTES);
     let Ok(upstream) = state.client.request(prepared).await else {
         return unanswered(StatusCode::BAD_GATEWAY);
     };
@@ -287,6 +295,12 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
         && upstream.status() == StatusCode::NO_CONTENT
     {
         return pick_repository(headers, &server, &state).await;
+    }
+    if asks_the_app
+        && upstream.status() == StatusCode::OK
+        && upstream.headers().contains_key(ACTION_HEADER)
+    {
+        return perform_action(upstream.into_body(), &state).await;
     }
     prepare_response(upstream, &state.proxy_authority)
 }
@@ -308,14 +322,18 @@ fn starting_again(address: &Uri, proxy_origin: &str) -> Response<ProxyBody> {
     page
 }
 
-/// Answers any other request that no server can answer. The server's own errors look like this, so
-/// the portal can read it.
+/// Answers any other request that no server can answer.
 fn unavailable(status: StatusCode) -> Response<ProxyBody> {
+    problem(status, "Temporarily unavailable", "TEMPORARILY_UNAVAILABLE")
+}
+
+/// Looks like one of the server's own errors, so the portal can read it.
+fn problem(status: StatusCode, title: &str, code: &str) -> Response<ProxyBody> {
     let problem = serde_json::json!({
         "type": "about:blank",
-        "title": "Temporarily unavailable",
+        "title": title,
         "status": status.as_u16(),
-        "code": "TEMPORARILY_UNAVAILABLE",
+        "code": code,
         "requestId": "desktop",
     });
     uncached(
@@ -404,6 +422,35 @@ async fn pick_repository(
     match client.request(request).await {
         Ok(reply) => prepare_response(reply, &state.proxy_authority),
         Err(_) => unavailable(StatusCode::BAD_GATEWAY),
+    }
+}
+
+/// Does what the server approved, and answers with the result. What the server said stays here.
+async fn perform_action(approved: Incoming, state: &ProxyState) -> Response<ProxyBody> {
+    let failed = |status| problem(status, "Internal server error", "INTERNAL_ERROR");
+    let action = Limited::new(approved, MAX_ACTION_BYTES).collect().await;
+    let action = match action.map(|action| factory_desktop_protocol::read(&action.to_bytes())) {
+        Ok(Read::Message(action)) => action,
+        unreadable => {
+            let why = match unreadable {
+                Ok(Read::Refused(reason)) => reason,
+                Ok(_) => "unknown type",
+                Err(_) => "too long or cut off",
+            };
+            log::warn!("The app can't read what the server approved: {why}.");
+            return failed(StatusCode::BAD_GATEWAY);
+        }
+    };
+    let native = Arc::clone(&state.native);
+    let done = tokio::task::spawn_blocking(move || native.act(action)).await;
+    match done.unwrap_or(Err(ActionError::Failed)) {
+        Ok(reply) => uncached(
+            StatusCode::OK,
+            "application/json; charset=utf-8",
+            factory_desktop_protocol::write(&reply),
+        ),
+        Err(ActionError::NotFound) => problem(StatusCode::NOT_FOUND, "Not found", "NOT_FOUND"),
+        Err(ActionError::Failed) => failed(StatusCode::INTERNAL_SERVER_ERROR),
     }
 }
 

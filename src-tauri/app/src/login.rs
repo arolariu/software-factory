@@ -37,8 +37,16 @@ fn registration(wanted: bool, registered: bool) -> Registration {
     }
 }
 
-/// Lets the system start the app at sign-in, or no longer.
-pub fn apply<R: Runtime>(app: &AppHandle<R>, wanted: bool) -> Result<(), Box<dyn Error>> {
+/// Lets the system start the app at sign-in, or no longer. If that fails, the log says why.
+pub fn apply<R: Runtime>(app: &AppHandle<R>, wanted: bool) -> bool {
+    let applied = register(app, wanted);
+    if let Err(error) = &applied {
+        log::warn!("The app can't change whether it starts at sign-in: {error}.");
+    }
+    applied.is_ok()
+}
+
+fn register<R: Runtime>(app: &AppHandle<R>, wanted: bool) -> Result<(), Box<dyn Error>> {
     let system = app.autolaunch();
     match registration(wanted, system.is_enabled()?) {
         Registration::Enable => system.enable()?,
@@ -52,11 +60,8 @@ pub fn apply<R: Runtime>(app: &AppHandle<R>, wanted: bool) -> Result<(), Box<dyn
 pub fn renew<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     thread::spawn(move || {
-        let Some(wanted) = choice(app.try_state::<Arc<SettingsStore>>().as_deref()) else {
-            return;
-        };
-        if let Err(error) = apply(&app, wanted) {
-            log::warn!("The app can't change whether it starts at sign-in: {error}.");
+        if let Some(wanted) = choice(app.try_state::<Arc<SettingsStore>>().as_deref()) {
+            apply(&app, wanted);
         }
     });
 }

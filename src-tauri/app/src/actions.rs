@@ -1,0 +1,141 @@
+//! Does what the server approved. The page asked for it, but gets only the result.
+
+use std::{
+    mem,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use factory_desktop_protocol::{Action, Reply, Reveal, SettingsChange, SettingsView};
+use tauri::{AppHandle, Manager as _, Runtime};
+
+use crate::{
+    awake, logging,
+    settings::{Settings, SettingsStore},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ActionError {
+    NotFound,
+    Failed,
+}
+
+/// Performs the action. `open` shows a folder in the file manager, and `register` says whether the
+/// system starts the app at sign-in. Both return whether that worked, and the tests bring their own.
+pub fn perform<R: Runtime>(
+    app: &AppHandle<R>,
+    action: Action,
+    open: impl FnOnce(&Path) -> bool,
+    register: impl FnOnce(bool) -> bool,
+) -> Result<Reply, ActionError> {
+    match action {
+        Action::SettingsRead {} => {
+            let settings = settings_of(app)?;
+            // The file may have been locked earlier. The defaults aren't what the owner chose then.
+            settings.read_again();
+            view(app, &settings.get())
+        }
+        Action::SettingsWrite(change) => {
+            let store = settings_of(app)?;
+            let settings = change_settings(&store, &change, register)?;
+            let handle = app.clone();
+            let _ = app.run_on_main_thread(move || awake::follow(&handle));
+            view(app, &settings)
+        }
+        Action::Reveal(what) => {
+            let folder = folder_of(app, what)?;
+            // Never a file, because opening one would run it.
+            if !folder.is_dir() {
+                return Err(ActionError::NotFound);
+            }
+            open(&folder)
+                .then_some(Reply::Done {})
+                .ok_or(ActionError::Failed)
+        }
+    }
+}
+
+fn folder_of<R: Runtime>(app: &AppHandle<R>, what: Reveal) -> Result<PathBuf, ActionError> {
+    match what {
+        Reveal::Workspace { path } => {
+            let folder = PathBuf::from(path);
+            // An agent works there, and could put a link in its place. On macOS a program is a folder
+            // too, so that could start one.
+            if folder.is_symlink() {
+                return Err(ActionError::NotFound);
+            }
+            Ok(folder)
+        }
+        Reveal::Saved { .. } => Err(ActionError::NotFound),
+        Reveal::Data {} => data_folder(app),
+        Reveal::Logs {} => logging::folder_to_show(&data_folder(app)?).ok_or(ActionError::NotFound),
+    }
+}
+
+fn data_folder<R: Runtime>(app: &AppHandle<R>) -> Result<PathBuf, ActionError> {
+    let data = app.path().app_local_data_dir();
+    data.map_err(|_| ActionError::Failed)
+}
+
+fn settings_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<SettingsStore>, ActionError> {
+    let settings = app.try_state::<Arc<SettingsStore>>();
+    settings
+        .map(|settings| Arc::clone(&settings))
+        .ok_or(ActionError::Failed)
+}
+
+fn view<R: Runtime>(app: &AppHandle<R>, settings: &Settings) -> Result<Reply, ActionError> {
+    Ok(Reply::Settings(SettingsView {
+        notify_waiting: settings.notify_waiting,
+        notify_failed: settings.notify_failed,
+        notify_finished: settings.notify_finished,
+        start_at_login: settings.start_at_login,
+        keep_awake: settings.keep_awake,
+        version: app.package_info().version.to_string(),
+        data_folder: data_folder(app)?.to_string_lossy().into_owned(),
+    }))
+}
+
+/// Makes the whole change or nothing of it.
+fn change_settings(
+    settings: &SettingsStore,
+    change: &SettingsChange,
+    register: impl FnOnce(bool) -> bool,
+) -> Result<Settings, ActionError> {
+    let mut before = change.clone();
+    let after = save(settings, |settings| before = exchange(settings, change))?;
+    if let Some(wanted) = change.start_at_login
+        && !register(wanted)
+    {
+        save(settings, |settings| {
+            exchange(settings, &before);
+        })?;
+        return Err(ActionError::Failed);
+    }
+    Ok(after)
+}
+
+fn save(
+    settings: &SettingsStore,
+    edit: impl FnOnce(&mut Settings),
+) -> Result<Settings, ActionError> {
+    settings.change(edit).map_err(|error| {
+        log::warn!("The app can't save its settings: {error}.");
+        ActionError::Failed
+    })
+}
+
+/// Puts the new values in, and returns the ones they replace.
+fn exchange(settings: &mut Settings, change: &SettingsChange) -> SettingsChange {
+    let put = |switch: &mut bool, wanted: Option<bool>| wanted.map(|on| mem::replace(switch, on));
+    SettingsChange {
+        notify_waiting: put(&mut settings.notify_waiting, change.notify_waiting),
+        notify_failed: put(&mut settings.notify_failed, change.notify_failed),
+        notify_finished: put(&mut settings.notify_finished, change.notify_finished),
+        start_at_login: put(&mut settings.start_at_login, change.start_at_login),
+        keep_awake: put(&mut settings.keep_awake, change.keep_awake),
+    }
+}
+
+#[cfg(test)]
+mod tests;

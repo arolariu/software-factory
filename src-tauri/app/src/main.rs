@@ -8,6 +8,7 @@ compile_error!(
     "The Software Factory desktop application supports Linux x64, Windows x64 and macOS Apple Silicon."
 );
 
+mod actions;
 pub mod adapter;
 mod awake;
 mod badge;

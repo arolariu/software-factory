@@ -670,7 +670,8 @@ values, and upgrades idle branches that still use them.
 ### Desktop messages
 
 The server tells the desktop app what's waiting for the owner, and the app sends events to
-the portal. The other messages are defined but not used yet.
+the portal. The portal can ask for the app's help, but only through the server. The messages
+for zoom and quitting are defined but not used yet.
 [ADR 0039](../adr/0039-the-server-drives-the-desktop-app.md) proposes what they're for.
 
 **From the server to the app.** The server's standard output is a pipe that only the app
@@ -696,7 +697,7 @@ reads. The app never answers there. It stops the server by closing the server's 
    its log says why without quoting it.
 6. [`server.rs`](../../src-tauri/app/src/server.rs) hands on the messages in order, and only
    those of the server that runs now. While the app is busy, only the newest status and the
-   last 100 endings wait. Nothing in the app shows them yet.
+   last 100 endings wait. The tray, the badge, the window's title and notifications show them.
 
 Nothing else may write to that output. The server's log goes to a file. The app must keep
 reading: on Windows a full pipe stops the whole server until there's room again. So the
@@ -719,6 +720,20 @@ A portal link that asks for a new tab arrives as `open`, so it opens in the app'
 after the usual check for unsaved work. That window has no second tab for signing in again.
 If a session ends with unsent text on the page, the shell asks before it leaves. GitHub
 links open in the browser, and files are refused.
+
+**From the portal to the app, through the server.**
+
+1. The page can't call the app, so it asks the server, under `/api/desktop/`.
+   [`desktop-routes.ts`](../../src/server/slices/settings/desktop-routes.ts) checks who's
+   asking and what for, like every other route. The page names a run by its ID, and the
+   server looks up the folder. A hosted factory doesn't have these routes.
+2. The server answers with an action, marked by the header `x-factory-desktop-action`. The
+   app's [proxy](../../src-tauri/app/src/proxy.rs) keeps such an answer to itself. It takes
+   one only from these routes.
+3. [`actions.rs`](../../src-tauri/app/src/actions.rs) does what the action says: it reads or
+   changes the app's settings, or shows a folder in the file manager. It never opens a file,
+   because that would run it. The page gets a `settings` or `done` message, or an error that
+   looks like the server's own ([B1.14](threat-model.md#threats-per-boundary)).
 
 The [start screen](../../src-tauri/app/start-screen/) doesn't use these messages. It's the
 only page that can call Tauri commands: [`retry`, `show_logs` and

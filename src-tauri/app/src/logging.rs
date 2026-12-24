@@ -18,16 +18,20 @@ fn log_folder(data: &Path) -> PathBuf {
     data.join("telemetry")
 }
 
-/// Opens that folder, or the nearest one there is. If it can't, it stays quiet, because the owner is
-/// already reading an error.
+/// Opens that folder. If it can't, it stays quiet, because the owner is already reading an error.
 pub fn show_logs<R: Runtime>(app: &AppHandle<R>) {
-    if let Ok(data) = app.path().app_local_data_dir() {
-        let folder = log_folder(&data);
-        let _ = adapter::create_data_directory(&folder);
-        if let Some(folder) = nearest_folder(&folder) {
-            let _ = tauri_plugin_opener::open_path(folder, None::<&str>);
-        }
+    if let Ok(data) = app.path().app_local_data_dir()
+        && let Some(folder) = folder_to_show(&data)
+    {
+        let _ = tauri_plugin_opener::open_path(folder, None::<&str>);
     }
+}
+
+/// The log's folder, or the nearest one there is.
+pub fn folder_to_show(data: &Path) -> Option<PathBuf> {
+    let folder = log_folder(data);
+    let _ = adapter::create_data_directory(&folder);
+    nearest_folder(&folder).map(Path::to_owned)
 }
 
 /// The folder itself, or the closest one above it that exists.
