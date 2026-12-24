@@ -60,7 +60,7 @@ Examples and limits live with the validators, not in this guide.
 [shared schemas](../../src/shared/slices/runs/schemas.ts), and the
 [command handlers](../../src/server/slices/runs/commands/commands.ts) check ownership, state and input.
 
-- **Start** sends `startRequestId`. Plan decisions, actions, merges and takeovers send `requestId`. A
+- **Start** (`POST /api/connections/:id/runs`) sends `startRequestId`. Plan decisions, actions, merges and takeovers send `requestId`. A
   repeat returns the stored receipt. Stop needs no ID: the run's state guards it.
 - **Merge** runs in the [completion module](../../src/server/slices/runs/engine/completion.ts). The owner
   confirms the expected head, and on GitHub.com also chooses a method. The server checks the live pull
@@ -97,12 +97,13 @@ The [ledger](../../src/server/slices/runs/store/run-effects.ts) deduplicates eac
    known refusal separately from an unknown outcome.
 3. Settle an unknown outcome from evidence, such as a marked comment, the pushed SHA, a matching pull
    request or a merge. A timeout does not mean the write failed.
-4. A safe release allows a new attempt; a refusal before the call does not consume one. Giving up on an
+4. Once a lookup proves that a write never happened, the engine can send it again, up to three attempts in
+   all. A rate limit or a rejected token puts the effect back without using an attempt. Giving up on an
    unresolved effect records `failed` with a problem code ([M6](diagrams/m6-effect-ledger-entry.md)).
 
-A restart never turns the same effect into a new write. Grant references, provider IDs and outcomes are
-stored separately from the client that did the work. Job launches and artifact writes have their own
-records; they are not rows in `run_effects`.
+A restart by itself never repeats a write. Grant references, provider IDs and outcomes are stored
+separately from the client that did the work. Job launches and artifact writes have their own records;
+they are not rows in `run_effects`.
 
 ## Normalized run events
 
@@ -134,15 +135,18 @@ MCP servers ([ADR 0037](../adr/0037-two-execution-runtimes.md)).
 
 `stopping` ends new phase work. For local work the engine aborts the active turn and cleans the workspace.
 For GitHub-managed work it can watch outstanding tasks but cannot promise that GitHub cancels them. A stop
-does not delete the branch or pull request, and does not undo an external write. A run with an uncertain
-write may need **Recheck**, and a mirrored run must be taken over first
-([S11](diagrams/s11-stop-and-recovery.md)).
+does not delete the branch or pull request, and does not undo an external write. An uncertain write does
+not hold up a stop, and **Recheck** is not offered afterwards, so check the repository yourself.
+**Stop remote run** claims a mirrored run and stops it in one step; for a Classic Git mirror, choose
+**Recover or retire run** ([S11](diagrams/s11-stop-and-recovery.md)).
 
 ## Restart
 
 The engine marks interrupted effects as `uncertain` and checks what happened. A queued or running local
-turn cannot survive a restart: recovery records the interruption and offers the appropriate retry. Saved
-results, such as a finished turn's commit, are evidence. The
+turn cannot survive a restart, and recovery records the interruption. Planning and piece work then wait
+for the owner's retry. Conflict resolution starts its next automatic attempt by itself.
+
+Saved results, such as a finished turn's commit, are evidence. The
 [run store](../../src/server/slices/runs/store/store.ts) keeps cost and activity independently of the
 session.
 
@@ -153,6 +157,6 @@ owner through the artifact branch. Never point two installations at one SQLite d
 
 [ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) proposes more
 than the engine does today: a `queued` run state, `steer` and `answer` commands, and an `abandoned` effect
-state. There is no runtime registry: the dispatch tables are the only switch between runtimes. A stream
-for the whole factory is also a
+state. There is no runtime registry: dispatch tables pick the phase, and other engine and command code also
+checks `workMode`. A stream for the whole factory is also a
 [proposal](../superpowers/specs/2026-11-29-events-and-live-updates-design.md).

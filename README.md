@@ -1,7 +1,7 @@
 # <img src="src-tauri/app/icons/icon.svg" width="40" height="40" alt=""> Software Factory
 
 **Turn a GitHub issue into a pull request you have reviewed.** Copilot does the work.
-You approve the plan before any code is written, and you decide whether to merge.
+You approve the plan before Copilot starts on the code, and you decide whether to merge.
 
 Software Factory is a portal you host yourself, for one owner. Each run keeps its plan,
 changes and reviews together on one branch and one pull request.
@@ -54,10 +54,12 @@ running so that work can advance; you can close the browser.
 ## Quick start
 
 There are no releases yet, so build from source. These steps start a **local** factory. To host one, use
-the [Linux container](docs/operations.md#linux-container) or the [desktop app](docs/operations.md#desktop).
+the [Linux container](docs/operations.md#linux-container). To run it in its own window, build the
+[desktop app](docs/operations.md#desktop).
 
 You need Bash (Git Bash on Windows) and the exact Node.js and npm versions in
-[package.json](package.json). Factory-managed runs also need Git 2.38 or later.
+[package.json](package.json). Node.js comes with a different npm, so install the right one with
+`npm install --global npm@<version>`. Factory-managed runs also need Git 2.38 or later.
 
 ```bash
 git clone https://github.com/arolariu/software-factory.git
@@ -90,15 +92,22 @@ node dist/server/main.js setup-code
 Go to **Settings → Connections**:
 
 - **GitHub.com:** install the [GitHub App](https://github.com/apps/arolariu-software-factory) on the
-  repository. Then enter its URL and choose **Connect repository**.
+  repository. Enter its URL and choose **Connect repository**. Then approve the new code on GitHub and
+  choose **Check approval**.
 - **Classic Git:** choose a folder in the desktop app, or
   [register the repository on the server](docs/operations.md#classic-git).
 
-### Check Copilot access
+### Link Copilot
 
-In **Settings → Connections**, choose **Link GitHub Copilot** and approve the code. It is a separate
-approval from sign-in and repository access. **Check Copilot catalog** then lists your models and quota
-without starting a run. It does not prove that a repository can start one.
+1. In **Settings → Connections**, choose **Link GitHub Copilot**. Approve the code on GitHub and choose
+   **Check approval**. This approval is separate from sign-in and repository access.
+2. Choose **Use `<account>` as default**. Without a default account, **Start run** stays disabled.
 
-Now open **Issues**, expand an open issue and choose **Start run**. If something is unavailable, the
-portal says why, and [Support](SUPPORT.md) explains the fix.
+**Check Copilot catalog** lists your models and quota without starting a run. It does not prove that a
+repository can start one.
+
+### Start a run
+
+Open **Issues** and expand an open issue. **Start run** begins planning at once, with the runtime and
+planning model shown next to it. To change them first, open **Configure run** (the gear button). If
+something is unavailable, the portal says why, and [Support](SUPPORT.md) explains the fix.

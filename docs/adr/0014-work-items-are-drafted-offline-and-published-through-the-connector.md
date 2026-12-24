@@ -36,22 +36,22 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020.
 
 1. Drafting MUST use factory-managed offline local sessions, which read from and write to no repository. _[settled]_
 2. Drafting sessions MUST NOT receive skills, plugins or MCP servers. _[settled]_
-3. A drafting session MUST have no tools at all. Its context is in the prompt: the connection's repository metadata (name, description, default branch, primary languages), the platform's work-item types, labels or tags, areas and iterations, and the repository's issue templates when the sync snapshot has them; the existing work items the owner selects (title and body); and the owner's goal. Repository text and work items MUST be fenced as untrusted data. _[proposed]_
+3. A drafting session MUST have no tools at all. Its context is in the prompt: the connection's repository metadata (name, description, default branch, primary languages), the platform's work-item types, labels or tags, areas and iterations, and the repository's issue templates when the sync snapshot has them; the existing work items the owner selects (title and body, within a size limit); the draft's current fields and the conversation so far; and the owner's goal. Repository text and work items MUST be fenced as untrusted data. _[proposed]_
 4. A draft MUST have at most one session at a time, and drafting sessions MUST NOT use the task-session slot. Up to 3 drafting sessions run at once (a tunable value); a session closes after 15 minutes idle, and a new one resumes from the stored conversation. A turn takes at most 3 minutes. The portal saves pending edits before a turn and refuses other edits during it. An interrupted message MUST NOT be sent again automatically. _[proposed]_
 
 ### Drafts
 
 5. A draft MUST live only in the factory until the owner clicks **Create**, which publishes it through the connector. _[settled]_
 6. Each turn MUST end with a structured draft (title, Markdown body, type, labels or tags, and on Azure DevOps area and iteration), validated against a schema, with one correction turn when it is invalid, as PR #22's planner does. A failed turn creates no version. _[proposed]_
-7. Drafts MUST be stored in `drafts` (connection, platform, current version, state, published reference) and `draft_versions`, where every accepted edit by the owner or the session is a new version. The conversation MUST be stored with the draft, in `draft_messages`, not in the event log; draft events are change notices with ids only: `draft.changed`, `draft.published` and `draft.discarded` ([ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)). _[proposed]_
+7. Drafts MUST be stored in `drafts` (connection, platform, selected context, current version, state, published reference) and `draft_versions`, where every accepted edit by the owner or the session is a new version. The conversation MUST be stored with the draft, in `draft_messages`, not in the event log; draft events are change notices with ids only: `draft.changed`, `draft.published` and `draft.discarded` ([ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)). _[proposed]_
 8. A draft's states MUST be `open` → `publishing` → `published`, `publishing` → `open` on failure with the reason, and `open` → `discarded`. Published and discarded drafts are read-only. _[proposed]_
 9. Session text MUST be neutralized when it becomes a version, as PR #22 neutralizes agent text; the owner's own edits are kept as typed, and the connector neutralizes every field at publish ([ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) rule 8). _[proposed]_
 10. Usage MUST be measured per draft and shown with it; unmeasured usage is never shown as zero. _[proposed]_
 
 ### Publishing
 
-11. **Create** MUST reserve a `create_work_item` effect, create the work item through the connector with a hidden marker, confirm it with the platform's id and URL, then mark the draft `published` and link it. _[proposed]_
-12. **Create** MUST name the version the owner saw; the factory MUST refuse a stale version. _[proposed]_
+11. **Create** MUST reserve a `create_work_item` effect and move the draft to `publishing` in one transaction, create the work item through the connector with a hidden marker, confirm it with the platform's id and URL, then mark the draft `published`, link it and schedule a Sync. _[proposed]_
+12. **Create** and every edit MUST name the version the owner saw; the factory MUST refuse a stale version. _[proposed]_
 13. A restart or an unknown outcome during `publishing` MUST be reconciled by the marker: the factory MUST NOT create the work item twice, and the draft MUST NOT return to `open` while the outcome is unknown. _[proposed]_
 14. Editing and publishing a draft MUST NOT need Copilot: when a Copilot precondition fails, only the conversation is unavailable, with the reason and the fix. _[proposed]_
 
@@ -73,7 +73,7 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020.
 - **Cost:** the session sees the snapshot, not the code. Sync must start carrying repository metadata, work-item types, labels or tags, areas, iterations and issue templates (ADR 0015).
 - **Cost:** three new tables, and a stored conversation whose retention ADR 0021 has to set.
 - **Risk:** a hidden instruction in a selected work item can steer the draft. Fencing, neutralization and the owner's reading before **Create** are the mitigations; ADR 0023 reviews them.
-- **Follow-ups:** for ordinary drafts, the tables and states (rules 7 and 8), naming the version to publish (rule 12) and one `create_work_item` effect with a marker (rules 11 and 13) are still open. The code is in [`issues/drafting/`](../../src/server/slices/issues/drafting/).
+- **Follow-ups:** for ordinary drafts, these are still open: the stored conversation and its sessions (rules 4 and 7), the owner's choice of context (rule 3), the tables, states and generic `/api/drafts` routes (rules 7 and 8), usage per draft (rule 10), naming the version to publish (rule 12) and one `create_work_item` effect with a marker (rules 11 and 13). The code is in [`issues/drafting/`](../../src/server/slices/issues/drafting/).
 
 ## Diagrams
 

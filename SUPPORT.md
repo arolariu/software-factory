@@ -13,7 +13,7 @@ below. Use [local setup](README.md#quick-start) for a checkout and
 | Setup rejects the code | Start the current build first. Run `node dist/server/main.js setup-code` in an interactive terminal with the same data directory and origin. Use it within ten minutes on an unclaimed instance. Desktop uses native setup. |
 | GitHub approval seems stuck | The host pairing code goes into the portal. The GitHub device code goes into GitHub. Return to the portal and choose **Check approval**. Use the account that claimed the instance. |
 | A repository is missing or stale | Check the GitHub App installation, repository authorization and connection in **Settings → Connections**. Reconnect if necessary, then **Sync**. [How Sync works](docs/operations.md#repository-sync) |
-| No models or quota appear | Link GitHub Copilot separately and check the [catalog](README.md#check-copilot-access). A missing measurement is not a zero balance. |
+| No models or quota appear | Link GitHub Copilot separately and check the [catalog](README.md#link-copilot). A missing measurement is not a zero balance. |
 
 ## Runs and jobs
 
@@ -23,8 +23,10 @@ repository and check for an existing run. If there is none, check **Team runs** 
 **Factory-managed only** or **All runtimes**, select **Save team runs** and
 sync the issues.
 
-**Start run is disabled.** Open **Configure run** to see the reason for
-each runtime. Verify the default Copilot account and [installation permissions](docs/architecture/runtime-capability-matrix.md#admission-and-defaults).
+**Start run is disabled.** Open **Configure run** (the gear button) to see the reason for
+each runtime. In **Settings → Connections**, check that a Copilot account is linked **and** set as
+default: linking alone does not set it. Also check the
+[installation permissions](docs/architecture/runtime-capability-matrix.md#admission-and-defaults).
 GitHub-managed requires **All runtimes**. Factory-managed runs need
 Git 2.38+ on the factory host. A catalog check alone does not grant repository access.
 

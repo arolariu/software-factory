@@ -387,7 +387,7 @@ Run these on a disposable organization and repository. They refine the proofs in
 | Spike | What it must show |
 |---|---|
 | **CN1 · Entra token for git** | A clone and a new-branch push work with a device-flow token from the image and the Windows desktop host. Record Basic (and the username) or bearer. Nothing stores the token. |
-| **CN2 · Device flow and grant** | A public client completes the flow with the scopes `499b84ac-1321-427f-aa17-267ca6975798/.default`, `offline_access`, `openid`, `profile` and `email`. Record token lifetimes, what each refresh returns, whether the old refresh token still works, the ID-token claims, whether the tenant is known before sign-in, whether one token reaches all projects, the API hosts, the permissions of an account that is not an administrator, and Conditional Access or consent refusals. |
+| **CN2 · Device flow and grant** | A public client completes the flow with the scopes `499b84ac-1321-427f-aa17-267ca6975798/.default`, `offline_access`, `openid`, `profile` and `email`. Record token lifetimes, what each refresh returns, whether the old refresh token still works, the ID-token claims, whether the tenant is known before sign-in, whether one token reaches all projects, the API hosts, the permissions of an account that is not an administrator, and Conditional Access or consent refusals. Check that 20 refreshes in 10 minutes are accepted. |
 | **CN3 · Markers** | An HTML comment survives creation, a web edit and an API read in a work-item description and comment, and in a pull-request description and thread. WIQL finds the item by creator, creation time and title. The visible footer works as a fallback. |
 | **CN4 · Types per process** | On Basic, Agile, Scrum, CMMI and one inherited process, the connector reads the types, states and categories. IDs are unique across projects. |
 | **CN5 · Pull requests** | One request creates a draft with a work-item link. State, statuses and policy evaluations are readable with an Entra token. Measure the description limit. |
@@ -403,16 +403,19 @@ Run these on a disposable organization and repository. They refine the proofs in
 | Comment | Comment ID | The marker, among comments since the reservation |
 | Push a branch, never forced | The remote head is the commit | The same SHA means found, no branch means absent, another SHA means unknown |
 | Open a draft pull request | Number and URL | Pull requests from the source branch with the marker |
+| Link a work item, if that is a separate write | The link | The link. If it already exists, confirm without writing |
 
 The marker ends the text, after neutralization, so it is the only live HTML comment in it. Today's runs write
-`<!-- software-factory run=<run-id> subject=<subject> -->`.
+`<!-- software-factory run=<run-id> subject=<subject> -->`. A published draft has no run, so its marker
+names the draft instead: `draft=<draft-id>`.
 
 1. Search only what the owner's account created since the reservation minus 5 minutes. A marker in someone
    else's text never matches.
 2. Read at most 3 pages of 100. Reaching that limit means `unknown`, never `absent`.
 3. A pull request on the expected branch without the marker is not the factory's. The owner decides.
-4. If a field strips HTML comments, end it with a visible line such as `Software Factory · run <run-id>`.
-   Do not use a tag per write: every new tag joins the project's list.
+4. If a field strips HTML comments, end it with a visible line that also names the write, such as
+   `Software Factory · run <run-id> · <subject>`. Do not use a tag per write: every new tag joins the
+   project's list.
 
 ### Field mapping
 
@@ -431,32 +434,38 @@ Map states by category, so custom states work:
 
 | Category | Reads as | Default names |
 |---|---|---|
-| Proposed | open | To Do (Basic), New (Agile), New and Approved (Scrum), Proposed (CMMI) |
+| Proposed | open | To Do (Basic, and Scrum tasks), New (Agile), New and Approved (Scrum), Proposed (CMMI) |
 | In Progress | open | Doing (Basic), Active (Agile and CMMI), Committed and In Progress (Scrum) |
 | Resolved | open | Resolved (Agile and CMMI) |
 | Completed | closed | Done (Basic and Scrum), Closed (Agile and CMMI) |
 | Removed | closed, not planned | Removed (Agile and Scrum) |
+
+The usual requirement type is Issue (Basic), User Story (Agile), Product Backlog Item (Scrum) or
+Requirement (CMMI).
 
 For pull requests, active reads as open, completed as merged and abandoned as closed. Statuses and policy
 evaluations are the checks; blocking policies are required. An unrecognized state is `unknown` and never
 counts as passed. Link work items through the pull request, never with `AB#n`.
 
 The metadata source holds the default branch, description and languages. On GitHub it adds labels,
-milestones and issue templates; on Azure DevOps it adds the process, types with their states and categories,
-tags, areas and iterations.
+milestones and issue templates; on Azure DevOps it adds the process, types with their states, categories and
+backlog level, tags, areas and iterations.
 
 ### Errors
 
 | Error | Means | The write | Then |
 |---|---|---|---|
-| `RATE_LIMITED` | Throttled | Stays reserved | Busy until `Retry-After`, at least 1 second |
+| `RATE_LIMITED` | Throttled | Stays reserved | Busy until `Retry-After`, at least 1 second. Without that header, use the [rate budgets](2026-11-29-events-and-live-updates-design.md#pollers) |
 | `GRANT_EXPIRED`, `GRANT_REVOKED` | No token | Stays reserved | The run needs `needs_auth` |
 | `ACCESS_DENIED` | A permission is missing | `failed` | Needs attention, naming the permission |
 | `NOT_FOUND` | Gone, or a redirect, which is never followed | `failed` | Needs attention |
 | `VALIDATION` | The platform refused the input | `failed` | Needs attention, with the platform's reason |
 | `CONFLICT` | The revision moved, or the branch or pull request exists | Not repeated | Look for it: ours is confirmed, anything else needs attention |
 | `UNAVAILABLE` | A network failure or 5xx before sending | Stays reserved | Retry with backoff |
-| `UNCERTAIN` | Maybe received | `uncertain` | Look for it first; `unknown` means `needs_recovery` |
+| `UNCERTAIN` | Maybe received: a timeout or reset after sending, or a 5xx answer to a write | `uncertain` | Look for it first; `unknown` means `needs_recovery` |
+
+A push that the platform rejects, because of a branch policy, a missing permission or a moved branch, is
+`failed` with its reason, not `uncertain`.
 
 ### Permissions and hosts
 
@@ -466,6 +475,7 @@ tags, areas and iterations.
   Metadata, read. See the [runtime matrix](../../architecture/runtime-capability-matrix.md#admission-and-defaults)
   for what each runtime checks.
 - Send tokens only to `dev.azure.com`, the API hosts CN2 lists and Entra's sign-in host. Never follow a redirect.
-- Each owner registers their own Entra application. One registration published for every instance was not
+- Each owner registers their own Entra application. It must be multi-tenant if their organizations span
+  tenants. One registration published for every instance was not
   chosen: every instance would depend on one publisher's registration and consent.
 - Recommend protecting the default branch, so a leaked token can't push to it directly.

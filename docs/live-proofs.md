@@ -63,7 +63,7 @@ the public client ID of a GitHub App with device flow enabled.
 
 ### Check Copilot access
 
-Use the [portal catalog](../README.md#check-copilot-access) for a linked
+Use the [portal catalog](../README.md#link-copilot) for a linked
 account. For an independent SDK check from a source checkout, run:
 
 ```bash

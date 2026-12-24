@@ -60,6 +60,6 @@ The designs below are open. They are not a feature list or a release schedule.
   superseded, move it to the register's [Retired](adr/README.md#retired) table.
 - Git history keeps every shipped design. Browse the trees of
   [21 December](https://github.com/arolariu/software-factory/tree/eec6606ef2e7887cc8785803c2f3680f5182f7f1/docs/superpowers)
-  and [24 December 2026](https://github.com/arolariu/software-factory/tree/a87f8565f26feeb97c33f5b6bf5a3583f12ef514/docs/superpowers),
+  and [24 December 2026](https://github.com/arolariu/software-factory/tree/a2d48cb36c82184b11f843b60a8f60880dce4b90/docs/superpowers),
   or run `git log -- docs/superpowers/`.
 - The packages in [agents/](../agents/) are build inputs, not documentation.
