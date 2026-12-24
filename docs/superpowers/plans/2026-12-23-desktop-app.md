@@ -1355,7 +1355,8 @@ Three small reads that only touch the database, because they run every five seco
 
 **Files:**
 - Create: `src/server/core/composition/desktop-status.ts`
-- Modify: `src/server/slices/settings/desktop-sidecar.ts`, `.containerignore`, `docs/architecture/README.md`,
+- Modify: `src/server/slices/settings/desktop-sidecar.ts`, `src/server/core/composition/desktop-feed.ts`, `.containerignore`,
+  `docs/architecture/README.md`,
   `docs/architecture/threat-model.md`, `docs/architecture/diagrams/{d1-deployment,t1-trust-boundaries-and-data-flows}.md`
 - Test: `desktop-status.test.ts`, `src/server/slices/settings/desktop-sidecar.test.ts`
 
@@ -1398,6 +1399,10 @@ Three small reads that only touch the database, because they run every five seco
   `runWithTelemetrySuppressed` (`core/telemetry/fastify.ts`): every SQL statement is traced, and a timer that runs every
   five seconds would fill the telemetry. Export `DesktopFeed` or move it to `composition/types.ts`. Call `ended()` in every
   round, also while the app is behind: that's when it notices that the owner signed out.
+
+  Finish three things in `desktop-feed.ts` while you're there: reset `since` and `seen` wherever a sign-out is noticed, so
+  `status()` notices it too; lower `since` when the clock is behind it, or a clock set back loses job endings; and deny one
+  repository in the test that uses the real wiring.
 
 - [ ] **Step 3: Document and commit**
 
