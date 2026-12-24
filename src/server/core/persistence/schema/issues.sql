@@ -136,3 +136,11 @@ CREATE TABLE issue_brainstorm_publications (
   created_at INTEGER NOT NULL,
   CHECK ((state='confirmed') = (result_json IS NOT NULL))
 ) STRICT;
+
+-- A confirmed write is final.
+CREATE TRIGGER repository_issue_updates_confirmed_final BEFORE UPDATE ON repository_issue_updates
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;
+CREATE TRIGGER issue_brainstorm_publications_confirmed_final BEFORE UPDATE ON issue_brainstorm_publications
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;

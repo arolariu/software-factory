@@ -77,3 +77,8 @@ CREATE TABLE local_git_operations (
   PRIMARY KEY (user_id,request_id)
 ) STRICT;
 CREATE UNIQUE INDEX local_git_prepared ON local_git_operations(user_id,repository_id) WHERE state='prepared';
+
+-- A confirmed write is final.
+CREATE TRIGGER local_git_operations_confirmed_final BEFORE UPDATE ON local_git_operations
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;

@@ -461,3 +461,23 @@ DROP TABLE management_flows;
 ALTER TABLE new_management_flows RENAME TO management_flows;
 CREATE UNIQUE INDEX management_one_active_flow ON management_flows (session_hash) WHERE state IN ('pending','ready');
 CREATE INDEX management_poll_queue ON management_flows (state,next_poll);
+
+-- Last, so that copying the rows above checks nothing. A confirmed write is final in every ledger, as in run_effects.
+CREATE TRIGGER artifact_effects_confirmed_final BEFORE UPDATE ON artifact_effects
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;
+CREATE TRIGGER repository_issue_updates_confirmed_final BEFORE UPDATE ON repository_issue_updates
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;
+CREATE TRIGGER issue_brainstorm_publications_confirmed_final BEFORE UPDATE ON issue_brainstorm_publications
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;
+CREATE TRIGGER job_draft_publish_effects_confirmed_final BEFORE UPDATE ON job_draft_publish_effects
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;
+CREATE TRIGGER job_github_launch_effects_confirmed_final BEFORE UPDATE ON job_github_launch_effects
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;
+CREATE TRIGGER local_git_operations_confirmed_final BEFORE UPDATE ON local_git_operations
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;

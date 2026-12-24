@@ -257,3 +257,8 @@ CREATE TABLE artifact_metadata_outbox (
   )
 ) STRICT;
 CREATE INDEX artifact_metadata_outbox_due ON artifact_metadata_outbox(next_attempt_at, connection_id);
+
+-- A confirmed write is final.
+CREATE TRIGGER artifact_effects_confirmed_final BEFORE UPDATE ON artifact_effects
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;

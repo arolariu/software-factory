@@ -212,3 +212,11 @@ CREATE TABLE job_pending_completions (
   updated_at INTEGER NOT NULL CHECK (updated_at BETWEEN 0 AND 253402300799999),
   PRIMARY KEY (connection_id, job_id, run_key)
 ) STRICT;
+
+-- A confirmed write is final.
+CREATE TRIGGER job_draft_publish_effects_confirmed_final BEFORE UPDATE ON job_draft_publish_effects
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;
+CREATE TRIGGER job_github_launch_effects_confirmed_final BEFORE UPDATE ON job_github_launch_effects
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;
