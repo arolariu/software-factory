@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import samples from '../../shared/core/desktop.samples.test.json';
-import { createDesktop, readDesktopEvent, readDesktopSettings, revealInFiles, saveDesktopSettings } from './desktop.js';
+import {
+  createDesktop, readDesktopEvent, readDesktopSettings, requestQuit, requestZoom, revealInFiles, saveDesktopSettings,
+} from './desktop.js';
 import { fakeDesktop } from './desktop.test-helper.js';
 import { logUiEvent } from './telemetry/logger.js';
 
@@ -177,4 +179,24 @@ it('names a run, never a folder', async () => {
   const sent = answerWith({ v: 1, type: 'done', data: {} });
   await revealInFiles({ target: 'workspace', runId: 'r1' }, signal);
   expect(sent).toEqual([['/api/desktop/reveal', 'POST', { target: 'workspace', runId: 'r1' }]]);
+});
+
+it('asks the app itself to zoom, which works without a session', async () => {
+  const sent = answerWith(message('zoomed', { percent: 110, animated: true }));
+  expect(await requestZoom('in')).toBe(110);
+  expect(sent).toEqual([['/__factory_desktop_window', 'POST', message('zoom', { step: 'in' })]]);
+  expect(fetch).toHaveBeenCalledOnce();
+  for (const reply of [message('done', {}), message('zoomed', { percent: '110' })]) {
+    answerWith(reply);
+    await expect(requestZoom('in')).rejects.toThrow('Unreadable');
+  }
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json({ code: 'INTERNAL_ERROR' }, { status: 500 })));
+  await expect(requestZoom('in')).rejects.toThrow('INTERNAL_ERROR');
+});
+
+it('asks the app to quit', async () => {
+  const sent = answerWith(message('done', {}));
+  await requestQuit();
+  expect(sent).toEqual([['/__factory_desktop_window', 'POST', message('quit', {})]]);
+  for (const [, , body] of sent) expect(samples.window.current).toContainEqual(body);
 });

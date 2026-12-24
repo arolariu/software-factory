@@ -6,7 +6,7 @@ use std::{
 };
 
 use cookie::Cookie;
-use factory_desktop_protocol::{PageEvent, PortalPath};
+use factory_desktop_protocol::{PageEvent, PortalPath, ZoomStep};
 use tauri::{
     AppHandle, Manager as _, Runtime, WebviewUrl, WebviewWindow, WindowEvent,
     webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder},
@@ -15,6 +15,7 @@ use tauri::{
 use url::Url;
 
 use crate::{
+    actions::{self, ActionError},
     adapter::{DesktopAdapter, DesktopOrigin, WindowBinding},
     external,
     issue::StartupIssue,
@@ -154,6 +155,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     if cfg!(not(target_os = "linux")) {
         let _ = keep_in_reach(&window);
     }
+    apply_zoom(&window);
     if !is_ready {
         // On a thread of its own, the page can load before Tauri passes on its events.
         let _ = window.eval(start_script(start.problem().map(StartupIssue::message)));
@@ -408,6 +410,39 @@ fn present<R: Runtime>(window: &WebviewWindow<R>) {
     });
 }
 
+/// The steps that browsers have, in percent.
+const ZOOM_STEPS: [u16; 11] = [50, 67, 75, 80, 90, 100, 110, 125, 150, 175, 200];
+
+pub fn next_zoom(current: u16, step: &ZoomStep) -> u16 {
+    let next = match step {
+        ZoomStep::In => ZOOM_STEPS.into_iter().find(|step| *step > current),
+        ZoomStep::Out => ZOOM_STEPS.into_iter().rfind(|step| *step < current),
+        ZoomStep::Reset => Some(100),
+    };
+    // It's at the end already.
+    next.unwrap_or(current)
+}
+
+/// Makes the page larger or smaller, also the next time the app starts. Returns the new size in
+/// percent.
+pub fn zoom<R: Runtime>(app: &AppHandle<R>, step: &ZoomStep) -> Result<u16, ActionError> {
+    let settings = app.try_state::<Arc<SettingsStore>>();
+    let settings = actions::save(&*settings.ok_or(ActionError::Failed)?, |settings| {
+        settings.zoom_percent = next_zoom(settings.zoom_percent, step);
+    })?;
+    if let Some(window) = app.get_webview_window(MAIN) {
+        apply_zoom(&window);
+    }
+    Ok(settings.zoom_percent)
+}
+
+/// Shows the page in the size that the owner chose.
+fn apply_zoom<R: Runtime>(window: &WebviewWindow<R>) {
+    if let Some(settings) = window.try_state::<Arc<SettingsStore>>() {
+        let _ = window.set_zoom(f64::from(settings.get().zoom_percent) / 100.0);
+    }
+}
+
 /// The page's title with one count in front. Drops the portal's own `(3) ` or `(≥3) `.
 pub fn window_title(page_title: &str, waiting: u32) -> String {
     let title = match without_count(page_title) {
@@ -477,6 +512,10 @@ fn follow_page<R: Runtime>(
         // The app gave up on the server while the portal was on its way. What comes now only says that
         // the app is starting again.
         crate::ask_what_next(window.app_handle(), issue);
+    }
+    if event == PageLoadEvent::Finished {
+        // When the window opened, the settings may not have been readable yet.
+        apply_zoom(window);
     }
     if event == PageLoadEvent::Started || start.has_left() {
         return;

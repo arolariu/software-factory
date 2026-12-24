@@ -1,10 +1,12 @@
 use std::cell::Cell;
 
+use factory_desktop_protocol::ZoomStep;
 use tauri::{App, test::MockRuntime};
 use zeroize::Zeroizing;
 
 use super::*;
 use crate::{
+    actions::ActionError,
     issue::StartupIssue,
     proxy::tests::FakeNative,
     start_screen::start_script,
@@ -549,5 +551,34 @@ fn events_wait_for_the_portal_and_not_for_another_page() {
     // The portal is gone again.
     load("http://127.0.0.1:43124/");
     assert_eq!(events.deliver(&open("/jobs")), None);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn zoom_moves_through_the_usual_steps() {
+    for (current, step, next) in [
+        (100, ZoomStep::In, 110),
+        (100, ZoomStep::Out, 90),
+        (110, ZoomStep::Reset, 100),
+        (175, ZoomStep::In, 200),
+        (200, ZoomStep::In, 200),
+        (50, ZoomStep::Out, 50),
+        // An owner can write any number into the file.
+        (103, ZoomStep::In, 110),
+        (103, ZoomStep::Out, 100),
+    ] {
+        assert_eq!(next_zoom(current, &step), next, "{current} {step:?}");
+    }
+}
+
+#[test]
+fn the_window_keeps_its_zoom() {
+    let (app, data) = mock_app("zoom");
+    // Without a place to keep it, there's no zoom.
+    assert_eq!(zoom(app.handle(), &ZoomStep::In), Err(ActionError::Failed));
+    app.manage(Arc::new(SettingsStore::open(&data)));
+    assert_eq!(zoom(app.handle(), &ZoomStep::In), Ok(110));
+    assert_eq!(zoom(app.handle(), &ZoomStep::In), Ok(125));
+    assert_eq!(SettingsStore::open(&data).get().zoom_percent, 125);
     std::fs::remove_dir_all(data).unwrap();
 }

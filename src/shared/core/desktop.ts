@@ -130,6 +130,9 @@ type AnyMessage<C extends Channel> = { [T in keyof Messages[C]]: Message<C, T> }
 /** An event the app sends to the page. */
 export type DesktopPageEvent = AnyMessage<'page'>;
 
+/** What the page asks of its window. */
+export type DesktopWindowRequest = AnyMessage<'window'>;
+
 /** What the app replies to an action or a window request. */
 export type DesktopReply = AnyMessage<'reply'>;
 

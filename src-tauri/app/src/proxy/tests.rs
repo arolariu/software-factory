@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use factory_desktop_protocol::{Action, Reply, Reveal};
+use factory_desktop_protocol::{Action, Reply, Reveal, WindowRequest, ZoomStep};
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -88,6 +88,7 @@ pub(crate) struct FakeNative {
     /// Why the app can't do what the server approved.
     fault: Option<ActionError>,
     actions: Mutex<Vec<Action>>,
+    requests: Mutex<Vec<WindowRequest>>,
 }
 
 impl FakeNative {
@@ -132,6 +133,12 @@ impl Native for FakeNative {
         Handle::current().block_on(async {});
         self.actions.lock().unwrap().push(action);
         self.fault.map_or(Ok(Reply::Done {}), Err)
+    }
+
+    fn window(&self, request: WindowRequest) -> Result<Reply, ActionError> {
+        Handle::current().block_on(async {});
+        self.requests.lock().unwrap().push(request);
+        self.fault.map_or(Ok(Reply::Zoomed { percent: 110 }), Err)
     }
 }
 
@@ -449,6 +456,58 @@ async fn an_action_that_fails_gets_an_error_like_the_servers_own() {
         assert_problem(&page, status, title, code);
         assert!(SERVER_CONSTANTS.contains(&format!("{code}: [{status}, '{title}']")));
     }
+}
+
+const ZOOM: &str = r#"{"v":1,"type":"zoom","data":{"step":"in"}}"#;
+
+#[tokio::test]
+async fn the_window_does_what_its_page_asks_without_a_server() {
+    let native = FakeNative::none();
+    let proxy = start_proxy(native.clone()).await;
+    let answer = post(&proxy, WINDOW_ROUTE, ZOOM).await;
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(answer.contains("cache-control: no-store"), "{answer}");
+    let zoomed = r#"{"v":1,"type":"zoomed","data":{"percent":110}}"#;
+    assert!(answer.ends_with(zoomed), "{answer}");
+    let quit = r#"{"v":1,"type":"quit","data":{}}"#;
+    post(&proxy, WINDOW_ROUTE, quit).await;
+    let zoom = WindowRequest::Zoom { step: ZoomStep::In };
+    let requests = native.requests.lock().unwrap();
+    assert_eq!(*requests, [zoom, WindowRequest::Quit {}]);
+}
+
+#[tokio::test]
+async fn the_window_ignores_everyone_and_everything_else() {
+    let native = FakeNative::none();
+    let proxy = start_proxy(native.clone()).await;
+    let authority = proxy.origin().strip_prefix("http://").unwrap();
+    let elsewhere = format!(
+        "Cookie: {PROOF_COOKIE}={}\r\nOrigin: http://127.0.0.1:9\r\n",
+        proxy.proof.as_str()
+    );
+    for headers in ["", &elsewhere] {
+        let refused = send(authority, "POST", WINDOW_ROUTE, headers, ZOOM).await;
+        assert!(refused.starts_with("HTTP/1.1 404"), "{refused}");
+    }
+    let read = get(&proxy, WINDOW_ROUTE).await;
+    assert!(read.starts_with("HTTP/1.1 405"), "{read}");
+    let long = format!("{ZOOM}{}", " ".repeat(4096));
+    for (body, expected) in [
+        ("{}", "HTTP/1.1 400"),
+        (r#"{"v":1,"type":"minimize","data":{}}"#, "HTTP/1.1 400"),
+        (&long, "HTTP/1.1 413"),
+    ] {
+        let refused = post(&proxy, WINDOW_ROUTE, body).await;
+        assert!(refused.starts_with(expected), "{refused}");
+    }
+    assert!(native.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_window_request_that_fails_gets_an_error_like_the_servers_own() {
+    let proxy = start_proxy(FakeNative::failing(ActionError::Failed)).await;
+    let answer = post(&proxy, WINDOW_ROUTE, ZOOM).await;
+    assert_problem(&answer, 500, "Internal server error", "INTERNAL_ERROR");
 }
 
 /// A port that nobody listens on. No other test gets it as long as this socket has it.

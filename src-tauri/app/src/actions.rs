@@ -128,7 +128,8 @@ fn change_settings(
     Ok(after)
 }
 
-fn save(
+/// Changes the settings. If that fails, the log says why.
+pub fn save(
     settings: &SettingsStore,
     edit: impl FnOnce(&mut Settings),
 ) -> Result<Settings, ActionError> {

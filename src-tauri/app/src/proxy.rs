@@ -3,7 +3,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use factory_desktop_protocol::Read;
+use factory_desktop_protocol::{Read, Reply};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri,
     header::{
@@ -39,6 +39,9 @@ const ACTION_ROUTES: &str = "/api/desktop/";
 /// The server marks its answer with this if it's meant for the app.
 const ACTION_HEADER: &str = "x-factory-desktop-action";
 const MAX_ACTION_BYTES: usize = 64 * 1024;
+/// What the page asks of its window. This never gets to the server.
+pub const WINDOW_ROUTE: &str = "/__factory_desktop_window";
+const MAX_WINDOW_BYTES: usize = 4 * 1024;
 const DESKTOP_HOST: &str = "factory.localhost";
 const DESKTOP_ORIGIN: &str = "https://factory.localhost";
 const DEFAULT_PROXY_PORT: u16 = 27_419;
@@ -269,8 +272,10 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
     let Some(request) = check_request(request, &state) else {
         return empty(StatusCode::NOT_FOUND);
     };
-    if request.uri().path() == STORAGE_ROUTE {
-        return handle_storage_request(request, state.storage.as_deref()).await;
+    match request.uri().path() {
+        STORAGE_ROUTE => return handle_storage_request(request, state.storage.as_deref()).await,
+        WINDOW_ROUTE => return handle_window_request(request, &state).await,
+        _ => {}
     }
     // When the window loads a page, an error would be a dead end. It gets a page that tries again.
     let page = is_page_navigation(&request).then(|| request.uri().clone());
@@ -427,7 +432,6 @@ async fn pick_repository(
 
 /// Does what the server approved, and answers with the result. What the server said stays here.
 async fn perform_action(approved: Incoming, state: &ProxyState) -> Response<ProxyBody> {
-    let failed = |status| problem(status, "Internal server error", "INTERNAL_ERROR");
     let action = Limited::new(approved, MAX_ACTION_BYTES).collect().await;
     let action = match action.map(|action| factory_desktop_protocol::read(&action.to_bytes())) {
         Ok(Read::Message(action)) => action,
@@ -442,7 +446,34 @@ async fn perform_action(approved: Incoming, state: &ProxyState) -> Response<Prox
         }
     };
     let native = Arc::clone(&state.native);
-    let done = tokio::task::spawn_blocking(move || native.act(action)).await;
+    result_for_page(move || native.act(action)).await
+}
+
+/// Does what the page asks of its window. This works before sign-in and without a server, and can do
+/// no harm.
+async fn handle_window_request(
+    request: Request<Incoming>,
+    state: &ProxyState,
+) -> Response<ProxyBody> {
+    if request.method() != Method::POST {
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let body = Limited::new(request.into_body(), MAX_WINDOW_BYTES);
+    let Ok(body) = body.collect().await else {
+        return empty(StatusCode::PAYLOAD_TOO_LARGE);
+    };
+    let Read::Message(request) = factory_desktop_protocol::read(&body.to_bytes()) else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let native = Arc::clone(&state.native);
+    result_for_page(move || native.window(request)).await
+}
+
+/// Does something that may take a while, away from the threads that serve requests.
+async fn result_for_page(
+    act: impl FnOnce() -> Result<Reply, ActionError> + Send + 'static,
+) -> Response<ProxyBody> {
+    let done = tokio::task::spawn_blocking(act).await;
     match done.unwrap_or(Err(ActionError::Failed)) {
         Ok(reply) => uncached(
             StatusCode::OK,
@@ -452,6 +483,10 @@ async fn perform_action(approved: Incoming, state: &ProxyState) -> Response<Prox
         Err(ActionError::NotFound) => problem(StatusCode::NOT_FOUND, "Not found", "NOT_FOUND"),
         Err(ActionError::Failed) => failed(StatusCode::INTERNAL_SERVER_ERROR),
     }
+}
+
+fn failed(status: StatusCode) -> Response<ProxyBody> {
+    problem(status, "Internal server error", "INTERNAL_ERROR")
 }
 
 async fn handle_storage_request(

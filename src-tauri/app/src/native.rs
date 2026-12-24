@@ -1,12 +1,12 @@
 use std::path::{Path, PathBuf};
 
-use factory_desktop_protocol::{Action, Reply};
+use factory_desktop_protocol::{Action, Reply, WindowRequest};
 use tauri::{AppHandle, Manager as _, Runtime};
 use tauri_plugin_dialog::DialogExt as _;
 
 use crate::{
     actions::{self, ActionError, System},
-    login, window,
+    login, quit, window,
 };
 
 /// What the proxy may ask the app to do. Tests use a fake.
@@ -16,6 +16,9 @@ pub trait Native: Send + Sync + 'static {
 
     /// Does what the server approved. This can take a while, so never call it on the main thread.
     fn act(&self, action: Action) -> Result<Reply, ActionError>;
+
+    /// Does what the page asks of its window. It may wait for the disk.
+    fn window(&self, request: WindowRequest) -> Result<Reply, ActionError>;
 }
 
 pub struct AppNative<R: Runtime> {
@@ -40,6 +43,19 @@ impl<R: Runtime> Native for AppNative<R> {
 
     fn act(&self, action: Action) -> Result<Reply, ActionError> {
         actions::perform(&self.app, action, self)
+    }
+
+    fn window(&self, request: WindowRequest) -> Result<Reply, ActionError> {
+        match request {
+            WindowRequest::Zoom { step } => {
+                let percent = window::zoom(&self.app, &step)?;
+                Ok(Reply::Zoomed { percent })
+            }
+            WindowRequest::Quit {} => {
+                quit::request_quit(&self.app);
+                Ok(Reply::Done {})
+            }
+        }
     }
 }
 
