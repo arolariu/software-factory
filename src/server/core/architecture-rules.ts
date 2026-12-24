@@ -412,7 +412,7 @@ export function scanArchitectureViolations(options: ScanArchitectureOptions): Ar
   }
 
   for (const path of unusedLimits) {
-    violations.push({ rule: 'unused-limit', file: path, message: `No file is at ${path} anymore. Remove its limit.` });
+    violations.push({ rule: 'unused-limit', file: path, message: `No file is at ${path}. Remove its limit. A folder ends in "/".` });
   }
 
   return violations;

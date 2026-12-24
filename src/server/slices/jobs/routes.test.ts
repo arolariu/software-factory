@@ -333,7 +333,7 @@ async function injectNoStore(server: FastifyInstance, options: InjectOptions) {
   return response;
 }
 
-describe('jobs slice HTTP routes and decomposition invariants', () => {
+describe('jobs slice HTTP routes', () => {
   it('requires authentication, CSRF, and origin verification and disables HEAD on GET routes', async () => {
     const jobs = createJobsPortMocks();
     const getArtifactBranchDrift = vi.fn((): ArtifactBranchDriftResponse => validDriftResponse);

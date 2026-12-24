@@ -3431,7 +3431,7 @@ describe('artifact-github', () => {
       pin: '23d17897d554b7abbac310018463070a4daeb9c55de7acc1f8492344e2a58eee',
       steps: [
         'Branches that hold the old schema stop loading unless it stays accepted. Before you update this pin:',
-        '1. Save the schema from before your change as src/server/slices/artifacts/<version>-run-schema.test.json and add it to .containerignore.',
+        '1. Save the schema from before your change as src/server/slices/artifacts/<version>-run-schema.test.json.',
         '2. Add sha256Hex(canonicalJson(old schema)) to PREVIOUS_RUN_SCHEMA_SHA256 in manifest-ops.ts. That is not the old pin, which hashes the raw bytes.',
         '3. Test that the old schema is accepted, like previousRunSchemas in this file.',
         'Then set the pin to the received hash.',

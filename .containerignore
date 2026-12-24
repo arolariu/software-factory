@@ -9,12 +9,6 @@
 !vitest.ui.config.ts
 !playwright.config.ts
 !src/
-src/**/.env*
-src/**/.npmrc
-src/**/*.key
-src/**/*.pem
-src/**/*.sqlite*
-src/**/.DS_Store
 !scripts/
 scripts/**
 !scripts/build-artifacts.mjs
@@ -145,7 +139,14 @@ agents/factory-reviewer/skills/factory-reviewer/**
 !agents/factory-reviewer/skills/factory-reviewer/scripts/
 agents/factory-reviewer/skills/factory-reviewer/scripts/**
 !agents/factory-reviewer/skills/factory-reviewer/scripts/validate-verdict.mjs
+**/.DS_Store
 **/.env*
 **/*.sqlite*
+**/*.key
+**/*.pem
+**/*.p12
+**/*.pfx
+**/*.crt
+**/*.cer
 **/.npmrc
 !.npmrc

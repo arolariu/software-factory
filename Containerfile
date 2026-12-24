@@ -19,7 +19,7 @@ COPY . .
 ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
 ARG BUILD_RUN_URL=
-# The portal could serve a stray file, so stop at one before the slow checks.
+# Nothing else would notice a stray file or a secret in src/. Stop at one before the slow checks.
 RUN --network=none npm test -- src/server/core/source-files.test.ts
 # Bound parallel database and server startups on shared build VMs without relaxing test deadlines.
 RUN --network=none npm run check && npm test -- --maxWorkers=2 && npm run build

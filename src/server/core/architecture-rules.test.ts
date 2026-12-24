@@ -74,7 +74,7 @@ describe('scanArchitectureViolations', () => {
         lineCount: 4,
         message: 'src/a/one.ts has 4 lines, but src/a/ allows 3. Split it.',
       },
-      { rule: 'unused-limit', file: 'src/b/', message: 'No file is at src/b/ anymore. Remove its limit.' },
+      { rule: 'unused-limit', file: 'src/b/', message: 'No file is at src/b/. Remove its limit. A folder ends in "/".' },
     ]);
   });
 
@@ -342,66 +342,36 @@ describe('scanArchitectureViolations', () => {
     }
   });
 
-  it('allowlists all non-src test inputs in .containerignore so Containerfile npm test succeeds', () => {
-    const rawRules = readFileSync(resolve(repoRoot, '.containerignore'), 'utf8')
+  it('gives the image build every file it needs and no secrets', () => {
+    const globs: Record<string, string> = { '**/': '(?:.*/)?', '**': '.*', '*': '[^/]*', '?': '[^/]' };
+    const rules = readFileSync(resolve(repoRoot, '.containerignore'), 'utf8')
       .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0 && !line.startsWith('#'));
+      .filter((line) => line.length > 0 && !line.startsWith('#'))
+      .map((line) => {
+        const pattern = line.replace(/^!/, '').replace(/\/$/, '').replace(/[\\^$+.()|[\]{}]/g, '\\$&');
+        return {
+          allows: line.startsWith('!'),
+          pattern: new RegExp(`^${pattern.replace(/\*\*\/|\*\*|\*|\?/g, (glob) => globs[glob]!)}$`),
+        };
+      });
+    // As in Podman, the last rule that matches a path or a folder around it decides, and a folder left out is never opened.
+    const withFolders = (path: string) => path.split('/').map((_, depth, parts) => parts.slice(0, depth + 1).join('/'));
+    const isAllowed = (path: string) =>
+      rules.findLast(({ pattern }) => withFolders(path).some((part) => pattern.test(part)))?.allows ?? true;
+    const reachesTheImage = (path: string) => withFolders(path).every(isAllowed);
 
-    const globToRegExp = (pattern: string): RegExp => {
-      const normalized = pattern.replace(/^\//, '').replace(/\/$/, '');
-      let regex = '^';
-      for (let i = 0; i < normalized.length; i++) {
-        const ch = normalized[i]!;
-        if (ch === '*' && normalized[i + 1] === '*') {
-          regex += '.*';
-          i += 1;
-        } else if (ch === '*') {
-          regex += '[^/]*';
-        } else if (ch === '?') {
-          regex += '[^/]';
-        } else if ('\\^$+?.()|[]{}'.includes(ch)) {
-          regex += `\\${ch}`;
-        } else {
-          regex += ch;
-        }
-      }
-      regex += '$';
-      return new RegExp(regex);
-    };
-
-    const parsedRules = rawRules.map((raw) => {
-      const negated = raw.startsWith('!');
-      const body = negated ? raw.slice(1) : raw;
-      const dirOnly = body.endsWith('/');
-      return { negated, dirOnly, matcher: globToRegExp(body) };
-    });
-
-    const isIncludedInContainerContext = (relFilePath: string): boolean => {
-      const parts = relFilePath.split('/');
-      for (let depth = 1; depth <= parts.length; depth++) {
-        const isDir = depth < parts.length;
-        const candidate = parts.slice(0, depth).join('/');
-        let ignored = false;
-        for (const rule of parsedRules) {
-          if (rule.dirOnly && !isDir) continue;
-          if (rule.matcher.test(candidate)) {
-            ignored = !rule.negated;
-          }
-        }
-        if (ignored) return false;
-      }
-      return true;
-    };
-
-    const requiredNonSrcTestInputs = [
+    const needed = [
       '.containerignore',
+      '.npmrc',
       'scripts/desktop-targets.json',
       'scripts/package-desktop-sidecar.sh',
+      'src/server/main.ts',
+      'src/web/routes/runs/[runId=opaque]/+page.ts',
       ...documents,
     ];
+    expect(needed.filter((path) => !reachesTheImage(path))).toEqual([]);
 
-    const excludedInputs = requiredNonSrcTestInputs.filter((relPath) => !isIncludedInContainerContext(relPath));
-    expect(excludedInputs).toEqual([]);
+    const secrets = ['.env.local', '.npmrc', 'factory.sqlite-wal', 'tls.key', 'tls.pem', 'tls.p12', 'tls.pfx', 'tls.crt', 'tls.cer'];
+    expect(secrets.map((name) => `src/server/${name}`).filter(reachesTheImage)).toEqual([]);
   });
 });

@@ -110,7 +110,7 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
   store or route imports.
 - **Container inputs:** The image takes all of `src/`, so a new file needs no list entry.
   [A test](../../src/server/core/source-files.test.ts) allows only source files there,
-  because the portal could serve anything else.
+  because nothing else would notice a stray file or a secret.
 
 ## Amendments
 

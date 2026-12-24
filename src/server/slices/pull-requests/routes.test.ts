@@ -31,7 +31,7 @@ const sampleSnapshot: PullRequestsResponseDto = {
   ],
 };
 
-describe('pull-requests slice HTTP routes, module composition, and architecture invariants', () => {
+describe('pull-requests slice HTTP routes and module composition', () => {
   let app: FastifyInstance | undefined;
 
   afterEach(async () => {

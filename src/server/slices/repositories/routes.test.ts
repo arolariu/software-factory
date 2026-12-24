@@ -35,7 +35,7 @@ const sampleConnection: ConnectionsDto['items'][number] = {
   artifactBranch: null,
 };
 
-describe('repositories slice HTTP routes, module composition, and architecture invariants', () => {
+describe('repositories slice HTTP routes and module composition', () => {
   let app: FastifyInstance | undefined;
   const databases: SQLite.Database[] = [];
 

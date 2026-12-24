@@ -1,7 +1,7 @@
 # Architecture rules for every slice
 
-**Status:** Approved by the owner on 24 December 2026. Nothing here is built
-yet.
+**Status:** Approved by the owner on 24 December 2026. The container inputs and
+size limits are built. The rest follows in two more pull requests.
 
 ## What you get
 
@@ -121,19 +121,17 @@ that's no longer needed.
 
 ## Container inputs
 
-`.containerignore` will allow `src/` as one folder and keep blocking `.env`
-files, databases and `.npmrc`. It will also block key and certificate files.
+`.containerignore` allows `src/` as one folder and keeps blocking `.env` files,
+databases and `.npmrc`. It also blocks key and certificate files.
 
-That alone would let in stray files, so a test fails if:
+That alone would let in stray files, and nothing else would notice them. So a test
+fails if `src/` holds anything but the kinds of file it has today: TypeScript,
+Svelte, SQL, CSS, HTML and JSON data for tests. Other JSON files fail, because
+credentials often come as JSON.
 
-- `src/` holds anything but the six kinds of file it has today: TypeScript, Svelte,
-  SQL, CSS, HTML and JSON;
-- the folder `src/web/public/` exists, because the portal would serve whatever is in
-  it.
-
-The image build runs that test before it builds the portal, so a stray file stops
-it. The [container smoke script](../../../scripts/container-smoke.sh) plants such a
-file today and expects it to be left out. It will expect the build to stop instead.
+The image build runs that test before the slow checks, so a stray file stops it. The
+[container smoke script](../../../scripts/container-smoke.sh) plants a stray file and a
+secret. It expects the build to stop at the first and never receive the second.
 
 I tried this with Podman. All 1,027 source files arrived, and the secrets I
 planted stayed out. Allowing files by type doesn't work, because Podman skips any

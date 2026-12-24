@@ -59,66 +59,56 @@ Start by cherry-picking `82deaae94`, the wording fix left over from #179.
 **Interfaces:**
 - Produces: `strayFiles(srcDir: string): string[]`, private to the test file.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
-const kinds = ['.css', '.html', '.json', '.sql', '.svelte', '.ts'];
+const source = /\.(?:css|html|sql|svelte|ts|test\.json)$/;
 
 it('holds only files the build uses', () => {
   expect(strayFiles(resolve(import.meta.dirname, '../..'))).toEqual([]);
 });
 
-it('names stray files, secrets and a public folder', () => {
-  // The tree: server/main.ts, server/.env, web/notes.txt, web/public/app.html, web/.DS_Store
+it('names stray files and secrets', () => {
+  // The tree: server/main.ts, server/schema.test.json, server/.env, server/service-account.json, web/notes.txt, web/.DS_Store
   expect(strayFiles(tree)).toEqual([
     "src/server/.env isn't a file the build uses. Delete it or move it out of src/.",
+    "src/server/service-account.json isn't a file the build uses. Delete it or move it out of src/.",
     "src/web/notes.txt isn't a file the build uses. Delete it or move it out of src/.",
-    'src/web/public/ would be served to anyone who can open the portal. Delete it.',
   ]);
 });
 ```
 
-- [ ] **Step 2: Run it.** `npm test -- src/server/core/source-files.test.ts`.
+- [x] **Step 2: Run it.** `npm test -- src/server/core/source-files.test.ts`.
   Expected: FAIL, `strayFiles is not defined`.
-- [ ] **Step 3: Implement `strayFiles`.** A file is stray if its name starts with a dot
-  or its extension isn't in `kinds`. Skip `.DS_Store`. Report `web/public` once,
-  without looking inside. Run the test again. Expected: PASS.
-- [ ] **Step 4: Replace every line in `.containerignore` that starts with `src/` or
-  `!src/`** with these seven, and delete the equality test. The file goes from 1,407
-  lines to 151. I tried these lines in Podman: all 1,027 source files arrived, and
-  none of the eight files I planted to be kept out did.
+- [x] **Step 3: Implement `strayFiles`.** A file is stray if its name doesn't match
+  `source`. Skip `.DS_Store`. Run the test again. Expected: PASS.
+- [x] **Step 4: Replace every line in `.containerignore` that starts with `src/` or
+  `!src/`** with `!src/`, and delete the equality test. The file goes from 1,413
+  lines to 152. Add `**/.DS_Store`, `**/*.key`, `**/*.pem`, `**/*.p12`, `**/*.pfx`,
+  `**/*.crt` and `**/*.cer` to the rules at its end, which already block `.env` files,
+  databases and `.npmrc`. The architecture test's check of build inputs also covers two
+  source files and these secrets.
 
-```text
-!src/
-src/**/.env*
-src/**/.npmrc
-src/**/*.key
-src/**/*.pem
-src/**/*.sqlite*
-src/**/.DS_Store
-```
-
-- [ ] **Step 5: Stop the image build early.** Add this above the
+- [x] **Step 5: Stop the image build early.** Add this above the
   `RUN --network=none npm run check …` line:
 
 ```dockerfile
-# The portal could serve a stray file. Stop before the slow checks.
+# Nothing else would notice a stray file or a secret in src/. Stop at one before the slow checks.
 RUN --network=none npm test -- src/server/core/source-files.test.ts
 ```
 
-- [ ] **Step 6: Turn the smoke script's expectation around.** Move the build into a
-  function `build_image`. Plant `src/web/public/$token.txt` and
+- [x] **Step 6: Turn the smoke script's expectation around.** Move the build into a
+  function `build_image`. Plant `src/server/$token.txt` and
   `src/server/.env.$token`, and call it: it must fail, and its output must name
-  `$token.txt`. Delete only the public file and call it again: it must pass with the
+  `$token.txt`. Delete only that file and call it again: it must pass with the
   secret still in place, which proves the secret was left out. `cleanup` removes
-  both. Drop the later checks for `/$token.txt`. Ignore
-  `/src/server/.env.sf-smoke-*` in Git.
-- [ ] **Step 7: Update the docs.** The allowlist now matters only for build inputs
+  both. Drop the later checks for `/$token.txt`. Ignore both files in Git.
+- [x] **Step 7: Update the docs.** The allowlist now matters only for build inputs
   outside `src/`. Remove the advice about writing `[` as `[[]`.
-- [ ] **Step 8: Check it for real.** `npm test -- src/server/core`, then
+- [x] **Step 8: Check it for real.** `npm test -- src/server/core`, then
   `bash scripts/container-smoke.sh podman ~/.npmrc`. Expected last line:
   `podman smoke passed: …`.
-- [ ] **Step 9: Commit.** `build: let the container take src as one folder`
+- [x] **Step 9: Commit.** `build: let the container take src as one folder`
 
 ### Task 2: One table of size limits instead of the inventory
 
@@ -140,7 +130,7 @@ export interface ScanArchitectureOptions {
 
 `scopedDirs` and `maxImplementationLines` go: nothing uses them after this task.
 
-- [ ] **Step 1: Write the failing test**
+- [x] **Step 1: Write the failing test**
 
 ```ts
 it('applies the most specific limit and reports one that no file needs', () => {
@@ -153,9 +143,9 @@ it('applies the most specific limit and reports one that no file needs', () => {
 });
 ```
 
-- [ ] **Step 2: Run it.** `npm test -- src/server/core/architecture-rules.test.ts`.
+- [x] **Step 2: Run it.** `npm test -- src/server/core/architecture-rules.test.ts`.
   Expected: FAIL.
-- [ ] **Step 3: Implement `limits`, then replace the inventory test** (lines 270-685)
+- [x] **Step 3: Implement `limits`, then replace the inventory test** (lines 270-685)
   with two tests. A limit is unused when no file is at or under its path. One expects no violations in the whole tree with this table; the
   other keeps the exact folder lists for `src/shared` and `src/server`.
 
@@ -182,11 +172,11 @@ const limits = {
 };
 ```
 
-- [ ] **Step 4: Remove the architecture checks from the five route tests.** They
+- [x] **Step 4: Remove the architecture checks from the five route tests.** They
   repeat this one for a single slice. Keep the table check in
   `artifacts/routes.test.ts` until Task 9.
-- [ ] **Step 5: Run** `npm run check && npm test`. Expected: PASS.
-- [ ] **Step 6: Commit.** `test: keep file size limits in one table`
+- [x] **Step 5: Run** `npm run check && npm test`. Expected: PASS.
+- [x] **Step 6: Commit.** `test: keep file size limits in one table`
 
 ---
 
@@ -519,8 +509,8 @@ reads:
 - [ ] **Step 2: Add the missing `await` or `void`.** Look at each one: a forgotten
   `await` can hide a test that never checked anything. Mention any you find in the
   pull request.
-- [ ] **Step 3: Remove the spec and this plan.** Check that ADR 0032 and
-  `CONTRIBUTING.md` hold what's still needed.
+- [ ] **Step 3: Remove the spec and this plan**, and their link in `docs/README.md`.
+  Check that ADR 0032 and `CONTRIBUTING.md` hold what's still needed.
 - [ ] **Step 4: Run** `npm run check && npm run coverage && npm run build && npm run test:browser`.
   Expected: PASS.
 - [ ] **Step 5: Commit.** `test: await every promise`

@@ -52,9 +52,8 @@ volumes=("$token-data" "$token-restore")
 moby_loaded=false
 podman_built=false
 # Neither may reach the image. The build stops at the first and never receives the second.
-public_fixture="src/web/public/$token.txt"
+stray_fixture="src/server/$token.txt"
 secret_fixture="src/server/.env.$token"
-made_public=false
 
 moby() { rdctl shell curl -fsS --unix-socket /var/run/docker.sock "$@"; }
 api() { local method=$1 path=$2; shift 2; moby -X "$method" "http://localhost$path" "$@"; }
@@ -82,9 +81,8 @@ cleanup() {
     for name in "${volumes[@]}"; do api DELETE "/volumes/$name" >/dev/null 2>&1 || :; done
     api DELETE "/images/$tag" >/dev/null 2>&1 || :
   fi
-  rm -f -- "$scratch/build.log" "$scratch/image.tar" "$scratch/moby-image.tar" "$public_fixture" "$secret_fixture"
+  rm -f -- "$scratch/build.log" "$scratch/image.tar" "$scratch/moby-image.tar" "$stray_fixture" "$secret_fixture"
   rmdir -- "$scratch"
-  if $made_public; then rmdir -- src/web/public 2>/dev/null || :; fi
 }
 trap cleanup EXIT
 trap 'exit 130' INT
@@ -104,20 +102,19 @@ build_image() {
   fi
 }
 
-if [[ ! -d src/web/public ]]; then mkdir -- src/web/public; made_public=true; fi
-printf 'Local files must not be packaged.\n' > "$public_fixture"
+printf 'Local files must not be packaged.\n' > "$stray_fixture"
 printf 'Secrets must not reach the build.\n' > "$secret_fixture"
-if build_image > "$scratch/build.log" 2>&1 || ! grep -q 'src/web/public/ would be served' "$scratch/build.log"; then
+printf 'Checking that the image build stops at a stray file.\n'
+podman_built=true
+if build_image > "$scratch/build.log" 2>&1 || ! grep -q "$stray_fixture isn't a file the build uses" "$scratch/build.log"; then
   tail -n 40 -- "$scratch/build.log" >&2
-  printf 'The build should have stopped at %s.\n' "$public_fixture" >&2
+  printf 'The build should have stopped at %s.\n' "$stray_fixture" >&2
   exit 1
 fi
-rm -- "$public_fixture"
-if $made_public; then rmdir -- src/web/public; made_public=false; fi
+rm -- "$stray_fixture"
 # The same check passes with the secret still in place, so the secret stayed out.
 build_image
 podman image exists "$tag"
-podman_built=true
 
 curl_portal() {
   if [[ $engine == podman ]]; then curl "$@"; else rdctl shell curl "$@"; fi
