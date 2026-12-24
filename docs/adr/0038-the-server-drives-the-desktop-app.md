@@ -17,14 +17,15 @@ desktop, the owner stays signed in until they sign out.
 
 > **Proposed, and only partly built.**
 >
-> - **Works today:** the page has no native permissions. Both languages know every
->   message, and the app sends two of them: `host` tells the page which system it runs on,
->   and `open` opens a portal page in the app's window. The folder picker for Classic Git
->   opens only after the server has checked who's asking.
+> - **Works today:** the portal page has no native permissions. The window opens on the
+>   start screen, the only page that can call the app. Both languages know every message,
+>   and the app sends two of them: `host` tells the page which system it runs on, and `open`
+>   opens a portal page in the app's window. The folder picker for Classic Git opens only
+>   after the server has checked who's asking.
 > - **Not built yet:** status messages from the server, and the tray, badge and
 >   notifications that need them; actions under `/api/desktop/`; zoom and quit from the
->   page; the start screen; the question about unsaved work before quitting; and staying
->   signed in. A session still ends after 8 hours and with every restart of the app.
+>   page; the question about unsaved work before quitting; and staying signed in. A session
+>   still ends after 8 hours and with every restart of the app.
 
 ## Context
 

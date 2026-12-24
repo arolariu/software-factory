@@ -153,6 +153,10 @@ impl NativeProxy {
         self.server.send_replace(None);
     }
 
+    pub fn has_server(&self) -> bool {
+        self.server.borrow().is_some()
+    }
+
     pub fn port(&self) -> u16 {
         self.port
     }

@@ -12,6 +12,8 @@ pub enum StartupIssue {
     CredentialCleanup,
     Runtime,
     RuntimeExited,
+    /// The window couldn't be sent to the portal.
+    Window,
     Unknown,
 }
 
@@ -92,6 +94,9 @@ impl StartupIssue {
             Self::RuntimeExited => {
                 "The background service keeps stopping. Try again, or look in the logs to see why. Your page is still open, so nothing you typed is lost."
             }
+            Self::Window => {
+                "Software Factory could not open your workspace. Try again. If that doesn't help, quit and start the app again, or look in the logs to see why."
+            }
             Self::Unknown => {
                 "Software Factory could not start. Verify the installation and data directory, then try again."
             }
@@ -102,7 +107,6 @@ impl StartupIssue {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartupFailure {
     Builder,
-    Setup(StartupIssue),
     Run(i32),
 }
 
@@ -110,9 +114,6 @@ impl fmt::Display for StartupFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Builder => formatter.write_str("the desktop application could not be built"),
-            Self::Setup(issue) => {
-                write!(formatter, "desktop startup failed: {}", issue.message())
-            }
             Self::Run(code) => {
                 write!(formatter, "the desktop application exited with code {code}")
             }

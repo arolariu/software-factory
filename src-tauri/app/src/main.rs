@@ -11,36 +11,37 @@ compile_error!(
 pub mod adapter;
 mod external;
 mod issue;
+mod logging;
 mod native;
 mod page;
 mod proxy;
 mod server;
+mod start_screen;
 mod storage;
 mod window;
 
 use std::{
     error::Error,
     io,
-    panic::{AssertUnwindSafe, catch_unwind},
-    path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        Arc,
         atomic::{AtomicBool, Ordering},
     },
+    thread,
     time::Instant,
 };
 
-use log::{LevelFilter, Log, Metadata, Record};
-use tauri::{AppHandle, Manager as _, RunEvent, Runtime, plugin::TauriPlugin};
+use tauri::{AppHandle, Context, Manager as _, RunEvent, Runtime, WindowEvent};
 use tauri_plugin_dialog::{
     DialogExt as _, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
 };
-use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 use tauri_plugin_window_state::StateFlags;
 
 use adapter::DesktopAdapter;
 use issue::{StartupFailure, StartupIssue};
+use page::PageEvents;
 use server::{RestartPolicy, ServerEvent, ServerKeeper};
+use start_screen::StartScreen;
 
 const STARTUP_EXIT_CODE: i32 = 1;
 
@@ -75,7 +76,6 @@ fn finish_startup(
 
 fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
     let launched = Instant::now();
-    let failure = Arc::new(OnceLock::new());
     let app = tauri::Builder::default()
         // Keep this first: a second copy has to end before it touches anything.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
@@ -84,8 +84,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_window_state::Builder::new()
-                // Not `VISIBLE`: the plugin would show the window before it's ready, or keep it hidden
-                // because it was hidden when the app last ended.
+                // Not `VISIBLE`: the plugin would show the window before it's ready.
                 .with_state_flags(
                     StateFlags::SIZE
                         | StateFlags::POSITION
@@ -95,78 +94,115 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
                 .build(),
         )
         .manage(adapter)
-        .manage(Arc::new(page::PageEvents::default()))
-        .manage(Arc::clone(&failure))
+        .manage(Arc::new(PageEvents::default()))
+        .manage(Arc::new(StartScreen::default()))
+        .invoke_handler(tauri::generate_handler![
+            start_screen::retry,
+            start_screen::show_logs,
+            start_screen::quit
+        ])
         .setup(move |app| {
-            // Returning the error would end the app without a word.
-            if let Err(error) = set_up(app.handle(), launched) {
-                fail(app.handle(), StartupIssue::from_error(error.as_ref()));
-            }
+            set_up(app.handle(), launched);
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context())
         .map_err(|_| StartupFailure::Builder)?;
-    let exit_code = app.run_return(|app, event| {
-        let stop = match event {
-            RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
-            RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::CloseRequested { .. },
-                ..
-            } => label == window::MAIN,
-            _ => false,
-        };
-        if stop {
-            app.state::<Arc<DesktopAdapter>>().stop();
-            if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
-                server.stop();
-            }
-        }
-    });
-    if let Some(issue) = failure.get() {
-        Err(StartupFailure::Setup(*issue))
-    } else if exit_code == 0 {
-        Ok(())
-    } else {
-        Err(StartupFailure::Run(exit_code))
+    match app.run_return(follow_app) {
+        0 => Ok(()),
+        exit_code => Err(StartupFailure::Run(exit_code)),
     }
 }
 
-/// Opens the log and the portal's address, then starts the server. The window opens once there's a
-/// portal to show.
-fn set_up(app: &AppHandle, launched: Instant) -> Result<(), Box<dyn Error>> {
-    let stage = app.path().resource_dir()?.join("runtime");
-    let data = app.path().app_local_data_dir()?;
-    open_log(app, &data, &mut io::stderr());
-    let native = native::AppNative::new(app.clone());
-    app.state::<Arc<DesktopAdapter>>()
-        .open(&data, Arc::new(native))?;
-    let client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
-    let server = ServerKeeper::spawn(
-        server::packaged_server(stage, data, client_id),
-        RestartPolicy::default(),
-        follow_server(app.clone(), launched),
-    )?;
+/// The app's configuration, permissions and pages. On macOS a program can hold only one copy of what
+/// this macro makes, so the tests come here too.
+fn context<R: Runtime>() -> Context<R> {
+    tauri::generate_context!()
+}
+
+fn set_up(app: &AppHandle, launched: Instant) {
+    match start(app) {
+        Ok(opened) => log::info!(
+            "The window opened {:.1?} after the app started.",
+            opened - launched
+        ),
+        Err(error) => fail_without_window(app, &error),
+    }
+}
+
+/// Opens the window and starts the server. Only what the window needs comes before it. If that fails,
+/// the window opens all the same, and says so. Returns the time when it was open.
+fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Instant> {
+    let portal = open_portal(app);
+    if portal.is_ok() {
+        // After **Try again** there's a window that doesn't know the portal's address.
+        window::close_to_reopen(app)?;
+    }
+    window::open(app)?;
+    let opened = Instant::now();
+    logging::open_log(app);
+    if let Err(issue) = portal.and_then(|()| start_server(app)) {
+        start_screen::show(app, Some(issue));
+    }
+    Ok(opened)
+}
+
+/// Opens the data folder, with the page's saved storage, and takes the portal's address.
+fn open_portal<R: Runtime>(app: &AppHandle<R>) -> Result<(), StartupIssue> {
+    let data = app.path().app_local_data_dir();
+    data.map_err(io::Error::other)
+        .and_then(|data| {
+            let native = native::AppNative::new(app.clone());
+            app.state::<Arc<DesktopAdapter>>()
+                .open(&data, Arc::new(native))
+        })
+        .map_err(|error| StartupIssue::from_error(&error))
+}
+
+fn start_server<R: Runtime>(app: &AppHandle<R>) -> Result<(), StartupIssue> {
+    let spawn = || -> Result<_, Box<dyn Error>> {
+        let stage = app.path().resource_dir()?.join("runtime");
+        let data = app.path().app_local_data_dir()?;
+        let client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
+        Ok(ServerKeeper::spawn(
+            server::packaged_server(stage, data, client_id),
+            RestartPolicy::default(),
+            follow_server(app.clone()),
+        )?)
+    };
+    let server = spawn().map_err(|error| StartupIssue::from_error(error.as_ref()))?;
     app.manage(Arc::new(server));
     Ok(())
 }
 
+/// Does once more what didn't work. It waits for the window, so never call it on the main thread.
+fn try_again<R: Runtime>(app: &AppHandle<R>) {
+    let start_screen = app.state::<Arc<StartScreen>>();
+    let Some(_alone) = start_screen.try_alone() else {
+        return;
+    };
+    start_screen::show(app, None);
+    if app.state::<Arc<DesktopAdapter>>().has_server() {
+        enter_portal(app);
+    } else if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
+        server.retry();
+    } else if let Err(error) = start(app) {
+        fail_without_window(app, &error);
+    }
+}
+
 /// Connects the portal to whichever server runs. This is called on the server's thread, so nothing
 /// here may wait for the owner or the window.
-fn follow_server<R: Runtime>(
-    app: AppHandle<R>,
-    launched: Instant,
-) -> impl Fn(ServerEvent) + Send + 'static {
+fn follow_server<R: Runtime>(app: AppHandle<R>) -> impl Fn(ServerEvent) + Send + 'static {
     move |event| {
         let adapter = app.state::<Arc<DesktopAdapter>>();
         match event {
             ServerEvent::Ready { port, channel } => {
                 adapter.attach(port, channel);
-                let handle = app.clone();
-                let _ = app.run_on_main_thread(move || open_portal(&handle, launched));
+                let app = app.clone();
+                thread::spawn(move || enter_portal(&app));
             }
             ServerEvent::Restarting => adapter.detach(),
-            ServerEvent::Failed(issue) => fail(&app, issue),
+            ServerEvent::Failed(issue) => start_screen::show(&app, Some(issue)),
             ServerEvent::GaveUp(issue) => {
                 adapter.detach();
                 ask_what_next(&app, issue);
@@ -175,37 +211,52 @@ fn follow_server<R: Runtime>(
     }
 }
 
-/// Opens the portal's window. After a restart it's still there, and the page finds the new server by
-/// itself.
-fn open_portal<R: Runtime>(app: &AppHandle<R>, launched: Instant) {
-    let adapter = app.state::<Arc<DesktopAdapter>>();
-    if adapter.is_stopped() || app.get_webview_window(window::MAIN).is_some() {
-        return;
-    }
-    let opened = adapter
-        .binding()
-        .map_err(Into::into)
-        .and_then(|binding| window::open_window(app, binding));
-    match opened {
-        Ok(()) => log::info!(
-            "The window opened {:.1?} after the app started.",
-            launched.elapsed()
-        ),
-        Err(error) => fail(app, StartupIssue::from_error(error.as_ref())),
+/// Sends the window to the portal. If that fails, the start screen says so.
+fn enter_portal<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(error) = window::show_portal(app)
+        && !app.state::<Arc<DesktopAdapter>>().is_stopped()
+    {
+        start_screen::show_portal_problem(app, &error);
     }
 }
 
-/// Tells the owner why the app can't start, then ends it.
-fn fail<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
-    log::error!("The app can't start: {issue:?}.");
-    let told = app.state::<Arc<OnceLock<StartupIssue>>>();
-    if told.set(issue).is_err() {
-        // The owner is still reading about the first issue.
+/// Follows the app to its end, and stops what it started.
+fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
+    let adapter = app.state::<Arc<DesktopAdapter>>();
+    let ends = match event {
+        // The only window is gone, but another one is about to open in its place.
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } if app.state::<Arc<StartScreen>>().is_replacing() && !adapter.is_stopped() => {
+            api.prevent_exit();
+            false
+        }
+        RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { .. },
+            ..
+        } => label == window::MAIN,
+        _ => false,
+    };
+    if ends {
+        adapter.stop();
+        if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
+            server.stop();
+        }
+    }
+}
+
+/// Without a window there's no start screen either, so a plain dialog says that the app can't start.
+fn fail_without_window<R: Runtime>(app: &AppHandle<R>, error: &tauri::Error) {
+    if app.state::<Arc<DesktopAdapter>>().is_stopped() {
         return;
     }
+    logging::open_log(app);
+    log::error!("The app can't open its window: {error}.");
     let handle = app.clone();
     app.dialog()
-        .message(issue.message())
+        .message(StartupIssue::Unknown.message())
         .kind(MessageDialogKind::Error)
         .show(move |_| handle.exit(STARTUP_EXIT_CODE));
 }
@@ -246,7 +297,7 @@ fn ask_what_next<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
             match chosen(&answer) {
                 Choice::TryAgain => handle.state::<Arc<ServerKeeper>>().retry(),
                 Choice::ShowLogs => {
-                    show_logs(&handle);
+                    logging::show_logs(&handle);
                     ask_what_next(&handle, issue);
                 }
                 Choice::Quit => handle.exit(0),
@@ -266,78 +317,6 @@ fn chosen(answer: &MessageDialogResult) -> Choice {
         MessageDialogResult::Custom(label) if label == SHOW_LOGS => Choice::ShowLogs,
         MessageDialogResult::Custom(label) if label == QUIT => Choice::Quit,
         _ => Choice::TryAgain,
-    }
-}
-
-/// Where the app and its server say what went wrong, in `desktop.log` and `otel.ndjson`.
-fn log_folder(data: &Path) -> PathBuf {
-    data.join("telemetry")
-}
-
-/// Opens that folder. If it can't, it stays quiet, because the owner is already reading an error.
-fn show_logs<R: Runtime>(app: &AppHandle<R>) {
-    if let Ok(data) = app.path().app_local_data_dir() {
-        let folder = log_folder(&data);
-        let _ = adapter::create_data_directory(&folder);
-        let _ = tauri_plugin_opener::open_path(folder, None::<&str>);
-    }
-}
-
-/// Starts the app's log. If it can't be written, the terminal gets the reason and the app runs
-/// without one.
-fn open_log<R: Runtime>(app: &AppHandle<R>, data: &Path, terminal: &mut impl io::Write) {
-    let opened = logger(app, &log_folder(data)).and_then(|(plugin, level, logger)| {
-        app.plugin(plugin)?;
-        tauri_plugin_log::attach_logger(level, Box::new(Forgiving(logger)))?;
-        Ok(())
-    });
-    if let Err(error) = opened {
-        let _ = writeln!(terminal, "Software Factory can't write its log: {error}");
-    }
-}
-
-type Logger<R> = (TauriPlugin<R>, LevelFilter, Box<dyn Log>);
-
-/// The log holds issues, exit codes, times and counts. Never add a title, a token, or a path or
-/// address from the owner's work.
-fn logger<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> Result<Logger<R>, Box<dyn Error>> {
-    // The plugin would create a folder that others can read.
-    adapter::create_data_directory(folder)?;
-    let target = Target::new(TargetKind::Folder {
-        path: folder.into(),
-        file_name: Some("desktop".into()),
-    });
-    let mut builder = tauri_plugin_log::Builder::new()
-        .targets([target])
-        .max_file_size(2_000_000)
-        .rotation_strategy(RotationStrategy::KeepSome(3))
-        .level(LevelFilter::Warn);
-    for ours in [
-        env!("CARGO_CRATE_NAME"),
-        "factory_desktop_protocol",
-        "factory_desktop_supervisor",
-        "factory_desktop_vault_key",
-    ] {
-        builder = builder.level_for(ours, LevelFilter::Info);
-    }
-    Ok(builder.split(app)?)
-}
-
-/// Loses a line that can't be written. The plugin's own logger then turns to the terminal, and panics
-/// if that's gone too.
-struct Forgiving(Box<dyn Log>);
-
-impl Log for Forgiving {
-    fn enabled(&self, metadata: &Metadata) -> bool {
-        self.0.enabled(metadata)
-    }
-
-    fn log(&self, record: &Record) {
-        let _ = catch_unwind(AssertUnwindSafe(|| self.0.log(record)));
-    }
-
-    fn flush(&self) {
-        self.0.flush();
     }
 }
 

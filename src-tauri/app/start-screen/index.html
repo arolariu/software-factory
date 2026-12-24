@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Software Factory</title>
+    <link rel="stylesheet" href="start.css">
+    <script src="start.js" defer></script>
+  </head>
+  <body>
+    <main>
+      <!-- Screen readers announce what appears in these two, so they stay while their content comes and goes. -->
+      <div role="status">
+        <div id="starting">
+          <svg viewBox="0 0 32 32" aria-hidden="true">
+            <path fill="currentColor" d="M2 9 16 1l14 8-14 8zM2 12l6 3.5V28l-6-3.5zM10 17l6 3.5V31l-6-3.5z" />
+            <path class="shade" d="M18 19l12-7v6l-12 7z" />
+            <circle cx="26" cy="24.5" r="3" fill="currentColor" />
+          </svg>
+          <h1>Starting Software Factory</h1>
+          <p>Opening your workspace</p>
+          <div class="progress" aria-hidden="true"></div>
+        </div>
+      </div>
+      <div role="alert">
+        <div id="problem" hidden>
+          <h1></h1>
+          <p></p>
+        </div>
+      </div>
+      <div id="actions" hidden>
+        <button type="button" id="retry" class="primary">Try again</button>
+        <button type="button" id="show-logs">Show logs</button>
+        <button type="button" id="quit">Quit</button>
+      </div>
+    </main>
+  </body>
+</html>

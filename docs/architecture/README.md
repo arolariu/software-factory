@@ -660,7 +660,7 @@ values, and upgrades idle branches that still use them.
 |---|---|
 | `npm start` | Compiled Node server on loopback. Development only. Defaults to `data/` beside `dist/`. |
 | [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default. |
-| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. If the sidecar stops, it starts another. |
+| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Once the sidecar is ready, the window goes to the portal. If the sidecar stops, the supervisor starts another. |
 
 ### Desktop messages
 
@@ -669,7 +669,7 @@ yet. [ADR 0038](../adr/0038-the-server-drives-the-desktop-app.md) proposes what 
 
 1. [`send`](../../src-tauri/app/src/window.rs) hands an event to the page.
    [`PageEvents`](../../src-tauri/app/src/page.rs) keeps it until the portal has loaded.
-   Other pages, such as the blank one the window starts on, can't take events.
+   Other pages, such as the start screen, can't take events.
 2. The app's start-up script puts `window.__factoryDesktop` in the page. Its first event,
    `host`, names the system. Later ones wait there until the portal listens. Anything in the
    page can change this object, so the app never relies on it.
@@ -681,6 +681,11 @@ A portal link that asks for a new tab arrives as `open`, so it opens in the app'
 after the usual check for unsaved work. That window has no second tab for signing in again.
 If a session expires with unsent text on the page, the shell asks before it leaves. GitHub
 links open in the browser, and files are refused.
+
+The [start screen](../../src-tauri/app/start-screen/) doesn't use these messages. It's the
+only page that can call Tauri commands: [`retry`, `show_logs` and
+`quit`](../../src-tauri/app/src/start_screen.rs). Tauri refuses the portal
+([B1.11](threat-model.md#threats-per-boundary)).
 
 **To add a message,** start with [the schemas](../../src/shared/core/desktop.ts), which
 define what TypeScript and Rust send each other. The tests of both languages read

@@ -1,47 +1,213 @@
-use std::{io::ErrorKind, process::ExitStatus, sync::Arc, time::Instant};
+use std::{
+    io::{self, ErrorKind},
+    path::PathBuf,
+    process::ExitStatus,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
 
 use factory_desktop_supervisor::EndedBeforeReady;
-use http::StatusCode;
-use log::{Level, Log, Metadata, Record};
-use tauri::{Manager as _, async_runtime::block_on};
+use http::{HeaderMap, StatusCode};
+use serde_json::{Value, json};
+use tauri::{
+    App, Manager as _, RunEvent, WebviewUrl, WebviewWindowBuilder,
+    async_runtime::block_on,
+    ipc::{CallbackFn, InvokeBody},
+    test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets},
+    utils::config::AppDirectoriesOverride,
+    webview::InvokeRequest,
+};
 use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogResult};
 use url::{Position, Url};
 use zeroize::Zeroizing;
 
 use crate::{
-    Choice, Forgiving,
+    Choice,
     adapter::{DesktopAdapter, DesktopOrigin},
-    choices, chosen,
+    choices, chosen, enter_portal, follow_app, follow_server,
     issue::{StartupFailure, StartupIssue},
-    log_folder, logger, open_log,
     page::PageEvents,
     proxy::tests::{FakeNative, fake_server, send, temp_dir},
-    server::ServerEvent,
-    window::MAIN,
+    server::{RestartPolicy, RunningServer, ServerEvent, ServerKeeper},
+    start_screen::{self, StartScreen, start_script},
+    try_again,
+    window::{self, MAIN},
 };
 
-#[test]
-fn production_capability_has_no_native_permissions() {
-    let config: serde_json::Value =
-        serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-    assert_eq!(config["app"]["windows"], serde_json::json!([]));
-    assert_eq!(config["bundle"]["active"], true);
-    assert_eq!(config["app"]["security"]["freezePrototype"], true);
+/// An app with mock windows and a data folder of its own, so no test comes near the owner's.
+pub(crate) fn mock_app(name: &str) -> (App<MockRuntime>, PathBuf) {
+    let data = temp_dir(name);
+    let mut context = mock_context(noop_assets());
+    context.config_mut().app.app_directories_override =
+        Some(AppDirectoriesOverride::Root(data.clone()));
+    let app = mock_builder().build(context).unwrap();
+    app.manage(Arc::new(PageEvents::default()));
+    app.manage(Arc::new(DesktopAdapter::default()));
+    app.manage(Arc::new(StartScreen::default()));
+    (app, data)
+}
 
-    let package: serde_json::Value =
-        serde_json::from_str(include_str!("../tauri.package.conf.json")).unwrap();
+/// The app with its data folder open and its window on the start screen, which has loaded.
+pub(crate) fn started_app(name: &str) -> (App<MockRuntime>, PathBuf) {
+    let (app, data) = mock_app(name);
+    app.state::<Arc<DesktopAdapter>>()
+        .open(&data, FakeNative::none())
+        .unwrap();
+    window::open(app.handle()).unwrap();
+    app.state::<Arc<StartScreen>>().page_finished();
+    (app, data)
+}
+
+pub(crate) fn wait_until(reached: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !reached() {
+        assert!(began.elapsed() < Duration::from_secs(30), "waited too long");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// What the start screen says about this problem.
+fn says(issue: StartupIssue) -> String {
+    start_script(Some(issue.message()))
+}
+
+#[test]
+fn only_the_start_screen_can_call_the_app() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+    let files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|file| file.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1);
+    let capability: Value = serde_json::from_slice(&std::fs::read(&files[0]).unwrap()).unwrap();
+    assert!(capability.get("remote").is_none());
+    assert_eq!(capability["windows"], json!(["main"]));
+    assert_eq!(
+        capability["permissions"],
+        json!(["allow-retry", "allow-show-logs", "allow-quit"])
+    );
+    let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+    assert_eq!(
+        config["app"]["security"]["capabilities"],
+        json!(["start-screen"])
+    );
+    assert!(config["app"].get("withGlobalTauri").is_none());
+}
+
+/// Asks Tauri itself, with the app's real configuration. Only the commands do nothing here.
+#[test]
+fn the_portal_cannot_call_the_app() {
+    #[tauri::command]
+    fn retry() -> &'static str {
+        "retry"
+    }
+    #[tauri::command]
+    fn show_logs() -> &'static str {
+        "show_logs"
+    }
+    #[tauri::command]
+    fn quit() -> &'static str {
+        "quit"
+    }
+
+    let data = temp_dir("commands");
+    let mut context = crate::context();
+    context.config_mut().app.app_directories_override =
+        Some(AppDirectoriesOverride::Root(data.clone()));
+    let app = mock_builder()
+        .invoke_handler(tauri::generate_handler![retry, show_logs, quit])
+        .build(context)
+        .unwrap();
+    let window = WebviewWindowBuilder::new(&app, MAIN, WebviewUrl::default())
+        .build()
+        .unwrap();
+    let call = |page: &str, command: &str| {
+        let request = InvokeRequest {
+            cmd: command.into(),
+            callback: CallbackFn(0),
+            error: CallbackFn(1),
+            url: url(page),
+            body: InvokeBody::default(),
+            headers: HeaderMap::new(),
+            invoke_key: INVOKE_KEY.into(),
+        };
+        get_ipc_response(&window, request).map(|answer| answer.deserialize::<String>().unwrap())
+    };
+
+    let commands = ["retry", "show_logs", "quit"];
+    for command in commands {
+        assert_eq!(call(start_screen::ADDRESS, command).unwrap(), command);
+    }
+    for page in [
+        "http://127.0.0.1:27419/",
+        "http://127.0.0.1:27419/index.html",
+        "https://tauri.localhost/",
+        "http://tauri.localhost.example/",
+    ] {
+        for command in commands {
+            let refusal = call(page, command).unwrap_err().to_string();
+            assert!(refusal.contains("not allowed"), "{page}: {refusal}");
+        }
+    }
+    // What comes with Tauri and its plugins isn't open to any page.
+    for command in ["plugin:dialog|message", "plugin:window|close"] {
+        let refusal = call(start_screen::ADDRESS, command)
+            .unwrap_err()
+            .to_string();
+        assert!(refusal.contains("not allowed"), "{refusal}");
+    }
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn the_app_comes_with_its_runtime_and_one_page() {
+    let context = crate::context::<MockRuntime>();
+    let mut files: Vec<_> = context
+        .assets()
+        .iter()
+        .map(|(name, _)| name.into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(files, ["/index.html", "/start.css", "/start.js"]);
+    assert!(context.config().app.security.freeze_prototype);
+    assert!(context.config().app.windows.is_empty());
+    assert!(context.config().bundle.active);
+
+    let package: Value = serde_json::from_str(include_str!("../tauri.package.conf.json")).unwrap();
     assert_eq!(
         package["bundle"]["resources"]["../target/desktop-resources"],
         "runtime"
     );
+}
 
-    let capability: serde_json::Value =
-        serde_json::from_str(include_str!("../capabilities/desktop-minimal.json")).unwrap();
-    assert_eq!(capability["permissions"], serde_json::json!([]));
-    assert_eq!(
-        capability["windows"],
-        serde_json::json!([crate::window::MAIN])
-    );
+/// The window, the start screen and the portal come one after the other. Another color would flash.
+#[test]
+fn the_start_screen_has_the_portals_colors() {
+    let values = |css: &'static str| {
+        css.lines()
+            .filter_map(|line| line.trim().strip_prefix("--")?.split_once(": "))
+            .collect::<Vec<_>>()
+    };
+    let portal = include_str!("../../../src/web/portal.css");
+    let start_screen = include_str!("../start-screen/start.css");
+    let known = values(portal);
+    assert!(!values(start_screen).is_empty());
+    for value in values(start_screen) {
+        assert!(known.contains(&value), "{value:?}");
+    }
+    for css in [portal, start_screen] {
+        let (root, _) = css.split_once('}').unwrap();
+        assert!(root.contains("background: var(--canvas);"));
+    }
+    let tauri::window::Color(red, green, blue, opacity) = window::CANVAS;
+    let canvas = format!("#{red:02x}{green:02x}{blue:02x};");
+    assert!(known.contains(&("canvas", &*canvas)), "{canvas}");
+    assert_eq!(opacity, 255);
 }
 
 #[test]
@@ -62,10 +228,15 @@ fn development_builds_keep_their_own_data() {
             "identifier": "dev.arolariu.softwarefactory.dev"
         })
     );
-    assert!(
-        include_str!("../../../scripts/package-desktop-sidecar.sh")
-            .contains("--config src-tauri/app/tauri.dev.conf.json")
-    );
+    let script = include_str!("../../../scripts/package-desktop-sidecar.sh");
+    assert!(script.contains("--config src-tauri/app/tauri.dev.conf.json"));
+}
+
+#[test]
+fn development_builds_start_on_the_same_page() {
+    // Tauri's own server would give the page another address, where the window doesn't go.
+    let script = include_str!("../../../scripts/package-desktop-sidecar.sh");
+    assert!(script.contains("tauri.js\" dev --no-dev-server"));
 }
 
 #[cfg(unix)]
@@ -320,8 +491,7 @@ fn only_an_app_that_never_ran_shows_an_error_after_it_ended() {
 
     for (failure, expected) in [
         (StartupFailure::Builder, vec!["stop", "dialog"]),
-        // The app has shown these itself.
-        (StartupFailure::Setup(StartupIssue::Vault), vec!["stop"]),
+        // The app has said why itself.
         (StartupFailure::Run(7), vec!["stop"]),
     ] {
         let actions = RefCell::new(Vec::new());
@@ -368,16 +538,59 @@ fn stopped_adapter_rejects_late_startup() {
 }
 
 #[test]
-fn a_restart_changes_the_server_and_not_the_window() {
-    let app = tauri::test::mock_app();
-    app.manage(Arc::new(PageEvents::default()));
-    app.manage(Arc::new(DesktopAdapter::default()));
-    let data = temp_dir("restart");
-    let adapter = app.state::<Arc<DesktopAdapter>>();
+fn a_data_folder_that_cannot_be_written_is_noticed_before_the_window_needs_it() {
+    let root = temp_dir("unwritable");
+    let data = root.join("data");
+    let adapter = DesktopAdapter::default();
+    let problem = || {
+        let error = adapter.open(&data, FakeNative::none()).unwrap_err();
+        StartupIssue::from_error(&error)
+    };
+    // A file is where the folder should be.
+    std::fs::write(&data, "").unwrap();
+    assert_eq!(problem(), StartupIssue::DataDirectory);
+    // The folder can be read, but no file can be saved in it.
+    std::fs::remove_file(&data).unwrap();
+    let in_the_way = data.join(crate::adapter::WRITE_TEST);
+    std::fs::create_dir_all(&in_the_way).unwrap();
+    assert_eq!(problem(), StartupIssue::DataDirectory);
+
+    std::fs::remove_dir(&in_the_way).unwrap();
     adapter.open(&data, FakeNative::none()).unwrap();
+    assert!(!in_the_way.exists());
+    // Asking again changes nothing.
+    let origin = adapter.binding().unwrap().origin;
+    adapter.open(&data, FakeNative::none()).unwrap();
+    assert_eq!(adapter.binding().unwrap().origin, origin);
+    adapter.stop();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn the_window_opens_even_if_the_data_folder_cannot_and_says_so() {
+    let (app, data) = mock_app("no-folder");
+    // The log can't be written there either. If it counts as open, nothing says so on the terminal.
+    log::set_max_level(log::LevelFilter::Info);
+    std::fs::remove_dir(&data).unwrap();
+    std::fs::write(&data, "").unwrap();
+    let start = app.state::<Arc<StartScreen>>();
+    crate::start(app.handle()).unwrap();
+    assert_eq!(start.page_finished(), says(StartupIssue::DataDirectory));
+    // The file is still in the way.
+    try_again(app.handle());
+    assert_eq!(start.page_finished(), says(StartupIssue::DataDirectory));
+    assert_eq!(app.webview_windows().len(), 1);
+    std::fs::remove_file(data).unwrap();
+}
+
+#[test]
+fn a_restart_changes_the_server_and_not_the_window() {
+    let (app, data) = started_app("restart");
+    let adapter = app.state::<Arc<DesktopAdapter>>();
+    let start = app.state::<Arc<StartScreen>>();
     let first = adapter.binding().unwrap();
 
-    let report = crate::follow_server(app.handle().clone(), Instant::now());
+    let report = follow_server(app.handle().clone());
     let ready = || {
         let (port, _) = block_on(fake_server(|_| StatusCode::OK));
         ServerEvent::Ready {
@@ -392,17 +605,20 @@ fn a_restart_changes_the_server_and_not_the_window() {
         answer.split(' ').nth(1).unwrap().to_owned()
     };
     assert_eq!(status(), "503");
-    assert!(app.get_webview_window(MAIN).is_none());
     report(ready());
     assert_eq!(status(), "200");
+    // The window tries to go to the portal. A mock window keeps no cookie, so it stays and says so.
+    wait_until(|| start.page_finished() == says(StartupIssue::Window));
 
     let window = app.get_webview_window(MAIN).unwrap();
+    assert!(start.leave());
     let run = first.origin.as_url().join("/runs/3f").unwrap();
     window.navigate(run.clone()).unwrap();
     report(ServerEvent::Restarting);
     assert_eq!(status(), "503");
     report(ready());
     assert_eq!(status(), "200");
+    enter_portal(app.handle());
 
     assert_eq!(window.url().unwrap(), run);
     assert_eq!(app.webview_windows().len(), 1);
@@ -414,19 +630,121 @@ fn a_restart_changes_the_server_and_not_the_window() {
 }
 
 #[test]
+fn trying_again_starts_the_server_or_only_opens_the_portal() {
+    struct Running;
+    impl RunningServer for Running {
+        fn port(&self) -> u16 {
+            43123
+        }
+
+        fn channel(&self) -> Zeroizing<String> {
+            Zeroizing::new("ab".repeat(32))
+        }
+
+        fn stop(&mut self) -> io::Result<ExitStatus> {
+            Ok(ExitStatus::default())
+        }
+    }
+
+    let (app, data) = started_app("try-again");
+    let start = app.state::<Arc<StartScreen>>();
+    let starts = Arc::new(AtomicUsize::new(0));
+    let count = Arc::clone(&starts);
+    let (go_on, goes_on) = mpsc::channel();
+    let server = ServerKeeper::spawn(
+        Box::new(move |_| match count.fetch_add(1, Ordering::Relaxed) {
+            0 => Err(io::Error::other("Desktop vault key failed: invented")),
+            _ => {
+                goes_on.recv().unwrap();
+                Ok(Box::new(Running))
+            }
+        }),
+        RestartPolicy::default(),
+        follow_server(app.handle().clone()),
+    )
+    .unwrap();
+    app.manage(Arc::new(server));
+    wait_until(|| start.page_finished() == says(StartupIssue::Vault));
+
+    try_again(app.handle());
+    assert_eq!(start.page_finished(), start_script(None));
+    go_on.send(()).unwrap();
+    // The server runs, but a mock window keeps no cookie.
+    wait_until(|| start.page_finished() == says(StartupIssue::Window));
+    assert_eq!(starts.load(Ordering::Relaxed), 2);
+
+    try_again(app.handle());
+    assert_eq!(start.page_finished(), says(StartupIssue::Window));
+    assert_eq!(starts.load(Ordering::Relaxed), 2);
+
+    // While one try is under way, another press does nothing.
+    let trying = start.try_alone().unwrap();
+    start_screen::show(app.handle(), None);
+    try_again(app.handle());
+    assert_eq!(start.page_finished(), start_script(None));
+    drop(trying);
+    app.state::<Arc<DesktopAdapter>>().stop();
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn replacing_the_window_does_not_end_the_app() {
+    for (is_closing, expected) in [
+        (false, vec!["asked", "asked", "ended"]),
+        // The owner closed the window just before it was replaced.
+        (true, vec!["asked", "ended"]),
+    ] {
+        let (app, data) = started_app("replaced");
+        app.state::<Arc<StartScreen>>().set_replacing(true);
+        if is_closing {
+            app.state::<Arc<DesktopAdapter>>().stop();
+        }
+        let (report, exits) = mpsc::channel();
+        // Mock windows close one after the other here: the first is replaced, the second isn't.
+        let mut windows = vec!["second", MAIN];
+        app.run_return(move |app, event| {
+            match &event {
+                RunEvent::Ready | RunEvent::MainEventsCleared => {
+                    if let Some(label) = windows.pop() {
+                        if label != MAIN {
+                            app.state::<Arc<StartScreen>>().set_replacing(false);
+                            WebviewWindowBuilder::new(app, label, WebviewUrl::default())
+                                .build()
+                                .unwrap();
+                        }
+                        app.get_webview_window(label).unwrap().destroy().unwrap();
+                    }
+                }
+                RunEvent::ExitRequested { .. } => report.send("asked").unwrap(),
+                RunEvent::Exit => report.send("ended").unwrap(),
+                _ => {}
+            }
+            follow_app(app, event);
+        });
+        assert_eq!(exits.try_iter().collect::<Vec<_>>(), expected);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+}
+
+#[test]
 fn an_app_that_exits_opens_nothing_any_more() {
-    let app = tauri::test::mock_app();
-    let adapter = Arc::new(DesktopAdapter::default());
-    adapter.stop();
-    app.manage(adapter);
-    let report = crate::follow_server(app.handle().clone(), Instant::now());
-    // Either would panic here, because this app has no portal and no dialogs.
-    report(ServerEvent::Ready {
-        port: 43123,
-        channel: Zeroizing::new("ab".repeat(32)),
-    });
+    let (app, data) = mock_app("exiting");
+    app.state::<Arc<DesktopAdapter>>().stop();
+    let report = follow_server(app.handle().clone());
+    // The question would panic here, because this app has no dialogs.
     report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
+    window::open(app.handle()).unwrap();
+    enter_portal(app.handle());
     assert!(app.webview_windows().is_empty());
+    std::fs::remove_dir_all(data).unwrap();
+
+    // The owner closes the window while the app starts. That's no problem to show or to log.
+    let (app, data) = started_app("closing");
+    app.state::<Arc<DesktopAdapter>>().stop();
+    enter_portal(app.handle());
+    let start = app.state::<Arc<StartScreen>>();
+    assert_eq!(start.page_finished(), start_script(None));
+    std::fs::remove_dir_all(data).unwrap();
 }
 
 #[test]
@@ -445,104 +763,4 @@ fn neither_enter_nor_escape_quits_an_app_that_gave_up() {
     ] {
         assert_eq!(chosen(&answer), choice, "{answer:?}");
     }
-}
-
-#[test]
-fn the_log_has_our_details_and_only_the_warnings_of_others() {
-    let app = tauri::test::mock_app();
-    let folder = log_folder(&temp_dir("log"));
-    let (_, _, logger) = logger(app.handle(), &folder).unwrap();
-    for (target, level, message) in [
-        ("software_factory::server", Level::Info, "ours"),
-        ("factory_desktop_supervisor", Level::Info, "ours too"),
-        ("software_factory", Level::Debug, "too much"),
-        ("tao::window", Level::Info, "theirs"),
-        ("tauri", Level::Warn, "their warning"),
-    ] {
-        logger.log(
-            &Record::builder()
-                .target(target)
-                .level(level)
-                .args(format_args!("{message}"))
-                .build(),
-        );
-    }
-    drop(logger);
-
-    let text = std::fs::read_to_string(folder.join("desktop.log")).unwrap();
-    let messages: Vec<_> = text
-        .lines()
-        .map(|line| line.rsplit_once("] ").unwrap().1)
-        .collect();
-    assert_eq!(messages, ["ours", "ours too", "their warning"]);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let mode = std::fs::metadata(&folder).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o700);
-    }
-    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn old_logs_go_and_the_servers_record_stays() {
-    let app = tauri::test::mock_app();
-    let folder = log_folder(&temp_dir("old-logs"));
-    std::fs::create_dir_all(&folder).unwrap();
-    let old = |day: u8| format!("desktop_2026-01-0{day}_08-00-00.log");
-    for name in [old(1), old(2), old(3), old(4), "otel.ndjson".into()] {
-        std::fs::write(folder.join(name), "").unwrap();
-    }
-    drop(logger(app.handle(), &folder).unwrap());
-
-    let mut left: Vec<_> = std::fs::read_dir(&folder)
-        .unwrap()
-        .map(|file| file.unwrap().file_name().into_string().unwrap())
-        .collect();
-    left.sort();
-    assert_eq!(
-        left,
-        ["desktop.log", &old(2), &old(3), &old(4), "otel.ndjson"]
-    );
-    std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
-}
-
-#[test]
-fn a_log_that_cannot_be_written_only_means_no_log() {
-    let app = tauri::test::mock_app();
-    for (in_the_way, is_folder) in [("telemetry", false), ("telemetry/desktop.log", true)] {
-        let data = temp_dir("no-log");
-        let path = data.join(in_the_way);
-        if is_folder {
-            std::fs::create_dir_all(path).unwrap();
-        } else {
-            std::fs::write(path, "").unwrap();
-        }
-        let mut terminal = Vec::new();
-        open_log(app.handle(), &data, &mut terminal);
-        let said = String::from_utf8(terminal).unwrap();
-        assert!(
-            said.starts_with("Software Factory can't write its log: "),
-            "{said}"
-        );
-        std::fs::remove_dir_all(data).unwrap();
-    }
-}
-
-#[test]
-fn a_log_that_breaks_later_does_not_stop_the_app() {
-    struct Broken;
-    impl Log for Broken {
-        fn enabled(&self, _: &Metadata) -> bool {
-            true
-        }
-
-        fn log(&self, _: &Record) {
-            panic!("the disk is full and the terminal is gone");
-        }
-
-        fn flush(&self) {}
-    }
-
-    Forgiving(Box::new(Broken)).log(&Record::builder().build());
 }

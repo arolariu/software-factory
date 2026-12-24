@@ -14,6 +14,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Team** | The people who collaborate in the repository, not a collection of agents or users of one factory. |
 | **Portal** | The Svelte application the owner uses in a browser or desktop window. |
 | **Desktop app** | Software Factory installed as an app on Windows, macOS or Linux. It runs the server on the owner's computer and shows the **portal** in its own window ([ADR 0038](docs/adr/0038-the-server-drives-the-desktop-app.md)). |
+| **Start screen** | What the **desktop app**'s window shows while the server starts. If the app can't start, it says why and lets the owner try again, look in the logs or quit. Not part of the **portal**. |
 | **Device identity** | An instance ID and device label that distinguish installations owned by the same person. |
 | **Portal session** | An authenticated browser session. Not a Copilot session or a GitHub grant. |
 | **Linked authorization** | Authorizing another repository or Copilot principal without changing the portal owner. |

@@ -327,7 +327,8 @@ tauri_args=(
 if [[ $mode == dev ]]; then
   (
     cd "$repo"
-    "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" dev \
+    # Without its own server, Tauri gives the start screen the same address as in the installed app.
+    "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" dev --no-dev-server \
       "${tauri_args[@]}" \
       --config src-tauri/app/tauri.dev.conf.json
   )

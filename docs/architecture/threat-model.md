@@ -233,6 +233,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B1.4 | E | A page frames the portal to win a click on Approve | `frame-ancestors 'none'` | Rule 17 | Proposed |
 | B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; a foreign `Host` refused | `main`; rule 15 | Built (token); proposed |
 | B1.10 | S, E | A process or page impersonates the desktop WebView to bypass first-run pairing | Only the channel-authenticated proxy request may receive a bounded setup claim; it does not receive a token or vault key, and owner identity still requires GitHub approval | `desktop-sidecar`; `management/setup` | Built (desktop) |
+| B1.11 | E | A script that got into the portal's page uses the desktop app's own commands | Only the start screen can call them. It comes with the app and shows no outside text. The three commands, retry, show logs and quit, take no arguments. To Tauri the portal has a remote address, and no permission file names one, so Tauri refuses its calls. The window never goes back from the portal to the start screen | [ADR 0038][a0038] point 3; [start screen](../../src-tauri/app/src/start_screen.rs) | Built (desktop) |
 | B1.6 | S | Another GitHub account signs in | Other identities refused | [ADR 0011][a0011] rule 1 | Built |
 | B1.7 | I | A token reaches the browser in a DTO, URL or event | None in DTOs or URLs; canaries planted in events (contract test 10) | [Runtime contract][s-rc]; rule 10 | Built (DTOs); proposed |
 | B1.8 | T | An agent's question asks for a secret, or for an unrelated approval | Shown as agent text, never HTML; secrets entered only in Settings | Rules 4, 16 | Proposed |
@@ -420,6 +421,7 @@ a definition is separate from authority to run it.
 [a0029]: ../adr/0029-scheduled-jobs-on-the-artifact-branch.md
 [a0030]: ../adr/0030-factory-managed-local-sdk-orchestrator.md
 [a0031]: ../adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md
+[a0038]: ../adr/0038-the-server-drives-the-desktop-app.md
 [tf]: diagrams/t2-telemetry-flow.md
 [s-rc]: ../superpowers/specs/2026-11-29-runtime-contract-design.md
 [s-conn]: ../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md

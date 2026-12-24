@@ -75,6 +75,10 @@ window, not a browser pointed at the sidecar port.
 Only one copy of the app runs. Starting it again brings its window forward. The
 app remembers the window's size and place.
 
+The window opens at once and shows that the app is starting. If the app can't start,
+for example because the keychain is locked, the window says why. Fix that and choose
+**Try again**. You don't need to restart the app.
+
 If the server stops by itself, the app starts it again after 1, 5 and then 15
 seconds. The page stays open and says that the factory is restarting. The fourth
 time within five minutes, the app asks whether to try again, show the logs or quit.

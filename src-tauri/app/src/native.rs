@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use tauri::{AppHandle, Manager as _};
+use tauri::{AppHandle, Manager as _, Runtime};
 use tauri_plugin_dialog::DialogExt as _;
 
 use crate::window;
@@ -11,17 +11,17 @@ pub trait Native: Send + Sync + 'static {
     fn pick_folder(&self) -> Option<PathBuf>;
 }
 
-pub struct AppNative {
-    app: AppHandle,
+pub struct AppNative<R: Runtime> {
+    app: AppHandle<R>,
 }
 
-impl AppNative {
-    pub fn new(app: AppHandle) -> Self {
+impl<R: Runtime> AppNative<R> {
+    pub fn new(app: AppHandle<R>) -> Self {
         Self { app }
     }
 }
 
-impl Native for AppNative {
+impl<R: Runtime> Native for AppNative<R> {
     fn pick_folder(&self) -> Option<PathBuf> {
         let mut picker = self.app.dialog().file();
         if let Some(window) = self.app.get_webview_window(window::MAIN) {

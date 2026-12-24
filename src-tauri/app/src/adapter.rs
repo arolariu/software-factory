@@ -63,6 +63,9 @@ impl DesktopOrigin {
     }
 }
 
+/// A file that's only there for a moment, to see whether files can be saved.
+pub(crate) const WRITE_TEST: &str = ".write-test";
+
 pub struct WindowBinding {
     pub origin: DesktopOrigin,
     pub proof: cookie::Cookie<'static>,
@@ -94,18 +97,13 @@ impl Default for DesktopAdapter {
 }
 
 impl DesktopAdapter {
-    /// Prepares the data folder and takes the portal's address. Nothing answers there until a server
-    /// is attached.
+    /// Prepares the data folder and takes the portal's address, unless that's done. Nothing answers
+    /// there until a server is attached.
     pub fn open(&self, data_dir: &Path, native: Arc<dyn Native>) -> io::Result<()> {
         let mut state = self.state()?;
         match *state {
             LifecycleState::Idle => {}
-            LifecycleState::Open(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "Software Factory is already running.",
-                ));
-            }
+            LifecycleState::Open(_) => return Ok(()),
             LifecycleState::Stopped => {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
@@ -113,8 +111,16 @@ impl DesktopAdapter {
                 ));
             }
         }
-        create_data_directory(data_dir)?;
-        let storage = Arc::new(DesktopStorage::open(data_dir)?);
+        let storage = create_data_directory(data_dir)
+            .and_then(|()| check_writable(data_dir))
+            .and_then(|()| DesktopStorage::open(data_dir))
+            .map(Arc::new)
+            .map_err(|error| {
+                io::Error::new(
+                    error.kind(),
+                    format!("Desktop data directory failed: {error}"),
+                )
+            })?;
         let proxy =
             tauri::async_runtime::block_on(NativeProxy::start(Some(Arc::clone(&storage)), native))?;
         *state = LifecycleState::Open(Box::new(Portal { storage, proxy }));
@@ -171,6 +177,13 @@ impl DesktopAdapter {
         }
     }
 
+    /// Whether the portal has a server behind it.
+    pub fn has_server(&self) -> bool {
+        self.state().is_ok_and(
+            |state| matches!(&*state, LifecycleState::Open(portal) if portal.proxy.has_server()),
+        )
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.state()
             .is_ok_and(|state| matches!(*state, LifecycleState::Stopped))
@@ -198,6 +211,16 @@ pub(crate) fn create_data_directory(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)?;
     #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+/// Fails if no file can be saved in this folder. The window needs that before the server does: on
+/// Windows its web view doesn't start without a place for its own files.
+fn check_writable(folder: &Path) -> io::Result<()> {
+    let file = folder.join(WRITE_TEST);
+    fs::write(&file, "")?;
+    // A virus scanner can hold on to a new file for a moment. Then the next start removes it.
+    let _ = fs::remove_file(file);
     Ok(())
 }
 
