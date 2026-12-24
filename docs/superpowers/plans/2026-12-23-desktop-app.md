@@ -1549,7 +1549,12 @@ Three small reads that only touch the database, because they run every five seco
     again" page shows is lost. If the server has given up, ask Task 9's question again (`ask_what_next`) once the window
     is open, or the start screen would say "Starting" forever.
   - After **Try again** nothing is reported until the server is ready or fails, so set the phase to restarting there.
-  - `window.rs` has 755 lines. Move `keep_in_reach` with its helpers and tests to a file of its own, `reach.rs`.
+  - `window.rs` has 930 lines. Move `keep_in_reach` with its helpers and tests to a file of its own, `reach.rs`, first.
+  - Finish how the window gets to the portal (Task 10's `leave`). Number each try: it waits only for its own number, and
+    navigates only while that number is current. Then two threads can't cut each other off, and the portal never loads
+    twice. Double the wait after each try (10, 20, 40 seconds) and log a warning, or a slow portal would never arrive. When
+    `on_navigation` lets the start screen load, tell it that its page has started: WebKit can report that start with the
+    portal's address.
   - `tray_is_available` asks D-Bus on Linux whether `org.kde.StatusNotifierWatcher` has an owner. It's true elsewhere.
 
 - [ ] **Step 4: Check the Linux package carries its tray library**
