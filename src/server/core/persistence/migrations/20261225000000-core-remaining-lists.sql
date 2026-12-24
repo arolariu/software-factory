@@ -1,7 +1,13 @@
 -- The last lists and small records move out of JSON, and job times become milliseconds. A value that the new column can't
 -- hold must stop the upgrade, but SQLite would turn a JSON number into text. So a required value of the wrong JSON type
 -- becomes empty, and an optional one becomes x'', which no text or integer column accepts. Text that is no time stays text,
--- which an integer column refuses.
+-- which an integer column refuses. These five columns had no check, and reading broken JSON would fail without naming a
+-- table. As the number 0 they fail like any other value of the wrong type.
+UPDATE job_versions SET contract_json = '0' WHERE json_valid(contract_json) = 0;
+UPDATE job_runs SET external_ref_json = '0' WHERE json_valid(external_ref_json) = 0;
+UPDATE job_runs SET input_snapshot_json = '0' WHERE json_valid(input_snapshot_json) = 0;
+UPDATE job_runs SET output_json = '0' WHERE json_valid(output_json) = 0;
+UPDATE job_runs SET drafts_json = '0' WHERE json_valid(drafts_json) = 0;
 
 CREATE TABLE new_job_records (
   connection_id TEXT NOT NULL REFERENCES repo_connections(id),

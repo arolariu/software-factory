@@ -416,6 +416,11 @@ describe('v59', () => {
     ['job_run_draft_labels', 'job_runs', 'drafts_json', draftWith({ labels: [5] })],
     ['job_run_draft_labels', 'job_runs', 'drafts_json', draftWith({ labels: 'text' })],
     ['job_run_draft_labels', 'job_runs', 'drafts_json', draftWith({ labels: undefined })],
+    ['job_versions', 'job_versions', 'contract_json', '{'],
+    ['job_runs', 'job_runs', 'external_ref_json', '{'],
+    ['job_runs', 'job_runs', 'input_snapshot_json', '{'],
+    ['job_runs', 'job_runs', 'output_json', '{'],
+    ['job_run_drafts', 'job_runs', 'drafts_json', '{'],
     ['job_pending_completions', 'job_pending_completions', 'run_doc_json', '{'],
   ])('stops at a job value it can\'t read and names %s (%s.%s = %s)', (table, source, column, value, also = `${column} = ${column}`) => {
     const db = openV56TestDb();
