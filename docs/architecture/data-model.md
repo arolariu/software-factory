@@ -325,8 +325,7 @@ its old build needs a [pre-migration backup](../operations.md#upgrade-or-roll-ba
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.
 2. Append the next contiguous version to [migrations.ts](../../src/server/core/persistence/migrations.ts).
    **Registration order wins**, not the filename timestamp. Update required tables and
-   indexes, [upgrade tests](../../src/server/core/persistence/migrations.test.ts) and
-   [the container allowlist](../../.containerignore).
+   indexes and the [upgrade tests](../../src/server/core/persistence/migrations.test.ts).
 3. [Startup](../../src/server/main.ts) backs up an older nonempty schema before workers
    start. Each migration runs in its own immediate transaction, including its optional
    backfill and `foreign_key_check`. SQLite `user_version` tracks progress. A newer

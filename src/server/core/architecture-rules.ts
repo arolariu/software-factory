@@ -1,8 +1,8 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 
-/** Default maximum allowed line count for non-test, non-SQL implementation files under `src/`. */
-export const DEFAULT_MAX_IMPLEMENTATION_LINES = 1000;
+/** The most lines a file may have when a scan sets no limits of its own. */
+const DEFAULT_LIMITS: Readonly<Record<string, number>> = { 'src/': 1000 };
 
 /** Directory names skipped during source-tree traversal. */
 const IGNORED_DIRECTORY_NAMES = new Set([
@@ -39,8 +39,8 @@ const DIRECT_IMPORT_PATTERN = /(?:^|[^.$\w])import\s*(?:\(\s*__STR_(\d+)__\s*\)|
 
 /** Machine-readable rule identifiers emitted by {@link scanArchitectureViolations}. */
 type ArchitectureRuleId =
-  | 'missing-scoped-dir'
   | 'max-file-lines'
+  | 'unused-limit'
   | 'no-barrel-index'
   | 'no-web-to-server-import'
   | 'no-core-or-shell-to-slices-import'
@@ -50,7 +50,7 @@ type ArchitectureRuleId =
 interface ArchitectureViolation {
   /** Machine-readable identifier of the violated rule. */
   readonly rule: ArchitectureRuleId;
-  /** POSIX-normalized path of the offending file or missing directory relative to `rootDir`. */
+  /** POSIX path of the offending file, or of the limit no file needs, relative to `rootDir`. */
   readonly file: string;
   /** Actionable description of the violation. */
   readonly message: string;
@@ -62,12 +62,10 @@ interface ArchitectureViolation {
 
 /** Configuration options for {@link scanArchitectureViolations}. */
 interface ScanArchitectureOptions {
-  /** Root directory to inspect (either the repository root containing `src/` or `src/` itself). */
+  /** Repository root, which contains `src/`. */
   readonly rootDir: string;
-  /** Optional directory subset (relative to `rootDir`) enforced during incremental migration waves. */
-  readonly scopedDirs?: readonly string[];
-  /** Maximum permitted line count for non-test, non-SQL implementation files (defaults to `1000`). */
-  readonly maxImplementationLines?: number;
+  /** The most lines a file may have. A path ending in `/` covers a folder, and the longest match decides. */
+  readonly limits?: Readonly<Record<string, number>>;
 }
 
 interface ExtractedImport {
@@ -295,8 +293,8 @@ function isAllowedCoreOrShellImporter(tierPath: string, fileName: string): boole
 }
 
 /**
- * Scans `rootDir` (or `scopedDirs`) and returns all Vertical Slice Architecture violations:
- * 1. Non-test, non-SQL implementation files must not exceed `maxImplementationLines` (excluding `src/web/portal.css`).
+ * Scans `src/` and returns all Vertical Slice Architecture violations:
+ * 1. Non-test, non-SQL implementation files must not exceed their limit (excluding `src/web/portal.css`), and every limit covers a file.
  * 2. Pass-through `index.ts` barrel files are forbidden.
  * 3. `src/web/**` (excluding `*.e2e.test.ts`) must never import `src/server/**`.
  * 4. `core/` and `shell/` (excluding `server/core/composition/**`, `web/shell/AppShell.*`, and `web/shell/** -> import type ... from shared/slices/**`) must never import `slices/`.
@@ -304,40 +302,13 @@ function isAllowedCoreOrShellImporter(tierPath: string, fileName: string): boole
  */
 export function scanArchitectureViolations(options: ScanArchitectureOptions): ArchitectureViolation[] {
   const absRoot = resolve(options.rootDir);
-  const maxLines = options.maxImplementationLines ?? DEFAULT_MAX_IMPLEMENTATION_LINES;
-  const candidateSrc = join(absRoot, 'src');
-  const srcBaseDir = existsSync(candidateSrc) && statSync(candidateSrc).isDirectory() ? candidateSrc : absRoot;
-
+  const srcBaseDir = join(absRoot, 'src');
+  const limits = Object.entries(options.limits ?? DEFAULT_LIMITS).sort(([a], [b]) => b.length - a.length);
+  const unusedLimits = new Set(Object.keys(options.limits ?? {}));
   const violations: ArchitectureViolation[] = [];
-  const scanDirs: string[] = [];
-
-  if (options.scopedDirs === undefined) {
-    scanDirs.push(srcBaseDir);
-  } else {
-    for (const rawDir of options.scopedDirs) {
-      const normalizedScoped = toPosix(rawDir);
-      const directCandidate = resolve(absRoot, rawDir);
-      if (existsSync(directCandidate) && statSync(directCandidate).isDirectory()) {
-        scanDirs.push(directCandidate);
-        continue;
-      }
-      if (normalizedScoped.startsWith('src/')) {
-        const strippedCandidate = resolve(srcBaseDir, normalizedScoped.slice(4));
-        if (existsSync(strippedCandidate) && statSync(strippedCandidate).isDirectory()) {
-          scanDirs.push(strippedCandidate);
-          continue;
-        }
-      }
-      violations.push({
-        rule: 'missing-scoped-dir',
-        file: normalizedScoped,
-        message: `Scoped architecture directory "${normalizedScoped}" does not exist.`,
-      });
-    }
-  }
 
   const collected = new Set<string>();
-  for (const dir of scanDirs) collectFiles(dir, collected);
+  collectFiles(srcBaseDir, collected);
 
   const sortedFiles = [...collected].sort((a, b) =>
     toPosix(relative(absRoot, a)).localeCompare(toPosix(relative(absRoot, b))),
@@ -360,13 +331,17 @@ export function scanArchitectureViolations(options: ScanArchitectureOptions): Ar
     const testFile = isTestFile(fileName);
 
     if (!testFile && !fileName.endsWith('.sql') && !LINE_LIMIT_EXEMPT_TIER_PATHS.has(tierPath)) {
+      const matching = limits.filter(([path]) => path.endsWith('/') ? displayPath.startsWith(path) : displayPath === path);
+      for (const [path] of matching) unusedLimits.delete(path);
+      const [limit] = matching;
       const lineCount = countLines(content);
-      if (lineCount > maxLines) {
+      if (limit && lineCount > limit[1]) {
+        const [path, maxLines] = limit;
         violations.push({
           rule: 'max-file-lines',
           file: displayPath,
           lineCount,
-          message: `Implementation file "${displayPath}" has ${lineCount} lines (maximum allowed is ${maxLines}).`,
+          message: `${displayPath} has ${lineCount} lines, but ${path === displayPath ? 'its limit is' : `${path} allows`} ${maxLines}. Split it.`,
         });
       }
     }
@@ -434,6 +409,10 @@ export function scanArchitectureViolations(options: ScanArchitectureOptions): Ar
         }
       }
     }
+  }
+
+  for (const path of unusedLimits) {
+    violations.push({ rule: 'unused-limit', file: path, message: `No file is at ${path}. Remove its limit. A folder ends in "/".` });
   }
 
   return violations;

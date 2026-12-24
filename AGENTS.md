@@ -43,7 +43,7 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
 - Keep credentials in the vault. Fence untrusted agent input and neutralize platform
   text. Use the owning module's operations to change its tables.
 - Never edit a merged migration. Append timestamped SQL,
-  register the version and update upgrade tests and `.containerignore` as described in
+  register the version and update upgrade tests as described in
   [Migrations](docs/architecture/data-model.md#migrations).
 - Keep exact dependency and protocol pins. A new framework, database, service or
   trust boundary needs an ADR. Use Bash for repository automation.
@@ -59,7 +59,7 @@ trigger external writes; never run them as routine checks.
 
 - Keep the PR focused. Colocate behavior tests with the changed code. Preserve the
   separate 95% lines, statements, functions and branches gates for server/shared and UI.
-  Check the container allowlist for added, moved or removed build inputs.
+  Check the [container allowlist](.containerignore) when a build input outside `src/` changes.
 - For behavior or structure changes, update the overview, ADR index and affected
   [Mermaid diagrams](docs/architecture/diagrams/README.md). Add new terms to the glossary.
 - Document what the code does. For design disputes, an accepted ADR outranks a proposal

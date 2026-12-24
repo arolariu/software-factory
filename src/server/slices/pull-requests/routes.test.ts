@@ -1,8 +1,6 @@
-import { resolve } from 'node:path';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
-import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { sendProblem } from '../../core/http/problems.js';
 import { createPullRequestsModule } from './module.js';
@@ -33,7 +31,7 @@ const sampleSnapshot: PullRequestsResponseDto = {
   ],
 };
 
-describe('pull-requests slice HTTP routes, module composition, and architecture invariants', () => {
+describe('pull-requests slice HTTP routes and module composition', () => {
   let app: FastifyInstance | undefined;
 
   afterEach(async () => {
@@ -122,19 +120,5 @@ describe('pull-requests slice HTTP routes, module composition, and architecture 
     });
     expect(unavailable.statusCode).toBe(503);
     expect(unavailable.json()).toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
-  });
-
-  it('passes zero-violation architecture scan across pull-requests shared, server, and web slices', () => {
-    const repoRoot = resolve(import.meta.dirname, '../../../..');
-    expect(
-      scanArchitectureViolations({
-        rootDir: repoRoot,
-        scopedDirs: [
-          'src/shared/slices/pull-requests',
-          'src/server/slices/pull-requests',
-          'src/web/slices/pull-requests',
-        ],
-      }),
-    ).toEqual([]);
   });
 });

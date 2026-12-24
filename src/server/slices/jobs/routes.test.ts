@@ -1,5 +1,3 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -18,7 +16,6 @@ import type {
   TriggerJobRunRequest,
   UpdateJobContractRequest,
 } from '../../../shared/slices/jobs/schemas.js';
-import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { registerPortalRoutes } from '../../core/composition/portal-routes.js';
 import type { PortalSlicePorts } from '../../core/composition/types.js';
 import { createSessionGuards } from '../../core/http/guards.js';
@@ -336,7 +333,7 @@ async function injectNoStore(server: FastifyInstance, options: InjectOptions) {
   return response;
 }
 
-describe('jobs slice HTTP routes and decomposition invariants', () => {
+describe('jobs slice HTTP routes', () => {
   it('requires authentication, CSRF, and origin verification and disables HEAD on GET routes', async () => {
     const jobs = createJobsPortMocks();
     const getArtifactBranchDrift = vi.fn((): ArtifactBranchDriftResponse => validDriftResponse);
@@ -723,38 +720,5 @@ describe('jobs slice HTTP routes and decomposition invariants', () => {
     const unavailable = await injectNoStore(unconfigured, { method: 'GET', url: '/api/jobs', headers: authHeaders });
     expect(unavailable.statusCode).toBe(409);
     expect(unavailable.json()).toMatchObject({ status: 409, code: 'CAPABILITY_UNAVAILABLE' });
-  });
-
-  it('enforces line-count budgets (< 750 LOC on decomposed store/scheduler files, < 500 LOC on JobsPage.svelte) and zero architecture violations', () => {
-    const repoRoot = resolve(import.meta.dirname, '../../../..');
-    for (const rel of [
-      'src/server/slices/jobs/store/jobs-queries.ts',
-      'src/server/slices/jobs/store/executions-effects-queries.ts',
-      'src/server/slices/jobs/store/store.ts',
-      'src/server/slices/jobs/scheduler/slot-claims.ts',
-      'src/server/slices/jobs/scheduler/execution-runner.ts',
-      'src/server/slices/jobs/scheduler/recovery.ts',
-      'src/server/slices/jobs/scheduler/scheduler.ts',
-    ]) {
-      const lineCount = readFileSync(resolve(repoRoot, rel), 'utf8').split(/\r?\n/).length;
-      expect(lineCount, rel).toBeLessThan(750);
-    }
-
-    const jobsPageLines = readFileSync(
-      resolve(repoRoot, 'src/web/slices/jobs/JobsPage.svelte'),
-      'utf8',
-    ).split(/\r?\n/).length;
-    expect(jobsPageLines).toBeLessThan(500);
-
-    expect(
-      scanArchitectureViolations({
-        rootDir: repoRoot,
-        scopedDirs: [
-          'src/shared/slices/jobs',
-          'src/server/slices/jobs',
-          'src/web/slices/jobs',
-        ],
-      }),
-    ).toEqual([]);
   });
 });
