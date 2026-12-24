@@ -1,3 +1,5 @@
+use std::fmt::Debug;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -316,6 +318,71 @@ fn a_portal_path_has_one_leading_slash_and_no_control_characters() {
     }
 }
 
+/// Every text in this part of a sample.
+fn texts(value: &Value) -> Vec<&str> {
+    match value {
+        Value::String(text) => vec![text],
+        Value::Array(entries) => entries.iter().flat_map(texts).collect(),
+        Value::Object(fields) => fields.values().flat_map(texts).collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The texts of this channel's samples that `{:?}` shows.
+fn texts_in_debug_output<T: Message + Debug>(channel: &str) -> Vec<String> {
+    let later = samples(channel, "later").into_iter();
+    let later = later.map(|later| later["message"].clone());
+    let mut found = Vec::new();
+    for sample in samples(channel, "current").into_iter().chain(later) {
+        if let Read::Message(message) = read::<T>(sample.to_string().as_bytes()) {
+            let output = format!("{message:?}");
+            for text in texts(&sample["data"]) {
+                // It can also be there with its quotes and backslashes escaped.
+                if output.contains(text) || output.contains(&format!("{text:?}")) {
+                    found.push(format!("{channel}: {text}"));
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn debug_output_shows_none_of_a_messages_texts() {
+    let found = [
+        texts_in_debug_output::<PipeMessage>("pipe"),
+        texts_in_debug_output::<Action>("action"),
+        texts_in_debug_output::<WindowRequest>("window"),
+        texts_in_debug_output::<Reply>("reply"),
+        texts_in_debug_output::<PageEvent>("page"),
+        texts_in_debug_output::<Answer>("answer"),
+    ]
+    .concat();
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+#[test]
+fn debug_output_shows_types_and_counts() {
+    let samples = samples("pipe", "current");
+    let item = samples
+        .iter()
+        .find_map(|sample| sample.pointer("/data/waiting/0"));
+    let ended = samples.iter().find(|sample| sample["type"] == "ended");
+    let output = |message: &Value| match read::<PipeMessage>(message.to_string().as_bytes()) {
+        Read::Message(message) => format!("{message:?}"),
+        _ => panic!("can't read {message}"),
+    };
+    assert_eq!(
+        output(&status_with(item.unwrap().clone())),
+        "Status(Status { signed_in: true, waiting: [WaitingItem { kind: Run, decision: true, .. }], \
+         waiting_total: 1, in_progress: 0, local_sessions: 0, .. })"
+    );
+    assert_eq!(
+        output(ended.unwrap()),
+        "Ended(Ended { kind: Run, outcome: Failed, .. })"
+    );
+    assert_eq!(format!("{:?}", portal_path("/runs/3f")), "PortalPath(..)");
+}
 #[test]
 fn has_the_same_numbers_as_typescript() {
     assert_eq!(VERSION, number_in_typescript("DESKTOP_MESSAGE_VERSION"));

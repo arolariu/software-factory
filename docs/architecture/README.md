@@ -730,7 +730,9 @@ message.
 2. Add samples to that channel. `current` needs every field and every listed value, and one
    message without each optional field. `refused` holds what a reader must not accept.
 3. Add it to the channel's enum in [the Rust crate](../../src-tauri/protocol/src/lib.rs),
-   and its name to `TYPES`.
+   and its name to `TYPES`. If it can hold a title, a name, an address or a path, write its
+   `Debug` by hand like [the others](../../src-tauri/protocol/src/debug.rs), because debug
+   output ends up in logs.
 4. Send it with `desktopMessage` or the Rust enum, which can't build anything else. Read it
    with the crate's `read`, or in the portal with `readDesktopEvent`. Readers ignore fields
    and skip types they don't know.

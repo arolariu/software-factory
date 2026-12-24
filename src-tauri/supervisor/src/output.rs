@@ -11,7 +11,8 @@ use factory_desktop_protocol::{ItemKind, MAX_LINE_BYTES, Outcome, PipeMessage, R
 pub(crate) const CUT_OFF: &str = "cut off";
 
 /// Says what a message is about, in types and counts. It's the only text about a message that may go
-/// in a log. Titles, labels and addresses are the owner's work, and `{:?}` prints them all.
+/// in a log, because titles, labels and addresses are the owner's work. `{:?}` leaves them out too, in
+/// case someone logs a message with that.
 pub fn describe(message: &PipeMessage) -> String {
     match message {
         PipeMessage::Status(status) => format!(

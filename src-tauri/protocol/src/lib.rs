@@ -1,10 +1,15 @@
 //! The desktop app's messages in Rust. `src/shared/core/desktop.ts` defines them and says what
 //! each one is for. The tests of both languages read the samples beside it.
+//!
+//! Derive `Debug` only for a type that can't hold a title, a name, an address or a path. The others
+//! have theirs in `debug.rs`, which leaves those out.
 
 use std::mem;
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
+
+mod debug;
 
 /// Version of the contract, not of the app.
 pub const VERSION: u64 = 1;
@@ -156,7 +161,7 @@ impl Message for Reply {
 }
 
 /// App to page: events.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data", rename_all = "camelCase")]
 pub enum PageEvent {
     Host { platform: Platform },
@@ -182,7 +187,7 @@ impl Message for Answer {
 }
 
 /// What the tray, the badge and the window title show.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
     pub signed_in: bool,
@@ -193,7 +198,7 @@ pub struct Status {
 }
 
 /// One thing that waits for the owner.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WaitingItem {
     pub id: String,
@@ -207,7 +212,7 @@ pub struct WaitingItem {
 }
 
 /// Something that has just ended.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Ended {
     pub id: String,
@@ -256,7 +261,7 @@ pub struct SettingsChange {
 }
 
 /// The app's settings, with its version and data folder.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettingsView {
     pub notify_waiting: bool,
@@ -270,7 +275,7 @@ pub struct SettingsView {
 
 /// What to show in the system's file manager. A saved file is named by the ID that the app gave
 /// the page.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "target", rename_all = "camelCase")]
 pub enum Reveal {
     Workspace { path: String },
@@ -308,7 +313,7 @@ pub enum PageCommand {
 ///
 /// It has one leading slash, because `//host` and `/\host` leave the portal. It has no control
 /// characters, because browsers drop tabs and line breaks, which turns `/<tab>/host` into `//host`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(try_from = "String")]
 pub struct PortalPath(String);
 
