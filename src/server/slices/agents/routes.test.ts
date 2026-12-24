@@ -9,7 +9,7 @@ import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { builtInAgents, createAgentsModule } from './module.js';
 import { registerAgentRoutes } from './routes.js';
 
@@ -31,7 +31,7 @@ describe('registerAgentRoutes', () => {
         VALUES ('owner-grant','owner','owner-id','github.com','portal','app','ref');
       INSERT INTO management_owner VALUES (1,'github','github.com','42','app');`);
 
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { agents } = createAgentsModule({
       db,
       assertOwner,
@@ -210,7 +210,7 @@ describe('registerAgentRoutes', () => {
   });
 
   it('returns 409 CAPABILITY_UNAVAILABLE when generateAgent is omitted and wires gitDir/generation options', async () => {
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { agents, git, generateAgent: wiredGen } = createAgentsModule({
       db,
       assertOwner,

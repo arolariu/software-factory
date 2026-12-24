@@ -38,5 +38,3 @@ and confirmation of deletion.
 In **MCP**, show the [pending tool changes](../../src/web/slices/mcp-servers/components/McpToolCatalogPanel.svelte)
 separately from accepted and declared tools. Acceptance applies to the
 complete reviewed listing, even when filtered.
-Keep previously accepted tool schemas visible when their source is
-historical. Do not offer to accept a historical proposal.

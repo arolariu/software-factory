@@ -1,7 +1,7 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { rescheduleVisualEvidenceHeldRuns } from '../runs/store/store.js';
+import { createHeldRunsRescheduler } from '../runs/store/store.js';
 import { createManagementSettings } from './settings.js';
 
 const owner = { id: 'owner' };
@@ -23,7 +23,7 @@ function fixture() {
     db,
     audit,
     settings: createManagementSettings(db, 'factory-client', false, {
-      onVisualEvidenceDisabled: (at) => rescheduleVisualEvidenceHeldRuns(db, at),
+      onVisualEvidenceDisabled: createHeldRunsRescheduler(db),
     }),
   };
 }

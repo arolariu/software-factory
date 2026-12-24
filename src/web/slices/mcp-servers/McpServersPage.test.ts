@@ -107,7 +107,7 @@ const tool = (name: string, description: string, extra: Partial<ToolDto> = {}): 
 });
 const toolListing = (id: string, tools: ToolDto[], changes: Partial<ToolListing['changes']> = {},
   acceptedAt: string | null = null): ToolListing => ({
-  id, listedAt: at, acceptedAt, target: 'https://mcp.sentry.dev', source: 'listed', tools,
+  id, listedAt: at, acceptedAt, target: 'https://mcp.sentry.dev', tools,
   changes: { added: [], removed: [], changed: [], ...changes },
 });
 const detailOf = (server: McpServerRow, versions: McpServerVersion[], extra: Partial<McpServerDetail> = {}): McpServerDetail => ({
@@ -1105,26 +1105,6 @@ it('does not list tools on selection, and separates the proposed listing from ac
   expect(listingBlock(root, 'Listing to review')).toBeUndefined();
   expect(texts(listingBlock(root, 'Accepted listing'), 'tbody code')).toEqual(['get_issue', 'list_issues', 'search']);
   expect(writes).toEqual([['list', undefined], ['accept', undefined]]);
-});
-
-it('shows historical tools without presenting an old proposal as a decision', async () => {
-  const server = { ...sentry, reviewPending: false };
-  const writes: string[] = [];
-  serve({
-    [`GET ${base}?archived=false`]: () => listing(server),
-    [`GET ${base}/sentry-id`]: () => json(detailOf(server, [sentryVersion], {
-      acceptedListing: { ...toolListing('old', [tool('find', 'Find a title')], {}, at), source: 'historical' },
-      pendingListing: { ...toolListing('later', [tool('preview', 'Show a preview')]), source: 'historical' },
-    })),
-  }, writes);
-  const root = mountServers();
-  await open(root, 'sentry');
-  expect(texts(listingBlock(root, 'Previously accepted listing'), 'tbody code')).toEqual(['find']);
-  expect(texts(listingBlock(root, 'Historical listing (not accepted)'), 'tbody code')).toEqual(['preview']);
-  expect(root.textContent).not.toContain('Pending tool review');
-  await expect.element(page.getByRole('button', { name: 'Accept listing' })).not.toBeInTheDocument();
-  await expect.element(page.getByRole('button', { name: 'List tools' })).toBeEnabled();
-  expect(writes).toEqual([]);
 });
 
 it('filters listing changes, links removals to accepted definitions and accepts the entire proposal', async () => {

@@ -10,13 +10,13 @@ import type {
 } from '../identity/module.js';
 import { createAuthorizationService, type AuthorizationService } from './authorization.js';
 import { createFactoryInstanceStore, type FactoryInstanceStore } from './instance.js';
-import { assertInstanceOwner } from './owner.js';
+import { createOwnerAssertion } from './owner.js';
 import { createManagementSettings, type ManagementSettings } from './settings.js';
 import { createSetupStore, type SetupStore } from './setup.js';
 import type { AuthorizationIdentityPort } from './types.js';
 
 export type { CustomizationAuditSink };
-export { createCustomizationAuditSink, recordAudit } from './audit-store.js';
+export { createCustomizationAuditSink } from './audit-store.js';
 export { createAuthorizationService, type AuthorizationService } from './authorization.js';
 export {
   createFactoryInstanceStore,
@@ -24,7 +24,7 @@ export {
   type FactoryInstanceStore,
 } from './instance.js';
 export { issueOperatorCode } from './operator.js';
-export { assertInstanceOwner } from './owner.js';
+export { createOwnerAssertion } from './owner.js';
 export { rebindManagedOwner } from './owner-rebind.js';
 export { createManagementSettings, type ManagementSettings } from './settings.js';
 export {
@@ -124,6 +124,6 @@ export function createSettingsModule(options: SettingsModuleOptions): SettingsMo
     instance,
     settings,
     authorization,
-    assertOwner: (requester) => assertInstanceOwner(options.db, requester),
+    assertOwner: createOwnerAssertion(options.db),
   };
 }

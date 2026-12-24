@@ -4,7 +4,7 @@ date: 2026-11-28
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0013", "0014", "0017", "0021", "0029", "0030", "0035"]
+amended_by: ["0013", "0014", "0017", "0021", "0029", "0030", "0035", "0038"]
 ---
 
 # Storage: embedded SQLite, with credentials in a separate encrypted file
@@ -99,6 +99,10 @@ and [schema diagram](../architecture/diagrams/e1-data-model.md).
   ([ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)). Startup
   copies both databases before it migrates;
   [rolling back](../operations.md#upgrade-or-roll-back) means restoring that pair.
+
+- 2026-12-24, accepted with [ADR 0038](0038-one-schema-and-upgrades-from-v56.md): a new database is created from
+  the schema files, and migrations only upgrade databases from v56. The application database uses
+  `synchronous = FULL`.
 
 Proposed with Waves 2 and 3. They take effect when the ADRs they cite are accepted.
 

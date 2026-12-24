@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 
@@ -63,13 +63,15 @@ export function buildArtifacts(options = {}) {
     }
   }
 
-  const srcMigrationsDir = join(rootDir, 'src', 'server', 'core', 'persistence', 'migrations');
-  const distMigrationsDir = join(rootDir, 'dist', 'server', 'core', 'persistence', 'migrations');
-  const migrations = readdirSync(srcMigrationsDir).filter((entry) => entry.endsWith('.sql'));
-  if (migrations.length === 0) throw new Error('No SQL migrations found in the build inputs.');
-  mkdirSync(distMigrationsDir, { recursive: true });
-  for (const entry of migrations) {
-    copyFileSync(join(srcMigrationsDir, entry), join(distMigrationsDir, entry));
+  for (const folder of ['schema', 'migrations']) {
+    const source = join(rootDir, 'src', 'server', 'core', 'persistence', folder);
+    const target = join(rootDir, 'dist', 'server', 'core', 'persistence', folder);
+    const files = existsSync(source) ? readdirSync(source).filter((entry) => entry.endsWith('.sql')) : [];
+    if (folder === 'schema' && files.length === 0) throw new Error('No SQL schema found in the build inputs.');
+    // A new database is built from every file here, so a file deleted from src must not survive.
+    rmSync(target, { recursive: true, force: true });
+    mkdirSync(target, { recursive: true });
+    for (const entry of files) copyFileSync(join(source, entry), join(target, entry));
   }
 
   const distAgentsDir = join(rootDir, 'dist', 'agents');

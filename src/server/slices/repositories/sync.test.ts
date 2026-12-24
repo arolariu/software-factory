@@ -5,11 +5,8 @@ import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
-import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { IssuesSnapshotResponse } from '../../../shared/slices/issues/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { migrate, migrations } from '../../core/persistence/migrations.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
@@ -227,22 +224,6 @@ function service(provider = () => ({
     issueUpdates: createIssueUpdates(db, () => clock),
   });
 }
-
-it('serves issues cached before v56 without another sync', () => {
-  db.close();
-  db = openDatabase(join(root, 'v55.sqlite'));
-  migrate(db, migrations.slice(0, 55));
-  seedConnection();
-  db.prepare("INSERT INTO repository_sources VALUES ('conn','work_items',1,'rev',?,0)").run(clock);
-  db.prepare("INSERT INTO repository_rows VALUES ('conn','work_items','open',0,?)")
-    .run(JSON.stringify({ ...row('1'), taskId: null }));
-  migrate(db);
-
-  const cached = service().issues(requester, 'conn', { state: 'open' });
-
-  expect(cached).toMatchObject({ freshness: 'current', items: [row('1')] });
-  expect(Value.Check(IssuesSnapshotResponse, cached)).toBe(true);
-});
 
 it('defaults automatic Sync to enabled with a positive cooldown and accepts explicit configuration', () => {
   expect(parseRepositoryAutoSyncPolicy({})).toEqual(defaultRepositoryAutoSyncPolicy);

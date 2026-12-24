@@ -2,7 +2,7 @@ import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -13,6 +13,48 @@ import { openMigratedFileTestDb, openMigratedTestDb } from './test-db.test-helpe
 
 it('rejects an ephemeral SQLite database that cannot enable file-backed WAL', () => {
   expect(() => openDatabase(':memory:')).toThrow('WAL mode is required');
+});
+
+const settingsOf = (db: ReturnType<typeof openDatabase>) => Object.fromEntries([
+  'journal_mode', 'foreign_keys', 'synchronous', 'auto_vacuum', 'trusted_schema', 'temp_store', 'journal_size_limit',
+].map((name) => [name, db.pragma(name, { simple: true })]));
+
+it('opens the application database so that a saved change survives a power cut', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'factory-settings-'));
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const db = openDatabase(join(directory, 'factory.sqlite'));
+      try {
+        expect(settingsOf(db)).toEqual({
+          journal_mode: 'wal', foreign_keys: 1, synchronous: 2, auto_vacuum: 2, trusted_schema: 0, temp_store: 2, journal_size_limit: 67_108_864,
+        });
+        db.exec('CREATE TABLE IF NOT EXISTS data (value TEXT)');
+      } finally { db.close(); }
+    }
+  } finally { rmSync(directory, { recursive: true }); }
+});
+
+it('does not write to an existing database by opening it', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'factory-settings-'));
+  const path = join(directory, 'factory.sqlite');
+  try {
+    const created = openDatabase(path);
+    created.exec('CREATE TABLE data (value TEXT)');
+    created.close();
+    const before = readFileSync(path);
+    openDatabase(path).close();
+    expect(readFileSync(path).equals(before)).toBe(true);
+  } finally { rmSync(directory, { recursive: true }); }
+});
+
+it('leaves the settings of the credential vault alone', () => {
+  const directory = mkdtempSync(join(tmpdir(), 'factory-settings-'));
+  try {
+    const vault = openDatabase(join(directory, 'credentials.sqlite'));
+    try {
+      expect(settingsOf(vault)).toMatchObject({ journal_mode: 'wal', foreign_keys: 1, auto_vacuum: 0, trusted_schema: 1, temp_store: 0 });
+    } finally { vault.close(); }
+  } finally { rmSync(directory, { recursive: true }); }
 });
 
 it('creates an online backup containing committed state while the source remains open', async () => {
