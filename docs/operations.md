@@ -42,7 +42,8 @@ The final image runs as the non-root `node` user. Provide:
 - A canonical `FACTORY_PUBLIC_ORIGIN` such as `https://factory.example.org`.
   Forward that origin through trusted HTTPS ingress to the private HTTP listener.
   Preserve the `Host` header and allow streaming responses for run activity. If the
-  proxy changes it, every request gets `421 HOST_NOT_ALLOWED`.
+  proxy changes it, every request but the health check gets `421 HOST_NOT_ALLOWED`.
+  To test the proxy, open `/api/build` through it.
 - An npm configuration file outside the checkout for the **build only**. Pass
   its path as the `npm_config` build secret, not as an image argument.
 

@@ -5,6 +5,7 @@ Which data leaves the process, and which data is visible to repository readers?
 ```mermaid
 flowchart TB
   Owner["Owner browser or WebView"] <-->|Session, owner actions, rendered data| HTTP["Fastify routes"]
+  Owner -->|Loads the owner's profile picture| GitHub
   HTTP --> App["Factory modules"]
   App <-->|Application records including private boards| DB[("factory.sqlite")]
   App <-->|Purpose-bound credentials| Vault[("Encrypted vault")]

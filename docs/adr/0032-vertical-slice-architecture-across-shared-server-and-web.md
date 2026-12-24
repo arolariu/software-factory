@@ -55,7 +55,7 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
 7. `src/server/core/**` outside `src/server/core/composition/**` MUST NOT import from
    `src/server/slices/**` or `src/shared/slices/**`. `src/server/core/composition/**` is
    the sole server composition root permitted to wire slice modules and route registrars.
-8. `src/web/shell/**` outside `AppShell.{svelte,test.ts}` and the E2E tests MUST NOT
+8. `src/web/shell/**` outside `AppShell.{svelte,test.ts}`, the E2E tests and their helper MUST NOT
    import from `src/web/slices/**` and MUST NOT import runtime values from
    `src/shared/slices/**`; type-only wire DTO imports (`import type`) from
    `src/shared/slices/**` are permitted for global shell chrome.

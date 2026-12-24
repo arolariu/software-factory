@@ -39,7 +39,7 @@ Each zone reaches only what the table lists. IDs are stable across revisions.
 
 | Zone | What runs there | Holds | May reach | Never reaches |
 |---|---|---|---|---|
-| (1) Owner's browser | The portal, a static app from the factory's origin ([ADR 0002][a0002]) | Session cookie, CSRF token | The factory's origin; navigations to platforms | Platform APIs, tokens |
+| (1) Owner's browser | The portal, a static app from the factory's origin ([ADR 0002][a0002]) | Session cookie, CSRF token | The factory's origin; GitHub's picture host, for the owner's profile picture; navigations to platforms | Platform APIs, tokens |
 | (2) Factory server process | Run engine, connectors, identity, library stores, desktop sidecar | Vault key, tokens and MCP secrets in memory while in use | Vault, `factory.sqlite`, zone 9, guarded HTTPS discovery, supervised children | Unapproved destinations; redirects with a token |
 | (3) Vault | `credentials.sqlite`, AES-256-GCM bound to each row ([ADR 0004][a0004]) | Grants, MCP secrets | — | Any reader but zone 2 |
 | (4) Factory-managed runtime child | A local SDK pass's Copilot runtime ([ADR 0030][a0030], supersedes [ADR 0013][a0013]) | The owner's Copilot token (over stdio only; never exported to child shell env) | Its task workspace (`<data>/workspaces/<run-id>/`) through file + workspace shell tools; the Copilot service | `mcp`/`url` tools, factory env (`FACTORY_*`, vault keys, git credentials), `.git/**` (read and write) and `.github/workflows/**` (write; plus shell access) via permission guard + post-turn diff validation (single-owner host trust boundary, AR7) |
@@ -229,7 +229,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 |---|---|---|---|---|---|
 | B1.1 | S, T | Cross-site request forgery: a page the owner visits posts Approve | Host-only `SameSite=Lax` cookie; `Origin` and `X-CSRF-Token` on unsafe calls | `main`; rule 17 | Built |
 | B1.2 | T, E | Script in platform or agent text runs in the portal | Markdown sanitized (marked, then DOMPurify); questions and findings shown as text; the page policy lets no other script run | [ADR 0002][a0002]; rules 16, 17 | Built |
-| B1.3 | I | A remote image in platform text reports when the owner reads | The page policy allows no outside image but GitHub's profile pictures; such images show as links | Rule 17 | Built |
+| B1.3 | I | A remote image in platform text reports when the owner reads | Markdown is shown without outside images, and the page policy allows none but GitHub's profile pictures | Rule 17 | Built |
 | B1.4 | E | A page frames the portal to win a click on Approve | `frame-ancestors 'none'` | Rule 17 | Built |
 | B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; the [server](../../src/server/core/http/host.ts) answers only for the host name in its public address | `main`; rule 15 | Built |
 | B1.10 | S, E | A process or page impersonates the desktop WebView to bypass first-run pairing | Only the channel-authenticated proxy request may receive a bounded setup claim; it does not receive a token or vault key, and owner identity still requires GitHub approval | `desktop-sidecar`; `management/setup` | Built (desktop) |
@@ -237,7 +237,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B1.7 | I | A token reaches the browser in a DTO, URL or event | None in DTOs or URLs; canaries planted in events (contract test 10) | [Runtime contract][s-rc]; rule 10 | Built (DTOs); proposed |
 | B1.8 | T | An agent's question asks for a secret, or for an unrelated approval | Shown as agent text, never HTML; secrets entered only in Settings | Rules 4, 16 | Proposed |
 | B1.9 | T | Hidden or bidirectional characters change what the owner approves | Flagged in plugin, skill and tool reviews, and (proposed here) in plans and drafts | [M5](diagrams/m5-customization-versions.md) | Proposed |
-| B1.11 | S, E, D | A new route forgets to check who is calling, a stranger sends a huge upload, or a request held open is finished after signing out | The route's access level is checked before the body is read, and again before a change. A refused body is thrown away, and the connection ends at the route's size limit. The server doesn't start if a route has no level, and a [test](../../src/server/core/every-route.test.ts) calls every route as a stranger and with a session that isn't signed in | Rule 17 | Built |
+| B1.11 | S, E, D | A new route forgets to check who is calling, a stranger sends a huge upload, or a request held open is finished after signing out | The route's access level is checked before the body is read, and again before a change. A body that nobody reads is thrown away, and the connection ends at the route's size limit. The server doesn't start if a route has no level, and a [test](../../src/server/core/every-route.test.ts) calls every route as a stranger and with a session that isn't signed in | Rule 17 | Built |
 | B2.1 | I | A copy of the data directory or a backup leaks | Grants encrypted; the key outside both databases, backed up apart | [ADR 0004][a0004] | Built |
 | B2.2 | T | Ciphertexts swapped between rows | Each ciphertext bound to its row and grant | [ADR 0004][a0004] | Built |
 | B2.3 | I | A token or secret lands in the application database, a log or an event | Keep only opaque vault references; test sanitization with canaries | Rule 10; [vault](data-model.md#application-tables) | Built |
@@ -282,7 +282,9 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 ### The portal's headers
 
 [security-headers.ts](../../src/server/core/http/security-headers.ts) adds rule 17's headers.
-The page policy goes with the portal's page, the other three with every reply:
+The page policy goes with the portal's page, the other three with every reply. Only two replies,
+neither of them a page, have none: to a request that Node can't read, and Fastify's 503 while it
+shuts down.
 
 ```text
 Content-Security-Policy: default-src 'none'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
