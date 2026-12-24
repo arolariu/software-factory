@@ -1337,6 +1337,10 @@ Three small reads that only touch the database, because they run every five seco
   - A run's ending is one that left the active list. A job's comes from `endedSince` the feed's creation, minus the
     run keys already sent, so one that starts and ends within five seconds still counts.
   - `hasSession` checks the same things `getSessionByHash` does: not expired, and the portal grant still valid.
+  - The job reads don't check access. Leave out what `access` calls `denied` in both. Runs and discussions check it
+    themselves.
+  - A job's `runNumber` goes back to an older run once the newest one's drafts are settled. Keep the highest number seen
+    for each job in the feed and use that in the ID, or settling a draft would look like a new one. Test it.
 
 - [ ] **Step 4: Run and commit**
 
@@ -1387,7 +1391,9 @@ Three small reads that only touch the database, because they run every five seco
 - [ ] **Step 2: Run, implement, run**
 
   Run: `ts src/server/core/composition/desktop-status.test.ts src/server/slices/settings/desktop-sidecar.test.ts`.
-  Expected: FAIL, then PASS. Start it right after `ready` is written, and stop it before the server closes.
+  Expected: FAIL, then PASS. Start it right after `ready` is written, and stop it before the server closes. Gather inside
+  `runWithTelemetrySuppressed` (`core/telemetry/fastify.ts`): every SQL statement is traced, and a timer that runs every
+  five seconds would fill the telemetry.
 
 - [ ] **Step 3: Document and commit**
 
