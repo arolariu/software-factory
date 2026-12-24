@@ -35,3 +35,27 @@ export function addOldRound(db: SQLite.Database, id: string, { proposals = [], d
     .run(JSON.stringify(roster), state === 'paused' ? sequence + 1 : sequence, round, board.remaining - 1, version, state,
       state === 'paused' ? 'DRAFT_TIMEOUT' : null, id);
 }
+
+/**
+ * Gives unfinished old rounds the checkpoint that the upgrade to v56 gave them: an empty context digest, which matches
+ * no repository, and their saved proposals as steps. A round with a draft or with later guidance stays as it is.
+ */
+export function checkpointOldRounds(db: SQLite.Database): void {
+  db.exec(`
+    INSERT INTO issue_brainstorm_rounds (board_id, round, guidance_sequence, base_version, context_digest, stage)
+      SELECT b.id, b.round, b.guidance_sequence, b.version, '', 'propose' FROM issue_brainstorms b
+      WHERE b.state IN ('paused', 'discussing', 'archived') AND b.round > 0
+        AND NOT EXISTS (SELECT 1 FROM issue_brainstorm_rounds r WHERE r.board_id = b.id AND r.round = b.round)
+        AND NOT EXISTS (SELECT 1 FROM issue_brainstorm_versions v WHERE v.board_id = b.id AND v.round = b.round)
+        AND NOT EXISTS (SELECT 1 FROM issue_brainstorm_posts p
+          WHERE p.board_id = b.id AND p.round = b.round AND p.kind = 'guidance');
+    INSERT INTO issue_brainstorm_steps (board_id, round, stage, peer, status, post_sequence)
+      SELECT r.board_id, r.round, 'propose', p.peer, 'submitted', max(p.sequence)
+      FROM issue_brainstorm_rounds r JOIN issue_brainstorm_posts p ON p.board_id = r.board_id AND p.round = r.round
+      WHERE r.context_digest = '' AND p.kind = 'proposal' AND p.sequence > r.guidance_sequence
+      GROUP BY r.board_id, r.round, p.peer;
+    UPDATE issue_brainstorm_rounds AS r SET stage = 'verdict' WHERE context_digest = ''
+      AND (SELECT count(*) FROM issue_brainstorm_steps s WHERE s.board_id = r.board_id AND s.round = r.round)
+        = (SELECT json_array_length(b.roster) FROM issue_brainstorms b WHERE b.id = r.board_id);
+  `);
+}

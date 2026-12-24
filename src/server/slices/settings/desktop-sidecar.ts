@@ -22,7 +22,7 @@ function startupCode(error: unknown) {
     case 'INSTANCE_LOCKED': return 'locked';
     case 'OWNER_APP_INVALID': return 'owner';
     case 'VAULT_ERROR': return 'vault';
-    case 'UPGRADE_BLOCKED': return 'upgrade';
+    case 'UPGRADE_TOO_OLD': return 'too-old';
     case 'CREDENTIAL_CLEANUP_FAILED': return 'cleanup';
     default: return 'startup';
   }

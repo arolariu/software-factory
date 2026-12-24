@@ -7,8 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runCli, startServer, verifyContainerData } from './main.js';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { openDatabase } from './core/persistence/open.js';
-import { migrate, migrations, SCHEMA_VERSION } from './core/persistence/migrations.js';
-import { openMigratedFileTestDb } from './core/persistence/test-db.test-helper.js';
+import { SCHEMA_VERSION } from './core/persistence/migrations.js';
+import { openMigratedFileTestDb, prepareUpgradeFailure } from './core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from './slices/identity/credentials.js';
 import { createRegistry } from './slices/identity/github-hosts.js';
 import * as ownerRebind from './slices/settings/owner-rebind.js';
@@ -95,11 +95,10 @@ const nativeKey = () => Buffer.alloc(32, 7);
 const desktopOrigin = 'https://factory.localhost';
 const desktop = { channelToken: 'ab'.repeat(32) };
 
-function prepareV53Cleanup(appPath: string, retired: string) {
-  const db = openDatabase(appPath);
+function preparePendingCleanup(appPath: string, retired: string) {
+  const db = openMigratedFileTestDb(appPath);
   try {
-    migrate(db, migrations.slice(0, 53));
-    db.prepare('INSERT INTO byoc_settings (singleton,gateway_key_ref,updated_at) VALUES (1,?,1)').run(retired);
+    db.prepare('INSERT INTO identity_retired_credentials (credential_ref) VALUES (?)').run(retired);
   } finally { db.close(); }
 }
 
@@ -124,7 +123,7 @@ async function expectVaultStartupFailure(code: string, ref: string) {
   }
 }
 
-it.each(['missing', 'zero-byte', 'same-key replacement'])('refuses a %s hosted vault for a surviving v53 owner MCP secret on upgrade or restart', async (failure) => {
+it.each(['missing', 'zero-byte', 'same-key replacement'])('refuses a %s hosted vault for a saved owner MCP secret on every start', async (failure) => {
   const appPath = join(dataDir, 'factory.sqlite');
   const keyPath = join(dataDir, 'management-vault.key');
   const vaultPath = join(dataDir, 'credentials.sqlite');
@@ -132,9 +131,8 @@ it.each(['missing', 'zero-byte', 'same-key replacement'])('refuses a %s hosted v
   const vault = openCredentialVault(original, nativeKey());
   const ref = vault.put('mcp-secret:mine:DOCS', 'fixture');
   vault.close();
-  const db = openDatabase(appPath);
+  const db = openMigratedFileTestDb(appPath);
   try {
-    migrate(db, migrations.slice(0, 53));
     db.exec(`
       INSERT INTO mcp_servers VALUES ('mine','tools-docs','owner',NULL,1,NULL);
       INSERT INTO mcp_server_versions VALUES ('mine',1,'http','{}',30000,'https://example.org','[]','owner',NULL,NULL,1);
@@ -171,14 +169,14 @@ it.each(['missing', 'zero-byte', 'same-key replacement'])('refuses a %s hosted v
   finally { restored.close(); }
 });
 
-it.each(['missing', 'unreadable'])('reports v53 cleanup recovery when the hosted vault key is %s', async (failure) => {
+it.each(['missing', 'unreadable'])('reports cleanup recovery when the hosted vault key is %s', async (failure) => {
   const appPath = join(dataDir, 'factory.sqlite');
   const vaultPath = join(dataDir, 'credentials.sqlite');
   const keyPath = join(dataDir, 'management-vault.key');
   const vault = openCredentialVault(vaultPath, nativeKey());
   const retired = vault.put('retired', { fixture: 1 });
   vault.close();
-  prepareV53Cleanup(appPath, retired);
+  preparePendingCleanup(appPath, retired);
   if (failure === 'unreadable') mkdirSync(keyPath);
 
   await expectVaultStartupFailure('CREDENTIAL_CLEANUP_FAILED', retired);
@@ -193,7 +191,7 @@ it.each(['missing', 'unreadable'])('reports v53 cleanup recovery when the hosted
   finally { retained.close(); }
 });
 
-it.each(['missing', 'empty', 'unmarked', 'wrong key', 'same key', 'same key hosted'])('retains v53 cleanup until the original vault returns (%s)', async (failure) => {
+it.each(['missing', 'empty', 'unmarked', 'wrong key', 'same key', 'same key hosted'])('retains pending cleanup until the original vault returns (%s)', async (failure) => {
   const original = join(root, 'original.sqlite');
   const vaultPath = join(dataDir, 'credentials.sqlite');
   const appPath = join(dataDir, 'factory.sqlite');
@@ -201,7 +199,7 @@ it.each(['missing', 'empty', 'unmarked', 'wrong key', 'same key', 'same key host
   const retired = vault.put('retired', { fixture: 1 });
   const owner = vault.put('owner', { fixture: 2 });
   vault.close();
-  prepareV53Cleanup(appPath, retired);
+  preparePendingCleanup(appPath, retired);
   if (failure === 'empty') openDatabase(vaultPath).close();
   if (failure === 'unmarked') {
     openCredentialVault(vaultPath, nativeKey()).close();
@@ -241,14 +239,14 @@ it.each(['missing', 'empty', 'unmarked', 'wrong key', 'same key', 'same key host
   } finally { recovered.close(); }
 });
 
-it('fails startup on interrupted v53 vault cleanup and retries before serving even without a configured App', async () => {
+it('fails startup on interrupted vault cleanup and retries before serving even without a configured App', async () => {
   const vaultPath = join(dataDir, 'credentials.sqlite');
   const appPath = join(dataDir, 'factory.sqlite');
   const vault = openCredentialVault(vaultPath, nativeKey());
   const retired = vault.put('retired', { fixture: 1 });
   const owner = vault.put('owner', { fixture: 2 });
   vault.close();
-  prepareV53Cleanup(appPath, retired);
+  preparePendingCleanup(appPath, retired);
   const blocked = openDatabase(vaultPath);
   blocked.exec(`CREATE TRIGGER interrupt BEFORE DELETE ON credential_entries
     BEGIN SELECT RAISE(ABORT, 'private cleanup detail'); END`);
@@ -516,14 +514,13 @@ it('ignores a retired identity file with one warning that does not reveal its pa
   } finally { await telemetry.shutdown(); }
 });
 
-it('never lets setup claim an upgraded database that has users but no owner', async () => {
+it('never lets setup claim a database that has users but no owner', async () => {
   const appPath = join(dataDir, 'factory.sqlite');
-  const db = openDatabase(appPath);
+  const db = openMigratedFileTestDb(appPath);
   try {
-    migrate(db, migrations.slice(0, 55));
     db.exec(`INSERT INTO users VALUES ('u');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i','u','github','github.com','42');
-      INSERT INTO legacy_portal_claims VALUES ('i')`);
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES
+        ('i','u','github','github.com','42'), ('p','u','github','portal:github.com','42')`);
   } finally { db.close(); }
   for (let attempt = 0; attempt < 2; attempt++) {
     await expect(startServer({
@@ -585,33 +582,16 @@ it('rejects non-loopback HTTP origins and non-interactive setup-code issuance', 
   }
 });
 
-it('backs up both factory.sqlite and credentials.sqlite before applying pending migrations', async () => {
-  const { readdirSync } = await import('node:fs');
-  const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  migrate(db, migrations.slice(0, 12));
-  db.close();
-  const vault = openDatabase(join(dataDir, 'credentials.sqlite'));
-  vault.exec('CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (7);');
-  vault.close();
-
-  const server = await startServer({ dataDir, artifactDir, port: 0 });
-  await server.close();
-
-  const backups = readdirSync(join(dataDir, 'backups'));
-  expect(backups).toHaveLength(1);
-  expect(backups[0]).toMatch(new RegExp(`^pre-migration-v12-to-v${SCHEMA_VERSION}-`));
-  const backupDir = join(dataDir, 'backups', backups[0]!);
-  expect(existsSync(join(backupDir, 'factory.sqlite'))).toBe(true);
-  expect(existsSync(join(backupDir, 'credentials.sqlite'))).toBe(true);
-  const backedUp = openDatabase(join(backupDir, 'factory.sqlite'));
-  try {
-    expect(backedUp.pragma('user_version', { simple: true })).toBe(12);
-  } finally {
-    backedUp.close();
-  }
+it('refuses a database too old to upgrade without touching it or making a backup', async () => {
+  const path = join(dataDir, 'factory.sqlite');
+  prepareUpgradeFailure(path, 'too-old');
+  const before = readFileSync(path);
+  await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('too old to upgrade');
+  expect(readFileSync(path).equals(before)).toBe(true);
+  expect(existsSync(join(dataDir, 'backups'))).toBe(false);
 });
 
-it('rejects non-file index.html assets, container port 0 / mount verification, and backs up without a vault file', async () => {
+it('rejects non-file index.html assets, and container port 0 / mount verification', async () => {
   // index.html as a directory triggers readAssets invalid compiled asset path check
   rmSync(join(artifactDir, 'web', 'index.html'));
   mkdirSync(join(artifactDir, 'web', 'index.html'));
@@ -623,17 +603,6 @@ it('rejects non-file index.html assets, container port 0 / mount verification, a
   await expect(startServer({ dataDir, artifactDir, port: 0, container: true })).rejects.toThrow('PORT');
   await expect(startServer({ dataDir, artifactDir, port: 3000, container: true })).rejects.toThrow();
 
-  // Pre-migration backup succeeds when credentials.sqlite does not exist
-  const { readdirSync } = await import('node:fs');
-  const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  migrate(db, migrations.slice(0, 1));
-  db.close();
-  const server = await startServer({ dataDir, artifactDir, port: 0 });
-  await server.close();
-  const backups = readdirSync(join(dataDir, 'backups'));
-  expect(backups).toHaveLength(1);
-  expect(existsSync(join(dataDir, 'backups', backups[0]!, 'factory.sqlite'))).toBe(true);
-  expect(existsSync(join(dataDir, 'backups', backups[0]!, 'credentials.sqlite'))).toBe(false);
 });
 
 it('handles CLI container defaults, rebind-github-app command, and shutdown deadline exit', async () => {

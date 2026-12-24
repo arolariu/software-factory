@@ -452,8 +452,8 @@ setTimeout(() => process.exit(1), 10000);
     expect(() => execFileSync(process.execPath, [script, '--clean-server'])).not.toThrow();
   });
 
-  it('copies SQL migrations, replaces stale dist/agents, normalizes timestamps, and rejects invalid stamps in buildArtifacts', async () => {
-    const { readFileSync } = await import('node:fs');
+  it('copies the SQL schema and migrations, replaces stale dist/agents, normalizes timestamps, and rejects invalid stamps in buildArtifacts', async () => {
+    const { readdirSync, readFileSync } = await import('node:fs');
     const buildArtifactsScript = resolve(repoRoot, 'scripts/build-artifacts.mjs');
     const { buildArtifacts } = (await import(pathToFileURL(buildArtifactsScript).href)) as {
       buildArtifacts: (options?: {
@@ -464,8 +464,10 @@ setTimeout(() => process.exit(1), 10000);
 
     const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-build-artifacts-'));
     tempDirs.push(fakeRoot);
-    mkdirSync(join(fakeRoot, 'src/server/core/persistence/migrations'), { recursive: true });
-    writeFileSync(join(fakeRoot, 'src/server/core/persistence/migrations/001-init.sql'), 'CREATE TABLE t (x INT);\n');
+    mkdirSync(join(fakeRoot, 'src/server/core/persistence/schema'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'src/server/core/persistence/schema/runs.sql'), 'CREATE TABLE t (x INT) STRICT;\n');
+    mkdirSync(join(fakeRoot, 'dist/server/core/persistence/schema'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'dist/server/core/persistence/schema/deleted.sql'), 'CREATE TABLE old (x INT) STRICT;\n');
     mkdirSync(join(fakeRoot, 'agents/factory-planner'), { recursive: true });
     writeFileSync(join(fakeRoot, 'agents/factory-planner/SKILL.md'), '# Planner\n');
     mkdirSync(join(fakeRoot, 'dist/agents/stale-dir'), { recursive: true });
@@ -487,7 +489,8 @@ setTimeout(() => process.exit(1), 10000);
       runUrl,
     });
     expect(JSON.parse(readFileSync(join(fakeRoot, 'dist/build.json'), 'utf8'))).toEqual(stamp);
-    expect(existsSync(join(fakeRoot, 'dist/server/core/persistence/migrations/001-init.sql'))).toBe(true);
+    expect(readdirSync(join(fakeRoot, 'dist/server/core/persistence/schema'))).toEqual(['runs.sql']);
+    expect(readdirSync(join(fakeRoot, 'dist/server/core/persistence/migrations'))).toEqual([]);
     expect(existsSync(join(fakeRoot, 'dist/agents/factory-planner/SKILL.md'))).toBe(true);
     expect(existsSync(join(fakeRoot, 'dist/agents/stale-dir/old.txt'))).toBe(false);
 
@@ -501,10 +504,15 @@ setTimeout(() => process.exit(1), 10000);
       buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha, BUILD_RUN_URL: 'https://evil.example/runs/1' } }),
     ).toThrow('Invalid BUILD_RUN_URL');
 
-    rmSync(join(fakeRoot, 'src/server/core/persistence/migrations/001-init.sql'));
+    mkdirSync(join(fakeRoot, 'src/server/core/persistence/migrations'));
+    writeFileSync(join(fakeRoot, 'src/server/core/persistence/migrations/20261224120000-core-one.sql'), 'SELECT 1;\n');
+    buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha } });
+    expect(readdirSync(join(fakeRoot, 'dist/server/core/persistence/migrations'))).toEqual(['20261224120000-core-one.sql']);
+
+    rmSync(join(fakeRoot, 'src/server/core/persistence/schema/runs.sql'));
     rmSync(join(fakeRoot, 'dist/build.json'));
     expect(() => buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha } }))
-      .toThrow(/no SQL migrations/i);
+      .toThrow(/no SQL schema/i);
     expect(existsSync(join(fakeRoot, 'dist/build.json'))).toBe(false);
   });
 });

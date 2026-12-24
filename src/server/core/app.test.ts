@@ -341,11 +341,12 @@ describe('SQLite foundation', () => {
   });
 
   it('rolls back a failed migration without advancing readiness', async () => {
+    db.pragma('user_version = 56');
     expect(() => migrate(db, [{
-      version: 1,
+      version: 57,
       sql: 'CREATE TABLE partial (id TEXT); INSERT INTO nonexistent VALUES (1);',
     }])).toThrow();
-    expect(db.pragma('user_version', { simple: true })).toBe(0);
+    expect(db.pragma('user_version', { simple: true })).toBe(56);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'partial'").get()).toBeUndefined();
     expect((await (await makeApp()).inject('/healthz')).statusCode).toBe(503);
   });

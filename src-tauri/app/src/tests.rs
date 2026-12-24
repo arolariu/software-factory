@@ -206,6 +206,10 @@ fn startup_errors_select_actionable_sanitized_messages() {
             "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again.",
         ),
         (
+            io::Error::other("Desktop readiness failed: Database too old to upgrade."),
+            "Software Factory can't upgrade this database, because it is from a much older version. Start the build tagged schema-v56 once, then start this one. Nothing was changed.",
+        ),
+        (
             io::Error::other("Desktop readiness failed: Database upgrade blocked."),
             "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry. If the previous version no longer starts, first restore both databases from the newest backups/pre-migration-vN-... folder, where N is that version's schema number.",
         ),

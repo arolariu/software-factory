@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { instrumentDatabase, type DbInstance } from '../telemetry/sqlite.js';
-import { migrate, migrations } from './migrations.js';
+import { migrate } from './migrations.js';
 import { openDatabase } from './open.js';
 
 let migratedSnapshot: Buffer | null = null;
@@ -54,27 +54,13 @@ export function openV56TestDb(path?: string): SQLite.Database {
   return db;
 }
 
-/** Opens an in-memory database at an earlier schema version, for tests that upgrade data in place. */
-export function openTestDbAtVersion(version: number): SQLite.Database {
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db, migrations.slice(0, version));
-  return db;
-}
-
-export function prepareUpgradeFailure(path: string, failure: 'upgrade' | 'cleanup') {
+/** Leaves a database at `path` that startup must refuse: one too old to upgrade, or one with cleanup that can't finish. */
+export function prepareUpgradeFailure(path: string, failure: 'too-old' | 'cleanup') {
   const db = openDatabase(path);
   try {
-    if (failure === 'upgrade') {
-      migrate(db, migrations.slice(0, 53));
-      db.exec(`
-        INSERT INTO users VALUES ('u');
-        INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i','u','github','github.com','42');
-        INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
-          VALUES ('r','github','github.com','1','2','https://github.com/org/repo');
-        INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c','r','u','i',1);
-        INSERT INTO job_pending_completions VALUES ('c','u','daily','manual','{"runtime":"retired"}',0,1,1);
-      `);
+    if (failure === 'too-old') {
+      db.exec('CREATE TABLE users (id TEXT)');
+      db.pragma('user_version = 29');
     } else {
       migrate(db);
       db.exec(`

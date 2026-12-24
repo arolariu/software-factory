@@ -1,3 +1,5 @@
+-- Plugins and their immutable versions.
+
 CREATE TABLE plugins (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 64),
@@ -22,6 +24,8 @@ CREATE TABLE plugin_versions (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (plugin_id, version)
 ) STRICT;
+CREATE TRIGGER plugin_versions_immutable BEFORE UPDATE ON plugin_versions
+  BEGIN SELECT RAISE(ABORT, 'plugin versions are immutable'); END;
 
 CREATE TABLE plugin_files (
   plugin_id TEXT NOT NULL,
@@ -34,11 +38,5 @@ CREATE TABLE plugin_files (
   PRIMARY KEY (plugin_id, version, path),
   FOREIGN KEY (plugin_id, version) REFERENCES plugin_versions(plugin_id, version) ON DELETE CASCADE
 ) STRICT;
-
-CREATE TRIGGER plugin_versions_immutable BEFORE UPDATE ON plugin_versions
-  BEGIN SELECT RAISE(ABORT, 'plugin versions are immutable'); END;
 CREATE TRIGGER plugin_files_immutable BEFORE UPDATE ON plugin_files
   BEGIN SELECT RAISE(ABORT, 'plugin files are immutable'); END;
-
-ALTER TABLE mcp_servers ADD COLUMN owner_plugin_id TEXT REFERENCES plugins(id) ON DELETE CASCADE;
-CREATE INDEX mcp_servers_by_owner_plugin ON mcp_servers (owner_plugin_id) WHERE owner_plugin_id IS NOT NULL;

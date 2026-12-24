@@ -1,15 +1,5 @@
-import type SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
-import { openTestDbAtVersion, openV56TestDb } from './test-db.test-helper.js';
-
-const objectsOf = (db: SQLite.Database) => new Map(
-  db.prepare<[], { name: string; sql: string }>("SELECT name, sql FROM sqlite_schema WHERE sql IS NOT NULL AND name NOT GLOB 'sqlite_*'")
-    .all().map(({ name, sql }) => [name, sql.replaceAll('\r\n', '\n')]),
-);
-
-it('is the schema the 56 migrations produce', () => {
-  expect(objectsOf(openV56TestDb())).toEqual(objectsOf(openTestDbAtVersion(56)));
-});
+import { openV56TestDb } from './test-db.test-helper.js';
 
 it('has a row in every table and no broken reference', () => {
   const db = openV56TestDb();

@@ -21,7 +21,10 @@ import {
   SUPPORTED_CONTAINER_FILESYSTEMS,
 } from './core/constants.js';
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
-import { hasCurrentSchema, isBlockedUpgrade, migrate, SCHEMA_VERSION } from './core/persistence/migrations.js';
+import { INVALID_SCHEMA_MESSAGE } from './core/persistence/constants.js';
+import {
+  assertUpgradable, hasCurrentSchema, migrate, SCHEMA_VERSION, UpgradeTooOldError,
+} from './core/persistence/migrations.js';
 import { openDatabase } from './core/persistence/open.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
 import { logEvent } from './core/telemetry/logger.js';
@@ -76,12 +79,11 @@ const dataDirErrorCodes = new Set(['ENOENT', 'EACCES', 'EPERM']);
 const invalidPort = 'PORT must be a valid TCP port.';
 const invalidDataDirectory = 'Factory data path must be a directory.';
 const invalidContainerDataMount = 'The container requires a private, writable mount at /data on ext4, XFS, Btrfs, or ZFS.';
-const invalidDatabaseSchema = 'The database is missing required schema objects.';
 const startupFailureCodes: Readonly<Record<string, string>> = {
   [invalidPort]: 'INVALID_PORT',
   [invalidDataDirectory]: 'INVALID_DATA_DIRECTORY',
   [invalidContainerDataMount]: 'INVALID_CONTAINER_DATA_MOUNT',
-  [invalidDatabaseSchema]: 'DATABASE_SCHEMA_INVALID',
+  [INVALID_SCHEMA_MESSAGE]: 'DATABASE_SCHEMA_INVALID',
   'Management mode requires a canonical HTTPS public origin.': 'INVALID_PUBLIC_ORIGIN',
   'Setup codes require an interactive operator terminal.': 'SETUP_TERMINAL_REQUIRED',
   'Local repository registration requires a terminal.': 'LOCAL_GIT_TERMINAL_REQUIRED',
@@ -106,7 +108,7 @@ export function classifyStartupFailureCode(error: unknown): string | undefined {
   if (error instanceof ApiFailure) return error.code;
   if (error instanceof StartupAssetsError) return 'STARTUP_ASSETS_INVALID';
   if (error instanceof InstanceLockError) return 'INSTANCE_LOCKED';
-  if (isBlockedUpgrade(error)) return 'UPGRADE_BLOCKED';
+  if (error instanceof UpgradeTooOldError) return 'UPGRADE_TOO_OLD';
   if (error instanceof CredentialCleanupError) return 'CREDENTIAL_CLEANUP_FAILED';
   if (error instanceof OwnerAppError) return 'OWNER_APP_INVALID';
   if (error instanceof CredentialRestoreError || error instanceof ManagementVaultError) return 'VAULT_ERROR';
@@ -225,6 +227,7 @@ export async function startServer(options: StartupOptions) {
       const build = readAssets(artifactDir);
       const opened = openDatabase(join(dataDir, 'factory.sqlite'));
       db = opened;
+      assertUpgradable(db);
       const currentVersion = db.pragma('user_version', { simple: true }) as number;
       if (currentVersion > 0 && currentVersion < SCHEMA_VERSION) {
         await withSpan('db.pre_migration_backup', {
@@ -256,7 +259,7 @@ export async function startServer(options: StartupOptions) {
       }, async () => {
         migrate(opened);
       });
-      if (!hasCurrentSchema(db)) throw new Error(invalidDatabaseSchema);
+      if (!hasCurrentSchema(db)) throw new Error(INVALID_SCHEMA_MESSAGE);
       createFactoryInstanceStore(db).get();
       if (desktop?.requestVaultKey || !managed) assertCanStartWithoutVault(db);
       if (desktop?.requestVaultKey) await desktop.requestVaultKey();
@@ -401,8 +404,8 @@ export async function runCli(
     const stderrStream = runtimeOptions?.stderr ?? process.stderr;
     try {
       stderrStream.write(`Factory startup failed: ${failureCode}\n`);
-      if (failureCode === 'UPGRADE_BLOCKED') {
-        stderrStream.write("Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry. If the previous version no longer starts, first restore both databases from the newest backups/pre-migration-vN-... folder, where N is that version's schema number.\n");
+      if (failureCode === 'UPGRADE_TOO_OLD') {
+        stderrStream.write("This database is from an older version, so this build can't upgrade it. Start the build tagged schema-v56 once, then start this one. Nothing was changed.\n");
       } else if (failureCode === 'CREDENTIAL_CLEANUP_FAILED') {
         stderrStream.write(`${CredentialCleanupError.recovery}\n`);
       } else if (error instanceof CredentialRestoreError) {

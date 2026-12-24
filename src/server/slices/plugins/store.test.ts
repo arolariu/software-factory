@@ -1,11 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
-import Value from 'typebox/value';
 import { afterEach, expect, it } from 'vitest';
-import { McpServerDetail } from '../../../shared/slices/mcp-servers/schemas.js';
-import { migrate, migrations } from '../../core/persistence/migrations.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault } from '../identity/credentials.js';
@@ -194,50 +190,8 @@ it('imports .zip archives (dryRun + install + update), strips literal secrets to
   expect(countVault).toBeNull();
 });
 
-it('keeps the latest accepted v53 tools for both owner and plugin servers without making history actionable', () => {
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db, migrations.slice(0, 53));
-  const { stores: { servers, plugins } } = setup(db);
-  const url = 'https://docs.example/mcp';
-  const direct = servers.create(owner, { name: 'docs', transport: 'http', settings: { url, headers: {} } }).detail.server.id;
-  const plugin = plugins.create(owner, {
-    name: 'kit', files: [{ path: 'mcp.json', text: JSON.stringify({ mcpServers: { index: { type: 'http', url } } }) }],
-  }).detail;
-  const linked = plugin.mcpServers[0]!.server.id;
-  const earlier = servers.recordListing(owner, direct, [{ name: 'superseded' }]);
-  servers.acceptListing(owner, direct, earlier.id);
-  const schema = { type: 'object', properties: { title: { type: 'string' } } };
-  const reviewed = [{ name: 'find', inputSchema: schema }];
-  const latest = servers.recordListing(owner, direct, reviewed);
-  servers.acceptListing(owner, direct, latest.id);
-  const only = servers.recordListing(owner, linked, reviewed);
-  servers.acceptListing(owner, linked, only.id);
-  const pending = servers.recordListing(owner, linked, [{ name: 'preview' }]);
-  db.prepare("UPDATE mcp_tool_listings SET source='runner' WHERE id<>?").run(earlier.id);
-  migrate(db);
-
-  const saved = servers.detail(owner, direct);
-  expect(Value.Check(McpServerDetail, saved)).toBe(true);
-  expect(saved.acceptedListing).toMatchObject({ id: latest.id, source: 'historical', tools: reviewed });
-  const owned = plugins.detail(owner, plugin.plugin.id).mcpServers[0]!;
-  expect(Value.Check(McpServerDetail, owned)).toBe(true);
-  expect(owned).toMatchObject({
-    server: { reviewPending: false },
-    acceptedListing: { id: only.id, source: 'historical', tools: reviewed },
-    pendingListing: { id: pending.id, source: 'historical', acceptedAt: null },
-  });
-  expect(() => servers.acceptListing(owner, linked, pending.id)).toThrow('CAPABILITY_UNAVAILABLE');
-  const current = servers.recordListing(owner, linked, [{ name: 'discover' }]);
-  expect(current).toMatchObject({ source: 'listed', acceptedAt: null, changes: { added: ['discover'], removed: ['find'] } });
-  expect(servers.acceptListing(owner, linked, current.id).acceptedListing?.id).toBe(current.id);
-  expect(servers.recordListing(owner, direct, reviewed)).toMatchObject({ source: 'listed', acceptedAt: null });
-});
-
-it('preserves an archived v53 server and its secret across unrelated plugin saves after upgrade', () => {
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db, migrations.slice(0, 53));
+it('preserves an archived server of a plugin and its secret across unrelated saves', () => {
+  const db = openMigratedTestDb();
   const { stores } = setup(db);
   const plugin = stores.plugins.create(owner, {
     name: 'docs-kit', files: [{ path: 'docs/guide.md', text: 'Guide' }],
@@ -247,11 +201,8 @@ it('preserves an archived v53 server and its secret across unrelated plugin save
     name: 'docs-kit-index', transport: 'http', settings, declaredTools: [{ name: 'search' }],
   }).detail.server;
   stores.servers.setSecret(owner, server.id, 'DOCS', crypto.randomUUID());
-  // v53 archived a server omitted from the current package if a role still referenced it.
+  // Builds up to v53 archived a server that left the package if a role still used it.
   db.prepare('UPDATE mcp_servers SET owner_plugin_id = ?, archived_at = 1 WHERE id = ?').run(plugin.id, server.id);
-  db.exec("INSERT INTO default_loadout_settings VALUES ('u1', 1)");
-  db.prepare("INSERT INTO default_loadout_tools VALUES ('u1', 'implementer', ?, 'search')").run(server.id);
-  migrate(db);
 
   const edited = stores.plugins.addVersion(owner, plugin.id, {
     baseVersion: 1, files: [{ path: 'docs/guide.md', text: 'Updated guide' }],

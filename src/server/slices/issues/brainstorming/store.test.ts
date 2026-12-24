@@ -2,10 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
-import { migrate } from '../../../core/persistence/migrations.js';
 import { openDatabase } from '../../../core/persistence/open.js';
-import { openMigratedFileTestDb, openMigratedTestDb, openTestDbAtVersion } from '../../../core/persistence/test-db.test-helper.js';
-import { addOldRound } from './old-round.test-helper.js';
+import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import { addOldRound, checkpointOldRounds } from './old-round.test-helper.js';
 import { createBrainstormStore, type RoundKey } from './store.js';
 
 const binding = { ownerId: 'owner', connectionId: 'repo', generation: 1, provider: 'github', repositoryId: '123' } as const;
@@ -136,13 +135,13 @@ const send = (store: Store, id: string, input: { action: 'archive' | 'resume' | 
   store.command(binding, id, { ...input, requestId: input.action, expectedSequence: store.read(binding, id).sequence });
 
 function upgraded(peers: readonly number[], { pause = true, then }: { pause?: boolean; then?: (store: Store, id: string) => void } = {}) {
-  const db = openTestDbAtVersion(55);
+  const db = openMigratedTestDb();
   onTestFinished(() => { db.close(); });
   const before = createBrainstormStore(db);
   const { id } = before.start(binding, input);
   addOldRound(db, id, { proposals: peers, state: pause ? 'paused' : 'discussing' });
   then?.(before, id);
-  migrate(db);
+  checkpointOldRounds(db);
   const store = createBrainstormStore(db);
   return { store, id, key: { id, round: 1, guidanceSequence: 1 }, read: () => store.read(binding, id) };
 }
@@ -229,12 +228,12 @@ it('still starts a fresh round when the owner continues or redirects an upgraded
 
 it('approves an old draft on its own votes, and drops them when the owner refines it', () => {
   const old = () => {
-    const db = openTestDbAtVersion(55);
+    const db = openMigratedTestDb();
     onTestFinished(() => { db.close(); });
     const store = createBrainstormStore(db);
     const { id } = store.start(binding, input);
     addOldRound(db, id, { draft, votes: [1, 2], state: 'ready' });
-    migrate(db);
+    checkpointOldRounds(db);
     return { store, id, read: () => store.read(binding, id) };
   };
   const { store, id, read } = old();

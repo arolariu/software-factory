@@ -1,3 +1,5 @@
+-- Agents and their immutable versions.
+
 CREATE TABLE agents (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 64),
@@ -27,6 +29,5 @@ CREATE TABLE agent_versions (
   created_at INTEGER NOT NULL,
   PRIMARY KEY (agent_id, version)
 );
-
 CREATE TRIGGER agent_versions_immutable BEFORE UPDATE ON agent_versions
   BEGIN SELECT RAISE(ABORT, 'agent versions are immutable'); END;

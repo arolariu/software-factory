@@ -11,7 +11,6 @@ import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar
 import * as main from '../../main.js';
 import * as bootstrap from '../../core/bootstrap.js';
 import { lockDataDirectory } from '../../core/persistence/instance-lock.js';
-import { migrate, migrations } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { openMigratedFileTestDb, prepareUpgradeFailure } from '../../core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from '../identity/credentials.js';
@@ -206,12 +205,11 @@ it.each([20, 65])('rejects a %s-byte startup frame without touching Factory data
   expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
 });
 
-it('refuses native key publication for an app-only v53 restore and on the pending cleanup retry', async () => {
+it('refuses native key publication for a restored application database alone, also when cleanup is retried', async () => {
   const path = join(dataDir, 'factory.sqlite');
-  const db = openDatabase(path);
+  const db = openMigratedFileTestDb(path);
   try {
-    migrate(db, migrations.slice(0, 53));
-    db.exec("INSERT INTO byoc_settings (singleton,gateway_key_ref,updated_at) VALUES (1,'retired-ref',1)");
+    db.exec("INSERT INTO identity_retired_credentials (credential_ref) VALUES ('retired-ref')");
   } finally { db.close(); }
   for (let attempt = 0; attempt < 2; attempt++) {
     const control = new PassThrough();
@@ -311,13 +309,13 @@ it('rejects invalid automatic repository Sync policy before desktop startup open
   expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
 });
 
-it.each(['locked', 'owner', 'vault', 'startup', 'upgrade', 'cleanup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
+it.each(['locked', 'owner', 'vault', 'startup', 'too-old', 'cleanup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
   let release: (() => void) | undefined;
   let path = dataDir;
   if (code === 'locked') release = lockDataDirectory(dataDir);
   else if (code === 'startup') path = join(root, 'missing-private-data');
   else if (code === 'vault') openCredentialVault(join(dataDir, 'credentials.sqlite'), Buffer.alloc(32, 3)).close();
-  else if (code === 'upgrade' || code === 'cleanup') prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), code);
+  else if (code === 'too-old' || code === 'cleanup') prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), code);
   else {
     const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
     try {

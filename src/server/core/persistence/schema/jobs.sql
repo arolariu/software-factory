@@ -1,3 +1,5 @@
+-- Scheduled jobs: a local copy of the files on the artifact branch, and writes that are not finished.
+
 CREATE TABLE job_instance_meta (
   id INTEGER NOT NULL PRIMARY KEY CHECK (id = 1),
   instance_id TEXT NOT NULL CHECK (
@@ -37,9 +39,9 @@ CREATE TABLE job_records (
   target_branch TEXT NOT NULL CHECK (length(target_branch) BETWEEN 1 AND 255),
   model TEXT NOT NULL CHECK (length(model) <= 128),
   reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('low', 'medium', 'high')),
-  runtime TEXT NOT NULL CHECK (runtime IN ('byoc', 'factory_managed', 'github_managed')),
-  skills_json TEXT NOT NULL,
-  mcp_servers_json TEXT NOT NULL,
+  runtime TEXT NOT NULL CHECK (runtime IN ('factory_managed', 'github_managed')),
+  skills_json TEXT NOT NULL CHECK (json_valid(skills_json) AND json(skills_json) = '[]'),
+  mcp_servers_json TEXT NOT NULL CHECK (json_valid(mcp_servers_json) AND json(mcp_servers_json) = '[]'),
   output_policy TEXT NOT NULL CHECK (output_policy IN ('report_only', 'draft_issues', 'draft_pr')),
   created_at TEXT NOT NULL CHECK (length(created_at) BETWEEN 20 AND 40),
   updated_at TEXT NOT NULL CHECK (length(updated_at) BETWEEN 20 AND 40),
@@ -90,7 +92,7 @@ CREATE TABLE job_runs (
   started_at TEXT NOT NULL CHECK (length(started_at) BETWEEN 20 AND 40),
   finished_at TEXT CHECK (finished_at IS NULL OR length(finished_at) BETWEEN 20 AND 40),
   duration_sec INTEGER NOT NULL DEFAULT 0 CHECK (duration_sec >= 0),
-  runtime TEXT NOT NULL CHECK (runtime IN ('byoc', 'factory_managed', 'github_managed')),
+  runtime TEXT NOT NULL CHECK (runtime IN ('factory_managed', 'github_managed')),
   model TEXT NOT NULL CHECK (length(model) <= 128),
   reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('low', 'medium', 'high')),
   output_policy TEXT NOT NULL CHECK (output_policy IN ('report_only', 'draft_issues', 'draft_pr')),
@@ -105,7 +107,6 @@ CREATE TABLE job_runs (
   PRIMARY KEY (connection_id, job_id, run_key),
   CHECK ((trigger = 'schedule' AND scheduled_slot IS NOT NULL) OR (trigger = 'manual' AND scheduled_slot IS NULL))
 ) STRICT;
-
 CREATE INDEX job_runs_active ON job_runs(outcome) WHERE outcome = 'running';
 
 CREATE TABLE job_draft_publish_effects (
