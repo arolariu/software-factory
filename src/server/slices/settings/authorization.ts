@@ -93,28 +93,50 @@ export function createAuthorizationService({
     if (!flow) throw new ApiFailure('NOT_FOUND');
     return flow;
   }
+  const finishFlow = db.prepare(`UPDATE management_flows SET state=?,credential_ref=NULL WHERE id=? AND credential_ref IS ?
+    AND state IN ('pending','ready')`);
+  const expiredFlows = db.prepare<[number, number], Row>(`SELECT * FROM management_flows WHERE state IN ('pending','ready')
+    AND expires_at<=? LIMIT ?`);
+  const deleteExpiredFlows = db.prepare('DELETE FROM management_flows WHERE expires_at<? AND credential_ref IS NULL');
+  const activeFlowOfSession = db.prepare(
+    "SELECT 1 FROM management_flows WHERE session_hash=? AND state IN ('pending','ready')",
+  );
+  const countActiveFlows = db.prepare<[], { total: number; anonymous: number }>(`SELECT count(*) AS total,
+    count(*) FILTER (WHERE json_extract(context,'$.requesterId') IS NULL) AS anonymous
+    FROM management_flows WHERE state IN ('pending','ready')`);
+  const admitFlow = db.prepare<[number], { attempts: number }>(`INSERT INTO management_flow_admission (singleton,window,attempts) VALUES (1,?,1)
+    ON CONFLICT(singleton) DO UPDATE SET attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END,
+    window=excluded.window RETURNING attempts`);
+  const insertFlow = db.prepare(`INSERT INTO management_flows
+    (id,session_hash,state,context,credential_ref,expires_at,next_poll,interval_ms) VALUES (?,?,'pending',?,NULL,?,?,0)`);
+  const startPolling = db.prepare(`UPDATE management_flows SET credential_ref=?,expires_at=?,next_poll=?,interval_ms=?
+    WHERE id=? AND state='pending' AND expires_at>?`);
+  const currentFlow = db.prepare<[string, number], Row>(`SELECT * FROM management_flows WHERE session_hash=? AND expires_at>?
+    AND state IN ('pending','ready')`);
+  const completeFlow = db.prepare(`UPDATE management_flows SET state='complete',credential_ref=NULL
+    WHERE id=? AND state='ready' AND expires_at>? AND credential_ref=?`);
+  const nextFlow = db.prepare<[number], Row>(`SELECT * FROM management_flows WHERE state='pending' AND next_poll<=? AND credential_ref IS NOT NULL
+    ORDER BY (json_extract(context,'$.requesterId') IS NULL),next_poll LIMIT 1`);
+  const reschedulePoll = db.prepare("UPDATE management_flows SET next_poll=?,interval_ms=? WHERE id=? AND state='pending'");
+  const checkpointTokens = db.prepare(`UPDATE management_flows SET credential_ref=?
+    WHERE id=? AND state='pending' AND expires_at>? AND credential_ref=?`);
+  const readyFlow = db.prepare(`UPDATE management_flows SET state='ready',credential_ref=?
+    WHERE id=? AND state='pending' AND expires_at>? AND credential_ref=?`);
+  const pollingFlow = db.prepare(`SELECT 1 FROM management_flows
+    WHERE id=? AND session_hash=? AND state='pending' AND expires_at>? AND credential_ref=?`);
+
   function finish(row: Row, state: Row['state']) {
     if (
-      db
-        .prepare(
-          `UPDATE management_flows SET state=?,credential_ref=NULL WHERE id=? AND credential_ref IS ?
-      AND state IN ('pending','ready')`,
-        )
-        .run(state, row.id, row.credential_ref).changes &&
+      finishFlow.run(state, row.id, row.credential_ref).changes &&
       row.credential_ref
     ) {
       vault.delete(row.credential_ref);
     }
   }
   function sweep() {
-    const expired = db
-      .prepare<[number, number], Row>(
-        `SELECT * FROM management_flows WHERE state IN ('pending','ready')
-      AND expires_at<=? LIMIT ?`,
-      )
-      .all(clock(), DEVICE_FLOW_SWEEP_BATCH_LIMIT);
+    const expired = expiredFlows.all(clock(), DEVICE_FLOW_SWEEP_BATCH_LIMIT);
     for (const row of expired) finish(row, 'expired');
-    db.prepare('DELETE FROM management_flows WHERE expires_at<? AND credential_ref IS NULL').run(
+    deleteExpiredFlows.run(
       clock() - DEVICE_FLOW_TTL_MS,
     );
   }
@@ -157,21 +179,11 @@ export function createAuthorizationService({
       const admission = db
         .transaction(() => {
           if (
-            db
-              .prepare(
-                "SELECT 1 FROM management_flows WHERE session_hash=? AND state IN ('pending','ready')",
-              )
-              .get(sessionHash(sessionId))
+            activeFlowOfSession.get(sessionHash(sessionId))
           ) {
             return 'active';
           }
-          const count = db
-            .prepare<[], { total: number; anonymous: number }>(
-              `SELECT count(*) AS total,
-          count(*) FILTER (WHERE json_extract(context,'$.requesterId') IS NULL) AS anonymous
-          FROM management_flows WHERE state IN ('pending','ready')`,
-            )
-            .get();
+          const count = countActiveFlows.get();
           if (
             count &&
             (count.total >= MAX_ACTIVE_DEVICE_FLOWS ||
@@ -180,17 +192,11 @@ export function createAuthorizationService({
             return 'limited';
           }
           if (!requester) {
-            const limit = db
-              .prepare<[number], { attempts: number }>(
-                `INSERT INTO management_flow_admission VALUES (1, ?, 1)
-            ON CONFLICT(singleton) DO UPDATE SET attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END,
-            window=excluded.window RETURNING attempts`,
-              )
-              .get(Math.floor(clock() / ADMISSION_WINDOW_MS));
+            const limit = admitFlow.get(Math.floor(clock() / ADMISSION_WINDOW_MS));
             if (limit && limit.attempts > MAX_ANONYMOUS_FLOW_STARTS_PER_MINUTE) return 'limited';
           }
           const expiresAt = clock() + DEVICE_FLOW_TTL_MS;
-          db.prepare("INSERT INTO management_flows VALUES (?,?, 'pending', ?,NULL,?,?,0)").run(
+          insertFlow.run(
             id,
             sessionHash(sessionId),
             JSON.stringify(context),
@@ -211,12 +217,7 @@ export function createAuthorizationService({
           deviceCode: grant.deviceCode,
           userCode: grant.userCode,
         } satisfies PendingSecret);
-        const result = db
-          .prepare(
-            `UPDATE management_flows SET credential_ref=?,expires_at=?,next_poll=?,interval_ms=?
-          WHERE id=? AND state='pending' AND expires_at>?`,
-          )
-          .run(
+        const result = startPolling.run(
             ref,
             grant.expiresAt,
             clock() + grant.intervalMs,
@@ -236,12 +237,7 @@ export function createAuthorizationService({
       }
     },
     active(sessionId: string) {
-      const row = db
-        .prepare<[string, number], Row>(
-          `SELECT * FROM management_flows WHERE session_hash=? AND expires_at>?
-        AND state IN ('pending','ready')`,
-        )
-        .get(sessionHash(sessionId), clock());
+      const row = currentFlow.get(sessionHash(sessionId), clock());
       if (!row?.credential_ref) return null;
       const secret = vault.get<PendingSecret | ReadySecret>(row.credential_ref, binding(row.id));
       return secret ? instructions(row, secret.userCode) : null;
@@ -271,12 +267,7 @@ export function createAuthorizationService({
         registration,
         proof,
         () => {
-          const matched = db
-            .prepare(
-              `UPDATE management_flows SET state='complete',credential_ref=NULL
-          WHERE id=? AND state='ready' AND expires_at>? AND credential_ref=?`,
-            )
-            .run(id, clock(), row.credential_ref);
+          const matched = completeFlow.run(id, clock(), row.credential_ref);
           if (!matched.changes) throw new ApiFailure('AUTH_FLOW_NOT_READY');
           if (context.purpose !== 'portal') return;
           const account = {
@@ -302,12 +293,7 @@ export function createAuthorizationService({
     },
     async pollNext() {
       sweep();
-      const row = db
-        .prepare<[number], Row>(
-          `SELECT * FROM management_flows WHERE state='pending' AND next_poll<=? AND credential_ref IS NOT NULL
-        ORDER BY (json_extract(context,'$.requesterId') IS NULL),next_poll LIMIT 1`,
-        )
-        .get(clock());
+      const row = nextFlow.get(clock());
       if (!row || !row.credential_ref) return;
       const context = data(row);
       if (context.purpose === 'repository' && !repositoryAllowed()) {
@@ -320,10 +306,7 @@ export function createAuthorizationService({
         finish(row, 'failed');
         return;
       }
-      const retry = (delay: number) =>
-        db
-          .prepare("UPDATE management_flows SET next_poll=?,interval_ms=? WHERE id=? AND state='pending'")
-          .run(clock() + delay, delay, row.id);
+      const retry = (delay: number) => reschedulePoll.run(clock() + delay, delay, row.id);
       try {
         retry(row.interval_ms);
         let secret: { userCode: string; tokens: Tokens };
@@ -342,12 +325,7 @@ export function createAuthorizationService({
           }
           secret = { userCode: deviceSecret.userCode, tokens: result.tokens };
           const checkpoint = vault.put(binding(row.id), secret);
-          const checkpointed = db
-            .prepare(
-              `UPDATE management_flows SET credential_ref=?
-            WHERE id=? AND state='pending' AND expires_at>? AND credential_ref=?`,
-            )
-            .run(checkpoint, row.id, clock(), originalRef);
+          const checkpointed = checkpointTokens.run(checkpoint, row.id, clock(), originalRef);
           if (!checkpointed.changes) {
             vault.delete(checkpoint);
             return;
@@ -364,23 +342,13 @@ export function createAuthorizationService({
           userCode: secret.userCode,
           proof,
         } satisfies ReadySecret);
-        const changed = db
-          .prepare(
-            `UPDATE management_flows SET state='ready',credential_ref=?
-          WHERE id=? AND state='pending' AND expires_at>? AND credential_ref=?`,
-          )
-          .run(ref, row.id, clock(), row.credential_ref);
+        const changed = readyFlow.run(ref, row.id, clock(), row.credential_ref);
         vault.delete(changed.changes ? row.credential_ref : ref);
       } catch (error) {
         if (error instanceof RepositoryAuthorizationDenied && context.requesterId) {
           const requester = { id: context.requesterId };
           db.transaction(() => {
-            const pending = db
-              .prepare(
-                `SELECT 1 FROM management_flows
-              WHERE id=? AND session_hash=? AND state='pending' AND expires_at>? AND credential_ref=?`,
-              )
-              .get(row.id, row.session_hash, clock(), row.credential_ref);
+            const pending = pollingFlow.get(row.id, row.session_hash, clock(), row.credential_ref);
             if (pending && identity.isRequesterSession(row.session_hash, requester)) {
               identity.recordRepositoryDenial(requester, context.intent, error.subject);
             }

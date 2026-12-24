@@ -12,6 +12,17 @@ export function createLocalConnectionRecords(db: SQLite.Database) {
     SELECT c.id,c.generation,c.retired_at AS retired FROM repo_connections c
     JOIN repositories r ON r.id=c.repo_id
     WHERE c.user_id=? AND r.provider='local_git' AND r.provider_repo_id=?`);
+  const reviveConnection = db.prepare(`UPDATE repo_connections SET generation=?,connected_at=?,retired_at=NULL
+    WHERE id=? AND user_id=?`);
+  const renameRepository = db.prepare("UPDATE repositories SET name=? WHERE provider='local_git' AND provider_repo_id=?");
+  const insertRepository = db.prepare(`INSERT INTO repositories(id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url,name)
+    VALUES (?, 'local_git','local',?,?,?,?)`);
+  const insertConnection = db.prepare(`INSERT INTO repo_connections(id,repo_id,user_id,identity_id,connected_at,generation)
+    VALUES (?,?,?,?,?,?)`);
+  const retireConnection = db.prepare(`UPDATE repo_connections SET retired_at=?,generation=generation+1
+    WHERE id=? AND user_id=? AND retired_at IS NULL
+    AND repo_id IN (SELECT id FROM repositories WHERE provider='local_git')`);
+
   return {
     owner(ownerId: string) {
       const found = actor.get(ownerId);
@@ -25,22 +36,16 @@ export function createLocalConnectionRecords(db: SQLite.Database) {
       const previous = existing.get(ownerId, uuid);
       if (previous) {
         if (previous.id !== id || generation !== previous.generation + 1) throw new ApiFailure('LOCAL_GIT_CHANGED');
-        db.prepare(`UPDATE repo_connections SET generation=?,connected_at=?,retired_at=NULL
-          WHERE id=? AND user_id=?`).run(generation, Date.now(), id, ownerId);
-        db.prepare("UPDATE repositories SET name=? WHERE provider='local_git' AND provider_repo_id=?").run(name, uuid);
+        reviveConnection.run(generation, Date.now(), id, ownerId);
+        renameRepository.run(name, uuid);
         return;
       }
       const repoId = randomUUID();
-      db.prepare(`INSERT INTO repositories(id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url,name)
-        VALUES (?, 'local_git','local',?,?,?,?)`).run(repoId, ownerId, uuid, `urn:software-factory:local-git:${uuid}`, name);
-      db.prepare(`INSERT INTO repo_connections(id,repo_id,user_id,identity_id,connected_at,generation)
-        VALUES (?,?,?,?,?,?)`).run(id, repoId, ownerId, owner.id, Date.now(), generation);
+      insertRepository.run(repoId, ownerId, uuid, `urn:software-factory:local-git:${uuid}`, name);
+      insertConnection.run(id, repoId, ownerId, owner.id, Date.now(), generation);
     },
     retire(ownerId: string, connectionId: string) {
-      const result = db.prepare(`UPDATE repo_connections SET retired_at=?,generation=generation+1
-        WHERE id=? AND user_id=? AND retired_at IS NULL
-        AND repo_id IN (SELECT id FROM repositories WHERE provider='local_git')`)
-        .run(Date.now(), connectionId, ownerId);
+      const result = retireConnection.run(Date.now(), connectionId, ownerId);
       if (!result.changes) throw new ApiFailure('NOT_FOUND');
     },
   };

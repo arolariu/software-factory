@@ -15,7 +15,7 @@ import {
 } from '../../../shared/slices/mcp-servers/schemas.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { createMcpServerStore, type McpServerStore } from './store.js';
 import type { ListedToolInput } from './tool-definitions.js';
 
@@ -56,7 +56,7 @@ function vaultEntries(): unknown {
 
 const makeStore = (extra: { clock?: () => number; newId?: () => string } = {}) =>
   createMcpServerStore(db, vault, {
-    assertOwner: (requester) => assertInstanceOwner(db, requester),
+    assertOwner: createOwnerAssertion(db),
     ...extra,
   });
 

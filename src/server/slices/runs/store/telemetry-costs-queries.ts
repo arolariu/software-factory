@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type SQLite from 'better-sqlite3';
 import { releaseFreeSpace } from '../../../core/persistence/upkeep.js';
 import {
   levelToNumber,
@@ -269,6 +270,17 @@ export function createTelemetryAndCostsQueries(
     );
   });
 
+  // The activity filters combine fixed clauses, so each combination is prepared once, when it is first used.
+  const filtered = new Map<string, SQLite.Statement<unknown[]>>();
+  function filteredStatement<Row>(sql: string): SQLite.Statement<unknown[], Row> {
+    let statement = filtered.get(sql);
+    if (statement === undefined) {
+      statement = db.prepare<unknown[]>(sql);
+      filtered.set(sql, statement);
+    }
+    return statement as SQLite.Statement<unknown[], Row>;
+  }
+
   function buildScopeWhere(runId: string, scope?: { sessionRowId?: string; pieceId?: string }) {
     const clauses = ['run_id = ?'];
     const params: unknown[] = [runId];
@@ -406,8 +418,8 @@ export function createTelemetryAndCostsQueries(
       if (query.categories !== undefined && query.categories.length > 0) {
         const allowed = query.categories.filter((category) => ALLOWED_ACTIVITY_CATEGORIES.has(category));
         if (allowed.length === 0) return [];
-        clauses.push(`category IN (${allowed.map(() => '?').join(',')})`);
-        params.push(...allowed);
+        clauses.push('category IN (SELECT value FROM json_each(?))');
+        params.push(JSON.stringify(allowed));
       }
       if (query.sessionRowId !== undefined) {
         clauses.push('session_row_id = ?');
@@ -428,17 +440,15 @@ export function createTelemetryAndCostsQueries(
       const descending = query.tail === true || (query.beforeSeq !== undefined && query.afterSeq === undefined);
       const sql = `SELECT * FROM run_activity_events WHERE ${clauses.join(' AND ')} ORDER BY seq ${descending ? 'DESC' : 'ASC'} LIMIT ?`;
       params.push(limit);
-      const rows = db.prepare<unknown[], ActivityEventRow>(sql).all(...params);
+      const rows = filteredStatement<ActivityEventRow>(sql).all(...params);
       return (descending ? rows.reverse() : rows).map(toActivityEvent);
     },
     activityLevelCounts(runId: string, scope?: { sessionRowId?: string; pieceId?: string }): ActivityLevelCounts {
       const { where, params } = buildScopeWhere(runId, scope);
       const counts: ActivityLevelCounts = { error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
-      const rows = db
-        .prepare<unknown[], { level: ActivityLevel; total: number }>(
-          `SELECT level, COUNT(*) AS total FROM run_activity_events WHERE ${where} GROUP BY level`,
-        )
-        .all(...params);
+      const rows = filteredStatement<{ level: ActivityLevel; total: number }>(
+        `SELECT level, COUNT(*) AS total FROM run_activity_events WHERE ${where} GROUP BY level`,
+      ).all(...params);
       for (const row of rows) counts[numberToLevel(row.level)] = row.total;
       return counts;
     },
@@ -449,11 +459,9 @@ export function createTelemetryAndCostsQueries(
       const { where, params } = buildScopeWhere(runId, scope);
       const levelCounts: ActivityLevelCounts = { error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
       let maxSeq = 0;
-      const rows = db
-        .prepare<unknown[], { level: ActivityLevel; total: number; max_seq: number | null }>(
-          `SELECT level, COUNT(*) AS total, MAX(seq) AS max_seq FROM run_activity_events WHERE ${where} GROUP BY level`,
-        )
-        .all(...params);
+      const rows = filteredStatement<{ level: ActivityLevel; total: number; max_seq: number | null }>(
+        `SELECT level, COUNT(*) AS total, MAX(seq) AS max_seq FROM run_activity_events WHERE ${where} GROUP BY level`,
+      ).all(...params);
       for (const row of rows) {
         levelCounts[numberToLevel(row.level)] = row.total;
         if (row.max_seq !== null && row.max_seq > maxSeq) maxSeq = row.max_seq;

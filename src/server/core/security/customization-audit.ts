@@ -37,7 +37,7 @@ type AuditObjectType = 'skill' | 'agent' | 'mcp_server' | 'plugin';
 type CapabilityOperationKind = 'skill' | 'agent' | 'mcp' | 'plugin';
 
 /** Secret-free metadata row appended to `management_audit` inside customization store transactions. */
-export interface AuditEntry {
+interface AuditEntry {
   actor: string;
   action: AuditAction;
   objectType: AuditObjectType;

@@ -79,17 +79,25 @@ interface RateBucketEntry {
   count: number;
 }
 
-function assertDatabaseInstanceOwner(db: SQLite.Database, requester: Requester): void {
-  const owner = db
-    .prepare(
-      `SELECT 1 FROM management_owner o JOIN identities i
+/** Checks the owner in the database. Used when the caller brings no check of its own. */
+export function createDatabaseOwnerAssertion(db: SQLite.Database): (requester: Requester) => void {
+  const owner = db.prepare<[string]>(`SELECT 1 FROM management_owner o JOIN identities i
     ON i.provider=o.provider AND i.issuer='portal:'||o.host AND i.subject=o.subject
     JOIN delegated_grants g ON g.identity_id=i.id AND g.purpose='portal' AND
       g.registration_binding=o.registration_id AND g.revoked_at IS NULL
-    WHERE i.user_id=?`,
-    )
-    .get(requester.id);
-  if (!owner) throw new ApiFailure('ACCESS_DENIED');
+    WHERE i.user_id=?`);
+  return (requester) => {
+    if (!owner.get(requester.id)) throw new ApiFailure('ACCESS_DENIED');
+  };
+}
+
+/** Prepares the check on first use: the app also starts, and reports that it isn't ready, before the schema exists. */
+function checkedInDatabase(db: SQLite.Database): (requester: Requester) => void {
+  let assertOwner: ((requester: Requester) => void) | undefined;
+  return (requester) => {
+    assertOwner ??= createDatabaseOwnerAssertion(db);
+    assertOwner(requester);
+  };
 }
 
 function createRecordRateLimiter(clock: () => number) {
@@ -233,7 +241,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   const expectedOrigin = portal?.publicOrigin ?? management?.origin;
   const assertOwner: (requester: Requester) => void =
     options.assertOwner ??
-    (options.db ? (requester) => assertDatabaseInstanceOwner(options.db!, requester) : undefined) ??
+    (options.db ? checkedInDatabase(options.db) : undefined) ??
     (() => {
       throw new ApiFailure('ACCESS_DENIED');
     });

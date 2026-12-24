@@ -6,7 +6,7 @@ import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.j
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { createMcpServersModule } from '../mcp-servers/module.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { createSkillsModule } from '../skills/module.js';
 import { createPluginsModule } from './module.js';
 
@@ -30,7 +30,7 @@ function setup(db = openMigratedTestDb()) {
   const vault = openCredentialVault(join(dir, 'vault.sqlite'), Buffer.alloc(32, 7));
   let now = 1_700_000_000_000;
   const clock = () => (now += 1000);
-  const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+  const assertOwner = createOwnerAssertion(db);
   const { skills } = createSkillsModule({ db, assertOwner, release: '1.0.0', clock });
   const { servers } = createMcpServersModule({ db, vault, assertOwner, clock });
   const { plugins } = createPluginsModule({ db, vault, servers, assertOwner, clock });

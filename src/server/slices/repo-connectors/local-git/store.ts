@@ -59,13 +59,14 @@ export function createLocalGitStore(db: SQLite.Database) {
       result=excluded.result,state='prepared' WHERE state='failed' AND fingerprint=excluded.fingerprint`);
   const fail = db.prepare(`UPDATE local_git_operations SET state='failed'
     WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`);
+  const confirmOperation = db.prepare(`UPDATE local_git_operations SET state='confirmed'
+    WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`);
+  const advanceHead = db.prepare(`UPDATE local_git_bindings SET head=?
+    WHERE user_id=? AND repository_id=? AND generation=? AND head=?`);
   const confirm = db.transaction((op: LocalOperation) => {
-    if (!db.prepare(`UPDATE local_git_operations SET state='confirmed'
-      WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`)
-      .run(op.ownerId, op.requestId, op.intendedHead).changes) throw new ApiFailure('LOCAL_GIT_CHANGED');
-    if (op.oldHead !== null && !db.prepare(`UPDATE local_git_bindings SET head=?
-      WHERE user_id=? AND repository_id=? AND generation=? AND head=?`)
-      .run(op.intendedHead, op.ownerId, op.repositoryId, op.generation, op.oldHead).changes) {
+    if (!confirmOperation.run(op.ownerId, op.requestId, op.intendedHead).changes) throw new ApiFailure('LOCAL_GIT_CHANGED');
+    if (op.oldHead !== null
+      && !advanceHead.run(op.intendedHead, op.ownerId, op.repositoryId, op.generation, op.oldHead).changes) {
       throw new ApiFailure('LOCAL_GIT_CHANGED');
     }
   });

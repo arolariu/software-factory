@@ -85,14 +85,56 @@ interface IdentityStoreOptions {
 
 /** Creates the SQLite persistence store for sessions, identities, delegated grants, and repository access state. */
 export function createIdentityStore({ db, registry, now }: IdentityStoreOptions) {
+  const liveSession = db.prepare<[string, number], Session>(`SELECT s.* FROM portal_sessions s
+    WHERE session_hash=? AND expires_at>? AND (user_id IS NULL OR EXISTS (
+      SELECT 1 FROM delegated_grants g WHERE g.user_id=s.user_id AND g.identity_id=s.identity_id
+        AND g.purpose='portal' AND g.registration_binding=s.registration_binding AND g.revoked_at IS NULL
+    ))`);
+  const grantById = db.prepare<[string, string], Grant>('SELECT * FROM delegated_grants WHERE id = ? AND user_id = ?');
+  const connectionById = db.prepare<[string, string], Connection>(`${connectionQuery} AND c.id = ?`);
+  const connectionByUrl = db.prepare<[string, string, string], Connection>(
+    `${connectionQuery} AND r.provider = ? AND r.canonical_url = ? COLLATE NOCASE`,
+  );
+  const connectionsOf = db.prepare<[string], Connection>(`${connectionQuery} ORDER BY r.name,c.id`);
+  const deleteExpiredSessions = db.prepare('DELETE FROM portal_sessions WHERE expires_at <= ?');
+  const insertSession = db.prepare(`INSERT INTO portal_sessions
+    (session_hash,csrf_token,user_id,identity_id,host_id,registration_binding,expires_at) VALUES (?,?,?,?,?,?,?)`);
+  const denyConnection = db.prepare(`UPDATE connection_access SET denied_at=? WHERE connection_id=? AND user_id=? AND generation=?
+    AND EXISTS (SELECT 1 FROM repo_connections c WHERE c.id=connection_id AND c.retired_at IS NULL AND c.generation=?)`);
+  const verifyConnection = db.prepare(`UPDATE connection_access SET access_verified_at=?
+    WHERE connection_id=? AND user_id=? AND generation=? AND denied_at IS NULL
+    AND EXISTS (SELECT 1 FROM repo_connections c WHERE c.id=connection_id AND c.retired_at IS NULL AND c.generation=?)`);
+  const advanceGeneration = db.prepare('UPDATE repo_connections SET generation=generation+1 WHERE id=? AND user_id=?');
+  const clearVerification = db.prepare(
+    'UPDATE connection_access SET access_verified_at=NULL WHERE connection_id=? AND user_id=?',
+  );
+  const identityBySubject = db.prepare<[string, string, string], Person>(
+    'SELECT * FROM identities WHERE provider = ? AND issuer = ? AND subject = ?',
+  );
+  const insertUser = db.prepare('INSERT INTO users (id) VALUES (?)');
+  const upsertIdentity = db.prepare(`INSERT INTO identities (id,user_id,provider,issuer,subject,display_name,avatar_url,login) VALUES (?,?,?,?,?,?,?,?)
+    ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name, avatar_url=excluded.avatar_url,
+      login=COALESCE(excluded.login, identities.login)`);
+  const upsertRepository = db.prepare(`INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url,name)
+    VALUES (?,?,?,?,?,?,?) ON CONFLICT(provider,canonical_host,provider_scope,provider_repo_id)
+    DO UPDATE SET canonical_url=excluded.canonical_url, name=excluded.name`);
+  const repositoryByProviderId = db.prepare<[string, string, string, string], { id: string }>(
+    'SELECT id FROM repositories WHERE provider=? AND canonical_host=? AND provider_scope=? AND provider_repo_id=?',
+  );
+  const currentConnection = db.prepare<[string, string], { id: string; generation: number }>(
+    'SELECT id, generation FROM repo_connections WHERE user_id=? AND repo_id=? AND retired_at IS NULL',
+  );
+  const insertConnection = db.prepare(
+    'INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES (?,?,?,?,?)',
+  );
+  const setGeneration = db.prepare('UPDATE repo_connections SET generation=? WHERE id=?');
+  const upsertAccess = db.prepare(`INSERT INTO connection_access
+    (connection_id,repo_id,user_id,identity_id,grant_id,generation,access_verified_at,denied_at)
+    VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(connection_id)
+    DO UPDATE SET grant_id=excluded.grant_id,generation=excluded.generation,access_verified_at=excluded.access_verified_at,denied_at=NULL`);
+
   function getSessionByHash(sessionHash: string): Session | undefined {
-    const row = db
-      .prepare<[string, number], Session>(`SELECT s.* FROM portal_sessions s
-      WHERE session_hash=? AND expires_at>? AND (user_id IS NULL OR EXISTS (
-        SELECT 1 FROM delegated_grants g WHERE g.user_id=s.user_id AND g.identity_id=s.identity_id
-          AND g.purpose='portal' AND g.registration_binding=s.registration_binding AND g.revoked_at IS NULL
-      ))`)
-      .get(sessionHash, now());
+    const row = liveSession.get(sessionHash, now());
     if (row?.host_id && !registry.bound(row.host_id, 'portal', row.registration_binding ?? '')) {
       return undefined;
     }
@@ -100,27 +142,17 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
   }
 
   const getSession = (id: string) => getSessionByHash(sha256Hex(id));
-  const getGrant = (id: string, owner: string) =>
-    db
-      .prepare<[string, string], Grant>('SELECT * FROM delegated_grants WHERE id = ? AND user_id = ?')
-      .get(id, owner);
-  const getConnection = (id: string, owner: string) =>
-    db.prepare<[string, string], Connection>(`${connectionQuery} AND c.id = ?`).get(owner, id);
-  const findConnection = (owner: string, provider: AuthorizationProvider, canonicalUrl: string) =>
-    db
-      .prepare<[string, string, string], Connection>(
-        `${connectionQuery} AND r.provider = ? AND r.canonical_url = ? COLLATE NOCASE`,
-      )
-      .get(owner, storedProvider(provider), canonicalUrl);
-  const listConnections = (owner: string) =>
-    db.prepare<[string], Connection>(`${connectionQuery} ORDER BY r.name,c.id`).all(owner);
+  const getGrant = (id: string, owner: string) => grantById.get(id, owner);
+  const getConnection = (id: string, owner: string) => connectionById.get(owner, id);
+  const findConnection = (owner: string, provider: AuthorizationProvider, canonicalUrl: string) => connectionByUrl.get(owner, storedProvider(provider), canonicalUrl);
+  const listConnections = (owner: string) => connectionsOf.all(owner);
   const bound = (grant: Grant) => registry.bound(grant.host_id, grant.purpose, grant.registration_binding);
 
   function createSession(owner: string | null, person: string | null, registration?: Registration) {
     const id = token();
     const csrfToken = token();
-    db.prepare('DELETE FROM portal_sessions WHERE expires_at <= ?').run(now());
-    db.prepare('INSERT INTO portal_sessions VALUES (?, ?, ?, ?, ?, ?, ?)').run(
+    deleteExpiredSessions.run(now());
+    insertSession.run(
       sha256Hex(id),
       csrfToken,
       owner,
@@ -155,17 +187,12 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
 
   function markConnectionDenied(connectionId: string, requester: Requester, generation: number): boolean {
     return (
-      db
-        .prepare(`UPDATE connection_access SET denied_at=? WHERE connection_id=? AND user_id=? AND generation=?
-      AND EXISTS (SELECT 1 FROM repo_connections c WHERE c.id=connection_id AND c.retired_at IS NULL AND c.generation=?)`)
-        .run(now(), connectionId, requester.id, generation, generation).changes === 1
+      denyConnection.run(now(), connectionId, requester.id, generation, generation).changes === 1
     );
   }
 
   function markConnectionVerified(connectionId: string, requester: Requester, generation: number): void {
-    db.prepare(`UPDATE connection_access SET access_verified_at=?
-      WHERE connection_id=? AND user_id=? AND generation=? AND denied_at IS NULL
-      AND EXISTS (SELECT 1 FROM repo_connections c WHERE c.id=connection_id AND c.retired_at IS NULL AND c.generation=?)`).run(
+    verifyConnection.run(
       now(),
       connectionId,
       requester.id,
@@ -187,11 +214,11 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
       const original = getConnection(connectionId, requester.id);
       if (!original) throw new ApiFailure('NOT_FOUND');
       markConnectionDenied(connectionId, requester, original.generation);
-      db.prepare('UPDATE repo_connections SET generation=generation+1 WHERE id=? AND user_id=?').run(
+      advanceGeneration.run(
         connectionId,
         requester.id,
       );
-      db.prepare('UPDATE connection_access SET access_verified_at=NULL WHERE connection_id=? AND user_id=?').run(
+      clearVerification.run(
         connectionId,
         requester.id,
       );
@@ -206,23 +233,17 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
     const provider = storedProvider(registration.provider);
     // Delegated accounts do not become portal sign-in identities merely by being linked.
     const issuer = registration.purpose === 'portal' ? `portal:${registration.issuer}` : registration.issuer;
-    const current = db
-      .prepare<[string, string, string], Person>(
-        'SELECT * FROM identities WHERE provider = ? AND issuer = ? AND subject = ?',
-      )
-      .get(provider, issuer, proof.subject);
+    const current = identityBySubject.get(provider, issuer, proof.subject);
     if (current && owner !== null && current.user_id !== owner) {
       throw new ApiFailure('CONNECTION_ACCOUNT_CONFLICT');
     }
     const userId = current?.user_id ?? owner ?? randomUUID();
     if (!current && owner === null) {
-      db.prepare('INSERT INTO users VALUES (?)').run(userId);
+      insertUser.run(userId);
     }
     const id = current?.id ?? randomUUID();
     const login = proof.login?.trim() ? proof.login.trim() : null;
-    db.prepare(`INSERT INTO identities (id,user_id,provider,issuer,subject,display_name,avatar_url,login) VALUES (?,?,?,?,?,?,?,?)
-      ON CONFLICT(id) DO UPDATE SET display_name=excluded.display_name, avatar_url=excluded.avatar_url,
-        login=COALESCE(excluded.login, identities.login)`).run(
+    upsertIdentity.run(
       id,
       userId,
       provider,
@@ -267,9 +288,7 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
     if (repo.host !== pending.target?.host || canonical.hostId !== registration.hostId) {
       throw new ApiFailure('PROVIDER_ERROR');
     }
-    db.prepare(`INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url,name)
-      VALUES (?,?,?,?,?,?,?) ON CONFLICT(provider,canonical_host,provider_scope,provider_repo_id)
-      DO UPDATE SET canonical_url=excluded.canonical_url, name=excluded.name`).run(
+    upsertRepository.run(
       randomUUID(),
       person.provider,
       repo.host,
@@ -278,33 +297,20 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
       repo.url,
       repo.name,
     );
-    const row = db
-      .prepare<[string, string, string, string], { id: string }>(
-        'SELECT id FROM repositories WHERE provider=? AND canonical_host=? AND provider_scope=? AND provider_repo_id=?',
-      )
-      .get(person.provider, repo.host, repo.scope, repo.id);
+    const row = repositoryByProviderId.get(person.provider, repo.host, repo.scope, repo.id);
     if (!row) throw new ApiFailure('INTERNAL_ERROR');
-    const existing = db
-      .prepare<[string, string], { id: string; generation: number }>(
-        'SELECT id, generation FROM repo_connections WHERE user_id=? AND repo_id=? AND retired_at IS NULL',
-      )
-      .get(person.user_id, row.id);
+    const existing = currentConnection.get(person.user_id, row.id);
     if (existing?.id !== pending.connection?.id) {
       throw new ApiFailure('CONNECTION_ACCOUNT_CONFLICT');
     }
     const id = existing?.id ?? randomUUID();
     const generation = existing ? existing.generation + 1 : 1;
     if (!existing) {
-      db.prepare(
-        'INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES (?,?,?,?,?)',
-      ).run(id, row.id, person.user_id, person.id, now());
+      insertConnection.run(id, row.id, person.user_id, person.id, now());
     } else {
-      db.prepare('UPDATE repo_connections SET generation=? WHERE id=?').run(generation, id);
+      setGeneration.run(generation, id);
     }
-    db.prepare(`INSERT INTO connection_access
-      (connection_id,repo_id,user_id,identity_id,grant_id,generation,access_verified_at,denied_at)
-      VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(connection_id)
-      DO UPDATE SET grant_id=excluded.grant_id,generation=excluded.generation,access_verified_at=excluded.access_verified_at,denied_at=NULL`).run(
+    upsertAccess.run(
       id,
       row.id,
       person.user_id,
