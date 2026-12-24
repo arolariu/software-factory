@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import DOMPurify from 'dompurify';
+import { expect, it, vi } from 'vitest';
 import { safeMarkdown, sanitizeHtml, sanitizeSvg, splitMarkdownSegments } from './markdown.js';
 
 it('drops scripts, event handlers and non-https links', () => {
@@ -9,6 +10,11 @@ it('keeps provider HTML to the portal allowlist', () => {
   expect(sanitizeHtml(
     '<p title="t" class="c">Provider <a href="https://example.com" onclick="steal()">link</a></p><img alt="decorative"><script>alert(1)</script>',
   )).toBe('<p title="t">Provider <a href="https://example.com" target="_blank" rel="noopener noreferrer" data-external="true">link</a></p>');
+});
+
+it('shows nothing when DOMPurify returns null', () => {
+  vi.spyOn(DOMPurify, 'sanitize').mockReturnValueOnce(null as never);
+  expect(sanitizeHtml('<p>text</p>')).toBe('');
 });
 
 it('keeps code inert and adds only trusted callout and checklist chrome after sanitization', () => {

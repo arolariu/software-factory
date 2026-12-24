@@ -50,7 +50,8 @@ export function sanitizeHtml(html: string, images?: ReadonlyMap<string, string>)
       ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
     });
     const container = document.createElement('div');
-    container.append(clean);
+    // append(null) would show the word "null".
+    if (clean) container.append(clean);
     for (const link of container.querySelectorAll<HTMLAnchorElement>('a[href]')) {
       if (!URL.canParse(link.href) || link.origin === location.origin) continue;
       link.target = '_blank';
