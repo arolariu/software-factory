@@ -599,6 +599,25 @@ it('protects instructions typed before a new job has a name, including when swit
   expect(unsafe()).toBe(false);
 });
 
+it('opens on the job in the address, and forgets the address once another job is chosen', async () => {
+  installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
+  history.replaceState(null, '', '/jobs?job=conn-1%3Apr-digest');
+  try {
+    app = mount(JobsPage, { target, props, context: shellContext({}) });
+    await expect.element(page.getByRole('heading', { name: 'pr-digest' })).toBeVisible();
+    await page.getByRole('button', { name: /ci-triage/ }).click();
+    await expect.element(page.getByRole('heading', { name: 'ci-triage' })).toBeVisible();
+    expect(location.pathname + location.search).toBe('/jobs');
+    await unmount(app);
+    // The job is gone, so the first one takes its place.
+    history.replaceState(null, '', '/jobs?job=conn-1%3Agone');
+    app = mount(JobsPage, { target, props, context: shellContext({}) });
+    await expect.element(page.getByRole('heading', { name: 'ci-triage' })).toBeVisible();
+  } finally {
+    history.replaceState(null, '', '/');
+  }
+});
+
 it('filters the run ledger independently from the pinned output and keeps zero different from missing cost', async () => {
   const job = makeSeededJobs()[0]!;
   job.executions.push(makeExecution({ number: 3, credits: null, model: '', runKey: 'manual-3' }));

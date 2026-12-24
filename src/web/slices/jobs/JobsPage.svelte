@@ -47,7 +47,7 @@
   let jobs = $state<JobDto[]>([]), repositories = $state<JobRepositoryStatusDto[]>([]);
   let railMode = $state<RailMode>('jobs'), filterText = $state(''), filterStatus = $state<FilterMode>('all');
   let filterRepository = $state(''), ledgerFilter = $state<LedgerFilter>('All');
-  let selectedJobKey = $state<string | null>(null), selectedTemplateId = $state(starterTemplates[0]!.id);
+  let selectedJobKey = $state(shell.url.searchParams.get('job')), selectedTemplateId = $state(starterTemplates[0]!.id);
   let templateConnectionId = $state(''), templateReviewed = $state(false);
   let creating = $state(false), newJobEdited = $state(false);
   let studioTab = $state<StudioTab>('instructions'), editorExpanded = $state(false);
@@ -200,6 +200,7 @@
     if (!await leaveNewJob()) return;
     pendingCreates.find(({ saved }) => saved && jobKey(saved) === key)?.resolve();
     railMode = 'jobs'; selectedJobKey = key; studioTab = 'instructions'; statusNotice = ''; errorNotice = '';
+    if (shell.url.search) shell.replaceView('/jobs');
   }
 
   async function runAction(fallback: string, work: () => Promise<void>, mode: 'write' | 'guarded' = 'write') {
