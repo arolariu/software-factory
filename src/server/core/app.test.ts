@@ -321,6 +321,14 @@ describe('Fastify foundation', () => {
     }
   });
 
+  it('sends the page that its policy was made for, even if a new build replaces it at that moment', async () => {
+    const save = (script: string) => writeFileSync(join(directory, 'index.html'), `<script>${script}</script>`);
+    save('old()');
+    app = await buildApp({ db, staticRoot: directory, build, gate: async () => { setImmediate(() => save('new()')); } });
+    const page = await app.inject({ url: '/runs', headers: { accept: 'text/html' } });
+    expect(page.headers['content-security-policy']).toBe(contentSecurityPolicy(page.body));
+  });
+
   it.each([
     ['GET /api/build', '127.0.0.1', 200],
     ['GET /api/telemetry/recent', '127.0.0.1', 401],

@@ -139,10 +139,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
   app.setNotFoundHandler((request, reply) => {
     if (isPageNavigation(request)) {
+      // Read once, so that the policy fits the script even if a new build replaces the file meanwhile.
+      const html = readFileSync(page, 'utf8');
       return reply
         .header('Cache-Control', 'no-cache')
-        .header('Content-Security-Policy', contentSecurityPolicy(readFileSync(page, 'utf8')))
-        .sendFile('index.html', staticRoot, { cacheControl: false });
+        .header('Content-Security-Policy', contentSecurityPolicy(html))
+        .type('text/html; charset=utf-8')
+        .send(html);
     }
     if (isApiPath(request.url)) return sendProblem(new ApiFailure('NOT_FOUND'), request, reply);
     return reply.code(404).send({ statusCode: 404, error: 'Not Found' });
