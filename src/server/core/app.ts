@@ -20,7 +20,7 @@ import { registerTelemetryRoutes } from './telemetry/routes.js';
 import { startBackendTelemetry, type BackendTelemetry } from './telemetry/sdk.js';
 
 /** Options passed to {@link buildApp} when constructing the Fastify HTTP server instance. */
-export interface BuildAppOptions {
+interface BuildAppOptions {
   db: SQLite.Database;
   staticRoot: string;
   build: BuildDto;

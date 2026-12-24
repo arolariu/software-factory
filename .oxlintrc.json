@@ -26,6 +26,15 @@
         // Fake `fetch` functions turn their input into text. They only ever get text or a URL.
         "typescript/no-base-to-string": "off"
       }
+    },
+    {
+      "files": ["**/*.e2e.test.ts"],
+      "rules": {
+        // Playwright's own `test` doesn't notice when the browser blocks something on a page.
+        "no-restricted-imports": ["error", { "paths": [{
+          "name": "@playwright/test", "importNames": ["test"], "message": "Import `test` from src/web/shell/e2e.test-helper.ts."
+        }] }]
+      }
     }
   ]
 }
