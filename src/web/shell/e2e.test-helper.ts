@@ -1,5 +1,6 @@
+import { once } from 'node:events';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
+import { createServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { expect, test as base, type Page } from '@playwright/test';
@@ -17,7 +18,7 @@ interface Fixtures {
   /** Fails every test in which the browser blocked something that a page wanted to load. */
   nothingBlocked: void;
   /** The address of a new factory. The page's browser has paired it and signed in. */
-  signedInTo: string;
+  signedInOrigin: string;
 }
 
 // What GitHub answers, for an owner who approves right away.
@@ -31,6 +32,15 @@ const github: Record<string, object> = {
   'https://api.github.com/user': { id: 42, login: 'owner', avatar_url: 'https://avatars.githubusercontent.com/u/42?v=4' },
 };
 
+/** A port that nothing uses, for a server whose address has to be known before it starts. */
+export async function freePort(): Promise<number> {
+  const listener = createServer().listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const { port } = listener.address() as AddressInfo;
+  await once(listener.close(), 'close');
+  return port;
+}
+
 const picture = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40"><circle cx="20" cy="20" r="20"/></svg>';
 
 export const test = base.extend<Fixtures>({
@@ -41,14 +51,13 @@ export const test = base.extend<Fixtures>({
       (window as unknown as { reportBlocked(what: string): void }).reportBlocked(`${documentURI}: ${effectiveDirective} blocked ${blockedURI}`);
     }));
     await use();
+    // The browser reports what it blocked a moment later. By the time every page has answered, the reports are here.
+    await Promise.all(context.pages().map((page) => page.evaluate(() => new Promise((done) => { setTimeout(done); }))));
     expect(blocked, 'The content security policy in security-headers.ts blocked something').toEqual([]);
   }, { auto: true }],
 
-  async signedInTo({ page }, use) {
-    const listener = createServer().listen(0, '127.0.0.1');
-    await new Promise((done) => listener.once('listening', done));
-    const { port } = listener.address() as { port: number };
-    await new Promise((done) => listener.close(done));
+  async signedInOrigin({ page }, use) {
+    const port = await freePort();
     const origin = `http://127.0.0.1:${port}`;
 
     const root = mkdtempSync(join(tmpdir(), 'factory-signed-in-'));

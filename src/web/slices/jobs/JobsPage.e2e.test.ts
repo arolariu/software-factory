@@ -1,7 +1,6 @@
-import { expect, test } from '../../shell/e2e.test-helper.js';
+import { expect, freePort, test } from '../../shell/e2e.test-helper.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { join, resolve } from 'node:path';
 import { buildApp } from '../../../server/core/app.js';
 import { ApiFailure } from '../../../server/core/http/problems.js';
@@ -374,10 +373,7 @@ function createFakeGitHubArtifactRepo() {
 }
 
 test('runs full scheduled jobs lifecycle across artifact branch, multi-instance sync, execution, draft publication, and drift review', async ({ page, context }) => {
-  const listener = createServer();
-  await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
-  const port = (listener.address() as { port: number }).port;
-  await new Promise<void>((done, reject) => listener.close((error) => (error ? reject(error) : done())));
+  const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
 
   const root = mkdtempSync(resolve('.playwright-jobs-e2e-'));

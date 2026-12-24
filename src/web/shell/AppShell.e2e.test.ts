@@ -1,7 +1,6 @@
 import type { Page } from '@playwright/test';
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildArtifactManifest } from '../../shared/slices/artifacts/manifest.js';
@@ -12,7 +11,7 @@ import { openCredentialVault } from '../../server/slices/identity/credentials.js
 import { createRegistry } from '../../server/slices/identity/github-hosts.js';
 import { migrate } from '../../server/core/persistence/migrations.js';
 import { openDatabase } from '../../server/core/persistence/open.js';
-import { expect, reviewedQueue, test } from './e2e.test-helper.js';
+import { expect, freePort, reviewedQueue, test } from './e2e.test-helper.js';
 
 const scrollsSideways = () => document.documentElement.scrollWidth > innerWidth;
 
@@ -773,10 +772,7 @@ test('generates and edits a skill before explicitly saving it', async ({ page })
 });
 
 test('publishes the composer through real factory routes and a mocked private GitHub', async ({ page, context }) => {
-      const listener = createServer();
-      await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
-      const port = (listener.address() as { port: number }).port;
-      await new Promise<void>((done, reject) => listener.close((error) => error ? reject(error) : done()));
+      const port = await freePort();
       const origin = `http://127.0.0.1:${port}`;
       const root = mkdtempSync(join(tmpdir(), 'factory-attachment-e2e-'));
       const db = openDatabase(join(root, 'factory.sqlite'));
@@ -979,10 +975,7 @@ test('publishes the composer through real factory routes and a mocked private Gi
 });
 
 test('hydrates a Factory-created work item and mirrored active run across devices, then takes over locally', async ({ page, context }) => {
-      const listener = createServer();
-      await new Promise<void>((done) => listener.listen(0, '127.0.0.1', done));
-      const port = (listener.address() as { port: number }).port;
-      await new Promise<void>((done, reject) => listener.close((error) => error ? reject(error) : done()));
+      const port = await freePort();
       const origin = `http://127.0.0.1:${port}`;
       const root = mkdtempSync(join(tmpdir(), 'factory-metadata-sync-e2e-'));
       const db = openDatabase(join(root, 'factory.sqlite'));

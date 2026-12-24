@@ -1,6 +1,6 @@
 import { expect, test } from '../../shell/e2e.test-helper.js';
 
-test('saves a setting and signs out of a factory that was just paired', async ({ page, signedInTo: origin }) => {
+test('saves a setting and signs out of a factory that was just paired', async ({ page, signedInOrigin }) => {
   const refused: string[] = [];
   page.on('response', (response) => {
     if (response.status() >= 400) refused.push(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`);
@@ -17,5 +17,5 @@ test('saves a setting and signs out of a factory that was just paired', async ({
   await page.getByRole('button', { name: 'Account: owner' }).click();
   await page.getByRole('button', { name: 'Sign out' }).click();
   await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
-  expect((await page.request.get(`${origin}/api/me`)).status()).toBe(401);
+  expect((await page.request.get(`${signedInOrigin}/api/me`)).status()).toBe(401);
 });

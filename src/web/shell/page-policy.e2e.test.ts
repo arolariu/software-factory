@@ -12,10 +12,10 @@ const addresses = globSync('**/+page.svelte', { cwd: 'src/web/routes' }).map((fi
 const showsPicture = (image: Locator) =>
   expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBeGreaterThan(0);
 
-test('shows every page and the profile picture', async ({ page, signedInTo: origin }) => {
+test('shows every page and the profile picture', async ({ page, signedInOrigin }) => {
   expect(addresses.length).toBeGreaterThan(14);
   for (const address of addresses) {
-    await page.goto(origin + address);
+    await page.goto(signedInOrigin + address);
     await expect(page, address).toHaveTitle(/. · Software Factory$/);
     await expect(page.getByRole('main'), address).toHaveText(/\w/);
   }
@@ -40,6 +40,12 @@ test('shows a diagram, the icon of an outside link and a pasted screenshot', asy
     element.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
   });
   await showsPicture(page.getByRole('dialog', { name: 'Review screenshots' }).getByRole('img'));
+});
+
+test('fails when the browser blocks something, even at the very end', async ({ page }) => {
+  test.fail();
+  await page.goto('/information');
+  await page.evaluate(() => { new Image().src = 'https://outside.example/picture.png'; });
 });
 
 test('lets no other site embed the portal', async ({ page, baseURL }) => {
