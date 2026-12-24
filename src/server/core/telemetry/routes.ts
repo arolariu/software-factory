@@ -11,13 +11,14 @@ import {
   type TelemetryRecord,
 } from '../../../shared/core/telemetry-schemas.js';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
+import { callerOf, routeAccess } from '../http/access.js';
 import {
   CSRF_HEADER_NAME,
   NO_STORE_CACHE_CONTROL,
   PROBLEM_CONTENT_TYPE,
   SSE_KEEPALIVE_INTERVAL_MS,
 } from '../http/constants.js';
-import { readSessionId } from '../http/guards.js';
+import { readSessionId, type AuthenticatedSession, type HttpSessionGuards } from '../http/guards.js';
 import { ApiFailure, sendProblem } from '../http/problems.js';
 import type { SseSessionRegistry } from '../http/sse-registry.js';
 import type { BackendTelemetryConfig } from './config.js';
@@ -65,6 +66,7 @@ export interface TelemetryManagementPort {
 /** Options configuring `/api/telemetry/{config,ingest,recent,stream}` route registration. */
 interface TelemetryRoutesOptions {
   telemetry: BackendTelemetry;
+  guards: HttpSessionGuards;
   db?: SQLite.Database | undefined;
   sseRegistry?: SseSessionRegistry | undefined;
   assertOwner?: ((requester: Requester) => void) | undefined;
@@ -235,7 +237,7 @@ function telemetryErrorHandler(error: unknown, request: FastifyRequest, reply: F
 
 /** Registers `/api/telemetry/{config,ingest,recent,stream}` on `app` and tracks SSE streams in `sseRegistry`. */
 export function registerTelemetryRoutes(app: FastifyInstance, options: TelemetryRoutesOptions): void {
-  const { telemetry, portal, management, sseRegistry } = options;
+  const { telemetry, guards, portal, management, sseRegistry } = options;
   const consumeRate = createRecordRateLimiter(options.clock ?? Date.now);
   const keepaliveMs = options.keepaliveMs ?? SSE_KEEPALIVE_INTERVAL_MS;
   const expectedOrigin = portal?.publicOrigin ?? management?.origin;
@@ -246,14 +248,10 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
       throw new ApiFailure('ACCESS_DENIED');
     });
 
-  async function requireOwner(
-    request: FastifyRequest,
-  ): Promise<{ requester: Requester; sessionId: string }> {
-    const sid = readSessionId(request);
-    const requester = sid && portal ? await portal.slices.identity.resolveRequester(sid) : null;
-    if (!requester || !sid) throw new ApiFailure('AUTH_REQUIRED');
-    assertOwner(requester);
-    return { requester, sessionId: sid };
+  async function requireOwner(request: FastifyRequest): Promise<AuthenticatedSession> {
+    const caller = await guards.requireRead(request);
+    assertOwner(caller.requester);
+    return caller;
   }
 
   function assertSameOrigin(request: FastifyRequest): void {
@@ -307,19 +305,18 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.get(
     '/api/telemetry/config',
     {
+      ...routeAccess('public'),
       exposeHeadRoute: false,
       schema: { response: { 200: TelemetrySchemas.configResponse } },
       errorHandler: telemetryErrorHandler,
     },
-    (_request, reply) => {
-      reply.header('Cache-Control', NO_STORE_CACHE_CONTROL);
-      return buildConfigResponse(telemetry.config);
-    },
+    () => buildConfigResponse(telemetry.config),
   );
 
   app.post<{ Body: TelemetryIngestRequest }>(
     TELEMETRY_INGEST_PATH,
     {
+      ...routeAccess('public'),
       bodyLimit: TELEMETRY_INGEST_BODY_LIMIT_BYTES,
       schema: { body: TelemetrySchemas.ingestRequest },
       preValidation: async (request) => {
@@ -328,7 +325,6 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
       errorHandler: telemetryErrorHandler,
     },
     (request, reply) => {
-      reply.header('Cache-Control', NO_STORE_CACHE_CONTROL);
       const records = request.body.records;
       const rate = consumeRate(records.length);
       if (!rate.allowed) {
@@ -355,6 +351,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.get<{ Querystring: TelemetryQuery }>(
     '/api/telemetry/recent',
     {
+      ...routeAccess('owner', guards),
       exposeHeadRoute: false,
       schema: {
         querystring: TelemetrySchemas.query,
@@ -362,9 +359,8 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
       },
       errorHandler: telemetryErrorHandler,
     },
-    async (request, reply) => {
-      reply.header('Cache-Control', NO_STORE_CACHE_CONTROL);
-      await requireOwner(request);
+    (request) => {
+      assertOwner(callerOf<'owner'>(request).requester);
       const filter = parseQueryFilter(request.query);
       const records = telemetry.sink.query({
         ...filter,
@@ -381,12 +377,14 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.get<{ Querystring: TelemetryQuery }>(
     '/api/telemetry/stream',
     {
+      ...routeAccess('owner', guards),
       exposeHeadRoute: false,
       schema: { querystring: TelemetrySchemas.query },
       errorHandler: telemetryErrorHandler,
     },
     async (request, reply) => {
-      const { requester: principal, sessionId } = await requireOwner(request);
+      const { requester: principal, sessionId } = callerOf<'owner'>(request);
+      assertOwner(principal);
       const baseFilter = parseQueryFilter(request.query);
 
       const rawLastEventId = request.headers['last-event-id'];

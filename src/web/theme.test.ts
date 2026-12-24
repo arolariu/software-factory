@@ -28,7 +28,7 @@ it('wraps prose without changing code whitespace and opts in to extra row space'
 function luminance(hex: string) {
   const digits = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(hex)?.[1];
   if (!digits) throw new Error(`Expected #rgb or #rrggbb, received "${hex}"`);
-  const rrggbb = digits.length === 3 ? [...digits].map((digit) => digit + digit).join('') : digits;
+  const rrggbb = digits.length === 3 ? digits.replaceAll(/./g, '$&$&') : digits;
   const channel = (offset: number) => {
     const c = Number.parseInt(rrggbb.slice(offset, offset + 2), 16) / 255;
     return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;

@@ -19,7 +19,7 @@ export function createQueueInspection<T extends Row>(
   const inspection = createInspectionTracker();
   const live = $derived(read());
   const view = $derived(scopeKey());
-  const permissions = $derived(JSON.stringify(options.checked().map(({ id, repoId }) => [id, repoId]).sort()));
+  const permissions = $derived(options.checked().map(({ id, repoId }) => JSON.stringify([id, repoId])).sort().join());
   let shown = $state.raw<readonly T[]>([]);
   let notice = $state('');
   let host: HTMLElement | undefined;

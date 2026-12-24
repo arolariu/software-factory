@@ -52,7 +52,7 @@ Remote MCP servers are untrusted third parties. The server contacts them only fo
 
 | ID | Between | What crosses | Guard |
 |---|---|---|---|
-| B1 | (1) and (2) | Owner actions, reads, events | Cookie, `Origin`, CSRF token; the portal's headers |
+| B1 | (1) and (2) | Owner actions, reads, events | An [access level](README.md#building-blocks) for every route; cookie, `Origin`, CSRF token; the portal's headers |
 | B2 | (2) and (3) | Grants, MCP secrets | Encryption bound to each row; the key kept apart |
 | B3 | (2) and (4) | Copilot token, prompts, tool requests | Hard workspace path containment on file tools, `mcp`/`url` denial, best-effort shell command filtering, stripped child env, authoritative post-turn diff validation ([ADR 0030][a0030]; AR7) |
 | B4 | (2) and (5) | Copilot token, fenced context, one JSON reply per turn | No tools; isolated clients; schema check; server-assigned peer and version |
@@ -237,6 +237,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B1.7 | I | A token reaches the browser in a DTO, URL or event | None in DTOs or URLs; canaries planted in events (contract test 10) | [Runtime contract][s-rc]; rule 10 | Built (DTOs); proposed |
 | B1.8 | T | An agent's question asks for a secret, or for an unrelated approval | Shown as agent text, never HTML; secrets entered only in Settings | Rules 4, 16 | Proposed |
 | B1.9 | T | Hidden or bidirectional characters change what the owner approves | Flagged in plugin, skill and tool reviews, and (proposed here) in plans and drafts | [M5](diagrams/m5-customization-versions.md) | Proposed |
+| B1.11 | S, E, D | A new route forgets to check who is calling, a stranger sends a huge upload, or a request held open is finished after signing out | The route's access level is checked before the body is read, and again before a change. A refused body is thrown away, and the connection ends at the route's size limit. The server doesn't start if a route has no level, and a [test](../../src/server/core/every-route.test.ts) calls every route as a stranger and with a session that isn't signed in | Rule 17 | Built |
 | B2.1 | I | A copy of the data directory or a backup leaks | Grants encrypted; the key outside both databases, backed up apart | [ADR 0004][a0004] | Built |
 | B2.2 | T | Ciphertexts swapped between rows | Each ciphertext bound to its row and grant | [ADR 0004][a0004] | Built |
 | B2.3 | I | A token or secret lands in the application database, a log or an event | Keep only opaque vault references; test sanitization with canaries | Rule 10; [vault](database.md#tables) | Built |

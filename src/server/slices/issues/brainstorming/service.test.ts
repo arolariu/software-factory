@@ -596,7 +596,7 @@ async function portal(highWaterMark?: number) {
   const origin = 'https://factory.example';
   const guards = createSessionGuards({ origin, resolveRequester: () => owner, verifyCsrf: () => true });
   const unused = (): never => { throw new Error('Not a manual issue operation'); };
-  registerBrainstormRoutes(createRouteRegistrar(app), {
+  registerBrainstormRoutes(createRouteRegistrar(app, guards), {
     guards, sseRegistry, issues: { brainstorms: service, issue: unused, issues: unused, closeIssue: unused },
   });
   const host = await app.listen({ host: '127.0.0.1', port: 0 });

@@ -379,8 +379,9 @@ export async function runCli(
         repositoryAutoSync,
       },
     });
+    const onSignal = () => { void stop(); };
     const stop = async () => {
-      process.off('SIGTERM', stop).off('SIGINT', stop);
+      process.off('SIGTERM', onSignal).off('SIGINT', onSignal);
       const deadline = setTimeout(() => process.exit(1), CLI_STOP_DEADLINE_MS).unref();
       try {
         try {
@@ -392,7 +393,7 @@ export async function runCli(
         clearTimeout(deadline);
       }
     };
-    process.once('SIGTERM', stop).once('SIGINT', stop);
+    process.once('SIGTERM', onSignal).once('SIGINT', onSignal);
     return { ...server, close: stop };
   } catch (error) {
     const knownCode = classifyStartupFailureCode(error);
@@ -411,7 +412,7 @@ export async function runCli(
     try {
       stderrStream.write(`Factory startup failed: ${failureCode}\n`);
       if (failureCode === 'UPGRADE_TOO_OLD') {
-        stderrStream.write("This database is from an older version, so this build can't upgrade it. Start the build tagged schema-v56 once, then start this one. Nothing was changed.\n");
+        stderrStream.write("This database is from an older version, so this build can't upgrade it. Start a build of commit a87f8565f once, then start this one. Nothing was changed.\n");
       } else if (error instanceof UpgradeBlockedError) {
         stderrStream.write(`Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version.${error.table ? ` Table: ${error.table}.` : ''}\n`);
       } else if (failureCode === 'CREDENTIAL_CLEANUP_FAILED') {

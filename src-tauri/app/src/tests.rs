@@ -207,7 +207,7 @@ fn startup_errors_select_actionable_sanitized_messages() {
         ),
         (
             io::Error::other("Desktop readiness failed: Database too old to upgrade."),
-            "Software Factory can't upgrade this database, because it is from a much older version. Start the build tagged schema-v56 once, then start this one. Nothing was changed.",
+            "Software Factory can't upgrade this database, because it is from a much older version. Start a build of commit a87f8565f once, then start this one. Nothing was changed.",
         ),
         (
             io::Error::other("Desktop readiness failed: Database upgrade blocked."),

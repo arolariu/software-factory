@@ -333,7 +333,7 @@ export function createTelemetryAndCostsQueries(
       return inputs.values();
     },
     insightsRevision(): string {
-      return `${insightsEpoch}:${db.pragma('data_version', { simple: true })}:${changes.get()!.changes}`;
+      return `${insightsEpoch}:${Number(db.pragma('data_version', { simple: true }))}:${changes.get()!.changes}`;
     },
     *insightsMaterials(scope: InsightsScope): Generator<InsightsMaterial> {
       if (scope.connectionIds.length === 0) return;

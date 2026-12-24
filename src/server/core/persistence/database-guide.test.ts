@@ -18,7 +18,7 @@ function rowsUnder(heading: string): string[][] {
   const section = guide.split(/^## /m).find((part) => part.startsWith(`${heading}\n`));
   expect(section, `The guide has no "${heading}" section`).toBeDefined();
   return section!.split('\n')
-    .filter((line) => /^\| `/.test(line))
+    .filter((line) => line.startsWith('| `'))
     .map((line) => line.split(' | ').map((cell) => cell.replace(/^\| | \|$/g, '').trim()));
 }
 /** All names in the first cell: related tables can share a row. */

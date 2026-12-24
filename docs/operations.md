@@ -473,7 +473,7 @@ then choose **Recheck** in **Settings → Connections**. Do not acknowledge the
 drift from the older version: its next write could put the old format back.
 
 **`UPGRADE_TOO_OLD`** means that the database is older than v56. Nothing was changed.
-Start the build tagged `schema-v56` once, stop it, then start this version. If there
+Start a build of commit `a87f8565f`, the last one with v56, once. Stop it, then start this version. If there
 is nothing to keep, move the data directory away and set up the factory again.
 
 **`UPGRADE_BLOCKED`** means that some stored data breaks a rule of the new version. The

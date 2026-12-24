@@ -92,6 +92,7 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
           history.go(delta);
         } else {
           intent = { href: next.href, replace: false, remount: true, discard: discards() };
+          // oxlint-disable-next-line promise/no-callback-in-promise -- next is a URL here
           void router.goto(next, { replace: false, reset: true, shallow: false, state: null });
         }
       });

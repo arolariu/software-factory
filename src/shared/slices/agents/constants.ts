@@ -52,9 +52,5 @@ export const AGENT_MODEL_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 /** Anchored regex validating skill and tool list items in `.agent.md` frontmatter. */
 export const AGENT_ITEM_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
-/** Global Unicode regex matching invisible/bidirectional/tag characters flagged in customization audits. */
-export const HIDDEN_CHARACTER_REGEX =
-  /[\u00AD\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
-
 /** Regex matching disallowed C0 control characters (excluding tab `\t`, `\n`, and `\r`). */
 export const DISALLOWED_C0_CONTROL_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/;

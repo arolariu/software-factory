@@ -32,7 +32,7 @@ types, references and immutable versions, and looks after its own free space and
 2. A schema change MUST update the schema file and add a migration. A test MUST show that an upgraded v56
    database and a new one have the same schema.
 3. Migrations 1 to 56 are removed. The oldest version that can be upgraded is v56. An older database MUST be
-   refused with `UPGRADE_TOO_OLD` before anything changes. The build tagged `schema-v56` upgrades it first.
+   refused with `UPGRADE_TOO_OLD` before anything changes. A build of commit `a87f8565f`, the last one with v56, upgrades it first.
 4. Every table MUST be `STRICT`. Order MUST come from a column, never from SQLite's `rowid`.
 5. The application database MUST use `synchronous = FULL`. The vault keeps its own settings.
 6. The server SHOULD keep statistics current and return free space in small steps. A failure of this upkeep

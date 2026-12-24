@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
@@ -20,7 +20,7 @@ describe('registerAgentRoutes', () => {
   let directory: string;
   let db: SQLite.Database;
   let app: FastifyInstance;
-  let generateAgent: ReturnType<typeof vi.fn>;
+  let generateAgent: Mock<MarkdownGenerator>;
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'factory-agent-routes-'));
@@ -39,7 +39,7 @@ describe('registerAgentRoutes', () => {
     });
     expect(builtInAgents).toHaveLength(4);
 
-    generateAgent = vi.fn(
+    generateAgent = vi.fn<MarkdownGenerator>(
       async () => '---\nname: generated-agent\ndescription: Generated agent\nphase: review\nmodel: factory-default\n---\nBody',
     );
     const guards = createSessionGuards({
@@ -53,7 +53,7 @@ describe('registerAgentRoutes', () => {
       agents,
       guards,
       assertOwner,
-      generateAgent: generateAgent as MarkdownGenerator,
+      generateAgent,
     });
   });
 
@@ -190,7 +190,8 @@ describe('registerAgentRoutes', () => {
 
     // Client disconnect aborts generation
     const entered = Promise.withResolvers<AbortSignal>();
-    generateAgent.mockImplementationOnce((_req, _desc, signal: AbortSignal) => {
+    generateAgent.mockImplementationOnce((_req, _desc, signal) => {
+      if (!signal) throw new Error('Missing signal');
       entered.resolve(signal);
       return new Promise<string>((_res, rej) => {
         signal.addEventListener('abort', () => rej(signal.reason), { once: true });

@@ -48,7 +48,7 @@ export interface RepositoryRoutesOptions {
     | ((requester: Requester, operationId: string) => MaybePromise<OperationDto | undefined>)
     | undefined;
   /** Unified session and Origin/CSRF request guards bound to the portal origin. */
-  readonly guards: Pick<HttpSessionGuards, 'requireRead' | 'requireWrite'>;
+  readonly guards: HttpSessionGuards;
 }
 
 /**
@@ -61,8 +61,7 @@ export function registerRepositoryRoutes(
   options: RepositoryRoutesOptions,
 ): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
-  const { guards } = options;
+  const registrar = createRouteRegistrar(app, options.guards);
 
   function requireRepositories(): RepositoryRoutesPort {
     if (!options.repositories) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
@@ -79,8 +78,7 @@ export function registerRepositoryRoutes(
     );
   }
 
-  registrar.route('GET', '/api/connections', {}, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/connections', { access: 'owner' }, async (_request, reply, { requester }) => {
     const port = requireRepositories();
     return registrar.sendJson(reply, 200, ConnectionsResponse, await port.connections(requester));
   });
@@ -88,9 +86,8 @@ export function registerRepositoryRoutes(
   registrar.route(
     'POST',
     '/api/connections/:id/sync',
-    { params: ByIdParams, body: SyncRequestSchema, optionalBody: true },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: SyncRequestSchema, optionalBody: true },
+    async (request, reply, { requester }) => {
       const port = requireRepositories();
       const result =
         request.body.trigger === 'automatic'
@@ -103,9 +100,8 @@ export function registerRepositoryRoutes(
   registrar.route(
     'POST',
     '/api/connections/:id/remove',
-    { params: ByIdParams, body: ConfirmedRequest },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: ConfirmedRequest },
+    async (request, reply, { requester }) => {
       const port = requireRepositories();
       const connectionId = request.params.id;
       if (port.authorizeRemove) {
@@ -119,9 +115,8 @@ export function registerRepositoryRoutes(
   registrar.route(
     'POST',
     '/api/access-checks',
-    { body: AccessCheckRequest },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', body: AccessCheckRequest },
+    async (request, reply, { requester }) => {
       const port = requireRepositories();
       return registrar.sendJson(
         reply,
@@ -132,8 +127,7 @@ export function registerRepositoryRoutes(
     },
   );
 
-  registrar.route('GET', '/api/operations/:id', { params: ByIdParams }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/operations/:id', { access: 'owner', params: ByIdParams }, async (request, reply, { requester }) => {
     const port = requireRepositories();
     const fromRun = options.readRunOperation
       ? await options.readRunOperation(requester, request.params.id)

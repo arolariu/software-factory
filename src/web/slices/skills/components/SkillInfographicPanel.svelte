@@ -1,5 +1,6 @@
 <script lang="ts">
   import { marked } from 'marked';
+  import { walkTokens } from '../../../../shared/core/markdown.js';
   import type {
     SkillDetail,
     SkillFile,
@@ -78,7 +79,7 @@
   function playbook(node: HTMLElement, params: { version: SkillVersionFiles; onOpenFile: (path: string) => void }) {
     const tokens = marked.lexer(params.version.body);
     const links: string[] = [];
-    marked.walkTokens(tokens, (token) => {
+    walkTokens(tokens, (token) => {
       if (token.type !== 'link') return;
       const target = localPath('SKILL.md', token.href);
       if (target && params.version.files.some((file) => file.path === target)) {

@@ -96,11 +96,11 @@ Migrations 1 to 56 are deleted. The oldest version that can upgrade is **v56**.
 |---|---|
 | None, or an empty file | Created from the schema |
 | v56 or later | Backed up as a pair, then upgraded, as today |
-| v1 to v55 | Refused with `UPGRADE_TOO_OLD` before any backup or change. The message says to start the build tagged `schema-v56` once, then this one. |
+| v1 to v55 | Refused with `UPGRADE_TOO_OLD` before any backup or change. The message says to start a build of commit `a87f8565f` once, then this one. |
 | Version 0, but with tables | Refused, as today |
 | Newer than the build | Refused, as today |
 
-The tag `schema-v56` is put on the last commit before PR 1.
+Commit `a87f8565f` is the last one on `main` before PR 1.
 
 ### Conventions
 
@@ -367,7 +367,7 @@ file and renumber their migration.
 
 Please check these:
 
-1. **Databases older than v56 can't upgrade directly.** They go through the `schema-v56` build first.
+1. **Databases older than v56 can't upgrade directly.** They go through a build of commit `a87f8565f` first.
 2. **`synchronous = FULL`:** slower saves for certainty about external writes.
 3. **16 JSON columns stay**, for the reasons listed.
 4. **Old tool listings from the removed runner are deleted.** An owner may have to accept tools again.

@@ -9,7 +9,7 @@ interface Migration {
   readonly sql: string;
 }
 
-/** The oldest schema version that can be upgraded. Older databases need the build tagged `schema-v56` first. */
+/** The oldest schema version that can be upgraded. Older databases need a build of commit a87f8565f first. */
 export const OLDEST_UPGRADABLE_VERSION = 56;
 
 const readMigration = (file: string) => readFileSync(new URL(`./migrations/${file}`, import.meta.url), 'utf8');

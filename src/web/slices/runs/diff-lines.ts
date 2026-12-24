@@ -22,7 +22,7 @@ export function parseDiffLines(patchText: string): ParsedDiffLine[] {
       return { ...meta, kind: 'hunk', hunkContext: match[5]!.trim() };
     }
     if (!oldLeft && !nextLeft && /^(?:---|\+\+\+) /.test(text)) return meta;
-    if (!/^[ +\-]/.test(text)) return meta;
+    if (!/^[ +-]/.test(text)) return meta;
     const kind = text[0] === '+' ? 'add' : text[0] === '-' ? 'del' : 'ctx';
     const line: ParsedDiffLine = { ...meta, kind };
     if (kind !== 'add' && oldLeft > 0) {

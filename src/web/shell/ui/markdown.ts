@@ -1,6 +1,7 @@
 import DOMPurify from 'dompurify';
 import { marked, type Token } from 'marked';
 import { LOCAL_IMAGE_URL_PATTERN } from '../../../shared/core/constants.js';
+import { walkTokens } from '../../../shared/core/markdown.js';
 
 /** Sanitized HTML chunk or extracted Mermaid diagram source emitted by {@link splitMarkdownSegments}. */
 type MarkdownSegment =
@@ -153,7 +154,7 @@ export function splitMarkdownSegments(markdown: string, images?: ReadonlyMap<str
   const tokens = marked.lexer(markdown);
   if (localRepositoryId) {
     const local = new Map<string, string>();
-    marked.walkTokens(tokens, (token) => {
+    walkTokens(tokens, (token) => {
       if (token.type === 'image' && localImagePattern.test(token.href) &&
         token.href.startsWith(`/api/connectors/local/attachments/${localRepositoryId}/`)) {
         local.set(token.href, token.href);

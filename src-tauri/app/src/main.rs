@@ -107,7 +107,7 @@ impl StartupIssue {
                 "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
             }
             Self::UpgradeTooOld => {
-                "Software Factory can't upgrade this database, because it is from a much older version. Start the build tagged schema-v56 once, then start this one. Nothing was changed."
+                "Software Factory can't upgrade this database, because it is from a much older version. Start a build of commit a87f8565f once, then start this one. Nothing was changed."
             }
             Self::UpgradeBlocked => {
                 "Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version."

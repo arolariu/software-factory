@@ -87,7 +87,7 @@ it('records a safe startup failure in telemetry and writes a sanitized failure c
 });
 
 it.each([
-  ['too-old', 'UPGRADE_TOO_OLD', "This database is from an older version, so this build can't upgrade it. Start the build tagged schema-v56 once, then start this one. Nothing was changed."],
+  ['too-old', 'UPGRADE_TOO_OLD', "This database is from an older version, so this build can't upgrade it. Start a build of commit a87f8565f once, then start this one. Nothing was changed."],
   ['upgrade', 'UPGRADE_BLOCKED', "Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version. Table: management_audit."],
   ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'restore both databases from the same backup and use the matching vault key'],
 ] as const)('reports safe recovery instructions for a failed %s', async (failure, code, remedy) => {

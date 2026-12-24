@@ -35,6 +35,7 @@ async function open(local = false, respond?: Transport, path = '/issues') {
     startRequestId: null as string | null };
   let source: EventTarget | undefined;
   vi.stubGlobal('EventSource', class extends EventTarget {
+    // oxlint-disable-next-line typescript/no-this-alias -- the tests send events to it
     constructor() { super(); source = this; control.closed = false; }
     close() { control.closed = true; }
   });

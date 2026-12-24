@@ -44,26 +44,24 @@ interface PluginRoutesOptions {
   /** Plugin store backing `/api/settings/plugins*`. */
   readonly plugins: PluginStore;
   /** Unified session and Origin/CSRF request guards. */
-  readonly guards: Pick<HttpSessionGuards, 'requireRead' | 'requireWrite'>;
+  readonly guards: HttpSessionGuards;
 }
 
 /** Registers `/api/settings/plugins*` CRUD, version, `.zip` import/export, and archive/restore routes on `app`. */
 export function registerPluginRoutes(app: FastifyInstance, options: PluginRoutesOptions): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
   const { plugins, guards } = options;
+  const registrar = createRouteRegistrar(app, guards);
 
-  registrar.route('GET', '/api/settings/plugins', { querystring: PluginListQuery }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/settings/plugins', { access: 'owner', querystring: PluginListQuery }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, PluginPage, plugins.list(requester, toPluginListOptions(request.query)));
   });
 
   registrar.route(
     'POST',
     '/api/settings/plugins',
-    { body: CreatePlugin, bodyLimit: MAX_PLUGIN_BODY_BYTES },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', body: CreatePlugin, bodyLimit: MAX_PLUGIN_BODY_BYTES },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(reply, 201, PluginSaved, plugins.create(requester, request.body));
     },
   );
@@ -71,26 +69,23 @@ export function registerPluginRoutes(app: FastifyInstance, options: PluginRoutes
   registrar.route(
     'POST',
     '/api/settings/plugins/import-zip',
-    { body: ImportPluginZip, bodyLimit: MAX_PLUGIN_ZIP_BODY_BYTES },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', body: ImportPluginZip, bodyLimit: MAX_PLUGIN_ZIP_BODY_BYTES },
+    async (request, reply, { requester }) => {
       const outcome = plugins.importZip(requester, request.body);
       if ('isUpdate' in outcome) return registrar.sendJson(reply, 200, PluginZipPreview, outcome);
       return registrar.sendJson(reply, outcome.created ? 201 : 200, PluginSaved, outcome);
     },
   );
 
-  registrar.route('GET', '/api/settings/plugins/:id', { params: ByIdParams }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/settings/plugins/:id', { access: 'owner', params: ByIdParams }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, PluginDetail, plugins.detail(requester, request.params.id));
   });
 
   registrar.route(
     'GET',
     '/api/settings/plugins/:id/versions/:version',
-    { params: ByPluginVersionParams },
-    async (request, reply) => {
-      const { requester } = await guards.requireRead(request);
+    { access: 'owner', params: ByPluginVersionParams },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
@@ -103,9 +98,8 @@ export function registerPluginRoutes(app: FastifyInstance, options: PluginRoutes
   registrar.route(
     'POST',
     '/api/settings/plugins/:id/versions',
-    { params: ByIdParams, body: AddPluginVersion, bodyLimit: MAX_PLUGIN_BODY_BYTES },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: AddPluginVersion, bodyLimit: MAX_PLUGIN_BODY_BYTES },
+    async (request, reply, { requester }) => {
       const saved = plugins.addVersion(requester, request.params.id, request.body);
       return registrar.sendJson(reply, saved.created ? 201 : 200, PluginSaved, saved);
     },
@@ -114,9 +108,8 @@ export function registerPluginRoutes(app: FastifyInstance, options: PluginRoutes
   registrar.route(
     'GET',
     '/api/settings/plugins/:id/export',
-    { params: ByIdParams, querystring: ExportPluginQuery },
-    async (request, reply) => {
-      const { requester } = await guards.requireRead(request);
+    { access: 'owner', params: ByIdParams, querystring: ExportPluginQuery },
+    async (request, reply, { requester }) => {
       const version = request.query.version === undefined ? undefined : Number(request.query.version);
       const { filename, bytes } = plugins.exportZip(requester, request.params.id, version);
       return reply
@@ -131,9 +124,8 @@ export function registerPluginRoutes(app: FastifyInstance, options: PluginRoutes
     registrar.route(
       'POST',
       `/api/settings/plugins/:id/${action}`,
-      { params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
-      async (request, reply) => {
-        const { requester } = await guards.requireWrite(request);
+      { access: 'owner', params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
+      async (request, reply, { requester }) => {
         return registrar.sendJson(reply, 200, PluginDetail, plugins[action](requester, request.params.id));
       },
     );
@@ -142,9 +134,8 @@ export function registerPluginRoutes(app: FastifyInstance, options: PluginRoutes
   registrar.route(
     'DELETE',
     '/api/settings/plugins/:id',
-    { params: ByIdParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       plugins.remove(requester, request.params.id);
       return reply.code(204).send();
     },

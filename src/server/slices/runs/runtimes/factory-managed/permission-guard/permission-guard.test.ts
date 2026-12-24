@@ -884,7 +884,7 @@ describe('createPermissionGuard', () => {
       `bash -c "rm \\" \\" \\"${slashSkill}\\""`,
       `bash -c "rm \\";\\" ${slashSkill}"`,
       `bash -c "rm \\" \\" \\"${skillPath}\\""`,
-      `rm -f "C:\\foo\\\";" "${skillPath}"`,
+      `rm -f "C:\\foo\\";" "${skillPath}"`,
       ...(process.platform === 'win32'
         ? [
             `Remove-Item "${pluginDir}\\"`,

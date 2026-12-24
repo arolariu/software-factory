@@ -153,7 +153,7 @@ function createFixture() {
       }
       const entries = body['tree'] as Array<{ path: string; sha: string }>;
       for (const entry of entries) files.set(entry.path, entry.sha);
-      const treeSha = fakeSha(`tree:${[...files.entries()].sort().map(([k, v]) => `${k}=${v}`).join('|')}`);
+      const treeSha = fakeSha(`tree:${[...files].map(([k, v]) => `${k}=${v}`).sort().join('|')}`);
       trees.set(treeSha, files);
       return json({ sha: treeSha }, 201);
     }
@@ -224,7 +224,7 @@ function createFixture() {
           blobs.set(bSha, bytes);
           files.set(addition.path, bSha);
         }
-        const treeSha = fakeSha(`tree:${[...files.entries()].sort().map(([k, v]) => `${k}=${v}`).join('|')}`);
+        const treeSha = fakeSha(`tree:${[...files].map(([k, v]) => `${k}=${v}`).sort().join('|')}`);
         trees.set(treeSha, files);
         const commitSha = fakeSha(`commit:${treeSha}:${currentHead ?? ''}:${input.message?.headline ?? ''}:${commits.size}`);
         commits.set(commitSha, {

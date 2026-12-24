@@ -32,7 +32,7 @@ interface AgentRoutesOptions {
   /** Agent store backing `/api/settings/agents*`. */
   readonly agents: AgentStore;
   /** Unified session and Origin/CSRF request guards. */
-  readonly guards: Pick<HttpSessionGuards, 'requireRead' | 'requireWrite'>;
+  readonly guards: HttpSessionGuards;
   /** Owner authorization assertion invoked before AI `.agent.md` proposal generation. */
   readonly assertOwner: (requester: Requester) => void;
   /** Optional Copilot `.agent.md` proposal generator (`409 CAPABILITY_UNAVAILABLE` when omitted). */
@@ -42,11 +42,10 @@ interface AgentRoutesOptions {
 /** Registers `/api/settings/agents*` CRUD, version, duplicate, and AI generation routes on `app`. */
 export function registerAgentRoutes(app: FastifyInstance, options: AgentRoutesOptions): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
   const { agents, guards, assertOwner, generateAgent } = options;
+  const registrar = createRouteRegistrar(app, guards);
 
-  registrar.route('GET', '/api/settings/agents', { querystring: AgentListQuery }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/settings/agents', { access: 'owner', querystring: AgentListQuery }, async (request, reply, { requester }) => {
     return registrar.sendJson(
       reply,
       200,
@@ -61,9 +60,8 @@ export function registerAgentRoutes(app: FastifyInstance, options: AgentRoutesOp
   registrar.route(
     'POST',
     '/api/settings/agents',
-    { body: CreateAgent, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', body: CreateAgent, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(reply, 201, AgentSaved, agents.create(requester, request.body));
     },
   );
@@ -71,8 +69,8 @@ export function registerAgentRoutes(app: FastifyInstance, options: AgentRoutesOp
   registrar.route(
     'POST',
     '/api/settings/agents/generate',
-    { body: GenerateAgent, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
+    { access: 'owner', body: GenerateAgent, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       const controller = new AbortController();
       const cancel = () => {
         if (!reply.raw.writableEnded && (reply.raw.destroyed || request.raw.aborted)) controller.abort();
@@ -80,7 +78,6 @@ export function registerAgentRoutes(app: FastifyInstance, options: AgentRoutesOp
       reply.raw.once('close', cancel);
       try {
         cancel();
-        const { requester } = await guards.requireWrite(request);
         controller.signal.throwIfAborted();
         assertOwner(requester);
         if (!generateAgent) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
@@ -93,17 +90,15 @@ export function registerAgentRoutes(app: FastifyInstance, options: AgentRoutesOp
     },
   );
 
-  registrar.route('GET', '/api/settings/agents/:id', { params: ByIdParams }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/settings/agents/:id', { access: 'owner', params: ByIdParams }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, AgentDetail, agents.detail(requester, request.params.id));
   });
 
   registrar.route(
     'GET',
     '/api/settings/agents/:id/versions/:version',
-    { params: ByAgentVersionParams },
-    async (request, reply) => {
-      const { requester } = await guards.requireRead(request);
+    { access: 'owner', params: ByAgentVersionParams },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
@@ -116,9 +111,8 @@ export function registerAgentRoutes(app: FastifyInstance, options: AgentRoutesOp
   registrar.route(
     'POST',
     '/api/settings/agents/:id/versions',
-    { params: ByIdParams, body: AddAgentVersion, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: AddAgentVersion, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       const saved = agents.addVersion(requester, request.params.id, request.body);
       return registrar.sendJson(reply, saved.created ? 201 : 200, AgentSaved, saved);
     },
@@ -127,9 +121,8 @@ export function registerAgentRoutes(app: FastifyInstance, options: AgentRoutesOp
   registrar.route(
     'POST',
     '/api/settings/agents/:id/duplicate',
-    { params: ByIdParams, body: DuplicateAgent, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: DuplicateAgent, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(reply, 201, AgentSaved, agents.duplicate(requester, request.params.id, request.body.name));
     },
   );
@@ -137,9 +130,8 @@ export function registerAgentRoutes(app: FastifyInstance, options: AgentRoutesOp
   registrar.route(
     'DELETE',
     '/api/settings/agents/:id',
-    { params: ByIdParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       agents.remove(requester, request.params.id);
       return reply.code(204).send();
     },

@@ -170,7 +170,7 @@ it('rejects a gap between migration versions', …);
 - [ ] **Step 5: Connect startup.** `main.ts` calls `assertUpgradable` before the backup and maps `UpgradeTooOldError` to
   `UPGRADE_TOO_OLD`. Exact text on stderr:
 
-  > This database is from an older version, so this build can't upgrade it. Start the build tagged schema-v56 once, then start this one. Nothing was changed.
+  > This database is from an older version, so this build can't upgrade it. Start a build of commit a87f8565f once, then start this one. Nothing was changed.
 
   The desktop sidecar reports it as `error too-old`. The desktop app shows the same text, starting with
   "Software Factory can't upgrade this database."
@@ -436,7 +436,7 @@ expect(check('SELECT nope FROM users')).toEqual(['no such column: nope']);
 - [ ] **Step 4: Run the full checks:** `npm run check`, `npm run coverage:server`, `npm run coverage:web`, `npm run build`,
   `npm run test:browser`, the container smoke test and the desktop smoke test. All pass. Break one rule of each new check
   on purpose and see it fail.
-- [ ] **Step 5: Open the pull request** against `main` with the repository's template. At the top, name ADR 0038, the v56 floor and that the tag
-  `schema-v56` must be created on the last commit of `main` before this merge. Ask the owner before pushing the tag.
+- [ ] **Step 5: Open the pull request** against `main` with the repository's template. At the top, name ADR 0038 and
+  the v56 floor.
 - [ ] **Step 6: Review rounds,** as for the last two pull requests: own review, Copilot code review at maximum effort and an
   @copilot review. Fix, then repeat, up to five rounds or until nothing important is left.

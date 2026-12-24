@@ -24,58 +24,51 @@ export function registerBrainstormRoutes(registrar: RouteRegistrar, options: Iss
     return options.issues.brainstorms;
   }
   registrar.route('GET', '/api/brainstorms', {
+    access: 'owner',
     querystring: strictObject({ repo: Type.Optional(id), state: Type.Optional(BrainstormNotice.properties.state), cursor: Type.Optional(cursorSchema) }),
-  }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, BrainstormLibrary, boards().library(requester, request.query));
   });
-  registrar.route('GET', '/api/brainstorms/:id', { params: ByIdParams }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/brainstorms/:id', { access: 'owner', params: ByIdParams }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, BrainstormWorkspace, boards().workspace(requester, request.params.id));
   });
   registrar.route('GET', `${room}/rounds`, {
+    access: 'owner',
     params: ByKeyParams, querystring: strictObject({ before: Type.Optional(Type.String({ pattern: '^[1-9][0-9]{0,14}$' })) }),
-  }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  }, async (request, reply, { requester }) => {
     const { id, key } = request.params;
     return registrar.sendJson(reply, 200, BrainstormHistory,
       boards().history(requester, id, key, request.query.before ? Number(request.query.before) : undefined));
   });
-  registrar.route('POST', `${room}/recovery`, { params: ByKeyParams }, async (request, reply) => {
-    const { requester } = await guards.requireWrite(request);
+  registrar.route('POST', `${room}/recovery`, { access: 'owner', params: ByKeyParams }, async (request, reply, { requester }) => {
     const { id, key } = request.params;
     return registrar.sendJson(reply, 200, BrainstormRecovery, await boards().preview(requester, id, key));
   });
-  registrar.route('POST', `${collection}/options`, { params: ByIdParams }, async (request, reply) => {
-    const { requester } = await guards.requireWrite(request);
+  registrar.route('POST', `${collection}/options`, { access: 'owner', params: ByIdParams }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, BrainstormOptions, await boards().options(requester, request.params.id));
   });
   registrar.route('GET', collection, {
+    access: 'owner',
     params: ByIdParams, querystring: strictObject({ cursor: Type.Optional(id) }),
-  }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, BrainstormList,
       boards().list(requester, request.params.id, request.query.cursor));
   });
-  registrar.route('POST', collection, { params: ByIdParams, body: StartBrainstorm }, async (request, reply) => {
-    const { requester } = await guards.requireWrite(request);
+  registrar.route('POST', collection, { access: 'owner', params: ByIdParams, body: StartBrainstorm }, async (request, reply, { requester }) => {
     const receipt = await boards().start(requester, request.params.id, request.body);
     return registrar.sendAccepted(reply, location(request.params.id, receipt.id), BrainstormAccepted, receipt);
   });
-  registrar.route('GET', room, { params: ByKeyParams, querystring: cursorQuery }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', room, { access: 'owner', params: ByKeyParams, querystring: cursorQuery }, async (request, reply, { requester }) => {
     const { id, key } = request.params;
     return registrar.sendJson(reply, 200, BrainstormDetail,
       boards().read(requester, id, key, Number(request.query.afterSeq ?? 0)));
   });
-  registrar.route('POST', `${room}/commands`, { params: ByKeyParams, body: BrainstormCommand }, async (request, reply) => {
-    const { requester } = await guards.requireWrite(request);
+  registrar.route('POST', `${room}/commands`, { access: 'owner', params: ByKeyParams, body: BrainstormCommand }, async (request, reply, { requester }) => {
     const { id, key } = request.params;
     const receipt = await boards().command(requester, id, key, request.body);
     return registrar.sendAccepted(reply, location(id, key), BrainstormAccepted, receipt);
   });
-  registrar.route('GET', `${room}/stream`, { params: ByKeyParams, querystring: cursorQuery }, async (request, reply) => {
-    const { requester, sessionId } = await guards.requireRead(request);
+  registrar.route('GET', `${room}/stream`, { access: 'owner', params: ByKeyParams, querystring: cursorQuery }, async (request, reply, { requester, sessionId }) => {
     const { id, key } = request.params;
     const service = boards();
     const initial = service.read(requester, id, key);

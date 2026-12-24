@@ -347,6 +347,8 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
           else if (!row.remaining) row.state = 'paused';
           break;
         }
+        case 'usage':
+          break;
       }
     }
     save(row);

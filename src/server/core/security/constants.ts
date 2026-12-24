@@ -4,13 +4,6 @@ import type { IPVersion } from 'node:net';
 export const SHA256_ALGORITHM = 'sha256';
 
 /**
- * Global Unicode pattern matching invisible format characters, zero-width joiners/spaces,
- * bidirectional override/isolate controls, variation selectors, BOMs, and language tag code points.
- */
-export const HIDDEN_CHARACTER_PATTERN =
-  /[\u00AD\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u2066-\u2069\u3164\uFE00-\uFE0F\uFEFF\uFFA0\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
-
-/**
  * Non-routable, private, loopback, link-local, CGNAT, documentation, benchmarking, multicast,
  * and reserved IPv4 CIDR ranges `[network, prefixLength]` blocked by the SSRF network guard.
  */
