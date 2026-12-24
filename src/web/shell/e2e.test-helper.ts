@@ -51,8 +51,9 @@ export const test = base.extend<Fixtures>({
       (window as unknown as { reportBlocked(what: string): void }).reportBlocked(`${documentURI}: ${effectiveDirective} blocked ${blockedURI}`);
     }));
     await use();
-    // The browser reports what it blocked a moment later. By the time every page has answered, the reports are here.
-    await Promise.all(context.pages().map((page) => page.evaluate(() => new Promise((done) => { setTimeout(done); }))));
+    // What a page loads last takes a moment to be blocked and reported. A page that is just being left can't answer.
+    await Promise.all(context.pages().map((page) =>
+      page.evaluate(() => new Promise((done) => { setTimeout(done, 100); })).catch(() => {})));
     expect(blocked, 'The content security policy in security-headers.ts blocked something').toEqual([]);
   }, { auto: true }],
 

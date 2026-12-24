@@ -16,7 +16,7 @@ test('shows every page and the profile picture', async ({ page, signedInOrigin }
   expect(addresses.length).toBeGreaterThan(14);
   for (const address of addresses) {
     await page.goto(signedInOrigin + address);
-    await expect(page, address).toHaveTitle(/. · Software Factory$/);
+    await expect(page, address).toHaveTitle(address === '/nowhere' ? /^Page not found · / : /^(?!Page not found).+ · Software Factory$/);
     await expect(page.getByRole('main'), address).toHaveText(/\w/);
   }
   await showsPicture(page.getByRole('button', { name: 'Account: owner' }).locator('img'));
@@ -42,10 +42,15 @@ test('shows a diagram, the icon of an outside link and a pasted screenshot', asy
   await showsPicture(page.getByRole('dialog', { name: 'Review screenshots' }).getByRole('img'));
 });
 
-test('fails when the browser blocks something, even at the very end', async ({ page }) => {
+test('fails when the browser blocks something, even just after the last step', async ({ page }) => {
   test.fail();
   await page.goto('/information');
-  await page.evaluate(() => { new Image().src = 'https://outside.example/picture.png'; });
+  await page.evaluate(() => { setTimeout(() => { new Image().src = 'https://outside.example/picture.png'; }, 20); });
+});
+
+test('passes when it ends while another page is loading', async ({ page }) => {
+  await page.goto('/information');
+  await page.evaluate(() => { location.href = '/overview'; });
 });
 
 test('lets no other site embed the portal', async ({ page, baseURL }) => {
