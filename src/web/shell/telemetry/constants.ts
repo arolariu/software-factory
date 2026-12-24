@@ -146,11 +146,9 @@ interface ApiRouteParamRule {
 export const API_PARAM_PARENTS: Readonly<Record<string, ApiRouteParamRule>> = {
   runs: { param: ':id' },
   connections: { param: ':id' },
-  tasks: { param: ':id' },
   operations: { param: ':id' },
   accounts: { param: ':id', staticSegments: new Set(['default']) },
   flows: { param: ':id' },
-  pairings: { param: ':id' },
   skills: { param: ':id', staticSegments: new Set(['generate']) },
   agents: { param: ':id', staticSegments: new Set(['generate']) },
   plugins: { param: ':id', staticSegments: new Set(['import-zip']) },
@@ -164,5 +162,4 @@ export const API_PARAM_PARENTS: Readonly<Record<string, ApiRouteParamRule>> = {
   brainstorms: { param: ':key', staticSegments: new Set(['options']) },
   attachments: { param: ':key', staticSegments: new Set(['batches']) },
   batches: { param: ':key' },
-  'copilot-grant': { param: ':flowId' },
 };

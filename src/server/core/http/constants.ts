@@ -120,7 +120,6 @@ export const API_PROBLEMS = {
   INVALID_SERVER: [422, 'MCP server definition is invalid'],
   INVALID_PLUGIN: [422, 'Plugin is invalid'],
   VISUAL_EVIDENCE_INVALID: [422, 'Frontend visual evidence is invalid'],
-  REQUIRED_TOOL: [422, 'A required tool is missing'],
   SKILL_NAME_TAKEN: [409, 'Skill name is taken'],
   AGENT_NAME_TAKEN: [409, 'Agent name is taken'],
   SERVER_NAME_TAKEN: [409, 'Server name is taken'],

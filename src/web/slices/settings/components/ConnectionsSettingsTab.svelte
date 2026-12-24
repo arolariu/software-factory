@@ -250,7 +250,7 @@
       <div>
         <h2>Copilot access</h2>
         {#if settings.copilotEnabled}
-          <p class="muted desc">Link your GitHub Copilot account separately to check models and account quota. This check does not start a task.</p>
+          <p class="muted desc">Link your GitHub Copilot account separately to check models and account quota. This check does not start a run.</p>
         {/if}
       </div>
       {#if settings.copilotEnabled}
@@ -268,7 +268,7 @@
                 <span class="account-identity">
                   <strong>{account.accountLabel}</strong>
                   {#if account.id === defaultCopilotAccount}
-                    <span class="status" data-family="ready">Default for new tasks</span>
+                    <span class="status" data-family="ready">Default account</span>
                   {/if}
                   {#if account.state === 'needs_auth'}
                     <span class="status" data-family="action">Needs reconnect</span>
