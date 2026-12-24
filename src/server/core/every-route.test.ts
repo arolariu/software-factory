@@ -10,7 +10,8 @@ import { openMigratedFileTestDb } from './persistence/test-db.test-helper.js';
 
 const origin = 'https://factory.example';
 
-// Anyone can call these. A new one belongs here only if a stranger really may use it.
+// The server lets anyone call these. Pairing and telemetry then refuse strangers by rules of their own.
+// A new one belongs here only if a stranger really may use it.
 const publicRoutes = [
   'GET /api/auth/csrf',
   'GET /api/auth/github/hosts',

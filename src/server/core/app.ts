@@ -7,7 +7,7 @@ import { BuildSchema, HealthSchema, type BuildDto } from '../../shared/core/sche
 import { registerManagementRoutes } from './composition/management-routes.js';
 import { createPortalGuards, registerPortalRoutes } from './composition/portal-routes.js';
 import type { ManagementRoutes, PortalOptions } from './composition/types.js';
-import { requireRouteAccess, routeAccess } from './http/access.js';
+import { guardRoutes } from './http/access.js';
 import { REQUEST_ARRIVAL_LIMIT_MS, STRANGER_BODY_LIMIT } from './http/constants.js';
 import { isApiPath, isPageNavigation } from './http/navigation.js';
 import { ApiFailure, sendProblem } from './http/problems.js';
@@ -65,7 +65,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
   app.addHook('onRequest', async (_request, reply) => setSecurityHeaders(reply));
   app.addHook('onSend', async (request) => limitUnreadBody(request));
-  requireRouteAccess(app);
+  const guards = createPortalGuards(options.portal);
+  guardRoutes(app, guards);
   app.setErrorHandler((error, request, reply) => {
     const status =
       typeof error === 'object' && error !== null && 'statusCode' in error
@@ -112,7 +113,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
   app.get(
     '/healthz',
-    { ...routeAccess('public'), schema: { response: { 200: HealthSchema, 503: HealthSchema } } },
+    { config: { access: 'public' }, schema: { response: { 200: HealthSchema, 503: HealthSchema } } },
     (_request, reply) => {
       if (options.isDraining?.() || !hasCurrentSchema(options.db)) {
         return reply.code(503).send({ status: 'unavailable' });
@@ -120,8 +121,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
       return { status: 'ok' };
     },
   );
-  app.get('/api/build', { ...routeAccess('public'), schema: { response: { 200: BuildSchema } } }, () => options.build);
-  const guards = createPortalGuards(options.portal);
+  app.get('/api/build', { config: { access: 'public' }, schema: { response: { 200: BuildSchema } } }, () => options.build);
   registerPortalRoutes(
     app,
     options.portal,

@@ -3,7 +3,7 @@ import type { Static, TSchema } from 'typebox';
 import Compile from 'typebox/compile';
 import { EmptySchema } from '../../../shared/core/schemas.js';
 import type { MaybePromise } from '../../../shared/core/types.js';
-import { callerOf, routeAccess, type RouteAccess, type RouteCaller } from './access.js';
+import { callerOf, guardRoutes, type RouteAccess, type RouteCaller } from './access.js';
 import { ACCEPTED_HTTP_STATUS, JSON_CONTENT_TYPE, NO_STORE_CACHE_CONTROL, OWNER_BODY_LIMIT } from './constants.js';
 import type { HttpSessionGuards } from './guards.js';
 import { ApiFailure, sendProblem } from './problems.js';
@@ -119,13 +119,9 @@ export function sendAccepted<S extends TSchema>(
 
 const emptyBodySchema: TSchema = EmptySchema;
 
-/** Creates a {@link RouteRegistrar} bound to `app`. Only public routes work without `guards`. */
+/** Creates a {@link RouteRegistrar} for `app`, which checks who calls its routes. Only public routes work without `guards`. */
 export function createRouteRegistrar(app: FastifyInstance, guards?: HttpSessionGuards): RouteRegistrar {
-  function accessOptions(access: RouteAccess, method: RouteMethod, url: string) {
-    if (access === 'public') return routeAccess(access);
-    if (!guards) throw new Error(`${method} ${url} needs session guards.`);
-    return routeAccess(access, guards);
-  }
+  guardRoutes(app, guards);
 
   function route<
     P extends TSchema = typeof EmptySchema,
@@ -143,7 +139,7 @@ export function createRouteRegistrar(app: FastifyInstance, guards?: HttpSessionG
     app.route<{ Params: Static<P>; Querystring: Static<Q>; Body: Static<B> }>({
       method,
       url,
-      ...accessOptions(access, method, url),
+      config: { access },
       ...(method === 'GET' && { exposeHeadRoute: false }),
       schema: {
         querystring: querystring ?? EmptySchema,

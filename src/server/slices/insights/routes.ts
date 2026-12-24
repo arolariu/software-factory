@@ -25,7 +25,7 @@ export interface InsightsRoutesPort {
 interface InsightsRoutesOptions {
   /** Insights domain port (or lazy resolver), returning `409 CAPABILITY_UNAVAILABLE` when `undefined`. */
   readonly insights?: InsightsRoutesPort | (() => InsightsRoutesPort | undefined) | undefined;
-  /** Unified session read guard bound to the portal origin. */
+  /** The portal's guards. */
   readonly guards: HttpSessionGuards;
 }
 
