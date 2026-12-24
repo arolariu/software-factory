@@ -1,7 +1,8 @@
 import Fastify from 'fastify';
 import Type from 'typebox';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ByIdParams, EmptySchema, nullable, strictObject } from '../../../shared/core/schemas.js';
+import { createSessionGuards } from './guards.js';
 import { ApiFailure } from './problems.js';
 import { createRouteRegistrar } from './route-builder.js';
 
@@ -177,5 +178,75 @@ describe('createRouteRegistrar', () => {
     } finally {
       await app.close();
     }
+  });
+});
+
+describe('access', () => {
+  const origin = 'https://factory.example';
+  const visitor = { origin, cookie: 'factory_session=visitor' };
+  const owner = { origin, cookie: 'factory_session=owner' };
+  const token = { 'x-csrf-token': 'token' };
+  const guards = createSessionGuards({
+    origin,
+    resolveRequester: (sid) => (sid === 'owner' ? { id: 'alice' } : null),
+    verifyCsrf: (_sid, sent) => sent === 'token',
+  });
+  const handler = vi.fn(() => ({ ok: true }));
+  let app: ReturnType<typeof buildTestApp>;
+
+  beforeEach(() => {
+    handler.mockClear();
+    app = buildTestApp();
+  });
+  afterEach(() => app.close());
+
+  it('refuses a stranger before reading the body', async () => {
+    createRouteRegistrar(app, guards).route('POST', '/notes', { access: 'owner', body: CreateBody }, handler);
+    const reply = await app.inject({
+      method: 'POST', url: '/notes', headers: { origin, 'content-type': 'application/json' }, payload: 'not json '.repeat(400_000),
+    });
+    expect(reply.statusCode).toBe(401);
+    expect(reply.json()).toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(reply.headers).toMatchObject({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('asks the owner for a token before a change, and tells the handler who called', async () => {
+    const { route } = createRouteRegistrar(app, guards);
+    route('GET', '/notes', { access: 'owner' }, handler);
+    route('POST', '/notes', { access: 'owner', body: CreateBody }, handler);
+    const send = (headers: Record<string, string>) => app.inject({ method: 'POST', url: '/notes', headers, payload: { title: 'One' } });
+
+    expect((await send(owner)).json()).toMatchObject({ status: 403, code: 'CSRF_INVALID' });
+    expect((await send({ ...visitor, ...token })).json()).toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
+    expect(handler).not.toHaveBeenCalled();
+
+    expect((await send({ ...owner, ...token })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/notes', headers: owner })).statusCode).toBe(200);
+    const caller = { requester: { id: 'alice' }, sessionId: 'owner' };
+    expect(handler.mock.calls).toEqual([[expect.anything(), expect.anything(), caller], [expect.anything(), expect.anything(), caller]]);
+  });
+
+  it('lets a browser with a session use a session route, but asks for a token before a change', async () => {
+    const { route } = createRouteRegistrar(app, guards);
+    route('GET', '/flow', { access: 'session' }, handler);
+    route('DELETE', '/flow', { access: 'session' }, handler);
+
+    expect((await app.inject({ url: '/flow' })).statusCode).toBe(401);
+    expect((await app.inject({ method: 'DELETE', url: '/flow', headers: visitor })).statusCode).toBe(403);
+    expect(handler).not.toHaveBeenCalled();
+
+    expect((await app.inject({ url: '/flow', headers: visitor })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'DELETE', url: '/flow', headers: { ...visitor, ...token } })).statusCode).toBe(200);
+    expect(handler).toHaveBeenLastCalledWith(expect.anything(), expect.anything(), { sessionId: 'visitor' });
+  });
+
+  it('needs guards for every level but public', async () => {
+    const { route } = createRouteRegistrar(app);
+    expect(() => route('GET', '/notes', { access: 'owner' }, handler)).toThrow('GET /notes needs session guards.');
+
+    route('GET', '/build', { access: 'public' }, handler);
+    expect((await app.inject({ url: '/build' })).statusCode).toBe(200);
+    expect(handler).toHaveBeenCalledWith(expect.anything(), expect.anything(), undefined);
   });
 });
