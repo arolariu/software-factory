@@ -52,7 +52,7 @@ Remote MCP servers are untrusted third parties. The server contacts them only fo
 
 | ID | Between | What crosses | Guard |
 |---|---|---|---|
-| B1 | (1) and (2) | Owner actions, reads, events | An [access level](README.md#building-blocks) for every route; cookie, `Origin`, CSRF token; the portal's headers |
+| B1 | (1) and (2) | Owner actions, reads, events | An [access level](README.md#building-blocks) for every route; cookie, `Origin`, CSRF token; the host name; the portal's headers |
 | B2 | (2) and (3) | Grants, MCP secrets | Encryption bound to each row; the key kept apart |
 | B3 | (2) and (4) | Copilot token, prompts, tool requests | Hard workspace path containment on file tools, `mcp`/`url` denial, best-effort shell command filtering, stripped child env, authoritative post-turn diff validation ([ADR 0030][a0030]; AR7) |
 | B4 | (2) and (5) | Copilot token, fenced context, one JSON reply per turn | No tools; isolated clients; schema check; server-assigned peer and version |
@@ -228,10 +228,10 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | ID | STRIDE | Threat | Mitigation | Owner | Status |
 |---|---|---|---|---|---|
 | B1.1 | S, T | Cross-site request forgery: a page the owner visits posts Approve | Host-only `SameSite=Lax` cookie; `Origin` and `X-CSRF-Token` on unsafe calls | `main`; rule 17 | Built |
-| B1.2 | T, E | Script in platform or agent text runs in the portal | Markdown sanitized (marked, then DOMPurify); questions and findings shown as text; no inline script | [ADR 0002][a0002]; rules 16, 17 | Built; headers proposed |
-| B1.3 | I | A remote image in platform text reports when the owner reads | `img-src 'self' data:`; such images show as links | Rule 17 | Proposed |
-| B1.4 | E | A page frames the portal to win a click on Approve | `frame-ancestors 'none'` | Rule 17 | Proposed |
-| B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; a foreign `Host` refused | `main`; rule 15 | Built (token); proposed |
+| B1.2 | T, E | Script in platform or agent text runs in the portal | Markdown sanitized (marked, then DOMPurify); questions and findings shown as text; the page policy lets no other script run | [ADR 0002][a0002]; rules 16, 17 | Built |
+| B1.3 | I | A remote image in platform text reports when the owner reads | The page policy allows no outside image but GitHub's profile pictures; such images show as links | Rule 17 | Built |
+| B1.4 | E | A page frames the portal to win a click on Approve | `frame-ancestors 'none'` | Rule 17 | Built |
+| B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; the [server](../../src/server/core/http/host.ts) answers only for the host name in its public address | `main`; rule 15 | Built |
 | B1.10 | S, E | A process or page impersonates the desktop WebView to bypass first-run pairing | Only the channel-authenticated proxy request may receive a bounded setup claim; it does not receive a token or vault key, and owner identity still requires GitHub approval | `desktop-sidecar`; `management/setup` | Built (desktop) |
 | B1.6 | S | Another GitHub account signs in | Other identities refused | [ADR 0011][a0011] rule 1 | Built |
 | B1.7 | I | A token reaches the browser in a DTO, URL or event | None in DTOs or URLs; canaries planted in events (contract test 10) | [Runtime contract][s-rc]; rule 10 | Built (DTOs); proposed |
@@ -281,16 +281,28 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 
 ### The portal's headers
 
-Rule 17's headers, which spike TR-2 checks against the built portal:
+[security-headers.ts](../../src/server/core/http/security-headers.ts) adds rule 17's headers.
+The page policy goes with the portal's page, the other three with every reply:
 
 ```text
-Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+Content-Security-Policy: default-src 'none'; script-src 'self' 'sha256-…'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://avatars.githubusercontent.com; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
 X-Content-Type-Options: nosniff
 Referrer-Policy: no-referrer
 Cross-Origin-Opener-Policy: same-origin
 ```
 
-`connect-src 'self'` covers the API and the event stream. If TR-2 finds Svelte inserting style elements, `style-src` gains `'unsafe-inline'`. Platform links open with `rel="noopener noreferrer"`.
+| Entry | Why the portal needs it |
+|---|---|
+| `'sha256-…'` | SvelteKit starts the portal with an inline script, which changes with every build. The server works out its fingerprint from the page it sends. |
+| `'unsafe-inline'`, only for styles | Svelte, charts and Mermaid diagrams set styles on the page. |
+| `data:` | Icons in style sheets. |
+| `blob:` | A screenshot before its upload. |
+| `https://avatars.githubusercontent.com` | The owner's profile picture. Signing in works only through github.com. |
+
+`connect-src 'self'` covers the API and the event streams. Every
+[browser test](../../src/web/shell/e2e.test-helper.ts) fails if the browser blocks something, and
+[one of them](../../src/web/shell/page-policy.e2e.test.ts) opens every page. Platform links open with
+`rel="noopener noreferrer"`.
 
 ### MCP discovery
 
@@ -398,7 +410,7 @@ a definition is separate from authority to run it.
 | A3 | Any process of the owner's Windows account can unwrap that account's DPAPI blobs, so DPAPI guards the key only at rest | Spike G-1 |
 | A5 | The SDK asks the permission handler before every tool call, reads included | Spike F2 |
 | A6 | The neutralized forms render as plain text on both platforms and mention no one | Spike TR-1 (new), with CN3 |
-| A7 | The built portal runs under its headers with no violation | Spike TR-2 (new) |
+| A7 | The built portal runs under its headers with no violation | The [browser tests](#the-portals-headers) |
 | A9 | A user token reaches only the repositories its App installation covers | Spike CN7, extended |
 
 ## References
