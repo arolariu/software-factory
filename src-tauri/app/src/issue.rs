@@ -92,7 +92,7 @@ impl StartupIssue {
                 "The Software Factory installation is incomplete. Repair or reinstall the application, then try again."
             }
             Self::RuntimeExited => {
-                "The background service keeps stopping. Try again, or look in the logs to see why. Your page is still open, so nothing you typed is lost."
+                "The background service keeps stopping. Try again, or look in the logs to see why."
             }
             Self::Window => {
                 "Software Factory could not open your workspace. Try again. If that doesn't help, quit and start the app again, or look in the logs to see why."

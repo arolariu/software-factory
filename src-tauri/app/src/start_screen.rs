@@ -2,12 +2,12 @@
 //! comes with the app and shows nobody else's text, so it's the only page that may call the app.
 
 use std::{
-    mem,
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, TryLockError},
     thread,
     time::Duration,
 };
 
+use factory_desktop_protocol::PortalPath;
 use tauri::{AppHandle, Manager as _, Runtime, WebviewWindow, ipc::Invoke};
 use url::{Position, Url};
 
@@ -96,11 +96,16 @@ pub fn show_portal_problem<R: Runtime>(app: &AppHandle<R>, error: &tauri::Error)
 }
 
 /// What the page says, and how far the window is on its way to the portal.
+///
+/// A thread that needs several of these locks takes `trying` first, then `opening`, then `state`. The
+/// main thread takes only `state`, which nobody holds for long: whoever makes a window holds
+/// `opening`, and waits for the main thread.
 #[derive(Default)]
 pub struct StartScreen {
     state: Mutex<State>,
     changed: Condvar,
     trying: Mutex<()>,
+    opening: Mutex<()>,
 }
 
 #[derive(Default)]
@@ -108,12 +113,22 @@ struct State {
     /// What keeps the app from starting. None while it starts.
     problem: Option<StartupIssue>,
     page: Page,
-    /// The portal is on its way into the window. A reload can still end that.
-    is_leaving: bool,
+    /// The page that the window may load next is this one.
+    is_next: bool,
+    /// How often the window was sent to the portal.
+    tries: u64,
+    /// The try that's bringing the portal into the window. A reload can still end it.
+    under_way: Option<u64>,
     /// The portal is in the window. It never comes back.
     has_left: bool,
     /// The window closes, and another one opens in its place.
     is_replacing: bool,
+    /// Where the window should go first in the portal.
+    address: Option<PortalPath>,
+    /// Where it's on its way to.
+    destination: Option<PortalPath>,
+    /// The app has made its first window, or decided that it doesn't need one.
+    is_set_up: bool,
 }
 
 /// What's in the window before the portal is.
@@ -135,6 +150,16 @@ impl StartScreen {
         self.page_started(on_this_page);
     }
 
+    /// The window may load this page next. WebKit can report its start with the address of another
+    /// page that was on its way, so [`is_next`](Self::is_next) knows better.
+    pub fn lets_in(&self, url: &Url) {
+        self.state().is_next = is_start_screen(url);
+    }
+
+    pub fn is_next(&self) -> bool {
+        self.state().is_next
+    }
+
     /// This page comes into the window, or another one that isn't the portal. If the portal was on
     /// its way, it isn't any more.
     pub fn page_started(&self, is_this_one: bool) {
@@ -144,17 +169,23 @@ impl StartScreen {
         } else {
             Page::Blank
         };
-        state.is_leaving = false;
+        state.under_way = None;
         self.changed.notify_all();
     }
 
-    /// The portal comes into the window. Whatever kept it out is over.
-    pub fn portal_started(&self) {
+    /// The portal comes into the window. Whatever kept it out is over. Returns the address that was
+    /// asked for when the window was already on its way to another one.
+    pub fn portal_started(&self) -> Option<PortalPath> {
         let mut state = self.state();
         state.problem = None;
-        state.is_leaving = false;
+        state.under_way = None;
         state.has_left = true;
         self.changed.notify_all();
+        let destination = state.destination.take();
+        state
+            .address
+            .take()
+            .filter(|address| Some(address) != destination.as_ref())
     }
 
     /// The page can take scripts from now on. Returns the one that says how things stand.
@@ -174,15 +205,15 @@ impl StartScreen {
         state.page != Page::Loading
     }
 
-    /// Whether there's a problem to show. Then the owner decides what's next.
-    pub fn is_stuck(&self) -> bool {
-        self.state().problem.is_some()
+    /// What there is to show. Then the owner decides what's next.
+    pub fn problem(&self) -> Option<StartupIssue> {
+        self.state().problem
     }
 
     /// Whether the window has nothing to show, and nothing on its way.
     pub fn is_blank(&self) -> bool {
         let state = self.state();
-        state.page == Page::Blank && !state.is_leaving && !state.has_left
+        state.page == Page::Blank && state.under_way.is_none() && !state.has_left
     }
 
     /// Whether the portal is in the window. That's so before any script of the portal runs.
@@ -190,34 +221,82 @@ impl StartScreen {
         self.state().has_left
     }
 
-    /// Lets one thread send the window to the portal. False if another one is at it, or if the window
-    /// is there.
-    pub fn leave(&self) -> bool {
+    /// Lets one thread send the window to the portal, and gives this try a number. None if another
+    /// one is at it, if the window is there, or if there's a problem to show.
+    pub fn leave(&self) -> Option<u64> {
         let mut state = self.state();
-        !state.has_left && !mem::replace(&mut state.is_leaving, true)
+        if state.has_left || state.under_way.is_some() || state.problem.is_some() {
+            return None;
+        }
+        state.tries += 1;
+        state.under_way = Some(state.tries);
+        state.under_way
     }
 
-    /// The window couldn't be sent to the portal.
-    pub fn stay(&self) {
-        self.state().is_leaving = false;
-        self.changed.notify_all();
+    /// Whether this try can still bring the portal into the window. Another one may have taken over.
+    pub fn is_current(&self, number: u64) -> bool {
+        self.state().under_way == Some(number)
     }
 
-    /// Waits until the portal is in the window. False if it won't come any more, or if it isn't there
-    /// by this limit.
-    pub fn wait_until_left(&self, limit: Duration) -> bool {
-        let (mut state, _) = self
+    /// Ends this try. False if something else has ended it.
+    pub fn stay(&self, number: u64) -> bool {
+        let mut state = self.state();
+        let was_current = state.under_way == Some(number);
+        if was_current {
+            state.under_way = None;
+            self.changed.notify_all();
+        }
+        was_current
+    }
+
+    /// Waits until this try has brought the portal into the window. False if it won't any more, or if
+    /// it hasn't by this limit.
+    pub fn wait_until_left(&self, number: u64, limit: Duration) -> bool {
+        let (state, _) = self
             .changed
-            .wait_timeout_while(self.state(), limit, |state| state.is_leaving)
+            .wait_timeout_while(self.state(), limit, |state| state.under_way == Some(number))
             .unwrap_or_else(PoisonError::into_inner);
-        state.is_leaving = false;
         state.has_left
     }
 
-    /// Keeps the problem for the page. Returns the script that shows it, unless the page is gone.
+    /// Keeps the address for the way to the portal. The last one counts.
+    pub fn go_first_to(&self, address: PortalPath) {
+        self.state().address = Some(address);
+    }
+
+    /// Where the window goes now that it goes to the portal. None: to its start page.
+    pub fn destination(&self) -> Option<PortalPath> {
+        let mut state = self.state();
+        state.destination = state.address.clone();
+        state.destination.clone()
+    }
+
+    /// The app has made its first window, or decided that it doesn't need one.
+    pub fn set_up(&self) {
+        self.state().is_set_up = true;
+        self.changed.notify_all();
+    }
+
+    /// Lets one thread at a time make a window. The app's setup makes the first one, on the main
+    /// thread, so this waits until that's done. Never call it there.
+    pub fn turn(&self) -> MutexGuard<'_, ()> {
+        drop(
+            self.changed
+                .wait_while(self.state(), |state| !state.is_set_up)
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        self.opening.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps the problem for the page, and the window with it. Returns the script that shows it, unless
+    /// the page is gone.
     fn set(&self, problem: Option<StartupIssue>) -> Option<String> {
         let mut state = self.state();
         state.problem = problem;
+        if problem.is_some() {
+            state.under_way = None;
+            self.changed.notify_all();
+        }
         (!state.has_left).then(|| start_script(problem.map(StartupIssue::message)))
     }
 
@@ -318,16 +397,16 @@ mod tests {
         let start = StartScreen::default();
         let vault = Some(StartupIssue::Vault);
         start.window_opens(true);
-        assert!(start.leave());
+        assert!(start.leave().is_some());
         // One thread sees to it.
-        assert!(!start.leave());
+        assert!(start.leave().is_none());
         // This page is still in the window, so it still has something to say.
         assert!(!start.has_left());
-        assert!(start.set(vault).is_some());
+        assert!(start.set(None).is_some());
 
         start.portal_started();
         assert!(start.has_left());
-        assert!(!start.leave());
+        assert!(start.leave().is_none());
         assert_eq!(start.set(vault), None);
 
         // Another window starts here again, and an old problem is over once the portal was there.
@@ -335,7 +414,73 @@ mod tests {
         start.window_opens(true);
         assert!(!start.has_left());
         assert_eq!(start.page_finished(), start_script(None));
-        assert!(start.leave());
+        assert!(start.leave().is_some());
+    }
+
+    /// The owner decides what's next then. A portal without a server would push the problem away.
+    #[test]
+    fn a_problem_keeps_the_window_here() {
+        let start = StartScreen::default();
+        start.window_opens(true);
+        let number = start.leave().unwrap();
+        start.set(Some(StartupIssue::RuntimeExited));
+        assert!(!start.wait_until_left(number, LONG));
+        assert!(start.leave().is_none());
+        start.set(None);
+        assert!(start.leave().is_some());
+    }
+
+    #[test]
+    fn a_try_that_was_overtaken_changes_nothing() {
+        let start = StartScreen::default();
+        start.window_opens(true);
+        let first = start.leave().unwrap();
+        start.page_started(true); // F5
+        let second = start.leave().unwrap();
+        assert!(!start.is_current(first));
+        assert!(!start.wait_until_left(first, Duration::ZERO));
+        assert!(!start.stay(first));
+        assert!(start.is_current(second));
+        assert!(start.leave().is_none());
+        start.portal_started();
+        assert!(start.wait_until_left(second, LONG));
+    }
+
+    #[test]
+    fn the_portal_hears_only_of_an_address_the_window_did_not_go_to() {
+        let path = |path: &str| PortalPath::try_from(path.to_owned()).unwrap();
+        let start = StartScreen::default();
+        start.window_opens(true);
+        assert_eq!(start.destination(), None);
+        start.go_first_to(path("/runs/3f"));
+        start.go_first_to(path("/jobs"));
+        assert_eq!(start.destination(), Some(path("/jobs")));
+        // F5. The next try leads there too.
+        start.page_started(true);
+        assert_eq!(start.destination(), Some(path("/jobs")));
+        assert_eq!(start.portal_started(), None);
+        assert_eq!(start.destination(), None);
+
+        start.window_opens(true);
+        assert_eq!(start.destination(), None);
+        // Too late for this try.
+        start.go_first_to(path("/settings"));
+        assert_eq!(start.portal_started(), Some(path("/settings")));
+        assert_eq!(start.portal_started(), None);
+    }
+
+    #[test]
+    fn nobody_makes_a_window_before_the_app_has_made_its_first() {
+        let start = Arc::new(StartScreen::default());
+        let (made, is_made) = std::sync::mpsc::channel();
+        let page = Arc::clone(&start);
+        thread::spawn(move || {
+            let _turn = page.turn();
+            made.send(()).unwrap();
+        });
+        assert!(is_made.recv_timeout(Duration::from_millis(50)).is_err());
+        start.set_up();
+        is_made.recv_timeout(LONG).unwrap();
     }
 
     #[test]
@@ -343,9 +488,9 @@ mod tests {
         let start = StartScreen::default();
         start.window_opens(false);
         assert!(start.is_blank());
-        assert!(start.leave());
+        let number = start.leave().unwrap();
         assert!(!start.is_blank());
-        start.stay();
+        assert!(start.stay(number));
         assert!(start.is_blank());
         start.page_started(true);
         assert!(!start.is_blank());
@@ -360,28 +505,35 @@ mod tests {
         let start = Arc::new(StartScreen::default());
         let began = Instant::now();
         for (report, has_left) in [
-            (StartScreen::portal_started as fn(&StartScreen), true),
+            (
+                (|start| drop(start.portal_started())) as fn(&StartScreen),
+                true,
+            ),
             // F5, on this page and on a blank one.
             (|start| start.page_started(true), false),
             (|start| start.page_started(false), false),
         ] {
             start.window_opens(true);
-            assert!(start.leave());
+            let number = start.leave().unwrap();
             let page = Arc::clone(&start);
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(20));
                 report(&page);
             });
-            assert_eq!(start.wait_until_left(LONG), has_left);
+            assert_eq!(start.wait_until_left(number, LONG), has_left);
+            // Something else ended it.
+            assert!(!start.stay(number));
             // If it didn't get there, the next one may try.
-            assert_eq!(start.leave(), !has_left);
+            assert_eq!(start.leave().is_none(), has_left);
         }
         assert!(began.elapsed() < LONG);
 
+        // Nothing ended this one. It was slow.
         start.window_opens(true);
-        assert!(start.leave());
-        assert!(!start.wait_until_left(Duration::from_millis(1)));
-        assert!(start.leave());
+        let number = start.leave().unwrap();
+        assert!(!start.wait_until_left(number, Duration::from_millis(1)));
+        assert!(start.stay(number));
+        assert!(start.leave().is_some());
     }
 
     #[test]

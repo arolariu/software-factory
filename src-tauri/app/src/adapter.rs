@@ -8,6 +8,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
+use factory_desktop_protocol::PortalPath;
 use url::Url;
 use zeroize::Zeroizing;
 
@@ -60,6 +61,13 @@ impl DesktopOrigin {
 
     pub fn as_url(&self) -> &Url {
         &self.0
+    }
+
+    /// The full address of a page.
+    pub fn page(&self, path: &PortalPath) -> Url {
+        let page = self.0.join(path.as_str()).ok();
+        page.filter(|page| self.allows_navigation(page))
+            .unwrap_or_else(|| self.0.clone())
     }
 }
 

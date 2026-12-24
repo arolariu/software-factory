@@ -82,6 +82,9 @@ fn logger<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> Result<Logger<R>, Bo
     Ok(builder.split(app)?)
 }
 
+/// How every address of the portal begins.
+const PORTAL: &str = "http://127.0.0.1:";
+
 /// Loses a line that can't be written. The plugin's own logger then turns to the terminal, and panics
 /// if that's gone too.
 struct Forgiving(Box<dyn Log>);
@@ -92,6 +95,10 @@ impl Log for Forgiving {
     }
 
     fn log(&self, record: &Record) {
+        // The runtime names the page that it couldn't load, and that can be a run or a job.
+        if record.args().to_string().contains(PORTAL) {
+            return;
+        }
         let _ = catch_unwind(AssertUnwindSafe(|| self.0.log(record)));
     }
 
@@ -102,6 +109,8 @@ impl Log for Forgiving {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
     use log::Level;
 
     use super::*;
@@ -156,6 +165,29 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700);
         }
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_line_with_an_address_of_the_portal_is_left_out() {
+        struct Kept(Arc<Mutex<Vec<String>>>);
+        impl Log for Kept {
+            fn enabled(&self, _: &Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &Record) {
+                self.0.lock().unwrap().push(record.args().to_string());
+            }
+            fn flush(&self) {}
+        }
+        let lines = Arc::default();
+        let log = Forgiving(Box::new(Kept(Arc::clone(&lines))));
+        for line in [
+            "failed to navigate to url http://127.0.0.1:27419/runs/3f: invented",
+            "The server starts again in 1s.",
+        ] {
+            log.log(&Record::builder().args(format_args!("{line}")).build());
+        }
+        assert_eq!(*lines.lock().unwrap(), ["The server starts again in 1s."]);
     }
 
     #[test]

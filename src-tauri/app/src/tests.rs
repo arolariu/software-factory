@@ -34,6 +34,7 @@ use crate::{
     issue::{StartupFailure, StartupIssue},
     page::PageEvents,
     proxy::tests::{FakeNative, fake_server, send, temp_dir},
+    question,
     server::{RestartPolicy, RunningServer, ServerEvent, ServerKeeper},
     settings::SettingsStore,
     start_screen::{self, StartScreen, start_script},
@@ -50,7 +51,10 @@ pub(crate) fn mock_app(name: &str) -> (App<MockRuntime>, PathBuf) {
     let app = mock_builder().build(context).unwrap();
     app.manage(Arc::new(PageEvents::default()));
     app.manage(Arc::new(DesktopAdapter::default()));
-    app.manage(Arc::new(StartScreen::default()));
+    let start = StartScreen::default();
+    // Its setup did nothing.
+    start.set_up();
+    app.manage(Arc::new(start));
     (app, data)
 }
 
@@ -815,6 +819,65 @@ fn trying_again_starts_the_server_or_only_opens_the_portal() {
     drop(trying);
     app.state::<Arc<DesktopAdapter>>().stop();
     std::fs::remove_dir_all(data).unwrap();
+}
+
+/// A question over a page that says "Starting" would contradict it, and that page has the same three
+/// buttons.
+#[test]
+fn an_app_that_gives_up_early_says_so_on_the_start_screen() {
+    let (app, data) = started_app("gave-up");
+    let start = app.state::<Arc<StartScreen>>();
+    let report = follow_server(app.handle().clone());
+    let problem = says(StartupIssue::RuntimeExited);
+    // A question would panic here, because this app has no dialogs.
+    report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
+    assert_eq!(start.page_finished(), problem);
+    enter_portal(app.handle());
+    assert_eq!(start.page_finished(), problem);
+    // A server that's ready ends the problem. A mock window keeps no cookie, so there's another one.
+    report(ServerEvent::Ready {
+        port: 43123,
+        channel: Zeroizing::new("ab".repeat(32)),
+    });
+    wait_until(|| start.page_finished() == says(StartupIssue::Window));
+    app.state::<Arc<DesktopAdapter>>().stop();
+    std::fs::remove_dir_all(data).unwrap();
+
+    // The same goes for a window that opens later. The one before it had the portal in it.
+    let (app, data) = mock_app("gave-up-later");
+    let start = app.state::<Arc<StartScreen>>();
+    start.portal_started();
+    follow_server(app.handle().clone())(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
+    window::open(app.handle()).unwrap();
+    assert_eq!(start.page_finished(), problem);
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn only_the_question_says_that_the_page_is_still_open() {
+    let promise = "Your page is still open, so nothing you typed is lost.";
+    assert!(!StartupIssue::RuntimeExited.message().contains(promise));
+    let question = question(StartupIssue::RuntimeExited);
+    assert!(question.starts_with(StartupIssue::RuntimeExited.message()));
+    assert!(question.ends_with(promise));
+}
+
+#[test]
+fn an_address_from_the_portal_never_leaves_it() {
+    let origin = DesktopOrigin::loopback(43123).unwrap();
+    for (path, address) in [
+        ("/", "http://127.0.0.1:43123/"),
+        ("/runs/3f", "http://127.0.0.1:43123/runs/3f"),
+        (
+            "/jobs?job=a%3Ab#top",
+            "http://127.0.0.1:43123/jobs?job=a%3Ab#top",
+        ),
+        ("/.//evil.example", "http://127.0.0.1:43123//evil.example"),
+    ] {
+        let page = origin.page(&path.to_owned().try_into().unwrap());
+        assert_eq!(page.as_str(), address);
+        assert!(origin.allows_navigation(&page));
+    }
 }
 
 #[test]

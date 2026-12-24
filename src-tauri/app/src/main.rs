@@ -82,7 +82,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
     let app = tauri::Builder::default()
         // Keep this first: a second copy has to end before it touches anything.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            window::bring_forward(app);
+            window::show(app, None);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -130,6 +130,7 @@ fn set_up(app: &AppHandle, launched: Instant) {
         ),
         Err(error) => fail_without_window(app, &error),
     }
+    app.state::<Arc<StartScreen>>().set_up();
 }
 
 /// Opens the window and starts the server. Only what the window needs comes before it. If that fails,
@@ -206,8 +207,13 @@ fn try_again<R: Runtime>(app: &AppHandle<R>) {
         enter_portal(app);
     } else if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
         server.retry();
-    } else if let Err(error) = start(app) {
-        fail_without_window(app, &error);
+    } else {
+        let turn = start_screen.turn();
+        let started = start(app);
+        drop(turn);
+        if let Err(error) = started {
+            fail_without_window(app, &error);
+        }
     }
 }
 
@@ -220,6 +226,8 @@ fn follow_server<R: Runtime>(app: AppHandle<R>) -> impl Fn(ServerEvent) + Send +
         match event {
             ServerEvent::Ready { port, channel } => {
                 open_settings(&app);
+                // Whatever kept the app from starting is over.
+                start_screen::show(&app, None);
                 adapter.attach(port, channel);
                 let app = app.clone();
                 thread::spawn(move || enter_portal(&app));
@@ -230,7 +238,13 @@ fn follow_server<R: Runtime>(app: AppHandle<R>) -> impl Fn(ServerEvent) + Send +
             ServerEvent::Failed(issue) => start_screen::show(&app, Some(issue)),
             ServerEvent::GaveUp(issue) => {
                 adapter.detach();
-                ask_what_next(&app, issue);
+                let has_portal = app.state::<Arc<StartScreen>>().has_left()
+                    && app.get_webview_window(window::MAIN).is_some();
+                if has_portal {
+                    ask_what_next(&app, issue);
+                } else {
+                    start_screen::show(&app, Some(issue));
+                }
             }
         }
     }
@@ -311,7 +325,7 @@ fn ask_what_next<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
         }
         let mut question = handle
             .dialog()
-            .message(issue.message())
+            .message(question(issue))
             .kind(MessageDialogKind::Error)
             .buttons(choices());
         if let Some(window) = handle.get_webview_window(window::MAIN) {
@@ -329,6 +343,11 @@ fn ask_what_next<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
             }
         });
     });
+}
+
+fn question(issue: StartupIssue) -> String {
+    let problem = issue.message();
+    format!("{problem} Your page is still open, so nothing you typed is lost.")
 }
 
 /// Enter presses the first button. Escape and closing count as the last one. The question can come up
