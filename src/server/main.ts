@@ -26,6 +26,7 @@ import {
   assertUpgradable, hasCurrentSchema, migrate, SCHEMA_VERSION, UpgradeBlockedError, UpgradeTooOldError,
 } from './core/persistence/migrations.js';
 import { openDatabase } from './core/persistence/open.js';
+import { startDatabaseUpkeep } from './core/persistence/upkeep.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
 import { logEvent } from './core/telemetry/logger.js';
 import type { BackendTelemetry } from './core/telemetry/sdk.js';
@@ -221,6 +222,7 @@ export async function startServer(options: StartupOptions) {
 
   let db: ReturnType<typeof openDatabase> | undefined;
   let management: ReturnType<typeof openManagementRuntime> | undefined;
+  let stopUpkeep: (() => void) | undefined;
   let draining = false;
 
   return withSpan('server.startup', {}, async () => {
@@ -261,6 +263,7 @@ export async function startServer(options: StartupOptions) {
         migrate(opened);
       });
       if (!hasCurrentSchema(db)) throw new Error(INVALID_SCHEMA_MESSAGE);
+      stopUpkeep = startDatabaseUpkeep(db);
       createFactoryInstanceStore(db).get();
       if (desktop?.requestVaultKey || !managed) assertCanStartWithoutVault(db);
       if (desktop?.requestVaultKey) await desktop.requestVaultKey();
@@ -293,6 +296,7 @@ export async function startServer(options: StartupOptions) {
             try {
               await management?.close();
             } finally {
+              stopUpkeep?.();
               try { opened.close(); } finally { release(); }
             }
           }
@@ -303,6 +307,7 @@ export async function startServer(options: StartupOptions) {
       try {
         await management?.close();
       } finally {
+        stopUpkeep?.();
         try { db?.close(); } finally { release(); }
       }
       throw error;

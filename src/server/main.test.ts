@@ -602,12 +602,12 @@ it.each([true, false])('backs up a v56 database, and its vault if there is one, 
   expect(backups).toEqual([expect.stringMatching(new RegExp(`^pre-migration-v56-to-v${SCHEMA_VERSION}-`))]);
   const backupDir = join(dataDir, 'backups', backups[0]!);
   expect(readdirSync(backupDir).sort()).toEqual(hasVault ? ['credentials.sqlite', 'factory.sqlite'] : ['factory.sqlite']);
-  const version = (path: string) => {
+  const describeFile = (path: string) => {
     const file = openDatabase(path);
-    try { return file.pragma('user_version', { simple: true }); } finally { file.close(); }
+    try { return ['user_version', 'auto_vacuum'].map((name) => file.pragma(name, { simple: true })); } finally { file.close(); }
   };
-  expect(version(join(backupDir, 'factory.sqlite'))).toBe(56);
-  expect(version(join(dataDir, 'factory.sqlite'))).toBe(SCHEMA_VERSION);
+  expect(describeFile(join(backupDir, 'factory.sqlite'))).toEqual([56, 2]);
+  expect(describeFile(join(dataDir, 'factory.sqlite'))).toEqual([SCHEMA_VERSION, 2]);
 });
 
 it('refuses a database too old to upgrade without touching it or making a backup', async () => {

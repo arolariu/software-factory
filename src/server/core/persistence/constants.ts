@@ -9,3 +9,15 @@ export const VAULT_DB_FILENAME = 'credentials.sqlite';
 
 /** The database has tables but isn't a complete database of the version it claims. */
 export const INVALID_SCHEMA_MESSAGE = 'The database is missing required schema objects.';
+
+/** How often statistics that are out of date are refreshed while the server runs. */
+export const OPTIMIZE_INTERVAL_MS = 6 * 60 * 60 * 1_000;
+
+/** The most free space returned to the disk at a time, so that other work never waits long. */
+export const RELEASED_BYTES_PER_PASS = 4 * 1_024 * 1_024;
+
+/** The write-ahead log shrinks back to this size after a burst of writes. */
+export const WAL_SIZE_LIMIT_BYTES = 64 * 1_024 * 1_024;
+
+/** How long upkeep waits for another writer. It can try again later, so it must not hold up the server. */
+export const UPKEEP_BUSY_TIMEOUT_MS = 250;

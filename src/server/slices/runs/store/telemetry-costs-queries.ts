@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { releaseFreeSpace } from '../../../core/persistence/upkeep.js';
 import {
   levelToNumber,
   numberToLevel,
@@ -467,7 +468,10 @@ export function createTelemetryAndCostsQueries(
       return pendingActivityFinalizationRows.all(limit).map(toRun);
     },
     pruneOldActivityEvents(olderThanMs: number): number {
-      return pruneOldActivityEventsStmt.run(olderThanMs).changes;
+      const { changes: pruned } = pruneOldActivityEventsStmt.run(olderThanMs);
+      // Also when nothing was pruned: a larger backlog is released over several passes.
+      releaseFreeSpace(db);
+      return pruned;
     },
     countRunFindings(runId: string): number {
       return countRunFindingsRow.get(runId)?.total ?? 0;
