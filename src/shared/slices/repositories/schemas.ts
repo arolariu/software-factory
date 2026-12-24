@@ -58,7 +58,7 @@ export const AccessCheckRequest = strictObject({
   connectionId: Type.Optional(id),
 });
 
-/** Explicit owner confirmation body schema for destructive commands such as `POST /api/connections/:id/remove`. */
+/** Explicit owner confirmation body schema for commands such as `POST /api/runs/:id/stop`. */
 export const ConfirmedRequest = strictObject({
   confirmed: Type.Literal(true),
 });

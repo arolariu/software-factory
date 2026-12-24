@@ -452,8 +452,6 @@ export function createConfiguredPortal(
         sync: (requester, id, options?: { provisionArtifactBranch?: boolean }) =>
           repositoriesModule.sync(requester, id, options),
         read: repositoriesModule.read,
-        authorizeRemove: authorizeEffect,
-        remove: disabled,
       },
       ...(teamRuns && {
         readRunOperation: (requester: Requester, id: string) => teamRuns!.operation(requester, id),

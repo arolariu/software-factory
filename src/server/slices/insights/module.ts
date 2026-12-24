@@ -3,7 +3,6 @@ import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas
 import type { InsightsSourcePort } from '../runs/types.js';
 import { createInsightsReads, type InsightsReads } from './reads.js';
 
-
 /** Dependencies required to compose the `insights` vertical slice module. */
 interface InsightsModuleDeps {
   /** Read-only source port supplied by the `runs` module (`insightsMaterials` + `insightsRevision`). */

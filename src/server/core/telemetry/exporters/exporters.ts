@@ -32,7 +32,6 @@ import {
   serviceNameFromResource,
 } from './otlp-builders.js';
 
-
 type SpanExportCallback = Parameters<SpanExporter['export']>[1];
 type MetricExportCallback = Parameters<PushMetricExporter['export']>[1];
 type LogExportCallback = Parameters<LogRecordExporter['export']>[1];

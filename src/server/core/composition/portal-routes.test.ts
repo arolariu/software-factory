@@ -206,10 +206,8 @@ function fixtures() {
     checkAccess: vi.fn(() => ({ items: [] })),
     sync: vi.fn(() => ({ operationId: 'sync-one' })),
     read: vi.fn((): OperationDto => ({
-      id: 'remove-one', kind: 'remove_connection', state: 'completed', problemCode: null,
+      id: 'sync-one', kind: 'sync_connection', state: 'completed', problemCode: null,
     })),
-    authorizeRemove: vi.fn((principal, connectionId) => authorizeEffect(principal, connectionId)),
-    remove: vi.fn(() => ({ operationId: 'remove-one' })),
   };
   const pullRequests = {
     pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),
@@ -292,7 +290,7 @@ it('registers authenticated browser reads and strictly validates paging', async 
     '/api/me', '/api/copilot/accounts', '/api/connections', '/api/connections/c/issues?state=open',
     '/api/connections/c/issues?state=closed', '/api/connections/c/issues?state=archived',
     '/api/connections/c/pull-requests?state=active',
-    '/api/connections/c/issues/42', '/api/operations/remove-one',
+    '/api/connections/c/issues/42', '/api/operations/sync-one',
   ]) {
     const result = await app.inject({ url, headers: { cookie } });
     expect(result.statusCode, `${url}: ${result.body}`).toBe(200);
@@ -391,7 +389,7 @@ it('requires origin and CSRF before any command and before capability or replay 
     { cookie, origin },
   ]) {
     for (const [url, payload] of [
-      ['/api/connections/c/runs', startRunBody], ['/api/connections/c/remove', { confirmed: true }],
+      ['/api/connections/c/runs', startRunBody], ['/api/connections/c/issues/42/close', { confirmed: true }],
     ] as const) {
       expect((await app.inject({ method: 'POST', url, headers: invalidHeaders, payload })).statusCode, url).toBe(403);
     }
@@ -402,26 +400,24 @@ it('requires origin and CSRF before any command and before capability or replay 
   expect(defaultAccount.statusCode).toBe(403);
   expect(f.authorizeEffect).not.toHaveBeenCalled();
   expect(f.identity.setDefaultCopilotAccount).not.toHaveBeenCalled();
-  expect(f.repositories.remove).not.toHaveBeenCalled();
+  expect(f.issues.closeIssue).not.toHaveBeenCalled();
   expect(runs.start).not.toHaveBeenCalled();
 });
 
 it.each(['CAPABILITY_UNAVAILABLE', 'ACCESS_DENIED'] as const)(
-  'rejects %s from the authority before removing a repository or closing an issue',
+  'rejects %s from the authority before closing an issue',
   async (code) => {
     const f = fixtures();
     f.authorizeEffect.mockImplementation(() => { throw new ApiFailure(code); });
     const app = await server(f);
-    for (const url of ['/api/connections/c/remove', '/api/connections/c/issues/42/close']) {
-      const result = await app.inject({ method: 'POST', url, headers, payload: { confirmed: true } });
-      expect(result.statusCode, url).toBe(code === 'ACCESS_DENIED' ? 403 : 409);
-      expect(result.json()).toMatchObject({ code });
-      expect(result.headers.location).toBeUndefined();
-    }
-    expect(f.repositories.authorizeRemove).toHaveBeenCalledExactlyOnceWith(requester, 'c');
+    const result = await app.inject({
+      method: 'POST', url: '/api/connections/c/issues/42/close', headers, payload: { confirmed: true },
+    });
+    expect(result.statusCode).toBe(code === 'ACCESS_DENIED' ? 403 : 409);
+    expect(result.json()).toMatchObject({ code });
+    expect(result.headers.location).toBeUndefined();
     expect(f.issues.authorizeClose).toHaveBeenCalledExactlyOnceWith(requester, 'c', '42');
-    expect(f.authorizeEffect).toHaveBeenCalledTimes(2);
-    expect(f.repositories.remove).not.toHaveBeenCalled();
+    expect(f.authorizeEffect).toHaveBeenCalledExactlyOnceWith(requester, 'c');
     expect(f.issues.closeIssue).not.toHaveBeenCalled();
   },
 );
@@ -461,15 +457,6 @@ it('checks access only as a verified command', async () => {
   await post({ connectionId: 'c' });
   expect(f.repositories.checkAccess).toHaveBeenLastCalledWith(requester, 'c');
   expect((await post({ connectionId: 'c', extra: true })).statusCode).toBe(400);
-});
-
-it('requires confirmation before removing a repository', async () => {
-  const f = fixtures();
-  const app = await server(f);
-  const remove = (confirmed: boolean) => app.inject({ method: 'POST', url: '/api/connections/c/remove', headers, payload: { confirmed } });
-  expect((await remove(false)).statusCode).toBe(400);
-  expect(f.repositories.remove).not.toHaveBeenCalled();
-  expect((await remove(true)).headers.location).toBe('/api/operations/remove-one');
 });
 
 it('limits OAuth callbacks to the portal and establishes a session only when the identity port rotates it', async () => {
@@ -521,7 +508,7 @@ it('follows a callback to a dotted run ID but rejects dot-segment destinations',
   }
 });
 
-it('updates only the selected Copilot default, returns a confirmed close, and scopes removal receipts', async () => {
+it('updates only the selected Copilot default, returns a confirmed close, and scopes operation receipts', async () => {
   const f = fixtures();
   const app = await server(f);
   const updated = await app.inject({
@@ -540,7 +527,7 @@ it('updates only the selected Copilot default, returns a confirmed close, and sc
     method: 'POST', url: '/api/connections/c/issues/42/close', headers, payload: { confirmed: true },
   });
   expect(unconfirmed.statusCode).toBe(500);
-  const receipt = '/api/operations/remove-one';
+  const receipt = '/api/operations/sync-one';
   expect((await app.inject({ url: receipt, headers: { cookie } })).json().state).toBe('completed');
   f.identity.resolveRequester.mockReturnValueOnce({ id: 'other-user' });
   f.repositories.read.mockImplementationOnce(() => { throw new ApiFailure('NOT_FOUND'); });

@@ -102,10 +102,8 @@ it('signs in, connects and syncs through the app', async () => {
     const gated = async (repoId: string, action: string) => (await server.inject({
       method: 'POST', url: `/api/connections/${repoId}/${action}`, headers, payload: { confirmed: true },
     })).json().code;
-    for (const action of ['remove', 'issues/42/close']) {
-      expect(await gated('unknown', action), action).toBe('NOT_FOUND');
-      expect(await gated(repo.id, action), action).toBe('CAPABILITY_UNAVAILABLE');
-    }
+    expect(await gated('unknown', 'issues/42/close')).toBe('NOT_FOUND');
+    expect(await gated(repo.id, 'issues/42/close')).toBe('CAPABILITY_UNAVAILABLE');
     const issues = await server.inject({ url: `/api/connections/${repo.id}/issues?state=open`, headers });
     expect(issues.json().freshness).toBe('not_synced');
     const accepted = await server.inject({ method: 'POST', url: `/api/connections/${repo.id}/sync`, headers });

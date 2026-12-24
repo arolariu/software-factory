@@ -80,8 +80,8 @@ it('marks a denied repository, and leaves a failed check as it was', async () =>
   expect(answer.items.map(({ id, access }) => [id, access])).toEqual([['a', 'checked'], ['b', 'denied'], ['c', 'unchecked']]);
 });
 
-it('skips denied and removing connections', async () => {
-  const { verified, checkAccess } = world([listed('d', 'denied', 'needs_auth'), listed('e', 'unchecked', 'removing')]);
+it('skips denied connections', async () => {
+  const { verified, checkAccess } = world([listed('d', 'denied', 'needs_auth')]);
   await checkAccess(requester, null);
   expect(verified()).toEqual(['b', 'c']);
 });

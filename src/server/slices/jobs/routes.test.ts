@@ -277,8 +277,6 @@ function createSlices(overrides?: {
       checkAccess: vi.fn(() => ({ items: [] })),
       sync: vi.fn(() => ({ operationId: 'op-1' })),
       read: vi.fn(() => ({ id: 'op-1', kind: 'sync_connection' as const, state: 'completed' as const, problemCode: null })),
-      authorizeRemove: vi.fn(() => undefined),
-      remove: vi.fn(() => ({ operationId: 'op-1' })),
     },
     pullRequests: {
       pullRequests: vi.fn(() => ({ freshness: 'unavailable' as const, items: null, nextCursor: null, fetchedAt: null })),

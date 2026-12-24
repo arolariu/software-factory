@@ -37,7 +37,6 @@ export { describeCron, nextScheduledInstants, nextScheduledRuns, validateTimezon
 
 type AttentionFamily = 'decision' | 'working' | 'ready' | 'waiting' | 'failed';
 
-
 /** Active rail mode in `JobsRailPane.svelte`. */
 export type RailMode = 'jobs' | 'templates';
 

@@ -93,9 +93,6 @@ describe('repositories & pull-requests shared TypeBox schemas', () => {
 
     for (const kind of [
       'sync_connection',
-      'remove_connection',
-      'task_input',
-      'archive_task',
       'plan_decision',
       'run_action',
       'stop_run',

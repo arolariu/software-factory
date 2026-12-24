@@ -1075,8 +1075,8 @@ it('revalidates the original access targets and does not mistake a resolved requ
   const first = { ...catalog, access: 'unchecked' };
   const denied = { ...first, id: 'c', repoId: 'rc', name: 'docs' };
   const replaced = { ...first, id: 'd', repoId: 'rd', name: 'archive' };
-  const removing = { ...first, id: 'e', repoId: 're', name: 'legacy', state: 'removing' };
-  let items = [first, { ...portal, access: 'unchecked' }, denied, replaced, removing];
+  const disconnected = { ...first, id: 'e', repoId: 're', name: 'legacy', state: 'needs_auth' };
+  let items = [first, { ...portal, access: 'unchecked' }, denied, replaced, disconnected];
   const checks: string[] = [];
   show('/issues', undefined, (url, init) => {
     if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
@@ -1087,7 +1087,7 @@ it('revalidates the original access targets and does not mistake a resolved requ
         checks.push(connectionId);
         const replacement = checks.length === 1 ? 'replacement' : 'updated';
         items = [first, portal, { ...denied, access: 'denied' }, { ...replaced, repoId: replacement, name: replacement },
-          removing, { ...first, id: 'f', repoId: 'rf', name: 'new' }];
+          disconnected, { ...first, id: 'f', repoId: 'rf', name: 'new' }];
       }
       return Response.json({ items });
     }

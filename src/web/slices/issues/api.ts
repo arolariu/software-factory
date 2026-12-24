@@ -40,7 +40,6 @@ import {
   type TruncatedSnapshot,
 } from '../../shell/queue/scope-sync.js';
 import {
-  BASE64_ENCODE_CHUNK_BYTES,
   COMPOSER_PROMPT_MAX_LENGTH,
   COMPOSER_WHOLE_DRAFT_MAX_LABELS,
 } from './constants.js';
@@ -52,15 +51,6 @@ import type {
   LocalCreateRequestId,
   PendingRunStart,
 } from './types.js';
-
-/** Encodes a `Uint8Array` into a base64 string in 32 KiB chunks without call-stack overflow. */
-export function encodeBytesBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let offset = 0; offset < bytes.length; offset += BASE64_ENCODE_CHUNK_BYTES) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + BASE64_ENCODE_CHUNK_BYTES));
-  }
-  return btoa(binary);
-}
 
 /** Reads `GET /api/connections/:id/issues/:key` with optional query suffix (such as `?limit=1`). */
 export function fetchIssueDetail(

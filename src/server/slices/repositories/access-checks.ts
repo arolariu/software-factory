@@ -42,8 +42,8 @@ export function createAccessChecks(
   function due(requester: Requester, items: ConnectionItemDto[]) {
     const at = now();
     return items
-      .filter(({ id, access, state }) => {
-        if (access === 'denied' || state === 'removing') return false;
+      .filter(({ id, access }) => {
+        if (access === 'denied') return false;
         const checkedAt = ports.checkedAt(id, requester);
         return checkedAt === null || at < checkedAt || at - checkedAt >= RECENT_ACCESS_CHECK_MS;
       })

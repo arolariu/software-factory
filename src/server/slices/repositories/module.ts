@@ -1,5 +1,5 @@
 import type SQLite from 'better-sqlite3';
-import type { MaybePromise, Requester } from '../../../shared/core/types.js';
+import type { Requester } from '../../../shared/core/types.js';
 import type { ArtifactBranchStatus } from '../../../shared/slices/artifacts/schemas.js';
 import type {
   ConnectionsDto,
@@ -78,12 +78,6 @@ interface RepositoriesModuleOptions {
   readonly artifactBranchHooks?: ArtifactBranchSyncHooks | undefined;
   readonly metadata?: FactoryWorkItems | undefined;
   readonly issueUpdates?: IssueUpdatesPort | undefined;
-  readonly authorizeRemove?:
-    | ((requester: Requester, connectionId: string) => MaybePromise<void>)
-    | undefined;
-  readonly remove?:
-    | ((requester: Requester, connectionId: string) => MaybePromise<OperationAcceptedDto>)
-    | undefined;
 }
 
 /** Composed `repositories` vertical slice module surface. */
@@ -177,8 +171,6 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
     checkAccess,
     sync,
     read: service.read,
-    authorizeRemove: options.authorizeRemove,
-    remove: options.remove,
   };
 
   return {

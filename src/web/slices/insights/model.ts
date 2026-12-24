@@ -10,6 +10,7 @@ import { scaleLinear } from 'd3-scale';
 import { area as d3Area, curveMonotoneX, line as d3Line } from 'd3-shape';
 import type { InsightsDto, InsightsRunsQueryDto } from '../../../shared/slices/insights/schemas.js';
 import { modelProvider, type CostBucketId } from '../../../shared/slices/insights/analytics.js';
+import { USD_PER_AI_CREDIT } from '../../shell/constants.js';
 import {
   INSIGHTS_STAGE_ORDER,
   MODEL_COLOR_PALETTE,
@@ -18,9 +19,7 @@ import {
   STAGE_COLORS,
   STAGE_DISPLAY_NAMES,
   STAGE_SHORT_NAMES,
-  USD_PER_AI_CREDIT,
 } from './constants.js';
-
 
 /** Single timeline bucket DTO inside `InsightsDto['timeline']`. */
 export type InsightsTimelineBucket = NonNullable<InsightsDto['timeline']>[number];

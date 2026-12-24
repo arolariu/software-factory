@@ -29,7 +29,6 @@ import { createJobScheduler } from './scheduler/scheduler.js';
 import { createJobStore } from './store/store.js';
 import { createJobSyncService, type JobConnectionInfo } from './sync.js';
 
-
 /** Dependencies required to construct {@link createJobsModule}. */
 interface JobsModuleDeps
   extends Pick<
