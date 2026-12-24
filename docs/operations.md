@@ -41,9 +41,11 @@ The final image runs as the non-root `node` user. Provide:
   volume, an unmounted path or a memory-backed mount is not supported.
 - A canonical `FACTORY_PUBLIC_ORIGIN` such as `https://factory.example.org`.
   Forward that origin through trusted HTTPS ingress to the private HTTP listener.
-  Preserve the `Host` header and allow streaming responses for run activity. If the
-  proxy changes it, every request but the health check gets `421 HOST_NOT_ALLOWED`.
-  To test the proxy, open `/api/build` through it.
+  Preserve the `Host` header and allow streaming responses for run activity. nginx
+  replaces the header by default, so set `proxy_set_header Host $host;`. If a proxy
+  changes it, every request but the health check gets `421 HOST_NOT_ALLOWED`.
+  To test the proxy, open `/api/build` through it. Pass the page on unchanged, or
+  the browser refuses its start script and stays blank.
 - An npm configuration file outside the checkout for the **build only**. Pass
   its path as the `npm_config` build secret, not as an image argument.
 
@@ -455,7 +457,9 @@ Listing a server's tools does not authorize any session to invoke them.
    separately. See [files and backups](architecture/data-model.md#files-and-backups)
    for desktop keys and other data to retain.
 2. Upgrade the installations that share an artifact branch together.
-3. Start the new version. If the schema is older, startup first copies both
+3. For a [hosted factory](#linux-container), check that the proxy keeps the `Host`
+   header. Older versions didn't need it.
+4. Start the new version. If the schema is older, startup first copies both
    databases to `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`. The vault
    key is not in that folder. Startup then upgrades old data without asking.
    This is safe to repeat.

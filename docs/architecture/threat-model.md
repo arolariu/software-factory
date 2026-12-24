@@ -297,7 +297,7 @@ Cross-Origin-Opener-Policy: same-origin
 |---|---|
 | `'sha256-…'` | SvelteKit starts the portal with an inline script, which changes with every build. The server works out its fingerprint from the page it sends. |
 | `'unsafe-inline'`, only for styles | Svelte, charts and Mermaid diagrams set styles on the page. |
-| `data:` | Icons in style sheets. |
+| `data:` | Icons in style sheets and in the browser tab. |
 | `blob:` | A screenshot before its upload. |
 | `https://avatars.githubusercontent.com` | The owner's profile picture. Signing in works only through github.com. |
 

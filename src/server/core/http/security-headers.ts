@@ -4,6 +4,7 @@ import type { FastifyReply } from 'fastify';
 /** Sets what every reply needs. On the raw reply, because event streams bypass the headers that Fastify sends. */
 export function setSecurityHeaders({ raw }: FastifyReply): void {
   raw.setHeader('X-Content-Type-Options', 'nosniff');
+  // With this, forms, beacons and `mode: 'same-origin'` send `Origin: null`, and the server refuses that. The portal uses none.
   raw.setHeader('Referrer-Policy', 'no-referrer');
   raw.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
 }

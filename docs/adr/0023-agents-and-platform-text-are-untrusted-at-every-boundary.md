@@ -71,6 +71,8 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 - **Letting agents read platform comments from anyone.** Rejected: on a public repository anyone with an account could steer a run.
 - **Running commands during import.** Rejected: importing a definition is not authority to run third-party code on the factory host.
+- **One list of public addresses, checked in one place.** Rejected: a typing mistake in the list opens a route, and the route's own code no longer says who may call it.
+- **A check in every handler, with a test that looks for a missing one.** Rejected: the server would still read a stranger's body first.
 - **Neutralizing agent text only.** The owner's mentions would stay live. Not chosen: owner text often quotes platform text, and one rule in one place is simpler to test.
 
 ## Consequences
