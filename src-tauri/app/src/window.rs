@@ -21,6 +21,8 @@ use crate::{
     page::PageEvents,
     reach::keep_in_reach,
     start_screen::{self, StartScreen, start_script},
+    status::StatusBoard,
+    tray,
 };
 
 pub const MAIN: &str = "main";
@@ -105,7 +107,9 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         // On a thread of its own, the page can load before Tauri passes on its events.
         let _ = window.eval(start_script(start.problem().map(StartupIssue::message)));
     }
-    window.show()
+    window.show()?;
+    tray::mark(&window, &app.state::<Arc<StatusBoard>>().view());
+    Ok(())
 }
 
 /// Without a portal, the window only shows the start screen.
@@ -160,7 +164,8 @@ fn build<R: Runtime>(
             follow_page(&window, origin.as_ref(), page.url(), page.event());
         })
         .on_document_title_changed(|window, title| {
-            let _ = window.set_title(&window_title(&title, 0));
+            let waiting = window.state::<Arc<StatusBoard>>().view().waiting;
+            let _ = window.set_title(&window_title(&title, waiting));
         });
     let window = match init_script {
         Some(script) => window.initialization_script(script),

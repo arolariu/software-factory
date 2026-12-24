@@ -87,6 +87,13 @@ The window opens at once and shows that the app is starting. If the app can't st
 for example because the keychain is locked, the window says why. Fix that and choose
 **Try again**. You don't need to restart the app.
 
+The tray icon lists what needs you. Choose an item to open it. A dot on the icon means
+that something waits: amber for a decision, gray for anything else. The number of items is
+in the icon's tooltip, or beside the icon on macOS. The taskbar or Dock icon and the
+window's title show the same number. GNOME shows tray icons only with its
+[AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
+The app works without one too.
+
 If the server stops by itself, the app starts it again after 1, 5 and then 15
 seconds. The page stays open and says that the factory is restarting. The fourth
 time within five minutes, the app asks whether to try again, show the logs or quit.

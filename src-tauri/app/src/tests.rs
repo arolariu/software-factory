@@ -38,6 +38,7 @@ use crate::{
     server::{RestartPolicy, RunningServer, ServerEvent, ServerKeeper},
     settings::SettingsStore,
     start_screen::{self, StartScreen, start_script},
+    status::{StatusBoard, tests::many_waiting},
     try_again,
     window::{self, MAIN},
 };
@@ -55,6 +56,7 @@ pub(crate) fn mock_app(name: &str) -> (App<MockRuntime>, PathBuf) {
     // Its setup did nothing.
     start.set_up();
     app.manage(Arc::new(start));
+    app.manage(Arc::new(StatusBoard::default()));
     (app, data)
 }
 
@@ -818,6 +820,38 @@ fn trying_again_starts_the_server_or_only_opens_the_portal() {
     assert_eq!(start.page_finished(), start_script(None));
     drop(trying);
     app.state::<Arc<DesktopAdapter>>().stop();
+    std::fs::remove_dir_all(data).unwrap();
+}
+
+#[test]
+fn the_tray_goes_by_what_the_server_does_and_says() {
+    let (app, data) = started_app("tray");
+    let board = app.state::<Arc<StatusBoard>>();
+    let report = follow_server(app.handle().clone());
+    let heading = || board.view().heading;
+    assert_eq!(heading(), "Starting");
+    report(ServerEvent::Ready {
+        port: 43123,
+        channel: Zeroizing::new("ab".repeat(32)),
+    });
+    report(ServerEvent::Message(PipeMessage::Status(many_waiting(
+        2, 2,
+    ))));
+    assert_eq!((heading(), board.view().waiting), ("Needs you", 2));
+    // It's on the tray, the badge and the title already.
+    assert!(board.news().is_none());
+    report(ServerEvent::Restarting);
+    assert_eq!((heading(), board.view().waiting), ("Restarting", 0));
+    for stopped in [ServerEvent::Failed, ServerEvent::GaveUp] {
+        report(stopped(StartupIssue::RuntimeExited));
+        assert_eq!(heading(), "Stopped working");
+        // There's no server beside the tests, so this one can't start either.
+        try_again(app.handle());
+        assert_ne!(heading(), "Needs you");
+        wait_until(|| heading() == "Stopped working");
+    }
+    app.state::<Arc<DesktopAdapter>>().stop();
+    app.state::<Arc<ServerKeeper>>().stop();
     std::fs::remove_dir_all(data).unwrap();
 }
 

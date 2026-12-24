@@ -9,6 +9,7 @@ compile_error!(
 );
 
 pub mod adapter;
+mod badge;
 mod external;
 mod issue;
 mod logging;
@@ -19,7 +20,9 @@ mod reach;
 mod server;
 mod settings;
 mod start_screen;
+mod status;
 mod storage;
+mod tray;
 mod window;
 
 use std::{
@@ -33,6 +36,7 @@ use std::{
     time::Instant,
 };
 
+use factory_desktop_protocol::PipeMessage;
 use tauri::{AppHandle, Context, Manager as _, RunEvent, Runtime, WindowEvent};
 use tauri_plugin_dialog::{
     DialogExt as _, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
@@ -45,6 +49,7 @@ use page::PageEvents;
 use server::{RestartPolicy, ServerEvent, ServerKeeper};
 use settings::SettingsStore;
 use start_screen::StartScreen;
+use status::{Phase, StatusBoard};
 
 const STARTUP_EXIT_CODE: i32 = 1;
 
@@ -99,6 +104,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         .manage(adapter)
         .manage(Arc::new(PageEvents::default()))
         .manage(Arc::new(StartScreen::default()))
+        .manage(Arc::new(StatusBoard::default()))
         .invoke_handler(start_screen::only_here(tauri::generate_handler![
             start_screen::retry,
             start_screen::show_logs,
@@ -131,6 +137,8 @@ fn set_up(app: &AppHandle, launched: Instant) {
         Err(error) => fail_without_window(app, &error),
     }
     app.state::<Arc<StartScreen>>().set_up();
+    // After the window, which the owner is waiting for.
+    tray::create(app);
 }
 
 /// Opens the window and starts the server. Only what the window needs comes before it. If that fails,
@@ -153,6 +161,7 @@ fn start<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<Instant> {
     }
     if let Err(issue) = portal.and_then(|()| start_server(app)) {
         start_screen::show(app, Some(issue));
+        set_phase(app, Phase::Stopped);
     }
     Ok(opened)
 }
@@ -205,7 +214,10 @@ fn try_again<R: Runtime>(app: &AppHandle<R>) {
     open_settings(app);
     if app.state::<Arc<DesktopAdapter>>().has_server() {
         enter_portal(app);
-    } else if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
+        return;
+    }
+    set_phase(app, Phase::Starting);
+    if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
         server.retry();
     } else {
         let turn = start_screen.turn();
@@ -215,6 +227,11 @@ fn try_again<R: Runtime>(app: &AppHandle<R>) {
             fail_without_window(app, &error);
         }
     }
+}
+
+/// Lets the tray say how the server is. Until it reports again, nothing else does.
+fn set_phase<R: Runtime>(app: &AppHandle<R>, phase: Phase) {
+    tray::tell(app, |board| board.set_phase(phase));
 }
 
 /// Connects the portal to whichever server runs, and takes what the server says. This is called on the
@@ -229,15 +246,26 @@ fn follow_server<R: Runtime>(app: AppHandle<R>) -> impl Fn(ServerEvent) + Send +
                 // Whatever kept the app from starting is over.
                 start_screen::show(&app, None);
                 adapter.attach(port, channel);
+                set_phase(&app, Phase::Running);
                 let app = app.clone();
                 thread::spawn(move || enter_portal(&app));
             }
-            // What waits for the owner, and what has just ended. Nothing in the app shows that yet.
-            ServerEvent::Message(message) => drop(message),
-            ServerEvent::Restarting => adapter.detach(),
-            ServerEvent::Failed(issue) => start_screen::show(&app, Some(issue)),
+            ServerEvent::Message(PipeMessage::Status(status)) => {
+                tray::tell(&app, |board| board.set_status(status));
+            }
+            // Nothing in the app shows yet what has just ended.
+            ServerEvent::Message(PipeMessage::Ended(_)) => {}
+            ServerEvent::Restarting => {
+                adapter.detach();
+                set_phase(&app, Phase::Restarting);
+            }
+            ServerEvent::Failed(issue) => {
+                start_screen::show(&app, Some(issue));
+                set_phase(&app, Phase::Stopped);
+            }
             ServerEvent::GaveUp(issue) => {
                 adapter.detach();
+                set_phase(&app, Phase::Stopped);
                 let has_portal = app.state::<Arc<StartScreen>>().has_left()
                     && app.get_webview_window(window::MAIN).is_some();
                 if has_portal {
@@ -261,6 +289,15 @@ fn enter_portal<R: Runtime>(app: &AppHandle<R>) {
 
 /// Follows the app to its end, and stops what it started.
 fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
+    if let RunEvent::WindowEvent {
+        event: WindowEvent::Focused(true),
+        ..
+    } = event
+        && let Some(window) = app.get_webview_window(window::MAIN)
+    {
+        // Windows makes a new taskbar button shortly after a hidden window shows.
+        tray::mark(&window, &app.state::<Arc<StatusBoard>>().view());
+    }
     let adapter = app.state::<Arc<DesktopAdapter>>();
     let ends = match event {
         // The only window is gone, but another one is about to open in its place.
@@ -334,7 +371,10 @@ fn ask_what_next<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
         question.show_with_result(move |answer| {
             ASKING.store(false, Ordering::Relaxed);
             match chosen(&answer) {
-                Choice::TryAgain => handle.state::<Arc<ServerKeeper>>().retry(),
+                Choice::TryAgain => {
+                    set_phase(&handle, Phase::Starting);
+                    handle.state::<Arc<ServerKeeper>>().retry();
+                }
                 Choice::ShowLogs => {
                     logging::show_logs(&handle);
                     ask_what_next(&handle, issue);
