@@ -180,10 +180,6 @@ impl SettingsStore {
 
     /// The owner's choices, or the defaults if their file isn't in use. The window's thread can ask,
     /// because this never waits for the disk.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "nothing depends on a setting yet")
-    )]
     pub fn get(&self) -> Settings {
         self.in_use().unwrap_or_default().settings
     }

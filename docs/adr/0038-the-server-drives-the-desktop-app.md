@@ -21,12 +21,12 @@ desktop, the owner stays signed in until they sign out.
 >   start screen, the only page that can call the app. Both languages know every message,
 >   and the app sends two of them: `host` tells the page which system it runs on, and `open`
 >   opens a portal page in the app's window. The server sends two as well: `status` says
->   what's waiting for the owner, which the tray, the badge and the window's title show, and
->   `ended` what has just ended. The folder picker for Classic Git opens only after the
->   server has checked who's asking. The owner stays signed in until sign-out, also when the
->   app or the computer restarts.
-> - **Not built yet:** notifications; actions under `/api/desktop/`; zoom and quit from the
->   page; and the question about unsaved work before quitting.
+>   what's waiting for the owner, and `ended` what has just ended. The tray, the badge, the
+>   window's title and notifications show that. The folder picker for Classic Git opens only
+>   after the server has checked who's asking. The owner stays signed in until sign-out, also
+>   when the app or the computer restarts.
+> - **Not built yet:** actions under `/api/desktop/`; zoom and quit from the page; and the
+>   question about unsaved work before quitting.
 
 ## Context
 

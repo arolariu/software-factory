@@ -2,7 +2,10 @@
 
 use std::{
     mem,
-    sync::{Mutex, MutexGuard, PoisonError},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use factory_desktop_protocol::{PageEvent, Platform, write};
@@ -37,6 +40,7 @@ pub fn receiver_script() -> String {
 #[derive(Default)]
 pub struct PageEvents {
     state: Mutex<State>,
+    is_in_front: AtomicBool,
 }
 
 #[derive(Default)]
@@ -46,6 +50,16 @@ struct State {
 }
 
 impl PageEvents {
+    /// Whether the owner is looking at the page. The window reports it, because asking the window would
+    /// wait for it.
+    pub fn is_in_front(&self) -> bool {
+        self.is_in_front.load(Ordering::Relaxed)
+    }
+
+    pub fn set_in_front(&self, is_in_front: bool) {
+        self.is_in_front.store(is_in_front, Ordering::Relaxed);
+    }
+
     /// Another page is loading. It can't take events yet.
     pub fn page_started(&self) {
         self.state().ready = false;

@@ -11,12 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use factory_desktop_protocol::{PipeMessage, Status};
+use factory_desktop_protocol::{Outcome, PipeMessage, Status};
 use factory_desktop_supervisor::EndedBeforeReady;
 use http::{HeaderMap, StatusCode};
 use serde_json::{Value, json};
 use tauri::{
-    App, Manager as _, RunEvent, WebviewUrl, WebviewWindowBuilder,
+    App, Manager as _, RunEvent, WebviewUrl, WebviewWindowBuilder, WindowEvent,
     async_runtime::block_on,
     ipc::{CallbackFn, InvokeBody},
     test::{INVOKE_KEY, MockRuntime, get_ipc_response, mock_builder, mock_context, noop_assets},
@@ -30,8 +30,9 @@ use zeroize::Zeroizing;
 use crate::{
     Choice,
     adapter::{DesktopAdapter, DesktopOrigin},
-    choices, chosen, enter_portal, follow_app, follow_server,
+    choices, chosen, enter_portal, follow_app, follow_focus, follow_server,
     issue::{StartupFailure, StartupIssue},
+    notify::tests::ended,
     page::PageEvents,
     proxy::tests::{FakeNative, fake_server, send, temp_dir},
     question,
@@ -673,10 +674,12 @@ fn settings_that_could_not_be_read_get_another_chance() {
         std::fs::write(&file, r#"{"v":1,"keepAwake":false}"#).unwrap();
 
         match chance {
-            "a ready server" => follow_server(app.handle().clone())(ServerEvent::Ready {
-                port: 43123,
-                channel: channel(),
-            }),
+            "a ready server" => {
+                follow_server(app.handle().clone(), |_, _| {})(ServerEvent::Ready {
+                    port: 43123,
+                    channel: channel(),
+                })
+            }
             "a retry with a server" => {
                 adapter.attach(43123, channel());
                 try_again(app.handle());
@@ -719,7 +722,7 @@ fn a_restart_changes_the_server_and_not_the_window() {
     let start = app.state::<Arc<StartScreen>>();
     let first = adapter.binding().unwrap();
 
-    let report = follow_server(app.handle().clone());
+    let report = follow_server(app.handle().clone(), |_, _| {});
     let ready = || {
         let (port, _) = block_on(fake_server(|_| StatusCode::OK));
         ServerEvent::Ready {
@@ -796,7 +799,7 @@ fn trying_again_starts_the_server_or_only_opens_the_portal() {
             Ok(Box::new(Running))
         }),
         RestartPolicy::default(),
-        follow_server(app.handle().clone()),
+        follow_server(app.handle().clone(), |_, _| {}),
     )
     .unwrap();
     app.manage(Arc::new(server));
@@ -827,7 +830,7 @@ fn trying_again_starts_the_server_or_only_opens_the_portal() {
 fn the_tray_goes_by_what_the_server_does_and_says() {
     let (app, data) = started_app("tray");
     let board = app.state::<Arc<StatusBoard>>();
-    let report = follow_server(app.handle().clone());
+    let report = follow_server(app.handle().clone(), |_, _| {});
     let heading = || board.view().heading;
     assert_eq!(heading(), "Starting");
     report(ServerEvent::Ready {
@@ -855,13 +858,48 @@ fn the_tray_goes_by_what_the_server_does_and_says() {
     std::fs::remove_dir_all(data).unwrap();
 }
 
+#[test]
+fn the_owner_hears_only_what_the_window_does_not_show() {
+    let (app, data) = started_app("notices");
+    let (shown, notices) = mpsc::channel();
+    let report = follow_server(app.handle().clone(), move |_, notice| {
+        shown.send(notice.href.as_str().to_owned()).unwrap();
+    });
+    let failed = || ServerEvent::Message(PipeMessage::Ended(ended("run:a", Outcome::Failed)));
+    // It can come before the first status.
+    report(failed());
+    assert_eq!(notices.try_iter().collect::<Vec<_>>(), ["/runs/3f"]);
+
+    follow_focus(app.handle(), &WindowEvent::Focused(true));
+    report(failed());
+    assert_eq!(notices.try_iter().count(), 0);
+    for gone in [WindowEvent::Focused(false), WindowEvent::Destroyed] {
+        follow_focus(app.handle(), &WindowEvent::Focused(true));
+        follow_focus(app.handle(), &gone);
+        report(failed());
+        assert_eq!(notices.try_iter().count(), 1);
+    }
+
+    // What waits is announced once, also if the server starts again.
+    let status = |count: usize| {
+        let status = many_waiting(count, count as u32);
+        ServerEvent::Message(PipeMessage::Status(status))
+    };
+    report(status(1));
+    report(ServerEvent::Restarting);
+    report(status(2));
+    report(status(2));
+    assert_eq!(notices.try_iter().collect::<Vec<_>>(), ["/runs/1"]);
+    app.state::<Arc<DesktopAdapter>>().stop();
+    std::fs::remove_dir_all(data).unwrap();
+}
 /// A question over a page that says "Starting" would contradict it, and that page has the same three
 /// buttons.
 #[test]
 fn an_app_that_gives_up_early_says_so_on_the_start_screen() {
     let (app, data) = started_app("gave-up");
     let start = app.state::<Arc<StartScreen>>();
-    let report = follow_server(app.handle().clone());
+    let report = follow_server(app.handle().clone(), |_, _| {});
     let problem = says(StartupIssue::RuntimeExited);
     // A question would panic here, because this app has no dialogs.
     report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
@@ -881,7 +919,9 @@ fn an_app_that_gives_up_early_says_so_on_the_start_screen() {
     let (app, data) = mock_app("gave-up-later");
     let start = app.state::<Arc<StartScreen>>();
     start.portal_started();
-    follow_server(app.handle().clone())(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
+    follow_server(app.handle().clone(), |_, _| {})(ServerEvent::GaveUp(
+        StartupIssue::RuntimeExited,
+    ));
     window::open(app.handle()).unwrap();
     assert_eq!(start.page_finished(), problem);
     std::fs::remove_dir_all(data).unwrap();
@@ -957,7 +997,7 @@ fn replacing_the_window_does_not_end_the_app() {
 fn an_app_that_exits_opens_nothing_any_more() {
     let (app, data) = mock_app("exiting");
     app.state::<Arc<DesktopAdapter>>().stop();
-    let report = follow_server(app.handle().clone());
+    let report = follow_server(app.handle().clone(), |_, _| {});
     // The question would panic here, because this app has no dialogs.
     report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
     window::open(app.handle()).unwrap();

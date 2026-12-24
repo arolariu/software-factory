@@ -1,0 +1,415 @@
+//! Notifications: when there's one, what it says and where a click on it leads.
+
+use std::{collections::HashSet, fmt};
+
+use factory_desktop_protocol::{Ended, ItemKind, Outcome, PortalPath, Status, WaitingItem};
+
+use crate::settings::Settings;
+
+/// One notification. A click on it opens `href`.
+#[derive(Clone, PartialEq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub href: PortalPath,
+}
+
+/// It ends up in the messages of panics, and must not show what the owner works on.
+impl fmt::Debug for Notice {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("Notice { .. }")
+    }
+}
+
+/// Decides what the owner hears about. It remembers what waited before, also when the server starts
+/// again, so nothing is announced twice.
+pub struct Notifier {
+    announce_first: bool,
+    before: Option<Before>,
+}
+
+/// What waited in the last status that came while the owner was signed in.
+struct Before {
+    ids: HashSet<String>,
+    total: u32,
+    /// More waited than the status listed.
+    is_cut: bool,
+}
+
+impl Notifier {
+    /// `announce_first`: the app started at sign-in, so the first status may speak. Otherwise the owner
+    /// has just opened the window and sees what waits.
+    pub fn new(announce_first: bool) -> Self {
+        Self {
+            announce_first,
+            before: None,
+        }
+    }
+
+    pub fn on_status(
+        &mut self,
+        status: &Status,
+        settings: &Settings,
+        in_front: bool,
+    ) -> Option<Notice> {
+        let may_begin = std::mem::take(&mut self.announce_first);
+        let before = self.before.take();
+        if !status.signed_in {
+            return None;
+        }
+        self.before = Some(Before {
+            ids: status.waiting.iter().map(|item| item.id.clone()).collect(),
+            total: status.waiting_total,
+            is_cut: status.waiting_total as usize > status.waiting.len(),
+        });
+        if in_front || !settings.notify_waiting {
+            return None;
+        }
+        let fresh: Vec<_> = status
+            .waiting
+            .iter()
+            .filter(|item| {
+                before
+                    .as_ref()
+                    .is_none_or(|before| !before.ids.contains(&item.id))
+            })
+            .collect();
+        let count = match &before {
+            None if may_begin => status.waiting_total,
+            None => 0,
+            Some(before) => {
+                let growth = status.waiting_total.saturating_sub(before.total);
+                // An item that wasn't listed may have waited all along. Then only the total tells.
+                if before.is_cut {
+                    growth
+                } else {
+                    growth.max(fresh.len() as u32)
+                }
+            }
+        };
+        announce(&fresh, count)
+    }
+
+    pub fn on_ended(&self, ended: &Ended, settings: &Settings, in_front: bool) -> Option<Notice> {
+        let wanted = match ended.outcome {
+            Outcome::Failed => settings.notify_failed,
+            Outcome::Finished => settings.notify_finished,
+        };
+        (wanted && !in_front).then(|| Notice {
+            title: ended.label.clone(),
+            body: body(&ended.title, &ended.place),
+            href: ended.href.clone(),
+        })
+    }
+}
+
+/// One notification for everything that's new: `count` items, of which some are listed.
+fn announce(fresh: &[&WaitingItem], count: u32) -> Option<Notice> {
+    let first = fresh.first()?;
+    match count {
+        0 => None,
+        1 if fresh.len() == 1 => Some(Notice {
+            title: first.label.clone(),
+            body: body(&first.title, &first.place),
+            href: first.href.clone(),
+        }),
+        1 => Some(Notice {
+            title: "1 thing needs you".into(),
+            body: String::new(),
+            href: first.list_href.clone(),
+        }),
+        _ => {
+            // The overview shows runs and leads to the rest.
+            let run = fresh.iter().find(|item| item.kind == ItemKind::Run);
+            Some(Notice {
+                title: format!("{count} things need you"),
+                body: format!("{} and {} more", first.title, count - 1),
+                href: run.unwrap_or(first).list_href.clone(),
+            })
+        }
+    }
+}
+
+fn body(title: &str, place: &str) -> String {
+    if place.is_empty() {
+        title.into()
+    } else {
+        format!("{title} · {place}")
+    }
+}
+
+/// Makes a text safe for Linux, where the second line of a notification takes markup.
+#[cfg(any(target_os = "linux", test))]
+fn escape_markup(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+#[cfg(windows)]
+pub use crate::notify_windows::show_notice;
+#[cfg(not(windows))]
+pub use plugin::{follow_clicks, plugin, show_notice};
+
+/// Tauri's plugin shows notifications on macOS and Linux, and reports late clicks there too.
+#[cfg(not(windows))]
+mod plugin {
+    use std::error::Error;
+
+    use serde_json::Value;
+    use tauri::{AppHandle, Runtime, plugin::Plugin};
+    use tauri_plugin_notification::NotificationExt as _;
+
+    use super::*;
+    use crate::window;
+
+    const HREF: &str = "href";
+
+    /// A plugin without the script that it puts into every page. The one for notifications asks the app
+    /// something at each page load. The portal may not call the app, so it would record a refusal as
+    /// an error each time. Without `extend_api`, no page can call the plugin either.
+    struct WithoutScript<P>(P);
+
+    impl<R: Runtime, P: Plugin<R>> Plugin<R> for WithoutScript<P> {
+        fn name(&self) -> &'static str {
+            self.0.name()
+        }
+
+        fn initialize(&mut self, app: &AppHandle<R>, config: Value) -> Result<(), Box<dyn Error>> {
+            self.0.initialize(app, config)
+        }
+    }
+
+    pub fn plugin<R: Runtime>() -> impl Plugin<R> {
+        WithoutScript(tauri_plugin_notification::init())
+    }
+
+    /// Opens what a notification is about once it's clicked. Notifications that were shown before this
+    /// report nothing.
+    pub fn follow_clicks<R: Runtime>(app: &AppHandle<R>) {
+        let handle = app.clone();
+        let _ = app.notification().on_action(move |click| {
+            let extra = click.notification().map(|notice| notice.extra());
+            let href = extra
+                .and_then(|extra| extra.get(HREF)?.as_str())
+                .and_then(|href| href.to_owned().try_into().ok());
+            window::show(&handle, href);
+        });
+    }
+
+    /// Shows a notification in the background. The server's thread calls this and must not wait.
+    pub fn show_notice<R: Runtime>(app: &AppHandle<R>, notice: &Notice) {
+        #[cfg(target_os = "linux")]
+        let body = super::escape_markup(&notice.body);
+        #[cfg(not(target_os = "linux"))]
+        let body = &notice.body;
+        let shown = app
+            .notification()
+            .builder()
+            .title(&notice.title)
+            .body(body)
+            .extra(HREF, notice.href.as_str())
+            .show();
+        match shown {
+            Ok(()) => log::info!("A notification went out."),
+            Err(error) => log::warn!("A notification couldn't be shown: {error}."),
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use tauri::test::MockRuntime;
+
+        use super::*;
+
+        #[test]
+        fn pages_get_nothing_from_the_plugin() {
+            let theirs = tauri_plugin_notification::init::<MockRuntime>();
+            assert!(theirs.initialization_script_2().is_some());
+            let ours = plugin::<MockRuntime>();
+            assert_eq!(ours.name(), "notification");
+            assert!(ours.initialization_script_2().is_none());
+        }
+    }
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+    use crate::status::tests::signed_out;
+
+    pub fn ended(id: &str, outcome: Outcome) -> Ended {
+        Ended {
+            id: id.into(),
+            kind: ItemKind::Run,
+            outcome,
+            label: "Run failed".into(),
+            title: "Fix login timeout".into(),
+            place: "acme/web-portal #214".into(),
+            href: path("/runs/3f"),
+        }
+    }
+
+    fn path(path: &str) -> PortalPath {
+        path.to_owned().try_into().unwrap()
+    }
+
+    fn on() -> Settings {
+        Settings {
+            notify_waiting: true,
+            notify_failed: true,
+            notify_finished: true,
+            ..Settings::default()
+        }
+    }
+
+    /// These items in the list, and this many in all.
+    fn waiting_of(ids: &[impl AsRef<str>], total: u32) -> Status {
+        let item = |id: &str| {
+            let is_run = id.starts_with("run:");
+            WaitingItem {
+                id: id.into(),
+                kind: if is_run { ItemKind::Run } else { ItemKind::Job },
+                decision: is_run,
+                label: "Plan approval".into(),
+                title: "Fix login timeout".into(),
+                place: "acme/web-portal #214".into(),
+                href: path(&format!("/{}", id.replace(':', "/"))),
+                list_href: path(if is_run { "/overview" } else { "/jobs" }),
+            }
+        };
+        Status {
+            signed_in: true,
+            waiting: ids.iter().map(|id| item(id.as_ref())).collect(),
+            waiting_total: total,
+            in_progress: 0,
+            local_sessions: 0,
+        }
+    }
+
+    fn waiting(ids: &[impl AsRef<str>]) -> Status {
+        waiting_of(ids, ids.len() as u32)
+    }
+
+    fn ids(numbers: std::ops::Range<u32>) -> Vec<String> {
+        numbers.map(|number| format!("job:{number}")).collect()
+    }
+
+    const NOTHING: [&str; 0] = [];
+
+    #[test]
+    fn announces_only_what_is_new() {
+        let mut notifier = Notifier::new(false);
+        assert_eq!(notifier.on_status(&waiting(&["run:a"]), &on(), false), None);
+        let both = waiting(&["run:a", "run:b"]);
+        let notice = notifier.on_status(&both, &on(), false).unwrap();
+        assert_eq!(notice.title, "Plan approval");
+        assert_eq!(notice.body, "Fix login timeout · acme/web-portal #214");
+        assert_eq!(notice.href.as_str(), "/run/b");
+        assert_eq!(notifier.on_status(&both, &on(), false), None);
+    }
+
+    #[test]
+    fn one_notice_for_everything_that_arrives_together() {
+        let mut notifier = Notifier::new(false);
+        notifier.on_status(&waiting(&NOTHING), &on(), false);
+        let overnight = waiting(&ids(0..20));
+        let notice = notifier.on_status(&overnight, &on(), false).unwrap();
+        assert_eq!(notice.title, "20 things need you");
+        assert_eq!(notice.body, "Fix login timeout and 19 more");
+        assert_eq!(notice.href.as_str(), "/jobs");
+        let mixed = waiting(&["job:x", "run:y"]);
+        let notice = notifier.on_status(&mixed, &on(), false).unwrap();
+        assert_eq!(notice.title, "2 things need you");
+        assert_eq!(notice.href.as_str(), "/overview");
+    }
+
+    #[test]
+    fn stays_quiet_in_front_and_remembers() {
+        let mut notifier = Notifier::new(false);
+        notifier.on_status(&waiting(&NOTHING), &on(), false);
+        assert_eq!(notifier.on_status(&waiting(&["run:a"]), &on(), true), None);
+        assert_eq!(notifier.on_status(&waiting(&["run:a"]), &on(), false), None);
+    }
+
+    #[test]
+    fn an_item_that_only_moved_into_the_list_is_not_new() {
+        let mut notifier = Notifier::new(false);
+        notifier.on_status(&waiting_of(&ids(0..20), 25), &on(), false);
+        let one_less = waiting_of(&ids(1..21), 24);
+        assert_eq!(notifier.on_status(&one_less, &on(), false), None);
+        // Three more came. Nobody can tell which of those in the list they are.
+        let more = waiting_of(&ids(3..23), 27);
+        let notice = notifier.on_status(&more, &on(), false).unwrap();
+        assert_eq!(notice.title, "3 things need you");
+        let one_more = waiting_of(&ids(5..25), 28);
+        let notice = notifier.on_status(&one_more, &on(), false).unwrap();
+        assert_eq!(notice.title, "1 thing needs you");
+        assert_eq!(notice.href.as_str(), "/jobs");
+    }
+
+    #[test]
+    fn counts_what_did_not_fit_into_the_list() {
+        let mut notifier = Notifier::new(false);
+        notifier.on_status(&waiting(&NOTHING), &on(), false);
+        let many = waiting_of(&ids(0..20), 30);
+        let notice = notifier.on_status(&many, &on(), false).unwrap();
+        assert_eq!(notice.title, "30 things need you");
+    }
+
+    #[test]
+    fn signing_in_again_is_quiet_but_a_start_at_sign_in_gives_one_summary() {
+        let three = waiting(&["run:a", "run:b", "run:c"]);
+        let mut again = Notifier::new(false);
+        again.on_status(&signed_out(), &on(), false);
+        assert_eq!(again.on_status(&three, &on(), false), None);
+        let mut at_sign_in = Notifier::new(true);
+        let notice = at_sign_in.on_status(&three, &on(), false).unwrap();
+        assert_eq!(notice.title, "3 things need you");
+        // The owner signs in to the portal later, and sees it there.
+        let mut signed_out_first = Notifier::new(true);
+        signed_out_first.on_status(&signed_out(), &on(), false);
+        assert_eq!(signed_out_first.on_status(&three, &on(), false), None);
+    }
+
+    #[test]
+    fn each_switch_silences_its_own_kind() {
+        let only_waiting = Settings {
+            notify_failed: false,
+            notify_finished: false,
+            ..on()
+        };
+        let notifier = Notifier::new(false);
+        for outcome in [Outcome::Failed, Outcome::Finished] {
+            let ended = ended("run:a", outcome);
+            assert_eq!(notifier.on_ended(&ended, &only_waiting, false), None);
+            assert_eq!(notifier.on_ended(&ended, &on(), true), None);
+            let notice = notifier.on_ended(&ended, &on(), false).unwrap();
+            assert_eq!(notice.title, "Run failed");
+            assert_eq!(notice.body, "Fix login timeout · acme/web-portal #214");
+            assert_eq!(notice.href.as_str(), "/runs/3f");
+        }
+        let without_waiting = Settings {
+            notify_waiting: false,
+            ..on()
+        };
+        let mut notifier = Notifier::new(true);
+        let one = waiting(&["run:a"]);
+        assert_eq!(notifier.on_status(&one, &without_waiting, false), None);
+        // Turning it on later announces only what comes then.
+        assert_eq!(notifier.on_status(&one, &on(), false), None);
+    }
+
+    #[test]
+    fn linux_text_is_not_markup() {
+        assert_eq!(escape_markup("a <b>&</b>"), "a &lt;b&gt;&amp;&lt;/b&gt;");
+    }
+
+    #[test]
+    fn a_panic_shows_nothing_of_a_notice() {
+        let notice = Notifier::new(false)
+            .on_ended(&ended("run:a", Outcome::Failed), &on(), false)
+            .unwrap();
+        assert_eq!(format!("{notice:?}"), "Notice { .. }");
+    }
+}

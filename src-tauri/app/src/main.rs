@@ -14,6 +14,9 @@ mod external;
 mod issue;
 mod logging;
 mod native;
+mod notify;
+#[cfg(windows)]
+mod notify_windows;
 mod page;
 mod proxy;
 mod reach;
@@ -29,7 +32,7 @@ use std::{
     error::Error,
     io,
     sync::{
-        Arc,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     thread,
@@ -45,6 +48,7 @@ use tauri_plugin_window_state::StateFlags;
 
 use adapter::DesktopAdapter;
 use issue::{StartupFailure, StartupIssue};
+use notify::{Notice, Notifier};
 use page::PageEvents;
 use server::{RestartPolicy, ServerEvent, ServerKeeper};
 use settings::SettingsStore;
@@ -84,7 +88,7 @@ fn finish_startup(
 
 fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
     let launched = Instant::now();
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         // Keep this first: a second copy has to end before it touches anything.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
             window::show(app, None);
@@ -113,7 +117,10 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         .setup(move |app| {
             set_up(app.handle(), launched);
             Ok(())
-        })
+        });
+    #[cfg(not(windows))]
+    let builder = builder.plugin(notify::plugin());
+    let app = builder
         .build(context())
         .map_err(|_| StartupFailure::Builder)?;
     match app.run_return(follow_app) {
@@ -129,6 +136,8 @@ fn context<R: Runtime>() -> Context<R> {
 }
 
 fn set_up(app: &AppHandle, launched: Instant) {
+    #[cfg(not(windows))]
+    notify::follow_clicks(app);
     match start(app) {
         Ok(opened) => log::info!(
             "The window opened {:.1?} after the app started.",
@@ -196,7 +205,7 @@ fn start_server<R: Runtime>(app: &AppHandle<R>) -> Result<(), StartupIssue> {
         Ok(ServerKeeper::spawn(
             server::packaged_server(stage, data, client_id),
             RestartPolicy::default(),
-            follow_server(app.clone()),
+            follow_server(app.clone(), notify::show_notice),
         )?)
     };
     let server = spawn().map_err(|error| StartupIssue::from_error(error.as_ref()))?;
@@ -237,7 +246,26 @@ fn set_phase<R: Runtime>(app: &AppHandle<R>, phase: Phase) {
 /// Connects the portal to whichever server runs, and takes what the server says. This is called on the
 /// server's thread, so nothing here may wait for the owner or the window, or for a lock that the
 /// window's thread can hold for long.
-fn follow_server<R: Runtime>(app: AppHandle<R>) -> impl Fn(ServerEvent) + Send + 'static {
+///
+/// The tests bring their own `show_notice`, so that nothing shows up on this desktop.
+fn follow_server<R: Runtime>(
+    app: AppHandle<R>,
+    show_notice: impl Fn(&AppHandle<R>, &Notice) + Send + 'static,
+) -> impl Fn(ServerEvent) + Send + 'static {
+    let notifier = Mutex::new(Notifier::new(false));
+    let notify = move |app: &AppHandle<R>, message: &PipeMessage| {
+        let settings = app.try_state::<Arc<SettingsStore>>();
+        let settings = settings.map(|settings| settings.get()).unwrap_or_default();
+        let in_front = app.state::<Arc<PageEvents>>().is_in_front();
+        let mut notifier = notifier.lock().unwrap_or_else(PoisonError::into_inner);
+        let notice = match message {
+            PipeMessage::Status(status) => notifier.on_status(status, &settings, in_front),
+            PipeMessage::Ended(ended) => notifier.on_ended(ended, &settings, in_front),
+        };
+        if let Some(notice) = notice {
+            show_notice(app, &notice);
+        }
+    };
     move |event| {
         let adapter = app.state::<Arc<DesktopAdapter>>();
         match event {
@@ -250,11 +278,12 @@ fn follow_server<R: Runtime>(app: AppHandle<R>) -> impl Fn(ServerEvent) + Send +
                 let app = app.clone();
                 thread::spawn(move || enter_portal(&app));
             }
-            ServerEvent::Message(PipeMessage::Status(status)) => {
-                tray::tell(&app, |board| board.set_status(status));
+            ServerEvent::Message(message) => {
+                notify(&app, &message);
+                if let PipeMessage::Status(status) = message {
+                    tray::tell(&app, |board| board.set_status(status));
+                }
             }
-            // Nothing in the app shows yet what has just ended.
-            ServerEvent::Message(PipeMessage::Ended(_)) => {}
             ServerEvent::Restarting => {
                 adapter.detach();
                 set_phase(&app, Phase::Restarting);
@@ -287,16 +316,24 @@ fn enter_portal<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Follows the app to its end, and stops what it started.
-fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
-    if let RunEvent::WindowEvent {
-        event: WindowEvent::Focused(true),
-        ..
-    } = event
-        && let Some(window) = app.get_webview_window(window::MAIN)
-    {
+/// Remembers whether the owner is looking at the window.
+fn follow_focus<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
+    let in_front = match event {
+        WindowEvent::Focused(focused) => *focused,
+        WindowEvent::Destroyed => false,
+        _ => return,
+    };
+    app.state::<Arc<PageEvents>>().set_in_front(in_front);
+    if in_front && let Some(window) = app.get_webview_window(window::MAIN) {
         // Windows makes a new taskbar button shortly after a hidden window shows.
         tray::mark(&window, &app.state::<Arc<StatusBoard>>().view());
+    }
+}
+
+/// Follows the app to its end, and stops what it started.
+fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
+    if let RunEvent::WindowEvent { event, .. } = &event {
+        follow_focus(app, event);
     }
     let adapter = app.state::<Arc<DesktopAdapter>>();
     let ends = match event {

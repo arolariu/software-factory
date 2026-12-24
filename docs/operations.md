@@ -94,6 +94,10 @@ window's title show the same number. GNOME shows tray icons only with its
 [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
 The app works without one too.
 
+A notification tells you when something new needs you, or when a run or job fails. A click
+on it opens the item. Nothing comes while you're looking at the app's window. If several
+things need you at once, you get one notification.
+
 If the server stops by itself, the app starts it again after 1, 5 and then 15
 seconds. The page stays open and says that the factory is restarting. The fourth
 time within five minutes, the app asks whether to try again, show the logs or quit.

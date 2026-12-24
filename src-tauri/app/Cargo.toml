@@ -38,6 +38,12 @@ gtk.workspace = true
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd.workspace = true
 
+[target.'cfg(not(windows))'.dependencies]
+tauri-plugin-notification.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
 [dev-dependencies]
 tauri = { workspace = true, features = ["test"] }
 
