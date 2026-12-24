@@ -33,7 +33,7 @@ The current version is **v59**. The oldest version that can be upgraded is v56.
 | Order | An explicit column. Never SQLite's `rowid`: `VACUUM` may renumber it. |
 | References | A foreign key within the slice. If rows of the parent can be deleted, an index on the child's column. |
 | Inserts | Always name the columns. |
-| JSON | Only for whole documents, with a `json_valid` check and a reason [below](#json-columns). |
+| JSON | Only for whole documents, in a column that ends in `_json`, with a `json_valid` check and a reason [below](#json-columns). Lists get a table with an `ordinal` that starts at 1. |
 
 Tests enforce [types, JSON checks and repeated indexes](../../src/server/core/persistence/schema-rules.test.ts).
 [Another one](../../src/server/core/composition/statements.test.ts) checks every statement the server prepares. It

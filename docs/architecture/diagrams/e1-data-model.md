@@ -23,6 +23,8 @@ erDiagram
   artifact_branches ||--o{ artifact_ownership_holds : has
   repo_connections ||--o{ attachment_batches : scopes
   repo_connections ||--o{ issue_brainstorms : scopes
+  issue_brainstorms ||--o{ issue_brainstorm_peers : seats
+  issue_brainstorms ||--o{ issue_brainstorm_missing_context : lacks
   issue_brainstorms ||--o{ issue_brainstorm_posts : orders
   issue_brainstorms ||--o{ issue_brainstorm_rounds : checkpoints
   issue_brainstorm_rounds ||--o{ issue_brainstorm_steps : tracks
