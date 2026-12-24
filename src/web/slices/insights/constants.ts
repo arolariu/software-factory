@@ -76,4 +76,3 @@ export const RUNTIME_COLORS: Readonly<Record<string, string>> = {
 
 /** Cycling chart color palette for attributed models. */
 export const MODEL_COLOR_PALETTE = ['#413a9d', '#2f5fa7', '#5a6a8a', '#2f7d4a', '#7c74d6'] as const;
-

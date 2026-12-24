@@ -368,7 +368,7 @@
       {/if}
     {:else}
       <p class="desc">Not verified in this portal. GitHub sign-in does not verify Copilot access or a Copilot plan.</p>
-      <a href="https://github.com/arolariu/software-factory#check-copilot-access">Read about the operator access check</a>
+      <a href="https://github.com/arolariu/software-factory/blob/main/docs/live-proofs.md#check-copilot-access">Read about the operator access check</a>
     {/if}
   </div>
 </div>

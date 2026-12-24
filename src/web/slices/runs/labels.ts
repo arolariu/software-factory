@@ -26,7 +26,7 @@ const REASONS = new Map(
     COPILOT_ASSIGNMENT_UNVERIFIED: 'GitHub could not verify whether Copilot can be assigned. Reload options to try again.',
     ACCESS_UNVERIFIED: 'Repository access could not be verified. Check access before starting a run.',
     AUTH_REQUIRED: 'Sign in again in Settings before starting a run.',
-    COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
+    COPILOT_ACCOUNT_REQUIRED: 'Link a Copilot account in Settings and use it as default.',
     COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
     GRANT_REAUTH_REQUIRED: 'Reconnect your GitHub or Copilot authorization in Settings to continue.',
     REAUTH_REQUIRED: 'Reconnect your GitHub or Copilot authorization in Settings to continue.',
