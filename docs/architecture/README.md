@@ -723,7 +723,8 @@ links open in the browser, and files are refused.
 
 **From the portal to the app, through the server.**
 
-1. The page can't call the app, so it asks the server, under `/api/desktop/`.
+1. The page can't call the app, so [`desktop.ts`](../../src/web/shell/desktop.ts) asks the
+   server, under `/api/desktop/`.
    [`desktop-routes.ts`](../../src/server/slices/settings/desktop-routes.ts) checks who's
    asking and what for, like every other route. The page names a run by its ID, and the
    server looks up the folder. A hosted factory doesn't have these routes.

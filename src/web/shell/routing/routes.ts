@@ -57,11 +57,11 @@ const page = (id: PageId, rail: RailId | null, scoped = false, runId: string | n
 const settings = page('settings', 'settings');
 
 /** Tab identifiers inside the Settings page. */
-export type SettingsTab = 'connections' | 'agentic' | 'runtimes';
+export type SettingsTab = 'connections' | 'agentic' | 'runtimes' | 'desktop';
 
 const settingsLinks = new Map<string, SettingsTab | 'shortcuts'>([
   ['connections', 'connections'], ['agentic', 'agentic'], ['crew', 'agentic'],
-  ['runtimes', 'runtimes'], ['compute', 'runtimes'], ['team-runs', 'runtimes'],
+  ['runtimes', 'runtimes'], ['compute', 'runtimes'], ['team-runs', 'runtimes'], ['desktop', 'desktop'],
   ['preferences', 'shortcuts'], ['keyboard-shortcuts', 'shortcuts'],
 ]);
 

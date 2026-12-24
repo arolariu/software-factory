@@ -1,6 +1,6 @@
 /** Identifier for 24×24 stroke icons rendered across shell navigation and controls. */
 export type IconName =
-  | 'overview' | 'runs' | 'issues' | 'brainstorming' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'host' | 'settings'
+  | 'overview' | 'runs' | 'issues' | 'brainstorming' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'host' | 'desktop' | 'settings'
   | 'search' | 'menu' | 'chevron' | 'check' | 'plus' | 'external' | 'refresh' | 'stop' | 'keyboard'
   | 'copy' | 'collapse' | 'expand' | 'alert';
 
@@ -19,6 +19,7 @@ export const icons: Record<IconName, string> = {
   skills: 'M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11',
   'mcp-servers': 'M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01',
   host: 'M4 5h16v11H4zM8 20h8M12 16v4M8 9l3 2.5L8 14M13 14h3',
+  desktop: 'M4 5h16v14H4zM4 9h16M7 7h.01M10 7h.01',
   settings: 'M4 7h16M4 17h16M9 4v6m6 4v6',
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zm9 16-4-4',
   menu: 'M4 6h16M4 12h16M4 18h16',

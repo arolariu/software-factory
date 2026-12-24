@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import samples from '../../shared/core/desktop.samples.test.json';
-import { createDesktop, readDesktopEvent } from './desktop.js';
+import { createDesktop, readDesktopEvent, readDesktopSettings, revealInFiles, saveDesktopSettings } from './desktop.js';
 import { fakeDesktop } from './desktop.test-helper.js';
 import { logUiEvent } from './telemetry/logger.js';
 
@@ -9,6 +9,7 @@ vi.mock('./telemetry/logger.js', { spy: true });
 const message = (type: string, data: object) => ({ v: 1, type, data });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   delete window.__factoryDesktop;
   vi.mocked(logUiEvent).mockClear();
 });
@@ -131,4 +132,49 @@ it('opens only addresses that stay on the portal', () => {
     '/runs/3f\r\n', '/\u007f', '/\u0085']) {
     expect(reads(href), JSON.stringify(href)).toBe(false);
   }
+});
+
+/** Lets the app answer with this message, and returns what the portal sent. */
+function answerWith(reply: unknown) {
+  const sent: [url: string, method: string | undefined, body: unknown][] = [];
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    sent.push([url, init?.method, init?.body && JSON.parse(String(init.body))]);
+    return Response.json(reply);
+  }));
+  return sent;
+}
+const { signal } = new AbortController();
+const settings = samples.reply.current.find(({ type }) => type === 'settings')!;
+
+it('reads the settings that the app answers with, and leaves out what it does not know', async () => {
+  answerWith(settings);
+  expect(await readDesktopSettings(signal)).toEqual(settings.data);
+  const later = samples.reply.later.find(({ message: { type } }) => type === 'settings')!.message;
+  answerWith(later);
+  expect(await readDesktopSettings(signal)).toEqual({ ...settings.data, version: '0.2.0' });
+});
+
+it.each([
+  ...samples.reply.refused,
+  { v: 1, type: 'done', data: {} },
+  message('settings', { ...settings.data, keepAwake: 'yes' }),
+  message('settings', { ...settings.data, dataFolder: undefined }),
+  'not a message',
+])('refuses %j as settings', async (reply) => {
+  answerWith(reply);
+  await expect(readDesktopSettings(signal)).rejects.toThrow('Unreadable');
+});
+
+it('sends a change and gets all the settings back', async () => {
+  const sent = answerWith(settings);
+  expect(await saveDesktopSettings({ keepAwake: false }, signal)).toEqual(settings.data);
+  expect(sent).toEqual([['/api/desktop/settings', 'PUT', { keepAwake: false }]]);
+});
+
+it('names a run, never a folder', async () => {
+  const sent = answerWith({ v: 1, type: 'done', data: {} });
+  await revealInFiles({ target: 'workspace', runId: 'r1' }, signal);
+  expect(sent).toEqual([['/api/desktop/reveal', 'POST', { target: 'workspace', runId: 'r1' }]]);
 });

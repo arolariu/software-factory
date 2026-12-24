@@ -2596,6 +2596,15 @@ function slowRouter(loaded: Promise<void>) {
   return router;
 }
 
+it.each([true, false])('leads to the settings of the app only in the app: %s', async (inApp) => {
+  if (inApp) fakeDesktop('windows');
+  show('/overview', undefined, (url) => url === '/api/me'
+    ? Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] }) : connected()(url));
+  await page.getByRole('button', { name: 'Account: Owner' }).click();
+  await expect.element(page.getByRole('link', { name: 'Agentic Runs', exact: true })).toBeVisible();
+  expect(page.getByRole('link', { name: 'Desktop', exact: true }).query()?.getAttribute('href') ?? null).toBe(inApp ? '/settings#desktop' : null);
+});
+
 it('opens what the app asked for before the start, although the shell records the scope meanwhile', async () => {
   const loaded = Promise.withResolvers<void>();
   fakeDesktop('linux', openInApp('/settings'));

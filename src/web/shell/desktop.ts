@@ -1,10 +1,12 @@
-import type { DesktopPageEvent } from '../../shared/core/desktop.js';
+import type { DesktopPageEvent, DesktopSettings, DesktopSettingsView } from '../../shared/core/desktop.js';
+import type { RevealDesktop } from '../../shared/slices/settings/schemas.js';
+import { readPortal, sendStore } from './http/client.js';
 import { logUiEvent } from './telemetry/logger.js';
 
 // Only types come from the contract. Its values would bring TypeBox into the portal, and its schemas are for senders:
 // they refuse a field that a later app may add.
 type EventData<T extends DesktopPageEvent['type']> = Extract<DesktopPageEvent, { type: T }>['data'];
-type DesktopPlatform = EventData<'host'>['platform'];
+export type DesktopPlatform = EventData<'host'>['platform'];
 type CommandName = EventData<'command'>['name'];
 
 interface DesktopHandlers {
@@ -36,9 +38,15 @@ declare global {
 }
 
 const version: DesktopPageEvent['v'] = 1;
-// The compiler compares these two with the contract.
+// The compiler compares these three with the contract.
 const platforms: Readonly<Record<DesktopPlatform, true>> = { windows: true, macos: true, linux: true };
 const commands: Readonly<Record<CommandName, true>> = { back: true, forward: true, reload: true, find: true };
+const settings: Readonly<Record<keyof DesktopSettings, true>> = {
+  notifyWaiting: true, notifyFailed: true, notifyFinished: true, startAtLogin: true, keepAwake: true,
+};
+
+/** What each system calls its file manager. */
+export const fileManager: Readonly<Record<DesktopPlatform, string>> = { windows: 'Explorer', macos: 'Finder', linux: 'Files' };
 
 // One leading slash, because `//host` and `/\host` leave the portal. No control characters, because `new URL` drops
 // tabs and line breaks, which turns `/<tab>/host` into `//host`.
@@ -118,4 +126,34 @@ export function createDesktop(target: Window = window): Desktop {
       return () => { app.drafts = null; };
     },
   };
+}
+
+const settingsPath = '/api/desktop/settings';
+
+/** Reads the app's answer. Like an event, it can have fields that the portal doesn't know. */
+function readSettingsReply(value: unknown): DesktopSettingsView {
+  const { v, type, data } = isObject(value) ? value : {};
+  if (v === version && type === 'settings' && isObject(data)) {
+    const { version: appVersion, dataFolder } = data;
+    const names = Object.keys(settings) as (keyof DesktopSettings)[];
+    if (names.every((name) => typeof data[name] === 'boolean') && typeof appVersion === 'string' && typeof dataFolder === 'string') {
+      const choices = Object.fromEntries(names.map((name) => [name, data[name]])) as DesktopSettings;
+      return { ...choices, version: appVersion, dataFolder };
+    }
+  }
+  throw new Error('Unreadable answer from the desktop app');
+}
+
+/** Reads the app's own settings. This and the next two go through the server, because the page can't call the app. */
+export async function readDesktopSettings(signal: AbortSignal): Promise<DesktopSettingsView> {
+  return readSettingsReply(await readPortal<unknown>(settingsPath, signal));
+}
+
+export async function saveDesktopSettings(change: Partial<DesktopSettings>, signal: AbortSignal): Promise<DesktopSettingsView> {
+  return readSettingsReply(await sendStore<unknown>(settingsPath, 'PUT', change, signal));
+}
+
+/** Shows a folder or a saved file in the system's file manager. */
+export async function revealInFiles(target: RevealDesktop, signal: AbortSignal): Promise<void> {
+  await sendStore('/api/desktop/reveal', 'POST', target, signal);
 }

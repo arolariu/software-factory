@@ -135,7 +135,8 @@
   const completed = $derived(confirmed.length + unconfirmed.length);
   let freshness = $state<FreshnessState | null>(null);
   const commands = $derived(buildCommands({ hrefs, connections, scope, mode: shortcuts.mode, activeRuns: pulse.activeRuns,
-    nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed }));
+    nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed,
+    desktop: desktop.platform !== null }));
   const toggleRail = () => preferences.setRailCollapsed(!preferences.railCollapsed);
   const summary = $derived.by(() => {
     if (connections === null) return null;
@@ -666,7 +667,7 @@
         <ShellActivity summary={runsSummary} unchecked={pulse.unchecked} insights={hrefs.insights}
           creditsLabel={`${formatCreditsCompact(runsSummary.credits)} AI credits`} onAttention={openNeedsYou} />
       {/if}
-      <AccountMenu {me} {copilot} {deviceLabel} onSignOut={signOut} />
+      <AccountMenu {me} {copilot} {deviceLabel} desktop={desktop.platform !== null} onSignOut={signOut} />
     {/snippet}
   </TopBar>
   {#if guide}

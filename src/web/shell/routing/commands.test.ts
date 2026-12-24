@@ -58,6 +58,12 @@ it('navigates to the next decision and settings without running any writes', () 
   expect(matchCommands(commands, 'brainstorm')[0]?.action).toEqual({ kind: 'navigate', href: '/issues/brainstorming' });
 });
 
+it('leads to the settings of the desktop app only in that app', () => {
+  const build = (desktop: boolean) => buildCommands({ hrefs, connections: [], scope: null, activeRuns: [], desktop });
+  expect(build(true).find(({ id }) => id === 'desktop')).toMatchObject({ group: 'Settings sections', action: { kind: 'navigate', href: '/settings#desktop' } });
+  expect(build(false).some(({ id }) => id === 'desktop')).toBe(false);
+});
+
 it('distinguishes work in progress from owner actions and respects disabled key hints', () => {
   const active = { runId: 'abc', workItemKey: '5', repoId: 'ra', repoName: 'catalog', title: 'Compile', state: 'working' as const,
     decisionLabel: null, href: '/runs/abc' };

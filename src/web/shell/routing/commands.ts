@@ -34,7 +34,7 @@ const pageKeywords: Partial<Record<RailId, string>> = {
 };
 
 /** Builds the ordered list of page, repository-scope, and action commands for the command palette. */
-export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecision, railCollapsed, mode = 'on' }: {
+export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecision, railCollapsed, mode = 'on', desktop = false }: {
   hrefs: Record<RailId, string>;
   connections: readonly ConnectionItemDto[] | null;
   scope: string | null;
@@ -42,6 +42,8 @@ export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecis
   nextDecision?: PulseRunItem | undefined;
   railCollapsed?: boolean | undefined;
   mode?: ShortcutMode;
+  /** Whether the portal is in the desktop app. */
+  desktop?: boolean;
 }): Command[] {
   const keycaps = new Map(Object.entries(goTargets).map(([code, id]) =>
     [id, `${singleKeyLabel('G', mode)} ${singleKeyLabel(code.slice(3), mode)}`]));
@@ -119,6 +121,7 @@ export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecis
     add('connections', 'Connections', '/settings#connections', 'Settings sections');
     add('agentic', 'Agentic Runs', '/settings#agentic', 'Settings sections');
     add('runtimes', 'Managed Runtimes', '/settings#runtimes', 'Settings sections');
+    if (desktop) add('desktop', 'Desktop', '/settings#desktop', 'Settings sections');
   }
   return [...pages, ...repositories, ...runs, ...actions];
 }

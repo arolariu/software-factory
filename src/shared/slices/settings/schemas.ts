@@ -120,6 +120,8 @@ export const RevealDesktop = Type.Union([
   strictObject({ target: Type.Literal('saved'), id: Type.String({ minLength: 1, maxLength: 64 }) }),
   strictObject({ target: Type.Enum(['data', 'logs']) }),
 ]);
+/** Static wire DTO for `POST /api/desktop/reveal`. */
+export type RevealDesktop = Static<typeof RevealDesktop>;
 
 export const SettingsSchemas = {
   setupStatus: SetupStatus,

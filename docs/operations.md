@@ -105,6 +105,13 @@ A notification tells you when something new needs you, or when a run or job fail
 on it opens the item. Nothing comes while you're looking at the app's window. If several
 things need you at once, you get one notification.
 
+**Settings** has a **Desktop** tab in the app. There you choose which notifications come. The
+one for a run or job that finishes is off at first. You can also let the app start when you
+sign in to your computer. It then waits in the tray without opening its window. While a
+session runs on this computer, the app keeps it awake, unless you turn that off. The screen
+can still turn off, and closing the lid still sends it to sleep. The tab shows the app's
+version too, and opens the data folder and the logs.
+
 If the server stops by itself, the app starts it again after 1, 5 and then 15
 seconds. The page stays open and says that the factory is restarting. The fourth
 time within five minutes, the app asks whether to try again, show the logs or quit.
