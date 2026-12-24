@@ -145,6 +145,8 @@ The comment on `scanTypeViolations` lists the remaining gaps in how it reads tes
 
 Start with the smallest check that exercises the change. Put behavior tests
 beside the module in `<module>.test.ts`; use `*.e2e.test.ts` for browser flows.
+Those import `test` from [their helper](src/web/shell/e2e.test-helper.ts), which fails
+if the [page policy](src/server/core/http/security-headers.ts) blocks something on a page.
 
 | Change | Command or guide |
 |---|---|
