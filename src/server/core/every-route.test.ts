@@ -88,7 +88,7 @@ it('lets strangers call only the public routes', async () => {
 });
 
 it('asks for a token before every change', async () => {
-  const changes = [...routesAt(app, 'session'), ...routesAt(app, 'owner')].filter(({ method }) => method !== 'GET');
+  const changes = [...routesAt(app, 'session'), ...routesAt(app, 'owner')].filter(({ method }) => !['GET', 'HEAD'].includes(method));
   expect(changes.length).toBeGreaterThan(60);
   for (const { method, url } of changes) {
     const reply = await call(app, method, url, { origin, cookie: 'factory_session=well-formed' });
