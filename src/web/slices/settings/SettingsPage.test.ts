@@ -1486,7 +1486,7 @@ it('displays artifact branch status and contextual initialize/recheck/acknowledg
     id: string,
     name: string,
     artifactBranch: NonNullable<ConnectionItem['artifactBranch']> | null,
-    provider: ConnectionItem['provider'] = 'github',
+    provider: Exclude<ConnectionItem['provider'], 'local_git'> = 'github',
   ): ConnectionItem => ({
     id,
     repoId: `repo-${id}`,

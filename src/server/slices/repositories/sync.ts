@@ -584,7 +584,7 @@ export function createRepositoryService({
         }
         outcomes.push(SESSIONS_UNAVAILABLE_SOURCE);
         if (completed > 0) access.recordVerification(active.id, requester, active.generation);
-        const state =
+        const state: Job['state'] =
           completed === REPOSITORY_SYNC_CATALOG.length
             ? 'completed'
             : completed > 0

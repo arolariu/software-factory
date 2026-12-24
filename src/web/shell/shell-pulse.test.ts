@@ -13,8 +13,8 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 it('counts actionable runs once per repository and separates decisions from actions', ({ onTestFinished }) => {
   const pulse = createShellPulse((state) => state === 'completed');
   onTestFinished(() => pulse.dispose());
-  const run = { runId: 'a', repoId: 'r1', repoName: 'org/web', title: 'A', workItemKey: '1', state: 'working', pendingItems: [] };
-  const decision = { id: 'p', kind: 'decision', label: 'Approve plan', since: '2026-12-17' };
+  const run = { runId: 'a', repoId: 'r1', repoName: 'org/web', title: 'A', workItemKey: '1', state: 'working' as const, pendingItems: [] };
+  const decision = { id: 'p', kind: 'decision' as const, label: 'Approve plan', since: '2026-12-17' };
   pulse.recordPulse(pulseFixture({ runs: [
     run, { ...run, runId: 'b', pendingItems: [{ ...decision, kind: 'action' }] },
     { ...run, runId: 'c', repoId: 'r2', pendingItems: [decision] },
@@ -44,8 +44,8 @@ it('compares the last trusted departure to the latest hidden poll without inferr
     document.dispatchEvent(new Event('visibilitychange'));
   };
   const run = (runId: string, stage: 'plan' | 'build' | 'review', ids: string[] = []) => ({
-    runId, stage, repoId: 'r', connectionId: 'c', repoName: 'org/app', workItemKey: '2', title: 'Example', state: 'working',
-    pendingItems: ids.map((id) => ({ id, label: 'Review', kind: 'decision', since: '2026-12-17' })),
+    runId, stage, repoId: 'r', connectionId: 'c', repoName: 'org/app', workItemKey: '2', title: 'Example', state: 'working' as const,
+    pendingItems: ids.map((id) => ({ id, label: 'Review', kind: 'decision' as const, since: '2026-12-17' })),
   });
   const data = { runs: [run('moved', 'review'), run('waiting', 'review', ['old', 'new']), run('new', 'plan', ['wrong'])] };
   try {
@@ -96,7 +96,7 @@ it('summarizes only checked overlapping runs and expires the summary on the next
   const banners = mount(ShellBanners, { target: root, props: { pulse, refresh: vi.fn(), reload: vi.fn() } });
   const repo = { id: 'r1', connectionId: 'c1', name: 'app', provider: 'github' as const };
   const other = { ...repo, id: 'r2', connectionId: 'c2' };
-  const run = { runId: 'changing', repoName: 'app', workItemKey: '20', title: 'Review', state: 'working', pendingItems: [] };
+  const run = { runId: 'changing', repoName: 'app', workItemKey: '20', title: 'Review', state: 'working' as const, pendingItems: [] };
   const data = { repositories: [repo, other], runs: [
     { ...run, repoId: 'r1', connectionId: 'c1', stage: 'plan' as const },
     { ...run, runId: 'replacement', repoId: 'r2', connectionId: 'c2', stage: 'plan' as const },
@@ -127,7 +127,7 @@ it('reports checked zeroes and excludes withheld or reconnected repositories fro
   const outside = { ...repo, id: 'r2', connectionId: 'c2', name: 'org/returns' };
   const run = {
     runId: 'other', repoId: 'r2', connectionId: 'c2', repoName: outside.name, workItemKey: '7', title: 'Check returns',
-    state: 'working', pendingItems: [{ kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' }],
+    state: 'working' as const, pendingItems: [{ kind: 'action' as const, id: 'retry', label: 'Retry', since: '2026-12-01' }],
   };
   try {
     pulse.recordPulse(pulseFixture({ repositories: [repo, outside], runs: [run] }));
@@ -464,7 +464,7 @@ it('discards stale summary reads and orders same-priority decisions oldest first
   const stale = Promise.withResolvers<Response>();
   const session = new AbortController();
   const record = (id: string, since: string) => ({
-    runId: id, state: 'working', repoId: 'repo', pendingItems: [{ id: 'plan', kind: 'decision', label: 'Review', since }],
+    runId: id, state: 'working' as const, repoId: 'repo', pendingItems: [{ id: 'plan', kind: 'decision' as const, label: 'Review', since }],
   });
   const fetch = vi.fn(async () => Response.json(pulseFixture({ runs: [record('new', '2026-12-02'), record('old', '2026-12-01')] })));
   vi.stubGlobal('fetch', fetch);

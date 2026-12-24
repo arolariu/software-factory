@@ -642,7 +642,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         ...remote.snapshot.activity,
         {
           pieceId: null,
-          kind: 'note',
+          kind: 'note' as const,
           label: clipUtf16(
             `Taken over by ${deviceName} (epoch ${nextEpoch})`,
             MAX_TAKEOVER_ACTIVITY_LABEL_CHARS,

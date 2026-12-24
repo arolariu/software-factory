@@ -210,7 +210,7 @@ it('returns PIECE_BUSY while the implementer is active', () => {
   const runId = working(store);
   store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
   const implementer = store.addSession(session(runId, 'p1', 'implementer'));
-  const retry = { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' };
+  const retry = { requestId: 'action-1', action: 'retry_piece', pieceId: 'p1' } as const;
   expect(() => commands.act(alice, runId, retry)).toThrow('PIECE_BUSY');
   store.updateSession(implementer.id, { active: false });
   commands.act(alice, runId, retry);
@@ -218,7 +218,7 @@ it('returns PIECE_BUSY while the implementer is active', () => {
 
   store.updatePiece(runId, 'p1', { state: 'in_review', blocker: 'reviewer_failed', prNumber: 61, headSha: 'abc123' });
   const reviewer = store.addSession(session(runId, 'p1', 'reviewer'));
-  const review = { requestId: 'action-2', action: 'retry_review', pieceId: 'p1' };
+  const review = { requestId: 'action-2', action: 'retry_review', pieceId: 'p1' } as const;
   expect(() => commands.act(alice, runId, review)).toThrow('PIECE_BUSY');
   store.updateSession(reviewer.id, { active: false });
   commands.act(alice, runId, review);
@@ -427,7 +427,7 @@ it('retries planning from scratch', () => {
   });
   store.transition(runId, ['planning'], 'planning', { planCorrectionUsed: true });
   store.block(runId, 'needs_attention', 'PLAN_INVALID', 'The plan had no pieces.');
-  const retry = { requestId: 'action-1', action: 'retry_planning' };
+  const retry = { requestId: 'action-1', action: 'retry_planning' } as const;
   commands.act(alice, runId, retry);
   expect(store.run(runId)).toMatchObject({
     state: 'planning', attentionCode: null, attentionNote: null, planCorrectionUsed: false, resumeState: null,
@@ -1356,7 +1356,7 @@ it('refuses an action that is not available with ACTION_UNAVAILABLE', () => {
     { requestId: 'action-2', action: 'retry_review', pieceId: 'p1' },
     { requestId: 'action-3', action: 'retry_piece', pieceId: 'p9' },
     { requestId: 'action-4', action: 'retry_planning' },
-  ]) {
+  ] as const) {
     expect(() => commands.act(alice, runId, input)).toThrow('ACTION_UNAVAILABLE');
   }
   store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });

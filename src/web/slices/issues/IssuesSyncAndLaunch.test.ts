@@ -5,6 +5,7 @@ import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
 import AppShell from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
@@ -1338,7 +1339,7 @@ it('requires a new runtime choice after reopening an issue whose Reload options 
 });
 
 it.each(['connection store', 'shell access'])('ignores the receipt of a dispatched start after its %s retires', async (retired) => {
-  const session = reactiveComposerState({ access: 'checked' });
+  const session = reactiveComposerState<Pick<ConnectionItemDto, 'access'>>({ access: 'checked' });
   const drafts = createDrafts();
   const row = { ...sampleIssue, run: null, launch: { available: true } };
   const accepted = Response.json({ runId: 'retired-run', state: 'planning' }, { status: 202 });
@@ -1359,7 +1360,7 @@ it.each(['connection store', 'shell access'])('ignores the receipt of a dispatch
   instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({
     drafts, refreshSummary,
     get connections() {
-      return [{ ...connections[0]!, provider: 'github', state: 'connected', access: session.access } as const];
+      return [{ ...connections[0]!, access: session.access }];
     },
   }) });
   await page.getByRole('button', { name: row.title }).click();

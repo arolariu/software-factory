@@ -49,7 +49,7 @@ it('builds pages, repositories, and actions in order, marking the current scope 
 });
 
 it('navigates to the next decision and settings without running any writes', () => {
-  const run = { runId: 'run1', repoId: 'ra', repoName: 'catalog', title: 'Sync data', state: 'working',
+  const run = { runId: 'run1', repoId: 'ra', repoName: 'catalog', title: 'Sync data', state: 'working' as const,
     workItemKey: '24', decisionLabel: 'Review', href: '/runs/run1#pending-1' };
   const commands = buildCommands({ hrefs, connections: [catalog], scope: null, activeRuns: [run], nextDecision: run });
   expect(matchCommands(commands, '#24')[0]?.group).toBe('Needs You');
@@ -59,7 +59,7 @@ it('navigates to the next decision and settings without running any writes', () 
 });
 
 it('distinguishes work in progress from owner actions and respects disabled key hints', () => {
-  const active = { runId: 'abc', workItemKey: '5', repoId: 'ra', repoName: 'catalog', title: 'Compile', state: 'working',
+  const active = { runId: 'abc', workItemKey: '5', repoId: 'ra', repoName: 'catalog', title: 'Compile', state: 'working' as const,
     decisionLabel: null, href: '/runs/abc' };
   const commands = buildCommands({ hrefs, connections: [catalog], scope: 'ra', railCollapsed: true, mode: 'off',
     activeRuns: [active, { ...active, runId: 'def', title: 'Reconnect', since: '2026-12-01', href: '/runs/def' }] });

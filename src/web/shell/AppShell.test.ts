@@ -1,7 +1,7 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { AccessCheckRequestDto } from '../../shared/slices/repositories/schemas.js';
+import type { AccessCheckRequestDto, ConnectionItemDto } from '../../shared/slices/repositories/schemas.js';
 import AppShell from '../routes/Portal.test-helper.svelte';
 import { pulseFixture } from './shell-pulse.test-helper.js';
 import { accessProblem, PortalReadError, problemCode, problemFields, readCopilotCatalog } from './http/client.js';
@@ -339,11 +339,11 @@ it('cancels its request on removal without surfacing a metadata transport failur
   expect(signal?.aborted).toBe(true);
 });
 
-const catalog = {
+const catalog: ConnectionItemDto = {
   id: 'a', repoId: 'ra', name: 'catalog-api', provider: 'github', host: 'github.com',
   repositoryUrl: 'https://github.com/contoso/catalog-api', accountLabel: 'me', state: 'connected', access: 'checked',
 };
-const portal = { ...catalog, id: 'b:1', repoId: 'rb', name: 'web-portal', repositoryUrl: 'https://github.com/contoso/web-portal' };
+const portal: ConnectionItemDto = { ...catalog, id: 'b:1', repoId: 'rb', name: 'web-portal', repositoryUrl: 'https://github.com/contoso/web-portal' };
 const unknownRepository = "That link's repository isn't one of your connections, so all repositories are shown.";
 
 // Signed in with these connections, each with an empty repository list; the reports stay signed out.
@@ -404,8 +404,8 @@ it.each(['issues', 'pull-requests'])('keeps focus with the owner on a slow %s re
   let items = [catalog, portal];
   const repositories = items.map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
   const runs = Array.from({ length: 13 }, (_, i) => ({
-    runId: `waiting-${i + 1}`, repoId: portal.repoId, connectionId: portal.id, repoName: portal.name, state: 'awaiting_approval',
-    workItemKey: String(i + 1), title: 'Check returns', pendingItems: [{ kind: 'decision', id: 'plan', label: 'Review plan', since: builtAt }],
+    runId: `waiting-${i + 1}`, repoId: portal.repoId, connectionId: portal.id, repoName: portal.name, state: 'awaiting_approval' as const,
+    workItemKey: String(i + 1), title: 'Check returns', pendingItems: [{ kind: 'decision' as const, id: 'plan', label: 'Review plan', since: builtAt }],
   }));
   const path = `/${queue}?repo=ra`;
   show(path, undefined, (url) => {
@@ -986,7 +986,7 @@ it.each(['background', 'manual'])('keeps a newer batch check when an older %s sn
   await batch.click();
   const progress = page.getByRole('status').filter({ hasText: 'Access checks:' });
   await expect.element(progress).toHaveTextContent('Access checks: 1 of 1 complete. 1 checked, 0 unconfirmed.');
-  const other = source === 'manual' ? portal : { ...portal, state: 'needs_auth', access: 'denied' };
+  const other: ConnectionItemDto = source === 'manual' ? portal : { ...portal, state: 'needs_auth', access: 'denied' };
   items = [catalog, other, added];
   pending.resolve(Response.json({ items: [first, other] }));
   await scope.click();
@@ -1021,7 +1021,7 @@ it('keeps a batch reconfirmation when a late poll spans checked, unchecked and c
   const confirmed = page.getByText(/catalog-api: access checked/);
   await expect.element(confirmed).toBeVisible();
 
-  const denied = { ...portal, state: 'needs_auth', access: 'denied' };
+  const denied: ConnectionItemDto = { ...portal, state: 'needs_auth', access: 'denied' };
   items = [catalog, denied];
   poll.resolve(Response.json({ items: [expired, denied] }));
   await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
