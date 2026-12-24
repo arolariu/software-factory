@@ -5,13 +5,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import type { DiscussionDesktopReads, WaitingDiscussion } from '../../slices/issues/types.js';
 import type { EndedJobRun, JobDesktopReads, WaitingJob } from '../../slices/jobs/types.js';
 import type { RunDesktopReads } from '../../slices/runs/types.js';
-
-/** What the desktop app tells the owner. It asks every five seconds, so the answers come from the database alone. */
-interface DesktopFeed {
-  status(): DesktopStatus;
-  /** Runs and jobs that ended since the last call, oldest first. The first call only takes stock. */
-  ended(): DesktopEnded[];
-}
+import type { DesktopFeed } from './types.js';
 
 interface DesktopFeedDeps {
   owner(): Requester | null;
@@ -80,9 +74,13 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
   // What the last call saw: the active runs, and the job runs that were over.
   let seen: { runs: ReadonlySet<string>; jobRuns: ReadonlySet<string> } | null = null;
 
+  /** Whoever is signed in. If that's nobody, what ends until the next sign-in is old news too. */
   function signedInOwner(): Requester | null {
     const owner = deps.owner();
-    return owner && deps.signedIn(owner) ? owner : null;
+    if (owner && deps.signedIn(owner)) return owner;
+    since = now();
+    seen = null;
+    return null;
   }
 
   /**
@@ -156,11 +154,9 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
     },
     ended() {
       const owner = signedInOwner();
-      if (!owner) {
-        since = now();
-        seen = null;
-        return [];
-      }
+      if (!owner) return [];
+      // If the clock was set back, jobs end before `since` for a while.
+      since = Math.min(since, now());
       const jobRuns = jobs.endedSince(owner, new Date(since).toISOString());
       const current = {
         runs: new Set(runs?.active(owner).map(({ runId }) => runId)),

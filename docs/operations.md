@@ -80,8 +80,8 @@ computer. So whoever can use your account on this computer can open the app and 
 publish and merge in your name. Lock the computer when you leave it, or sign out. The
 window saves a cookie for this ([where](#where-the-app-keeps-its-data)). It's no use by
 itself: each request also needs two secrets that are new at each start of the app and
-never saved. Signing out removes the cookie and ends any copy of it. If you don't open
-the app for 400 days, you have to sign in again.
+never saved. Signing out ends the session, so the saved cookie and any copy of it stop
+working. If you don't open the app for 400 days, you have to sign in again.
 
 The window opens at once and shows that the app is starting. If the app can't start,
 for example because the keychain is locked, the window says why. Fix that and choose

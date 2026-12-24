@@ -1,6 +1,7 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { shutdownBackendTelemetry } from '../../core/bootstrap.js';
+import { startDesktopStatus } from '../../core/composition/desktop-status.js';
 import { domainOperation } from '../../core/telemetry/domain.js';
 import { classifyStartupFailureCode, defaultGitHubClientId, desktopOrigin, startServer } from '../../main.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
@@ -50,6 +51,7 @@ export function terminateOwnedProcessGroup(
  * Runs the Tauri desktop sidecar lifecycle: reads the 64-byte channel+vault startup frame from
  * `control`, boots the loopback-bound Factory server, writes `ready <port>\n` (or `error <code>\n`)
  * to `readiness`, and shuts down cleanly when `control` closes or `options.signal` aborts.
+ * After `ready`, `readiness` carries only the messages of `startDesktopStatus`, one per line.
  * For a vault-key preflight the supervisor waits for `key\n` before sending the second 32 bytes.
  */
 export async function runDesktopSidecar(
@@ -65,6 +67,8 @@ export async function runDesktopSidecar(
     parentClosed = true;
     shutdown.resolve(clean);
   };
+  // Without a listener, a pipe that breaks would end the process before the server has closed.
+  readiness.on('error', () => {});
   const writeReadiness = (line: string) => new Promise<void>((resolve, reject) => {
     readiness.write(line, (error) => error ? reject(error) : resolve());
   });
@@ -97,6 +101,7 @@ export async function runDesktopSidecar(
     await readFrameThrough(frame.length);
   };
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let status: ReturnType<typeof startDesktopStatus> | undefined;
   let onAbort: (() => void) | undefined;
   try {
     await readFrameThrough(options.vaultKeyPreflight ? DESKTOP_CHANNEL_TOKEN_BYTES : frame.length);
@@ -141,12 +146,14 @@ export async function runDesktopSidecar(
     if (!parentClosed) {
       const port = new URL(server.address).port;
       await writeReadiness(`ready ${port}\n`);
+      status = startDesktopStatus(server.desktop, readiness);
     }
     if (!(await shutdown.promise)) throw new Error(INVALID_DESKTOP_CONTROL_STREAM_MESSAGE);
   } finally {
     if (onAbort) options.signal?.removeEventListener('abort', onAbort);
     frame.fill(0);
     control.destroy();
+    status?.stop();
     try {
       await server?.close();
     } finally {

@@ -22,6 +22,7 @@ type ActiveRun = ReturnType<RunDesktopReads['active']>[number];
 type EndedRun = NonNullable<ReturnType<RunDesktopReads['ended']>>;
 
 const owner = { id: 'owner' };
+const signedOut = { signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 2 };
 const at = (time: string) => `2026-12-24T${time}.000Z`;
 const plan = { id: 'plan', decision: true, label: 'Plan approval', since: at('09:00:00') };
 const runOf = (runId: string, workItemKey: string, title: string) => ({ runId, connectionId: 'c1', workItemKey, title });
@@ -136,7 +137,7 @@ it("doesn't take a job for new once the drafts of its newest run are settled", (
 
 it('tells nothing about the work when signed out, but still counts local sessions', () => {
   signedIn = false;
-  expect(feed.status()).toEqual({ signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 2 });
+  expect(feed.status()).toEqual(signedOut);
   expect(feed.ended()).toEqual([]);
   feed = open({ owner: () => null, signedIn: () => { throw new Error('There is nobody to ask about.'); } });
   expect(feed.status()).toMatchObject({ signedIn: false, localSessions: 2 });
@@ -210,11 +211,13 @@ it('reports a job once, even if a sync drops its run and another brings it back'
   expect(feed.ended()).toEqual([]);
 });
 
-it('never brings up what ended while the owner was signed out', () => {
+it.each([
+  ['ended', []], ['status', signedOut],
+] as const)('never brings up what ended while the owner was signed out, if %s() notices that', (read, answer) => {
   feed.ended();
   signedIn = false;
   time = at('12:00:05');
-  expect(feed.ended()).toEqual([]);
+  expect(feed[read]()).toEqual(answer);
   active.delete('r2');
   jobRuns = [jobRunOf({ endedAt: at('12:00:07') })];
   signedIn = true;
@@ -228,6 +231,15 @@ it('never brings up what ended while the owner was signed out', () => {
   over.set('r1', { ...runOf('r1', '214', 'Fix login timeout'), outcome: 'finished', endedAt: at('12:00:11') });
   jobRuns.push(jobRunOf({ jobId: 'next', endedAt: at('12:00:12') }));
   expect(endedIds()).toEqual(['run:r1', 'job:c1:next:sched-20261224T1159Z']);
+});
+
+it('reports a job that ends after the clock was set back', () => {
+  feed.ended();
+  time = at('11:00:00');
+  expect(feed.ended()).toEqual([]);
+  jobRuns = [jobRunOf({ endedAt: at('11:00:03') })];
+  time = at('11:00:05');
+  expect(endedIds()).toEqual(['job:c1:daily:sched-20261224T1159Z']);
 });
 
 it("doesn't take it for an ending when a run's repository is denied for a while", () => {
@@ -316,7 +328,10 @@ it('takes out every kind of control character and direction mark, and cuts only 
   expect(plainText('x'.repeat(121), 120)).toBe(`${'x'.repeat(119)}…`);
 });
 
-/** A factory with its owner signed in, acme/web-portal on GitHub, and the Classic Git repository notes. */
+/**
+ * A factory with its owner signed in, acme/web-portal and acme/private on GitHub, and the Classic Git repository notes.
+ * The owner is denied acme/private.
+ */
 function factory() {
   const root = mkdtempSync(join(tmpdir(), 'factory-desktop-feed-'));
   const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
@@ -338,9 +353,10 @@ function factory() {
   db.exec(`
     INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url,name) VALUES
       ('r1','github','github.com','7','91','https://github.com/acme/web-portal','web-portal'),
-      ('r2','local_git','local','notes-id','notes-id','','notes');
+      ('r2','local_git','local','notes-id','notes-id','','notes'),
+      ('r3','github','github.com','7','92','https://github.com/acme/private','private');
     INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
-      VALUES ('c1','r1','owner','actor',1), ('c2','r2','owner','actor',1);
+      VALUES ('c1','r1','owner','actor',1), ('c2','r2','owner','actor',1), ('c3','r3','owner','actor',1);
     INSERT INTO local_git_bindings VALUES ('c2','owner',1,'notes-id','/notes','/notes/.git','1:1',0,'main','software-factory-artifacts-me','${sha}');
     INSERT INTO artifact_branches (connection_id,user_id,host,owner_alias,branch_name,state,last_factory_commit_sha,observed_head_sha,
       created_at,updated_at) VALUES ('c2','owner','local','me','software-factory-artifacts-me','ready','${sha}','${sha}',1,1);
@@ -349,8 +365,10 @@ function factory() {
     VALUES (?,'owner',?,'github.com',?,?,?)`);
   grant.run('portal', 'identity', 'portal', portal, 'portal-ref');
   grant.run('repository', 'actor', 'repository', registry.registration('github.com', 'repository').binding, 'repository-ref');
-  db.prepare(`INSERT INTO connection_access (connection_id,repo_id,user_id,identity_id,grant_id,generation,access_verified_at)
-    VALUES ('c1','r1','owner','actor','repository',1,?)`).run(Date.now());
+  const access = db.prepare(`INSERT INTO connection_access (connection_id,repo_id,user_id,identity_id,grant_id,generation,
+    access_verified_at,denied_at) VALUES (?,?,'owner','actor','repository',1,?,?)`);
+  access.run('c1', 'r1', Date.now(), null);
+  access.run('c3', 'r3', Date.now(), Date.now());
   db.prepare("INSERT INTO portal_sessions VALUES (?,'csrf','owner','identity','github.com',?,?)")
     .run(sha256Hex('session'), portal, Date.now() + 300_000);
   return { db, management, sha };
@@ -380,20 +398,22 @@ it('gathers from a real factory, with links that the portal has a page for', () 
 
   const store = createJobStore(db, now);
   const contract = { targetBranch: 'main', model: 'gpt-5', reasoningEffort: 'medium', runtime: 'factory_managed', outputPolicy: 'draft_issues' } as const;
-  store.upsertJobRecord('c1', 'owner', sha, {
-    schemaVersion: 1, kind: 'software-factory-job', id: 'daily', name: 'Daily groomer', description: '', status: 'active',
-    currentVersion: 1, createdAt: at('07:00:00'), updatedAt: at('07:00:00'), deletedAt: null,
-    contract: { ...contract, cron: '0 9 * * *', timezone: 'UTC', skills: [], mcpServers: [] },
-  });
-  store.upsertJobRun('c1', sha, {
-    schemaVersion: 1, kind: 'software-factory-job-run', jobId: 'daily', runKey: 'sched-20261224T1000Z', runNumber: 4, trigger: 'schedule',
-    scheduledSlot: at('10:00:00'), version: 1, claimedByInstanceId: store.instanceId(), leaseExpiresAt: at('10:45:00'),
-    startedAt: at('10:00:00'), finishedAt: at('10:01:00'), durationSec: 60, runtime: contract.runtime, model: contract.model,
-    reasoningEffort: contract.reasoningEffort, outputPolicy: contract.outputPolicy, credits: null, outcome: 'needs_decision',
-    summary: '', errorDetail: null, externalRef: null, inputSnapshot: null, output: null,
-    drafts: [{ id: 'draft', kind: 'issue', title: 'Follow-up', summary: '', body: 'Details', labels: [], status: 'pending',
-      publishedAt: null, publishedUrl: null, publishedNumber: null }],
-  });
+  for (const connectionId of ['c1', 'c3']) {
+    store.upsertJobRecord(connectionId, 'owner', sha, {
+      schemaVersion: 1, kind: 'software-factory-job', id: 'daily', name: 'Daily groomer', description: '', status: 'active',
+      currentVersion: 1, createdAt: at('07:00:00'), updatedAt: at('07:00:00'), deletedAt: null,
+      contract: { ...contract, cron: '0 9 * * *', timezone: 'UTC', skills: [], mcpServers: [] },
+    });
+    store.upsertJobRun(connectionId, sha, {
+      schemaVersion: 1, kind: 'software-factory-job-run', jobId: 'daily', runKey: 'sched-20261224T1000Z', runNumber: 4, trigger: 'schedule',
+      scheduledSlot: at('10:00:00'), version: 1, claimedByInstanceId: store.instanceId(), leaseExpiresAt: at('10:45:00'),
+      startedAt: at('10:00:00'), finishedAt: at('10:01:00'), durationSec: 60, runtime: contract.runtime, model: contract.model,
+      reasoningEffort: contract.reasoningEffort, outputPolicy: contract.outputPolicy, credits: null, outcome: 'needs_decision',
+      summary: '', errorDetail: null, externalRef: null, inputSnapshot: null, output: null,
+      drafts: [{ id: 'draft', kind: 'issue', title: 'Follow-up', summary: '', body: 'Details', labels: [], status: 'pending',
+        publishedAt: null, publishedUrl: null, publishedNumber: null }],
+    });
+  }
   const { id: board } = createBrainstormStore(db, now).start(
     { ownerId: 'owner', connectionId: 'c1', generation: 1, provider: 'github', repositoryId: '91' },
     { requestId: 'start', accountId: 'copilot', agents: 2, seed: { prompt: 'Offline mode' }, primary: { model: 'gpt-5' } },
@@ -403,6 +423,7 @@ it('gathers from a real factory, with links that the portal has a page for', () 
   const { desktop, portal } = management;
   if (!desktop || !portal) throw new Error('Expected a configured factory');
   const status = desktopMessage('pipe', 'status', desktop.status()).data;
+  // Not five: the draft in acme/private stays out.
   expect(status).toMatchObject({ signedIn: true, waitingTotal: 4, inProgress: 1, localSessions: 0 });
   expect(status.waiting.map(({ label, title, place, href }) => ({ label, title, place, href }))).toEqual([
     { label: 'Plan approval', title: 'Fix login timeout', place: 'acme/web-portal #214', href: `/runs/${planned}#pending-plan` },

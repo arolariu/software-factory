@@ -25,6 +25,15 @@ export const DEFAULT_MANAGEMENT_RELEASE = 'development';
 /** Polling interval in milliseconds for background GitHub device-flow authorization checks (`1` second). */
 export const AUTHORIZATION_WORKER_INTERVAL_MS = 1_000;
 
+/** How often, in milliseconds, the server looks for something new to tell the desktop app. */
+export const DESKTOP_STATUS_CHECK_MS = 5_000;
+
+/** How long, in milliseconds, until the desktop app gets an unchanged status again, in case it missed the last one. */
+export const DESKTOP_STATUS_REPEAT_MS = 60_000;
+
+/** How many endings wait for a desktop app that isn't reading. When there are more, the oldest are dropped. */
+export const DESKTOP_ENDINGS_MAX = 100;
+
 /** Startup error message thrown when the configured GitHub App Client ID disagrees with `management_owner`. */
 export const OWNER_APP_MISMATCH_MESSAGE =
   'Configured GitHub App does not match the Factory owner. Restore the current Client ID or rebind the owner.';

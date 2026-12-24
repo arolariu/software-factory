@@ -44,10 +44,11 @@ retire the old one **after** commit ([grant replacement](../../src/server/slices
 lasts 15 minutes before sign-in and 8 hours after it. In the desktop app a signed-in one
 lasts until sign-out ([ADR 0038](../adr/0038-the-server-drives-the-desktop-app.md)): its
 `expires_at` is the end of the year 9999. The owner has only one there. Signing in ends
-any other and signing out ends them all, so a lost cookie leaves no session that never
-runs out. A revoked portal grant, a removed GitHub App and a rebind end a session in
-both. Restoring a backup brings back the sessions it holds. On the desktop they don't
-run out, so sign in or out afterwards to end them.
+any other and signing out ends them all. A session whose cookie is lost ends at the next
+sign-in. Until then the owner counts as signed in. A revoked portal grant, a removed
+GitHub App and a rebind end a session in both. Restoring a backup brings back the
+sessions it holds. On the desktop they don't run out, so sign in or out afterwards to end
+them.
 
 Migrations v47-v48 append non-secret hosted connector metadata after Classic Git v46.
 `connector_profiles` keeps immutable versions under one profile ID; an update names

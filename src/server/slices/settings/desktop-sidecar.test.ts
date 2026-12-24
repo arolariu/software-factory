@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { Value } from 'typebox/value';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { desktopLine, desktopMessage } from '../../../shared/core/desktop.js';
 import { TelemetryRecordSchema } from '../../../shared/core/telemetry-schemas.js';
 import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar.js';
 import * as main from '../../main.js';
@@ -16,6 +17,17 @@ import { openDatabase } from '../../core/persistence/open.js';
 import { openMigratedFileTestDb, prepareUpgradeFailure } from '../../core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
+
+const nobody = { signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 0 };
+const statusLine = (localSessions: number) => desktopLine(desktopMessage('pipe', 'status', { ...nobody, localSessions }));
+
+/** Sees errors that nobody handles. One would end the server. Vitest misses them, because the server's own handler takes them. */
+function watchForCrashes() {
+  const crashed = vi.fn();
+  process.on('uncaughtException', crashed);
+  onTestFinished(() => { process.off('uncaughtException', crashed); });
+  return crashed;
+}
 
 let root: string;
 let dataDir: string;
@@ -61,6 +73,66 @@ it('shuts down telemetry after desktop startup failure and server cleanup', asyn
   } finally {
     shutdown.mockRestore();
   }
+});
+
+it.each([
+  ['what waits for the owner', { desktop: { status: () => ({ ...nobody, localSessions: 1 }), ended: () => [] } }, 1],
+  ['that nobody is signed in, on a server without a GitHub App', {}, 0],
+])('tells the app %s, from `ready` until the server closes', async (_what, feed, localSessions) => {
+  vi.useFakeTimers();
+  const close = vi.fn(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.useRealTimers();
+  });
+  const start = vi.spyOn(main, 'startServer').mockResolvedValueOnce({ address: 'http://127.0.0.1:1234', close, ...feed });
+  try {
+    const control = new PassThrough();
+    const readiness = new PassThrough();
+    const running = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+    control.write(Buffer.alloc(64));
+    await vi.advanceTimersByTimeAsync(60_000);
+    const line = statusLine(localSessions);
+    expect(String(readiness.read())).toBe(`ready 1234\n${line}${line}`);
+    control.end();
+    await running;
+    expect(close).toHaveBeenCalledOnce();
+    expect(readiness.read()).toBeNull();
+  } finally {
+    start.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('outlives a broken output pipe, and ends once the control pipe closes', async () => {
+  const crashed = watchForCrashes();
+  const control = new PassThrough();
+  const broken = Promise.withResolvers<string>();
+  let ready: string | undefined;
+  // The app is gone right after `ready`.
+  const readiness = new Writable({
+    decodeStrings: false,
+    write(line: string, _encoding, done) {
+      if (ready === undefined) {
+        ready = line;
+        return done();
+      }
+      done(new Error('write EPIPE'));
+      broken.resolve(ready);
+    },
+  });
+  const child = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+  control.write(Buffer.alloc(64, 5));
+  try {
+    const port = (await broken.promise).trim().split(' ')[1];
+    const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
+      headers: { 'x-factory-desktop-channel': '05'.repeat(32), origin: 'https://factory.localhost' },
+    });
+    expect(response.status).toBe(200);
+  } finally {
+    control.end();
+    await child;
+  }
+  expect(crashed).not.toHaveBeenCalled();
 });
 
 it('advertises readiness only after private startup and closes when the parent pipe closes', async () => {
@@ -398,17 +470,18 @@ it('omits readiness frames when the parent closes during startup and rejects rea
 
   // Readiness pipe write failure rejects and closes the server
   {
+    const crashed = watchForCrashes();
     const control = new PassThrough();
     const failingReadiness = new Writable({
       write(_chunk, _encoding, callback) {
         callback(new Error('broken readiness pipe'));
       },
     });
-    failingReadiness.on('error', () => {});
     const child = expect(runDesktopSidecar(control, failingReadiness, { dataDir, artifactDir }))
       .rejects.toThrow('broken readiness pipe');
     control.write(Buffer.alloc(64, 5));
     await child;
+    expect(crashed).not.toHaveBeenCalled();
   }
 });
 
@@ -451,7 +524,7 @@ it('shuts down gracefully on abort signal and signals only an owned Unix process
   expect(() => terminateOwnedProcessGroup(4242, 'darwin', () => { throw new Error('ESRCH'); })).not.toThrow();
 });
 
-it('keeps readiness and process.stdout strictly free of NDJSON while writing <dataDir>/telemetry/otel.ndjson', async () => {
+it('keeps telemetry in <dataDir>/telemetry/otel.ndjson, off process.stdout and off the pipe to the app', async () => {
   trace.disable();
   logs.disable();
   metrics.disable();
@@ -490,8 +563,9 @@ it('keeps readiness and process.stdout strictly free of NDJSON while writing <da
     context.disable();
   }
 
-  const readinessText = readinessChunks.join('');
-  expect(readinessText).toMatch(/^ready [1-9][0-9]*\n$/);
+  const [ready, ...messages] = readinessChunks.join('').split(/(?<=\n)/);
+  expect(ready).toMatch(/^ready [1-9][0-9]*\n$/);
+  expect(messages).toEqual([statusLine(0)]);
   expect(stdoutChunks.join('')).toBe('');
 
   const telemetryFile = join(dataDir, 'telemetry', 'otel.ndjson');

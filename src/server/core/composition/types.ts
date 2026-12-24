@@ -1,4 +1,5 @@
 import type SQLite from 'better-sqlite3';
+import type { DesktopEnded, DesktopStatus } from '../../../shared/core/desktop.js';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { ToolListing } from '../../../shared/slices/mcp-servers/schemas.js';
 import type { OperationDto } from '../../../shared/slices/repositories/schemas.js';
@@ -106,6 +107,13 @@ export interface ManagementRoutes {
   readonly initializeArtifactBranch?:
     | ((requester: Requester, connectionId: string) => void)
     | undefined;
+}
+
+/** What the desktop app tells the owner. It asks every five seconds, so the answers come from the database alone. */
+export interface DesktopFeed {
+  status(): DesktopStatus;
+  /** Runs and jobs that ended since the last call, oldest first. The first call after a start or sign-in only takes stock. */
+  ended(): DesktopEnded[];
 }
 
 /** Scoped `AbortSignal` and `fetch` wrapper shared across portal background workers. */

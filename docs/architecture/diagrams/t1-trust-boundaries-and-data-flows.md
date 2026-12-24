@@ -22,6 +22,7 @@ flowchart TB
   Peers -->|Untrusted JSON checked by Issues| App
   App <-->|Owner-approved HTTPS tool discovery| MCP["Public MCP server"]
   App -->|Sanitized operational records| Sink["Telemetry outputs"]
+  App -->|Titles of waiting work, only while signed in| Native["Desktop app"]
 ```
 
 The [Classic Git connector](../../adr/0034-classic-git-local-repositories.md)
@@ -40,6 +41,11 @@ library, [board](m3-draft-states.md) and recaps over authenticated HTTP
 under the original repository binding. Live notices contain no post text.
 Only the approved work item and connector metadata go to
 GitHub or Classic Git, not a discussion checkpoint.
+
+The desktop app starts the server and reads its output pipe. On it the server says
+[what's waiting for the owner](../README.md#desktop-messages), with titles that strangers may
+have written. It cleans and shortens them first, and never logs them
+([B1.13](../threat-model.md#threats-per-boundary)).
 
 This shows current paths, not every proposed boundary in the [threat model](../threat-model.md).
 See [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)

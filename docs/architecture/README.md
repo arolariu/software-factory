@@ -635,7 +635,7 @@ Each type has one definition and one home, enforced by
 | Code | Responsibility |
 |---|---|
 | [web/routes](../../src/web/routes/), [web/shell](../../src/web/shell/) and [web/slices](../../src/web/slices/) | SvelteKit page composition and loaders, shared navigation and session state, and feature views and actions respectively ([ADR 0036](../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)) |
-| [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration and background worker lifecycle |
+| [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration, background worker lifecycle and [what the desktop app is told](#desktop-messages) |
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization, desktop sidecar and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants, credential vault and Copilot catalog |
 | [repo-connectors](../../src/server/slices/repo-connectors/) | Hosted profile metadata, Classic Git host selection, local bindings, tracker and conditional Git writes |
@@ -662,12 +662,36 @@ values, and upgrades idle branches that still use them.
 |---|---|
 | `npm start` | Compiled Node server on loopback. Development only. Defaults to `data/` beside `dist/`. |
 | [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default. |
-| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Once the sidecar is ready, the window goes to the portal. If the sidecar stops, the supervisor starts another. |
+| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Once the sidecar is ready, the window goes to the portal, and the sidecar [tells the app](#desktop-messages) what's waiting for the owner. If the sidecar stops, the supervisor starts another. |
 
 ### Desktop messages
 
-The desktop app sends events to the portal. The other messages are defined but not used
-yet. [ADR 0038](../adr/0038-the-server-drives-the-desktop-app.md) proposes what they're for.
+The server tells the desktop app what's waiting for the owner, and the app sends events to
+the portal. The other messages are defined but not used yet.
+[ADR 0038](../adr/0038-the-server-drives-the-desktop-app.md) proposes what they're for.
+
+**From the server to the app.** The server's standard output is a pipe that only the app
+reads. The app never answers there. It stops the server by closing the server's input.
+
+1. While the server starts, it writes plain lines: `key` to ask for a new vault key if
+   there's none, and then `ready <port>` or `error <code>`.
+2. After `ready`, every line is one message in JSON. A `status` has what's waiting and what's
+   running. An `ended` is about one run or job that has just ended. The first `status`
+   follows `ready` at once, whatever happens, to show that the server speaks the app's
+   version. If the server can't gather one, it says that nobody is signed in.
+3. [`desktop-feed.ts`](../../src/server/core/composition/desktop-feed.ts) gathers both from
+   the database every five seconds, in the portal's words. It makes no network calls. Its
+   reads aren't in the [telemetry](../telemetry.md), because they would fill it.
+4. [`desktop-status.ts`](../../src/server/core/composition/desktop-status.ts) writes a
+   status when it changed, and once a minute if it didn't. While the app is behind, the last
+   100 endings wait for it. Once it has caught up, it gets those and the newest status. After
+   a sign-out it gets no titles, not even ones that were waiting.
+
+Nothing else may write to that output. The server's log goes to a file. The app must keep
+reading: on Windows a full pipe stops the whole server until there's room again. The app
+doesn't use these messages yet. It reads up to `ready` and drops the rest.
+
+**From the app to the portal.**
 
 1. [`send`](../../src-tauri/app/src/window.rs) hands an event to the page.
    [`PageEvents`](../../src-tauri/app/src/page.rs) keeps it until the portal has loaded.
