@@ -52,7 +52,6 @@ references above.
 | Observation | [Run activity](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-13-unified-run-activity-design.md) · [Insights](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-12-insights-infographic-overhaul-design.md) |
 | Repository-backed storage | [Metadata sync and ownership](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-10-branch-metadata-sync-design.md) · [Scheduled jobs](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md) |
 | Code structure | [Type consolidation: checking stored JSON](superpowers/specs/2026-12-22-type-consolidation-design.md) · [SQLite data layer](superpowers/specs/2026-12-24-sqlite-data-layer-design.md) |
-| Security | [Routes that are secure by default](superpowers/specs/2026-12-24-route-access-design.md) |
 | Owner libraries | [Plugins portal](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-13-plugins-portal-and-store-design.md) · [Library and execution boundaries](superpowers/specs/2026-12-21-two-runtime-execution-design.md) |
 
 - [Consolidated grants](superpowers/specs/2026-11-29-identity-and-tokens-design.md),

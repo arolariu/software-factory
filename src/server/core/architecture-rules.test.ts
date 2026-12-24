@@ -76,12 +76,14 @@ describe('scanArchitectureViolations', () => {
     }]);
   });
 
-  it('keeps the server out of the portal, except in E2E tests', () => {
+  it('keeps the server out of the portal, except in E2E tests and their helper', () => {
     expect(scan({
       'src/server/core/app.ts': 'export const app = true;\n',
       'src/web/shell/Page.svelte': '<script lang="ts">\n  import { app } from "../../server/core/app.js";\n</script>\n{app}\n',
       'src/web/shell/page.test.ts': "import type { app } from '../../server/core/app.js';\n",
+      'src/web/shell/page.test-helper.ts': "import { app } from '../../server/core/app.js';\n",
       'src/web/shell/AppShell.e2e.test.ts': "import { app } from '../../server/core/app.js';\n",
+      'src/web/shell/e2e.test-helper.ts': "import { app } from '../../server/core/app.js';\n",
       'src/web/shell/clean.ts': 'export const snippet = `import { app } from "../../server/core/app.js"`;\n',
     })).toEqual([
       {
@@ -89,6 +91,7 @@ describe('scanArchitectureViolations', () => {
         file: 'src/web/shell/Page.svelte',
         message: "src/web/shell/Page.svelte uses src/server/core/app.ts. The portal can't use the server. Share code through src/shared/.",
       },
+      expect.objectContaining({ rule: 'wrong-tier', file: 'src/web/shell/page.test-helper.ts' }),
       expect.objectContaining({ rule: 'wrong-tier', file: 'src/web/shell/page.test.ts' }),
     ]);
   });

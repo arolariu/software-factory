@@ -1,8 +1,8 @@
-import { statSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import type SQLite from 'better-sqlite3';
-import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type onRequestAsyncHookHandler } from 'fastify';
 import { BuildSchema, HealthSchema, type BuildDto } from '../../shared/core/schemas.js';
 import { registerManagementRoutes } from './composition/management-routes.js';
 import { createPortalGuards, registerPortalRoutes } from './composition/portal-routes.js';
@@ -10,7 +10,9 @@ import type { ManagementRoutes, PortalOptions } from './composition/types.js';
 import { requireRouteAccess, routeAccess } from './http/access.js';
 import { isApiPath, isPageNavigation } from './http/navigation.js';
 import { ApiFailure, sendProblem } from './http/problems.js';
+import { contentSecurityPolicy, setSecurityHeaders } from './http/security-headers.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from './http/sse-registry.js';
+import { limitUnreadBody } from './http/unread-body.js';
 import { hasCurrentSchema } from './persistence/migrations.js';
 import { recordSafeFailure } from './telemetry/errors.js';
 import { isTelemetryExcludedPath, registerFastifyTelemetry } from './telemetry/fastify.js';
@@ -19,7 +21,7 @@ import { registerTelemetryRoutes } from './telemetry/routes.js';
 import { startBackendTelemetry, type BackendTelemetry } from './telemetry/sdk.js';
 
 /** Options passed to {@link buildApp} when constructing the Fastify HTTP server instance. */
-export interface BuildAppOptions {
+interface BuildAppOptions {
   db: SQLite.Database;
   staticRoot: string;
   build: BuildDto;
@@ -27,7 +29,8 @@ export interface BuildAppOptions {
   logger?: boolean | undefined;
   portal?: PortalOptions | undefined;
   management?: ManagementRoutes | undefined;
-  allowRequest?: ((request: FastifyRequest) => boolean) | undefined;
+  /** Runs before every route and can refuse a request that isn't meant for this server. */
+  gate?: onRequestAsyncHookHandler | undefined;
   telemetry?: BackendTelemetry | undefined;
   sseRegistry?: SseSessionRegistry | undefined;
 }
@@ -41,7 +44,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   const sseRegistry = options.sseRegistry ?? createSseSessionRegistry();
   const staticRoot = resolve(options.staticRoot);
   const assetsRoot = join(staticRoot, 'assets');
-  if (!statSync(join(staticRoot, 'index.html')).isFile() || !statSync(assetsRoot).isDirectory()) {
+  const page = join(staticRoot, 'index.html');
+  if (!statSync(page).isFile() || !statSync(assetsRoot).isDirectory()) {
     throw new Error('The compiled portal assets are missing.');
   }
   const app = Fastify({
@@ -49,8 +53,15 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     logController: new LogController({ disableRequestLogging: true }),
     requestIdHeader: false,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-    frameworkErrors: sendProblem,
+    // A malformed address gets here without passing the hooks.
+    frameworkErrors(error, request, reply) {
+      setSecurityHeaders(reply);
+      limitUnreadBody(request);
+      return sendProblem(error, request, reply);
+    },
   });
+  app.addHook('onRequest', async (_request, reply) => setSecurityHeaders(reply));
+  app.addHook('onSend', async (request) => limitUnreadBody(request));
   requireRouteAccess(app);
   app.setErrorHandler((error, request, reply) => {
     const status =
@@ -85,12 +96,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     sseRegistry.closeAll();
     telemetry.sink.closeAllStreams();
   });
-  if (options.allowRequest) {
-    const allowRequest = options.allowRequest;
-    app.addHook('onRequest', async (request, reply) => {
-      if (!allowRequest(request)) return sendProblem(new ApiFailure('NOT_FOUND'), request, reply);
-    });
-  }
+  if (options.gate) app.addHook('onRequest', options.gate);
   app.register(fastifyStatic, {
     root: assetsRoot,
     prefix: '/assets/',
@@ -133,9 +139,13 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
   });
   app.setNotFoundHandler((request, reply) => {
     if (isPageNavigation(request)) {
+      // Read once, so that the policy fits the script even if a new build replaces the file meanwhile.
+      const html = readFileSync(page, 'utf8');
       return reply
         .header('Cache-Control', 'no-cache')
-        .sendFile('index.html', staticRoot, { cacheControl: false });
+        .header('Content-Security-Policy', contentSecurityPolicy(html))
+        .type('text/html; charset=utf-8')
+        .send(html);
     }
     if (isApiPath(request.url)) return sendProblem(new ApiFailure('NOT_FOUND'), request, reply);
     return reply.code(404).send({ statusCode: 404, error: 'Not Found' });

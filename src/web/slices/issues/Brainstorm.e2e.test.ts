@@ -1,8 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, freePort, test } from '../../shell/e2e.test-helper.js';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, mkdtempDisposableSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildApp } from '../../../server/core/app.js';
@@ -56,12 +55,7 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
   test.setTimeout(150_000);
   page.setDefaultTimeout(15_000);
   const local = destination === 'Classic Git';
-  const listener = createServer();
-  await new Promise<void>(done => listener.listen(0, '127.0.0.1', done));
-  const address = listener.address();
-  if (!address || typeof address === 'string') throw new Error('Missing loopback address');
-  const { port } = address;
-  await new Promise<void>(done => listener.close(() => done()));
+  const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const folder = mkdtempDisposableSync(join(tmpdir(), 'brainstorm-e2e-'));
   const data = join(folder.path, 'data'), project = join(folder.path, 'storefront');
