@@ -202,8 +202,8 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     ORDER BY reserved_at ASC, id ASC
   `);
 
-  const cachedIssuesStmt = db.prepare<[string], { payload: string }>(`
-    SELECT payload FROM repository_rows
+  const cachedIssuesStmt = db.prepare<[string], { payload_json: string }>(`
+    SELECT payload_json FROM repository_rows
     WHERE connection_id = ? AND source = 'work_items'
   `);
 
@@ -288,7 +288,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
   function findCachedIssueTitle(connectionId: string, workItemKey: string): string {
     for (const row of cachedIssuesStmt.all(connectionId)) {
       try {
-        const parsed = JSON.parse(row.payload) as { key?: unknown; title?: unknown };
+        const parsed = JSON.parse(row.payload_json) as { key?: unknown; title?: unknown };
         if (parsed.key === workItemKey && typeof parsed.title === 'string') {
           return sanitizeMetadataField(parsed.title, 1024);
         }

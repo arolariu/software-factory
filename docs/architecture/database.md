@@ -84,7 +84,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 |---|---|---|
 | `repository_sources` | When the issues and pull requests of a connection were last read | Kept |
 | `repository_rows` | Issues and pull requests as the provider returned them | The next Sync replaces them |
-| `repository_sync` | Sync requests and their results. Only one can be in progress for each connection generation. | Kept |
+| `repository_sync`, `repository_sync_sources` | Sync requests, and what each one found. Only one can be in progress for each connection generation. | Kept |
 
 ### Connectors
 
@@ -120,7 +120,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `artifact_ownership_holds` | Files whose ownership is disputed. They block writes to the branch. | The dispute is verified as resolved |
 | `artifact_effects` | Writes to the branch, recorded before they are sent | Kept |
 | `attachment_batches` | Images uploaded for one issue | Kept |
-| `work_item_metadata` | Where an issue came from, and its attachments | Kept |
+| `work_item_metadata`, `work_item_attachments` | Where an issue came from, and its attachments | Kept |
 | `synced_artifact_blobs` | Files of the branch that were already read | Kept |
 | `artifact_metadata_outbox` | Changes waiting to be published | Published |
 
@@ -185,14 +185,13 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 |---|---|
 | `run_plan_revisions.plan_json`, `run_review_rounds.verdict_json` | Versioned documents that are also published |
 | `run_activity_events.payload_json` | Dozens of kinds of event, each with its own fields |
-| `repository_rows.payload` | A copy of the provider's response, replaced as a whole |
+| `repository_rows.payload_json` | A copy of the provider's response, replaced as a whole |
 | `job_pending_completions.run_doc_json` | A document waiting to be published |
 | `mcp_server_versions.settings_json`, `mcp_server_versions.declared_tools_json` | The shape depends on the transport. Compared as a whole. |
 | `mcp_tool_listings.tools_json` | Contains the server's own JSON Schemas |
 | `issue_brainstorms.seed_json`, `issue_brainstorm_versions.candidate_json` | Private drafts |
-| `issue_brainstorm_publications.result_json`, `repository_issue_updates.result_json`, `local_git_operations.result` | Receipts, returned as they were saved |
-| `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.context` | Sign-in state that lives for minutes |
-| `repository_sync.sources`, `work_item_metadata.draft_meta_json`, `work_item_metadata.attachments_json` | Small lists and records. They become columns and tables. |
+| `issue_brainstorm_publications.result_json`, `repository_issue_updates.result_json`, `local_git_operations.result_json` | Receipts, returned as they were saved |
+| `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.intent_json` | Sign-in state that lives for minutes |
 
 `run_local_history.bytes` also holds JSON, but as a blob: its exact bytes are part of a digest.
 

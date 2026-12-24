@@ -179,15 +179,29 @@ CREATE TABLE work_item_metadata (
   title TEXT NOT NULL CHECK (length(title) <= 1024 AND instr(title, char(0)) = 0),
   created_by_device_id TEXT CHECK (created_by_device_id IS NULL OR length(created_by_device_id) BETWEEN 1 AND 128),
   created_by_device_name TEXT CHECK (created_by_device_name IS NULL OR length(created_by_device_name) BETWEEN 1 AND 64),
-  draft_meta_json TEXT CHECK (draft_meta_json IS NULL OR (length(draft_meta_json) <= 1024 AND json_valid(draft_meta_json))),
-  attachments_json TEXT NOT NULL DEFAULT '[]' CHECK (length(attachments_json) <= 65536 AND json_valid(attachments_json)),
   created_at INTEGER NOT NULL CHECK (created_at BETWEEN 0 AND 253402300799999),
   updated_at INTEGER NOT NULL CHECK (updated_at BETWEEN 0 AND 253402300799999),
   remote_blob_sha TEXT CHECK (
     remote_blob_sha IS NULL OR (length(remote_blob_sha) BETWEEN 40 AND 64 AND remote_blob_sha NOT GLOB '*[^0-9a-f]*')
   ),
+  draft_enhanced_with_copilot INTEGER CHECK (draft_enhanced_with_copilot IN (0, 1)),
+  draft_visual_evidence_included INTEGER CHECK (
+    draft_visual_evidence_included IN (0, 1) AND (draft_visual_evidence_included IS NULL) = (draft_enhanced_with_copilot IS NULL)
+  ),
   PRIMARY KEY (connection_id, work_item_key)
 ) STRICT;
+
+CREATE TABLE work_item_attachments (
+  connection_id TEXT NOT NULL,
+  work_item_key TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  repository_path TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  PRIMARY KEY (connection_id, work_item_key, ordinal),
+  FOREIGN KEY (connection_id, work_item_key) REFERENCES work_item_metadata(connection_id, work_item_key) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE synced_artifact_blobs (
   connection_id TEXT NOT NULL REFERENCES repo_connections(id),

@@ -47,16 +47,16 @@ export function createLocalGitStore(db: SQLite.Database) {
 
   const operation = db.prepare<[string, string], LocalOperation>(`
     SELECT user_id AS ownerId,request_id AS requestId,repository_id AS repositoryId,generation,
-      fingerprint,old_head AS oldHead,intended_head AS intendedHead,result,state
+      fingerprint,old_head AS oldHead,intended_head AS intendedHead,result_json AS result,state
     FROM local_git_operations WHERE user_id=? AND request_id=?`);
   const pending = db.prepare<[string, string], { requestId: string }>(
     "SELECT request_id AS requestId FROM local_git_operations WHERE user_id=? AND repository_id=? AND state='prepared'",
   );
   const prepare = db.prepare(`INSERT INTO local_git_operations
-    (user_id,request_id,repository_id,generation,fingerprint,old_head,intended_head,result,state)
+    (user_id,request_id,repository_id,generation,fingerprint,old_head,intended_head,result_json,state)
     VALUES (@ownerId,@requestId,@repositoryId,@generation,@fingerprint,@oldHead,@intendedHead,@result,'prepared')
     ON CONFLICT(user_id,request_id) DO UPDATE SET old_head=excluded.old_head,intended_head=excluded.intended_head,
-      result=excluded.result,state='prepared' WHERE state='failed' AND fingerprint=excluded.fingerprint`);
+      result_json=excluded.result_json,state='prepared' WHERE state='failed' AND fingerprint=excluded.fingerprint`);
   const fail = db.prepare(`UPDATE local_git_operations SET state='failed'
     WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`);
   const confirmOperation = db.prepare(`UPDATE local_git_operations SET state='confirmed'

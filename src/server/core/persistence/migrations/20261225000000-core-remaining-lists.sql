@@ -380,3 +380,84 @@ INSERT INTO new_repository_issue_updates (id, requester_id, connection_id, work_
   FROM repository_issue_updates ORDER BY rowid;
 DROP TABLE repository_issue_updates;
 ALTER TABLE new_repository_issue_updates RENAME TO repository_issue_updates;
+
+CREATE TABLE repository_sync_sources (
+  sync_id TEXT NOT NULL REFERENCES repository_sync(id) ON DELETE CASCADE,
+  ordinal INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  state TEXT NOT NULL,
+  PRIMARY KEY (sync_id, ordinal)
+) STRICT, WITHOUT ROWID;
+INSERT INTO repository_sync_sources (sync_id, ordinal, name, state)
+  SELECT id, ordinal, CASE json_type(source, '$.name') WHEN 'text' THEN source ->> '$.name' END, CASE json_type(source, '$.state') WHEN 'text' THEN source ->> '$.state' END
+  FROM (
+    SELECT s.id, e.key + 1 AS ordinal, CASE e.type WHEN 'object' THEN e.value ELSE '{}' END AS source
+    FROM repository_sync s, json_each(s.sources) e WHERE json_type(s.sources) = 'array'
+    UNION ALL SELECT id, 1, '{}' FROM repository_sync WHERE json_type(sources) <> 'array'
+  );
+ALTER TABLE repository_sync DROP COLUMN sources;
+ALTER TABLE repository_rows RENAME COLUMN payload TO payload_json;
+
+ALTER TABLE work_item_metadata ADD COLUMN draft_enhanced_with_copilot INTEGER CHECK (draft_enhanced_with_copilot IN (0, 1));
+ALTER TABLE work_item_metadata ADD COLUMN draft_visual_evidence_included INTEGER CHECK (
+    draft_visual_evidence_included IN (0, 1) AND (draft_visual_evidence_included IS NULL) = (draft_enhanced_with_copilot IS NULL)
+  );
+UPDATE work_item_metadata SET
+  draft_enhanced_with_copilot = CASE json_type(draft_meta_json, '$.enhancedWithCopilot') WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE x'' END,
+  draft_visual_evidence_included = CASE json_type(draft_meta_json, '$.visualEvidenceIncluded') WHEN 'true' THEN 1 WHEN 'false' THEN 0 ELSE x'' END
+  WHERE draft_meta_json IS NOT NULL;
+CREATE TABLE work_item_attachments (
+  connection_id TEXT NOT NULL,
+  work_item_key TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  repository_path TEXT NOT NULL,
+  commit_sha TEXT NOT NULL,
+  mime_type TEXT NOT NULL,
+  display_name TEXT NOT NULL,
+  PRIMARY KEY (connection_id, work_item_key, ordinal),
+  FOREIGN KEY (connection_id, work_item_key) REFERENCES work_item_metadata(connection_id, work_item_key) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+INSERT INTO work_item_attachments (connection_id, work_item_key, ordinal, repository_path, commit_sha, mime_type, display_name)
+  SELECT connection_id, work_item_key, ordinal,
+    CASE json_type(attachment, '$.repositoryPath') WHEN 'text' THEN attachment ->> '$.repositoryPath' END,
+    CASE json_type(attachment, '$.commitSha') WHEN 'text' THEN attachment ->> '$.commitSha' END,
+    CASE json_type(attachment, '$.mimeType') WHEN 'text' THEN attachment ->> '$.mimeType' END,
+    CASE json_type(attachment, '$.displayName') WHEN 'text' THEN attachment ->> '$.displayName' END
+  FROM (
+    SELECT w.connection_id, w.work_item_key, e.key + 1 AS ordinal, CASE e.type WHEN 'object' THEN e.value ELSE '{}' END AS attachment
+    FROM work_item_metadata w, json_each(w.attachments_json) e WHERE json_type(w.attachments_json) = 'array'
+    UNION ALL SELECT connection_id, work_item_key, 1, '{}' FROM work_item_metadata WHERE json_type(attachments_json) <> 'array'
+  );
+ALTER TABLE work_item_metadata DROP COLUMN draft_meta_json;
+ALTER TABLE work_item_metadata DROP COLUMN attachments_json;
+
+ALTER TABLE local_git_operations RENAME COLUMN result TO result_json;
+
+CREATE TABLE new_management_flows (
+  id TEXT PRIMARY KEY,
+  session_hash TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('pending','ready','complete','cancelled','expired','failed')),
+  host TEXT NOT NULL,
+  binding TEXT NOT NULL,
+  purpose TEXT NOT NULL CHECK (purpose IN ('portal','repository','copilot')),
+  requester_id TEXT,
+  intent_json TEXT NOT NULL CHECK (json_valid(intent_json)),
+  credential_ref TEXT,
+  expires_at INTEGER NOT NULL,
+  next_poll INTEGER NOT NULL,
+  interval_ms INTEGER NOT NULL
+) STRICT;
+INSERT INTO new_management_flows (id, session_hash, state, host, binding, purpose, requester_id, intent_json, credential_ref, expires_at,
+    next_poll, interval_ms)
+  SELECT id, session_hash, state,
+    CASE json_type(context, '$.host') WHEN 'text' THEN context ->> '$.host' END,
+    CASE json_type(context, '$.binding') WHEN 'text' THEN context ->> '$.binding' END,
+    CASE json_type(context, '$.purpose') WHEN 'text' THEN context ->> '$.purpose' END,
+    CASE WHEN coalesce(json_type(context, '$.requesterId'), 'null') IN ('null', 'text') THEN context ->> '$.requesterId' ELSE x'' END,
+    CASE json_type(context, '$.intent') WHEN 'object' THEN context -> '$.intent' END,
+    credential_ref, expires_at, next_poll, interval_ms
+  FROM management_flows ORDER BY rowid;
+DROP TABLE management_flows;
+ALTER TABLE new_management_flows RENAME TO management_flows;
+CREATE UNIQUE INDEX management_one_active_flow ON management_flows (session_hash) WHERE state IN ('pending','ready');
+CREATE INDEX management_poll_queue ON management_flows (state,next_poll);

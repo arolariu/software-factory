@@ -2959,7 +2959,7 @@ it('hydrates cross-device runs across portal views, skips invalid sibling blobs,
       VALUES (?, 'work_items', 1, 'rev-1', ?, 0)
     `).run(connection.id, Date.now());
     data.prepare(`
-      INSERT INTO repository_rows (connection_id, source, view_state, ordinal, payload)
+      INSERT INTO repository_rows (connection_id, source, view_state, ordinal, payload_json)
       VALUES (?, 'work_items', 'open', 0, ?)
     `).run(connection.id, JSON.stringify({
       key: '88', title: 'Cross-device mirrored run', url: 'https://github.com/me/disposable/issues/88',

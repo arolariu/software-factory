@@ -230,7 +230,7 @@ it('refuses native key publication for a restored application database alone, al
 it('requests a first native key under the DB lock for an initialized app with no credential references', async () => {
   const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
   try {
-    db.exec("INSERT INTO management_flows VALUES ('reserved','session','pending','{}',NULL,1,1,1)");
+    db.exec("INSERT INTO management_flows VALUES ('reserved','session','pending','github.com','app','portal',NULL,'{}',NULL,1,1,1)");
   } finally { db.close(); }
   const control = new PassThrough();
   const readiness = new PassThrough();
@@ -254,7 +254,7 @@ it('requests a first native key under the DB lock for an initialized app with no
 it.each(['missing', 'retained'])('refuses a missing referenced vault with a %s native key', async (key) => {
   const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
   try {
-    db.exec(`INSERT INTO management_flows VALUES ('flow','session','pending','{}','live-ref',1,1,1)`);
+    db.exec(`INSERT INTO management_flows VALUES ('flow','session','pending','github.com','app','portal',NULL,'{}','live-ref',1,1,1)`);
   } finally { db.close(); }
   const control = new PassThrough();
   const readiness = new PassThrough();

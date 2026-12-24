@@ -160,11 +160,18 @@ const columnChanges: Readonly<Record<string, ColumnChanges>> = {
     moved: ['contract_json'], times: ['saved_at'],
     added: ['cron', 'timezone', 'target_branch', 'model', 'reasoning_effort', 'runtime', 'output_policy'],
   },
+  local_git_operations: { renamed: { result: 'result_json' } },
+  management_flows: { moved: ['context'], added: ['host', 'binding', 'purpose', 'requester_id', 'intent_json'] },
   plugin_versions: {
     moved: ['parts_json'], added: ['agent_count', 'skill_count', 'mcp_server_count', 'doc_count', 'script_count', 'unsupported_count'],
   },
+  repository_rows: { renamed: { payload: 'payload_json' } },
+  repository_sync: { moved: ['sources'] },
   run_local_turns: { moved: ['status_history_json', 'agent_skills_json', 'agent_scripts_json'] },
   run_pieces: { moved: ['acceptance_checks', 'depends_on', 'closed_prs'] },
+  work_item_metadata: {
+    moved: ['draft_meta_json', 'attachments_json'], added: ['draft_enhanced_with_copilot', 'draft_visual_evidence_included'],
+  },
 };
 
 describe('v57', () => {
@@ -498,6 +505,49 @@ describe('v59 brainstorms and issue edits', () => {
     ['issue_brainstorm_missing_context', 'issue_brainstorms', 'seed', '{"missingContext":"labels"}'],
     ['repository_issue_updates', 'repository_issue_updates', 'result_json', '{'],
   ])('stops at a discussion or issue edit it can\'t read and names %s (%s.%s = %s)', (table, source, column, value) => {
+    const db = openV56TestDb();
+    db.prepare(`UPDATE ${source} SET ${column} = ?`).run(value);
+    const before = db.serialize();
+    expect(captured(() => migrate(db))).toMatchObject({ constructor: UpgradeBlockedError, version: 59, table });
+    expect(db.serialize().equals(before)).toBe(true);
+  });
+});
+
+describe('v59 Sync, work items and sign-ins', () => {
+  it('moves Sync results, work item details and sign-ins', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    const all = (sql: string) => db.prepare(sql).raw().all();
+    expect(all('SELECT * FROM repository_sync_sources')).toEqual([
+      ['sync-1', 1, 'work_items', 'updated'], ['sync-1', 2, 'pull_requests', 'unchanged'],
+    ]);
+    expect(all('SELECT draft_enhanced_with_copilot, draft_visual_evidence_included FROM work_item_metadata ORDER BY work_item_key'))
+      .toEqual([[1, 0], [null, null]]);
+    expect(all('SELECT * FROM work_item_attachments')).toEqual([
+      ['connection-1', '7', 1, 'attachments/shot.png', '4444444444444444444444444444444444444444', 'image/png', 'shot.png'],
+    ]);
+    expect(all('SELECT host, binding, purpose, requester_id, intent_json FROM management_flows')).toEqual([
+      ['github.com', 'binding', 'repository', 'owner', '{"intent":"connect","target":null,"connection":null}'],
+    ]);
+  });
+
+  const flow = (changes: object) => JSON.stringify({ host: 'h', binding: 'b', intent: {}, purpose: 'portal', requesterId: null, ...changes });
+  const attachment = (changes: object) => JSON.stringify([{ repositoryPath: 'p', commitSha: 's', mimeType: 'm', displayName: 'd', ...changes }]);
+  it.each([
+    ['repository_sync_sources', 'repository_sync', 'sources', '[{"name":5,"state":"updated"}]'],
+    ['repository_sync_sources', 'repository_sync', 'sources', '[{"name":"sessions"}]'],
+    ['repository_sync_sources', 'repository_sync', 'sources', '["sessions"]'],
+    ['repository_sync_sources', 'repository_sync', 'sources', '{}'],
+    ['work_item_metadata', 'work_item_metadata', 'draft_meta_json', '{"enhancedWithCopilot":true}'],
+    ['work_item_metadata', 'work_item_metadata', 'draft_meta_json', '{"enhancedWithCopilot":1,"visualEvidenceIncluded":false}'],
+    ['work_item_attachments', 'work_item_metadata', 'attachments_json', attachment({ commitSha: undefined })],
+    ['work_item_attachments', 'work_item_metadata', 'attachments_json', attachment({ displayName: 5 })],
+    ['work_item_attachments', 'work_item_metadata', 'attachments_json', '"text"'],
+    ['management_flows', 'management_flows', 'context', flow({ binding: undefined })],
+    ['management_flows', 'management_flows', 'context', flow({ host: 5 })],
+    ['management_flows', 'management_flows', 'context', flow({ requesterId: 5 })],
+    ['management_flows', 'management_flows', 'context', flow({ intent: 'connect' })],
+  ])('stops at a Sync, work item or sign-in it can\'t read and names %s (%s.%s = %s)', (table, source, column, value) => {
     const db = openV56TestDb();
     db.prepare(`UPDATE ${source} SET ${column} = ?`).run(value);
     const before = db.serialize();

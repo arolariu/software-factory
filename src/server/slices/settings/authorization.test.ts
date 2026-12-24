@@ -9,7 +9,8 @@ import { openCredentialVault } from '../identity/credentials.js';
 import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import { RepositoryAuthorizationDenied } from '../identity/oauth.js';
-import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
+import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb, openV56TestDb } from '../../core/persistence/test-db.test-helper.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createAuthorizationService } from './authorization.js';
 import { createSetupStore, sessionHash } from './setup.js';
@@ -30,10 +31,12 @@ function fixture(options: {
   repositoryAllowed?: () => boolean;
   omitRepositoryAllowed?: boolean;
   requesterId?: string | null;
+  open?: (path: string, vault: ReturnType<typeof openCredentialVault>) => ReturnType<typeof openV56TestDb>;
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'factory-authz-'));
-  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   const vault = openCredentialVault(join(root, 'credentials.sqlite'), Buffer.alloc(32, 3));
+  const path = join(root, 'factory.sqlite');
+  const db = options.open ? options.open(path, vault) : openMigratedFileTestDb(path);
   let now = 1_000_000;
   const clock = () => now;
   const setClock = (value: number) => { now = value; };
@@ -167,6 +170,30 @@ it('records a redacted correlated warning for authorization polling failure with
     output.mockRestore();
     await telemetry.shutdown();
   }
+});
+
+it('finishes a sign-in that was started before the upgrade', async () => {
+  const intent = { purpose: 'repository', intent: 'connect', target: { host: 'github.com', scope: 'org', project: null, name: 'repo' } };
+  const { binding } = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'client-1', copilotEnabled: true }])
+    .registration('github.com', 'repository');
+  const f = fixture({
+    open: (path, vault) => {
+      const db = openV56TestDb(path);
+      const ref = vault.put('management-flow:old-flow', { deviceCode: 'old-device-code', userCode: 'WXYZ-9876' });
+      db.prepare("UPDATE management_flows SET id='old-flow',session_hash=?,context=?,credential_ref=?,expires_at=?,next_poll=?")
+        .run(sessionHash('s1'), JSON.stringify({ host: 'github.com', binding, intent, purpose: 'repository', requesterId: 'owner' }), ref, 1_900_000, 1_000_000);
+      migrate(db);
+      return db;
+    },
+  });
+  expect(f.service.active('s1')).toMatchObject({ flowId: 'old-flow', browserInstructions: { userCode: 'WXYZ-9876' } });
+  await f.service.pollNext();
+  expect(f.device.poll).toHaveBeenCalledWith('client-1', 'old-device-code');
+  expect(f.transport.verifyIdentity).toHaveBeenCalledWith(expect.objectContaining({ binding }), expect.anything(), intent.target);
+  expect(f.service.status('s1', 'old-flow')).toEqual({ state: 'ready' });
+  expect(f.service.complete('s1', 'old-flow')).toEqual({ sessionId: 'rotated-session' });
+  expect(f.identity.persistAuthorization.mock.calls[0]!.slice(0, 2)).toEqual(['s1', intent]);
+  expect(f.service.status('s1', 'old-flow')).toEqual({ state: 'complete' });
 });
 
 it('uses default repositoryAllowed and blocks disabled copilot or non-device registrations', async () => {
