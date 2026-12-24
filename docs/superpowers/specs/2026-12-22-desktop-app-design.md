@@ -155,7 +155,8 @@ The app restarts it after 1, 5 and then 15 seconds. The window stays open, and
 the portal shows its existing "restarting or unavailable" notice until the server
 is back. After three failures within five minutes the app stops trying and shows a
 dialog over the page with **Try again**, **Show logs** and **Quit**. The page
-stays put, so unsaved text isn't lost. If the window is hidden, a notification
+stays put, so unsaved text isn't lost. If you reload in the meantime, a small page says
+the app is starting again and brings the portal back by itself. If the window is hidden, a notification
 says the app has stopped working.
 
 ### The window
@@ -286,7 +287,8 @@ flowchart LR
 
 1. Check for another copy.
 2. Read the desktop settings, open the log and bind the proxy's port. The proxy
-   doesn't need the server yet, and answers `503` until it has one.
+   doesn't need the server yet. Until it has one, it answers `503`, and a page load gets
+   the small page that reloads itself.
 3. Create the tray, and the window with the start screen. Skip the window when
    started at login.
 4. Start the server in the background. On Linux a server stops when the thread that
