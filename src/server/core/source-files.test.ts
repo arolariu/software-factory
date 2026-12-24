@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
@@ -40,4 +40,11 @@ it('names stray files and secrets', () => {
     "src/server/service-account.json isn't a file the build uses. Delete it or move it out of src/.",
     "src/web/notes.txt isn't a file the build uses. Delete it or move it out of src/.",
   ]);
+});
+
+it('registers every migration, because the build ships the whole folder', () => {
+  const folder = resolve(import.meta.dirname, 'persistence/migrations');
+  const registered = readFileSync(`${folder}.ts`, 'utf8');
+  const forgotten = readdirSync(folder).filter((file) => !registered.includes(`'${file}'`));
+  expect(forgotten, 'Add it to migrations.ts or delete it').toEqual([]);
 });

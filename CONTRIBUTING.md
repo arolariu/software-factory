@@ -88,6 +88,7 @@ rules are points 6 to 11 of [ADR 0032](docs/adr/0032-vertical-slice-architecture
 
 - An import whose path is put together at run time, `import.meta.glob`, and `@import` in CSS.
 - In SQL, a table after a comma, keywords in small letters, and a query put together from several strings.
+  If a query fills in the whole name of its table, the check goes by the tables that the file names.
 - What a test uses. Tests in a slice may use any other slice and any table.
 
 ## Where types live
