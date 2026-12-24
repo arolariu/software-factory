@@ -984,6 +984,9 @@ The proxy's port is the page's address. It has to outlive the server for the pag
     native dialog stays only for `Builder::build` failing.
   - `Ready` sets the proof cookie and navigates. On `.on_page_load`, send the current problem again, in
     case it arrived before the page did.
+  - `page_loaded` ignores other pages, so a page that isn't the portal's leaves `PageEvents` ready. Call `page_started`
+    for every page and check the address only for `page_finished`. On macOS a late event of the blank page can carry the
+    portal's address; make sure that can't send an event too early now that something waits at start-up.
   - If the data folder or the proxy fails, keep the window. **Try again** opens them, then recreates
     the window, because its start-up script needs the proxy's address.
   - While you're in `window.rs`: `keep_in_reach` leaves 100 pixels to grab, but the caption buttons take the last 153 on
