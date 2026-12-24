@@ -100,3 +100,6 @@ impl Skipped {
         }
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;
