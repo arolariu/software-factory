@@ -1076,6 +1076,10 @@ the app, end its server once and then four times, and use all three buttons on b
   also check that the development argument appears only in the script's development path. Drop the
   list of trial and proof files it deletes today, because they're no longer copied.
 
+  Bundled code still needs its license texts. Before packages are deleted, write one file, `licenses/THIRD-PARTY.txt`, with
+  the name, version and license text of every package that ends up in the bundle and isn't kept. If a package has no license
+  file, name the license from its `package.json`. Test it, and have the script fail if the file is missing or empty.
+
 - [ ] **Step 5: Run the staged server's tests**
 
   Run: `npm run desktop:smoke -- x86_64-pc-windows-msvc`. Expected: PASS, including
