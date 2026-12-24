@@ -1,8 +1,15 @@
 {
-  "extends": "./tsconfig.json",
+  "extends": "./tsconfig.server.json",
   "compilerOptions": {
     "noEmit": false,
+    "incremental": false,
     "rootDir": "src",
     "outDir": "dist"
-  }
+  },
+  "include": [
+    "src/server/main.ts",
+    "src/server/slices/settings/desktop-sidecar.ts",
+    "src/server/slices/identity/copilot-access.ts",
+    "src/server/slices/runs/proofs/prove-team-runs.ts"
+  ]
 }

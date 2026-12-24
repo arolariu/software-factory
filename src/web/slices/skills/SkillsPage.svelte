@@ -1,0 +1,681 @@
+<script lang="ts">
+  import type { Context } from '@opentelemetry/api';
+  import { onMount } from 'svelte';
+  import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved, SkillVersionFiles } from '../../../shared/slices/skills/schemas.js';
+  import { useShell } from '../../shell/context.js';
+  import { type PortalReadError, problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
+  import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
+  import PageHeader from '../../shell/layout/PageHeader.svelte';
+  import PaneDivider from '../../shell/layout/PaneDivider.svelte';
+  import { pageTitles } from '../../shell/routing/routes.js';
+  import { trackAction } from '../../shell/telemetry/actions.js';
+  import { hiddenCharactersLabel } from '../../shell/ui/units.js';
+  import { fileDrop } from '../../shell/ui/file-drop.js';
+  import HighlightText from '../../shell/ui/HighlightText.svelte';
+  import {
+    droppedSkillFolder, fieldMessage, pickSkillFiles, readSelection, selectionProblem, toSkillFiles,
+    type PickedFile,
+  } from './api.js';
+  import { SKILLS_API_PATH } from './constants.js';
+  import SkillVersionDiff from './components/SkillVersionDiff.svelte';
+  import { summarizeStore } from './infographic.js';
+  import SkillDetail from './SkillDetail.svelte';
+  import SkillEditor from './SkillEditor.svelte';
+
+  interface Conflict { skill: SkillRow; files: SkillFile[]; note: string; base: SkillVersionFiles }
+  type OriginFilter = 'all' | 'builtin' | 'owner';
+
+  const template = '---\nname: \ndescription: \n---\n\n';
+  const problems: Record<string, string> = {
+    AUTH_REQUIRED: 'Signed out. Use Settings to sign in.',
+    ACCESS_DENIED: 'Only the instance owner can manage skills.',
+    INVALID_SKILL: 'The skill wasn\'t saved. Fix these problems, then try again.',
+    SKILL_CHANGED: 'That skill changed while you were uploading. Upload again to add your version.',
+  };
+  const crewRoles = [
+    {
+      skillName: 'factory-planner',
+      role: 'Planner',
+      summary: 'Splits the parent issue into 1–6 scoped pieces with acceptance checks and dependencies.',
+      tools: 'get_run_context · submit_plan',
+    },
+    {
+      skillName: 'factory-implementer',
+      role: 'Implementer',
+      summary: 'Builds one approved piece in a single PR, makes checks pass, and addresses review findings.',
+      tools: 'get_run_context · report_progress',
+    },
+    {
+      skillName: 'factory-reviewer',
+      role: 'Reviewer',
+      summary: 'Verifies each PR against scope and checks, submitting structured findings without editing code.',
+      tools: 'get_run_context · submit_review',
+    },
+  ] as const;
+
+  const { read }: { read: RegisterRead<SkillPage> } = $props();
+  const shell = useShell();
+  let width = $state(0);
+  let indexWidth = $state(246);
+  let archived = $state(false);
+  let originFilter = $state<OriginFilter>('all');
+  let skills = $state<SkillRow[]>([]);
+  let nextCursor = $state<string | null>(null);
+  let selected = $state<string>();
+  let creating = $state(false);
+  let conflict = $state.raw<Conflict>();
+  const lifetime = bindRegister('skills', () => read, () => archived, applyPage, failed);
+  const loaded = $derived(lifetime.loaded);
+  const { load } = lifetime;
+  let acting = $state(false);
+  const busy = $derived(acting || lifetime.pending);
+  let status = $state('');
+  let alert = $state('');
+  let fields = $state<string[]>([]);
+  // The files of the latest write: a field problem points into them by index.
+  let sent: readonly SkillFile[] = [];
+  const noted = (note: string) => note ? { note } : {};
+
+  const store = $derived(summarizeStore(skills));
+  let search = $state('');
+  const term = $derived(search.trim().toLowerCase());
+  const visibleSkills = $derived(skills.filter((entry) =>
+    (originFilter === 'all' || entry.origin === originFilter) &&
+    (!term || entry.name.toLowerCase().includes(term) || entry.description.toLowerCase().includes(term))));
+
+  function failed(error: unknown) {
+    alert = problems[problemCode(error) ?? ''] ?? 'That action could not be completed. Check your session or try again.';
+    fields = problemFields(error).map((field) => fieldMessage(field, sent));
+  }
+
+  async function perform(action: () => Promise<void>) {
+    acting = true;
+    status = '';
+    alert = '';
+    fields = [];
+    try {
+      await action();
+    } catch (error) {
+      failed(error);
+    } finally {
+      acting = false;
+    }
+  }
+
+  function applyPage(result: SkillPage, append: boolean) {
+    skills = append ? [...skills, ...result.items] : result.items;
+    nextCursor = result.nextCursor;
+  }
+
+  onMount(() => shell.guardLeave?.(() => creating || !!conflict));
+
+  async function finish({ detail, version, created }: SkillSaved, traceContext?: Context) {
+    creating = false;
+    status = created ? `Saved ${detail.skill.name} v${version}.`
+      : `Nothing changed: ${detail.skill.name} v${version} already has these files.`;
+    await load(undefined, traceContext);
+  }
+
+  // A taken name can take the files as its next version, but only when the instance owner's own skill holds it. A built-in is
+  // read-only, and a reserved built-in name that isn't seeded yet comes without the skill's ID.
+  async function offerVersion(existingId: string | undefined, files: SkillFile[], note: string) {
+    const holder = existingId === undefined
+      ? undefined : await readStore<Detail>(`${SKILLS_API_PATH}/${encodeURIComponent(existingId)}`, lifetime.signal);
+    if (holder?.skill.origin !== 'owner') {
+      alert = 'A built-in skill has this name. Change the name in SKILL.md, then upload it again.';
+      return;
+    }
+    const { skill } = holder;
+    const base = await readStore<SkillVersionFiles>(
+      `${SKILLS_API_PATH}/${encodeURIComponent(skill.id)}/versions/${skill.latestVersion}`, lifetime.signal);
+    if (skill.id !== existingId || base.version !== skill.latestVersion) {
+      alert = problems['SKILL_CHANGED']!;
+      return;
+    }
+    if (!lifetime.signal.aborted) conflict = { skill, files, note, base };
+  }
+
+  async function create(files: SkillFile[], note: string) {
+    sent = files;
+    conflict = undefined;
+    let saved: SkillSaved;
+    try {
+      saved = (await trackAction('ui.action.capability.skill_create', {
+        'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'create',
+      }, () => sendStore<SkillSaved>(SKILLS_API_PATH, 'POST', { files, ...noted(note) }, lifetime.signal)))!;
+    } catch (error) {
+      if (problemCode(error) !== 'SKILL_NAME_TAKEN') throw error;
+      return offerVersion((error as PortalReadError).existingId, files, note);
+    }
+    await finish(saved);
+  }
+
+  function addVersion(review: Conflict) {
+    if (busy || review !== conflict) return;
+    const { skill, files, note, base } = review;
+    conflict = undefined;
+    void perform(() => trackAction('ui.action.capability.skill_edit', {
+      'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'edit', 'skill.id': skill.id,
+    }, async (ctx) => {
+      sent = files;
+      const body = { baseVersion: base.version, files, ...noted(note) };
+      await finish((await sendStore<SkillSaved>(`${SKILLS_API_PATH}/${encodeURIComponent(skill.id)}/versions`, 'POST', body,
+        lifetime.signal, ctx))!, ctx);
+    }));
+  }
+
+  // A selection over the skill limits is refused as the server would refuse it, before any file is read.
+  async function upload(picked: PickedFile[]) {
+    conflict = undefined;
+    if (!picked.length) {
+      alert = 'Choose a skill folder containing SKILL.md.';
+      return;
+    }
+    const limit = selectionProblem(picked);
+    if (limit !== undefined) {
+      alert = problems['INVALID_SKILL']!;
+      fields = [fieldMessage({ field: 'files', code: limit })];
+      return;
+    }
+    await create(toSkillFiles(await readSelection(picked)), '');
+  }
+
+  // A single file is the skill's SKILL.md, whatever its name on disk.
+  function uploadSkillMd(file: File) {
+    selected = undefined;
+    void perform(() => upload([{ path: 'SKILL.md', file }]));
+  }
+
+  function uploadFolder(input: HTMLInputElement) {
+    const picked = pickSkillFiles(input.files!);
+    input.value = '';
+    selected = undefined;
+    void perform(() => upload(picked));
+  }
+
+  function canSwitch() {
+    return !creating || shell.confirm?.({
+      title: 'Discard the new skill?', message: 'Switching views will discard this unsaved skill and its files.',
+      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard skill',
+    });
+  }
+
+  async function selectSkill(id: string) {
+    if (busy || !await canSwitch()) return;
+    conflict = undefined;
+    creating = false;
+    selected = id;
+  }
+
+  function startNewSkill() {
+    conflict = undefined;
+    selected = undefined;
+    creating = true;
+  }
+
+  function back() {
+    selected = undefined;
+    void perform(() => load());
+  }
+</script>
+
+<div class="skills-page">
+  <PageHeader title={pageTitles.skills} context="Edit and compare versioned playbooks. Built-in skills are read-only. Saved skills do not change how runs execute.">
+    {#snippet actions()}
+      {#if !creating}
+        <div class="controls intake" {@attach fileDrop({
+          extension: '.md', disabled: busy, onFile: uploadSkillMd,
+          onFolder: (folder) => { selected = undefined; void perform(async () => upload(await droppedSkillFolder(folder))); },
+          onReject: (message) => { selected = undefined; conflict = undefined; alert = message; fields = []; },
+        })}>
+          <span class="muted">Drop here or</span>
+          <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
+            onchange={({ currentTarget }) => {
+              const file = currentTarget.files?.[0];
+              currentTarget.value = '';
+              if (file) uploadSkillMd(file);
+            }} /></label>
+          <label class="control-link upload">Upload folder…<input type="file" webkitdirectory multiple disabled={busy}
+            onchange={(event) => uploadFolder(event.currentTarget)} /></label>
+        </div>
+        <button class="primary" type="button" disabled={busy} onclick={startNewSkill}>New skill</button>
+      {/if}
+    {/snippet}
+  </PageHeader>
+
+  {#if !selected}
+    {#if status}<p class="sheet notice" role="status">{status}</p>{/if}
+    {#if alert}
+      <div class="sheet notice" role="alert">
+        <p>{alert}</p>
+        {#if fields.length}<ul>{#each fields as message, index (index)}<li>{message}</li>{/each}</ul>{/if}
+      </div>
+    {/if}
+    {#if conflict}
+      {@const current = conflict}
+      <div class="sheet notice conflict">
+        <p role="status">{`A skill named ${current.skill.name} already exists.`}</p>
+        <h3>Changes from v{current.base.version}</h3>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard-scrollable comparison.) -->
+        <div class="changes" role="region" aria-label="Uploaded skill changes" tabindex="0">
+          <SkillVersionDiff before={current.base.files} after={current.files} />
+        </div>
+        <div class="controls">
+          <button class="primary" type="button" disabled={busy} onclick={() => addVersion(current)}>{`Add as version ${current.skill.latestVersion + 1}`}</button>
+          <button type="button" onclick={() => (conflict = undefined)}>Cancel</button>
+        </div>
+      </div>
+    {/if}
+  {/if}
+
+  <div class="manual" bind:clientWidth={width} style:grid-template-columns={width >= 708 ? `${indexWidth}px 8px minmax(0, 1fr)` : undefined}>
+    <aside class="binder" aria-label="Skill manual index">
+      <div class="binder-controls">
+        <div class="search">
+          <input type="search" aria-label="Search skills" placeholder="Search skills" bind:value={search} />
+          {#if search}<button type="button" class="quiet-action" aria-label="Clear search" onclick={() => (search = '')}>Clear</button>{/if}
+        </div>
+        <div class="origin-pills" role="group" aria-label="Filter skills by origin">
+          <button type="button" class="pill-filter" class:active={originFilter === 'all'} aria-pressed={originFilter === 'all'}
+            onclick={() => (originFilter = 'all')}>{`All (${store.total})`}</button>
+          <button type="button" class="pill-filter" class:active={originFilter === 'builtin'} aria-pressed={originFilter === 'builtin'}
+            onclick={() => (originFilter = 'builtin')}>{`Built-in (${store.builtIn})`}</button>
+          <button type="button" class="pill-filter" class:active={originFilter === 'owner'} aria-pressed={originFilter === 'owner'}
+            onclick={() => (originFilter = 'owner')}>{`Custom (${store.owner})`}</button>
+        </div>
+        <label class="toggle"><input type="checkbox" checked={archived} disabled={busy && !lifetime.paging} onchange={async (event) => {
+          const next = event.currentTarget.checked;
+          event.currentTarget.checked = archived;
+          if (!await canSwitch()) return;
+          archived = next;
+          conflict = undefined;
+          skills = [];
+          nextCursor = null;
+          selected = undefined;
+          creating = false;
+          void perform(() => load());
+        }} /> Archived</label>
+      </div>
+
+      <ul class="skill-list">
+        {#each visibleSkills as skill (skill.id)}
+          <li class="notch-tab" class:active={selected === skill.id} class:flagged={skill.hiddenCharacters > 0}>
+            <span class="punch" aria-hidden="true"></span>
+            <div class="tab-content">
+              <div class="row-head">
+                <button type="button" class="skill-name" aria-label={skill.name} onclick={() => selectSkill(skill.id)}><HighlightText text={skill.name} query={search} /></button>
+                {#if skill.origin === 'builtin'}<span class="chip origin-builtin">built-in</span>{/if}
+                <span class="chip">{`v${skill.latestVersion}`}</span>
+                {#if skill.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(skill.hiddenCharacters)}</span>{/if}
+              </div>
+              <p class="tab-desc"><HighlightText text={skill.description} query={search} /></p>
+              <span class="muted updated">Updated <time datetime={skill.updatedAt}>{new Date(skill.updatedAt).toLocaleString()}</time></span>
+            </div>
+          </li>
+        {:else}
+          {#if loaded && !nextCursor}
+            <li class="empty-tab muted">
+              {#if term || (skills.length > 0 && originFilter !== 'all')}
+                No skills match this filter.
+              {:else}
+                {archived ? 'No archived skills.' : 'No skills yet.'}
+              {/if}
+            </li>
+          {/if}
+        {/each}
+      </ul>
+
+      {#if nextCursor}
+        {@const cursor = nextCursor}
+        <div class="more-wrap">
+          <span class="muted" data-numeric>{visibleSkills.length} {visibleSkills.length === 1 ? 'match' : 'matches'} in loaded items</span>
+          <button type="button" disabled={busy} onclick={() => void perform(() => load(cursor))}>Show more skills</button>
+        </div>
+      {/if}
+    </aside>
+
+    {#if width >= 708}
+      <PaneDivider storageKey="skills.index" label="Skill index width" axis="x" min={196} max={Math.min(width - 490, 420)}
+        initial={246} value={indexWidth} onResize={(n) => { indexWidth = n; }} />
+    {/if}
+    <div class="plate-workspace">
+      {#if selected}
+        {#key selected}
+          <SkillDetail id={selected} onback={back} onopen={(id) => (selected = id)} />
+        {/key}
+      {:else if creating}
+        <div class="draft-shell">
+          <div class="draft-tabs" aria-hidden="true">
+            <span class="draft-tab">New skill draft</span>
+          </div>
+          <section class="sheet draft-plate roomy">
+            <div class="draft-head">
+              <h3>New skill</h3>
+              <span class="muted">Describe a skill for Copilot to draft, or author SKILL.md directly.</span>
+            </div>
+            <div class="draft-body" inert={busy}>
+              <SkillEditor files={[{ path: 'SKILL.md', text: template }]} saving={busy} allowGeneration
+                onbuffer={() => conflict = undefined} onsave={(files, note) => void perform(() => create(files, note))}
+                oncancel={() => { conflict = undefined; creating = false; }} />
+            </div>
+          </section>
+        </div>
+      {:else}
+        <div class="guide-shell">
+          <div class="draft-tabs" aria-hidden="true">
+            <span class="draft-tab">Playbook field guide</span>
+          </div>
+          <section class="sheet guide-plate" aria-label="Skills field guide">
+            <div class="guide-head">
+              <div>
+                <h3>Select any binder tab to open its annotated plate</h3>
+                <p class="muted">Inspect validated YAML frontmatter, parsed playbook callouts, companion file budgets, and version diffs in place.</p>
+              </div>
+              <button type="button" class="primary" disabled={busy} onclick={startNewSkill}>Draft a custom skill</button>
+            </div>
+
+            <div class="guide-body">
+              <div class="guide-main">
+                <div class="crew-block">
+                  <h3>Built-in Crew Playbooks</h3>
+                  <div class="crew-grid">
+                    {#each crewRoles as entry (entry.skillName)}
+                      {@const match = skills.find((item) => item.name === entry.skillName)}
+                      <div class="crew-item">
+                        <div class="crew-top">
+                          <strong>{entry.role}</strong>
+                          <span class="mono-val">{entry.skillName}</span>
+                        </div>
+                        <p>{entry.summary}</p>
+                        <div class="crew-foot">
+                          <span class="mono-val muted">{entry.tools}</span>
+                          {#if match}
+                            <button type="button" class="quiet-action open-link" onclick={() => selectSkill(match.id)}>Inspect plate</button>
+                          {/if}
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
+                </div>
+
+                <div class="intake-block">
+                  <h3>Three ways to add a custom playbook</h3>
+                  <div class="intake-grid">
+                    <div class="intake-item">
+                      <strong>Write or draft with Copilot AI</strong>
+                      <p>Open New skill to describe a rule in plain language, review the validated proposal, and undo anytime before saving.</p>
+                    </div>
+                    <div class="intake-item">
+                      <strong>Upload a single SKILL.md</strong>
+                      <p>Any <code>.md</code> file becomes <code>SKILL.md</code> (up to 256 KiB). Matching an existing custom name offers to add the next version.</p>
+                    </div>
+                    <div class="intake-item">
+                      <strong>Upload a multi-file folder</strong>
+                      <p>Bundle checklists, scripts, and templates (up to 100 files / 5 MiB). <code>.git</code> and OS clutter are dropped before reading.</p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <aside class="guide-side" aria-label="Store quality control">
+                <div class="qc-ticket" class:flagged={store.flagged > 0}>
+                  <div class="qc-banner">
+                    <h3>Store QC status</h3>
+                    <span class="qc-stamp">{store.flagged > 0 ? 'INSPECT' : 'PASSED'}</span>
+                  </div>
+                  <div class="qc-body">
+                    <p class="qc-copy">
+                      {#if store.flagged > 0}
+                        {`${store.flagged} ${store.flagged === 1 ? 'skill carries' : 'skills carry'} hidden Unicode characters. Inspect the flagged files before using them.`}
+                      {:else}
+                        All loaded skills pass hidden-character inspection. Every new version is hashed and scanned on save.
+                      {/if}
+                    </p>
+                    <dl class="limits-dl">
+                      <dt>SKILL.md max</dt><dd class="mono-val" data-numeric>256 KiB</dd>
+                      <dt>Bundle max</dt><dd class="mono-val" data-numeric>100 files · 5 MiB</dd>
+                      <dt>History</dt><dd>Immutable per save</dd>
+                    </dl>
+                  </div>
+                </div>
+              </aside>
+            </div>
+          </section>
+        </div>
+      {/if}
+    </div>
+  </div>
+</div>
+
+<style>
+  .skills-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-inline-size: 0; overflow-wrap: anywhere; }
+  .controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .intake { align-items: center; font-size: var(--text-label); }
+  .search { display: flex; gap: var(--space-1); }
+  .search input { flex: 1; min-width: 0; }
+  .upload { position: relative; cursor: pointer; }
+  .upload:focus-within { outline: 2px solid var(--link); outline-offset: 3px; }
+  .upload input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none; }
+  .notice p { margin: 0; }
+  .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
+  .conflict { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .changes { max-block-size: 40vh; overflow: auto; overflow-wrap: anywhere; }
+
+  .manual { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; min-inline-size: 0; }
+  .binder { display: grid; gap: var(--space-2); min-inline-size: 0; max-block-size: 82vh; overflow: auto; }
+  .binder-controls {
+    display: grid;
+    gap: var(--space-2);
+    padding-inline-end: var(--space-3);
+    margin-block-end: var(--space-1);
+  }
+  .origin-pills { display: flex; flex-wrap: wrap; gap: var(--space-1); }
+  .pill-filter {
+    min-height: var(--target);
+    padding: 2px var(--space-3);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    color: var(--muted);
+    font-size: var(--text-label);
+    font-weight: 650;
+  }
+  .pill-filter.active { border-color: var(--action); background: var(--action); color: var(--surface); }
+  .toggle { display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-label); font-weight: 650; color: var(--ink); }
+  .toggle input { min-height: auto; }
+  .skill-list { display: grid; gap: var(--space-2); margin: 0; padding: 0; list-style: none; }
+  .notch-tab {
+    position: relative;
+    display: grid;
+    grid-template-columns: 14px minmax(0, 1fr);
+    align-items: start;
+    gap: var(--space-2);
+    margin-inline-start: var(--space-3);
+    padding: var(--space-3) var(--space-4) var(--space-3) var(--space-3);
+    border: 1px solid var(--line);
+    border-inline-end: 0;
+    border-radius: var(--radius) 0 0 var(--radius);
+    background: var(--chrome);
+    transition: background-color var(--motion), margin-inline-start var(--motion);
+  }
+  .notch-tab:hover { background: var(--selection); }
+  .notch-tab.flagged:not(.active) { border-color: color-mix(in srgb, var(--amber-mark) 55%, var(--line)); }
+  .notch-tab.active {
+    z-index: 3;
+    margin-inline-start: 0;
+    margin-inline-end: -2px;
+    border: 1.5px solid var(--action);
+    border-inline-end: 3px solid var(--surface);
+    background: var(--surface);
+  }
+  .punch {
+    margin-block-start: 5px;
+    inline-size: 9px;
+    block-size: 9px;
+    border: 1.5px solid var(--stroke);
+    border-radius: 99px;
+    background: var(--canvas);
+  }
+  .notch-tab.active .punch { border-color: var(--action); background: var(--selection); }
+  .tab-content { display: grid; gap: 3px; min-inline-size: 0; }
+  .row-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); }
+  .skill-name {
+    position: static;
+    padding: 0;
+    min-height: auto;
+    border: 0;
+    background: none;
+    color: var(--ink);
+    font: var(--text-body)/1.35 var(--mono);
+    font-weight: 700;
+    text-align: start;
+    overflow-wrap: anywhere;
+  }
+  .skill-name::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+  }
+  .notch-tab:hover .skill-name,
+  .notch-tab.active .skill-name { color: var(--action-hover); }
+  .skill-name:hover { background: none; }
+  .origin-builtin { background: var(--blue-fill); border-color: color-mix(in srgb, var(--blue-mark) 35%, var(--line)); color: var(--blue-ink); }
+  .tab-desc {
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
+    margin: 0;
+    color: var(--muted);
+    font-size: var(--text-label);
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+  .updated { font-size: var(--text-label); }
+  .flag { border-color: var(--question); color: var(--question); background: var(--question-surface); }
+  .empty-tab {
+    margin-inline-end: var(--space-3);
+    padding: var(--space-4);
+    border: 1px dashed var(--line);
+    border-radius: var(--radius);
+    background: var(--surface);
+    font-size: var(--text-body);
+  }
+  .more-wrap { padding-inline-end: var(--space-3); }
+
+  /* Right Plate Workspace (Field Guide & New Skill Draft) */
+  .plate-workspace { min-inline-size: 0; }
+  .manual:has(:global(.layer-panel.focused)) > .plate-workspace { grid-column: 1 / -1; }
+  .manual:has(:global(.layer-panel.focused)) > :is(.binder, :global([role='separator'])) { display: none; }
+  .draft-shell, .guide-shell { display: grid; grid-template-rows: auto 1fr; min-inline-size: 0; }
+  .draft-tabs { display: flex; padding-inline-start: var(--space-3); }
+  .draft-tab {
+    position: relative;
+    z-index: 2;
+    margin-block-end: -1.5px;
+    padding: var(--space-2) var(--space-4) calc(var(--space-2) + 2px);
+    border: 1.5px solid var(--action);
+    border-block-end: 2px solid var(--surface);
+    border-radius: var(--radius) var(--radius) 0 0;
+    background: var(--surface);
+    color: var(--action-hover);
+    font-size: var(--text-label);
+    font-weight: 700;
+  }
+  .draft-plate, .guide-plate {
+    position: relative;
+    z-index: 1;
+    border: 1.5px solid var(--action);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+  .draft-head, .guide-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3) var(--space-4);
+    padding: var(--space-4) var(--space-5);
+    background: var(--quiet);
+    border-block-end: 1px solid var(--line);
+  }
+  .draft-head h3, .guide-head h3 { margin: 0; font-size: var(--text-section); font-weight: 700; }
+  .guide-head p { margin: var(--space-1) 0 0; font-size: var(--text-body); }
+  .draft-body { padding: var(--space-5); }
+  .guide-body { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(240px, .75fr); min-inline-size: 0; }
+  .guide-main { display: grid; align-content: start; gap: var(--space-5); padding: var(--space-5); border-inline-end: 1px solid var(--line); min-inline-size: 0; }
+  .guide-side { display: grid; align-content: start; gap: var(--space-4); padding: var(--space-4); background: var(--canvas); min-inline-size: 0; }
+  .crew-block, .intake-block { display: grid; gap: var(--space-2); }
+  .crew-block h3, .intake-block h3 { margin: 0; font-size: var(--text-section); }
+  .crew-grid, .intake-grid { display: grid; border-block-start: 1px solid var(--line); }
+  .crew-item, .intake-item {
+    display: grid;
+    gap: var(--space-1);
+    padding: var(--space-3) 0;
+    border-block-end: 1px solid var(--line);
+  }
+  .crew-item:last-child, .intake-item:last-child { border-block-end: 0; padding-block-end: 0; }
+  .crew-top { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: var(--space-2); }
+  .crew-item p, .intake-item p { margin: 0; color: var(--muted); font-size: var(--text-label); line-height: 1.45; }
+  .intake-item code { font-family: var(--mono); color: var(--ink); }
+  .crew-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); margin-block-start: var(--space-1); font-size: var(--text-label); }
+  .open-link { min-height: var(--target); padding: 0 var(--space-2); font-size: var(--text-label); }
+  .mono-val { font-family: var(--mono); font-size: var(--text-label); }
+
+  /* Field Guide QC Ticket */
+  .qc-ticket { border: 1.5px solid var(--green-mark); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
+  .qc-ticket.flagged { border-color: var(--amber-mark); }
+  .qc-banner {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: var(--space-3) var(--space-4);
+    background: var(--green-fill);
+    color: var(--green-ink);
+    border-block-end: 1px dashed color-mix(in srgb, var(--green-mark) 45%, transparent);
+  }
+  .qc-ticket.flagged .qc-banner {
+    background: var(--amber-fill);
+    color: var(--amber-ink);
+    border-block-end-color: color-mix(in srgb, var(--amber-mark) 50%, transparent);
+  }
+  .qc-banner h3 { margin: 0; font-size: var(--text-section); }
+  .qc-stamp {
+    padding: 1px 7px;
+    border: 2px solid currentColor;
+    border-radius: var(--radius);
+    font-family: var(--mono);
+    font-size: var(--text-label);
+    font-weight: 700;
+    letter-spacing: .06em;
+    transform: rotate(-2deg);
+  }
+  .qc-body { display: grid; gap: var(--space-3); padding: var(--space-4); }
+  .qc-copy { margin: 0; font-size: var(--text-label); line-height: 1.45; color: var(--ink); }
+  .limits-dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--text-label); }
+  .limits-dl dt { color: var(--muted); font-weight: 600; }
+  .limits-dl dd { margin: 0; color: var(--ink); font-weight: 600; }
+
+  @media (max-width: 1120px) {
+    .guide-body { grid-template-columns: 1fr; }
+    .guide-main { border-inline-end: 0; border-block-end: 1px solid var(--line); }
+  }
+  @media (max-width: 860px) {
+    .binder { max-block-size: 36vh; }
+    .manual { grid-template-columns: 1fr; gap: var(--space-4); }
+    .binder-controls, .more-wrap { padding-inline-end: 0; }
+    .notch-tab, .notch-tab.active {
+      margin-inline: 0;
+      border-inline-end: 1.5px solid var(--line);
+      border-radius: var(--radius);
+    }
+    .notch-tab.active { border-color: var(--action); }
+    .empty-tab { margin-inline-end: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .notch-tab { transition: none; }
+    .qc-stamp { transform: none; }
+  }
+</style>

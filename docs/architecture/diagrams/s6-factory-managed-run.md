@@ -1,96 +1,71 @@
 # S6 · Factory-managed run
 
-**Question it answers:** how does one local session change files in a task workspace, and how does the factory turn that change into one draft pull request, from the owner's start (including a wait in `queued`) to the pull request?
+Which actions belong to local SDK turns and which writes belong to the factory?
 
 ```mermaid
 sequenceDiagram
-  autonumber
   actor Owner
-  participant Portal
-  participant Factory as Factory (run engine and factory-managed adapter)
-  participant Session as Copilot runtime (local session)
-  participant Workspace as Task workspace
-  participant Connector
-  participant Platform as Platform (GitHub or Azure DevOps)
-
-  Owner->>Portal: Configure run, factory-managed, Start run
-  Portal->>Factory: start, runtime factory-managed
-  Factory->>Factory: probe grants, permissions, Copilot, runtime and git
-  alt Task-session slot taken
-    Factory-->>Portal: 202, run queued (SESSION_SLOT_BUSY)
-    Note over Factory: Queued runs start oldest first when the slot frees.
-  else Slot free
-    Factory-->>Portal: 202, run working
-  end
-  Factory->>Factory: Take the slot, run.started, phase implement
-  Factory->>Connector: getWorkItem, and gitCredentials for the clone
-  Connector-->>Factory: Work item, short-lived credential held in memory
-  Factory->>Platform: Shallow fetch of the base branch over HTTPS
-  Factory->>Workspace: Check out the tree, git directory beside it, hooks off, no submodules
-  Factory->>Session: Create the session in the tree, file tools, permission handler, empty Copilot home
-  Factory->>Session: Prompt, with the work item fenced as untrusted data
-  loop Until the session ends its turn
-    Session->>Factory: Permission request (kind and path)
-    Factory-->>Session: Allow file tools inside the tree, deny everything else
-    Session->>Workspace: View, create, edit or search files
-    opt The session asks a question
-      Session->>Factory: Request for user input
-      Factory->>Portal: question Needs you item
-      break No answer within 30 minutes
-        Factory->>Session: End the session
-        Factory->>Portal: Run needs_attention (QUESTION_TIMED_OUT), workspace kept 24 hours
-      end
-      Owner->>Portal: Answer
-      Portal->>Factory: answer
-      Factory->>Session: Answer into the session
+  participant Engine
+  participant Workspace as Local Git workspace
+  participant SDK as Copilot SDK supervisor
+  participant Repo as Hosted or Classic Git repository
+  Owner->>Engine: Start factory-managed run
+  alt Same request pending or already accepted
+    Engine->>Engine: Wait for the first admission or read its receipt
+  else New start
+    Engine->>Workspace: Check host Git without using a cached result
+    Engine->>Repo: Verify issue and write access
+    Engine->>Engine: Recheck the connection, grant and Team runs policy
+    break Prerequisite failed
+      Engine-->>Owner: Explain why and require a fresh choice
     end
-    opt The owner steers
-      Owner->>Portal: Steer message
-      Portal->>Factory: steer
-      Factory->>Session: Message into the session
+    Engine->>Engine: Commit the run and start receipt
+  end
+  opt Classic Git
+    Engine->>Repo: Publish the tracker checkpoint
+    break Checkpoint not confirmed
+      Engine-->>Owner: Restore access and retry with the same request ID, not a second start
     end
   end
-  Session-->>Factory: Turn ended, with a summary
-  Factory->>Session: Close the session, release the slot
-  Factory->>Workspace: Review the diff (git status)
-  alt Refused (outside the tree, .git, workflows, links, LFS, or no change)
-    Factory->>Portal: Run needs_attention, with the reason and the paths
-    Note over Factory,Workspace: Nothing is pushed. The workspace is kept 24 hours.
-  else Accepted
-    Factory->>Workspace: One commit as the owner, with the Software-Factory-Run trailer
-    Factory->>Factory: Reserve push_branch with the commit SHA
-    Factory->>Connector: gitCredentials for the push
-    Connector-->>Factory: Short-lived credential held in memory
-    Factory->>Platform: Push the SHA to factory/run-id-slug, never with force
-    Factory->>Platform: Read the remote branch head
-    Factory->>Factory: Confirm push_branch, reserve open_pull_request
-    Factory->>Connector: openPullRequest, draft, Fixes and the issue number or a work-item link, marker
-    Connector->>Platform: Create the draft PR
-    Platform-->>Connector: PR number and URL
-    Connector-->>Factory: Platform reference
-    Factory->>Factory: Confirm open_pull_request, run ready_for_review
-    Factory->>Workspace: Delete the workspace
-    Factory->>Portal: Run page shows the draft PR
+  Engine->>Workspace: Prepare private branch and checkout
+  Engine->>SDK: Start planner with bundled planner package
+  SDK->>Workspace: Write plan and ADR
+  Engine->>Workspace: Validate and commit
+  Engine->>Repo: Publish branch and create draft PR
+  Engine-->>Owner: Present plan
+  Owner->>Engine: Approve revision
+  loop Pieces in dependency order
+    Engine->>SDK: Implement, test and gather requested evidence
+    SDK->>Workspace: Edit files and run commands
+    Engine->>Workspace: Verify changes and commit
+    Engine->>Repo: Publish changes and evidence if present
+    Engine->>SDK: Review or address findings
+    Engine->>Workspace: Validate review and changes
+    Engine->>Repo: Publish review document and check results
   end
-  Note over Owner,Platform: The owner reviews the PR on the platform, where CI runs. A merge or close completes the run.
+  Engine->>Workspace: Test merge against base
+  opt Resolution required
+    Engine->>SDK: Run resolver turn
+    Engine->>Workspace: Verify resolution and commit
+    Engine->>Repo: Publish resolution
+  end
+  opt Successful Classic Git review
+    Engine->>Repo: Pin final reviewed head and base
+  end
+  Engine-->>Owner: Ready for review or action required
+  opt Classic Git ready for review
+    alt Owner confirms portal merge
+      Engine->>Repo: Guard checkouts and compare refs before updating target and tracker
+    else Owner merges in Git
+      Engine->>Repo: Verify reviewed head is an ancestor of the target
+    end
+  end
 ```
 
-## Legend
+The supervisor permits one active turn per run. The instance defaults to two slots
+and can be configured for one to eight. Local shell commands run as the factory OS
+user; the workspace is **not** a sandbox. The resolver cannot authorize the final
+merge. The [runtime matrix](../runtime-capability-matrix.md) covers limits and recovery.
 
-| Look | Meaning |
-|---|---|
-| Solid arrow | A call or a message |
-| Dashed arrow | A reply or a result |
-| `alt`, `opt`, `loop`, `break` boxes | Branches, optional steps, the session's turn, and the exit when a question times out |
-
-## Notes
-
-- Everything drawn is planned: `main` has no local sessions, workspaces or git writes. SDK calls and event names are assumptions to confirm in the spike (ADR 0013 rule 21; assumptions A1 to A6 in the design).
-- The slot holds one task session per instance; drafting sessions never use it. Releasing it when the session ends lets the next queued run start while this run commits, pushes and opens its pull request.
-- Not drawn: **Stop** at any point aborts the session, deletes the workspace and writes nothing more; the 30-minute active-time cap ends the session with `needs_attention`; a factory restart during the session gives `needs_attention` (`SESSION_LOST`), and a restart during the push or the pull request is reconciled through the effect ledger, never repeated blindly.
-- On Azure DevOps the connector links the work item to the pull request, in the same call or as a `link_work_item` effect ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)).
-- Run states, Needs you kinds and effect kinds are proposed in ADR 0018; event kinds in ADR 0020 (proposed). Reason codes, `GIT_UNAVAILABLE` and the refusal reasons among them, are proposed in the designs.
-
-## Sources
-
-[ADR 0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [Factory-managed runtime and work-item drafting design](../../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [Runtime contract design](../../superpowers/specs/2026-11-29-runtime-contract-design.md) · [L2 · Issue to PR, factory-managed](l2-issue-to-pr-factory-managed.md)
+[Local phases](../../../src/server/slices/runs/runtimes/factory-managed/) · [Bundled packages](../../../agents/) ·
+[ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md) · [Stop and restart](s11-stop-and-recovery.md)

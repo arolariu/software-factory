@@ -4,18 +4,24 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: [0026]
+amended_by: ["0026"]
 ---
 
 # GitHub-managed runs use one draft pull request, from plan to review
+
+> **Implementation scope.** The [document validators](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents)
+> expect `docs/plans/issue-<number>/plan.md` and `adr.md`. The flexible
+> locations and probe codes below are proposals, not the current contract.
 
 A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud agent opens. The factory assigns the issue to Copilot with instructions to write the plan only; Copilot commits the plan files first and stops, and the owner approves the plan in the portal or asks for changes. An `@copilot` comment then has Copilot implement on the same pull request. Review starts with an `@copilot` mention; only an explicit clean verdict triggers a native Copilot code review through GitHub's API. Findings from either mechanism use the existing `@copilot` fix pass and re-enter mention review, for up to 2 fix rounds. The factory polls, writes only through the effect ledger, and never merges without an explicit owner action.
 
 ## Context
 
-- [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) settles this runtime's shape (a draft pull request whose first commit holds the plan, approval in the portal, `@copilot` on the same pull request, Copilot code review) and leaves the details here, including who approves held workflow runs.
-- PRs #17 and #22 built an earlier design ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md), superseded) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0010 rule 9 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
-- GitHub, checked 29 November 2026: an assignment to Copilot can carry agent fields; the agent tasks API is a public preview with eight task states and user-to-server tokens only; an `@copilot` pull-request comment changes that same pull request, except from forks; the Copilot code review API takes no topics; workflow runs on Copilot's pushes wait for approval; the asker's own approval doesn't count where approvals are required; managed user accounts' repositories have no cloud agent. Sources and assumptions: the spec's [platform facts](../superpowers/specs/2026-11-29-github-managed-runtime-design.md#platform-facts-this-design-relies-on).
+- [ADR 0037](0037-two-execution-runtimes.md) requires GitHub-managed execution through GitHub APIs, with one run contract and explicit owner confirmation for merge.
+- PRs #17 and #22 built an earlier design ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md), superseded) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0037 rule 4 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
+- The [GitHub-managed phases](../../src/server/slices/runs/runtimes/github-managed/) use issue
+  assignment for planning and mentions for later work. Assignment and visibility
+  of a task do not guarantee a usable PR, approved workflows or a valid verdict.
 
 ## Decision
 
@@ -69,7 +75,7 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 ## Considered options
 
 - **Start through the agent tasks API.** `POST` on `/agents/repos/{owner}/{repo}/tasks`. Not chosen: no link to the issue, a preview, and harder for the team to follow.
-- **Plan and review in factory-created SDK sessions (ADR 0001).** Rejected: the SDK refuses them (PR #22), and ADR 0010 rule 9.
+- **Plan and review in factory-created SDK sessions (ADR 0001).** Rejected: the SDK refuses them (PR #22), and ADR 0037 rule 4 requires GitHub APIs.
 - **A temporary instructions file on the head branch, so the review sees the topics.** Rejected: it changes the repository's configuration and can merge by accident.
 - **Separate plan and implementation pull requests.** Not chosen: one pull request per run keeps the plan next to the change.
 - **Leaving every held workflow run to the owner.** Not chosen: the run would stall at each push. The owner keeps the call when an approved run would execute the pull request's own workflows.
@@ -80,13 +86,40 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 - **Good:** the team sees the whole run on one pull request that GitHub links to the issue and the task. The SDK leaves the critical path, and PR #22's polling, ledger and neutralization carry over.
 - **Cost:** the plan phase exists only if Copilot honours plan-only instructions (Spike 1). Polling costs a few hundred REST calls an hour per active run against the owner's rate limit (PR #22's estimate). Questions show as links until Spike 4 finds their text.
 - **Risk:** an approved workflow run executes Copilot's unreviewed code with the workflows' secrets; the guard covers only workflow and setup-steps changes. Where approving reviews are required, someone other than the owner must approve, because Copilot's pull request is attributed to the owner. Stop may not halt a running task (Spike 3).
-- **Follow-ups:** the [spec](../superpowers/specs/2026-11-29-github-managed-runtime-design.md) and diagrams S5, L1, M2 (Wave 2); the runtime contract spec adopts these events, effects and Needs you kinds (Wave 2); ADRs 0018, 0020, 0022 (which grant calls the agent tasks API) and 0023 (neutralization) in Wave 3; `src/server/runtimes/github-managed/`, salvaged from PR #22, after Wave 2; the [spikes](../superpowers/specs/2026-11-29-github-managed-runtime-design.md#proofs-and-spikes-before-building) before acceptance.
+- **Provider assumptions:** verify plan-only behavior, task-to-PR discovery, model
+  selection, workflow approvals, review availability and stop behavior against a
+  disposable repository. A successful SDK trial is not evidence for this API path.
 
 ## Diagrams
 
-- [S5 · GitHub-managed run](../architecture/diagrams/s5-github-managed-run.md) · [L1 · Issue to PR, GitHub-managed](../architecture/diagrams/l1-issue-to-pr-github-managed.md) · [M2 · GitHub agent-task states](../architecture/diagrams/m2-github-agent-task-states.md)
+- [S5 · GitHub-managed run](../architecture/diagrams/s5-github-managed-run.md) · [M2 · GitHub agent-task states](../architecture/diagrams/m2-github-agent-task-states.md)
+
+## Amendments
+
+- 2026-12-22, owner decision: plan v2 and verdict v2 are the only formats a run uses, on
+  both runtimes. [Startup and hydration](../../src/server/slices/runs/legacy-upgrade.ts)
+  convert earlier plans and verdicts without asking.
+  - The approval, feedback, commits and dates do not change. Fields that v1 did not record
+    get neutral values: `targetPaths` is `**`, verification repeats up to six acceptance
+    checks, and the risk entry says that none were recorded. Missing criteria results stay empty.
+    Copied text stays within its limit after another installation neutralizes it.
+  - If a v1 plan would exceed the 40,000-character storage limit after conversion, here or once
+    another installation neutralizes it, verification repeats only one check of each piece. If
+    that is not enough, the goal repeats only the first 200 characters of the summary. Approved
+    text is never cut.
+  - An owned GitHub-managed run that waited only because its plan was v1 resumes. No other
+    run changes state.
+  - Exception: a v2 plan that lacks any field, for example because it was shortened to fit a
+    large snapshot, can be viewed but never run, because approved values are missing. After a
+    takeover its run stops at `PLAN_INCOMPATIBLE`. So does a plan whose approved text exceeds a
+    limit once neutralized, but it keeps its `targetPaths`.
+  - Exception: a plan or verdict that would still exceed that limit stays as it is. So does a
+    stored plan that matches neither v1 nor v2.
+  - Text marked `legacy_free_text_redacted` stays out of the published snapshot.
+    Classic Git history needs no conversion: it has only ever held complete v2 plans
+    and verdicts.
 
 ## References
 
-- [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [GitHub team runs spec (PR #17)](../superpowers/specs/2026-11-28-github-team-runs-design.md)
+- [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
 - GitHub, checked 29 November 2026: [Copilot cloud agent through the API](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/use-cloud-agent-via-the-api) · [Copilot code review REST API](https://docs.github.com/en/rest/pulls/copilot-code-review) · [Ask Copilot to make changes to any pull request](https://github.blog/changelog/2026-03-24-ask-copilot-to-make-changes-to-any-pull-request/)

@@ -1,4 +1,5 @@
 ARG NODE_IMAGE=docker.io/library/node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
+
 FROM ${NODE_IMAGE} AS npm-base
 WORKDIR /app
 RUN --mount=type=secret,id=npm_config,required=true \
@@ -7,6 +8,10 @@ RUN --mount=type=secret,id=npm_config,required=true \
 COPY package.json package-lock.json .npmrc ./
 
 FROM npm-base AS build
+# Factory-managed workspace and git-exec tests invoke local git >= 2.38 during npm test.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git \
+    && rm -rf /var/lib/apt/lists/*
 RUN --mount=type=secret,id=npm_config,required=true \
     NPM_CONFIG_USERCONFIG=/run/secrets/npm_config \
     npm ci --include=dev --ignore-scripts --strict-peer-deps --no-audit --no-fund
@@ -14,8 +19,9 @@ COPY . .
 ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
 ARG BUILD_RUN_URL=
-RUN --network=none npm run check && npm test && npm run build
-RUN rm dist/server/identity/copilot-access.js dist/server/management/desktop-sidecar.js dist/server/tasks/copilot-cloud-trial.js dist/server/tasks/copilot-portal-trial.js dist/server/runs/proofs/prove-team-runs.js dist/server/runs/proofs/proof-steps.js
+# Bound parallel database and server startups on shared build VMs without relaxing test deadlines.
+RUN --network=none npm run check && npm test -- --maxWorkers=2 && npm run build
+RUN rm dist/server/slices/identity/copilot-access.js dist/server/slices/settings/desktop-sidecar.js dist/server/slices/runs/proofs/prove-team-runs.js dist/server/slices/runs/proofs/proof-steps.js
 
 FROM npm-base AS prod-deps
 RUN --mount=type=secret,id=npm_config,required=true \
@@ -23,9 +29,10 @@ RUN --mount=type=secret,id=npm_config,required=true \
     npm ci --omit=dev --include=optional --ignore-scripts --strict-peer-deps --no-audit --no-fund
 
 FROM ${NODE_IMAGE} AS runtime
-# The Copilot SDK's native Linux runtime verifies TLS against the OS trust store through the system OpenSSL.
+# OpenSSL verifies TLS for the Copilot SDK runtime; Debian Bookworm's git (2.39.x >= 2.38)
+# backs Factory-managed workspaces including `git merge-tree --write-tree`.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libssl3 \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 git \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 ENV NODE_ENV=production PORT=3000 FACTORY_DATA_DIR=/data

@@ -1,5 +1,10 @@
 ---
 status: accepted
+date: 2026-11-28
+supersedes: []
+superseded_by: []
+amends: []
+amended_by: ["0032", "0036"]
 ---
 
 # Frontend: a Svelte app compiled to static files and served from the factory's origin
@@ -36,7 +41,7 @@ The decision covers:
   - compact density;
   - designed for a laptop screen of 1080 × 720 and up.
 
-  The [UI/UX vision](../ux/ui-ux-vision.md) describes the visual language.
+  The [design system](../../DESIGN.md) describes the visual language.
 - **Untrusted content.**
   - Provider Markdown is converted with marked, then sanitized with DOMPurify before it is inserted.
   - Provider HTML is sanitized directly, and plain text stays text.
@@ -55,7 +60,7 @@ The decision covers:
 - **A separately hosted static frontend calling the API cross-origin.**
   - For: free hosting for the UI.
   - Against: a second deployment, CORS and cross-site cookies, while the backend would still need a host and a disk.
-  - Rejected in the [storage and container design](../superpowers/specs/2026-11-26-storage-and-container-design.md#approaches).
+  - Rejected in favor of [one origin](0005-how-the-parts-connect.md).
 - **Server-rendered HTML with small enhancements.**
   - For: few moving parts.
   - Against: the live run view and the inline accordions would need a second rendering path.
@@ -74,4 +79,20 @@ The decision covers:
 - **No realtime client library.** The live updates proposed in ADR 0005 use the browser's built-in `EventSource`.
 - **Out of scope:** a dark theme, mobile layouts and localization. The tokens leave room for a later theme without touching components.
 
-For details, see the [portal design](../superpowers/specs/2026-11-26-storage-and-container-design.md#repository-portal), the [dependency baseline](../superpowers/specs/2026-11-26-npm-dependencies.md) and the [diagrams](../architecture/software-factory/README.md).
+For details, see the [portal](../../src/web/), [dependency manifest](../../package.json)
+and [sitemap](../architecture/diagrams/x1-portal-sitemap.md).
+
+## Amendments
+
+- 2026-12-16: Proposed [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
+  replaces the monolithic `src/shared/api` schema map and flat `src/web` feature folders
+  with `src/shared/{core,slices/*}` and `src/web/{shell,slices/*}` while preserving the
+  same-origin Svelte 5 static build and shared TypeBox wire contracts.
+- 2026-12-18: Accepted [ADR 0036](0036-serve-a-static-sveltekit-portal-from-fastify.md)
+  replaces hand-written routing with client-side SvelteKit while keeping static
+  delivery, one origin and no frontend server.
+- 2026-12-23: The wire types named under **Contract** come from the TypeBox schemas in
+  `src/shared/slices/*/schemas.ts`, a file beside it for a larger topic such as
+  [brainstorms](../../src/shared/slices/issues/brainstorm.ts), or
+  [`src/shared/core/`](../../src/shared/core/) for those no slice owns.
+  `src/shared/api` no longer exists. The rest of that point stands.

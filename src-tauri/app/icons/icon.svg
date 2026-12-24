@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-label="Software Factory">
+  <defs>
+    <linearGradient id="background" x1="160" y1="96" x2="872" y2="944" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#163B4A"/>
+      <stop offset="1" stop-color="#07161E"/>
+    </linearGradient>
+    <linearGradient id="mark" x1="248" y1="236" x2="790" y2="810" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7FE7D0"/>
+      <stop offset="1" stop-color="#42A8C8"/>
+    </linearGradient>
+  </defs>
+  <rect x="52" y="52" width="920" height="920" rx="208" fill="url(#background)"/>
+  <path d="M232 254h560c28 0 52 23 52 52v412c0 29-24 52-52 52H232c-28 0-52-23-52-52V306c0-29 24-52 52-52Z" fill="none" stroke="#BDEEE3" stroke-width="28"/>
+  <path d="m180 398 184-104 184 104-184 104-184-104Z" fill="url(#mark)"/>
+  <path d="m364 502 184-104v184l-184 104V502Z" fill="#67C8B9"/>
+  <path d="m548 398 184-104v184L548 582V398Z" fill="#3A94B7"/>
+  <path d="m548 582 184-104v184l-184 104V582Z" fill="#28708D"/>
+  <path d="M292 670h166M548 294v-54M688 294v-54M548 240h140" stroke="#E4F8F4" stroke-width="28" stroke-linecap="round"/>
+  <circle cx="458" cy="670" r="18" fill="#E4F8F4"/>
+</svg>

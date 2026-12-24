@@ -1,13 +1,12 @@
-import { fileURLToPath } from 'node:url';
-import { svelte } from '@sveltejs/vite-plugin-svelte';
+import adapter from '@sveltejs/adapter-static';
+import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig({
-  root: fileURLToPath(new URL('./src/web/', import.meta.url)),
-  publicDir: false,
-  plugins: [svelte()],
-  build: {
-    outDir: fileURLToPath(new URL('./dist/web/', import.meta.url)),
-    emptyOutDir: true,
-  },
+  plugins: [sveltekit({
+    files: { src: 'src/web' },
+    appDir: 'assets',
+    version: { pollInterval: 0 },
+    adapter: adapter({ pages: 'dist/web', assets: 'dist/web', fallback: 'index.html' }),
+  })],
 });

@@ -1,0 +1,648 @@
+import { RUN_LIMITS } from '../../../constants.js';
+import { proceed, refusal } from '../../../effects-runner.js';
+import {
+  holdIncompatiblePlan,
+  implementerCommitMessage,
+  pieceInstructionContext,
+  pieceNotes,
+  piecePromptSummary,
+} from '../../../piece-context.js';
+import type { Checks } from '../../../pull-checks.js';
+import { normalizeFailingChecks } from '../../../review-policy.js';
+import type { PiecePatch } from '../../../store/store.js';
+import type {
+  PieceRecord,
+  PullInfo,
+  RoundRecord,
+  RunRecord,
+  SessionRecord,
+  SessionRole,
+  Verdict,
+} from '../../../types.js';
+import { classifyChanges, previousReviewPath, reviewPath } from '../../github-managed/documents.js';
+import { resolvePhaseAgent, type ResolvedPhaseAgent } from '../agent-binding.js';
+import {
+  clipNote,
+  commitSubject,
+  effectivePhaseCtx,
+  formatForbiddenPathsNote,
+  recordLocalHead,
+  recordPostTurnValidationFailure,
+  resolveWorkspacePath,
+  retainOrCleanupWorkspace,
+  retireLocalSession,
+  workspaceRetentionMs,
+  type LocalPhaseContext,
+} from '../context.js';
+import type { LocalToolContextInput } from '../factory-tools.js';
+import { renderLocalInstruction } from '../instructions/builders.js';
+import { publishStagedVisualEvidence } from '../visual-evidence.js';
+import { runBranchName, type WorkspaceSnapshot } from '../workspace/workspace.js';
+
+export type ReviewedRound = RoundRecord & { verdict: Verdict };
+
+/** Patch clearing `attentionCode` and `attentionNote` on run state transitions. */
+export const CLEARED_ATTENTION = { attentionCode: null, attentionNote: null } as const;
+/** Returns `true` when `run` is held in `needs_attention` with `PIECES_BLOCKED`. */
+export const isParked = ({ state, attentionCode }: RunRecord): boolean =>
+  state === 'needs_attention' && attentionCode === 'PIECES_BLOCKED';
+
+const WORKSPACE_DIVERGED_NOTE =
+  'The run branch diverged from the local workspace; reconcile or retry.';
+const INTERRUPTED_IMPLEMENTER_NOTE =
+  'The local implementation session was interrupted before completion.';
+/** Note recorded when a local reviewer turn is interrupted by a server restart. */
+export const INTERRUPTED_REVIEWER_NOTE = 'The local review session was interrupted before completion.';
+/** Note recorded when the expected `run_workspaces` row is absent. */
+export const MISSING_WORKSPACE_NOTE = 'The run workspace record is missing.';
+
+/** Returns `{ signal }` when `signal` is defined, or `{}` otherwise. */
+export const signalOpt = (signal: AbortSignal | undefined): { signal?: AbortSignal } =>
+  signal === undefined ? {} : { signal };
+
+/** Returns `true` while the run remains in `working` or `PIECES_BLOCKED` state. */
+export const isWorking = (ctx: LocalPhaseContext): boolean => {
+  const current = ctx.store.run(ctx.run.id);
+  return current !== undefined && (current.state === 'working' || isParked(current));
+};
+
+function branchNameFor(ctx: LocalPhaseContext, run: RunRecord): string {
+  return ctx.store.workspace(run.id)?.branchName ?? runBranchName(run.parentIssueNumber, run.id);
+}
+
+/** Atomically retires a piece session/round and updates the piece blocker and activity note. */
+export function blockPiece(
+  ctx: LocalPhaseContext,
+  piece: PieceRecord,
+  patch: PiecePatch,
+  ended: { row?: SessionRecord; round?: number; note?: string },
+): void {
+  const { run, store } = ctx;
+  store.atomic(() => {
+    if (ended.row !== undefined) retireLocalSession(ctx, ended.row);
+    if (ended.round !== undefined) {
+      store.updateRound(run.id, piece.pieceId, ended.round, { state: 'failed' });
+    }
+    store.updatePiece(run.id, piece.pieceId, patch);
+    if (ended.note !== undefined) store.addActivity(run.id, 'note', ended.note, piece.pieceId);
+  });
+}
+
+function holdStartFailure(
+  ctx: LocalPhaseContext,
+  ws: WorkspaceSnapshot,
+  piece: PieceRecord,
+  patch: PiecePatch,
+  ended: { round?: number; note: string },
+): void {
+  ctx.store.atomic(() => {
+    ctx.store.upsertWorkspace({
+      runId: ctx.run.id,
+      branchName: ws.branchName,
+      workspacePath: ws.relativePath,
+      baseSha: ws.baseSha,
+      headSha: ws.headSha,
+      state: 'retained',
+      retainUntil: ctx.now() + workspaceRetentionMs,
+    });
+    if (ended.round !== undefined) {
+      ctx.store.updateRound(ctx.run.id, piece.pieceId, ended.round, { state: 'failed' });
+    }
+    ctx.store.updatePiece(ctx.run.id, piece.pieceId, patch);
+    ctx.store.addActivity(ctx.run.id, 'note', ended.note, piece.pieceId);
+  });
+}
+
+async function prepareWorkspace(
+  ctx: LocalPhaseContext,
+  run: RunRecord,
+  pull: PullInfo,
+): Promise<
+  | { ok: true; workspacePath: string; snapshot: WorkspaceSnapshot }
+  | { ok: false; snapshot?: WorkspaceSnapshot }
+> {
+  const branchName = branchNameFor(ctx, run);
+  const ensured = await ctx.workspace.ensureWorkspace({
+    runId: run.id,
+    remoteUrl: ctx.remoteUrl,
+    defaultBranch: run.defaultBranch,
+    branchName,
+    expectedHeadSha: pull.headSha,
+    auth: await ctx.gitAuth(),
+    ...signalOpt(ctx.signal),
+  });
+  if (!isWorking(ctx)) return { ok: false };
+
+  const snapshot: WorkspaceSnapshot = {
+    branchName,
+    relativePath: ensured.relativePath,
+    baseSha: ensured.baseSha,
+    headSha: ensured.headSha,
+  };
+  if (ensured.diverged) return { ok: false, snapshot };
+
+  await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
+  if (!isWorking(ctx)) return { ok: false };
+
+  return { ok: true, workspacePath: ensured.workspacePath, snapshot };
+}
+
+function pieceToolContext(
+  run: RunRecord,
+  piece: PieceRecord,
+  planSummary: string,
+  review?: LocalToolContextInput['review'],
+): LocalToolContextInput {
+  return {
+    issueNumber: run.parentIssueNumber,
+    issueTitle: run.title,
+    repository: `${run.repoOwner}/${run.repoName}`,
+    planSummary,
+    piece: {
+      id: piece.pieceId,
+      title: piece.title,
+      scope: piece.scope,
+      acceptanceChecks: piece.acceptanceChecks,
+      dependsOn: piece.dependsOn,
+    },
+    ...(review !== undefined && { review }),
+  };
+}
+
+function launchPieceTurn(
+  ctx: LocalPhaseContext,
+  input: {
+    piece: PieceRecord;
+    role: Extract<SessionRole, 'implementer' | 'reviewer'>;
+    passKind: 'implement_piece' | 'review_piece' | 'fix_piece';
+    workspacePath: string;
+    snapshot: WorkspaceSnapshot;
+    prompt: string;
+    agent: ResolvedPhaseAgent;
+    toolContext: LocalToolContextInput;
+    piecePatch?: PiecePatch;
+    addReviewRound?: boolean;
+    followUpRoundAttempt?: number;
+  },
+): void {
+  const agentScripts = input.agent.scripts.map((script) => script.name);
+  const launched = ctx.store.atomic(() => {
+    if (!isWorking(ctx)) return null;
+    const currentRun = ctx.store.run(ctx.run.id) as RunRecord;
+    const choice = input.role === 'reviewer' ? currentRun.reviewer : currentRun.implementer;
+    ctx.store.upsertWorkspace({
+      runId: currentRun.id,
+      branchName: input.snapshot.branchName,
+      workspacePath: input.snapshot.relativePath,
+      baseSha: input.snapshot.baseSha,
+      headSha: input.snapshot.headSha,
+      state: 'busy',
+      retainUntil: null,
+    });
+    const created = ctx.store.addSession({
+      runId: currentRun.id,
+      pieceId: input.piece.pieceId,
+      role: input.role,
+      workMode: 'factory_managed',
+      model: choice.model,
+      modelSource: 'configured',
+      reasoningEffort: choice.reasoningEffort,
+      sessionId: null,
+      headSha: input.snapshot.headSha,
+      pendingTurnId: input.passKind,
+    });
+    const promptSummary = piecePromptSummary(input.passKind, input.piece);
+    ctx.store.addLocalTurn({
+      sessionRowId: created.id,
+      runId: currentRun.id,
+      passKind: input.passKind,
+      baseSha: input.snapshot.headSha,
+      promptSummary,
+      agentPackage: input.agent.packageName,
+      agentName: input.agent.agentName,
+      agentSkills: input.agent.skills,
+      agentScripts,
+    });
+    if (input.addReviewRound) {
+      ctx.store.addRound({
+        runId: currentRun.id,
+        pieceId: input.piece.pieceId,
+        headSha: input.snapshot.headSha,
+        reviewerSession: created.id,
+      });
+    }
+    if (input.followUpRoundAttempt !== undefined) {
+      ctx.store.updateRound(currentRun.id, input.piece.pieceId, input.followUpRoundAttempt, {
+        state: 'followed_up',
+        counted: true,
+      });
+    }
+    if (input.piecePatch !== undefined) {
+      ctx.store.updatePiece(currentRun.id, input.piece.pieceId, input.piecePatch);
+    }
+    return { session: created, run: currentRun, choice, promptSummary };
+  });
+
+  if (launched === null) return;
+
+  ctx.supervisor.enqueue({
+    runId: launched.run.id,
+    sessionRowId: launched.session.id,
+    pieceId: input.piece.pieceId,
+    passKind: input.passKind,
+    workspacePath: input.workspacePath,
+    model: launched.choice.model,
+    reasoningEffort: launched.choice.reasoningEffort,
+    prompt: input.prompt,
+    promptSummary: launched.promptSummary,
+    agent: input.agent,
+    toolContext: input.toolContext,
+    prepareRetry: (retrySignal) =>
+      ctx.workspace.resetToHead(input.workspacePath, input.snapshot.headSha, retrySignal),
+    copilotToken: ctx.copilotToken,
+  });
+}
+
+/** Extracts an owner-visible question note when a local turn exited with `AGENT_QUESTION`. */
+export function questionNoteForTurn(turn: {
+  errorCode: string | null;
+  errorNote: string | null;
+}): string | null {
+  return turn.errorCode === 'AGENT_QUESTION' && turn.errorNote ? clipNote(turn.errorNote) : null;
+}
+
+/** Enqueues the initial `implement_piece` local SDK turn for `piece`. */
+export async function requestImplementation(
+  ctx: LocalPhaseContext,
+  piece: PieceRecord,
+  pull: PullInfo,
+): Promise<void> {
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  const context = pieceInstructionContext(ctx, piece);
+  if (context === null) return holdIncompatiblePlan(ctx, retireLocalSession);
+
+  const prepared = await prepareWorkspace(ctx, run, pull);
+  if (!prepared.ok) {
+    if (prepared.snapshot !== undefined) {
+      holdStartFailure(ctx, prepared.snapshot, piece, { blocker: 'implementer_failed' }, {
+        note: WORKSPACE_DIVERGED_NOTE,
+      });
+    }
+    return;
+  }
+
+  const phaseAgent = resolvePhaseAgent('implement_piece');
+  const rendered = renderLocalInstruction({
+    pass: 'implement_piece',
+    issueNumber: run.parentIssueNumber,
+    baseBranch: run.defaultBranch,
+    workspacePath: prepared.workspacePath,
+    bundledScripts: phaseAgent.scripts,
+    visualEvidence: ctx.visualEvidenceEnabled !== false,
+    piece: context.piece,
+    planContext: context.planContext,
+    piecePosition: context.piecePosition,
+    pieceProgress: context.pieceProgress,
+    retryGuidance: piece.retryGuidance,
+    customInstructions: run.customInstructions,
+  });
+  if (!rendered.ok) {
+    holdStartFailure(
+      ctx,
+      prepared.snapshot,
+      piece,
+      { blocker: 'implementer_failed', attempts: piece.attempts + 1 },
+      { note: pieceNotes.instructionTooLarge },
+    );
+    return;
+  }
+
+  launchPieceTurn(ctx, {
+    piece,
+    role: 'implementer',
+    passKind: 'implement_piece',
+    workspacePath: prepared.workspacePath,
+    snapshot: prepared.snapshot,
+    prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: pieceToolContext(run, piece, context.planContext.summary),
+    piecePatch: {
+      state: 'implementing',
+      attempts: piece.attempts + 1,
+      assignedAt: ctx.now(),
+      blocker: null,
+      retryGuidance: null,
+    },
+  });
+}
+
+/** Observes an active implementer/fixer local turn and commits + pushes changes onto the run branch. */
+export async function followImplementer(
+  ctx: LocalPhaseContext,
+  piece: PieceRecord,
+  pull: PullInfo,
+): Promise<string | null> {
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  const row = ctx.store.activeSession(run.id, 'implementer', piece.pieceId);
+  const revisingRound =
+    piece.state === 'revising'
+      ? ctx.store.rounds(run.id, piece.pieceId).findLast((round) => round.state === 'followed_up')
+      : undefined;
+
+  const failImplementer = async (note?: string): Promise<void> => {
+    blockPiece(ctx, piece, { blocker: 'implementer_failed' }, {
+      ...(row !== undefined && { row }),
+      ...(revisingRound !== undefined && { round: revisingRound.attempt }),
+      ...(note !== undefined && { note }),
+    });
+    await retainOrCleanupWorkspace(ctx, 'retain');
+  };
+
+  if (row === undefined) {
+    await failImplementer();
+    return null;
+  }
+
+  const turn = ctx.store.localTurn(row.id);
+  if (turn === undefined) {
+    await failImplementer();
+    return null;
+  }
+
+  if (turn.status === 'queued' || turn.status === 'running') {
+    if (ctx.supervisor.isLive(row.id)) return null;
+    ctx.store.atomic(() => {
+      ctx.store.updateLocalTurn(row.id, {
+        status: 'failed',
+        errorCode: 'LOCAL_SESSION_INTERRUPTED',
+        errorNote: INTERRUPTED_IMPLEMENTER_NOTE,
+        endedAt: ctx.now(),
+      });
+      retireLocalSession(ctx, row);
+      if (revisingRound !== undefined) {
+        ctx.store.updateRound(run.id, piece.pieceId, revisingRound.attempt, { state: 'failed' });
+      }
+      ctx.store.updatePiece(run.id, piece.pieceId, { blocker: 'implementer_failed' });
+      ctx.store.addActivity(run.id, 'note', INTERRUPTED_IMPLEMENTER_NOTE, piece.pieceId);
+    });
+    await retainOrCleanupWorkspace(ctx, 'retain');
+    return null;
+  }
+
+  if (turn.status === 'failed' || turn.status === 'timed_out' || turn.status === 'aborted') {
+    await failImplementer(turn.errorNote ?? undefined);
+    return questionNoteForTurn(turn);
+  }
+
+  const ws = ctx.store.workspace(run.id);
+  if (ws === undefined) {
+    await failImplementer(MISSING_WORKSPACE_NOTE);
+    return null;
+  }
+
+  const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
+  const phaseCtx = effectivePhaseCtx(ctx);
+  let resultSha = turn.resultSha;
+
+  if (resultSha === null) {
+    if (ctx.visualEvidenceEnabled !== false) {
+      const published = await publishStagedVisualEvidence({
+        run,
+        pull,
+        publicationId: row.id,
+        workspacePath: wsPath,
+        host: ctx.host,
+        effects: ctx.effects,
+        phaseCtx,
+        uploader: ctx.visualUploader,
+      });
+      if (published.status === 'pending') return null;
+      if (!isWorking(ctx)) return null;
+      if (published.status === 'failed') {
+        ctx.store.addActivity(run.id, 'note', published.reason, piece.pieceId);
+      }
+    }
+
+    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
+    if (!valid.ok) {
+      const note = formatForbiddenPathsNote(valid.code, valid.paths);
+      recordPostTurnValidationFailure(ctx, row.id, { code: valid.code, summary: note });
+      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
+      await failImplementer(note);
+      return null;
+    }
+
+    const committed = await ctx.workspace.commitAll({
+      workspacePath: wsPath,
+      message: implementerCommitMessage(piece, turn.passKind),
+      authorName: ctx.author.name,
+      authorEmail: ctx.author.email,
+      runId: run.id,
+      ...signalOpt(ctx.signal),
+    });
+    if (committed === null) {
+      recordPostTurnValidationFailure(ctx, row.id, {
+        code: 'NO_CHANGES',
+        summary: pieceNotes.noChanges,
+      });
+      await failImplementer(pieceNotes.noChanges);
+      return null;
+    }
+
+    const planChanged = classifyChanges(committed.files, run.parentIssueNumber).planDocuments.length > 0;
+    ctx.store.atomic(() => {
+      ctx.store.updateLocalTurn(row.id, { resultSha: committed.sha });
+      ctx.store.updateWorkspace(run.id, { headSha: committed.sha });
+      if (planChanged) ctx.store.addActivity(run.id, 'note', pieceNotes.planChanged, piece.pieceId);
+    });
+    resultSha = committed.sha;
+  }
+
+  const pushSubj = commitSubject(ws.branchName, resultSha);
+  const pushResult = await ctx.effects.perform(
+    phaseCtx,
+    { pieceId: piece.pieceId, kind: 'push_branch', subject: pushSubj },
+    async () => {
+      await ctx.workspace.push({
+        workspacePath: wsPath,
+        branchName: ws.branchName,
+        expectedSha: resultSha,
+        auth: await ctx.gitAuth(),
+        ...signalOpt(ctx.signal),
+      });
+      return resultSha;
+    },
+  );
+  if (pushResult.status === 'failed') {
+    await failImplementer(
+      refusal({ pieceId: piece.pieceId, kind: 'push_branch', subject: pushSubj }, pushResult.code),
+    );
+    return null;
+  }
+  if (proceed(phaseCtx, pushResult) === null) return null;
+
+  ctx.store.atomic(() => {
+    ctx.store.updateWorkspace(run.id, { pushedSha: resultSha, state: 'ready', retainUntil: null });
+    retireLocalSession(ctx, row);
+    recordLocalHead(ctx, { ...pull, headSha: resultSha });
+    ctx.store.updatePiece(run.id, piece.pieceId, {
+      state: 'in_review',
+      blocker: null,
+      checksWaitStartedAt: null,
+    });
+  });
+  return null;
+}
+
+/** Enqueues a `review_piece` local SDK turn for `piece`. */
+export async function requestReview(
+  ctx: LocalPhaseContext,
+  piece: PieceRecord,
+  pull: PullInfo,
+  rounds: readonly RoundRecord[],
+): Promise<void> {
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  const context = pieceInstructionContext(ctx, piece);
+  if (context === null) return holdIncompatiblePlan(ctx, retireLocalSession);
+
+  const attempt = Math.max(0, ...rounds.map((round) => round.attempt)) + 1;
+  const path = reviewPath(run.parentIssueNumber, piece.pieceId, attempt);
+  const prev = previousReviewPath(run.parentIssueNumber, piece.pieceId, rounds);
+
+  const prepared = await prepareWorkspace(ctx, run, pull);
+  if (!prepared.ok) {
+    if (prepared.snapshot !== undefined) {
+      holdStartFailure(ctx, prepared.snapshot, piece, { blocker: 'reviewer_failed' }, {
+        note: WORKSPACE_DIVERGED_NOTE,
+      });
+    }
+    return;
+  }
+
+  const phaseAgent = resolvePhaseAgent('review_piece');
+  const rendered = renderLocalInstruction({
+    pass: 'review_piece',
+    issueNumber: run.parentIssueNumber,
+    baseBranch: run.defaultBranch,
+    workspacePath: prepared.workspacePath,
+    bundledScripts: phaseAgent.scripts,
+    headSha: prepared.snapshot.headSha,
+    reviewPath: path,
+    ...(prev !== null && { previousReviewPath: prev }),
+    round: attempt,
+    fixRoundsUsed: piece.roundsUsed,
+    maxFixRounds: RUN_LIMITS.maxReviewRounds,
+    visualEvidence: ctx.visualEvidenceEnabled !== false,
+    piece: context.piece,
+    planContext: context.planContext,
+    piecePosition: context.piecePosition,
+    pieceProgress: context.pieceProgress,
+    retryGuidance: piece.retryGuidance,
+    customInstructions: run.customInstructions,
+  });
+  if (!rendered.ok) {
+    holdStartFailure(
+      ctx,
+      prepared.snapshot,
+      piece,
+      { blocker: 'reviewer_failed' },
+      { note: pieceNotes.instructionTooLarge },
+    );
+    return;
+  }
+
+  launchPieceTurn(ctx, {
+    piece,
+    role: 'reviewer',
+    passKind: 'review_piece',
+    workspacePath: prepared.workspacePath,
+    snapshot: prepared.snapshot,
+    prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: pieceToolContext(run, piece, context.planContext.summary, {
+      pieceId: piece.pieceId,
+      round: attempt,
+      headSha: prepared.snapshot.headSha,
+      acceptanceCheckCount: piece.acceptanceChecks.length,
+    }),
+    piecePatch: { retryGuidance: null },
+    addReviewRound: true,
+  });
+}
+
+/** Enqueues a `fix_piece` local SDK turn addressing review findings and/or failing CI checks. */
+export async function requestFix(
+  ctx: LocalPhaseContext,
+  piece: PieceRecord,
+  round: ReviewedRound,
+  pull: PullInfo,
+  failingChecks: Checks['failing'],
+): Promise<void> {
+  const run = ctx.store.run(ctx.run.id) as RunRecord;
+  const context = pieceInstructionContext(ctx, piece);
+  if (context === null) return holdIncompatiblePlan(ctx, retireLocalSession);
+
+  const prepared = await prepareWorkspace(ctx, run, pull);
+  if (!prepared.ok) {
+    if (prepared.snapshot !== undefined) {
+      holdStartFailure(
+        ctx,
+        prepared.snapshot,
+        piece,
+        { blocker: 'implementer_failed', checksWaitStartedAt: null },
+        { round: round.attempt, note: WORKSPACE_DIVERGED_NOTE },
+      );
+    }
+    return;
+  }
+
+  const phaseAgent = resolvePhaseAgent('fix_piece');
+  const rendered = renderLocalInstruction({
+    pass: 'fix_piece',
+    issueNumber: run.parentIssueNumber,
+    baseBranch: run.defaultBranch,
+    workspacePath: prepared.workspacePath,
+    bundledScripts: phaseAgent.scripts,
+    reviewPath: reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt),
+    round: round.attempt,
+    visualEvidence: ctx.visualEvidenceEnabled !== false,
+    piece: context.piece,
+    planContext: context.planContext,
+    findings: round.verdict.findings,
+    failingChecks: normalizeFailingChecks(failingChecks),
+    customInstructions: run.customInstructions,
+  });
+  if (!rendered.ok) {
+    holdStartFailure(
+      ctx,
+      prepared.snapshot,
+      piece,
+      { blocker: 'implementer_failed', checksWaitStartedAt: null },
+      { round: round.attempt, note: pieceNotes.instructionTooLarge },
+    );
+    return;
+  }
+
+  launchPieceTurn(ctx, {
+    piece,
+    role: 'implementer',
+    passKind: 'fix_piece',
+    workspacePath: prepared.workspacePath,
+    snapshot: prepared.snapshot,
+    prompt: rendered.text,
+    agent: phaseAgent,
+    toolContext: pieceToolContext(run, piece, context.planContext.summary, {
+      pieceId: piece.pieceId,
+      round: round.attempt,
+      headSha: round.headSha,
+      acceptanceCheckCount: piece.acceptanceChecks.length,
+    }),
+    followUpRoundAttempt: round.attempt,
+    piecePatch: {
+      state: 'revising',
+      roundsUsed: piece.roundsUsed + 1,
+      checksWaitStartedAt: null,
+      blocker: null,
+    },
+  });
+}

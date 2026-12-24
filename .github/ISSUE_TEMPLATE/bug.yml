@@ -1,0 +1,68 @@
+name: Report a bug
+description: Show where a Software Factory workflow or its documentation breaks down.
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This report is public.** Check [troubleshooting](https://github.com/arolariu/software-factory/blob/main/SUPPORT.md)
+        first. Report [vulnerabilities and data exposures privately](https://github.com/arolariu/software-factory/blob/main/SECURITY.md).
+        Use invented data. Never paste credentials, device or pairing codes, private URLs, prompts, transcripts or full logs.
+  - type: dropdown
+    id: deployment
+    attributes:
+      label: Where did you see the problem?
+      multiple: true
+      options:
+        - Local development server
+        - Linux container
+        - Desktop
+        - Build or tests
+        - Documentation
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Build and environment
+      description: Commit or version, OS and browser if relevant. For a server, check /api/build. For docs, name the page and section.
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Affected runtimes, if relevant
+      multiple: true
+      options:
+        - GitHub-managed
+        - Factory-managed
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Start with the page or command. Include prerequisites and steps using disposable data.
+      placeholder: |
+        1. Open ...
+        2. Choose ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: observed
+    attributes:
+      label: What happened instead?
+      description: Include a non-sensitive error code if available. Redact screenshots before uploading.
+    validations:
+      required: true
+  - type: textarea
+    id: recovery
+    attributes:
+      label: What have you tried?
+      description: If a write was interrupted, describe what appeared on GitHub. Do not repeat the write just to reproduce it.

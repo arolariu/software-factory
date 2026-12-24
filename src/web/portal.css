@@ -13,6 +13,9 @@
   --action-hover: #352e82;
   --selection: #e9e7fb;
   --link: #2456a5;
+  --log-bg: #10141b;
+  --log-muted: #b7c3d5;
+  --log-focus: #8ac7ff;
   --amber-fill: #fff0d7;
   --amber-ink: #81410e;
   --amber-mark: #c27a1a;
@@ -39,6 +42,7 @@
   --font-ui: 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif;
   --mono: Consolas, 'Courier New', Courier, monospace;
   --text-title: 20px;
+  --text-decision: 18px;
   --text-figure: 22px;
   --text-section: 14px;
   --text-body: 13px;
@@ -65,6 +69,11 @@ body { margin: 0; }
 ::selection { color: var(--ink); background: var(--selection); }
 a { color: var(--link); text-underline-offset: .18em; }
 a:hover { text-decoration-thickness: 2px; }
+a[data-external='true']::after {
+  content: ''; display: inline-block; width: .9em; height: .9em; margin-inline-start: 2px;
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath fill='none' stroke='black' stroke-width='2' d='M14 5h5v5m0-5-9 9M19 14v5H5V5h5'/%3E%3C/svg%3E") center / contain no-repeat;
+}
 :where(a, button, input, select, textarea, [tabindex='0']):focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
 :where(button, input, select, textarea) {
   max-inline-size: 100%;
@@ -79,10 +88,37 @@ a:hover { text-decoration-thickness: 2px; }
 :where(button) { font-weight: 600; cursor: pointer; }
 :where(button:hover:not(:disabled), select:hover) { background: var(--quiet); }
 :where(button:disabled) { color: var(--muted); background: var(--quiet); cursor: not-allowed; }
+button[aria-disabled='true'], button[aria-disabled='true']:hover { color: var(--muted); background: var(--quiet); border-color: var(--line); cursor: not-allowed; }
 :where(input, textarea) { padding: .45rem .65rem; caret-color: var(--action); }
 :where(input::placeholder, textarea::placeholder) { color: var(--muted); }
-:where(time, [data-numeric]) { font-variant-numeric: tabular-nums; }
-* { scrollbar-color: var(--line) transparent; scrollbar-width: thin; }
+:where(h1, h2, h3, .state-heading) { text-wrap: balance; }
+:where(p, li, dd, blockquote, .notice) { text-wrap: pretty; }
+:where(time, [data-numeric], .badge, .chip, .countdown, .count, .checks, .tab-count) { font-variant-numeric: tabular-nums; }
+
+.proof-tabs {
+  display: flex; flex-wrap: wrap; align-items: stretch; gap: var(--space-1);
+  border-block-end: 1px solid var(--line);
+}
+.proof-tabs [role='tab'] {
+  padding: var(--space-2) var(--space-4); border: 0; border-radius: 0;
+  color: var(--muted); background: transparent; min-block-size: 32px;
+}
+.proof-tabs [role='tab']:hover { background: var(--quiet); color: var(--ink); }
+.proof-tabs [aria-selected='true'] {
+  color: var(--action-hover); background: var(--selection); box-shadow: inset 0 -2px var(--action);
+}
+.proof-tabs [role='tab']:focus-visible { outline-offset: -2px; }
+.proof-tabs[aria-orientation='vertical'] { flex-direction: column; border: 0; }
+.proof-tabs[aria-orientation='vertical'] [role='tab'] { text-align: start; box-shadow: none; }
+
+.row-toggle .disclosure {
+  inline-size: 13px; block-size: 13px; vertical-align: -2px; margin-inline-end: 3px;
+  stroke: var(--muted); stroke-width: 2; fill: none; transform: rotate(-90deg);
+}
+.row-toggle[aria-expanded='true'] .disclosure { stroke: var(--action); transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .row-toggle .disclosure, .shell .drawer, .shell .drawer::backdrop { transition: none; animation: none; }
+}
 
 .primary, .control-link, .quiet-action {
   display: inline-flex;
@@ -97,24 +133,34 @@ a:hover { text-decoration-thickness: 2px; }
 }
 .primary {
   border-color: var(--action);
-  background: linear-gradient(135deg, var(--action) 0%, #584cc4 100%);
+  background: var(--action);
   color: var(--surface);
-  transition: transform var(--motion), box-shadow var(--motion), background var(--motion);
+  transition: background-color var(--motion), border-color var(--motion);
 }
 .primary:hover:not(:disabled) {
   border-color: var(--action-hover);
-  background: linear-gradient(135deg, var(--action-hover) 0%, #4b3fb5 100%);
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--action) 28%, transparent);
-  transform: translateY(-1px);
+  background: var(--action-hover);
 }
-.primary:active:not(:disabled) { transform: translateY(0); box-shadow: none; }
-.primary:disabled { border-color: var(--line); background: var(--quiet); color: var(--muted); transform: none; box-shadow: none; }
+.primary:disabled { border-color: var(--line); background: var(--quiet); color: var(--muted); }
 .control-link { border: 1px solid var(--stroke); color: var(--ink); background: var(--surface); transition: background-color var(--motion), border-color var(--motion), transform var(--motion); }
 .control-link:hover, .quiet-action:hover:not(:disabled) { background: var(--selection); border-color: var(--action); }
 .quiet-action { border-color: transparent; background: transparent; color: var(--action-hover); transition: background-color var(--motion), color var(--motion); }
 .danger-action { color: var(--danger); }
 .danger-action:hover:not(:disabled) { background: var(--danger-surface); }
+.danger-solid:not(:disabled) { background: var(--danger); color: var(--surface); border-color: var(--danger); }
+.danger-solid:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 86%, black); }
+@media (prefers-reduced-motion: no-preference) {
+  dialog[open], dialog[open]::backdrop { transition: opacity var(--motion), translate var(--motion); }
+  @starting-style {
+    dialog[open], dialog[open]::backdrop { opacity: 0; }
+    dialog[open] { translate: 0 4px; }
+  }
+}
 .compact-list :where(button, .primary, .control-link, .quiet-action) { min-height: var(--target); padding-block: 0; }
+.shell[data-density='comfortable'] .compact-list > li,
+.shell[data-density='comfortable'] .compact-list > table > tbody > tr:not(.detail-row) > td {
+  padding-block: var(--space-3);
+}
 /* After .compact-list, so a roomy region inside a list, like an issue opened in place, keeps its roomy controls. */
 .roomy { font-size: var(--text-roomy); line-height: 1.5; }
 .roomy :where(button, input, select, .primary, .control-link, .quiet-action) { min-height: var(--control-roomy); }
@@ -133,15 +179,25 @@ a:hover { text-decoration-thickness: 2px; }
   from { opacity: 0; transform: translateY(4px); }
   to { opacity: 1; transform: translateY(0); }
 }
-@keyframes sf-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, currentColor 38%, transparent); }
-  50% { box-shadow: 0 0 0 4px color-mix(in srgb, currentColor 0%, transparent); }
-}
 @media (prefers-reduced-motion: reduce) {
   .primary, .control-link, .quiet-action, .sheet { transition: none; animation: none; }
-  .primary:hover:not(:disabled) { transform: none; box-shadow: none; }
 }
 .muted { color: var(--muted); }
+.dirty::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-inline-end: var(--space-2); border-radius: 50%; background: var(--action); }
+@media (forced-colors: active) {
+  :focus-visible { outline-color: Highlight; }
+  .proof-tabs [aria-selected='true'] { border-block-end: 3px solid Highlight; padding-block-end: calc(var(--space-2) - 3px); }
+  .proof-tabs[aria-orientation='vertical'] [aria-selected='true'] {
+    border-block-end: 0; padding-block-end: var(--space-2);
+    border-inline-start: 3px solid Highlight; padding-inline-start: calc(var(--space-4) - 3px);
+  }
+  .proof-tabs [role='tab']:focus-visible { outline: 2px solid ButtonText; outline-offset: -5px; }
+  .dirty::before { box-sizing: border-box; border: 2px solid ButtonText; }
+  button:disabled, button[aria-disabled='true'], button[aria-disabled='true']:hover {
+    color: GrayText; text-decoration: underline dashed;
+  }
+}
+[data-file-over] { outline: 2px dashed var(--action); outline-offset: 2px; }
 .chip {
   display: inline-flex;
   align-items: center;
@@ -194,3 +250,4 @@ a:hover { text-decoration-thickness: 2px; }
   border-color: color-mix(in srgb, var(--blue-mark) 35%, transparent);
 }
 .notice[role='alert'] { background: var(--danger-surface); color: var(--danger); border-color: color-mix(in srgb, var(--red-ink) 35%, transparent); }
+details.notice { white-space: pre-line; overflow-wrap: anywhere; }

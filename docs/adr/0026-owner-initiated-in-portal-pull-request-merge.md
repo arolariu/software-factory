@@ -3,7 +3,7 @@ status: accepted
 date: 2026-12-03
 supersedes: []
 superseded_by: []
-amends: [0011, 0012]
+amends: ["0011", "0012"]
 amended_by: []
 ---
 
@@ -32,4 +32,4 @@ The owner may explicitly merge a GitHub-managed run's pull request from inside S
 ## References
 
 - [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)
-- [Design spec](../superpowers/specs/2026-12-03-run-lifecycle-live-pr-merge-design.md)
+- [Run lifecycle and merge](../superpowers/specs/2026-11-29-run-engine-design.md#states-and-transitions)

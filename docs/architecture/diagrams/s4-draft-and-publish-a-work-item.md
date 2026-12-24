@@ -1,165 +1,201 @@
 # S4 · Draft and publish a work item
 
-**Question it answers:** how do an offline drafting session and the owner write a work item together, and how does **Create** publish it exactly once through the connector?
-
-## Current AI draft endpoint
+When does Copilot see context, and when does the repository receive a write?
 
 ```mermaid
 sequenceDiagram
-  autonumber
   actor Owner
   participant Portal
   participant Factory
-  participant GitHub
-  participant Session as Copilot runtime (offline drafting session)
-
-  Owner->>Portal: Generate or enhance a work item
-  Note over Portal: Client-only estimated loading stages; saved fields stay unchanged
-  Portal->>Factory: POST /api/connections/{id}/issues/draft
-  opt GitHub.com documentation retrieval
-    Factory->>GitHub: Bounded default-branch documentation reads
-    GitHub-->>Factory: Untrusted documentation for cached lexical selection
-    Note over Factory: Missing, slow or failed retrieval falls back to idea-only
+  participant SDK as Tool-free Copilot sessions
+  participant Repo as GitHub or Classic Git
+  Owner->>Portal: Enter idea or edit fields
+  Portal->>Portal: Match titles against loaded open issues in the checked target
+  opt Upload screenshots
+    opt Paste or drop
+      Portal->>Owner: Preview locally and identify repository and readers
+      Owner->>Portal: Confirm selected images
+    end
+    Portal->>Factory: Upload attachments
+    Factory->>Repo: Write validated artifacts
+    Factory-->>Portal: Per-image receipt or recovery status
+    opt Compare screenshots
+      Portal->>Portal: Select two allowed previews and synchronize zoom and pan
+    end
   end
-  Note over Factory,Session: No tools. Selected repository excerpts are fenced as reference data.
-  Factory->>Session: Send drafting prompt
-  Session-->>Factory: Draft proposal (JSON), with at most one correction turn
-  Factory->>Factory: Validate and neutralize proposal
-  Factory-->>Portal: Validated title, body and labels, or an error
-  Portal-->>Owner: Apply draft together or keep previous fields; clear loading cues
+  opt Generate or enhance
+    Portal->>Factory: Request issue or field suggestion
+    Factory->>Repo: Read bounded committed documentation
+    Factory->>SDK: Send fenced context
+    SDK-->>Factory: Structured suggestion
+    Factory-->>Portal: Validated result or explicit problem
+    opt Long description
+      Portal->>Owner: Review included text and omitted suffix before applying
+    end
+    opt Whole-draft or single-field suggestion applied
+      Portal->>Portal: Keep original and applied values for changed fields
+    end
+    Owner->>Portal: Review and edit
+    opt Undo suggestion
+      opt Undo would discard later edits
+        Portal->>Owner: Name the conflicting fields and ask first
+      end
+      opt No conflict or confirmed unchanged review
+        Portal->>Portal: Restore only affected fields without saving
+      end
+    end
+  end
+  alt Brainstorm a new text-only issue
+    Portal->>Factory: Read authorized library or open workspace by ID
+    Factory-->>Portal: Scoped counts and sessions or saved board, no model work
+    Portal->>Factory: Request availability and enabled models
+    Factory-->>Portal: Capacity, supported effort and available token prices
+    Portal->>Portal: Suggest a cost-aware starting choice
+    Owner->>Portal: Choose peers and start
+    Portal->>Factory: Copy draft and reserve capacity for 2 to 20 peers
+    opt Start confirmation lost during navigation
+      alt Check the library or retry the same request
+        Portal->>Factory: Open the saved board or explicitly retry the original request ID
+        Factory-->>Portal: Return the existing receipt if accepted
+      else Confirm Start over
+        Portal->>Portal: Forget the pending request without cancelling server work
+      end
+    end
+    Factory->>Repo: Read bounded context
+    opt Recent issues, documentation or labels unverified
+      Factory-->>Portal: Name missing sources in the private board detail
+    end
+    Note over Factory,SDK: Fresh sessions per stage, one turn at a time on each of up to three processes
+    loop Up to three automatic rounds
+      Factory->>SDK: Each peer proposes independently
+      SDK-->>Factory: Validated contributions
+      Factory->>SDK: Each peer reviews the idea with all other proposals
+      SDK-->>Factory: Individual verdicts and reasons
+      Factory->>SDK: Rotating writer sees all proposals and verdicts
+      SDK-->>Factory: Summary and candidate for connector preparation
+      Factory->>Factory: Commit recap and immutable version together
+      Note over Factory,SDK: At most one format correction per reply and three per round
+      Factory->>Factory: Account for calls even if replies are invalid or cancelled
+      Factory-->>Portal: After each commit, send ID, sequence and state
+      Portal->>Factory: Read new posts and current version
+      Portal->>Portal: Show committed messages and recaps independently of animation
+      opt Owner steers during discussion
+        Portal->>Factory: Save guidance, cancel stale work and invalidate votes
+        Factory->>SDK: Drain old sessions before reopening the same roster
+      end
+    end
+    Factory->>Factory: Release team without changing saved consensus
+    opt Paused before a draft was saved
+      Portal->>Factory: Check remaining steps and repository context
+      Factory-->>Portal: Retry estimate or fresh review estimate
+      Owner->>Portal: Confirm the reviewed cost and scope
+      Portal->>Factory: Submit attempt, sequence and plan ID
+      Factory->>Factory: Validate remaining models and open the required sessions
+      Factory->>Repo: Recheck context before the first recovery turn
+      alt Still matches the confirmed plan
+        Factory->>SDK: Finish only the authorized work
+      else Context changed during setup
+        Factory-->>Portal: Pause for a new estimate and confirmation
+      end
+    end
+    opt Owner reviews wording after unanimous idea verdicts or legacy draft vote
+      Portal->>Factory: Approve version and sequence
+      Factory->>Factory: Reserve one creation and recheck content
+      Factory->>Repo: Create with GitHub marker or Classic Git request ID
+      Repo-->>Factory: Confirmation or unresolved outcome
+      Factory-->>Portal: Created issue or recovery action
+      opt Confirmed issue detail available
+        Portal->>Portal: Carry row into the matching Issues queue until Sync catches up
+      end
+    end
+  else Minimize draft
+    Portal->>Portal: Cancel suggestions and keep the draft with any pending Classic Git creation ID
+  else Discard draft
+    opt Draft has text, labels or uploads
+      Portal->>Owner: Keep editing or discard this draft?
+      opt Confirmed, unchanged draft with uploads
+        Portal->>Factory: Request cleanup of this attachment batch
+        Factory-->>Portal: Cleanup confirmed or uncertain
+      end
+    end
+  else Create issue or save changes
+    Owner->>Portal: Publish or save
+    opt Classic Git issue creation
+      Portal->>Portal: Reuse the pending request ID only for matching submissions
+    end
+    Portal->>Factory: Submit fields
+    Factory->>Repo: Create or update issue
+    Repo-->>Factory: Result
+    Factory-->>Portal: Issue details or problem
+    opt Created issue with a requested run
+      break Sync exposed the issue and the owner chose a start on its row
+        Portal-->>Owner: Do not revive the older launch even if the newer CSRF read was cancelled
+      end
+      break Queue and portal see different generations of the connection
+        Portal-->>Owner: Refresh connections and reopen the published issue
+      end
+      opt Default launch
+        Portal->>Factory: Read available runtimes and models
+      end
+      opt Issue offers a run and the selected runtime is available
+        Portal->>Factory: Fetch CSRF
+        Portal->>Portal: Recheck the pending command, owner, connection and current access
+        break Row access stale or original binding retired
+          Portal-->>Owner: No start sent
+        end
+        Portal->>Factory: Start with a separate request ID and the reviewed connection generation
+        opt Overlapping retry with identical inputs
+          Factory->>Factory: Share the first admission instead of probing again
+        end
+        Factory->>Factory: Recheck the binding, current grant and Team runs policy after provider reads
+      end
+      alt No usable offer or a definite refusal
+        Portal-->>Owner: Keep the issue, explain why and allow new work items
+        opt Issue hidden by filters or collapsed
+          Owner->>Portal: Reveal issue in the checked repository
+        end
+        Owner->>Portal: Reload options without starting work
+        Portal-->>Owner: Require a fresh runtime choice
+      else Start sent but unconfirmed, including a failed Classic Git checkpoint
+        Portal->>Portal: Keep the command in Issues while access stays checked, even if the row closes
+        Portal-->>Owner: Offer the exact retry only with current access to the same connection
+      else Run confirmed
+        Factory-->>Portal: Link the run even if the row is collapsed
+        Portal->>Portal: Keep the link through older reads and unrelated pages
+      end
+    end
+    opt Confirmed edit conflict
+      Owner->>Portal: Compare with latest
+      Portal->>Factory: Read editable fields and revision
+      Portal->>Portal: Check field availability and format before matching text
+      Portal->>Owner: Resolve competing changes before a separate save
+    end
+  end
 ```
 
-## Planned versioned drafting and publishing
+In both issue editors, Enter continues Markdown lists but leaves fenced and
+indented code to the browser's normal text editing.
+An empty draft closes without a prompt. Cancelling discard leaves the composer
+intact. A confirmed discard clears only the reviewed connection's draft and
+reports uncertain screenshot cleanup; removing Markdown alone never requests cleanup.
+Switching or discarding a draft also clears its custom launch instructions.
+An explicit retry of an unconfirmed run start keeps the original launch inputs
+and request ID without publishing the issue again. For a new launch, repository
+options cannot replace an absent issue offer, even for a custom run.
+If Classic Git creation is uncertain, the connection's in-memory draft keeps the
+submitted fields and request ID. An explicit retry compares the trimmed title and
+body, labels and any attachment batch and referenced receipt IDs sent to the factory.
+Matching submissions reuse the ID even after edits or navigation. A different submission,
+successful publication, discarding the draft or losing access retires that ID.
+A brainstorm receipt does not settle a separate pending Classic Git submission.
+The server reads documentation without cloning the repository. [Classic Git](../../operations.md#classic-git)
+stores complete issues and comments on the artifact branch. A failed suggestion
+does not replace the current editor contents. A run start is separate from publishing.
+[M3](m3-draft-states.md) covers pausing, archiving, continuing one round and
+rechecking an uncertain creation. Leaving the workspace only detaches the view.
 
-```mermaid
-sequenceDiagram
-  autonumber
-  actor Owner
-  participant Portal
-  participant Drafts as Factory (drafts module)
-  participant Session as Copilot runtime (offline drafting session)
-  participant Connector
-  participant Platform as Platform (GitHub or Azure DevOps)
-
-  Owner->>Portal: New work item, with a goal, related work items and a template
-  Portal->>Drafts: POST /api/connections/{id}/drafts
-  Drafts->>Drafts: Store the draft as open, and the goal as message 1
-  Drafts-->>Portal: 201, draft id
-  Note over Drafts,Session: No tools and no customizations. Repository context is fenced as untrusted data.
-  Drafts->>Session: Open a session and send the first turn
-  Session-->>Drafts: Reply and a draft proposal (JSON)
-  alt Proposal valid
-    Drafts->>Drafts: Neutralize it, store version 1 by the session
-  else Proposal invalid
-    Drafts->>Session: One correction turn, with the errors
-    Session-->>Drafts: A corrected proposal, or the reply is kept alone
-  end
-  Portal->>Drafts: GET /api/drafts/{id}
-  Drafts-->>Portal: Conversation, current version, usage
-  loop Each later turn
-    Owner->>Portal: Message to Copilot
-    Portal->>Drafts: POST /api/drafts/{id}/messages
-    Drafts->>Session: Turn with the message
-    Session-->>Drafts: Reply and proposal
-    Drafts->>Drafts: Validate, neutralize, store a new version
-  end
-  opt The owner edits by hand
-    Owner->>Portal: Edit the title, body, type or labels
-    Portal->>Drafts: PATCH /api/drafts/{id} with the base version
-    Drafts->>Drafts: New version by the owner, kept as typed
-  end
-  opt Idle for 15 minutes
-    Drafts->>Session: Close the session
-    Note over Drafts,Session: The next message opens a new session with the stored conversation and the current version.
-  end
-  Owner->>Portal: Create
-  Portal->>Drafts: POST /api/drafts/{id}/publish with the version shown
-  Drafts->>Drafts: In one transaction, reserve create_work_item and set publishing
-  Drafts->>Connector: createWorkItem with the fields and a hidden marker
-  Connector->>Platform: Create the issue or the work item
-  alt Created
-    Platform-->>Connector: Id and URL
-    Connector-->>Drafts: Platform reference
-    Drafts->>Drafts: Confirm the effect, set published, write the draft.published notice
-    Drafts->>Connector: Queue a sync of the connection
-    Connector->>Platform: Read the work items
-    Connector-->>Drafts: Snapshot updated
-  else Refused by the platform
-    Platform-->>Connector: Error
-    Connector-->>Drafts: Refused, with the reason
-    Drafts->>Drafts: Effect failed, the draft goes back to open with the reason
-  else No answer, or a factory restart
-    Drafts->>Connector: Search the owner's work items created since the reservation
-    Connector->>Platform: List the work items, open or closed
-    Connector-->>Drafts: Marker found, proven absent, or unclear
-    Note over Drafts: Found confirms. Proven absent creates again, at most 3 attempts in all. Unclear waits for the owner's Recheck. Never twice.
-  end
-  Portal->>Drafts: GET /api/drafts/{id}
-  Drafts-->>Portal: Published, with the link to the work item
-```
-
-The current GitHub issue composer also supports the proposed
-[issue #91 artifact-branch attachment decision](../../plans/issue-91/adr.md)
-via `ArtifactStore`, independently of the planned draft service above:
-
-```mermaid
-sequenceDiagram
-  actor Owner
-  participant Portal
-  participant Store as Factory ArtifactStore (repositories)
-  participant GitHub
-  Owner->>Portal: Paste, drop or select screenshot
-  Portal->>Store: POST /api/connections/:id/attachments (batchId, requestId)
-  Store->>Store: Decode and validate PNG/JPEG/GIF/WebP + batch limits (10 MiB / 10)
-  Store->>Store: Reserve put_artifact effect (attachments/<uuid>.<ext>) and check artifact_branches ready
-  Store->>GitHub: CAS Git Data API commit (parents [last_factory_commit_sha], PATCH ref force false)
-  alt Remote head moved externally (422)
-    Store->>Store: Mark artifact_branches drifted (EXTERNAL_COMMITS_DETECTED) and pause writes
-    Store-->>Portal: 409 ARTIFACT_BRANCH_DRIFTED (explicit owner recovery required)
-  else Fast-forward succeeded
-    Store->>GitHub: Re-read blob at commitSha and verify git-blob SHA and SHA-256 digest
-    Store->>Store: Confirm artifact_effects row and advance last_factory_commit_sha
-    Store-->>Portal: Commit-pinned GitHub URL (/raw/<commitSha>/attachments/<uuid>.<ext>) and preview receipt
-  end
-  Portal->>Store: GET /api/connections/:id/attachments/:key/preview (authenticated same-origin)
-  Store->>GitHub: Read recorded blob at pinned commitSha
-  Store->>Store: Verify blob SHA, SHA-256 digest and re-validate image bytes
-  Store-->>Portal: Validated image (Cache-Control no-store, X-Content-Type-Options nosniff)
-  Owner->>Portal: Remove references or create issue
-  Portal->>Store: POST /api/connections/:id/issues (Markdown + referenced receipt ids)
-  Store->>Store: Verify ownership, active batch and canonical attachments/ URLs after neutralization
-  Store->>GitHub: Publish neutralized issue body
-```
-
-Uploads are stored on the owner-scoped orphan branch
-`software-factory-artifacts-<owner-alias>` (rooted at `manifest.json`, zero
-`.github/workflows/`) and limited to 10 MiB each and 10 per batch. Unknown
-writes stay `uncertain` until provider evidence confirms them; orphaned uploads
-are retained and history is never force-pushed or rewritten. GitHub must
-authorize private-image viewers, and a live private-rendering and
-zero-CI-trigger smoke proof remains required before acceptance. The planned
-exactly-once draft publication above is separate from the current create-issue
-route.
-
-## Legend
-
-| Look | Meaning |
-|---|---|
-| Solid arrow | A call or a message |
-| Dashed arrow | A reply or a result |
-| `alt`, `opt`, `loop` boxes | Branches, optional steps and repeated turns |
-
-## Notes
-
-- The versioned drafting and publishing flow is planned. The current AI draft endpoint reads `docs/`, `adr/`, `adrs/` and `docs/adr/` through the GitHub.com API, not a local checkout, before its offline turn. Its revision-keyed in-memory index is invalidated on repository refresh; selected excerpts are fenced as reference data.
-- The portal's extracting, ranking and building stages are advisory client timers, not server events. Success applies the validated draft; failure or cancellation restores the unchanged fields and clears the cues.
-- A turn runs one at a time per draft; during a turn, saves and **Create** return `409 TURN_IN_PROGRESS`. **Create** with a version that is no longer current returns `409 DRAFT_VERSION_CHANGED`.
-- Up to 3 drafting sessions run at once, apart from the task-session slot ([ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) rule 4).
-- When a Copilot precondition fails, the owner can still edit and publish by hand; only the messages are unavailable.
-- Frontend drafts and owner-edited creates require labeled Before and After capture placeholders; real images replace them at PR completion. See the [visual-evidence decision](../../plans/issue-77/adr.md) (proposed).
-- The marker's format and the Markdown rendering for Azure DevOps belong to the connector ([ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md)). Sync carrying repository metadata, the vocabulary and templates is also the connectors design's.
-- Draft events are change notices with ids only: `draft.changed`, `draft.published` and `draft.discarded` ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)); the conversation stays in `draft_messages`. Effect kinds are proposed in ADR 0018, notice kinds in ADR 0020; routes and codes are proposed.
-
-## Sources
-
-[ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [Factory-managed runtime and work-item drafting design](../../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [M3 · Draft states](m3-draft-states.md) · [L4 · Draft to published work item](l4-draft-to-published-work-item.md)
+[Composer](../../../src/web/slices/issues/components/IssueComposerPanel.svelte) · [Issue routes](../../../src/server/slices/issues/routes.ts) ·
+[Current composer](../../../src/web/slices/issues/IssuesPage.svelte) · [Composer component](../../../src/web/slices/issues/components/IssueComposerPanel.svelte) ·
+[HTTP routes](../../../src/server/core/composition/portal-routes.ts) · [Issue routes](../../../src/server/slices/issues/routes.ts) ·
+[ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) ·
+[Proposed ADR 0035](../../adr/0035-work-item-brainstorms-use-a-private-message-board.md)

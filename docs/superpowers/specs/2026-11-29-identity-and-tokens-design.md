@@ -1,14 +1,19 @@
 # Identity and tokens
 
-**Status:** Proposed for review, 29 November 2026. Details [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed). Builds on [ADR 0011](../../adr/0011-one-owner-per-factory-and-every-capability-on.md), [ADR 0009](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md) and [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) (proposed), the [connectors design](2026-11-29-connectors-and-azure-devops-design.md) and the [BYOC runner design](2026-11-29-byoc-runner-design.md#tokens-and-rotation).
+**Status:** Proposed for review, 29 November 2026. Details [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md). The [current authorization flows](../../architecture/diagrams/s1-sign-in-claim-and-grants.md) still distinguish grant purposes.
 
 Factory-side names (tables, columns, routes, codes, settings) are proposed. Run states and Needs you kinds are ADR 0018's; change notices are ADR 0020's.
 
 ## Intent
 
-On `main` the owner approves the factory's GitHub App three times, and a second identity mode with client secrets serves `<tenant>.ghe.com` and Azure DevOps. This design gives one model: one approval at sign-in for all the factory does on its own host, one grant per runner and per Azure DevOps organization, and one token service that refreshes, rotates and revokes them all.
+Today the GitHub App uses [separate approvals](../../architecture/diagrams/s1-sign-in-claim-and-grants.md)
+for sign-in, repository access and Copilot. Managed setup supports GitHub.com only.
 
-**Done when**, on fresh hosted and desktop factories: one device flow claims the factory and gives it sign-in, connections and Copilot; a runner pairs and pushes with its own grant; an Azure DevOps organization connects through Entra; refreshes, refusals, renewals and revocations behave as below with the factory killed at every step; and no token appears outside the vault and memory.
+This proposal would replace those grants with one approval at sign-in for work
+on the factory host, one grant per Azure DevOps organization,
+and one token service. The tables and flows below describe that target.
+
+**Done when**, on fresh hosted and desktop factories: one device flow claims the factory and gives it sign-in, connections and Copilot; an Azure DevOps organization connects through Entra; refreshes, refusals, renewals and revocations behave as below with the factory killed at every step; and no token appears outside the vault and memory.
 
 ## Goals and non-goals
 
@@ -36,11 +41,11 @@ Checked 29 November 2026.
 | ID | Assumption | Spike |
 |---|---|---|
 | A1 | Many device-flow chains of one account and App coexist; refreshing one leaves the rest; new ones don't revoke old ones | I2 |
-| A2 | Revoking the App under "Authorized GitHub Apps" ends every chain, runners' included | I2 |
+| A2 | Revoking the App under "Authorized GitHub Apps" ends every chain | I2 |
 | A3 | A refresh answer gives both lifetimes, and a new refresh token gets a fresh 6 months | I1 |
 | A4 | Refresh errors tell a refused refresh token from a transient failure, not expired from revoked | I1 |
 | A5 | SDK 1.0.34 takes a device-flow user token as a token login, with or without an installation | I3 |
-| A6 | The Copilot runtime wants over an hour on its token (BYOC design); SDK 1.0.34 can't swap a running session's token | I3 |
+| A6 | The Copilot runtime wants over an hour on its token; SDK 1.0.34 can't swap a running session's token | I3 |
 | A7 | An App on a `<tenant>.ghe.com` tenant has the device flow there, and the SDK reaches Copilot for it | I4 |
 | A8 | Each Entra refresh returns a new refresh token whose 90 days start again | CN2 |
 | A9 | The factory's Entra client can declare claims-challenge support; a refresh with the claims succeeds or needs a new sign-in | I5 |
@@ -54,7 +59,6 @@ A **grant** is a delegation the owner gives the factory, held as one token chain
 | Grant | Platform | Purposes | How many | Created by |
 |---|---|---|---|---|
 | Owner grant | GitHub | `sign_in`, `connection`, `copilot` | One live | The claim's device flow; renewed by every later sign-in |
-| BYOC grant | GitHub | `runner` | One live per runner | The device flow at pairing ([S7](../../architecture/diagrams/s7-pair-a-runner.md)) |
 | Organization grant | Entra | `entra_organization` | One per Azure DevOps organization | Entra's device flow at the first connection there (ADR 0015) |
 
 Every user token of the App reaches the same things and spends the same hourly budget, so separate grants buy only separate rotation and revocation: one grant per host that holds tokens.
@@ -62,12 +66,11 @@ Every user token of the App reaches the same things and spends the same hourly b
 | Call | Purpose | Grant | Token goes to |
 |---|---|---|---|
 | Reading the account after a device flow | `sign_in` | The flow's token, which becomes the owner grant | Server |
-| Installations, sync, polling, connector writes (BYOC filing and pull requests too), and GitHub-managed's assignments, agent tasks API, `@copilot` comments, Copilot code review, held workflow runs | `connection` | Owner | Server |
+| Installations, sync, polling, connector writes, and GitHub-managed's assignments, agent tasks API, `@copilot` comments, Copilot code review, held workflow runs | `connection` | Owner | Server |
 | Factory-managed clone and push, plugin fetch | `connection` | Owner | git on the factory host |
 | Copilot check, task sessions, drafting sessions | `copilot` | Owner | A Copilot runtime child, over stdio |
-| A BYOC session's model calls; the runner's clone and push on GitHub | `runner` | The runner's BYOC grant (for git too, amending ADR 0009) | Runner memory, the container; git on the runner host |
-| Azure DevOps calls and git, factory or runner | `entra_organization` | The organization's grant | Server; git on a host |
-| MCP servers | — | None: MCP secrets ([ADR 0017](../../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)) | Factory MCP gateway |
+| Azure DevOps calls and Git | `entra_organization` | The organization's grant | Server; Git on the factory host |
+| Public HTTPS tool discovery | — | Confirmed MCP header secrets | Server |
 
 Callers ask the token service for a purpose and a holder (a call, a git command, a Copilot runtime or a task session), which sets the margin; it answers with a token or `GRANT_MISSING`, `GRANT_EXPIRED` or `GRANT_REVOKED`.
 
@@ -78,7 +81,7 @@ Callers ask the token service for a purpose and a holder (a call, a git command,
 | `active` | The live chain of its kind | Yes | Renewed (→ `retired`), refused (→ `needs_renewal`), revoked |
 | `needs_renewal` | The platform refused its refresh token, or a just-refreshed token got a 401 | No | Renewed with the same account (→ `retired`, beside a new `active` grant), revoked |
 | `retired` | A newer chain replaced it; rotated away once no holder uses it | No | Terminal |
-| `revoked` | The owner revoked it, or unpaired its runner | No | Terminal |
+| `revoked` | The owner revoked it | No | Terminal |
 
 Organization grants use `active`, `needs_renewal` and `revoked`: an Entra refresh doesn't end old tokens, so a renewal replaces the refresh token in place.
 
@@ -86,7 +89,7 @@ Organization grants use `active`, `needs_renewal` and `revoked`: an Entra refres
 
 **Claim** ([S1](../../architecture/diagrams/s1-sign-in-claim-and-grants.md)), as on `main`:
 
-1. Hosted: the operator runs `setup-code`; the code lasts 10 minutes, kept as a digest, tries rate-limited; the owner enters it at `/setup`. Desktop: the supervisor authorizes the claim on its private channel (designed, unwired on `main`). Local development claims as hosted.
+1. Hosted: the operator runs `setup-code`; the code lasts 10 minutes, kept as a digest, tries rate-limited; the owner enters it at `/setup`. Desktop: the supervisor authorizes the claim on its private channel. Local development claims as hosted.
 2. A `sign_in` flow starts GitHub's device flow with the App's client ID; the portal shows the code, the link and the expiry.
 3. With the tokens, the factory reads the account (host and immutable id) and checks for a refresh token.
 4. `complete` binds the owner (`management_owner`), records the **owner grant**, opens a new portal session and runs the Copilot check. *Wave 3 change:* this flow is also the owner grant, so connections and Copilot need no second approval.
@@ -99,11 +102,9 @@ Organization grants use `active`, `needs_renewal` and `revoked`: an Entra refres
 
 **Copilot check**, after a claim, sign-in or renewal, daily, and after a Copilot auth error: as on `main`, a fresh `CopilotClient` with the owner grant's token and `useLoggedInUser: false`, then auth status, models and quota. No token login: `COPILOT_REAUTH_REQUIRED`; no Copilot: `COPILOT_ENTITLEMENT_MISSING` (its signal is spike I3's). Probes read the stored result.
 
-**BYOC grant:** pairing as in S7, but the grant also serves the runner's git on GitHub, so the token broker issues it for clones and pushes. While it needs renewal, `byoc` marks its runner `needs_copilot` ([M4](../../architecture/diagrams/m4-runner-and-lease-states.md)), which gets no offers.
-
 **Organization grant:** ADR 0015's flow, with this design's states, reasons and revocation. Authorization code with PKCE is built only if spike CN2 finds tenants refusing the device flow, and only where it needs no secret (assumption, CN2: a hosted factory would need a confidential client, or single-page-app tokens that last 24 hours).
 
-**Renewal items.** When a grant needs renewal, `identity` opens one factory-scoped `grant_renewal` item for that grant (owner, BYOC or organization) through the run engine's Needs you port. It names the grant, reads "Sign in to GitHub again", "Approve Copilot again for {runner}" or "Sign in to Microsoft again for {organization}", and lists the waiting runs; it resolves when the grant is renewed and closes when the grant is revoked or its runner unpaired. Each run that waits on the grant is `needs_auth` with its own run-scoped `grant_renewal` item, its blocker, naming the grant; that item resolves by evidence after the renewal.
+**Renewal items.** When a grant needs renewal, `identity` opens one factory-scoped `grant_renewal` item for that grant (owner or organization) through the run engine's Needs you port. It names the grant, reads "Sign in to GitHub again" or "Sign in to Microsoft again for {organization}", and lists the waiting runs; it resolves when the grant is renewed and closes when the grant is revoked. Each run that waits on the grant is `needs_auth` with its own run-scoped `grant_renewal` item, its blocker, naming the grant; that item resolves by evidence after the renewal.
 
 **Device-flow outcomes** (`management_flows`; one active flow per portal session, as on `main`):
 
@@ -119,7 +120,7 @@ Entra maps the same way (assumption, CN2). A flow ends with its portal session a
 
 ### Lifetimes, refresh and holders
 
-| | GitHub (owner and BYOC grants) | Entra (organization grants) |
+| | GitHub (owner grants) | Entra (organization grants) |
 |---|---|---|
 | Access, refresh token | 8 hours, 6 months (required) | 60 to 90 minutes, 90 days (A8) |
 | A refresh needs | Refresh token and client ID, no secret | Refresh token and the owner's Entra client ID |
@@ -130,22 +131,22 @@ Entra maps the same way (assumption, CN2). A flow ends with its portal session a
 
 1. **One refresh in flight per grant;** other callers wait for its result.
 2. **Store first:** the rotated pair is written in place, in one immediate vault transaction, as the platform answers and before any caller sees it.
-3. **Margins:** a GitHub token handed to a Copilot runtime has at least 70 minutes left (the BYOC design's rule); a task session starts with at least 3 hours, so ADR 0013's active cap and question waits fit with 70 minutes to spare; the factory's own calls and git refresh below 10 minutes (the connectors design's rule).
+3. **Proposed margins:** a GitHub token handed to a Copilot runtime has at least 70 minutes left; the factory's own calls and Git refresh below 10 minutes.
 4. **A 401** on GitHub refreshes once and retries once; a second 401 means `needs_renewal`. An Azure DevOps claims challenge refreshes with the claims (A9); a refusal means `needs_renewal`.
-5. **Holders:** a GitHub refresh ends the old token everywhere. Runners get the new one through `token.rotated` (ADR 0009). On the factory host, until spike I3 shows a running session can take a new token, no refresh happens under a task session above the 10-minute floor, and idle drafting sessions close first (they resume from their stored conversation).
+5. **Holders:** a GitHub refresh ends the old token everywhere. On the factory host, until spike I3 shows a running session can take a new token, no refresh happens under a task session above the 10-minute floor, and idle drafting sessions close first (they resume from their stored conversation).
 6. **Keep-alive:** an idle grant is refreshed when its refresh token has 30 days left, under rule 5.
 7. **Transient failures** back off from 1 s to 5 minutes without changing the state. Deadlines are absolute times from the factory's clock, so a clock jump causes an early refresh or a 401.
 
-**A refused refresh** marks the grant `needs_renewal` with `GRANT_EXPIRED`: runs that need it move to `needs_auth` and keep their `resume_state` ([ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)); the grant's factory-scoped `grant_renewal` and each waiting run's own open as [Renewal items](#flows) says; a `grant.changed` notice goes out with `grantId`, `grantKind` (`owner`, `runner`, `organization`) and `state` ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)). Renewal with the same account resolves the grant's item and resumes the runs, whose own items resolve by evidence.
+**A refused refresh** marks the grant `needs_renewal` with `GRANT_EXPIRED`: runs that need it move to `needs_auth` and keep their `resume_state` ([ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)); the grant's factory-scoped `grant_renewal` and each waiting run's own open as [Renewal items](#flows) says; a `grant.changed` notice goes out with `grantId`, `grantKind` (`owner`, `organization`) and `state` ([ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)). Renewal with the same account resolves the grant's item and resumes the runs, whose own items resolve by evidence.
 
 ### Revocation and retirement
 
-**Revoke** (`DELETE /api/grants/{id}`, or unpairing a runner), in an order a restart can finish:
+**Revoke** (`DELETE /api/grants/{id}`), in an order a restart can finish:
 
 1. Mark the grant `revoked`; nothing more is issued.
 2. GitHub: refresh once and discard the answer. Every copy of the old access token stops working, and so does the refresh token in every backup.
 3. Delete the vault entry.
-4. Runs that need it go to `needs_auth` with `GRANT_REVOKED`, each with its run-scoped `grant_renewal`; the grant's factory-scoped item, if open, closes; `grant.changed` goes out. Revoking the owner grant ends every portal session; unpairing sends `runner.unpaired` (ADR 0009).
+4. Runs that need it go to `needs_auth` with `GRANT_REVOKED`, each with its run-scoped `grant_renewal`; the grant's factory-scoped item, if open, closes; `grant.changed` goes out. Revoking the owner grant ends every portal session.
 
 Entra skips step 2: issued tokens live up to 90 minutes unless Azure DevOps rejects them, and the owner can revoke the account's sessions with Microsoft. GitHub's revoke API needs the client secret, so the portal says the App stays under "Authorized GitHub Apps", where revoking ends every grant (A2).
 
@@ -162,19 +163,17 @@ Entra skips step 2: issued tokens live up to 90 minutes unless Azure DevOps reje
 | Vault key | `management-vault.key` (hosted) or DPAPI over a pipe (desktop) | Never in a database |
 | Copilot runtime child, factory host | The owner grant's access token, over stdio | Its session ends; dead at the next rotation |
 | git on a host | One access token, from a one-shot credential helper | One command |
-| Runner host process | Its BYOC grant's token; Entra tokens per clone or push; memory only | `token.rotated` or the lease's end |
-| Session container | Its runner's Copilot token, readable by the agent | The next rotation (ADR 0009's accepted risk) |
-| Factory MCP gateway | MCP secrets, no grant | ADR 0017 |
+| HTTPS discovery client | Confirmed headers for the chosen server, no platform grant | The listing request ends |
 | Portal | The cookie and CSRF token, never a platform token | The portal session's end |
-| Gateway, relay, events, logs, `factory.sqlite`, DTOs, URLs, files | Nothing | — |
+| Events, logs, `factory.sqlite`, DTOs, URLs, files | Nothing | — |
 
-The owner grant never leaves the factory host except to GitHub and the Copilot service; a BYOC grant never leaves its runner; no container gets an owner grant or an Azure DevOps token.
+The owner grant never leaves the factory host except to GitHub and the Copilot service. Git credentials remain outside SDK sessions.
 
 ### The vault
 
 `main`'s vault stays (ADR 0004): AES-256-GCM entries under fresh nonces, bound to `[ref, binding]`, and a marker that refuses a wrong key. On top:
 
-- A grant's entry holds `{accessToken, refreshToken, expiresAt, refreshExpiresAt}`, bound to `grant:<id>` (`main`'s grant binding wasn't read).
+- A grant's entry holds `{accessToken, refreshToken, expiresAt, refreshExpiresAt}`, bound to `grant:<id>`.
 - A refresh **replaces the entry in place**: same `id` and binding, a fresh nonce, one `UPDATE` in one immediate transaction (a new `replace` beside `put`, `get` and `delete`). `factory.sqlite` gets only `refreshed_at`, after.
 - Creating, renewing, retiring and revoking touch both files, so ADR 0004's pair backup stays.
 - **Restoring the vault** brings back GitHub refresh tokens rotated since: those grants need renewal; organization grants usually keep working (A8). The [data model](../../architecture/data-model.md)'s backup procedure links here.
@@ -187,42 +186,43 @@ The owner grant never leaves the factory host except to GitHub and the Copilot s
 - **Lifetimes:** 3 days idle (`last_seen_at`, written at most once a minute; event streams and the portal's automatic re-reads don't count as activity, as the [events design](2026-11-29-events-and-live-updates-design.md) says), 14 days in all; values in Settings › Factory, never zero (ADR 0011 rule 8): idle 1 hour to 7 days, total 1 to 30 days.
 - **When one ends** (expiry, sign-out, revoking the owner grant, a rebind, an owner change): its event streams close (ADR 0020), its pending flows are cancelled, and the next request gets `401` (ADR 0005's `AUTH_REQUIRED`). Runs, Needs you items and grants don't change. On desktop the sidecar still refuses requests without the supervisor's channel token.
 
-### Rebind and owner change
+### Proposed changes to rebind
 
-- **App rebind** (`rebind-github-app`, as on `main`: stopped, backed up, same owner account). Added: the old App's GitHub grants are retired, rotated away with the old client ID while that App exists; portal sessions end; the next sign-in creates the owner grant; `identity` opens a factory-scoped `grant_renewal` for each runner's BYOC grant.
-- **Owner change** (ADR 0011 rule 3, on the rebind path): stop and back up; revoke every GitHub grant; delete every vault entry, MCP secrets included; unpair every runner; end every portal session; retire every connection; clear `management_owner`. Runs and drafts stay as history; the new owner claims with a new setup code.
+The existing [app rebind](../../operations.md#recovery-and-backups) preserves
+the owner. The owner-change procedure below is **not** an operator command.
+
+- **App rebind** (`rebind-github-app`, as on `main`: stopped, backed up, same owner account). Added: the old App's GitHub grants are retired, rotated away with the old client ID while that App exists; portal sessions end; the next sign-in creates the owner grant.
+- **Owner change** (ADR 0011 rule 3, on the rebind path): stop and back up; revoke every GitHub grant; delete every vault entry, MCP secrets included; end every portal session; retire every connection; clear `management_owner`. Runs and drafts stay as history; the new owner claims with a new setup code.
 
 ### The legacy identity mode
 
-**Today** (`main`): `FACTORY_IDENTITY_CONFIG_FILE` lists an App registration and client secret per purpose, plus Azure DevOps; sign-in is authorization code with PKCE and the secret (`oauth_intents`, `GET /auth/{provider}/callback`); it reaches `<tenant>.ghe.com` and Azure DevOps; its key is a mounted file; `legacy_portal_claims` seeds older owners. PR #21's stores answer 404 there, against ADR 0011 rule 4.
-
-**Retirement:**
-
-1. ADR 0015's organization grants land: Azure DevOps works in the App mode.
-2. Spike I4 proves `<tenant>.ghe.com` in the App mode; the pull request that adds it deletes the legacy mode, its routes, `oauth_intents`, `legacy_portal_claims` and the mounted-key path.
-3. It merges before ADR 0018's first pull request, since a run must work in every mode (ADR 0011 rule 4).
-4. A legacy instance moves by configuring the App's client ID and claiming with the same account; the identity matches by host and immutable id, so connections and history stay.
-
-If I4 fails, `<tenant>.ghe.com` leaves the supported platforms, and the legacy mode still goes.
+This mode is removed. [Server startup](../../../src/server/main.ts) ignores
+`FACTORY_IDENTITY_CONFIG_FILE` with a warning, and migration v56 turned its
+sign-in claims into portal identities. `oauth_intents` still exists. Do not treat
+setting a client ID and claiming an existing database as an upgrade procedure.
+Enterprise hosts and organization grants require separate provider work.
 
 ## Records and invariants
 
-Migrations named as [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) says, one per owning module; the [data model](../../architecture/data-model.md) names each table's owner. This design's changes take three files first: `YYYYMMDDHHMMSS-connectors-drop-access-grant.sql` (`connection_access`), which sorts before `YYYYMMDDHHMMSS-identity-owner-grant.sql` (`delegated_grants` rebuilt for `kind = 'owner'` only, `copilot_defaults`, `portal_sessions`, `management_flows`) because its foreign key into `delegated_grants` names `purpose`, and `YYYYMMDDHHMMSS-management-drop-repository-enabled.sql` (`management_settings`). Removing the legacy mode adds `YYYYMMDDHHMMSS-identity-drop-legacy-mode.sql` (`oauth_intents`, `legacy_portal_claims`). BYOC grants exist only once BYOC does: `YYYYMMDDHHMMSS-identity-byoc-grants.sql`, timestamped after the `byoc` migration that creates `runners`, rebuilds `delegated_grants` again for `kind = 'runner'` and `runner_id`, since SQLite can't add a foreign key in place. ADR 0015's two tables come with the connectors design's migrations.
+The table below is a proposal, not a migration order. Apply the
+[migration rules](../../architecture/data-model.md#migrations), including
+foreign keys into `delegated_grants`
+when planning a transition.
 
 | Table | Change |
 |---|---|
-| `delegated_grants` (002) | `purpose` becomes `kind` (`owner`, `runner`); new `runner_id`, `state`, `state_reason`, `created_at`, `refreshed_at`, `copilot_state`, `copilot_checked_at`; partial unique indexes for one live owner grant and one live grant per runner |
+| `delegated_grants` (002) | `purpose` becomes `kind` (`owner`); new `state`, `state_reason`, `created_at`, `refreshed_at`, `copilot_state`, `copilot_checked_at`; a partial unique index for one live owner grant |
 | `connection_access` (002) | `grant_id` and `purpose` go: GitHub connections use the live owner grant, Azure DevOps ones their organization grant |
 | `copilot_defaults` (002) | Dropped |
 | `portal_sessions` (002) | New `created_at`, `last_seen_at`, `absolute_expires_at` |
-| `oauth_intents`, `legacy_portal_claims` (002) | Dropped with the legacy mode (their use read from their names) |
+| `oauth_intents` (002) | Dropped with the legacy mode (its use read from its name). Migration v56 already dropped `legacy_portal_claims`. |
 | `management_flows` (005) | Also Entra flows and renewals; new `outcome_code` |
 | `management_settings` (005) | `repository_enabled` goes: access comes with the owner grant, and ADR 0011 rule 4 forbids a switch (meaning read from the name) |
 | `azure_devops_grants`, `credential_issuances` (ADR 0015) | States `active`, `needs_renewal`, `revoked`; every token issued outside the server recorded, GitHub's too, never the token |
 
 The `identity-owner-grant` file keeps the newest live grant of `main`'s three as the owner grant and retires the others.
 
-1. At most one live owner grant, one live BYOC grant per runner, one grant per organization.
+1. At most one live owner grant, one grant per organization.
 2. Every GitHub grant belongs to the account and host in `management_owner`.
 3. Refresh tokens live only in the vault, and in server memory during a refresh.
 4. A refresh is one vault transaction, written before the new token is used.
@@ -231,13 +231,14 @@ The `identity-owner-grant` file keeps the newest live grant of `main`'s three as
 
 ## HTTP and protocol additions
 
-Under the [internal API](2026-11-26-internal-api-design.md)'s rules.
+These are proposals. For current behavior see the [management routes](../../../src/server/core/composition/management-routes.ts)
+and [separate grants](../../architecture/diagrams/s1-sign-in-claim-and-grants.md).
 
 | Method and path | Contract |
 |---|---|
-| `POST /api/authorization/flows` (exists) | Intents `sign_in {hostId}`, `connect {repositoryUrl}` (a device flow only for a new Azure DevOps organization), `renew {grantId}`; `link_copilot`, `reconnect_copilot`, `reconnect` retire. A runner's flow starts at the BYOC design's `POST /api/runners/{id}/copilot-grant` |
+| `POST /api/authorization/flows` (exists) | Intents `sign_in {hostId}`, `connect {repositoryUrl}` (a device flow only for a new Azure DevOps organization), `renew {grantId}`; `link_copilot`, `reconnect_copilot`, `reconnect` retire. |
 | `POST /api/authorization/flows/{id}/complete` (exists) | Records or renews the grant; `409 OWNER_MISMATCH`; Entra's `409 CONNECTION_ACCOUNT_CONFLICT` |
-| `GET /api/grants` | Every grant: `kind` (`owner`, `runner`, `organization`), purposes, account, host or organization, runner, state, reason, last refresh, Copilot state; never a token |
+| `GET /api/grants` | Every grant: `kind` (`owner`, `organization`), purposes, account, host or organization, state, reason, last refresh, Copilot state; never a token |
 | `DELETE /api/grants/{id}` | Revokes; `200` with the waiting runs, the same on repeat; never refused. Replaces `/api/settings/platform-grants` and `409 GRANT_IN_USE` (connectors design) |
 | `GET`, `DELETE /api/auth/sessions` | The portal sessions; sign out everywhere |
 | `PUT /api/copilot/accounts/default` (exists) | Retires, with `StartRun.copilotAccountId` |
@@ -246,7 +247,7 @@ Under the [internal API](2026-11-26-internal-api-design.md)'s rules.
 |---|---|---|
 | `OWNER_MISMATCH` | `409` | A device flow finished with another account or host |
 | `GRANT_EXPIRED` | Reason | The platform refused the refresh token; replaces the connectors design's `REAUTH_REQUIRED` |
-| `GRANT_REVOKED` | Reason | The owner revoked the grant or unpaired its runner |
+| `GRANT_REVOKED` | Reason | The owner revoked the grant |
 | `COPILOT_REAUTH_REQUIRED` | Reason (`main`) | The SDK's auth check reports no token login |
 | `COPILOT_ENTITLEMENT_MISSING` | Reason (new) | The account has no Copilot access |
 | `DEVICE_FLOW_DISABLED`, `TOKEN_EXPIRY_OFF` | Flow outcome (new) | The App blocks the device flow, or its tokens never expire |
@@ -260,7 +261,7 @@ Reasons travel in `409 CAPABILITY_UNAVAILABLE` (ADR 0011 rule 6), a `needs_auth`
 |---|---|
 | A crash between GitHub's refresh answer and the vault write | The new pair is lost and the old refresh token dead: `needs_renewal`. The window is one synchronous write |
 | A refresh refused right after a restart | Re-read the entry once; use it if it changed since the refresh began, else `needs_renewal` |
-| A grant revoked mid-run | Runs wait in `needs_auth`; effects in flight settle by evidence after renewal (ADR 0018); `token.get` is refused |
+| A grant revoked mid-run | Runs wait in `needs_auth`; effects in flight settle by evidence after renewal (ADR 0018) |
 | A task session outlives its margin | The floor refresh ends its token; the run goes to `needs_attention`, workspace kept (ADR 0013) |
 | A vault key missing or wrong | The factory doesn't start (ADR 0004) |
 | A stranger's device flow on a hosted portal | `OWNER_MISMATCH`, tokens discarded, the attempt audited |
@@ -277,8 +278,8 @@ PR #20's terms (https://github.com/arolariu/software-factory/pull/20).
 
 - **Sign in** (`/setup` for the claim, else any page when signed out): the code, GitHub's link, the expiry, "Software Factory will act as you on GitHub where its App is installed, and use your Copilot plan", and "Enter only a code you started in this browser."
 - **Settings › Account:** the account; **GitHub access** with its state, last refresh, Copilot status, **Sign in again** (where the owner grant is renewed; a menu may link here) and **Revoke**, which lists the runs that will wait; portal sessions with **Sign out everywhere**.
-- **Settings › Runners:** each BYOC grant, **Approve again**, **Unpair**. **Settings › Connections:** each organization grant, **Sign in again**, **Disconnect** (issued tokens may work 90 more minutes). **Settings › Factory:** the App and Entra client IDs, the session lifetimes. **Settings › Copilot:** models and quota, no account choice.
-- **Needs you:** one entry per grant, its factory-scoped `grant_renewal`, reading "Sign in to GitHub again", "Approve Copilot again for {runner}" or "Sign in to Microsoft again for {organization}", with the code inline and the waiting runs under it, each `needs_auth` with its own run-scoped `grant_renewal` as its blocker.
+- **Settings › Connections:** each organization grant, **Sign in again**, **Disconnect** (issued tokens may work 90 more minutes). **Settings › Factory:** the App and Entra client IDs, the session lifetimes. **Settings › Copilot:** models and quota, no account choice.
+- **Needs you:** one entry per grant, its factory-scoped `grant_renewal`, reading "Sign in to GitHub again" or "Sign in to Microsoft again for {organization}", with the code inline and the waiting runs under it, each `needs_auth` with its own run-scoped `grant_renewal` as its blocker.
 
 | Reason | The owner sees | Fix |
 |---|---|---|
@@ -307,22 +308,22 @@ A failed spike blocks merging what depends on it (ADR 0011 rule 5).
 3. Concurrent callers of a grant due for refresh cause one refresh, all get the new token, and one vault row changes in place.
 4. Killing the factory between a GitHub refresh answer and the vault write leaves the grant `needs_renewal` with one factory-scoped `grant_renewal` after the restart, and everything else works.
 5. A refused refresh moves the runs that need the grant to `needs_auth` with `GRANT_EXPIRED`, each with its own `grant_renewal`, listed under the grant's one item; renewal with the same account resolves the grant's item and returns the runs to their `resume_state`.
-6. Revoking the owner grant ends every portal session, makes the old access token answer 401 (I1) and leaves no vault entry; a crash at any step is finished on restart. Unpairing a runner does the same for its BYOC grant.
+6. Revoking the owner grant ends every portal session, makes the old access token answer 401 (I1) and leaves no vault entry; a crash at any step is finished on restart.
 7. Revoking an organization grant deletes its refresh token, and the portal warns that issued tokens may last up to 90 minutes.
 8. A task session never starts with less than 3 hours on its token, and no refresh ends that token above the 10-minute floor.
-9. A runner clones and pushes on GitHub with its BYOC grant; no owner-grant token reaches a runner or a container.
+9. Git operations cannot expose repository credentials to local SDK sessions.
 10. A portal session ends after 3 days idle or 14 in all; its streams close, its flows cancel, and running runs continue. An unsafe call without the factory's `Origin` or the session's `X-CSRF-Token` is refused.
-11. After a rebind, every GitHub grant is retired and each runner's BYOC grant has one factory-scoped `grant_renewal`; the owner is unchanged.
+11. After a rebind, every GitHub grant is retired; the owner is unchanged.
 12. A planted-token scan after a full run on each runtime finds no token outside the vault, and every issuance outside the server has a record.
 13. With the legacy mode removed, nothing reads `FACTORY_IDENTITY_CONFIG_FILE`, and `oauth_intents` and `legacy_portal_claims` are gone.
 
 ## Left to the builder
 
-The layout of `src/server/identity/`; the vault's `replace` signature; timers within the rules; HTTP shapes beyond the fields above; the owner-change command; fix texts (the API spec owns the wording).
+The [identity slice](../../../src/server/slices/identity/) interfaces, vault
+replacement signature, timers, HTTP details, owner-change command and fix texts.
 
 ## References
 
-- ADRs [0004](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md), [0005](../../adr/0005-how-the-parts-connect.md), [0013](../../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md), [0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md), and those linked above.
-- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [factory-managed and drafting](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed](2026-11-29-github-managed-runtime-design.md) · [BYOC runs](2026-11-29-byoc-runs-and-dispatch-design.md) · [events](2026-11-29-events-and-live-updates-design.md) · [desktop management plane](2026-11-27-desktop-management-plane-design.md)
+- [Storage](../../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md) · [Local execution](../../adr/0030-factory-managed-local-sdk-orchestrator.md) · [Drafting](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
+- Specs: [runtime contract](2026-11-29-runtime-contract-design.md) · [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) · [GitHub-managed sequence](../../architecture/diagrams/s5-github-managed-run.md) · [events](2026-11-29-events-and-live-updates-design.md) · [deployment modes](../../architecture/README.md#deployment)
 - [S1](../../architecture/diagrams/s1-sign-in-claim-and-grants.md) · [S12](../../architecture/diagrams/s12-token-lifecycle.md) · [Glossary](../../../GLOSSARY.md)
-- `main` (d690a20): migrations 002, 004, 005; `src/server/identity/credentials.ts`; `docs/superpowers/research/2026-11-27-interactive-management-plane.md`. PR #22, ruling R17: https://github.com/arolariu/software-factory/pull/22

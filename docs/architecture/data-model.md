@@ -1,326 +1,338 @@
 # Data model
 
-**Status:** Proposed for review, 29 November 2026. Decided by [ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) (proposed).
+One process holds the instance lock for one private, local data directory.
+[`factory.sqlite`](../../src/server/core/persistence/open.ts) stores application state;
+[`credentials.sqlite`](../../src/server/slices/identity/credentials.ts) stores encrypted values.
+Both use SQLite in WAL mode. The databases are **not** interchangeable with the
+repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core relationships.
 
-## How to use this document
+## Application tables
 
-Every table the factory has or plans, by owner module, with its key columns, source, status and retention. Read it before writing a migration or a query: only the owner module writes a table, and a migration touches only its module's tables (ADR 0021 rules 12 and 13). Specs own their tables' details; this page decides ownership and retention. [E1](diagrams/e1-data-model.md) draws the core tables.
+The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
+**`v56`**) and registered SQL are the source of truth for columns, constraints and
+indexes. Use the owning module's operations rather than writing another module's tables
+directly.
 
-**Status:** *built* is on `main` (d690a20); *PR #22*, *PR #23* are in their migrations; *proposed* comes from a Wave 2 or 3 record. The schema inventory of those commits confirms built and PR columns; proposed ones are as their record lists them; † marks a column neither confirms. **Source:** `001` to `010` are `main`'s migrations; *vault* is `src/server/identity/credentials.ts`. **Retention:** *kept* means never deleted automatically; values are tunable, never zero (ADR 0021 rule 17).
+| Responsibility | Tables in `factory.sqlite` |
+|---|---|
+| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults` |
+| Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
+| [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
+| [Linked authorization](../../src/server/slices/identity/linked-authorization.ts) | `identity_linked_flows` |
+| [Pending vault cleanup](../../src/server/slices/identity/credentials.ts) | `identity_retired_credentials` |
+| [Hosted connector profiles and authorization](../../src/server/slices/repo-connectors/profiles-store.ts) | `connector_profiles`, `repo_connector_bindings` |
+| [Classic Git](../../src/server/slices/repo-connectors/local-git/) | `local_git_selections`, `local_git_bindings`, `local_git_operations` |
+| [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
+| [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
+| [Private brainstorms](../../src/server/slices/issues/brainstorming/store.ts) | `issue_brainstorms`, `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_requests`, `issue_brainstorm_publications` |
+| [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_ownership_holds`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
+| [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs`, `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
+| Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events`, `run_cost_checkpoints` |
+| Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_history` |
+| [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
+| [Agent](../../src/server/slices/agents/), [skill](../../src/server/slices/skills/) and [plugin](../../src/server/slices/plugins/) stores | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
+| [MCP definitions](../../src/server/slices/mcp-servers/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings` |
 
-## Files in the data directory
+The vault contains `credential_entries`, `vault_marker` and, after the first
+credential retirement, `credential_deletion_receipts`. It has its own lifecycle
+independent of the application schema version.
+AES-256-GCM binds each encrypted value to its reference and purpose. The marker checks
+the key. Vault writes commit separately: on application failure delete the new reference;
+retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
 
-| Path | Holds | Owner | Backed up |
-|---|---|---|---|
-| `factory.sqlite`, `-wal`, `-shm` | Every table below except the vault's | Each table's module; file: `persistence` | Before migrations (ADR 0021); by the operator (ADR 0004) |
-| `credentials.sqlite` | The vault: 2 tables | `identity` | As a pair with `factory.sqlite` |
-| `.factory-instance.sqlite` | The instance lock, no tables | `persistence` | No |
-| `management-vault.key` (hosted) | The vault key (desktop: DPAPI) | `identity` | Separately, escrowed (ADR 0004) |
-| `backups/<YYYYMMDDHHMMSS>/` | Pre-migration pairs, the last 3; never the key | `persistence` | It is one |
-| `workspaces/<run-id>/` | Factory-managed clones (ADR 0013, proposed) | `runtimes.factory-managed` | No |
-| Local MCP server directories | One per server process (ADR 0017 rule 10, proposed); the path is ADR 0023's | `mcp-gateway` | No |
+Migrations v47-v48 append non-secret hosted connector metadata after Classic Git v46.
+`connector_profiles` keeps immutable versions under one profile ID; an update names
+both that ID and its expected generation. `repo_connector_bindings` retains the exact
+profile generation, grant, principal and native repository for each connection generation,
+plus optional Azure Boards scope/defaults. Replacement does not overwrite that history.
+Foreign keys do not cascade away historical authority. SQL alone creates no inferred
+authorization: identity can backfill only proven public-device GitHub.com grants.
 
-## Tables by owner module
+Migration v49 adds identity-owned linked authorization intents. Each pins the original
+owner/session, profile generation, App registration and purpose. Confirmation and grant
+persistence share one application transaction. Device codes and checkpointed tokens
+are vault values, never application columns. Superseded and terminal vault references
+remain tracked until deletion succeeds; reconstruction retries cleanup. Poll reservations,
+expiry and terminal receipt retention are bounded. The table deliberately has no
+cascading session foreign key that could orphan its vault references on logout.
 
-### `persistence`
+Classic Git v46 keeps the host path and filesystem identity in the installation.
+There is no repository token. A prepared operation records the intended Git
+commit and old refs so a restart can confirm a completed write. For an issue
+with images, the attachment batch is reserved, released or confirmed in the
+same SQLite transactions as its local operation receipt. Migration v50
+adds `run_local_history`: a plan, owner decision or verdict is recorded in the
+same transaction as its run change, keyed by run and immutable artifact path.
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `schema_migrations` | One row per applied migration | `name` PK (file name without `.sql`), `sha256`, `applied_at`, `factory_version` | ADR 0021 | proposed | Kept |
+## Work-item brainstorming
 
-### `identity`
+[Migration 51](../../src/server/core/persistence/migrations/20261218200000-issues-brainstorms.sql)
+adds Issues-owned, installation-local boards.
+[Migration 52](../../src/server/core/persistence/migrations/20261218223046-issues-brainstorm-rosters.sql)
+widens the roster to 2–20 peers and the peer numbers on posts and votes to
+1–20. It preserves existing board IDs, versions, votes and receipts.
+[Migration 53](../../src/server/core/persistence/migrations/20261220120000-issues-brainstorm-rounds.sql)
+adds an optional session name independent of the work-item title, an owner
+library index and round checkpoints. A round pins its base version, guidance,
+context digest, attempt, stage and correction count. A step belongs to one
+round, stage and peer. A submitted step links to a committed post. Idea
+verdicts are steps, not legacy version votes. The writer saves the recap
+with the immutable version; only one version can exist per round.
 
-[ADR 0022](../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) (proposed): one owner grant, a BYOC grant per runner, an organization grant per Azure DevOps organization, no legacy mode; column changes in the [identity spec](../superpowers/specs/2026-11-29-identity-and-tokens-design.md). Device flows belong here (overview, §6) despite their `management_` prefix.
+Each board pins the owner, original
+connection generation, provider, repository and Copilot account. Reconnecting
+does not transfer access. Shared posts, immutable versions and votes are
+application records, not SDK history. The private seed JSON can also name
+unverified recent issues, documentation or labels. These read statuses are not owner input
+and are refreshed when a discussion continues. The roster records each peer's
+measured credits and gaps even when a turn was interrupted or its reply was
+invalid. Approval requires the completed round's unanimous verdicts and
+matching version under current guidance. Older ballots still refer to a
+specific version and guidance. A request receipt binds the owner and request
+ID to a fingerprint; each board has at most one publication record. It stays
+reserved through preflight. GitHub marks it in flight immediately before the
+create request; Classic Git does so in the transaction preparing the tracker
+operation. A proven refusal permits a new approval, not an automatic retry.
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `users` | The local user: the owner's row (ADR 0011) | `id` PK | 001 | built | Kept |
-| `identities` | A GitHub or Azure DevOps account of the user; nullable `login` captures the GitHub handle for owner-scoped artifact branch aliases | `id` PK, `user_id`, `login`; UK `(provider, issuer, subject)` | 001, 002, `20261209170000-identity-login` | built | Kept |
-| `portal_sessions` | Browser sessions: hash, CSRF token, expiry; gains `created_at`, `last_seen_at`, `absolute_expires_at` | `session_hash` PK, `user_id`, `identity_id`, `expires_at` | 002, identity spec | built; columns proposed | Deleted after `expires_at` |
-| `delegated_grants` | GitHub grants, tokens in the vault; `purpose` (`portal`, `repository`, `copilot`) becomes `kind` (`owner`, `runner`) with `runner_id`, `state` | `id` PK, `user_id`, `identity_id`, `host_id`, `credential_ref`, `revoked_at`, `superseded_by` | 002, identity spec | built; change proposed | Kept; no vault entry once revoked or retired |
-| `azure_devops_grants` | One organization grant per Azure DevOps organization; `state` `active`, `needs_renewal`, `revoked` | `id`, `organization`, `tenant_id`, `entra_object_id`, `credential_ref`, `state` | [Connectors spec](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) | proposed | Kept until the owner deletes it |
-| `management_flows`, `management_flow_admission` | Device flows (GitHub, then Entra and renewals), one pending or ready per session; their rate window | `id` PK, `session_hash`, `state`, `credential_ref`, `next_poll` | 005, identity spec | built | Ended flows: 1 day (proposed) |
-| `credential_issuances` | Every token issued outside the server process, or refused; never the token | `id`, `connection_id`, `purpose`, `run_id`, `lease_id`, `outcome` | Connectors spec, identity spec | proposed | 90 days (proposed) |
-| `oauth_intents`, `legacy_portal_claims`, `copilot_defaults` | Legacy OAuth intents, legacy claims, the default account for Copilot | `state_hash`; `identity_id`; `user_id` | 002 | built; dropped (ADR 0022) | — |
-| `credential_entries` (vault) | One AES-256-GCM value; its AAD binds the reference and its binding | `id` PK (the `credential_ref`), `nonce`, `tag`, `ciphertext` | vault | built | Deleted with the row that refers to it |
-| `vault_marker` (vault) | Salt and HMAC that detect a wrong key | `id` = 1 | vault | built | Kept |
+On [recovery](diagrams/m3-draft-states.md) an interrupted discussion pauses.
+In-flight steps retain a usage gap. An explicit retry validates the reviewed
+plan against the current sequence, context and attempt. Changed or unverifiable context
+requires fresh verdicts. A round saved before checkpoints has an empty context
+digest, which counts as unverifiable. No free-text post becomes a ballot on upgrade.
+An undispatched reservation returns to ready; a dispatched, unconfirmed create
+is uncertain. The [service](../../src/server/slices/issues/brainstorming/service.ts)
+checks on startup and hourly, pruning at most 50 boards per transaction and
+yielding between full batches. A failed sweep logs a safe error code and
+retries on the next hourly tick. After 30 days from confirmation
+it clears the seed, private title and display name, posts, votes, checkpoints,
+recaps and versions, retaining the board
+identity, roster and receipts. Archives and unresolved publications do not
+expire. Protect backups separately: pruning the database does not edit them.
 
-### `management`
+## Runs
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `management_owner` | Singleton: the owner's host, subject, App registration | `singleton` = 1 | 004 | built | Kept |
-| `management_pairing` | Singleton: the setup code's digest and expiry | `singleton`, `digest` UK | 004 | built | Replaced by each code |
-| `management_claims` | Sessions holding a setup claim | `session_hash` PK, `expires_at` | 004 | built | Deleted after `expires_at` |
-| `management_pair_attempts` | Singleton: the setup codes' rate window | `singleton` | 004 | built | Kept |
-| `management_settings` | Singleton: instance settings with a `version`; `repository_enabled` and PR #22's `team_runs` go (ADR 0011) | `singleton`, `version` | 005, PR #22 | built; change proposed | Kept |
-| `management_audit` | Owner actions; PR #23 adds `object_type`, `object_id`, `object_version` | `id` INTEGER PK, `actor`, `action`, `occurred_at` | 005, PR #23 | built | 1 year |
+- `one_active_run_per_issue` applies to an **owned** run on `(repo_id, work_item_key)`,
+  excluding `stopping` and terminal states. Mirrored rows can coexist. Only one plan
+  revision per run can have decision `approve`.
+- `run_plan_revisions` and `run_review_rounds` hold plans and verdicts in the
+  [v2 formats](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents).
+  Startup [rewrites older ones](../../src/server/slices/runs/legacy-upgrade.ts)
+  in one transaction per run. If a run fails, it stays unchanged, the log records
+  `RUN_UPGRADE_FAILED` with its ID, and the next start tries again. Incomplete
+  v2 plans, unreadable plans and documents that would become too large
+  [stay as they are](../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md#amendments).
+  If such a plan is not v2, each start logs `RUN_PLAN_NOT_UPGRADED` with the run ID.
+- `run_requests` records command receipts. Before a start receipt exists,
+  [overlapping starts](../../src/server/slices/runs/commands/start.ts) share one
+  admission only if the owner, request ID and fingerprint match. A refusal
+  releases the pending ID without creating a receipt.
+  [`run_effects`](../../src/server/slices/runs/store/run-effects.ts)
+  deduplicates `(run_id, kind, subject)`. States are `reserved`, `in_flight`, `confirmed`,
+  `uncertain` and `failed`. Abandoning an unresolved effect currently records `failed`
+  with a problem code, not a separate `abandoned` state.
+- `run_activity` holds lifecycle entries. `run_activity_events` adds normalized events
+  with sequence, category, level, [runtime source](../../src/shared/slices/runs/constants.ts)
+  (`engine`, `github_managed`, `factory_managed`) and optional source version for
+  deduplication. Its sequence is not a gapless counter per run. The server notifies
+  listeners after commit.
+- The [engine](../../src/server/slices/runs/engine/engine.ts) prunes activity
+  events at level 4 or higher for terminal runs last updated at least 30 days ago.
+  This is not a general expiry policy for run history or cost checkpoints.
 
-### `connectors` (today `repositories`)
+## Artifact branch
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `repositories` | A platform repository the instance knows | `id` PK; UK `(provider, canonical_host, provider_scope, provider_repo_id)` | 001, 002 | built | Kept |
-| `repo_connections` | The owner's connection to a repository, with a `generation`; ADR 0015 adds `azure_devops_grant_id`, `sync_area_path`, `piece_work_item_type` | `id` PK, `repo_id`, `user_id`, `identity_id`, `retired_at` | 001, connectors spec | built; columns proposed | Kept; retired rows stay as tombstones |
-| `connection_access` | When access to a connection was verified or denied; `grant_id` and `purpose` go (identity spec) | `connection_id` PK, `generation`, `access_verified_at`, `denied_at` | 002 | built; change proposed | With its connection |
-| `repo_snapshots` | A JSON snapshot per connection and kind | PK `(connection_id, kind)` | 001 | built; use not confirmed | Replaced by each sync |
-| `repository_sources` | Sync state per source: generation, revision, failure | PK `(connection_id, source)` | 003 | built; `metadata` source proposed (ADR 0015) | Replaced by each sync |
-| `repository_rows` | Synced rows per source and view; gains a stable `item_key` (events spec) so a poll updates one row | PK `(connection_id, source, view_state, ordinal)`; UK `(connection_id, source, item_key)` proposed | 003 | built; key proposed | Updated by each sync and poll |
-| `repository_sync` | Sync operations and their receipts (including `provision_artifact_branch` for explicit owner Sync intent) | `id` PK, `connection_id`, `generation`, `state`, `provision_artifact_branch` | 003, `20261209170100-repositories-artifact-branch-store` | built | 30 days after it ends (proposed) |
-| `artifact_branches` | Per-connection binding and health state for the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) | `connection_id` PK, `user_id`, `host`, `owner_alias`, `branch_name`, `manifest_version`, `state`, `reason_code`, `root_commit_sha`, `last_factory_commit_sha`, `observed_head_sha`, `etag`, `last_verified_at` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | With its connection |
-| `artifact_effects` | Idempotent receipt and bounded reconciliation evidence for artifact-branch provisioning (`init_branch`) and namespace writes (`put_artifact`); payload bytes remain in the target repository | `id` PK, UK `(user_id, connection_id, scope_id, operation, request_id)`, `namespace`, `branch_name`, `repository_path`, `content_digest`, `state`, `attempts`, `blob_sha`, `commit_sha`, `reference_url` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | Kept as receipt history |
-| `attachment_batches` | Persisted owner/connection-bound composer batch lifecycle (`active`, `publishing`, `published`, `abandoned`) preventing reuse of receipts after publication or abandonment while preserving uncertain-publication recovery | PK `(user_id, connection_id, batch_id)`, `state`, `issue_url`, `created_at`, `updated_at` | `20261209170100-repositories-artifact-branch-store`, issue #91 | built | Kept as receipt history |
+The branch name is `software-factory-artifacts-<owner-alias>`. It has its own root
+commit and `manifest.json` ([manifest versions and paths](../../src/shared/slices/artifacts/manifest.ts)).
+It has **repository visibility**, not vault privacy. It can contain:
 
-`artifact_branches` binds each connection to one owner-scoped orphan branch
-(`software-factory-artifacts-<owner-alias>`) derived from the owner's portal
-identity (`identities.login`), tracking `state` (`pending`, `provisioning`,
-`ready`, `drifted`, `unavailable`, `needs_recovery`), deterministic
-`reason_code` values (`MISSING_WRITE_PERMISSION`, `EMPTY_REPOSITORY`,
-`RULESET_BLOCKED`, `PLATFORM_UNSUPPORTED`, `EXTERNAL_COMMITS_DETECTED`,
-`FOREIGN_BRANCH_CONTENT`, `BRANCH_DELETED`, `OWNER_ALIAS_UNAVAILABLE`,
-`PROVISIONING_UNCERTAIN`), commit SHAs (`root_commit_sha`,
-`last_factory_commit_sha`, `observed_head_sha`) and conditional-read `etag`
-(ADR 0020).
+| Namespace | Content |
+|---|---|
+| `attachments/` | Validated issue screenshots and run evidence. References are pinned to the uploaded content. Unused uploads can remain in Git. |
+| `work-items/<key>.json` and `runs/<run-id>.json` | Work-item provenance (64 KiB) and [run snapshots](../../src/server/slices/runs/snapshot-codec.ts) (512 KiB), including instructions, feedback and retry guidance. |
+| `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. |
+| `workers/` | Reserved by both manifest versions. [Owner-verified sync](diagrams/s13-artifact-sync.md) can pass historical additions without reading or publishing their contents. |
 
-For `artifact_effects`, `operation` is `init_branch` (`namespace = 'manifest'`,
-`repository_path = 'manifest.json'`) or `put_artifact` (`namespace` in
-`attachments`, `jobs` or `workers`, with POSIX path validation). Bounded
-evidence distinguishes a rejected write (`path_absent`) from an unknown
-provider outcome (`provider_unavailable`) and retains candidate blob/commit
-SHAs before verification (`path_confirmed`). Only a rejected write with an
-observed absent path can be released for retry; unknown writes stay
-`uncertain`. Candidate commits are verified independently of branch head
-movement. Receipts transition through `reserved`, `in_flight`, `confirmed`,
-`uncertain`, `failed` and `abandoned` (with `artifact_effects_unsettled`
-indexing `in_flight`/`uncertain` rows per connection), and retries are bounded
-to three attempts. In Phase 1, work-item screenshots are limited to 10 MiB
-each and 10 per upload batch (`scope_id = batchId`) and stored under
-`attachments/<uuid>.<ext>` on `software-factory-artifacts-<owner-alias>`, not
-in SQLite. Confirmed but unreferenced uploads remain as orphans on that branch;
-no automatic deletion or history rewrite is attempted.
+The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the
+run schemas published by v53 and v54 by their complete JSON value, ignoring whitespace
+and object key order but not array order. This exception is read-only. The
+current validator checks both run and session modes. Every metadata write also brings the
+manifest and schemas up to date. An idle branch in an older format
+[gets one such write automatically](diagrams/s13-artifact-sync.md).
+[Upgrade installations that share a branch together](../operations.md#upgrade-or-roll-back):
+older builds report the newer schema as drift.
 
-Work item JSON payloads in `repository_rows` may include a nullable
-`closeReason` (`completed`, `not_planned` or `reopened`). The lifecycle
-`state` remains `open` or `closed`; Sync indexes each row under exactly one
-`view_state`: open, archived for closed `not_planned`, or closed for all other
-closed rows. Legacy payloads without a reason stay in Closed until a later
-Sync supplies one. This optional payload metadata and the existing text view
-index require no schema migration ([issue #85 ADR](../plans/issue-85/adr.md),
-proposed).
+For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
+stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
+and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
+`history/<run-id>/{plans,decisions,reviews}/` records and their digests. The
+writer publishes a new checkpoint and its new records in one commit. Coalescing
+outbox rows does not coalesce decisions or review attempts. The code, plan
+documents and reviews live on the run branch, not in the tracker tree.
+The commit adding a run pins its starting issue revision. Older pull-request
+bodies in the same history can prove a superseded screenshot publication.
+After an interrupted acknowledgement, a later checkpoint can build on the
+earlier blob only when its confirmed receipt matches the binding and epoch.
+An object ID in JSON does not keep a Git object alive. Preserve the
+[target and run refs](../operations.md#move-or-recover-a-classic-git-repository)
+when copying a tracker.
 
-### `events`
+### Sync and ownership
 
-Columns from the [events spec](../superpowers/specs/2026-11-29-events-and-live-updates-design.md) (ADR 0020).
+The [GitHub adapter](../../src/server/slices/artifacts/github/service.ts) serializes
+writes against the expected branch head. [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts)
+checks changes from other instances and drains an [outbox](../../src/server/slices/artifacts/metadata-sync/outbox-worker.ts)
+that coalesces local metadata updates. On a changed head, verify provenance and
+contents before accepting a fast-forward and reconsidering pending writes. A
+verified owner fast-forward can advance local state. Unexpected changes can
+put the branch in drift: inspect the diff before acknowledging it. Do not
+force-push or use the branch as a database backup.
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `change_notices` | Factory-wide notices, ids growing in commit order; ids, keys, codes and counts only | `id` INTEGER PK, `at`, `kind`, `data_json` (2 KB at most) | Events spec | proposed | 7 days (ADR 0020) |
-| `poll_cursors` | Per connection and resource: ETag or watermark, schedule, failures | PK `(connection_id, resource)`, `generation`, `etag`, `watermark`, `next_poll_at` | Events spec | proposed | With its connection |
+For [job creation](diagrams/s15-job-claims.md), a failed verification read
+can return a provider error such as HTTP 429 with `X-Effect-State: uncertain`.
+The status alone does not say whether the write happened. **Sync** checks the
+original owner, connection, job and request ID. If the tab lost the request,
+explicit Sync can find an uncertain definition write in `artifact_effects`.
+The adapter requires affirmative push permission and verifies the remote
+head and absence of the entire job directory under the repository lock.
+A candidate commit must be reconciled, not released on a list miss.
+Verified absence unblocks other jobs without submitting anything. If
+another installation used the same slug for different content, the saved
+job is visible but the original write still needs recovery.
 
-### `runs`
+Retrying a reserved write requires the original in-memory fingerprint and
+timestamp. The [Jobs service](../../src/server/slices/jobs/crud.ts) checks
+for an existing write before allocating a new timestamp, even if the clock
+has not advanced. A retry uses the head checked by Sync. If the local
+projection or Git compare-and-swap detects a different head, the owner must
+sync again. Ordinary first submissions retain their normal conflict handling.
 
-[ADR 0018](../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) re-cuts PR #22's tables (columns in the [run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md)); ADR 0019 refines pieces. Terminal runs are kept as read-only history; *Run* below means "as long as its run".
+Manifest v2 adds work-item and run metadata to the v1 namespaces. The
+[hydrator](../../src/server/slices/artifacts/metadata-sync/hydrator.ts) reads
+changed blobs, processing work items before runs. Sibling `schema.json` files
+describe the formats; a repository cannot override the [local schemas](../../src/shared/slices/artifacts/branch-metadata.ts)
+or [size limits](../../src/shared/slices/artifacts/constants.ts).
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `runs` | One run: one work item, one runtime; GitHub runs retain the last observed pull-request draft state independently of run readiness | `id` PK, `user_id`, `connection_id`, `work_item_key`, `runtime`, `state`, `resume_state`, `phase`, `runner_id`, `limits_json`, `next_advance_at`, `pull_draft`, nullable `custom_instructions` (at most 4,000 characters); UK `(user_id, start_request_id)` | PR #22, PR #65, run engine spec, `20261204184200` | PR #22; re-cut | Kept |
-| `run_requests` | Receipts of owner operations | UK `(run_id, request_id)`, `operation`, `fingerprint`, `receipt_json`, `applied_at` | PR #22, run engine spec | PR #22; re-cut | Run |
-| `run_messages` | Questions, answers, steer, plan feedback; bounded | `id`, `run_id`, `kind`, `question_id`, `text` | Run engine spec | proposed | Run |
-| `run_events` | The run's event stream; append-only | `id`, UK `(run_id, seq)`, `kind`, `phase`, `session_id`, `source`, `data_json` | Contract spec, ADR 0020 | proposed | Run; `session.progress` compacted 30 days after it ends |
-| `run_effects` | The effect ledger, for runs and drafts | `id` PK, `run_id` or `draft_id`; UK `(run_id, kind, subject)`, `(draft_id, kind, subject)`; `state` (six, `abandoned` among them), `platform_ref` (PR #22's `provider_ref`) | PR #22, run engine spec | PR #22; re-cut | Run, or draft |
-| `run_sessions` | Sessions per role and piece, with cumulative usage and nullable resolver model provenance (`configured` or `provider`) | `id` PK, `run_id`, `piece_id`, `role`, `upstream_ref`, `state`, `usage_source` | PR #22, run engine spec | PR #22; re-cut | Run |
-| `run_cost_checkpoints` | Normalized AI credits and premium requests per stage and pass, cumulative source coverage and observation order; null is unmeasured | PK `(run_id, stage, run_session_id, source, source_id)`; composite FK `(run_id, run_session_id)` to `run_sessions`; `observation_marker` | Tasks API and Copilot SDK observations; `20261205230210-runs-cost-checkpoints.sql` | PR #70 | Run; also deleted with its session |
-| `run_plan_revisions` | Plan revisions and the owner's decisions | PK `(run_id, revision)` | PR #22 | PR #22 | Run |
-| `run_review_rounds` | Review rounds per piece or head | PK `(run_id, piece_id, attempt)` | PR #22 | PR #22 | Run |
-| `run_pieces` | BYOC pieces: scope, state, work item, branch, pull request | PK `(run_id, piece_id)`, UK `(run_id, ordinal)` | PR #22, BYOC spec | PR #22; change proposed | Run |
-| `run_conflict_stages` | Bounded conflict validation and the exact reviewed head/check-test-merge evidence accepted for merge readiness | `run_id` PK, `outcome`, `attempts`, `expected_head_sha`, `expected_base_sha`, `test_merge_base_sha`, `test_merge_sha`, `deadline_at` | PR #65, run engine spec | PR #65 | Run |
-| `run_conflict_attempts` | Ordered history of automatic and owner-requested resolver attempts; guidance and pinned merger stay with each attempt, while state, outcome and observed model may be updated | PK `(run_id, attempt)`; `trigger`, `guidance`, `merger_model`, `observed_model`, `expected_head_sha`, `expected_base_sha`, `state`, `outcome`, `problem_code`, `problem_note` | `20261206085000-runs-conflict-attempts.sql`, [issue #76 plan](../plans/issue-76/plan.md) | PR #81 | Run |
-| `run_piece_dependencies` | Which piece waits for which; replaces `depends_on` JSON | PK `(run_id, piece_id, depends_on)` | BYOC spec | proposed | Run |
-| `needs_you_items` | Needs you items, run-scoped or factory-scoped | `id`, `kind`, `scope`, `run_id`, `piece_id`, `subject`, `action`, `reason`, `decision`, `state`, `opened_seq`, `closed_seq` | Run engine spec | proposed | Run; factory-scoped: 30 days after closing |
-| `run_defaults` | Default runtime and models per role | `user_id` PK, `runtime` (was `work_mode`) | PR #22 | PR #22; change proposed | Kept |
-| `run_activity` | PR #22's activity log | `id` INTEGER PK, `run_id` | PR #22 | Dropped for `run_events` | — |
+A mirrored run is read-only. [Takeover](diagrams/s14-run-takeover.md) binds
+the request to an ownership epoch and, for resume, the reviewed snapshot blob.
+`run_takeover_intents` preserves the pending handoff across a lost response.
+The old installation checks ownership before further external writes.
+Jobs Sync can advance `last_factory_commit_sha` without reading runs or work
+items. Before serializing any queued update, the outbox hydrates that head if it
+differs from `last_hydrated_commit_sha`. Otherwise a stale local record would
+overwrite a newer one. For a work item, the content comes from the branch and
+the later update time is kept. The outbox checks the head again under the write lock.
+A hydration changes local data only while its head is still the recorded one.
+If the branch returns to an earlier head, that head is read again.
+An unresolved ownership conflict keeps the prior watermark and the queued
+update. `artifact_ownership_holds` records the connection and each disputed
+run path, not the rejected payload. A verified fast-forward can change the
+head without making the branch writable. Only verification of every held
+path at that head clears the holds and advances the watermark in one
+transaction. A verified takeover cancels the previous owner's update.
 
-The Insights projection uses `run_sessions_insights_window` on the observation/update timestamp and
-`run_cost_checkpoints_by_session` on `(run_id, run_session_id)` to select in-window runs and read their complete
-session histories. Both indexes are runs-owned (`20261208140000-runs-insights-window.sql`); no usage data is duplicated.
+## Files and backups
 
-### `runtimes.github-managed` and `runtimes.factory-managed`
+| Location in the data directory | Handling |
+|---|---|
+| `factory.sqlite`, `credentials.sqlite` and their WAL files | Protect the whole directory. Stop the instance before taking a manual backup; restore both databases from the same point in time. |
+| `management-vault.key` | Local and hosted vault key. Escrow separately. A database backup alone cannot decrypt credentials. |
+| `backups/pre-migration-v<from>-to-v<to>-<timestamp>/` | Automatic SQLite backups before upgrading an existing schema. Includes the vault if present, never the key. No built-in three-backup rotation. |
+| `.factory-instance.sqlite` | Instance lock, not application data. |
+| `workspaces/<run-id>/` | Local Git workspace. Subject to cleanup, with a 24-hour retention window on designated failures. Not a source for restoring run state. |
+| `agents-git/` | [Local agent Git history](../../src/server/slices/agents/git-mirror.ts). Protect it as repository content. |
+| `telemetry/otel.ndjson` | Rolling diagnostic output. Treat it as private even after sanitization. |
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `github_managed_runs` | Per run: issue, base branch, model, review topics, plan path, linked pull request, head, counters | `run_id` PK, `pull_number`, `head_sha` | [GitHub-managed spec](../superpowers/specs/2026-11-29-github-managed-runtime-design.md) | proposed | Run |
-| `github_managed_passes` | One row per pass: effect, outcome | `id`, `run_id`, `kind`, `ordinal`, `effect_id`, `session_id` | GitHub-managed spec | proposed | Run |
-| `task_workspaces` | The task workspace and the task-session slot | `run_id` PK, `state`, `keep_until` | [Factory-managed spec](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) | proposed | Run; the directory as ADR 0013 rule 17 says |
-| `factory_managed_runs` | ADR 0013's run fields `instructions`, `result_summary`, `changed_paths` | `run_id` PK | This page (off `runs`, ADR 0021 rule 12) | proposed | Run |
+On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key store
+(including `desktop-vault.key.dpapi` on Windows), not `management-vault.key`.
+`desktop-storage.json` holds portal storage; `desktop-instance.lock` and
+`desktop-vault-key.lock` coordinate processes.
 
-### `byoc`
+## Migrations
 
-Named by the [BYOC runs and dispatch spec](../superpowers/specs/2026-11-29-byoc-runs-and-dispatch-design.md) (ADR 0019).
+[Version 54](../../src/server/core/persistence/migrations/20261221093000-core-two-runtimes.sql)
+restricts execution to the [two supported runtimes](runtime-capability-matrix.md).
+It clears an unsupported default without changing model selections. Every
+session, including an inactive one, must match its parent run's runtime.
+The upgrade rejects a mismatch even when both modes are supported, rather
+than rewriting history or leaving a run that cannot be published.
+Incompatible work or unresolved writes block the transaction, leaving the prior version intact.
+Only a pending write can be reconciled and retried. Unsupported run or job
+history requires the [previous build](../operations.md#upgrade-or-roll-back).
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `runners` | Paired runners: key, state, default, versions, capacity, heartbeat | `id` PK, `public_key` UK, `state`, `is_default` | BYOC spec | proposed | Kept after unpairing, so the key is never accepted again |
-| `runner_pairings` | Single-use pairing tickets, valid 10 minutes | `id` PK, `secret_hash`, `state`, `expires_at`, `runner_id` | BYOC spec | proposed | 1 day after expiry (proposed) |
-| `runner_leases` | One run session's lease on one runner, with its epoch and waiting order | `id` PK, `runner_id`, `run_id`, `run_session_id`, `epoch`, `state` | BYOC spec | proposed | Run |
-| `byoc_settings` | The account limit (default 3) and the lapse window (default 30 minutes) | Singleton † | BYOC spec | proposed | Kept |
+The migration removes tool listings only for the retired built-in server.
+It keeps owner and plugin listings in place: the [MCP store](../../src/server/slices/mcp-servers/store.ts)
+uses insertion order, not wall-clock time, to find the latest accepted tools
+for the current target. The original source, schema and acceptance time survive.
+Database triggers prevent inserting or editing historical listings. Explicit
+server or plugin deletion still removes its history.
 
-### `drafts`
+Only obsolete credential references are queued in the application database.
+On every start, [Identity](../../src/server/slices/identity/credentials.ts)
+checks for pending cleanup and surviving grant, authorization flow or MCP
+secret references. Either requires an existing vault with a stored marker
+matching the key. Before deleting anything, Identity checks each live entry
+by ID without decrypting its contents. A different vault initialized with
+the same key cannot substitute for missing entries. A completed authorization
+flow's cleanup target may already have been deleted.
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `drafts` | A work item being drafted: state, current version, published reference, usage | `id` PK, `user_id`, `connection_id`, `state`, `current_version`, `publish_effect_id` | Factory-managed spec (ADR 0014) | proposed | Discarded: 30 days after discard; published: kept |
-| `draft_versions` | Append-only versions of the draft's fields | PK `(draft_id, version)` | Same | proposed | With its draft |
-| `draft_messages` | The drafting conversation; append-only | PK `(draft_id, seq)` | Same | proposed | Deleted 30 days after the draft is published or discarded |
+A missing or mismatched vault, a missing live entry or an unreadable key
+stops startup without clearing the queue, creating a key or initializing a
+marker. An application database with no references or pending cleanup can
+still initialize a new vault.
 
-### `customizations` (PR #23's `capabilities`)
+For pending upgrade cleanup, Identity deletes the retired entries and records
+the SHA-256 digest of each deleted reference in one vault transaction with
+`synchronous = FULL`. A missing entry requires a matching deletion receipt.
+If either proof is missing, the transaction rolls back and the application
+queue remains intact. Only after the vault commit does Identity acknowledge
+the references in the application database. If startup stops between commits,
+the receipts let the next start finish without guessing whether a replacement
+vault was empty or the deletion already succeeded.
 
-The [plugins and loadouts spec](../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md) adds the plugin, blob and run-loadout tables and changes PR #23's before it merges; the [gateway spec](../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) changes listings. *Owner* below means "until the owner deletes the entry", which is refused while a default loadout or an unfinished run references it.
+[Version 55](../../src/server/core/persistence/migrations/20261222183300-artifacts-run-ownership-holds.sql)
+adds durable ownership holds. A previous build could mark a head hydrated
+despite a missing run blob. For connections with locally owned runs, the
+upgrade clears only the hydration watermark, preserving the Git head, ETag
+and outbox. The next poll or queued run write rechecks that head even if
+GitHub reports no change. If an earlier build recorded drift on the verified
+head without recording the disputed paths, Sync checks that head first.
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `skills`, `mcp_servers` | Store entries, built-in or the owner's; `mcp_servers` gains `owner_plugin_id` | `id` PK, `name` (unique ignoring case), `origin`, `archived_at` | PR #23 | PR #23; column proposed | Owner |
-| `skill_versions` | Immutable skill versions | PK `(skill_id, version)`, `content_hash` | PR #23 | PR #23 | Owner |
-| `skill_files` | A version's files; contents move to blobs | PK `(skill_id, version, path)`, `blob_hash` (was `content`) | PR #23, plugins spec | PR #23; change proposed | Owner |
-| `mcp_server_versions` | Immutable server definitions; gains `plugin_version_id` | PK `(server_id, version)`, `transport`, `target` | PR #23 | PR #23; column proposed | Owner |
-| `mcp_server_secrets` | Named secrets: vault reference, confirmed target | PK `(server_id, name)`, `vault_ref` | PR #23 | PR #23 | Owner |
-| `mcp_tool_listings` | Tool listings and acceptance; `source` becomes `listed` or `gateway`, plus `found_in_run_id` and `mcp_revision`, the MCP revision the server spoke when listed (ADR 0024 rule 8) | `id` PK, `(server_id, listed_version)`, `accepted_at` | PR #23, gateway spec, ADR 0024 | PR #23; change proposed | Owner |
-| `default_loadout_settings`, `_skills`, `_tools` | The owner's default loadouts per role | `user_id`, `role`, `skill_id` or `(server_id, tool)` | PR #23 | PR #23 | Kept |
-| `default_loadout_plugins` | Plugins in the default loadouts | `user_id`, `role`, `plugin_id` | Plugins spec | proposed | Kept |
-| `plugins`, `plugin_versions`, `plugin_version_decisions`, `plugin_files`, `plugin_parts` | Plugins, content-addressed versions, review decisions, files, typed parts | `plugins.id`; UK `(plugin_id, tree_hash)`; `(version_id, path)` | Plugins spec | proposed | Owner |
-| `customization_blobs` | File bytes by SHA-256: skill and plugin files, manifests | `hash` PK, `size`, `bytes` | Plugins spec | proposed | Until nothing references it |
-| `run_loadouts`, `run_loadout_items`, `run_loadout_files` | A run's pinned loadouts, allowlist and files, written as the run is created | PK `(run_id, role)` | Plugins spec | proposed | Its run |
+[Version 56](../../src/server/core/persistence/migrations/20261222210000-core-retire-legacy-tasks-and-console-events.sql)
+first checks for multi-PR writes. One that is `in_flight` or `uncertain` blocks
+the upgrade before any change if this installation owns the run and the run is
+unfinished, because this build cannot look up its outcome. The database then
+stays at v55. Settle the write or stop the run with a v55 build, then retry.
+Finished runs and mirrored copies do not block, since the old build no longer
+picks them up either. Neither does a `reserved` write, which never started. An
+installation that started below v55 has already committed the earlier steps, so
+its old build needs a [pre-migration backup](../operations.md#upgrade-or-roll-back). Otherwise v56:
 
-`mcp-gateway` has no tables: it keeps its state in memory, reads `run_loadout_items`, stores pending listings through `customizations` and appends `tool.called` through `runs`. `http` has none.
+- deletes `run_effects` of the kinds `create_session`, `resume_session`,
+  `create_issue`, `link_sub_issue` and `add_dependency`. The table constraint
+  still lists them. Each owned run that had one gets a new snapshot version, so
+  startup publishes it again without them;
+- removes `taskId` from cached issues and saved edit results;
+- gives a paused, discussing or archived brainstorm round without a checkpoint
+  one with an empty context digest, and records its saved proposals as steps. It
+  skips a round that already has a draft or that later guidance replaced;
+- turns each `legacy_portal_claims` row into the portal identity it stood for.
+  An existing portal identity keeps its user;
+- drops the single-session task tables, `legacy_portal_claims` and
+  `run_local_session_events`. Version 41 copied those console events to
+  `run_activity_events`.
 
-### `tasks` (history)
+1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
+   Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.
+2. Append the next contiguous version to [migrations.ts](../../src/server/core/persistence/migrations.ts).
+   **Registration order wins**, not the filename timestamp. Update required tables and
+   indexes, [upgrade tests](../../src/server/core/persistence/migrations.test.ts) and
+   [the container allowlist](../../.containerignore).
+3. [Startup](../../src/server/main.ts) backs up an older nonempty schema before workers
+   start. Each migration runs in its own immediate transaction, including its optional
+   backfill and `foreign_key_check`. SQLite `user_version` tracks progress. A newer
+   database is refused; readiness requires the registered schema objects.
 
-| Table | Holds | Key columns | Source | Status | Retention |
-|---|---|---|---|---|---|
-| `tasks` | PR #13's single-session tasks | `id` PK, `connection_id`, `work_item_key`, `runtime_kind`, `state` | 001 | built; replaced by runs, read-only | Kept |
-| `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` | Observed state, supervised starts, controls, SDK usage, model choice | `task_id` | 006 to 010 | built; read-only | Kept |
-
-## Cross-module references
-
-A foreign key into another module's table never cascades (ADR 0021 rule 13). References into the vault are never foreign keys: they cross files.
-
-| From (owner) | Column | To (owner) | Kind |
-|---|---|---|---|
-| Owner-scoped tables (all modules) | `user_id` | `users` (`identity`) | FK |
-| `repo_connections` (`connectors`); `tasks` | `(identity_id, user_id)`; `(copilot_identity_id, requester_id)` | `identities` (`identity`) | FK |
-| `connection_access` (`connectors`) | `(grant_id, user_id, identity_id, purpose)` | `delegated_grants` (`identity`) | FK, to be dropped |
-| `repo_connections` (`connectors`) | `azure_devops_grant_id` | `azure_devops_grants` (`identity`) | FK, proposed |
-| `runs`, `drafts`, `poll_cursors`, `credential_issuances`, `tasks` | `connection_id` | `repo_connections` (`connectors`) | FK |
-| `artifact_branches`, `artifact_effects` (`connectors`) | `connection_id`; `user_id` | `repo_connections`; `users` (`identity`) | FK |
-| Runtime tables, `run_loadouts`, `run_loadout_items`, `run_loadout_files`, `credential_issuances` | `run_id` | `runs` (`runs`) | FK |
-| `mcp_tool_listings`; `github_managed_passes` | `found_in_run_id`; `effect_id`, `session_id` | `runs`; `run_effects`, `run_sessions` | FK, proposed |
-| `drafts` | `publish_effect_id` | `run_effects` (`runs`) | FK |
-| `run_effects` (`runs`) | `draft_id` | `drafts` (`drafts`) | FK, proposed: one ledger for runs and drafts |
-| `run_cost_checkpoints` (`runs`) | `run_id`, `run_session_id` | `runs`, `run_sessions` (`runs`) | FKs; delete cascades |
-| `runner_leases` (`byoc`) | `run_id`, `run_session_id` | `runs`, `run_sessions` (`runs`) | FK, proposed |
-| `runs`, `delegated_grants` (`identity`) | `runner_id` | `runners` (`byoc`) | FK, proposed |
-| `run_loadout_items` | `source_id`, `version_id`, `server_version_id` | Customization versions | Reference, no FK: pins outlive a deleted source |
-| `needs_you_items`, `management_audit`, `change_notices` | `subject`, `object_id`, `data_json` | Any module | Reference, no FK |
-| `delegated_grants`, `azure_devops_grants`, `management_flows`, `mcp_server_secrets` | `credential_ref`, `vault_ref` | `credential_entries` (vault) | Reference across files |
-
-Cross-module writes go through ports: Needs you items through `runs`, audit rows through `management`, vault entries through `identity`, a draft's `create_work_item` effect through the run engine's ledger.
-
-## Invariants the database enforces
-
-| Invariant | How | Table | Status |
-|---|---|---|---|
-| One current connection per user and repository | `one_current_connection_per_user_repo` WHERE `retired_at IS NULL` | `repo_connections` | built |
-| One Sync in flight per connection generation | `repository_sync_in_flight` WHERE `state IN ('queued','running')` | `repository_sync` | built |
-| One active device flow per portal session | `management_one_active_flow` | `management_flows` | built |
-| One active task per work item; one pending control per task; idempotent starts | `one_active_task_per_repo_item`; `one_pending_control_per_task`; UK `(requester_id, start_request_id)` | `tasks`, `task_controls` | built |
-| Rows can't mix identities | Composite FKs to `(id, repo_id, user_id, identity_id)` and `(id, user_id)` | `connection_access`, `repo_snapshots`, `tasks`, `portal_sessions`, `delegated_grants` | built |
-| Unique accounts, repositories, grants; singletons | UKs; `CHECK (singleton = 1)` | `identities`, `repositories`, `delegated_grants`; `management_*` | built |
-| One non-terminal run per work item; idempotent starts | Partial UK on `(repo_id, work_item_key)`, PR #22's `one_active_run_per_issue`; UK `(user_id, start_request_id)` | `runs` | PR #22; ADR 0018 |
-| One approved plan revision; one active session per role slot | `one_approved_revision`; `one_active_planner`, `one_active_implementer`, `one_active_reviewer`, `run_session_ids` | `run_plan_revisions`, `run_sessions` | PR #22 |
-| One effect per run (or draft), kind and subject; confirmed only with a reference | UK `(run_id, kind, subject)`; `CHECK` on `state` and the reference | `run_effects` | PR #22; drafts proposed |
-| Gapless event `seq` when written | UK `(run_id, seq)`, assigned in the change's transaction; compaction later removes `session.progress` rows | `run_events` | proposed |
-| Store names unique ignoring case; versions immutable | Unique index on `lower(name)`; `BEFORE UPDATE` triggers | `skills`, `mcp_servers`; `skill_versions`, `skill_files`, `mcp_server_versions` | PR #23 |
-| Drafts' versions and messages append-only | Triggers refuse UPDATE, and DELETE while the draft is `open` or `publishing`, so only the purge deletes | `draft_versions`, `draft_messages` | proposed |
-| One task-session slot | Partial UK WHERE `state IN ('cloning','in_session')` | `task_workspaces` | proposed |
-| One live owner grant, one live BYOC grant per runner, one organization grant per organization | Partial UKs (identity spec); on `organization` WHERE `state <> 'revoked'` (proposed here) | `delegated_grants`, `azure_devops_grants` | proposed |
-| One live lease per run session; one default runner | Partial UKs (proposed here) | `runner_leases`, `runners` | proposed |
-| Blobs named by their hash; one plugin version per tree; one loadout per run and role | `hash` PK; UK `(plugin_id, tree_hash)`; PK `(run_id, role)` | customizations | proposed |
-| One ledger row per migration | `name` PK | `schema_migrations` | proposed |
-| One bound artifact branch per connection, with strict alias, state, reason and SHA pairing | `connection_id` PK; `CHECK` constraints on `owner_alias`/`branch_name` (or unbound `needs_recovery` + `OWNER_ALIAS_UNAVAILABLE`) and `state`/`reason_code`/SHAs | `artifact_branches` | built |
-| One artifact effect per owner command, valid namespace/path pairing, confirmed only with matching evidence and at most three attempts | UK `(user_id, connection_id, scope_id, operation, request_id)`; `CHECK (attempts BETWEEN 0 AND 3)`; `CHECK` on `operation`/`namespace`/`repository_path` and confirmed SHAs/evidence; `artifact_effects_unsettled` | `artifact_effects` | built |
-
-Attachment reservations (`namespace = 'attachments'`, `operation = 'put_artifact'`)
-count unsettled and confirmed uploads against the 10-image batch limit. Unknown
-writes stay `uncertain` until provider evidence confirms the recorded blob SHA
-and SHA-256 digest; a missing path alone does not rule out a late write.
-
-## Migration and backup procedure
-
-At start-up, before the server reports ready (ADR 0021 rules 2 to 10):
-
-1. Take the instance lock and open both databases: WAL, foreign keys on (ADR 0004).
-2. Read the applied list from `schema_migrations`. Without a ledger, `user_version` *n* of 10 or less means `001` to *n*; above 10 means a database from a serial-numbered branch: refuse with `MIGRATION_UNKNOWN`.
-3. Compare it with the build's list: every `.sql` file sorted by name, hashed with LF line endings. The applied list must be a prefix of it; otherwise refuse with `MIGRATION_UNKNOWN`, naming the first mismatch.
-4. If nothing is pending and the ledger exists, go to step 8.
-5. If the database holds data, copy both files with `db.backup()` into `backups/<UTC time>/`, open each copy and read its `user_version`. On any failure, delete the partial pair and refuse with `BACKUP_FAILED`.
-6. Without a ledger, create `schema_migrations` and backfill `001` to *n* in one immediate transaction.
-7. Apply each pending file in name order, each in one immediate transaction: run it, insert its ledger row, set `user_version` to the row count. A failure rolls back that file, and the factory refuses to start with `MIGRATION_FAILED`, naming the file and SQLite's error.
-8. Delete pairs beyond the last 3, check each module's declared tables and indexes (replacing `hasCurrentSchema`'s fixed lists), and report ready.
-
-```sql
--- Illustrative. name: '001-foundation', '20261129120000-runs-run-events'
-CREATE TABLE schema_migrations (
-  name TEXT NOT NULL PRIMARY KEY,
-  sha256 TEXT NOT NULL CHECK (length(sha256) = 64),
-  applied_at INTEGER NOT NULL,
-  factory_version TEXT NOT NULL
-) STRICT;
-```
-
-**Table rebuilds.** Assumption: SQLite changes a `CHECK` constraint only by rebuilding the table; with foreign keys on, dropping the old table deletes its children through `ON DELETE CASCADE`; and `PRAGMA foreign_keys` can't change inside a transaction. So a file whose first line is `-- foreign_keys: off` (proposed) runs with foreign keys off around its transaction and `PRAGMA foreign_key_check` before the commit. Confirmed by a runner test that rebuilds `repository_sources` under `repository_rows`.
-
-**Rollback** (ADR 0021 rule 11): stop the factory; move `factory.sqlite`, `credentials.sqlite` and their `-wal` and `-shm` files aside; copy the pair from `backups/<time>/`; start the previous build. The vault key doesn't change.
-
-**Tests** (ADR 0025, Wave 4): a fresh database and one upgraded from each `user_version` 0 to 10 end with the same `sqlite_schema`; an extra, changed or skipped file is refused; a failing file leaves the previous state; names match the pattern and sort after `main`'s newest.
-
-## Changes `main`'s and the pull requests' tables need
-
-| Table | Change | Why |
-|---|---|---|
-| `tasks` and its five tables | Read-only history; `runtime_kind` keeps its values, its TypeScript enum becomes `taskRuntime`; runs use `RuntimeKind` | Contract spec |
-| `management_settings` | Drop PR #22's `team_runs` and `repository_enabled`; gain instance values no module owns (the Entra client ID, ADR 0015). A module's own values live in its table, as `byoc_settings` does | ADR 0011 rules 4 and 8 |
-| `connection_access`; `delegated_grants`, `copilot_defaults`; `management_settings` | The owner grant replaces the `portal`, `repository` and `copilot` purposes, in one file per module. `YYYYMMDDHHMMSS-connectors-drop-access-grant.sql` drops `connection_access`'s grant FK and sorts before `YYYYMMDDHHMMSS-identity-owner-grant.sql`, which drops `copilot_defaults`, rebuilds `delegated_grants` for `kind = 'owner'` only and adds the `portal_sessions` and `management_flows` columns, because that FK names `purpose`; `YYYYMMDDHHMMSS-management-drop-repository-enabled.sql` drops `repository_enabled`. Removing the legacy mode adds `YYYYMMDDHHMMSS-identity-drop-legacy-mode.sql` (`oauth_intents`, `legacy_portal_claims`). `kind = 'runner'` and `runner_id` arrive with `YYYYMMDDHHMMSS-identity-byoc-grants.sql`, timestamped after the `byoc` migration that creates `runners`, which rebuilds `delegated_grants` again, since SQLite can't add a foreign key in place | ADR 0022 |
-| `repo_connections`; `repository_sources`, `repository_rows` | New columns; `source` gains `metadata`, a rebuild under `repository_rows`, which gains `item_key` in the same `connectors` migration | ADRs 0015, 0020 |
-| `runs` | `work_mode` becomes `runtime`; `state` gains `queued`; `user_id` and the identity replace the `requester_*` columns; GitHub-only columns move to the connection or a runtime table | ADRs 0010, 0011, 0018 |
-| `run_pieces`, `run_plan_revisions` | Drop the CHECKs that hard-code 6 pieces, 2 rounds and 3 revisions: tuned limits live in `limits_json` | ADR 0011 rule 8; ADR 0018 |
-| `run_sessions`; `run_effects`; `run_requests` | No `work_mode`; `usage_source` `agent-tasks`, `sdk` or `runner`. The contract's kinds (no `create_session`, `resume_session`), `performer`, `draft_id`; `state` gains `abandoned`; `provider_ref` becomes `platform_ref`. Key `(run_id, request_id)`; `receipt_json`, `applied_at` | Contract spec; ADR 0018 |
-| `run_activity` | Replaced by `run_events` | ADR 0020 |
-| PR #23's tables | Module `customizations`; `skill_files.content` moves to blobs; plugin columns; listings' `source` and `mcp_revision`; declared tools retired | ADRs 0016, 0017, 0024 |
-| Both `011` files | Renamed to timestamped names before merging | ADR 0021 rule 8 |
-
-## Conventions for new tables
-
-What `main` does, kept for new tables (ADR 0021 rule 15):
-
-| Concern | `main` | New tables |
-|---|---|---|
-| Ids | `TEXT NOT NULL PRIMARY KEY`, opaque; singletons `INTEGER PRIMARY KEY CHECK (singleton = 1)`; logs `INTEGER PRIMARY KEY` (`management_audit`) | Same; children keyed by parent, as `(run_id, revision)` |
-| Times | `INTEGER` named `*_at`, UTC milliseconds (inferred from `task_sdk_usage.observed_at`'s bound, `253402300799999`) | Same; RFC 3339 only at the API |
-| JSON | `TEXT` with `CHECK (json_valid(…))`: `payload_json`, `intent_json`, also `payload`, `context`, `sources` | Same, always named `*_json`, with a length bound |
-| Booleans | `INTEGER NOT NULL CHECK (x IN (0, 1))` | Same |
-| Enumerations | `TEXT` with `CHECK (x IN (…))`, lower snake case; only `oauth_intents.provider` says `azure-devops` | Same; a shared API value (`RuntimeKind`, `Platform`) is stored as the API spells it (`github-managed`) |
-| Text | Bounded by `CHECK (length(x) …)` in `006` to `010` and PR #22 | Always bounded |
-| Strictness | `STRICT` in `006` to `010` and PR #22; not in `001` to `005` or PR #23 | Always `STRICT` |
-| Invariants | Partial unique indexes named for the rule; paired-null checks; identity-binding composite FKs; `generation` guards; unmeasured usage NULL, never 0 | Same |
-
-## Not confirmed
-
-- Whether anything still uses `repo_snapshots` after `003`.
-- What `repository_enabled` controls (the identity spec drops it on its name alone); whether `main` purges expired sessions, intents, claims and flows.
-- Every column marked †.
-
-## References
-
-- ADRs: [0004](../adr/0004-storage-embedded-sqlite-and-a-separate-vault.md) · [0011](../adr/0011-one-owner-per-factory-and-every-capability-on.md) · [0013](../adr/0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [0014](../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [0015](../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) · [0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [0020](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md); 0018, 0021 and 0022 above
-- Specs: [runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [storage and container](../superpowers/specs/2026-11-26-storage-and-container-design.md) · [GitHub team runs](../superpowers/specs/2026-11-28-github-team-runs-design.md) · [skill and MCP server stores](../superpowers/specs/2026-11-28-skill-and-mcp-server-stores-design.md) · [BYOC runner](../superpowers/specs/2026-11-29-byoc-runner-design.md)
-- Diagrams: [E1 · Data model](diagrams/e1-data-model.md) · [C3a · Factory server components](diagrams/c3a-factory-server-components.md) · [S11 · Stop and recovery](diagrams/s11-stop-and-recovery.md) · [Architecture overview](README.md), section 6 · [Glossary](../../GLOSSARY.md)
-- SQLite, checked 29 November 2026: [online backup API](https://www.sqlite.org/backup.html); [better-sqlite3 API](https://github.com/WiseLibs/better-sqlite3/blob/master/docs/api.md).
+To roll back, stop the server and restore a compatible backup and its matching key.
+Never decrement `user_version` or run an older build against upgraded data.
+[ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)
+proposes a filename/checksum ledger. There is no `schema_migrations` table today.

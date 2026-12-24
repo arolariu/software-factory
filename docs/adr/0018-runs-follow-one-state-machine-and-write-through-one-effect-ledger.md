@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0010 point 5", "0005 point 8"]
-amended_by: []
+amended_by: ["0029"]
 ---
 
 # Runs follow one state machine and write through one effect ledger
@@ -13,7 +13,7 @@ A run is one work item on one connection, bound to one runtime, and every run on
 
 ## Context
 
-- [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) puts three runtimes behind one contract whose lifecycle is start, steer, answer, cancel and reconcile, each idempotent on the run's id (rule 5), and leaves the run model to this record (rule 10).
+- [ADR 0037](0037-two-execution-runtimes.md) puts both execution modes behind one contract. The engine owns the lifecycle and effect reconciliation.
 - The [runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) (Wave 2) proposed the states, operations, Needs you kinds and effects provisionally, adding `decidePlan`, `retry` and `advance`.
 - `main`'s supervised task engine (PR #13) reserves a command, claims it once and confirms it by evidence; a restart mid-effect means `needs_recovery`, never an automatic retry. A partial unique index keeps one active task per work item.
 - PR #22 built a run store, an effect ledger unique per run, kind and subject, and single-flight ticks, with rulings on stopping (R37, R68), attempts (R46, R78) and retries (R79, R91). Its planner and reviewer were factory-created cloud sessions, which the SDK refuses. Its ledger has no state for an effect given up unsettled (R86, R91), so its schema can only end one as `failed`.
@@ -25,12 +25,16 @@ A run is one work item on one connection, bound to one runtime, and every run on
 
 Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a default the owner accepted on 29 November 2026 · _[proposed]_ new here, open for the owner's decision.
 
-The [run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) holds the tables; event kinds belong to [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md).
+The following rules describe the **target design**. For current transitions, holds,
+stop semantics and receipts, use the [run engine guide](../superpowers/specs/2026-11-29-run-engine-design.md).
+The wire field remains `workMode`, runs start in `planning`, and `resolving_conflicts`
+precedes readiness. [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)
+proposes a shared event catalog.
 
 ### The run
 
-1. A run MUST be one work item on one connection, bound when it starts to one runtime that never changes and never falls back to another; PR #22's `workMode` becomes `runtime` (ADR 0010 rules 6 and 10). _[settled]_
-2. A run MUST work in the phases `plan`, `implement` and `review` as its runtime's capabilities allow (ADR 0010). _[settled]_
+1. A run MUST be one work item on one connection, bound at start to a single runtime via `workMode`. The runtime never changes (ADR 0037). _[settled]_
+2. A run MUST work in the phases `plan`, `implement` and `review` as its runtime's capabilities allow (ADR 0037). _[settled]_
 3. Each run MUST have one state machine, one event stream and one effect ledger, the same on every runtime, and every write it makes outside the factory MUST go through that ledger. _[default]_
 4. The run states MUST be `queued`, `planning`, `awaiting_approval`, `filing`, `working`, `waiting_for_merge`, `ready_for_review`, `needs_attention`, `needs_auth`, `needs_recovery`, `stopping`, and the terminal `completed`, `rejected`, `stopped` and `failed`; every run is created `queued`. Only the run engine changes a state, through `RunHost.transition` and the spec's table, in the transaction that appends the `run.state_changed` event; listeners MUST hear of it only after the commit. _[proposed]_
 5. A blocked run MUST show its most urgent open blocker: `needs_auth`, then `needs_recovery`, then `needs_attention`. `resume_state` keeps the state the first blocker interrupted, and the run returns there when its last blocker closes, unless a retry names another state. _[proposed]_
@@ -41,33 +45,33 @@ The [run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) hold
 ### Operations
 
 9. The owner operations are `start`, `decidePlan`, `steer`, `answer`, `retry` and `stop` (the adapter's `cancel`). Each MUST carry a `requestId`, and `(run_id, request_id)` is unique: a repeat MUST return the stored receipt, and the same id with another body MUST answer `409 REQUEST_ID_REUSED`. _[proposed]_
-10. `decidePlan` and `retry` join ADR 0010 rule 5's lifecycle, which this amends. `advance` is the engine's internal tick, at most one in flight per run, scheduled by `next_advance_at`; it, `reconcile` and `probe` MUST NOT be owner operations. _[proposed]_
+10. `decidePlan` and `retry` are owner commands. `advance` is the engine's internal tick, at most one in flight per run, scheduled by `next_advance_at`; it, `reconcile` and `probe` MUST NOT be owner operations. _[proposed]_
 11. A retry MUST be an owner action with a target (`plan`, `piece`, `review`, `session` or `recheck`), offered only in the states the spec names, and MUST NOT perform a confirmed effect again. _[proposed]_
 
 ### Effects
 
 12. An effect MUST be reserved before its write, unique per run (or draft, ADR 0014), kind and subject, and confirmed only by the platform's reference. Its states are `reserved`, `in_flight`, `confirmed`, `uncertain`, `failed` and `abandoned`. _[proposed]_
-13. The factory MUST NOT retry a write whose outcome is unknown. An uncertain effect moves the run, or only its piece, to `needs_recovery`; a recheck looks for the factory's marker or the platform's reference, and only evidence settles it. Reads and polls MAY retry by themselves, with backoff. _[proposed]_
+13. The factory MUST NOT retry a write whose outcome is unknown. An uncertain effect moves the run, or only its piece, to `needs_recovery`; a recheck looks for the factory's marker or the platform's reference, and only evidence settles it. Platform reads and polls MAY retry by themselves, with backoff; local host or workspace errors (such as locked files during workspace reset) MUST NOT retry indefinitely as platform provider errors—they retry over a small bounded count and then escalate to `needs_attention` (`WORKSPACE_ERROR`) with a sanitized, actionable note and owner recovery action ([ADR 0030](0030-factory-managed-local-sdk-orchestrator.md) rule 23). _[proposed]_
 14. An effect proven absent MAY be performed again under its subject, up to 3 attempts in all; then it fails with `PROVIDER_ERROR` (PR #22's R78). _[proposed]_
 15. An unsettled effect whose target no longer matters (its piece retried after its pull request closed, R91; its run stopped or failed) MUST become `abandoned`, never `failed`, so the ledger keeps that its outcome is unknown. _[proposed]_
 
 ### Stop and restart
 
-16. Stop MUST be idempotent. In one transaction the run becomes `stopping`, reserved effects fail (`RUN_STOPPED`) and open run-scoped Needs you items close; from then on the run MUST make no platform call except reads and the stop's own effects (PR #22's R68). It becomes `stopped` once every session has ended and no effect is in flight. What each runtime does on stop belongs to ADRs 0012, 0013 and 0019. _[proposed]_
-17. After a restart the engine MUST reconcile each non-terminal run before it applies an owner operation to it: in-flight effects become uncertain and are rechecked; GitHub-managed re-reads its agent tasks and pull request; a factory-managed local session, which doesn't survive a restart, ends `failed` and the run needs attention; BYOC leases are readopted when the runner reconnects, else they lapse (ADR 0019). _[proposed]_
+16. Stop MUST be idempotent. In one transaction the run becomes `stopping`, reserved effects fail (`RUN_STOPPED`) and open run-scoped Needs you items close; from then on the run MUST make no platform call except reads and the stop's own effects (PR #22's R68). It becomes `stopped` once every session has ended and no effect is in flight. What each runtime does on stop belongs to ADRs 0012 and 0030. _[proposed]_
+17. After a restart the engine MUST reconcile each non-terminal run before it applies an owner operation to it: in-flight effects become uncertain and are rechecked; GitHub-managed re-reads its agent tasks and pull request; a factory-managed local session, which doesn't survive a restart, ends `failed` and the run needs attention. _[proposed]_
 
 ### Needs you and usage
 
-18. Needs you MUST be a projection: run-scoped items open and close in the transaction that appends their run event, and factory-scoped items (`tool_changes`, `plugin_update`, a grant's `grant_renewal`) come from their modules. The kinds are `plan_approval`, `question`, `workflow_approval`, `merge_needed`, `grant_renewal`, `recovery`, `attention`, `tool_changes` and `plugin_update`; every item names its action and closes by an event. _[proposed]_
+18. Needs you MUST project outstanding decisions. Run-scoped items open and close with their run events. A grant renewal comes from Identity. Every item names its action and closes by an event. _[proposed]_
 19. Usage MUST be recorded per session, cumulatively; a session without usage is unmeasured, never zero. _[proposed]_
 
 ### What PR #22 keeps
 
-20. The re-cut of PR #22 MUST keep its run store, effect ledger and effects runner, poller and injection hardening, and MUST drop work modes, the planner's and reviewer's cloud sessions, and the `create_session` and `resume_session` effects. _[proposed]_
+20. The re-cut of PR #22 MUST keep its run store, effect ledger and effects runner, poller and injection hardening, and MUST drop the planner's and reviewer's cloud sessions, and the `create_session` and `resume_session` effects. _[proposed]_
 
 ## Considered options
 
-- **One state machine per runtime.** Each adapter keeps its own states and maps them for the portal. Rejected: ADR 0010 rule 4, and the portal, the API and the tests would fork three ways.
+- **One state machine per runtime.** Rejected: duplicating the contract would split the portal, API and tests.
 - **Automatic retries with backoff for writes.** Common and simple. Rejected: a write with an unknown outcome may have happened, so a retry can duplicate a comment, a work item or a pull request (PR #13 and PR #22 refuse it too).
 - **Event sourcing, with the state rebuilt from events.** One source of truth and free history. Not chosen: every read pays a fold, and compacting `session.progress` (ADR 0020) would rewrite history.
 - **A state row plus append-only events, written in one transaction.** The same guarantee with plain reads. Chosen.
@@ -80,14 +84,28 @@ The [run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) hold
 - **Good:** one list of states for the portal, the API and the tests; no write lost or made twice across retries, stops and restarts; everything that waits on the owner in one place.
 - **Cost:** every effect kind needs a rule for the evidence that settles it; every state change writes the run, its event, its Needs you items and its change notices in one transaction; a follow-up after the end means a new run.
 - **Risk:** an uncertain effect waits for the owner's Recheck, which can hold a run; a GitHub-managed run can stay `stopping` until its agent task ends if GitHub offers no cancel (ADR 0012's spike).
-- **Follow-ups:** amendments to ADR 0010 rule 5 and ADR 0005 point 8; the run engine spec and diagrams M1, M6, S10 and S11; ADRs 0019 (pieces), 0020 (events), 0021 (the migration that re-cuts PR #22's tables) and 0022 (grant renewal); the runtime contract spec's provisional parts pointing here (all Wave 3); the re-cut of PR #22's `src/server/runs/` (after Wave 3).
+- **Implementation:** the [run engine](../superpowers/specs/2026-11-29-run-engine-design.md)
+  starts runs in `planning` and records abandoned effects as `failed` with a reason.
+  [ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md) describes separate job effects.
 
 ## Diagrams
 
 - [M1 · Run states](../architecture/diagrams/m1-run-states.md) · [M6 · Effect ledger entry](../architecture/diagrams/m6-effect-ledger-entry.md) · [S10 · Needs you](../architecture/diagrams/s10-needs-you.md) · [S11 · Stop and recovery](../architecture/diagrams/s11-stop-and-recovery.md)
 
+## Amendments
+
+- 2026-12-22: Five effect kinds are retired: `create_session`, `resume_session`,
+  `create_issue`, `link_sub_issue` and `add_dependency`. No current code reserves them, and
+  snapshots that contain them are rejected. Migration v56 blocks the upgrade only while one
+  is `in_flight` or `uncertain` on an owned, unfinished run: the write may have changed GitHub
+  and nothing could check it afterwards (rule 13), but the previous version can still settle it
+  or stop the run. Otherwise v56 deletes every row of these kinds. That includes `reserved` ones,
+  which were never sent, and those of finished runs and mirrored copies, which are never picked
+  up again. The SQL constraint still lists the five kinds. Scheduled jobs keep their own effects
+  and still look up issues by marker ([ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md)).
+
 ## References
 
 - [Run engine spec](../superpowers/specs/2026-11-29-run-engine-design.md) · [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md)
-- [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
-- [GitHub team runs spec (PR #17)](../superpowers/specs/2026-11-28-github-team-runs-design.md) · PR #22, the run engine and rulings R37 to R97: https://github.com/arolariu/software-factory/pull/22
+- [ADR 0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
+- [issue runs](../architecture/README.md#plan-implement-review-and-merge) · PR #22, the run engine and rulings R37 to R97: https://github.com/arolariu/software-factory/pull/22

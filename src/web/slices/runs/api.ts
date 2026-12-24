@@ -1,0 +1,344 @@
+import { context, type Context } from '@opentelemetry/api';
+import { opaqueIdSegment } from '../../../shared/core/opaque-id.js';
+import type { CopilotAccountsDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
+import type { OperationAcceptedDto } from '../../../shared/slices/repositories/schemas.js';
+import type { MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunOptionsQueryDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
+import { accessProblem, PortalReadError, readPortal } from '../../shell/http/client.js';
+import type { RunLaunch } from './types.js';
+import { isWorkMode, WORK_MODE_LABELS } from './constants.js';
+
+export { isWorkMode, type RunLaunch };
+
+const connectionPath = (connectionId: string) => `/api/connections/${encodeURIComponent(connectionId)}`;
+const runPath = (runId: string) => `/api/runs/${encodeURIComponent(runId)}`;
+const cleanRunId = new RegExp(`^${opaqueIdSegment}$`);
+
+async function post<T>(
+  url: string,
+  body: unknown,
+  signal: AbortSignal,
+  traceContext?: Context,
+  beforeDispatch?: () => void,
+): Promise<T> {
+  const parentCtx = traceContext ?? context.active();
+  const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
+  beforeDispatch?.();
+  return readPortal<T>(
+    url,
+    signal,
+    {
+      method: 'POST',
+      headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    },
+    parentCtx,
+  );
+}
+
+/** Reads run options (`GET /api/connections/:id/run-options`) for `connectionId`. */
+export async function readRunOptions(
+  connectionId: string,
+  query: RunOptionsQueryDto,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<RunOptionsDto> {
+  const parentCtx = traceContext ?? context.active();
+  const params = new URLSearchParams(query);
+  const path = `${connectionPath(connectionId)}/run-options${params.size ? `?${params}` : ''}`;
+  const options = await readPortal<RunOptionsDto>(path, signal, undefined, parentCtx);
+  if (!options?.start || !options.workModes?.github_managed || !options.workModes.factory_managed ||
+      !options.models?.availability || !Array.isArray(options.models.items)) throw new Error('Incomplete run options');
+  if (options.defaults && !isWorkMode(options.defaults.workMode)) throw new Error('Unsupported default runtime');
+  return options;
+}
+
+/** Admission can fail before the write, but a server error can also follow a committed receipt. */
+export function runStartRefusal(error: unknown, retry = false): string | undefined {
+  if (!(error instanceof PortalReadError) || error.effectUncertain) return;
+  const { status, code, fields } = error;
+  // A CSRF rejection happens before receipt lookup, not before the original start.
+  if (retry && code === 'CSRF_INVALID') return;
+  // This 503 specifically means the access check stopped admission.
+  if (status === 503 && code === 'ACCESS_UNVERIFIED') return code;
+  if (status < 400 || status >= 500 || status === 408 || status === 429) return;
+  if (code === 'CAPABILITY_UNAVAILABLE') {
+    return (Array.isArray(fields) && fields.find((entry) => entry?.field === 'workMode')?.code) || code;
+  }
+  if (code === 'INVALID_REQUEST') {
+    return Array.isArray(fields) && fields.some((entry) => entry?.code === 'MODEL_UNAVAILABLE')
+      ? 'MODEL_UNAVAILABLE' : 'INVALID_RUN_OPTIONS';
+  }
+  return accessProblem(error) || code || undefined;
+}
+
+export function runStartRetryHint(error: unknown): string | undefined {
+  return error instanceof PortalReadError && error.effectUncertain && error.code === 'LOCAL_GIT_CHECKED_OUT'
+    ? 'Switch every worktree away from the artifact branch before retrying.'
+    : undefined;
+}
+
+/** Starts a new supervised team run (`POST /api/connections/:id/runs`). */
+export function startRun(
+  connectionId: string,
+  input: StartRunDto,
+  signal: AbortSignal,
+  traceContext?: Context,
+  beforeDispatch?: () => void,
+): Promise<RunAcceptedDto> {
+  return post(`${connectionPath(connectionId)}/runs`, input, signal, traceContext, beforeDispatch);
+}
+
+/** Validates that `runId` is a syntactically safe opaque identifier segment. */
+export function safeRunId(runId: unknown): string | null {
+  return typeof runId === 'string' && cleanRunId.test(runId) ? runId : null;
+}
+
+/** Extracts and validates `runId` from a `202 Accepted` start-run receipt. */
+export function confirmedRunId(receipt: RunAcceptedDto): string {
+  const runId = receipt.state === 'planning' ? safeRunId(receipt.runId) : null;
+  if (!runId) throw new Error('Unconfirmed receipt');
+  return runId;
+}
+
+type WorkMode = keyof RunOptionsDto['workModes'];
+
+/** Computes the one-click default {@link RunLaunch} configuration from `options`, or `undefined` when unavailable. */
+export function defaultRunLaunch(options: RunOptionsDto): RunLaunch | undefined {
+  if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
+  const defaults = options.defaults;
+  if (!isWorkMode(defaults.workMode) || !options.workModes[defaults.workMode]?.available) return undefined;
+  if (defaults.workMode === 'github_managed') {
+    return {
+      copilotAccountId: options.copilotAccountId,
+      workMode: defaults.workMode,
+      planner: { model: defaults.planner.model },
+      ...(defaults.merger && { merger: defaults.merger }),
+    };
+  }
+  return { copilotAccountId: options.copilotAccountId, ...defaults };
+}
+
+/** Builds a custom {@link RunLaunch} payload from dialog overrides (`plannerModel`, `customInstructions`, `workModeOverride`). */
+export function customRunLaunch(
+  options: RunOptionsDto,
+  plannerModel: string,
+  customInstructions: string,
+  workModeOverride?: WorkMode,
+): RunLaunch | undefined {
+  if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
+  const defaults = options.defaults;
+  const workMode = workModeOverride ?? defaults.workMode;
+  if (!isWorkMode(workMode) || !options.workModes[workMode]?.available) return undefined;
+  const selected = options.models.items.find(
+    (model) => model.id === plannerModel && model.workModes.includes(workMode),
+  );
+  if (!selected) return undefined;
+  const instructions = customInstructions.trim();
+  const supports = (id: string) =>
+    options.models.items.some((model) => model.id === id && model.workModes.includes(workMode));
+  if (workMode === 'github_managed') {
+    const merger =
+      defaults.merger && (defaults.merger.model === 'auto' || supports(defaults.merger.model))
+        ? defaults.merger
+        : undefined;
+    return {
+      copilotAccountId: options.copilotAccountId,
+      workMode,
+      planner: { model: selected.id },
+      ...(merger && { merger }),
+      ...(instructions && { customInstructions: instructions }),
+    };
+  }
+  const effort = defaults.planner.reasoningEffort;
+  const planner =
+    effort && selected.supportedEfforts.includes(effort)
+      ? { model: selected.id, reasoningEffort: effort }
+      : { model: selected.id };
+  const implementer = supports(defaults.implementer.model) ? defaults.implementer : { model: selected.id };
+  const reviewer = supports(defaults.reviewer.model) ? defaults.reviewer : { model: selected.id };
+  const merger = defaults.merger
+    ? supports(defaults.merger.model)
+      ? defaults.merger
+      : { model: selected.id }
+    : undefined;
+  return {
+    copilotAccountId: options.copilotAccountId,
+    workMode,
+    planner,
+    implementer,
+    reviewer,
+    ...(merger && { merger }),
+    ...(instructions && { customInstructions: instructions }),
+  };
+}
+
+export function launchFacts(input: RunLaunch, options: RunOptionsDto): readonly { label: string; value: string }[] {
+  const describe = (choice: RunLaunch['planner']) => choice
+    ? choice.model + (choice.reasoningEffort ? ` (${choice.reasoningEffort} effort)` : '') : 'Not specified';
+  const facts = [
+    { label: 'Runtime', value: isWorkMode(input.workMode) ? WORK_MODE_LABELS[input.workMode] : input.workMode },
+    { label: 'Planner', value: describe(input.planner) },
+  ];
+  for (const [role, label] of [['implementer', 'Implementer'], ['reviewer', 'Reviewer'], ['merger', 'Conflict resolution']] as const) {
+    const choice = input[role];
+    const saved = options.defaults?.[role];
+    if (!choice || choice.model === 'auto') {
+      facts.push({ label, value: input.implementer ? `${input.implementer.model} (implementer fallback)` : 'GitHub Auto (provider-controlled)' });
+    } else {
+      const fallback = saved && !options.models.items.some((model) => model.id === saved.model && model.workModes.includes(input.workMode));
+      const source = choice.model === saved?.model ? 'default' : fallback && choice.model === input.planner?.model ? 'planner fallback' : 'configured';
+      facts.push({ label, value: `${describe(choice)} · ${source}` });
+    }
+  }
+  return facts;
+}
+
+/** Reads full detail for `runId` (`GET /api/runs/:id`). */
+export function readRun(
+  runId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<RunDetailDto> {
+  const parentCtx = traceContext ?? context.active();
+  return readPortal(runPath(runId), signal, undefined, parentCtx);
+}
+
+/** Triggers a live status refresh for `runId` (`POST /api/runs/:id/refresh`). */
+export function refreshRun(
+  runId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<RunDetailDto> {
+  return post(`${runPath(runId)}/refresh`, {}, signal, traceContext);
+}
+
+/** Reads live GitHub pull-request status, files, checks, and plan docs (`GET /api/runs/:id/pull`). */
+export function readRunPull(
+  runId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<RunPullDto> {
+  const parentCtx = traceContext ?? context.active();
+  return readPortal(`${runPath(runId)}/pull`, signal, undefined, parentCtx);
+}
+
+/** Reads a single revision-verified PR file source and patch preview (`GET /api/runs/:id/pull/file`). */
+export function readRunPullFile(
+  runId: string,
+  input: RunPullFileQueryDto,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<RunPullFileDto> {
+  const parentCtx = traceContext ?? context.active();
+  const { headSha, baseSnapshot, fileId, fileProof } = input;
+  return readPortal(
+    `${runPath(runId)}/pull/file?${new URLSearchParams({ headSha, baseSnapshot, fileId, fileProof })}`,
+    signal,
+    undefined,
+    parentCtx,
+  );
+}
+
+/** Merges a run's pull request (`POST /api/runs/:id/merge`) bound to `input.expectedHeadSha`. */
+export function mergeRun(
+  runId: string,
+  input: MergeRunDto,
+  signal: AbortSignal,
+  traceContext?: Context,
+  beforeDispatch?: () => void,
+): Promise<RunDetailDto> {
+  return post(`${runPath(runId)}/merge`, input, signal, traceContext, beforeDispatch);
+}
+
+/** Submits a plan decision (`approve`, `request_changes`, or `reject`) (`POST /api/runs/:id/plan-decisions`). */
+export function decidePlan(
+  runId: string,
+  input: PlanDecisionDto,
+  signal: AbortSignal,
+  traceContext?: Context,
+  beforeDispatch?: () => void,
+): Promise<OperationAcceptedDto> {
+  return post(`${runPath(runId)}/plan-decisions`, input, signal, traceContext, beforeDispatch);
+}
+
+/** Submits a run or piece recovery action (`POST /api/runs/:id/actions`). */
+export function runAction(
+  runId: string,
+  input: RunActionDto,
+  signal: AbortSignal,
+  traceContext?: Context,
+  beforeDispatch?: () => void,
+): Promise<OperationAcceptedDto> {
+  return post(`${runPath(runId)}/actions`, input, signal, traceContext, beforeDispatch);
+}
+
+/** Requests a stop, allowing a reviewed batch to reject stale consent after the CSRF read. */
+export function stopRun(
+  runId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+  beforeDispatch?: () => void,
+): Promise<OperationAcceptedDto> {
+  return post(`${runPath(runId)}/stop`, { confirmed: true }, signal, traceContext, beforeDispatch);
+}
+
+/** Reads connected Copilot accounts (`GET /api/copilot/accounts`). */
+export function readCopilotAccounts(
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<CopilotAccountsDto> {
+  const parentCtx = traceContext ?? context.active();
+  return readPortal('/api/copilot/accounts', signal, undefined, parentCtx);
+}
+
+/** Reads cross-device takeover preview metadata (`GET /api/runs/:id/takeover-preview`). */
+export function readTakeoverPreview(
+  runId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<TakeoverPreviewDto> {
+  const parentCtx = traceContext ?? context.active();
+  return readPortal(`${runPath(runId)}/takeover-preview`, signal, undefined, parentCtx);
+}
+
+/** Claims or stops a mirrored cross-device run (`POST /api/runs/:id/takeover`). */
+export function takeoverRun(
+  runId: string,
+  input: TakeoverRunDto,
+  signal: AbortSignal,
+  traceContext?: Context,
+  beforeDispatch?: () => void,
+): Promise<RunDetailDto> {
+  return post(`${runPath(runId)}/takeover`, input, signal, traceContext, beforeDispatch);
+}
+
+/** Stops a mirrored remote run via `takeover` with `intent: 'stop'`. */
+export async function stopRemoteRun(
+  remoteRunId: string,
+  signal: AbortSignal,
+  traceContext?: Context,
+  beforeDispatch?: (preview: TakeoverPreviewDto) => void,
+): Promise<RunDetailDto> {
+  const parentCtx = traceContext ?? context.active();
+  const [preview, accounts] = await Promise.all([
+    readTakeoverPreview(remoteRunId, signal, parentCtx),
+    readCopilotAccounts(signal, parentCtx),
+  ]);
+  beforeDispatch?.(preview);
+  const connected = accounts.items.filter((item) => item.state === 'connected');
+  const copilotAccountId =
+    connected.find((item) => item.id === accounts.defaultAccountId)?.id ?? connected[0]?.id;
+  if (!copilotAccountId) throw new PortalReadError('COPILOT_ACCOUNT_REQUIRED', 409);
+  return takeoverRun(
+    remoteRunId,
+    {
+      requestId: crypto.randomUUID(),
+      expectedEpoch: preview.epoch,
+      copilotAccountId,
+      intent: 'stop',
+    },
+    signal,
+    parentCtx,
+    () => beforeDispatch?.(preview),
+  );
+}

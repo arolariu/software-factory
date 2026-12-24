@@ -4,16 +4,22 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0004"]
-amended_by: []
+amended_by: ["0035"]
 ---
 
 # Work items are drafted in offline sessions and published through the connector
+
+> **Proposal.** “Offline” refers to the session having no repository tools, not to
+> network access. [S4](../architecture/diagrams/s4-draft-and-publish-a-work-item.md)
+> shows the current composer, including optional documentation reads and attachment
+> writes before publication. Only [brainstorms](0035-work-item-brainstorms-use-a-private-message-board.md)
+> currently persist a discussion, not ordinary drafts.
 
 The owner writes a new work item in the factory with Copilot's help, as a draft that lives only in the factory. The draft talks to factory-managed offline local sessions that have no tools and no customizations; everything they know arrives in the prompt, from the sync snapshot and from the owner. Every accepted edit, by the owner or by the session, is a new version. When the owner clicks **Create**, the factory publishes that version through the connector as one effect in the effect ledger, so the work item is created exactly once, even across a restart.
 
 ## Context
 
-- [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) makes factory-managed the only engine for drafting, in offline sessions that read from and write to no repository, and gives drafting no skills, plugins or MCP tools (rule 8).
+- [ADR 0037](0037-two-execution-runtimes.md) keeps drafting tool-free and separate from owner customizations.
 - [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): publishing a work item starts from the owner's click (rule 7), and an action is unavailable only when a real precondition fails (rule 6).
 - `main` (d690a20) has no drafting, no create-issue route and no draft tables. Its repository providers only read, and sync stores per-connection snapshots of work items and pull requests.
 - PR #22 found that tool-less model sessions inside the factory work. Its planner ends with a JSON plan checked against a strict schema, with one correction turn; it marks issue text off as untrusted data and neutralizes agent text (`@` mentions, `<!--`, `&` references) before posting it.
@@ -51,7 +57,7 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design
 
 ## Considered options
 
-- **Drafting with customizations.** Skills, plugins and MCP tools in drafting sessions. Not chosen: customizations reach only BYOC sessions (ADR 0010 rule 8); the owner can revisit this.
+- **Drafting with customizations.** Rejected: a drafting session proposes text without tools or owner packages (ADR 0037 rule 4).
 - **Drafting on GitHub's Copilot cloud agent.** Not chosen: an agent task needs a repository and opens pull requests, and the agent doesn't serve Azure DevOps.
 - **Drafts as platform drafts.** Not chosen: GitHub has no issue drafts, and anything created on a platform before **Create** would be a write the owner didn't start (ADR 0011 rule 7).
 - **Read-only repository tools for the drafting session.** Better-grounded drafts. Not chosen: drafting is offline (settled); the snapshot carries the context instead.
@@ -71,10 +77,22 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design
 
 ## Diagrams
 
-- [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [L4 · Draft to published work item](../architecture/diagrams/l4-draft-to-published-work-item.md) · [M3 · Draft states](../architecture/diagrams/m3-draft-states.md)
+- [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [M3 · Brainstorm states](../architecture/diagrams/m3-draft-states.md)
+
+## Amendments
+
+- 2026-12-18, proposed with [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  for **Brainstorm with AI** only, rules 4, 6, 7 and 8 allow concurrent
+  tool-free peers within one round, individual contributions and votes,
+  versioned consensus and resumable private archives. A board post is not
+  itself a publishable version. The existing one-shot composer is unchanged.
+- 2026-12-20, proposed under [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  in new rounds, peers judge the idea in fresh sessions before one writer
+  drafts. The owner reviews and approves the exact saved version. A retry
+  completes missing work; it does not authorize publication.
 
 ## References
 
-- [Factory-managed runtime and work-item drafting design](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md)
-- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [GitHub team runs design](../superpowers/specs/2026-11-28-github-team-runs-design.md)
+- [persistent drafting proposal](../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md)
+- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
 - PR #20, the portal control room: https://github.com/arolariu/software-factory/pull/20 · PR #22, tool-less sessions and neutralization: https://github.com/arolariu/software-factory/pull/22

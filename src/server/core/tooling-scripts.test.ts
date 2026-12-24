@@ -1,0 +1,510 @@
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+// Process lifecycle tests need real deadlines.
+vi.unmock('node:timers/promises');
+
+const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
+const runParallelPath = resolve(repoRoot, 'scripts/run-parallel.mjs');
+const tsLoaderUrl = pathToFileURL(resolve(repoRoot, 'scripts/ts-loader.mjs')).href;
+const runTsEntryPath = resolve(repoRoot, 'scripts/run-ts-entry.mjs');
+
+async function webServerLauncher() {
+  const script = pathToFileURL(resolve(repoRoot, 'scripts/playwright-webserver.mjs')).href;
+  return await import(script) as {
+    startPlaywrightWebServer: (port: number, options: { entry: string; artifactDir?: string; signal?: AbortSignal }) => Promise<{
+      dataDir: string;
+      origin: string;
+      child: ChildProcess;
+      stop: () => Promise<void>;
+    }>;
+    hasCompleteDistArtifacts: (rootDir: string) => boolean;
+  };
+}
+
+describe('tooling scripts', () => {
+  const tempDirs: string[] = [];
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
+  });
+
+  it('runs multiple tasks concurrently without interleaving output and exits 0 when all pass', async () => {
+    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
+      runParallelTasks: (
+        tasks: readonly { label: string; command: string }[],
+        options?: { cwd?: string; env?: NodeJS.ProcessEnv; write?: (text: string) => void },
+      ) => Promise<{ exitCode: number }>;
+    };
+    const chunks: string[] = [];
+    const res = await runParallelTasks(
+      [
+        { label: 'a', command: `${JSON.stringify(process.execPath)} -e "console.log('alpha-1\\nalpha-2')"` },
+        { label: 'b', command: `${JSON.stringify(process.execPath)} -e "console.log('beta-1\\nbeta-2')"` },
+      ],
+      { write: (t) => chunks.push(t) },
+    );
+    expect(res.exitCode).toBe(0);
+    const full = chunks.join('');
+    expect(full).toContain('[a]');
+    expect(full).toContain('alpha-1\nalpha-2');
+    expect(full).toContain('[b]');
+    expect(full).toContain('beta-1\nbeta-2');
+  });
+
+  it('terminates sibling tasks, prints failing output, and returns non-zero when a task fails', async () => {
+    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
+      runParallelTasks: (
+        tasks: readonly { label: string; command: string }[],
+        options?: { write?: (text: string) => void },
+      ) => Promise<{ exitCode: number }>;
+    };
+    const chunks: string[] = [];
+    const start = Date.now();
+    const res = await runParallelTasks(
+      [
+        { label: 'fail-fast', command: `${JSON.stringify(process.execPath)} -e "console.error('boom-msg'); process.exit(2)"` },
+        { label: 'slow-sibling', command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => {}, 30000)"` },
+      ],
+      { write: (t) => chunks.push(t) },
+    );
+    expect(res.exitCode).toBe(2);
+    expect(Date.now() - start).toBeLessThan(10_000);
+    expect(chunks.join('')).toContain('boom-msg');
+  });
+
+  it('drains large piped compiler diagnostics before the parallel CLI exits', () => {
+    const output = execFileSync(process.execPath, [
+      runParallelPath,
+      `check=${JSON.stringify(process.execPath)} -e "process.stdout.write('x'.repeat(524288) + 'end')"`,
+    ], { encoding: 'utf8' });
+    const diagnostics = output.slice(output.indexOf('\n') + 1);
+    expect(diagnostics).toHaveLength(524_288 + 4);
+    expect(diagnostics.endsWith('end\n')).toBe(true);
+  });
+
+  it('rewrites relative .js imports to .ts in source files without rewriting node_modules imports, including paths with spaces', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf loader space '));
+    tempDirs.push(root);
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    writeFileSync(join(root, 'dep.ts'), 'export interface Item { readonly n: number }\nexport const item: Item = { n: 99 };\n');
+    mkdirSync(join(root, 'node_modules/fake-pkg'), { recursive: true });
+    writeFileSync(join(root, 'node_modules/fake-pkg/package.json'), '{"name":"fake-pkg","type":"module","main":"index.js"}\n');
+    writeFileSync(join(root, 'node_modules/fake-pkg/missing.ts'), 'export const wrong = true;\n');
+    writeFileSync(
+      join(root, 'node_modules/fake-pkg/index.js'),
+      "export async function probe() { try { await import('./missing.js'); return 'rewrote-node-modules'; } catch (e) { return e.code; } }\n",
+    );
+    writeFileSync(
+      join(root, 'entry.ts'),
+      "import { item } from './dep.js';\nimport { probe } from 'fake-pkg';\nconsole.log(JSON.stringify({ n: item.n, nm: await probe() }));\n",
+    );
+    const out = execFileSync(process.execPath, ['--import', tsLoaderUrl, join(root, 'entry.ts')], { encoding: 'utf8' });
+    expect(JSON.parse(out.trim())).toEqual({ n: 99, nm: 'ERR_MODULE_NOT_FOUND' });
+  });
+
+  it('dispatches src/<entry>.ts by default and dist/<entry>.js when --dist is passed in run-ts-entry.mjs', () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-entry-'));
+    tempDirs.push(root);
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'dist'), { recursive: true });
+    writeFileSync(join(root, 'src/tool.ts'), 'const label: string = "from-src"; console.log(label, process.argv.slice(2).join(","));\n');
+    writeFileSync(join(root, 'dist/tool.js'), 'console.log("from-dist", process.argv.slice(2).join(","));\n');
+
+    const srcOut = execFileSync(process.execPath, [runTsEntryPath, 'tool', '--flag', '1'], {
+      cwd: root,
+      env: { ...process.env, FACTORY_REPO_ROOT: root },
+      encoding: 'utf8',
+    });
+    expect(srcOut.trim()).toBe('from-src --flag,1');
+
+    const distBeforeOut = execFileSync(process.execPath, [runTsEntryPath, '--dist', 'tool', '--flag', '2'], {
+      cwd: root,
+      env: { ...process.env, FACTORY_REPO_ROOT: root },
+      encoding: 'utf8',
+    });
+    expect(distBeforeOut.trim()).toBe('from-dist --flag,2');
+
+    const distAfterOut = execFileSync(process.execPath, [runTsEntryPath, 'tool', '--dist', '--flag', '3'], {
+      cwd: root,
+      env: { ...process.env, FACTORY_REPO_ROOT: root },
+      encoding: 'utf8',
+    });
+    expect(distAfterOut.trim()).toBe('from-dist --flag,3');
+  });
+
+  it('strips --noErrorTruncation only for @typescript/native/bin/tsc invocations in run-svelte-check.mjs', async () => {
+    const runSvelteCheckPath = resolve(repoRoot, 'scripts/run-svelte-check.mjs');
+    const { stripTsgoNoErrorTruncation } = (await import(pathToFileURL(runSvelteCheckPath).href)) as {
+      stripTsgoNoErrorTruncation: (argv: string[]) => string[];
+    };
+    const tsgoArgv = [
+      'node',
+      'C:\\repo\\node_modules\\@typescript\\native\\bin\\tsc',
+      '-p',
+      '.svelte-check/tsconfig.json',
+      '--pretty',
+      'true',
+      '--noErrorTruncation',
+      '--incremental',
+    ];
+    expect(stripTsgoNoErrorTruncation(tsgoArgv)).toEqual([
+      'node',
+      'C:\\repo\\node_modules\\@typescript\\native\\bin\\tsc',
+      '-p',
+      '.svelte-check/tsconfig.json',
+      '--pretty',
+      'true',
+      '--incremental',
+    ]);
+
+    const otherArgv = ['node', 'C:\\repo\\other-tool.js', '--noErrorTruncation'];
+    expect(stripTsgoNoErrorTruncation(otherArgv)).toEqual([
+      'node',
+      'C:\\repo\\other-tool.js',
+      '--noErrorTruncation',
+    ]);
+  });
+
+  it('starts an isolated unclaimed server from source without a production build', async ({ signal }) => {
+    const { startPlaywrightWebServer } = await webServerLauncher();
+    const probe = createServer().listen(0, '127.0.0.1');
+    await once(probe, 'listening');
+    const address = probe.address();
+    await new Promise<void>((done) => probe.close(() => done()));
+    if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
+
+    const artifactDir = mkdtempSync(join(tmpdir(), 'sf-webserver-assets-'));
+    tempDirs.push(artifactDir);
+    const stamp = { revision: 'c'.repeat(40), builtAt: null, runUrl: null };
+    mkdirSync(join(artifactDir, 'web', 'assets'), { recursive: true });
+    writeFileSync(join(artifactDir, 'web', 'index.html'), '<main>Portal</main>');
+    writeFileSync(join(artifactDir, 'build.json'), JSON.stringify(stamp));
+    vi.stubEnv('OTEL_SDK_DISABLED', 'true');
+    const handle = await startPlaywrightWebServer(address.port, {
+      entry: resolve(repoRoot, 'src/server/main.ts'), artifactDir, signal,
+    });
+    try {
+      const health = await fetch(`${handle.origin}/healthz`);
+      expect(health.status).toBe(200);
+      expect(await (await fetch(`${handle.origin}/api/build`)).json()).toEqual(stamp);
+      const setup = (await (await fetch(`${handle.origin}/api/setup/status`)).json()) as { state: string };
+      expect(setup.state).toBe('unclaimed');
+    } finally {
+      await handle.stop();
+    }
+    expect(handle.child.exitCode ?? handle.child.signalCode).not.toBeNull();
+    expect(existsSync(handle.dataDir)).toBe(false);
+  });
+
+  it('never accepts a healthy unrelated listener and cleans up failed and cancelled launches', async () => {
+    const { startPlaywrightWebServer } = await webServerLauncher();
+    const root = mkdtempSync(join(tmpdir(), 'sf-launch-failure-'));
+    tempDirs.push(root);
+    for (const key of ['TMPDIR', 'TMP', 'TEMP']) vi.stubEnv(key, root);
+    const entry = join(root, 'server.mjs');
+    const instances = () => readdirSync(root).filter((name) => name.startsWith('sf-playwright-web-'));
+    let requests = 0;
+    const other = createServer((_req, res) => { requests += 1; res.end('ok'); }).listen(0, '127.0.0.1');
+    await once(other, 'listening');
+    try {
+      const address = other.address();
+      if (!address || typeof address === 'string') throw new Error('Expected a TCP port');
+      writeFileSync(entry, 'export async function runCli() { process.exitCode = 1; }\n');
+      const failed = startPlaywrightWebServer(address.port, { entry }).then((handle) => handle.stop());
+      await expect(failed).rejects.toThrow('exited');
+      expect(requests).toBe(0);
+      expect(instances()).toEqual([]);
+
+      writeFileSync(entry, 'export async function runCli() { await new Promise(r => setTimeout(r, 5000)); }\n');
+      const controller = new AbortController();
+      const pending = startPlaywrightWebServer(address.port, { entry, signal: controller.signal });
+      expect(instances()).toHaveLength(1);
+      controller.abort();
+      await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      expect(instances()).toEqual([]);
+    } finally {
+      await new Promise<void>((done) => other.close(() => done()));
+    }
+  });
+
+  it('reports non-zero exit code when a child task in run-parallel.mjs closes with code === null from a signal', async () => {
+    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
+      runParallelTasks: (
+        tasks: readonly { label: string; command: string }[],
+        options?: { write?: (text: string) => void; spawnFn?: () => unknown },
+      ) => Promise<{ exitCode: number }>;
+    };
+    const fakeSpawn = () => {
+      const ee = new EventEmitter();
+      setImmediate(() => ee.emit('close', null, 'SIGKILL'));
+      return ee;
+    };
+    const chunks: string[] = [];
+    const res = await runParallelTasks([{ label: 'oom-killed', command: 'tsc --noEmit' }], {
+      write: (t) => chunks.push(t),
+      spawnFn: fakeSpawn,
+    });
+    expect(res.exitCode).not.toBe(0);
+    expect(chunks.join('')).toContain('SIGKILL');
+  });
+
+  it('cleans up children and exits non-zero when run-parallel.mjs abort signal or SIGTERM fires', async () => {
+    const { existsSync, readFileSync } = await import('node:fs');
+    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
+      runParallelTasks: (
+        tasks: readonly { label: string; command: string }[],
+        options?: { write?: (text: string) => void; signal?: AbortSignal },
+      ) => Promise<{ exitCode: number }>;
+    };
+    const markerDir = mkdtempSync(join(tmpdir(), 'sf-parallel-sigterm-'));
+    tempDirs.push(markerDir);
+    const pidFile = join(markerDir, 'child.pid');
+    const sleeperScript = join(markerDir, 'sleeper.mjs');
+    writeFileSync(
+      sleeperScript,
+      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 10000);\n`,
+    );
+    const childCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(sleeperScript)}`;
+    const controller = new AbortController();
+    const pending = runParallelTasks([{ label: 'sleeper', command: childCmd }], {
+      write: () => {},
+      signal: controller.signal,
+    });
+    const waitStart = Date.now();
+    while (!existsSync(pidFile) && Date.now() - waitStart < 5_000) {
+      await new Promise((r) => setTimeout(r, 40));
+    }
+    expect(existsSync(pidFile)).toBe(true);
+    const grandchildPid = Number(readFileSync(pidFile, 'utf8').trim());
+
+    controller.abort();
+    const res = await pending;
+    expect(res.exitCode).not.toBe(0);
+
+    await new Promise((r) => setTimeout(r, 150));
+    let stillAlive = true;
+    try {
+      process.kill(grandchildPid, 0);
+    } catch {
+      stillAlive = false;
+    }
+    expect(stillAlive).toBe(false);
+  });
+
+  it.skipIf(process.platform === 'win32').each(['before', 'during'])('reaps a worker whose shell exits %s cancellation', async (when) => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-parallel-group-'));
+    tempDirs.push(root);
+    const worker = join(root, 'worker.mjs');
+    const ready = join(root, 'ready');
+    const terminated = join(root, 'term');
+    writeFileSync(worker, `
+      import { writeFileSync } from 'node:fs';
+      import { createServer } from 'node:net';
+      process.on('SIGTERM', () => writeFileSync(${JSON.stringify(terminated)}, 'received'));
+      const server = createServer().listen(0, '127.0.0.1', () => {
+        writeFileSync(${JSON.stringify(ready)}, String(server.address().port));
+      });
+      setTimeout(() => server.close(), 10_000).unref();
+    `);
+    // Close the worker's pipes so the shell can finish independently of its descendant.
+    const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(worker)} >/dev/null 2>&1 &`;
+    const runner = spawn(process.execPath, [
+      runParallelPath, `worker=${command}${when === 'during' ? ' wait' : ''}`, 'peer=sleep 10',
+    ]);
+    const closed = once(runner, 'close');
+    const { readFileSync } = await import('node:fs');
+    try {
+      if (when === 'before') {
+        const [output] = await once(runner.stdout, 'data');
+        expect(output.toString()).toContain('[worker]');
+      }
+      const port = await vi.waitFor(() => {
+        const value = Number(readFileSync(ready, 'utf8'));
+        expect(value).toBeGreaterThan(0);
+        return value;
+      }, { timeout: 5_000 });
+      runner.kill('SIGTERM');
+      expect(await closed).toEqual([143, null]);
+      expect(existsSync(terminated)).toBe(true);
+      // Rebinding checks that the worker is gone, even if init has not yet reaped its PID.
+      const probe = createServer().listen(port, '127.0.0.1');
+      await once(probe, 'listening');
+      probe.close();
+    } finally {
+      if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGTERM');
+      await closed;
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('lets the entrypoint finish its one-shot Ctrl+C cleanup without a second SIGINT', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-entry-int-'));
+    tempDirs.push(root);
+    mkdirSync(join(root, 'dist'));
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    writeFileSync(join(root, 'dist', 'entry.js'), `
+      import { writeFileSync } from 'node:fs';
+      process.once('SIGINT', () => {
+        console.log('stopping');
+        setTimeout(() => writeFileSync('cleanup.done', 'stopped'), 250);
+      });
+      process.emit('SIGINT');
+    `);
+    const wrapper = spawn(process.execPath, [runTsEntryPath, '--dist', 'entry'], {
+      cwd: root, env: { ...process.env, FACTORY_REPO_ROOT: root },
+    });
+    const closed = once(wrapper, 'close');
+    // Deliver the same terminal interrupt to the wrapper after the child handled its copy.
+    const [started] = await once(wrapper.stdout, 'data');
+    expect(started.toString()).toContain('stopping');
+    wrapper.kill('SIGINT');
+    expect(await closed).toEqual([0, null]);
+    expect(existsSync(join(root, 'cleanup.done'))).toBe(true);
+  });
+
+  it('strips trailing --dist on all platforms and forwards SIGTERM on POSIX', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-entry-sig-'));
+    tempDirs.push(root);
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    mkdirSync(join(root, 'src'), { recursive: true });
+    mkdirSync(join(root, 'dist'), { recursive: true });
+    writeFileSync(join(root, 'src/tool.ts'), 'console.log("from-src", process.argv.slice(2).join(","));\n');
+    writeFileSync(join(root, 'dist/tool.js'), 'console.log("from-dist", process.argv.slice(2).join(","));\n');
+
+    const trailingDistOut = execFileSync(
+      process.execPath,
+      [runTsEntryPath, 'tool', '--flag', '1', '--dist'],
+      { cwd: root, env: { ...process.env, FACTORY_REPO_ROOT: root }, encoding: 'utf8' },
+    );
+    expect(trailingDistOut.trim()).toBe('from-dist --flag,1');
+
+    // Windows terminates the wrapper without forwarding SIGTERM to the daemon.
+    if (process.platform === 'win32') return;
+    const sigMarker = join(root, 'sigterm.txt');
+    writeFileSync(
+      join(root, 'src/daemon.ts'),
+      `import { writeFileSync } from 'node:fs';
+process.on('SIGTERM', () => { writeFileSync(${JSON.stringify(sigMarker)}, 'caught-sigterm'); process.exit(0); });
+console.log('daemon-ready');
+setTimeout(() => process.exit(1), 10000);
+`,
+    );
+    const wrapper = spawn(process.execPath, [runTsEntryPath, 'daemon'], {
+      cwd: root,
+      env: { ...process.env, FACTORY_REPO_ROOT: root },
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    await new Promise<void>((resolveReady) => {
+      wrapper.stdout?.on('data', (chunk: Buffer) => {
+        if (chunk.toString('utf8').includes('daemon-ready')) resolveReady();
+      });
+    });
+    const exited = new Promise<void>((resolveExit) => wrapper.once('close', () => resolveExit()));
+    wrapper.kill('SIGTERM');
+    await exited;
+    const { readFileSync } = await import('node:fs');
+    expect(readFileSync(sigMarker, 'utf8')).toBe('caught-sigterm');
+  });
+
+  it('requires dist/build.json alongside main.js and web/index.html in hasCompleteDistArtifacts', async () => {
+    const { hasCompleteDistArtifacts } = await webServerLauncher();
+    const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-pw-artifacts-'));
+    tempDirs.push(fakeRoot);
+    mkdirSync(join(fakeRoot, 'dist/server'), { recursive: true });
+    mkdirSync(join(fakeRoot, 'dist/web/assets'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'dist/server/main.js'), '// main\n');
+    writeFileSync(join(fakeRoot, 'dist/web/index.html'), '<html></html>\n');
+
+    expect(hasCompleteDistArtifacts(fakeRoot)).toBe(false);
+    writeFileSync(join(fakeRoot, 'dist/build.json'), '{"revision":null,"builtAt":null,"runUrl":null}\n');
+    expect(hasCompleteDistArtifacts(fakeRoot)).toBe(true);
+  });
+
+  it('clears only server and shared outputs before a rebuild', () => {
+    const buildArtifactsScript = resolve(repoRoot, 'scripts/build-artifacts.mjs');
+    const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-build-clean-'));
+    tempDirs.push(fakeRoot);
+    mkdirSync(join(fakeRoot, 'scripts'));
+    const script = join(fakeRoot, 'scripts/build-artifacts.mjs');
+    copyFileSync(buildArtifactsScript, script);
+    for (const dir of ['server', 'shared', 'web', 'agents']) {
+      mkdirSync(join(fakeRoot, 'dist', dir), { recursive: true });
+      writeFileSync(join(fakeRoot, 'dist', dir, 'old.js'), 'old\n');
+    }
+
+    const { scripts } = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
+      scripts: { build: string };
+    };
+    expect(scripts.build.startsWith('node scripts/build-artifacts.mjs --clean-server && ')).toBe(true);
+    execFileSync(process.execPath, [script, '--clean-server']);
+    expect(existsSync(join(fakeRoot, 'dist/server'))).toBe(false);
+    expect(existsSync(join(fakeRoot, 'dist/shared'))).toBe(false);
+    expect(existsSync(join(fakeRoot, 'dist/web/old.js'))).toBe(true);
+    expect(existsSync(join(fakeRoot, 'dist/agents/old.js'))).toBe(true);
+    expect(() => execFileSync(process.execPath, [script, '--clean-server'])).not.toThrow();
+  });
+
+  it('copies SQL migrations, replaces stale dist/agents, normalizes timestamps, and rejects invalid stamps in buildArtifacts', async () => {
+    const { readFileSync } = await import('node:fs');
+    const buildArtifactsScript = resolve(repoRoot, 'scripts/build-artifacts.mjs');
+    const { buildArtifacts } = (await import(pathToFileURL(buildArtifactsScript).href)) as {
+      buildArtifacts: (options?: {
+        rootDir?: string;
+        env?: NodeJS.ProcessEnv;
+      }) => { revision: string | null; builtAt: string | null; runUrl: string | null };
+    };
+
+    const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-build-artifacts-'));
+    tempDirs.push(fakeRoot);
+    mkdirSync(join(fakeRoot, 'src/server/core/persistence/migrations'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'src/server/core/persistence/migrations/001-init.sql'), 'CREATE TABLE t (x INT);\n');
+    mkdirSync(join(fakeRoot, 'agents/factory-planner'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'agents/factory-planner/SKILL.md'), '# Planner\n');
+    mkdirSync(join(fakeRoot, 'dist/agents/stale-dir'), { recursive: true });
+    writeFileSync(join(fakeRoot, 'dist/agents/stale-dir/old.txt'), 'stale\n');
+
+    const sha = 'a'.repeat(40);
+    const runUrl = 'https://github.com/arolariu/software-factory/actions/runs/42/attempts/2';
+    const stamp = buildArtifacts({
+      rootDir: fakeRoot,
+      env: {
+        BUILD_REVISION: sha,
+        BUILD_TIMESTAMP: '2026-12-17T10:00:00Z',
+        BUILD_RUN_URL: runUrl,
+      },
+    });
+    expect(stamp).toEqual({
+      revision: sha,
+      builtAt: '2026-12-17T10:00:00.000Z',
+      runUrl,
+    });
+    expect(JSON.parse(readFileSync(join(fakeRoot, 'dist/build.json'), 'utf8'))).toEqual(stamp);
+    expect(existsSync(join(fakeRoot, 'dist/server/core/persistence/migrations/001-init.sql'))).toBe(true);
+    expect(existsSync(join(fakeRoot, 'dist/agents/factory-planner/SKILL.md'))).toBe(true);
+    expect(existsSync(join(fakeRoot, 'dist/agents/stale-dir/old.txt'))).toBe(false);
+
+    expect(() =>
+      buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: 'not-a-sha' } }),
+    ).toThrow('Invalid BUILD_REVISION');
+    expect(() =>
+      buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha, BUILD_TIMESTAMP: '2026-02-30T00:00:00.000Z' } }),
+    ).toThrow('Invalid BUILD_TIMESTAMP');
+    expect(() =>
+      buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha, BUILD_RUN_URL: 'https://evil.example/runs/1' } }),
+    ).toThrow('Invalid BUILD_RUN_URL');
+
+    rmSync(join(fakeRoot, 'src/server/core/persistence/migrations/001-init.sql'));
+    rmSync(join(fakeRoot, 'dist/build.json'));
+    expect(() => buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha } }))
+      .toThrow(/no SQL migrations/i);
+    expect(existsSync(join(fakeRoot, 'dist/build.json'))).toBe(false);
+  });
+});

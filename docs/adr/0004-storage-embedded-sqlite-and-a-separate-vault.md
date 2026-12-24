@@ -4,7 +4,7 @@ date: 2026-11-28
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0013", "0014", "0017", "0021"]
+amended_by: ["0013", "0014", "0017", "0021", "0029", "0030", "0035"]
 ---
 
 # Storage: embedded SQLite, with credentials in a separate encrypted file
@@ -79,16 +79,40 @@ The decision covers:
 - **The synchronous driver blocks the event loop for the duration of a query.** Queries stay indexed and paginated, and transactions stay short.
 - **Migrations only move forward.** Rolling back an image needs a compatible backup from before the upgrade.
 - **Losing the vault key locks the instance.** The server refuses to start while the vault exists without its matching key, so reconnecting can't recover it. Recovery means restoring the escrowed key.
-- **Runs add their tables through new migrations,** under the invariants in the [GitHub team runs design](../superpowers/specs/2026-11-28-github-team-runs-design.md#records-and-invariants).
+- **Runs add their tables through new migrations,** under the invariants in the [data model](../architecture/data-model.md#runs).
 
-For details, see the [storage and container design](../superpowers/specs/2026-11-26-storage-and-container-design.md#sqlite-schema), the [backend system design](../superpowers/specs/2026-11-26-backend-system-design.md#sqlite-and-runtime-lifecycle), the [container image](../superpowers/specs/2026-11-26-docker-image-design.md#deployment-contract) and the [diagrams](../architecture/software-factory/README.md).
+For current implementation details, see [migration order](../architecture/data-model.md#migrations),
+[startup](../../src/server/main.ts), the [container image](../../Containerfile)
+and [schema diagram](../architecture/diagrams/e1-data-model.md).
 
 ## Amendments
+
+- 2026-12-14, implementation note: [the current registry](../../src/server/core/persistence/migrations.ts)
+  keeps serial names through `014` and assigns explicit versions to later timestamped SQL.
+  The ledger in ADR 0021 is still proposed. See the [actual retention and backup rules](../architecture/data-model.md)
+  and [ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md) for job storage.
+- 2026-12-22, implementation note: migration v56 drops `run_local_session_events`,
+  the single-session task tables and `legacy_portal_claims`. Local session events are
+  kept only in `run_activity_events`, under the retention in
+  [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md) rule 21. The legacy configured mode
+  and its mounted key are gone
+  ([ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)). Startup
+  copies both databases before it migrates;
+  [rolling back](../operations.md#upgrade-or-roll-back) means restoring that pair.
 
 Proposed with Waves 2 and 3. They take effect when the ADRs they cite are accepted.
 
 - 2026-11-29, proposed with [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md): The data directory also holds task workspaces, `<data>/workspaces/<run-id>/`: shallow clones that live as long as their factory-managed run, or 24 hours after it fails, and never hold a credential. They are working files, never backed up or restored, and the location rules above cover them.
 - 2026-11-29, proposed with [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md): `factory.sqlite` also stores each draft's conversation with its drafting session (`draft_messages`) as protected application state: bounded, never logged and never in events. This is the one exception to "never tokens or transcripts": runs still keep no transcript, and ADR 0021 deletes a draft's conversation 30 days after the draft is published or discarded.
-- 2026-11-29, proposed with [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md): The vault also holds MCP server secrets, each bound to its server and name, which only the factory uses to list and call MCP servers; they never reach a runner or a container. Local MCP server processes get working directories under the data directory, and can't read the databases, the vault or its key (ADR 0017 rule 11), in a process sandbox ([ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md), proposed).
+- 2026-12-21, implementation note: [ADR 0037](0037-two-execution-runtimes.md) retires the proposal in ADR 0017. MCP secrets stay in the vault and are bound to the server and name. The owner can authorize [HTTPS tool discovery](../operations.md#customizations), not tool execution.
 - 2026-11-29, proposed with [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md): Migrations are named `YYYYMMDDHHMMSS-<module>-<slug>.sql`, applied in name order after `001` to `010` and recorded in a `schema_migrations` ledger; `user_version` stays the number applied, and a build refuses a database whose applied migrations aren't a prefix of its own (`MIGRATION_UNKNOWN`). Before applying any, the factory copies both databases as a pair into `<data>/backups/`, before any worker starts, and keeps the last 3; a failure stops start-up with `BACKUP_FAILED` or `MIGRATION_FAILED`, and a rollback restores that pair under the previous build. Each table has one owner module that alone writes it, and the [data model reference](../architecture/data-model.md) sets each table's retention.
 - 2026-11-29, following [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): "requester" and "instance owner" in this record mean the owner.
+- 2026-12-12, proposed with [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md): `factory.sqlite` also stores bounded, secret-redacted local Copilot SDK session console events (`run_local_session_events`, capped at 500 high-volume events per turn and 16,384 bytes per row) and redacted local error/output diagnostics on `run_local_turns` for Factory-managed runs. These rows are strictly host-local protected state—never logged to stdout, never synced to `software-factory-artifacts-*`, and automatically purged **30 days** after their run reaches a terminal state (`completed`, `rejected`, `stopped`, or `failed`).
+- 2026-12-18, proposed with [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  Issues stores the owner's and peers' shared board posts, versions, votes and
+  publication receipts locally as protected application state. This excludes
+  private reasoning, raw SDK transcripts, credentials and prompt envelopes.
+- 2026-12-20, proposed under [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  this protected state also includes private session names, recaps and
+  per-round checkpoints. Recovery compares a context fingerprint rather
+  than storing repository excerpts. Publication receipts outlive the discussion.

@@ -1,28 +1,66 @@
 ---
 version: 1
 slug: "portal"
-primary_target: "src/web/AppShell.svelte"
-related_targets: []
+primary_target: "src/web/shell/AppShell.svelte"
+related_targets: ["src/web/shell/layout/Rail.svelte","src/web/shell/layout/TopBar.svelte","src/web/shell/layout/PageHeader.svelte","src/web/shell/feedback/ShortcutSetting.svelte","src/web/shell/feedback/ShortcutsDialog.svelte"]
 ---
 
-# Software Factory portal canvases
+# Software Factory portal
 
-Mode: operate. Covers the Svelte portal. One person per instance, its owner and only requester, supervises their own runs. Keep today's workbench shell until step 2 brings the rail and top bar.
+Mode: operate. One owner supervises work across repositories. These briefs
+describe the Svelte portal. The
+[route map](../../docs/architecture/diagrams/x1-portal-sitemap.md) identifies the actual entry points.
 
 ## Direction contract
 
 **THESIS:** A personal control room that shows, in one look, what needs you, what is moving and what it cost. It refuses a dashboard of tiles and a chat-first agent surface.
 
-**OWN-WORLD:** Production Proof, grown, and light only. A lilac top bar; a pale proof rail that holds the navigation; white ruled record sheets; violet selection and open row. Amber for decisions only and a neutral outline for actions; then blue for working, green for ready, slate for waiting, red for failed, and a dashed outline for unknown. Segoe UI with tabular figures; compact 13px lists and roomy 14px reading.
+**OWN-WORLD:** Production Proof, light only. Folded factory mark, pale rail, lilac command bar, white ruled sheets, indigo primary actions and violet selection. Amber for decisions only, neutral outlines for operations, blue for working, green for ready, slate for waiting, red for failed and a dashed outline for unknown. Segoe UI with tabular figures, compact 13px lists and 14px reading text.
 
-**STORY:** The person sees what needs them, opens that exact item in two clicks, decides, and comes back to a portal that updates in place.
+**STORY:** See outstanding decisions across all repositories, even when scoped. Reach the exact record within two clicks, decide and return without losing context. Reading never launches work.
 
-**FIRST VIEWPORT:** At 1080 × 720, a 208px rail and a 44px top bar holding scope, search, freshness, the needs-you pill and weekly credits. The summary strip and Needs you sit above the fold, and primary actions sit at each page's top right.
+**FIRST VIEWPORT:** At 1080 × 720 keep the 208px rail and 44px bar with scope, search, freshness, Needs you, weekly credits and account. Compact search before wrapping. Keep primary actions in reach, the summary and first decision above the fold.
 
-**FORM:** Control room, the roll's assigned lead, dealt beside Floor register and Production line; `seed:fe8c15524e5a3bca`. The build matches `docs/superpowers/specs/2026-11-28-portal-control-room/overview.png`.
+## Work areas
 
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
+- [Overview: More room for evidence](src-web-slices-overview-overviewpage-svelte.md)
+- [Runs: Stage map](src-web-slices-runs-runspage-svelte.md)
+- [Issues: Inline work order](src-web-slices-issues-issuespage-svelte.md)
+- [Pull requests: Query bar](src-web-slices-pull-requests-pullrequestspage-svelte.md)
+- [Insights: Provider flow and Evidence grid](src-web-slices-insights-insightspage-svelte.md)
+- [Individual run: Evidence ledger](src-web-slices-runs-rundetailpage-svelte.md)
 
-## Active Sessions attention
+## Factory areas
 
-Keep the header link as the only entry point and the current issue view as the default. At 1080 × 720, place freshness and Refresh in the heading, then the three attention counts, two filters, and the first session row. Show questions in amber, selection in violet, and incomplete reads with explicit text on a neutral sheet. See the [behavior design](../../docs/superpowers/specs/2026-11-26-active-sessions-attention-design.md) for data ownership and state semantics.
+- [Information: Runtime switchyard](src-web-slices-information-informationpage-svelte.md)
+- [Jobs: Pinned output with Run ledger](src-web-slices-jobs-jobspage-svelte.md)
+- [Agents: Definition editor with Open files](src-web-slices-agents-agentspage-svelte.md)
+- [Plugins: Package workspace](src-web-slices-plugins-pluginspage-svelte.md)
+- [Skills: Bundle explorer with Editor workbench](src-web-slices-skills-skillspage-svelte.md)
+- [MCP servers: Configuration map](src-web-slices-mcp-servers-mcpserverspage-svelte.md)
+- [Settings: Compact controls](src-web-slices-settings-settingspage-svelte.md)
+
+## Portal behavior
+
+Retain the [design system](../../DESIGN.md), [navigation order and routes](../../src/web/shell/routing/routes.ts),
+repository history, narrow navigation, skip link, keyboard preferences,
+focus restoration, build provenance and quota. Keep errors, partial reads,
+stale data and empty results distinct. Catalog badges use the same reads
+as their pages; a partial page is not a total.
+
+When a link opens a run, [queue bookmarks](../../src/web/shell/context.ts)
+keep the filters and originating control in owner-scoped memory. Back loads
+fresh records before returning focus. Only the lookup key travels in history.
+Use [pane dividers](../../src/web/shell/layout/PaneDivider.svelte) for adjustable
+workspaces. Keyboard arrows move the boundary; Home and End reach the limits;
+Enter and a double-click reset it.
+
+The rail footer opens the [keyboard shortcuts dialog](../../src/web/shell/feedback/ShortcutsDialog.svelte).
+Combine the portal, list and go-to shortcuts with the
+[shortcut mode](../../src/web/shell/feedback/ShortcutSetting.svelte) in that dialog:
+On, Require Alt or Off. Keep the palette and list keys available, restore
+focus on close and retain the browser preference.
+
+Keep the existing sign-in, setup and not-found flows. Apply the same record, spacing, keyboard and recovery conventions.
+Use real data. Verification includes long names, zoom, reduced motion,
+keyboard interaction and resizing at 1440, 1080, 616 and 390 CSS pixels.

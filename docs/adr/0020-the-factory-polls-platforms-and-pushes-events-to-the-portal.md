@@ -14,7 +14,9 @@ The factory learns what changed on GitHub and Azure DevOps by polling them, one 
 ## Context
 
 - [ADR 0005](0005-how-the-parts-connect.md) (proposed) refreshes lists only when the owner selects **Sync** and polls active runs, one poll in flight per run (point 6). It persists first, then pushes server-sent events, one stream per tab; run activity replays from its sequence number, change notices carry none, and GitHub-managed run pages get no activity (point 7).
-- `main` (d690a20) has no event log, stream or webhook: the portal re-reads with GETs, every 15 s in its sessions view, and lists come from snapshots that Sync refreshes, read as `ACCESS_UNVERIFIED` 15 minutes after access was last verified.
+- The portal reads snapshots and has separate streams for [per-run activity](../architecture/diagrams/s3-poll-event-log-live-update.md)
+  and [telemetry](../architecture/diagrams/t2-telemetry-flow.md). The unified
+  cross-run event hub below remains proposed.
 - PR #22 polls a run every 30 s while active and 60 s otherwise, one poll in flight, and maps rate limits (R28). [PR #20](https://github.com/arolariu/software-factory/pull/20) designs the portal for server-sent events, else polling: "An event only tells the page to read again".
 - Wave 2's [runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md#normalized-run-events) proposes the run-event envelope and catalog until this record; [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) left open where draft events belong.
 - Checked 29 November 2026 (sources in the design): `EventSource` resumes with `Last-Event-ID` and can't set headers; without HTTP/2 a browser allows 6 such connections per host, across tabs. A GitHub user token shares the owner's 5,000 requests an hour with their other apps, and a `304` to a conditional request doesn't count.
@@ -39,7 +41,7 @@ The [events and live updates design](../superpowers/specs/2026-11-29-events-and-
 
 7. Every change MUST be persisted, as a run event or a change notice, in the transaction that makes it, and announced only after the commit. _[default]_
 8. Run events and change notices MUST NOT carry tokens, secrets, prompts or transcripts (ADR 0005, proposed; the runtime contract). _[default]_
-9. Run events MUST be per run, with a `seq` that is gapless when written, in the runtime contract's envelope and catalog, which this record adopts with ADR 0019's kinds for pieces, queued sessions and a moved run. Change notices MUST cover every other change the portal shows: factory-wide, with a global id that grows in commit order, and carrying only ids, keys, codes and counts. _[proposed]_
+9. Run events MUST be per run, with a `seq` that is gapless when written, in the runtime contract's envelope and catalog. Change notices MUST cover every other change the portal shows: factory-wide, with a global id that grows in commit order, and carrying only ids, keys, codes and counts. _[proposed]_
 10. Drafts belong to no run, so their events MUST be change notices: `draft.changed`, `draft.published` and `draft.discarded`. _[proposed]_
 
 ### Live updates
@@ -66,10 +68,10 @@ The [events and live updates design](../superpowers/specs/2026-11-29-events-and-
 
 ## Consequences
 
-- **Good:** one live path for every page and runtime, drafts and runners included; a dropped connection resumes without re-reading; a GitHub poll that finds nothing costs no primary quota; a page is still correct with no stream at all.
+- **Good:** one live path for every page and runtime, drafts included; a dropped connection resumes without re-reading; a GitHub poll that finds nothing costs no primary quota; a page is still correct with no stream at all.
 - **Cost:** two tables (`change_notices`, `poll_cursors`), an in-process hub and a poll scheduler; every module that changes what the portal shows writes a notice in its transaction; every page needs re-read rules; each factory restart resets every open stream once.
 - **Risk:** changes the factory didn't make appear up to 5 minutes late; background polls spend the owner's rate limits around the clock, shared with their other tools; an ingress that buffers turns the portal into 15-second polling.
-- **Follow-ups:** Wave 3: the design, diagrams S2, S3 and X1, the ADR 0005 amendment, draft events as change notices in ADR 0014 and the drafting design, and the two tables with their retention in [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)'s data model. After Wave 3: `src/server/events/` and spikes EV1 to EV5.
+- **Open work:** cross-run change notices, replay and retention for a factory-wide stream.
 
 ## Diagrams
 
@@ -78,5 +80,5 @@ The [events and live updates design](../superpowers/specs/2026-11-29-events-and-
 ## References
 
 - [Events and live updates design](../superpowers/specs/2026-11-29-events-and-live-updates-design.md) · [Runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Connectors and Azure DevOps design](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) · [Glossary](../../GLOSSARY.md)
-- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
+- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
 - Platform facts, checked 29 November 2026, and the assumptions behind this record, each with its spike, are in the design.

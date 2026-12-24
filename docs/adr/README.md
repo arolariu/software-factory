@@ -1,58 +1,82 @@
 # Architecture decision records
 
-How decisions are recorded: [ADR 0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md). New ADRs start from the [template](template.md).
+Start with the [current architecture](../architecture/README.md) for what the software
+does. This register explains **why**. An accepted decision is policy; a proposal is
+not approval, even if part of it has shipped. Historical context in an ADR describes
+the code at the time of the decision.
 
-**Which document wins:** an accepted ADR beats any spec, plan, diagram, README or glossary entry; a later accepted ADR beats an earlier one; when two accepted ADRs conflict and neither names the other, stop and open an issue labelled `adr-conflict`.
+Use [ADR 0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md) and the
+[template](template.md). Only the owner accepts a record. Keep accepted decisions
+intact; amend or supersede them explicitly. A later accepted amendment takes precedence.
+Raise an `adr-conflict` issue if two accepted decisions conflict without naming each other.
 
-The [issue #85 ADR](../plans/issue-85/adr.md) proposes deriving the Archived
-issue view from normalized close reasons, amending ADR 0015.
+For the difference between the original design and the shipped product, see
+[runtime availability](../architecture/runtime-capability-matrix.md), the
+[current data model](../architecture/data-model.md) and the [open designs](../README.md#decisions-and-open-work).
+Paths in historical **Context** sections may refer to earlier layouts.
 
-## Records
+## Accepted
 
-| ADR | Decision | Status | Relations | Next step |
-|---|---|---|---|---|
-| [0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md) | Record decisions as short ADRs and draw diagrams as code | accepted, 2026-11-29 | — | — |
-| [0001](0001-github-runs-github-managed-or-factory-managed.md) | GitHub runs: GitHub-managed or factory-managed Copilot work | superseded | Superseded by 0010; GitHub-managed details move to 0012 | Limits carry over to BYOC (0019) |
-| [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Frontend: a Svelte static app on the factory origin | accepted | — | Keep |
-| [0003](0003-backend-one-node-process-fastify-modular-monolith.md) | Backend: one Node process, a Fastify modular monolith | accepted | — | Keep |
-| [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Storage: embedded SQLite and a separate vault | accepted | Amendments proposed 2026-11-29 by 0013, 0014, 0017, 0021: task workspaces in the data directory; drafting conversations kept, then deleted; MCP secrets in the vault; timestamped migrations, a ledger and pre-migration backups | Keep; the amendments take effect with their ADRs |
-| [0005](0005-how-the-parts-connect.md) | How the parts connect | proposed | Points 4 and 5 overridden by 0010; amendments proposed 2026-11-29 by 0008, 0015, 0017, 0018, 0020, 0022: runner link, Azure DevOps connector, MCP gateway, sessions no longer effects, background polling and change notices, one owner grant | Accept with its amendments |
-| [0006](0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md) | Skills and MCP servers reach agents through BYOC runners | proposed | BYOC-only rule confirmed by 0010; to be superseded by 0016 and 0017 | Mark superseded when 0016 and 0017 are accepted |
-| [0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) | BYOC sessions run in containers on a Rust runner | proposed | Amendments proposed 2026-11-29 by 0015, 0016, 0017: Azure DevOps clone and push; one loadout plugin in each session's Copilot home; no MCP servers in or for the container | Accept with 0015–0017 |
-| [0008](0008-runners-reach-the-factory-over-one-iroh-link.md) | Runners reach the factory over one iroh link | proposed | Amends 0005 point 1. Amendments proposed 2026-11-29: with 0016 and 0017, plugin content and every MCP tool call travel over the link, and `tools.list` and `tools.listed` retire; with diagrams D1 and S7, how a same-host runner reaches a containerized factory | Accept with 0016 and 0017 |
-| [0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) | BYOC credentials are issued on demand and rotated | proposed | Amendments proposed 2026-11-29 by 0015, 0017, 0022: Azure DevOps tokens per push; MCP secrets stay in the factory; MCP authorization per run; on GitHub the runner's git uses its own BYOC grant | Accept with 0015, 0017 and 0022 |
-| [0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) | Agent work runs on one of three runtimes behind one run contract | accepted, 2026-11-29 | Supersedes 0001; overrides 0005 points 4 and 5; amendments proposed 2026-11-29 by 0018: `decidePlan` and `retry` join the lifecycle operations, `advance` is the engine's own, operations are idempotent on the request id | Accept 0018's amendments with 0018; amend for review topics when 0012 is accepted (they travel in the fix pass, the review API takes none) |
-| [0011](0011-one-owner-per-factory-and-every-capability-on.md) | Each factory has one owner, and every capability it ships is on | accepted, 2026-11-29 | Amended 2026-12-03 by 0026 (accepted): owner-initiated in-portal PR merge | — |
-| [0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) | GitHub-managed runs use one draft pull request, from plan to review | proposed, 2026-11-29 | Details 0010 rule 1; takes over the GitHub-managed design from 0001; amended 2026-12-03 by 0026 (accepted) | Owner's decision; spikes on stopping a task and reading a waiting task's question |
-| [0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) | Factory-managed runs are single local sessions with file tools only | proposed, 2026-11-29 | Details 0010 rule 2; amends 0004 (task workspaces); OS-level isolation in 0023 | Spike: SDK 1.0.34 local sessions in the container image and the desktop sidecar, before acceptance |
-| [0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) | Work items are drafted in offline sessions and published through the connector | proposed, 2026-11-29 | Details 0010 rule 2; uses 0015; amends 0004 (drafting conversations); its draft events are 0020's change notices | Owner's decision; the same spike as 0013 |
-| [0015](0015-one-connector-per-platform-and-azure-devops-writes.md) | Each platform has one connector behind one port, and Azure DevOps work is written with the owner's Entra grant | proposed, 2026-11-29 | Amends 0005 point 5, 0007, 0009 | Spikes: Entra tokens for git on Azure Repos; reconciliation markers on Azure DevOps |
-| [0016](0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) | Plugins reach BYOC sessions through pinned loadouts | proposed, 2026-11-29 | Supersedes 0006 with 0017; amends 0007, 0008 | Proof: a per-session plugin directory in a session container |
-| [0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) | BYOC sessions call MCP tools through the factory MCP gateway | proposed, 2026-11-29 | Supersedes 0006 with 0016; amends 0004, 0005 point 1, 0007, 0008, 0009; rule 10's sandbox decided in 0023; handshake per 0024 | BYOC Proof 9 (pinned MCP tools) |
-| [0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) | Runs follow one state machine and write through one effect ledger | proposed, 2026-11-29 | Amends 0010 point 5, 0005 point 8 | Owner's decision, including the `abandoned` effect state; spikes E1 and E3 (ADRs 0012 and 0013) |
-| [0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) | BYOC runs dispatch their sessions to one runner, within an account-wide limit | proposed, 2026-11-29 | Details 0010 rule 3 | BYOC Proofs 4 and 7; spikes BD1 to BD3 |
-| [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | The factory polls the platforms and pushes events to the portal | proposed, 2026-11-29 | Amends 0005 points 6 and 7 | Spikes EV1 to EV5 |
-| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Each module owns its tables, and migrations are timestamped | proposed, 2026-11-29 | Amends 0004 | The migration runner changes with the first timestamped migration |
-| [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One GitHub App, one owner grant from sign-in, and short-lived tokens | proposed, 2026-11-29 | Amends 0005 points 3 and 5, 0009 | Spikes I1 to I6; the legacy identity mode goes before 0018's first pull request |
-| [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Agents and platform text are untrusted at every boundary | proposed, 2026-11-29 | Decides 0013's OS-level isolation and 0017 rule 10's sandbox; the [threat model](../architecture/threat-model.md) | The owner signs accepted risks AR1 to AR9; spikes G-1 (extended) and TR-1 to TR-3 |
-| [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Exact SDK, Copilot runtime and protocol versions, each moved by one tested pull request | proposed, 2026-11-29 | Details 0010 rule 9; changes 0017's MCP handshake | Spikes F1 and G-2 |
-| [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Owner-initiated in-portal pull request merge | accepted, 2026-12-03 | Amends 0011 rule 7 and 0012 rules 17 & 22 | — |
+| ADR | Decision | Read with |
+|---|---|---|
+| [0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md) | Record decisions and draw diagrams as code | [Diagram index](../architecture/diagrams/README.md) |
+| [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a Svelte SPA from the factory origin | Amended by 0036 for routing. [Wire types](../../CONTRIBUTING.md#where-types-live), [portal HTTP client](../../src/web/shell/http/client.ts), [shell state, repository coverage, scoped commands, shortcuts, notification pauses, banner priority, draft review and display preferences](../architecture/README.md#from-the-browser-to-the-server), [routes, queue navigation, per-run stop requests, Elsewhere scroll restoration, deep links and leave guards](../architecture/diagrams/x1-portal-sitemap.md) and [same-origin evidence reads](../architecture/README.md#observe-and-recover); see proposed 0032 for slice layout |
+| [0003](0003-backend-one-node-process-fastify-modular-monolith.md) | Use one Node process and Fastify modules | [Server components](../architecture/diagrams/c3a-factory-server-components.md); see proposed 0032 for slice layout |
+| [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Use embedded SQLite and a separate credential vault | [Upgrade checks, vault deletion receipts and backups](../architecture/data-model.md#migrations), [automatic upgrades and rollback](../operations.md#upgrade-or-roll-back), [storage diagnostics and recovery](../operations.md#recover-from-a-problem), [desktop key initialization](../architecture/diagrams/d1-deployment.md) and [owner-confirmed MCP secret removal and partial reference lists](../architecture/README.md#from-the-browser-to-the-server) |
+| [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner; preconditions rather than feature gates | Amended by 0026 and 0037; [bounded access checks, per-binding reconciliation and owner-confirmed repository disconnect](../architecture/diagrams/s2-connect-a-repository-and-sync.md) and [bulk and duplicate-run stop reviews under current access](../architecture/diagrams/s11-stop-and-recovery.md) |
+| [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Allow an explicit, head-bound owner merge in the portal | Amends 0011 and 0012; neither [live merge evidence](../architecture/diagrams/s10-needs-you.md) nor [base- and head-bound file previews](../architecture/threat-model.md#boundaries) authorize a merge |
+| [0036](0036-serve-a-static-sveltekit-portal-from-fastify.md) | Serve a static SvelteKit portal from Fastify | Amends 0002, 0031 and 0032. [Browser routes and loaders](../../src/web/routes/), [read lifetimes and recovery](../architecture/README.md#from-the-browser-to-the-server), [single application server](../architecture/diagrams/c2-containers.md) and [run pulse versus Activity](../architecture/diagrams/s3-poll-event-log-live-update.md) |
+| [0037](0037-two-execution-runtimes.md) | GitHub-managed and factory-managed execution behind one contract | Supersedes 0010 and amends 0005 and 0011. [Two-runtime design](../superpowers/specs/2026-12-21-two-runtime-execution-design.md), [issue eligibility, grant rechecks and retries](../architecture/runtime-capability-matrix.md#admission-and-defaults), [runtime continuity during takeover](../architecture/diagrams/s14-run-takeover.md), [read-only tool history](../architecture/diagrams/m5-customization-versions.md), [job creation and claims](../architecture/diagrams/s15-job-claims.md), [automatic branch upgrades, prior schema recognition and durable ownership holds](../architecture/diagrams/s13-artifact-sync.md) and [upgrade recovery](../operations.md#upgrade-or-roll-back) |
 
-The [issue 77 visual-evidence decision](../plans/issue-77/adr.md) is proposed:
-it amends 0014, 0018 and 0023 with draft placeholders and real PR completion evidence.
+## Proposed
 
-Issue #78's [proposed drafting-context decision](../plans/issue-78/adr.md) records bounded GitHub documentation reads outside the offline session.
+| ADR | Scope | Relationship to the implementation |
+|---|---|---|
+| [0005](0005-how-the-parts-connect.md) | Origin, state, polling and durable effects | Integration principles; later records refine specific points |
+| [0012](0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) | GitHub-managed runs on one PR | See 0026 for owner merge, [S5](../architecture/diagrams/s5-github-managed-run.md) for execution and [plan and review documents](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents) for current paths. Its amendment records the upgrade of v1 plans and verdicts on both runtimes |
+| [0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) | Drafting and explicit publication | [Bounded tool-less suggestions, field-aware undo, conflict review, local screenshot previews and confirmed draft discard](../architecture/diagrams/s4-draft-and-publish-a-work-item.md); only brainstorms persist a discussion (0035) |
+| [0015](0015-one-connector-per-platform-and-azure-devops-writes.md) | Connector port and Azure DevOps writes | Shared [URL inspection and non-secret profile schemas](../../src/shared/slices/repo-connectors/) exist; managed setup still registers GitHub.com only |
+| [0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) | Run state and effect reconciliation | See the [engine](../superpowers/specs/2026-11-29-run-engine-design.md) for current states and receipts and [owner decisions](../architecture/diagrams/s10-needs-you.md) for portal revalidation. Its amendment retires five effect kinds |
+| [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | Polling and unified event delivery | Unified `run_activity_events` covers both runtimes and the engine; telemetry has a separate stream |
+| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Storage ownership and migration ledger | Explicit versions (`v56`) and `user_version` still determine order |
+| [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One owner grant | The GitHub App is shared; grants still have separate purposes ([grant flows](../architecture/diagrams/s1-sign-in-claim-and-grants.md)). File-configured identity is removed |
+| [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Trust boundaries | [Threat model](../architecture/threat-model.md); no implied risk sign-off |
+| [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Dependency and protocol pins | Check the manifests and lockfiles for actual versions |
+| [0025](0025-pull-requests-run-tests-coverage-and-a-build.md) | Checks on every pull request | The [pull request workflow](../../.github/workflows/pull-request.yml) runs them |
+| [0029](0029-scheduled-jobs-on-the-artifact-branch.md) | Versioned jobs and scheduled slot claims | Extends [artifact storage](../architecture/data-model.md#artifact-branch); see [schedule changes during a claim](../architecture/README.md#schedule-a-job), [creation recovery after reload and head-bound retries](../architecture/data-model.md#sync-and-ownership) and [manual run reconciliation](../architecture/diagrams/s15-job-claims.md#manual-runs) |
+| [0030](0030-factory-managed-local-sdk-orchestrator.md) | Local planning, implementation, review, conflict handling and activity | Replaces the 0013 proposal; amends 0004, 0010 and the retry design in 0018. `run_activity_events` is the only store for local session events |
+| [0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) | Sanitized OpenTelemetry output | Replaces the issue 122 proposal; extends 0023. [T2](../architecture/diagrams/t2-telemetry-flow.md) shows the SDK startup boundary. |
+| [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); [current structure](../architecture/README.md#building-blocks), without the `tasks` and `workbench` slices. Its amendment sets [where types live](../../CONTRIBUTING.md#where-types-live), checked by `type-rules.ts`; amends 0002, 0003 and 0021 |
+| [0033](0033-enterprise-repository-connectors.md) | Hosted enterprise connectors, secretless authorization and immutable bindings | URL inspection, profile/grant storage and linked GitHub device server operations exist; connector routes, Entra authorization and live proofs remain outstanding |
+| [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Issue creation retries](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) reuse request IDs for equivalent submissions across navigation; [start receipts and checkpoint recovery](../architecture/diagrams/s6-factory-managed-run.md); [local merge and recovery](../operations.md#classic-git); [design](../superpowers/specs/2026-12-17-classic-git-connector-design.md) |
+| [0035](0035-work-item-brainstorms-use-a-private-message-board.md) | Private, multi-agent work-item brainstorming | [Issues > Brainstorming library and workspace](../operations.md#brainstorm-a-work-item), [start reconciliation, independent verdicts and publication handoff](../architecture/diagrams/s4-draft-and-publish-a-work-item.md), [checkpoints, their upgrade and retention](../architecture/data-model.md#work-item-brainstorming), [worker shutdown and recovery checks](../architecture/diagrams/m3-draft-states.md) and [evidence](../live-proofs.md#work-item-brainstorming). Proposed amendment to 0004 and 0014 |
 
-The [issue #76 decision](../plans/issue-76/adr.md) proposes guided conflict re-launch alongside ADRs 0010, 0018 and 0023; the final merge remains governed by ADR 0026. PR #81 is still under review.
+## Superseded
 
-The [issue #98 decision](../plans/issue-98/adr.md) proposes a runs-owned Insights projection and summary and drill reads over durable costs.
+The original numbers and paths remain as signposts, not competing instructions.
 
-The [issue #91 decision](../plans/issue-91/adr.md) proposes an owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) rooted at `manifest.json` with `attachments/` (active) and reserved `jobs/` and `workers/` namespaces, compare-and-swap Git Data API writes, `artifact_branches`/`artifact_effects` persistence (amending ADR 0018's effect key), receipt-bound work-item screenshot publication and authenticated same-origin preview. Its live private-repository rendering and zero-CI-trigger smoke proof remains required before merge.
+| ADR | Replacement |
+|---|---|
+| [0001](0001-github-runs-github-managed-or-factory-managed.md) | 0010 replaces SDK-created cloud sessions with distinct runtimes. |
+| [0006](0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md) | 0016 and 0017 replaced this original customization proposal. |
+| [0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) | 0037 retains one contract and prohibits automatic fallback. |
+| [0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) | 0030 replaces the file-only local proposal with multi-phase execution. |
 
-## Reserved numbers
+## Deprecated
 
-Each row holds the decision already settled by the owner or the default the owner accepted on 29 November 2026. The ADR records it and fills in the rest. Numbers 0012–0024 were written in Waves 2 and 3 and are listed under Records.
+The owner retired these proposals on 2026-12-21 with [0037](0037-two-execution-runtimes.md).
 
-| ADR | Topic | Settled or accepted default | Still to decide | Wave |
-|---|---|---|---|---|
-| 0025 | CI and quality gates | — | GitHub Actions for tests, types, coverage and the container smoke test; required checks; both runtime contract suites (ADR 0024) | 4 |
+- [0007](0007-byoc-sessions-run-in-containers-on-a-rust-runner.md) Container sessions on a paired host
+- [0008](0008-runners-reach-the-factory-over-one-iroh-link.md) Peer transport
+- [0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) Per-lease credentials
+- [0016](0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) Pinned role delivery
+- [0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) Remote tool execution
+- [0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) Lease scheduling
+- [0027](0027-byoc-runner-embedded-ui-and-per-user-service.md) Per-user service distribution
+- [0028](0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md) Transport bridge and publication
+
+## Issue decisions
+
+The [issue decision index](issue-decisions.md) preserves the rationale from completed
+run plans, including the desktop shell, Sync recovery, work-item editing, visual evidence,
+artifact storage, conflicts, reviews and Insights. These are not accepted numbered ADRs.

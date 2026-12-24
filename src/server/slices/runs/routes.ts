@@ -1,0 +1,366 @@
+import type { FastifyInstance, FastifyReply } from 'fastify';
+import { ByIdParams } from '../../../shared/core/schemas.js';
+import type { MaybePromise, Requester } from '../../../shared/core/types.js';
+import {
+  ConfirmedRequest,
+  OperationAcceptedResponse,
+  type OperationAcceptedDto,
+} from '../../../shared/slices/repositories/schemas.js';
+import {
+  MergeRunRequest,
+  PlanDecisionRequest,
+  RunAcceptedResponse,
+  RunActionRequest,
+  RunActivityQuery,
+  RunActivityResponse,
+  RunDefaultsBody,
+  RunDetailResponse,
+  RunOptionsQuery,
+  RunOptionsResponse,
+  RunPullFileQuery,
+  RunPullFileResponse,
+  RunPullResponse,
+  RunPulseResponse,
+  RunsOverviewQuery,
+  RunsOverviewResponse,
+  StartRunRequest,
+  TakeoverPreviewResponse,
+  TakeoverRunRequest,
+  type MergeRunDto,
+  type PlanDecisionDto,
+  type RunAcceptedDto,
+  type RunActionDto,
+  type RunActivityDto,
+  type RunActivityQueryDto,
+  type RunDefaultsDto,
+  type RunDetailDto,
+  type RunOptionsDto,
+  type RunOptionsQueryDto,
+  type RunPullDto,
+  type RunPullFileDto,
+  type RunPullFileQueryDto,
+  type RunPulseDto,
+  type RunsOverviewDto,
+  type RunsOverviewQueryDto,
+  type StartRunDto,
+  type TakeoverPreviewDto,
+  type TakeoverRunDto,
+} from '../../../shared/slices/runs/schemas.js';
+import { ensureCookiePlugin, type HttpSessionGuards } from '../../core/http/guards.js';
+import { ApiFailure } from '../../core/http/problems.js';
+import { createRouteRegistrar } from '../../core/http/route-builder.js';
+import type { SseSessionRegistry } from '../../core/http/sse-registry.js';
+import {
+  registerRunActivityStreamRoute,
+  type RunActivityStreamHandle,
+} from './activity-stream-route.js';
+import {
+  CONNECTION_RUN_OPTIONS_ROUTE_PATH,
+  CONNECTION_RUNS_ROUTE_PATH,
+  RUN_ACTIONS_ROUTE_PATH,
+  RUN_ACTIVITY_ROUTE_PATH,
+  RUN_DEFAULTS_ROUTE_PATH,
+  RUN_DETAIL_ROUTE_PATH,
+  RUN_MERGE_ROUTE_PATH,
+  RUN_PLAN_DECISIONS_ROUTE_PATH,
+  RUN_PULL_FILE_ROUTE_PATH,
+  RUN_PULL_ROUTE_PATH,
+  RUN_PULSE_ROUTE_PATH,
+  RUN_REFRESH_ROUTE_PATH,
+  RUN_STOP_ROUTE_PATH,
+  RUN_TAKEOVER_PREVIEW_ROUTE_PATH,
+  RUN_TAKEOVER_ROUTE_PATH,
+  RUNS_OVERVIEW_ROUTE_PATH,
+} from './constants.js';
+
+export type { RunActivityStreamHandle };
+
+/** Domain port backing the `runs` vertical slice HTTP endpoints (`/api/runs*`, `/api/connections/:id/{runs,run-options}`, `/api/copilot/run-defaults`). */
+export interface RunRoutesPort {
+  options(requester: Requester, connectionId: string, query: RunOptionsQueryDto): MaybePromise<RunOptionsDto>;
+  start(requester: Requester, connectionId: string, input: StartRunDto): MaybePromise<RunAcceptedDto>;
+  overview?: ((requester: Requester, query: RunsOverviewQueryDto) => MaybePromise<RunsOverviewDto>) | undefined;
+  pulse?(requester: Requester): MaybePromise<RunPulseDto>;
+  detail(requester: Requester, runId: string): MaybePromise<RunDetailDto>;
+  activity?:
+    | ((requester: Requester, runId: string, query: RunActivityQueryDto) => MaybePromise<RunActivityDto>)
+    | undefined;
+  activityStream?:
+    | ((
+        requester: Requester,
+        runId: string,
+        query: RunActivityQueryDto,
+      ) => MaybePromise<RunActivityStreamHandle>)
+    | undefined;
+  pull?: ((requester: Requester, runId: string) => MaybePromise<RunPullDto>) | undefined;
+  pullFile?:
+    | ((
+        requester: Requester,
+        runId: string,
+        query: RunPullFileQueryDto,
+      ) => MaybePromise<RunPullFileDto>)
+    | undefined;
+  refresh?: ((requester: Requester, runId: string) => MaybePromise<RunDetailDto>) | undefined;
+  takeoverPreview?: ((requester: Requester, runId: string) => MaybePromise<TakeoverPreviewDto>) | undefined;
+  takeover?:
+    | ((requester: Requester, runId: string, input: TakeoverRunDto) => MaybePromise<RunDetailDto>)
+    | undefined;
+  merge?:
+    | ((
+        requester: Requester,
+        runId: string,
+        input: MergeRunDto,
+      ) => MaybePromise<{ statusCode: 200 | 202; detail: RunDetailDto }>)
+    | undefined;
+  decide(requester: Requester, runId: string, input: PlanDecisionDto): MaybePromise<OperationAcceptedDto>;
+  act(requester: Requester, runId: string, input: RunActionDto): MaybePromise<OperationAcceptedDto>;
+  stop(requester: Requester, runId: string): MaybePromise<OperationAcceptedDto>;
+  defaults(requester: Requester): MaybePromise<RunDefaultsDto>;
+  saveDefaults(requester: Requester, input: RunDefaultsDto): MaybePromise<RunDefaultsDto>;
+}
+
+/** Options configuring HTTP route registration for the `runs` vertical slice. */
+interface RunRoutesOptions {
+  /** Runs domain port (or lazy resolver), returning `409 CAPABILITY_UNAVAILABLE` when `undefined`. */
+  readonly runs?: RunRoutesPort | (() => RunRoutesPort | undefined) | undefined;
+  /** Unified session read and Origin/CSRF write guards bound to the portal origin. */
+  readonly guards: Pick<HttpSessionGuards, 'requireRead' | 'requireWrite'>;
+  /** Shared SSE session registry closing live activity streams on logout and shutdown. */
+  readonly sseRegistry?: SseSessionRegistry | undefined;
+}
+
+/**
+ * Registers all `/api/runs*`, `/api/connections/:id/run-options`, `/api/connections/:id/runs`,
+ * and `/api/copilot/run-defaults` endpoints on `app`.
+ */
+export function registerRunRoutes(app: FastifyInstance, options: RunRoutesOptions): void {
+  ensureCookiePlugin(app);
+  const registrar = createRouteRegistrar(app);
+  const { guards } = options;
+
+  function requireRuns(): RunRoutesPort {
+    const port = typeof options.runs === 'function' ? options.runs() : options.runs;
+    if (!port) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return port;
+  }
+
+  function sendRunAccepted(reply: FastifyReply, result: RunAcceptedDto): FastifyReply {
+    return registrar.sendAccepted(
+      reply,
+      `/api/runs/${encodeURIComponent(result.runId)}`,
+      RunAcceptedResponse,
+      result,
+    );
+  }
+
+  function sendRunOperationAccepted(
+    reply: FastifyReply,
+    runId: string,
+    result: OperationAcceptedDto,
+  ): FastifyReply {
+    return registrar.sendAccepted(
+      reply,
+      `/api/runs/${encodeURIComponent(runId)}`,
+      OperationAcceptedResponse,
+      result,
+    );
+  }
+
+  registrar.route(
+    'GET',
+    CONNECTION_RUN_OPTIONS_ROUTE_PATH,
+    { params: ByIdParams, querystring: RunOptionsQuery },
+    async (request, reply) => {
+      const { requester } = await guards.requireRead(request);
+      return registrar.sendJson(
+        reply,
+        200,
+        RunOptionsResponse,
+        await requireRuns().options(requester, request.params.id, request.query),
+      );
+    },
+  );
+
+  registrar.route('GET', RUN_PULSE_ROUTE_PATH, {}, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    const { pulse } = requireRuns();
+    if (!pulse) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return registrar.sendJson(reply, 200, RunPulseResponse, await pulse(requester));
+  });
+  registrar.route(
+    'GET',
+    RUNS_OVERVIEW_ROUTE_PATH,
+    { querystring: RunsOverviewQuery },
+    async (request, reply) => {
+      const { requester } = await guards.requireRead(request);
+      const readOverview = requireRuns().overview;
+      if (!readOverview) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return registrar.sendJson(reply, 200, RunsOverviewResponse, await readOverview(requester, request.query));
+    },
+  );
+
+  registrar.route('GET', RUN_DETAIL_ROUTE_PATH, { params: ByIdParams }, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    return registrar.sendJson(
+      reply,
+      200,
+      RunDetailResponse,
+      await requireRuns().detail(requester, request.params.id),
+    );
+  });
+
+  registrar.route(
+    'GET',
+    RUN_ACTIVITY_ROUTE_PATH,
+    { params: ByIdParams, querystring: RunActivityQuery },
+    async (request, reply) => {
+      const { requester } = await guards.requireRead(request);
+      const readActivity = requireRuns().activity;
+      if (!readActivity) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return registrar.sendJson(
+        reply,
+        200,
+        RunActivityResponse,
+        await readActivity(requester, request.params.id, request.query),
+      );
+    },
+  );
+
+  registerRunActivityStreamRoute(registrar, {
+    resolveActivityStream: () => requireRuns().activityStream,
+    guards,
+    sseRegistry: options.sseRegistry,
+    querySchema: RunActivityQuery,
+  });
+
+  registrar.route('GET', RUN_PULL_ROUTE_PATH, { params: ByIdParams }, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    const readPull = requireRuns().pull;
+    if (!readPull) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return registrar.sendJson(reply, 200, RunPullResponse, await readPull(requester, request.params.id));
+  });
+
+  registrar.route(
+    'GET',
+    RUN_PULL_FILE_ROUTE_PATH,
+    { params: ByIdParams, querystring: RunPullFileQuery },
+    async (request, reply) => {
+      const { requester } = await guards.requireRead(request);
+      const readPullFile = requireRuns().pullFile;
+      if (!readPullFile) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return registrar.sendJson(
+        reply,
+        200,
+        RunPullFileResponse,
+        await readPullFile(requester, request.params.id, request.query),
+      );
+    },
+  );
+
+  registrar.route('GET', RUN_TAKEOVER_PREVIEW_ROUTE_PATH, { params: ByIdParams }, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    const readPreview = requireRuns().takeoverPreview;
+    if (!readPreview) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return registrar.sendJson(
+      reply,
+      200,
+      TakeoverPreviewResponse,
+      await readPreview(requester, request.params.id),
+    );
+  });
+
+  registrar.route('GET', RUN_DEFAULTS_ROUTE_PATH, {}, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    return registrar.sendJson(reply, 200, RunDefaultsBody, await requireRuns().defaults(requester));
+  });
+
+  registrar.route(
+    'POST',
+    CONNECTION_RUNS_ROUTE_PATH,
+    { params: ByIdParams, body: StartRunRequest },
+    async (request, reply) => {
+      const { requester } = await guards.requireWrite(request);
+      return sendRunAccepted(reply, await requireRuns().start(requester, request.params.id, request.body));
+    },
+  );
+
+  registrar.route(
+    'POST',
+    RUN_PLAN_DECISIONS_ROUTE_PATH,
+    { params: ByIdParams, body: PlanDecisionRequest },
+    async (request, reply) => {
+      const { requester } = await guards.requireWrite(request);
+      const runId = request.params.id;
+      return sendRunOperationAccepted(reply, runId, await requireRuns().decide(requester, runId, request.body));
+    },
+  );
+
+  registrar.route(
+    'POST',
+    RUN_ACTIONS_ROUTE_PATH,
+    { params: ByIdParams, body: RunActionRequest },
+    async (request, reply) => {
+      const { requester } = await guards.requireWrite(request);
+      const runId = request.params.id;
+      return sendRunOperationAccepted(reply, runId, await requireRuns().act(requester, runId, request.body));
+    },
+  );
+
+  registrar.route(
+    'POST',
+    RUN_STOP_ROUTE_PATH,
+    { params: ByIdParams, body: ConfirmedRequest },
+    async (request, reply) => {
+      const { requester } = await guards.requireWrite(request);
+      const runId = request.params.id;
+      return sendRunOperationAccepted(reply, runId, await requireRuns().stop(requester, runId));
+    },
+  );
+
+  registrar.route('POST', RUN_REFRESH_ROUTE_PATH, { params: ByIdParams }, async (request, reply) => {
+    const { requester } = await guards.requireWrite(request);
+    const refresh = requireRuns().refresh;
+    if (!refresh) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return registrar.sendJson(reply, 200, RunDetailResponse, await refresh(requester, request.params.id));
+  });
+
+  registrar.route(
+    'POST',
+    RUN_TAKEOVER_ROUTE_PATH,
+    { params: ByIdParams, body: TakeoverRunRequest },
+    async (request, reply) => {
+      const { requester } = await guards.requireWrite(request);
+      const takeover = requireRuns().takeover;
+      if (!takeover) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return registrar.sendJson(
+        reply,
+        200,
+        RunDetailResponse,
+        await takeover(requester, request.params.id, request.body),
+      );
+    },
+  );
+
+  registrar.route(
+    'POST',
+    RUN_MERGE_ROUTE_PATH,
+    { params: ByIdParams, body: MergeRunRequest },
+    async (request, reply) => {
+      const { requester } = await guards.requireWrite(request);
+      const merge = requireRuns().merge;
+      if (!merge) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const result = await merge(requester, request.params.id, request.body);
+      return registrar.sendJson(reply, result.statusCode, RunDetailResponse, result.detail);
+    },
+  );
+
+  registrar.route('PUT', RUN_DEFAULTS_ROUTE_PATH, { body: RunDefaultsBody }, async (request, reply) => {
+    const { requester } = await guards.requireWrite(request);
+    return registrar.sendJson(
+      reply,
+      200,
+      RunDefaultsBody,
+      await requireRuns().saveDefaults(requester, request.body),
+    );
+  });
+}

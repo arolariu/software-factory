@@ -1,0 +1,150 @@
+---
+status: proposed
+date: 2026-12-16
+supersedes: []
+superseded_by: []
+amends: ["0002", "0003", "0021"]
+amended_by: ["0036"]
+---
+
+# Organize shared, server and portal code as vertical slices around a thin acyclic core
+
+Software Factory organizes `src/shared/`, `src/server/` and `src/web/` as symmetric
+**vertical slices** around one thin, acyclic kernel per tier (`core/` on shared and
+server; `shell/` on web). Each business slice owns its wire schemas, validation constants,
+SQLite store queries, domain logic, Fastify routes and Svelte UI end-to-end. Cross-slice
+collaboration flows through narrow typed ports wired once in `src/server/core/composition/`
+and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
+
+## Context
+
+- Under the initial horizontal layout ([ADR 0002](0002-frontend-svelte-static-app-on-the-factory-origin.md),
+  [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md) and
+  [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)), one
+  feature change routinely spanned `src/shared/api/schemas.ts`, `src/server/http/*`,
+  `src/server/persistence/*` and scattered `src/web/` directories.
+- Several horizontal files grew into multi-thousand-line monoliths (`schemas.ts`,
+  `routes.ts`, `portal.ts`, `run-store.ts`, `IssuesPage.svelte`), raising
+  context cost and merge friction for both the owner and coding agents.
+- The single-process Fastify + SQLite + Svelte SPA deployment model in ADRs 0002, 0003
+  and 0004 remains right for a one-owner factory; only internal source organization,
+  module boundaries and file-size ceilings needed restructuring.
+
+## Decision
+
+### Tier layout and slice taxonomy
+
+1. `src/shared/` MUST contain only `core/` and `slices/`.
+2. `src/server/` MUST contain only `main.ts` (with its colocated `main*.test.ts`),
+   `core/` and `slices/`.
+3. `src/web/` MUST contain only `index.html`, `main.ts` (with `main.test.ts`),
+   `portal.css`, `shell/`, `slices/` and top-level design-token tests (`theme.test.ts`,
+   `type-floor.test.ts`).
+4. `src/shared/slices/` and `src/server/slices/` MUST partition domain capabilities into
+   aligned kebab-case slice directories (`settings`, `identity`, `repositories`,
+   `artifacts`, `issues`, `pull-requests`, `runs`, `tasks`, `insights`, `jobs`, `agents`,
+   `skills`, `plugins` and `mcp-servers`), plus server-only slices when no browser wire contract exists.
+5. `src/web/slices/` MUST align 1:1 with the server slices that own dedicated pages and
+   MAY define read-only portal view slices (`overview`, `workbench`, `information`). Global
+   session chrome and repository scope selection live in `src/web/shell/`.
+
+### Dependency direction and encapsulation
+
+6. `src/shared/core/**` MUST NOT import from `src/shared/slices/**`.
+7. `src/server/core/**` outside `src/server/core/composition/**` MUST NOT import from
+   `src/server/slices/**` or `src/shared/slices/**`. `src/server/core/composition/**` is
+   the sole server composition root permitted to wire slice modules and route registrars.
+8. `src/web/shell/**` outside `AppShell.{svelte,test.ts}` and `*.e2e.test.ts` MUST NOT
+   import from `src/web/slices/**` and MUST NOT import runtime values from
+   `src/shared/slices/**`; type-only wire DTO imports (`import type`) from
+   `src/shared/slices/**` are permitted for global shell chrome.
+9. `src/web/**` (excluding `*.e2e.test.ts`) MUST NOT import from `src/server/**`.
+10. `src/server/slices/<A>/**` (excluding colocated tests and standalone CLI, proof or
+    trial entrypoints) MUST NOT import from `src/server/slices/<B>/**` except `<B>/module.js`
+    or `<B>/types.js`. Cross-slice collaboration MUST pass through narrow `module.ts` or
+    `types.ts` ports wired by `src/server/core/composition/`.
+11. Each slice's `store/` MUST remain the sole writer of its owned tables in
+    `factory.sqlite`; central forward-only migrations remain registered in
+    `src/server/core/persistence/migrations.ts` ([ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)).
+    As a documented transactional exception, `src/server/slices/identity/store.ts` retains
+    the atomic OAuth/device-flow connection-and-grant upsert across `repositories`,
+    `repo_connections`, `connection_access` and `delegated_grants` alongside
+    `src/server/slices/repositories/`, while customization slices record metadata-only
+    audit rows into `management_audit` through `src/server/slices/settings/`.
+
+### File naming, size ceilings and enforcement
+
+12. Pass-through `index.ts` barrel files MUST NOT exist anywhere under `src/`; callers
+    MUST import concrete modules directly.
+13. Within each slice, files SHOULD use the canonical role names `constants.ts`,
+    `types.ts`, `schemas.ts`, `store.ts` (or `store/`), `routes.ts`, `module.ts`,
+    `api.ts`, `model.ts` and `<SliceName>Page.svelte` so agents locate responsibilities
+    predictably.
+14. Every non-test, non-SQL implementation file under `src/` (excluding the global design
+    token stylesheet `src/web/portal.css`) MUST NOT exceed `1,000` lines. Unit tests MUST
+    be colocated beside the modules they verify.
+15. `src/server/core/architecture-rules.ts` and `src/server/core/architecture-rules.test.ts`
+    MUST verify the top-level directory layout, dependency boundaries, barrel ban and
+    line-count ceiling on every `npm test` run.
+
+## Considered options
+
+- **Keep horizontal `http/`, `persistence/` and `shared/api/` layers and only split large files.**
+  Reduces line counts, but every feature still scatters across four distant directories
+  and invites cross-domain coupling inside shared route and store folders. Rejected.
+- **Separate npm workspace packages per slice.** Enforces boundaries via `package.json`,
+  but adds TypeScript project-reference churn, build orchestration overhead and duplicate
+  config for a single-process monolith. Rejected; an in-repo AST/import scanner enforces
+  the same boundaries in milliseconds.
+- **Vertical slices under `src/{shared,server,web}/slices/<slice>/` with a thin acyclic `core/` / `shell/`.**
+  Co-locates each capability's schemas, SQL, domain rules, HTTP routes and UI while
+  preserving one Node process, one SQLite database and one Vite bundle. Chosen.
+
+## Consequences
+
+- **Good:** Every feature has one predictable home across `shared`, `server` and `web`;
+  horizontal catch-all folders cannot reappear; implementation files stay bounded for
+  human review and agent context windows.
+- **Cost:** Cross-slice features require explicit port interfaces in `types.ts` /
+  `module.ts` wired through `src/server/core/composition/` rather than ad-hoc direct
+  store or route imports; `.containerignore` allowlist entries track `core/`, `shell/`
+  and `slices/`.
+- **Follow-ups:** Keep `src/server/core/architecture-rules.test.ts` and `.containerignore`
+  in sync whenever a new slice is introduced.
+
+## Amendments
+
+- 2026-12-18: Accepted [ADR 0036](0036-serve-a-static-sveltekit-portal-from-fastify.md)
+  adds SvelteKit route composition and web entry files to points 3 and 8,
+  retaining the existing shell and feature slices.
+- 2026-12-22: The `tasks` slice in point 4 and the `workbench` view slice in point 5
+  no longer exist. Their pages (`/active-sessions` and `/connections/...`) and endpoints have no
+  redirects. The queue helpers that the work pages share live in
+  [`src/web/shell/queue/`](../../src/web/shell/queue/) and follow point 8. The Copilot usage
+  reader is in [`src/server/core/copilot/`](../../src/server/core/copilot/). The development
+  trials are gone, so point 10 has no trial exception.
+- 2026-12-23: Each type has one definition and one home. This adds to points 13 and 15.
+
+  | Kind | Home |
+  |---|---|
+  | Request or response | The shared slice's `schemas.ts`, derived from its schema and named `…Dto` |
+  | Fixed set of values used in several files | One list with its derived type in the owning slice's `constants.ts`: the server or portal slice if only that side uses it, otherwise the shared slice, or `src/shared/core/constants.ts` if no slice owns it |
+  | Server or portal type used by several files | The slice's `types.ts`, or `src/server/core/` if several server slices share it |
+  | Database row | Private to the store that reads it |
+  | What a module needs from another | The `types.ts` of the module that needs it |
+  | Used by one file | That file, not exported |
+
+  [`type-rules.ts`](../../src/server/core/type-rules.ts) checks five rules on every `npm test` run:
+  no two files export a type with the same name (`duplicate-name`); no two exported types have the
+  same fields unless both come from schemas (`duplicate-shape`); another file uses every exported
+  type (`unused-export`); no type only renames an exported one (`renamed-type`); and server and
+  shared code treats `JSON.parse` results as `unknown` (`unchecked-json`). An exception needs a
+  reason. JSON reads older than the check are listed until they are fixed.
+  [Contributing](../../CONTRIBUTING.md#where-types-live) explains the details and limits.
+  Types that never cross a boundary need no runtime schema.
+
+## References
+
+- [Architecture rules](../../src/server/core/architecture-rules.ts) · [Enforcement tests](../../src/server/core/architecture-rules.test.ts) · [Type rules](../../src/server/core/type-rules.ts)
+- [Architecture overview](../architecture/README.md) · [Data model](../architecture/data-model.md) · [C3a server components](../architecture/diagrams/c3a-factory-server-components.md) · [X1 portal sitemap](../architecture/diagrams/x1-portal-sitemap.md)
+- Amended records: [ADR 0002](0002-frontend-svelte-static-app-on-the-factory-origin.md), [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md), [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)

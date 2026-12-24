@@ -2,8 +2,9 @@
 /dist/
 /src-tauri/vault-key/target/
 /src-tauri/supervisor/target/
-/src-byoc/target/
-/src-byoc/proofs/receipts/*.addr.json
+/src-tauri/target/
+/src-tauri/app/gen/
+/.factory-desktop-package.*/
 /test-results/
 /playwright-report/
 /coverage/
@@ -16,3 +17,7 @@
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+/.tsbuildinfo/
+/.svelte-check/
+/.svelte-kit/
+*.tsbuildinfo

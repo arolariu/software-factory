@@ -1,0 +1,30 @@
+[package]
+name = "factory-desktop-app"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "software-factory"
+path = "src/main.rs"
+
+[dependencies]
+bytes.workspace = true
+cookie.workspace = true
+factory-desktop-supervisor.workspace = true
+getrandom.workspace = true
+http.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rfd.workspace = true
+serde_json.workspace = true
+tauri.workspace = true
+tauri-plugin-opener.workspace = true
+tokio.workspace = true
+url.workspace = true
+zeroize.workspace = true
+
+[build-dependencies]
+tauri-build.workspace = true

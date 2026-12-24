@@ -1,0 +1,96 @@
+import { createHmac, randomUUID } from 'node:crypto';
+import type { Requester } from '../../../../shared/core/types.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import type { FactoryInstanceIdentity } from '../../settings/types.js';
+import type { ActivityIngestPort } from '../activity/types.js';
+import type { RunCapabilities } from '../capabilities.js';
+import type { RunEffects } from '../store/run-effects.js';
+import type { RequestKind, RunStore } from '../store/store.js';
+import type { RunRecord } from '../types.js';
+import { createDecisionsAndActionsCommands } from './decisions-and-actions.js';
+import {
+  createArtifactTakeoverPort,
+  createTakeoverCommands,
+  type RunTakeoverPort,
+} from './merge-and-takeover.js';
+import { createStartRunCommand } from './start.js';
+
+export {
+  createArtifactTakeoverPort,
+  type RunTakeoverPort,
+};
+
+/** Dependencies required to compose the `runs` command suite (`start`, `decide`, `act`, `stop`, `takeoverPreview`, `takeover`). */
+interface RunCommandsDeps {
+  store: RunStore;
+  effects: RunEffects;
+  capabilities: RunCapabilities;
+  access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
+  requestKey: Uint8Array;
+  activityIngest?: ActivityIngestPort;
+  onRejected?: (runId: string) => void;
+  instance?: { get(): FactoryInstanceIdentity };
+  takeover?: RunTakeoverPort;
+  localTakeover?: (owner: Requester, run: RunRecord) => RunTakeoverPort | undefined;
+  onRunChanged?: (
+    runId: string,
+    change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
+  ) => void;
+  newId?: () => string;
+  now?: () => number;
+}
+
+/**
+ * Composes all owner-intent run commands (`start`, `decide`, `act`, `stop`, `takeoverPreview`, `takeover`)
+ * with HMAC-signed idempotency receipts and mirrored-run write guards.
+ */
+export function createRunCommands(deps: RunCommandsDeps) {
+  const { store, requestKey, newId = randomUUID, now = Date.now } = deps;
+
+  const fingerprint = (kind: RequestKind, target: string, input: unknown): string =>
+    createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
+
+  function owned(requester: Requester, runId: string): RunRecord {
+    const run = store.run(runId);
+    if (!run || run.requesterId !== requester.id || deps.access(run.connectionId, requester) === 'denied') {
+      throw new ApiFailure('NOT_FOUND');
+    }
+    return run;
+  }
+
+  const start = createStartRunCommand({
+    store,
+    capabilities: deps.capabilities,
+    fingerprint,
+    instance: deps.instance,
+    onRunChanged: deps.onRunChanged,
+  });
+
+  const decisionsAndActions = createDecisionsAndActionsCommands({
+    store,
+    effects: deps.effects,
+    owned,
+    fingerprint,
+    activityIngest: deps.activityIngest,
+    onRejected: deps.onRejected,
+    onRunChanged: deps.onRunChanged,
+    newId,
+    now,
+  });
+
+  const takeoverCommands = createTakeoverCommands({
+    store,
+    owned,
+    fingerprint,
+    instance: deps.instance,
+    takeover: deps.takeover,
+    localTakeover: deps.localTakeover,
+    now,
+  });
+
+  return {
+    start,
+    ...decisionsAndActions,
+    ...takeoverCommands,
+  };
+}
