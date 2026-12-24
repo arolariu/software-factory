@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { routeOf } from './routes.js';
-import { canonicalUrl, repositoryLabel, requestedScope, resolveScope } from './scope.js';
+import { canonicalUrl, requestedScope, resolveScope } from './scope.js';
 
 const connection = (id: string, repoId: string): ConnectionItemDto => ({
   id, repoId, name: repoId, provider: 'github', host: 'github.com', repositoryUrl: `https://github.com/contoso/${repoId}`,
@@ -52,16 +52,4 @@ it.each([
   ['/settings', null],
 ] as const)('leaves the canonical URL %s alone', (path, repoId) => {
   expect(canonicalUrl(url(path), at(path), repoId)).toBeNull();
-});
-
-it.each([
-  ['https://github.com/contoso/catalog-api', 'catalog-api', 'contoso/catalog-api'],
-  ['https://ghe.contoso.example/platform/catalog-api', 'catalog-api', 'platform/catalog-api'],
-  ['https://dev.azure.com/org/project/_git/web', 'web', 'project/web'],
-  ['https://dev.azure.com/org/One%20Project/_git/Repo%20Name', 'Repo Name', 'One Project/Repo Name'],
-  ['https://example.com/catalog-api', 'catalog-api', 'catalog-api'],
-  ['https://dev.azure.com/org/proj%zz/_git/web', 'web', 'web'],
-  ['not a URL', 'catalog-api', 'catalog-api'],
-] as const)('labels %s', (repositoryUrl, name, label) => {
-  expect(repositoryLabel({ name, repositoryUrl })).toBe(label);
 });

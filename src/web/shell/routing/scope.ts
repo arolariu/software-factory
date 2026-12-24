@@ -34,15 +34,3 @@ export function canonicalUrl(url: URL, route: Route, repoId: string | null): URL
   else canonical.searchParams.set('repo', wanted);
   return canonical;
 }
-
-/** Formats a repository connection's concise `owner/repo` or `project/repo` label. */
-export function repositoryLabel({ name, repositoryUrl }: Pick<ConnectionItemDto, 'name' | 'repositoryUrl'>): string {
-  try {
-    const path = new URL(repositoryUrl).pathname.split('/').filter(Boolean).map(decodeURIComponent);
-    if (path.length === 2) return path.join('/');
-    if (path.length === 4 && path[2] === '_git') return `${path[1]}/${path[3]}`;
-  } catch {
-    // An address that doesn't parse or decode keeps the name.
-  }
-  return name;
-}

@@ -699,6 +699,8 @@ src/shared/core/**
 !src/shared/core/line-diff.test.ts
 !src/shared/core/line-diff.ts
 !src/shared/core/opaque-id.ts
+!src/shared/core/repository-label.test.ts
+!src/shared/core/repository-label.ts
 !src/shared/core/schemas.test.ts
 !src/shared/core/schemas.ts
 !src/shared/core/telemetry-schemas.test.ts

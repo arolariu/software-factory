@@ -1,6 +1,6 @@
 <script lang="ts">
+  import { repositoryLabel } from '../../../shared/core/repository-label.js';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
-  import { repositoryLabel } from '../routing/scope.js';
   import { icons } from '../ui/icons.js';
   import { overflowTooltip, pinPanel } from '../ui/tooltip.svelte.js';
   import type { RepoPulseCount } from '../shell-pulse.svelte.js';

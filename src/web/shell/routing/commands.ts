@@ -1,6 +1,6 @@
+import { repositoryLabel } from '../../../shared/core/repository-label.js';
 import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { railEntries, type RailId } from './routes.js';
-import { repositoryLabel } from './scope.js';
 import type { PulseRunItem } from '../shell-pulse.svelte.js';
 import { goTargets, singleKeyLabel } from '../ui/keys.js';
 import type { ShortcutMode } from '../ui/preferences.svelte.js';
