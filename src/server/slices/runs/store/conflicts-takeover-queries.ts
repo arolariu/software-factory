@@ -470,8 +470,8 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     if (nextState !== current.state) insertActivityRow(runId, 'state', stateLabel(nextState));
     insertActivityRow(runId, 'note', `Taken over by ${patch.ownerDeviceName} (epoch ${patch.ownershipEpoch})`);
 
-    // Last: the rows above change while the run is still mirrored. The published snapshot already contains them, so they
-    // must not mark it.
+    // Last: the rows above change while the run is still mirrored, so they don't mark it. The snapshot that the takeover
+    // just published contains these changes, except for the wording of the timeline: the next change publishes that.
     try {
       const updated = claimTakeoverRunStmt.run(
         patch.ownerDeviceId, patch.ownerDeviceName, patch.ownershipEpoch, patch.snapshotVersion,
