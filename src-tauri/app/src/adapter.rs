@@ -126,18 +126,17 @@ impl DesktopAdapter {
         let result = (|| -> io::Result<(DesktopSession, WindowBinding)> {
             create_data_directory(data_dir)?;
             let storage = Arc::new(DesktopStorage::open(data_dir)?);
+            let proxy = tauri::async_runtime::block_on(NativeProxy::start(
+                Some(Arc::clone(&storage)),
+                native,
+            ))?;
             let sidecar = factory_desktop_supervisor::Sidecar::start_with_exit_handler(
                 stage_dir,
                 data_dir,
                 github_client_id,
                 on_exit,
             )?;
-            let proxy = tauri::async_runtime::block_on(NativeProxy::start(
-                sidecar.port(),
-                sidecar.channel_token(),
-                Some(Arc::clone(&storage)),
-                native,
-            ))?;
+            proxy.attach(sidecar.port(), sidecar.channel_token());
             let origin = DesktopOrigin::loopback(proxy.port())?;
             let proof = proxy.proof_cookie();
             let launch_nonce = random_nonce()?;

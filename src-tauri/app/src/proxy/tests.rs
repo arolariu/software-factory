@@ -1,5 +1,9 @@
-use std::path::PathBuf;
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
+use serde_json::{Value, json};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     runtime::Handle,
@@ -7,6 +11,12 @@ use tokio::{
 };
 
 use super::*;
+
+/// The server's side of what the proxy has to do in the same way.
+const SERVER_CONSTANTS: &str = include_str!("../../../../src/server/core/http/constants.ts");
+/// What a web view accepts when it loads a page.
+const PAGE: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+const ANSWER: &str = "from the server";
 
 /// A request as the server received it.
 struct Seen {
@@ -32,7 +42,7 @@ async fn fake_server(answer: fn(&str) -> StatusCode) -> (u16, UnboundedReceiver<
                     let reply = Response::builder()
                         .status(answer(&path))
                         .header(SET_COOKIE, "session=new; Path=/; HttpOnly; Secure")
-                        .body(Full::<Bytes>::default())
+                        .body(Full::<Bytes>::from(ANSWER))
                         .unwrap();
                     let body = body.collect().await?.to_bytes();
                     let _ = report.send(Seen {
@@ -50,19 +60,27 @@ async fn fake_server(answer: fn(&str) -> StatusCode) -> (u16, UnboundedReceiver<
 }
 
 /// Answers for the owner without opening anything.
+#[derive(Default)]
 pub(crate) struct FakeNative {
     folder: Option<PathBuf>,
+    picks: AtomicUsize,
 }
 
 impl FakeNative {
     pub(crate) fn none() -> Arc<Self> {
-        Arc::new(Self { folder: None })
+        Arc::default()
     }
 
     fn choosing(folder: &str) -> Arc<Self> {
         Arc::new(Self {
             folder: Some(folder.into()),
+            ..Self::default()
         })
+    }
+
+    /// How often the folder picker opened.
+    fn picks(&self) -> usize {
+        self.picks.load(Ordering::Relaxed)
     }
 }
 
@@ -70,8 +88,17 @@ impl Native for FakeNative {
     fn pick_folder(&self) -> Option<PathBuf> {
         // The real picker blocks its thread. This panics on one that serves requests.
         Handle::current().block_on(async {});
+        self.picks.fetch_add(1, Ordering::Relaxed);
         self.folder.clone()
     }
+}
+
+/// A proxy without a server, on a port that no other test asks for. `NativeProxy::start` prefers
+/// the app's own port, so tests that run together would compete for it.
+async fn start_proxy(native: Arc<FakeNative>) -> NativeProxy {
+    NativeProxy::start_with_preferred_port(None, None, native)
+        .await
+        .unwrap()
 }
 
 #[test]
@@ -125,9 +152,7 @@ fn rewrites_only_the_exact_desktop_origin() {
 
 #[tokio::test]
 async fn browser_cannot_supply_a_native_folder_selection() {
-    let proxy = NativeProxy::start(1, Zeroizing::new("ab".repeat(32)), None, FakeNative::none())
-        .await
-        .unwrap();
+    let proxy = start_proxy(FakeNative::none()).await;
     let authority = proxy.origin().strip_prefix("http://").unwrap();
     let headers = format!(
         "Cookie: {PROOF_COOKIE}={}\r\nOrigin: http://{authority}\r\nx-factory-native-selection: 1\r\n",
@@ -145,9 +170,8 @@ async fn an_approved_pick_sends_the_chosen_folder_to_the_server() {
     })
     .await;
     let native = FakeNative::choosing("/work/repo");
-    let proxy = NativeProxy::start(port, Zeroizing::new("ab".repeat(32)), None, native)
-        .await
-        .unwrap();
+    let proxy = start_proxy(native).await;
+    proxy.attach(port, Zeroizing::new("ab".repeat(32)));
 
     assert!(
         post(&proxy, PICK_ROUTE, "{}")
@@ -170,9 +194,8 @@ async fn a_refused_or_cancelled_pick_sends_no_folder() {
         (approves, FakeNative::none(), "HTTP/1.1 204"),
     ] {
         let (port, mut seen) = fake_server(answer).await;
-        let proxy = NativeProxy::start(port, Zeroizing::new("ab".repeat(32)), None, native)
-            .await
-            .unwrap();
+        let proxy = start_proxy(native).await;
+        proxy.attach(port, Zeroizing::new("ab".repeat(32)));
 
         assert!(post(&proxy, PICK_ROUTE, "{}").await.starts_with(expected));
         assert_eq!(seen.recv().await.unwrap().path, PICK_ROUTE);
@@ -181,34 +204,79 @@ async fn a_refused_or_cancelled_pick_sends_no_folder() {
 }
 
 #[tokio::test]
-async fn binds_preferred_port_for_stable_origin_and_falls_back_when_occupied() {
-    let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-    let preferred_port = probe.local_addr().unwrap().port();
-    drop(probe);
+async fn without_a_server_the_folder_picker_stays_closed() {
+    let native = FakeNative::choosing("/work/repo");
+    let proxy = start_proxy(native.clone()).await;
 
-    let mut primary = NativeProxy::start_with_preferred_port(
-        1,
-        Zeroizing::new("ab".repeat(32)),
-        Some(preferred_port),
-        None,
-        FakeNative::none(),
-    )
-    .await
-    .unwrap();
+    let refused = post(&proxy, PICK_ROUTE, "{}").await;
+    assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+    assert_eq!(native.picks(), 0);
+}
+
+#[tokio::test]
+async fn a_request_stays_with_the_server_it_started_with() {
+    let (first, mut seen) = fake_server(|path| match path {
+        PICK_ROUTE => StatusCode::NO_CONTENT,
+        _ => StatusCode::OK,
+    })
+    .await;
+    let (second, mut seen_by_second) = fake_server(|_| StatusCode::OK).await;
+    let native = FakeNative::choosing("/work/repo");
+    let proxy = start_proxy(native.clone()).await;
+    proxy.attach(first, Zeroizing::new("ab".repeat(32)));
+
+    // The owner can take minutes to choose a folder, and the server can restart meanwhile.
+    let (answer, ()) = tokio::join!(post(&proxy, PICK_ROUTE, "{}"), async {
+        assert_eq!(seen.recv().await.unwrap().path, PICK_ROUTE);
+        assert_eq!(native.picks(), 0);
+        proxy.attach(second, Zeroizing::new("cd".repeat(32)));
+    });
+
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    let selected = seen.try_recv().unwrap();
+    assert_eq!(selected.path, "/api/connectors/local/selected");
+    assert_eq!(selected.headers[CHANNEL_HEADER], "ab".repeat(32));
+
+    get(&proxy, "/api/build").await;
+    let next = seen_by_second.try_recv().unwrap();
+    assert_eq!(next.path, "/api/build");
+    assert_eq!(next.headers[CHANNEL_HEADER], "cd".repeat(32));
+}
+
+#[tokio::test]
+async fn a_request_under_way_fails_with_its_server() {
+    let server = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+    let proxy = start_proxy(FakeNative::none()).await;
+    let port = server.local_addr().unwrap().port();
+    proxy.attach(port, Zeroizing::new("ab".repeat(32)));
+
+    let (answer, ()) = tokio::join!(get(&proxy, "/api/me"), async {
+        let (mut request, _) = server.accept().await.unwrap();
+        request.read_u8().await.unwrap();
+        proxy.detach();
+        // The server stops, and its connections with it.
+        drop((request, server));
+    });
+    assert!(answer.starts_with("HTTP/1.1 502"), "{answer}");
+}
+
+#[tokio::test]
+async fn binds_preferred_port_for_stable_origin_and_falls_back_when_occupied() {
+    let preferred_port = free_port();
+
+    let mut primary =
+        NativeProxy::start_with_preferred_port(Some(preferred_port), None, FakeNative::none())
+            .await
+            .unwrap();
     assert_eq!(
         primary.origin(),
         format!("http://127.0.0.1:{preferred_port}")
     );
 
-    let mut fallback = NativeProxy::start_with_preferred_port(
-        1,
-        Zeroizing::new("cd".repeat(32)),
-        Some(preferred_port),
-        None,
-        FakeNative::none(),
-    )
-    .await
-    .unwrap();
+    let mut fallback =
+        NativeProxy::start_with_preferred_port(Some(preferred_port), None, FakeNative::none())
+            .await
+            .unwrap();
     assert_ne!(fallback.origin(), primary.origin());
     assert!(fallback.origin().starts_with("http://127.0.0.1:"));
 
@@ -216,21 +284,21 @@ async fn binds_preferred_port_for_stable_origin_and_falls_back_when_occupied() {
     primary.stop().await;
 }
 
+/// A port that's still free when this test takes it. A test that asks for any port gets a higher
+/// one from the system.
+fn free_port() -> u16 {
+    // Test runs side by side start at different ports.
+    let first = 20_000 + (std::process::id() % 5_000) as u16;
+    (first..DEFAULT_PROXY_PORT)
+        .find(|port| std::net::TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .unwrap()
+}
+
 #[tokio::test]
 async fn persists_desktop_storage_through_proved_proxy_requests_across_ports() {
-    let unique = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_nanos();
-    let dir = std::env::temp_dir().join(format!(
-        "software-factory-proxy-storage-{}-{unique}",
-        std::process::id()
-    ));
-    std::fs::create_dir_all(&dir).unwrap();
+    let dir = temp_dir("across-ports");
     let storage = Arc::new(DesktopStorage::open(&dir).unwrap());
     let mut first = NativeProxy::start_with_preferred_port(
-        1,
-        Zeroizing::new("ab".repeat(32)),
         None,
         Some(Arc::clone(&storage)),
         FakeNative::none(),
@@ -256,8 +324,6 @@ async fn persists_desktop_storage_through_proved_proxy_requests_across_ports() {
     let reopened = Arc::new(DesktopStorage::open(&dir).unwrap());
     assert_eq!(reopened.snapshot_json().unwrap(), body);
     let mut second = NativeProxy::start_with_preferred_port(
-        1,
-        Zeroizing::new("cd".repeat(32)),
         None,
         Some(Arc::clone(&reopened)),
         FakeNative::none(),
@@ -271,6 +337,43 @@ async fn persists_desktop_storage_through_proved_proxy_requests_across_ports() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[tokio::test]
+async fn saves_desktop_storage_while_there_is_no_server() {
+    let dir = temp_dir("no-server");
+    let storage = Arc::new(DesktopStorage::open(&dir).unwrap());
+    let (port, mut seen) = fake_server(|_| StatusCode::OK).await;
+    let proxy = NativeProxy::start_with_preferred_port(
+        None,
+        Some(Arc::clone(&storage)),
+        FakeNative::none(),
+    )
+    .await
+    .unwrap();
+    proxy.attach(port, Zeroizing::new("ab".repeat(32)));
+    proxy.detach();
+
+    let authority = proxy.origin().strip_prefix("http://").unwrap();
+    let body = r#"{"factory.shortcuts":"off"}"#;
+    let saved = put_storage(authority, &proof(&proxy), body).await;
+    assert!(saved.starts_with("HTTP/1.1 204"), "{saved}");
+    assert_eq!(storage.snapshot_json().unwrap(), body);
+    assert!(seen.try_recv().is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn temp_dir(name: &str) -> PathBuf {
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "software-factory-proxy-storage-{name}-{}-{unique}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
 async fn put_storage(authority: &str, extra: &str, body: &str) -> String {
     send(authority, "PUT", STORAGE_ROUTE, extra, body).await
 }
@@ -278,14 +381,8 @@ async fn put_storage(authority: &str, extra: &str, body: &str) -> String {
 #[tokio::test]
 async fn requests_with_untrusted_proxy_origin_are_rejected() {
     let (upstream_port, _) = fake_server(|_| StatusCode::OK).await;
-    let mut proxy = NativeProxy::start(
-        upstream_port,
-        Zeroizing::new("ab".repeat(32)),
-        None,
-        FakeNative::none(),
-    )
-    .await
-    .unwrap();
+    let mut proxy = start_proxy(FakeNative::none()).await;
+    proxy.attach(upstream_port, Zeroizing::new("ab".repeat(32)));
     let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();
     let proof = format!("{PROOF_COOKIE}={}", proxy.proof.as_str());
 
@@ -310,14 +407,8 @@ async fn requests_with_untrusted_proxy_origin_are_rejected() {
 #[tokio::test]
 async fn rejects_unproved_requests_and_authoritatively_forwards_proven_requests() {
     let (upstream_port, mut seen) = fake_server(|_| StatusCode::OK).await;
-    let mut proxy = NativeProxy::start(
-        upstream_port,
-        Zeroizing::new("ab".repeat(32)),
-        None,
-        FakeNative::none(),
-    )
-    .await
-    .unwrap();
+    let mut proxy = start_proxy(FakeNative::none()).await;
+    proxy.attach(upstream_port, Zeroizing::new("ab".repeat(32)));
     let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();
 
     let denied = request(
@@ -337,6 +428,7 @@ async fn rejects_unproved_requests_and_authoritatively_forwards_proven_requests(
     .await;
     assert!(allowed.starts_with("HTTP/1.1 200"));
     assert!(allowed.contains("set-cookie: session=new; Path=/; HttpOnly\r\n"));
+    assert!(allowed.ends_with(&format!("\r\n\r\n{ANSWER}")));
 
     let Seen { headers, .. } = seen.recv().await.unwrap();
     assert_eq!(headers[ORIGIN], DESKTOP_ORIGIN);
@@ -348,26 +440,203 @@ async fn rejects_unproved_requests_and_authoritatively_forwards_proven_requests(
     assert_eq!(headers[COOKIE], "session=opaque");
     assert!(seen.try_recv().is_err());
 
+    // The listener belongs to this task, so the port closes when the task ends. Connecting to it
+    // proves nothing, because another test can have been given the port by then.
+    let listening = proxy.task.as_ref().unwrap().abort_handle();
     proxy.stop().await;
-    assert!(TcpStream::connect(&authority).await.is_err());
+    assert!(listening.is_finished());
+}
+
+#[tokio::test]
+async fn keeps_its_address_while_servers_come_and_go() {
+    let (first, _) = fake_server(|_| StatusCode::OK).await;
+    let (second, mut seen) = fake_server(|_| StatusCode::OK).await;
+    let proxy = NativeProxy::start_with_preferred_port(None, None, FakeNative::none())
+        .await
+        .unwrap();
+    let origin = proxy.origin().to_string();
+
+    assert!(get(&proxy, "/api/build").await.starts_with("HTTP/1.1 503"));
+    proxy.attach(first, Zeroizing::new("ab".repeat(32)));
+    assert!(get(&proxy, "/api/build").await.starts_with("HTTP/1.1 200"));
+    proxy.detach();
+    assert!(get(&proxy, "/api/build").await.starts_with("HTTP/1.1 503"));
+    proxy.attach(second, Zeroizing::new("cd".repeat(32)));
+    assert!(get(&proxy, "/api/build").await.starts_with("HTTP/1.1 200"));
+
+    assert_eq!(
+        seen.recv().await.unwrap().headers[CHANNEL_HEADER],
+        "cd".repeat(32).as_str()
+    );
+    assert_eq!(proxy.origin(), origin);
+}
+
+#[tokio::test]
+async fn a_page_loaded_without_a_server_tries_again_until_there_is_one() {
+    let proxy = start_proxy(FakeNative::none()).await;
+    let page = load(&proxy, "/runs/3f?tab=plan").await;
+    assert!(page.starts_with("HTTP/1.1 503"), "{page}");
+    assert!(page.contains("content-type: text/html; charset=utf-8\r\n"));
+    assert!(page.contains("cache-control: no-store\r\n"));
+    assert!(page.contains("Software Factory is starting again."));
+    // A refresh without an address does nothing in Chromium if the page's own has a fragment.
+    let again = format!("refresh: 1; url={}/runs/3f?tab=plan\r\n", proxy.origin());
+    assert!(page.contains(&again), "{page}");
+
+    let (port, _) = fake_server(|_| StatusCode::OK).await;
+    proxy.attach(port, Zeroizing::new("ab".repeat(32)));
+    let portal = load(&proxy, "/runs/3f?tab=plan").await;
+    assert!(portal.starts_with("HTTP/1.1 200"), "{portal}");
+    assert!(portal.ends_with(ANSWER));
+}
+
+#[tokio::test]
+async fn without_a_server_other_requests_get_an_error_like_the_servers_own() {
+    let proxy = start_proxy(FakeNative::none()).await;
+    let answer = get(&proxy, "/api/me").await;
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 503"), "{head}");
+    assert!(head.contains("content-type: application/problem+json; charset=utf-8"));
+    assert!(head.contains("cache-control: no-store"));
+    assert!(!head.contains("refresh"));
+
+    let problem: Value = serde_json::from_str(body).unwrap();
+    assert_eq!(
+        problem,
+        json!({
+            "type": "about:blank",
+            "title": "Temporarily unavailable",
+            "status": 503,
+            "code": "TEMPORARILY_UNAVAILABLE",
+            "requestId": "desktop",
+        })
+    );
+    assert!(SERVER_CONSTANTS.contains("TEMPORARILY_UNAVAILABLE: [503, 'Temporarily unavailable']"));
+}
+
+#[tokio::test]
+async fn checks_the_window_before_it_says_that_there_is_no_server() {
+    let proxy = start_proxy(FakeNative::none()).await;
+    let authority = proxy.origin().strip_prefix("http://").unwrap();
+    let proved = proof(&proxy);
+    let other_origin = proved.replace(proxy.origin(), "https://attacker.example");
+    for (host, headers) in [
+        (authority, ""),
+        (authority, &other_origin),
+        ("attacker.example", &proved),
+    ] {
+        for accept in [PAGE, "*/*"] {
+            let refused = exchange(
+                authority,
+                &format!(
+                    "GET /overview HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nAccept: {accept}\r\n{headers}\r\n"
+                ),
+            )
+            .await;
+            assert!(
+                refused.starts_with("HTTP/1.1 404"),
+                "{host} {headers}{refused}"
+            );
+        }
+    }
+}
+
+#[test]
+fn tells_a_page_load_from_other_requests_as_the_server_does() {
+    // The cases of `navigation.test.ts`, beside the function that this follows.
+    let html = "text/html";
+    for (method, path, accept, mode, is_page) in [
+        ("GET", "/", PAGE, "navigate", true),
+        (
+            "GET",
+            "/overview?tab=1",
+            "text/plain, text/html;q=0.9",
+            "navigate",
+            true,
+        ),
+        ("HEAD", "/runs/run.1", html, "", true),
+        ("GET", "/issues/brainstorming/board.1", html, "", true),
+        (
+            "GET",
+            "/issues/brainstorming/board.1/missing.js",
+            html,
+            "",
+            false,
+        ),
+        ("POST", "/overview", html, "", false),
+        ("GET", "/overview", html, "cors", false),
+        ("GET", "/overview", "application/json", "", false),
+        ("GET", "/overview", "text/html; q=0", "", false),
+        ("GET", "/overview", "", "", false),
+        ("GET", "/api/me", html, "", false),
+        ("GET", "/API/me", html, "", false),
+        ("GET", "/auth/github/callback", html, "", false),
+        ("GET", "/healthz", html, "", false),
+        ("GET", "/assets/index.js", html, "", false),
+        ("GET", "/robots.txt", html, "", false),
+    ] {
+        let mut request = Request::builder().method(method).uri(path);
+        for (name, value) in [("accept", accept), ("sec-fetch-mode", mode)] {
+            if !value.is_empty() {
+                request = request.header(name, value);
+            }
+        }
+        let request = request.body(()).unwrap();
+        assert_eq!(
+            is_page_navigation(&request),
+            is_page,
+            "{method} {path} {accept} {mode}"
+        );
+    }
+
+    let reserved = RESERVED_SEGMENTS.map(|segment| format!("'{segment}'"));
+    assert!(SERVER_CONSTANTS.contains(&format!(
+        "PORTAL_RESERVED_SEGMENTS = [{}]",
+        reserved.join(", ")
+    )));
+}
+
+/// Loads a page as the window does, with its proof.
+async fn load(proxy: &NativeProxy, path: &str) -> String {
+    let authority = proxy.origin().strip_prefix("http://").unwrap();
+    let headers = format!(
+        "{}Accept: {PAGE}\r\nSec-Fetch-Mode: navigate\r\n",
+        proof(proxy)
+    );
+    send(authority, "GET", path, &headers, "").await
+}
+
+/// Reads as the portal's page does, with the window's proof.
+async fn get(proxy: &NativeProxy, path: &str) -> String {
+    let authority = proxy.origin().strip_prefix("http://").unwrap();
+    send(authority, "GET", path, &proof(proxy), "").await
 }
 
 /// Posts JSON as the portal's page does, with the window's proof.
 async fn post(proxy: &NativeProxy, path: &str, body: &str) -> String {
     let authority = proxy.origin().strip_prefix("http://").unwrap();
-    let proof = format!(
-        "Cookie: {PROOF_COOKIE}={}\r\nOrigin: http://{authority}\r\n",
-        proxy.proof.as_str()
-    );
-    send(authority, "POST", path, &proof, body).await
+    send(authority, "POST", path, &proof(proxy), body).await
+}
+
+/// The headers that show a request comes from the window's own page.
+fn proof(proxy: &NativeProxy) -> String {
+    format!(
+        "Cookie: {PROOF_COOKIE}={}\r\nOrigin: {}\r\n",
+        proxy.proof.as_str(),
+        proxy.origin()
+    )
 }
 
 async fn send(authority: &str, method: &str, path: &str, extra: &str, body: &str) -> String {
-    let mut stream = TcpStream::connect(authority).await.unwrap();
     let payload = format!(
         "{method} {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}",
         body.len()
     );
+    exchange(authority, &payload).await
+}
+
+async fn exchange(authority: &str, payload: &str) -> String {
+    let mut stream = TcpStream::connect(authority).await.unwrap();
     stream.write_all(payload.as_bytes()).await.unwrap();
     let mut bytes = Vec::new();
     stream.read_to_end(&mut bytes).await.unwrap();

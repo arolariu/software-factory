@@ -5,7 +5,10 @@ use std::{
 use bytes::Bytes;
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri,
-    header::{CONNECTION, COOKIE, HOST, LOCATION, ORIGIN, REFERER, SET_COOKIE},
+    header::{
+        ACCEPT, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, COOKIE, HOST, LOCATION, ORIGIN, REFERER,
+        REFRESH, SET_COOKIE,
+    },
 };
 use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
@@ -45,18 +48,39 @@ const HOP_HEADERS: [HeaderName; 9] = [
     HeaderName::from_static("transfer-encoding"),
     HeaderName::from_static("upgrade"),
 ];
+/// Paths that start with one of these don't lead to pages. The server has the same list.
+const RESERVED_SEGMENTS: [&str; 4] = ["api", "auth", "healthz", "assets"];
+/// What the window gets when it loads a page while there's no server.
+const STARTING_AGAIN: &str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<title>Software Factory</title>
+<style>body { display: grid; place-content: center; min-height: 90vh; font: 1rem system-ui }</style>
+<p>Software Factory is starting again.</p>
+</html>
+"#;
+/// What every other request gets then. The server's own errors look like this, so the portal can
+/// read it.
+const UNAVAILABLE: &str = r#"{"type":"about:blank","title":"Temporarily unavailable","status":503,"code":"TEMPORARILY_UNAVAILABLE","requestId":"desktop"}"#;
 
 type BoxError = Box<dyn StdError + Send + Sync>;
 type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
 type ProxyClient = Client<HttpConnector, Incoming>;
 
+/// Where requests go. Each server has its own port and token, so the two are only ever replaced
+/// together.
+struct Server {
+    authority: String,
+    channel: Zeroizing<String>,
+}
+
 #[derive(Clone)]
 struct ProxyState {
     proxy_authority: String,
     proxy_origin: String,
-    upstream_authority: String,
     proof: Arc<Zeroizing<String>>,
-    channel: Arc<Zeroizing<String>>,
+    server: watch::Receiver<Option<Arc<Server>>>,
     storage: Option<Arc<DesktopStorage>>,
     native: Arc<dyn Native>,
     client: ProxyClient,
@@ -67,30 +91,22 @@ pub struct NativeProxy {
     #[cfg(test)]
     origin: String,
     proof: Arc<Zeroizing<String>>,
+    server: watch::Sender<Option<Arc<Server>>>,
     shutdown: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
 }
 
 impl NativeProxy {
+    /// Starts without a server. The page's address contains this port, so the proxy has to outlive
+    /// every server it's attached to.
     pub async fn start(
-        upstream_port: u16,
-        channel: Zeroizing<String>,
         storage: Option<Arc<DesktopStorage>>,
         native: Arc<dyn Native>,
     ) -> io::Result<Self> {
-        Self::start_with_preferred_port(
-            upstream_port,
-            channel,
-            Some(DEFAULT_PROXY_PORT),
-            storage,
-            native,
-        )
-        .await
+        Self::start_with_preferred_port(Some(DEFAULT_PROXY_PORT), storage, native).await
     }
 
     pub async fn start_with_preferred_port(
-        upstream_port: u16,
-        channel: Zeroizing<String>,
         preferred_port: Option<u16>,
         storage: Option<Arc<DesktopStorage>>,
         native: Arc<dyn Native>,
@@ -100,16 +116,15 @@ impl NativeProxy {
         let address = listener.local_addr()?;
         let proxy_authority = address.to_string();
         let proxy_origin = format!("http://{address}");
-        let upstream_authority = format!("127.0.0.1:{upstream_port}");
         let mut connector = HttpConnector::new();
         connector.set_nodelay(true);
         let client = Client::builder(TokioExecutor::new()).build(connector);
+        let (server, attached) = watch::channel(None);
         let state = ProxyState {
             proxy_authority,
             proxy_origin: proxy_origin.clone(),
-            upstream_authority,
             proof: Arc::clone(&proof),
-            channel: Arc::new(channel),
+            server: attached,
             storage,
             native,
             client,
@@ -121,9 +136,28 @@ impl NativeProxy {
             #[cfg(test)]
             origin: proxy_origin,
             proof,
+            server,
             shutdown,
             task: Some(task),
         })
+    }
+
+    /// Sends requests to this server from now on.
+    pub fn attach(&self, upstream_port: u16, channel: Zeroizing<String>) {
+        self.server.send_replace(Some(Arc::new(Server {
+            authority: format!("127.0.0.1:{upstream_port}"),
+            channel,
+        })));
+    }
+
+    /// Answers without a server until the next [`attach`](Self::attach). Requests that are under
+    /// way end with the server's connections.
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "nothing restarts the server yet")
+    )]
+    pub fn detach(&self) {
+        self.server.send_replace(None);
     }
 
     pub fn port(&self) -> u16 {
@@ -228,15 +262,19 @@ fn spawn_connection(stream: TcpStream, state: ProxyState, mut shutdown: watch::R
 }
 
 async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Response<ProxyBody> {
-    let Some(prepared) = prepare_request(request, &state) else {
-        return response(
-            StatusCode::NOT_FOUND,
-            Full::new(Bytes::new()).boxed_unsync(),
-        );
+    let Some(request) = check_request(request, &state) else {
+        return empty(StatusCode::NOT_FOUND);
     };
-    if prepared.uri().path() == STORAGE_ROUTE {
-        return handle_storage_request(prepared, state.storage.as_deref()).await;
+    if request.uri().path() == STORAGE_ROUTE {
+        return handle_storage_request(request, state.storage.as_deref()).await;
     }
+    // Taken once: while this request waits, another server can take over.
+    let Some(server) = state.server.borrow().clone() else {
+        return without_server(&request, &state.proxy_origin);
+    };
+    let Some(prepared) = prepare_request(request, &server) else {
+        return empty(StatusCode::NOT_FOUND);
+    };
     let pick = (prepared.method() == Method::POST && prepared.uri().path() == PICK_ROUTE)
         .then(|| prepared.headers().clone());
     let upstream = match state.client.request(prepared).await {
@@ -251,15 +289,80 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
     if let Some(headers) = pick
         && upstream.status() == StatusCode::NO_CONTENT
     {
-        return pick_repository(headers, &state).await;
+        return pick_repository(headers, &server, &state).await;
     }
     prepare_response(upstream, &state.proxy_authority)
 }
 
+/// The answer while there's no server to ask.
+fn without_server(request: &Request<Incoming>, proxy_origin: &str) -> Response<ProxyBody> {
+    let is_page = is_page_navigation(request);
+    let (content_type, body) = if is_page {
+        ("text/html; charset=utf-8", STARTING_AGAIN)
+    } else {
+        ("application/problem+json; charset=utf-8", UNAVAILABLE)
+    };
+    let mut answer = response(
+        StatusCode::SERVICE_UNAVAILABLE,
+        Full::new(Bytes::from_static(body.as_bytes())).boxed_unsync(),
+    );
+    let headers = answer.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    // The window has no button to try again, so the page loads itself again every second. Without
+    // an address here, Chromium would only scroll if the page's own has a fragment. That part gets
+    // lost, because the proxy never sees it.
+    let again = format!("1; url={proxy_origin}{}", request.uri());
+    if is_page && let Ok(again) = HeaderValue::from_str(&again) {
+        headers.insert(REFRESH, again);
+    }
+    answer
+}
+
+/// Whether the window is loading a page. The server decides it the same way, in `isPageNavigation`
+/// (`src/server/core/http/navigation.ts`), but on the decoded path. For the portal's addresses
+/// that makes no difference.
+fn is_page_navigation<B>(request: &Request<B>) -> bool {
+    let headers = request.headers();
+    let mode = header(headers, HeaderName::from_static("sec-fetch-mode"));
+    if !matches!(request.method(), &Method::GET | &Method::HEAD)
+        || mode.is_some_and(|mode| mode != "navigate")
+        || !header(headers, ACCEPT).is_some_and(accepts_html)
+    {
+        return false;
+    }
+    let path = request.uri().path();
+    let segments: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match segments[..] {
+        // These end in an ID, which can have a dot. Anywhere else, a dot means a file.
+        ["runs", _] | ["issues", "brainstorming", _] => true,
+        [first, ..] if RESERVED_SEGMENTS.contains(&first.to_ascii_lowercase().as_str()) => false,
+        _ => !path.contains('.'),
+    }
+}
+
+fn accepts_html(accept: &str) -> bool {
+    accept.split(',').any(|entry| {
+        let mut parts = entry.split(';').map(str::trim);
+        let is_html = parts
+            .next()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("text/html"));
+        let quality = parts
+            .filter_map(|part| part.split_once('='))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("q"));
+        is_html
+            && quality
+                .is_none_or(|(_, value)| value.trim().parse::<f32>().is_ok_and(|value| value > 0.0))
+    })
+}
+
 // The sidecar authenticates the owner and CSRF token before a native dialog
 // opens. Only this proxy can turn the result into a host selection.
-async fn pick_repository(headers: HeaderMap, state: &ProxyState) -> Response<ProxyBody> {
-    let empty = |status| response(status, Full::new(Bytes::new()).boxed_unsync());
+async fn pick_repository(
+    headers: HeaderMap,
+    server: &Server,
+    state: &ProxyState,
+) -> Response<ProxyBody> {
     let native = Arc::clone(&state.native);
     let picked = tokio::task::spawn_blocking(move || native.pick_folder()).await;
     let directory = match picked {
@@ -272,7 +375,7 @@ async fn pick_repository(headers: HeaderMap, state: &ProxyState) -> Response<Pro
     };
     let mut request = Request::post(format!(
         "http://{}/api/connectors/local/selected",
-        state.upstream_authority
+        server.authority
     ))
     .header(NATIVE_SELECTION, "1")
     .header("content-type", "application/json");
@@ -332,10 +435,8 @@ async fn handle_storage_request(
     response(status, Full::new(Bytes::new()).boxed_unsync())
 }
 
-fn prepare_request(
-    mut request: Request<Incoming>,
-    state: &ProxyState,
-) -> Option<Request<Incoming>> {
+/// Accepts a request only if it comes from the window's own page, and takes the proof out of it.
+fn check_request(mut request: Request<Incoming>, state: &ProxyState) -> Option<Request<Incoming>> {
     if matches!(request.method(), &Method::CONNECT | &Method::TRACE)
         || request.headers().contains_key(NATIVE_SELECTION)
     {
@@ -361,6 +462,11 @@ fn prepare_request(
             .headers_mut()
             .insert(COOKIE, HeaderValue::from_str(&cookie).ok()?);
     }
+    Some(request)
+}
+
+/// Addresses the request to this server, and adds what the server asks of the desktop app.
+fn prepare_request(mut request: Request<Incoming>, server: &Server) -> Option<Request<Incoming>> {
     let path = request
         .uri()
         .path_and_query()
@@ -368,19 +474,19 @@ fn prepare_request(
         .unwrap_or("/");
     *request.uri_mut() = Uri::builder()
         .scheme("http")
-        .authority(state.upstream_authority.as_str())
+        .authority(server.authority.as_str())
         .path_and_query(path)
         .build()
         .ok()?;
     request
         .headers_mut()
-        .insert(HOST, HeaderValue::from_str(&state.upstream_authority).ok()?);
+        .insert(HOST, HeaderValue::from_str(&server.authority).ok()?);
     request
         .headers_mut()
         .insert(ORIGIN, HeaderValue::from_static(DESKTOP_ORIGIN));
     request.headers_mut().insert(
         HeaderName::from_static(CHANNEL_HEADER),
-        HeaderValue::from_str(state.channel.as_str()).ok()?,
+        HeaderValue::from_str(server.channel.as_str()).ok()?,
     );
     request.headers_mut().remove(REFERER);
     Some(request)
@@ -423,6 +529,10 @@ fn response(status: StatusCode, body: UnsyncBoxBody<Bytes, Infallible>) -> Respo
         .status(status)
         .body(body.map_err(|never| match never {}).boxed_unsync())
         .expect("static proxy response")
+}
+
+fn empty(status: StatusCode) -> Response<ProxyBody> {
+    response(status, Full::new(Bytes::new()).boxed_unsync())
 }
 
 fn box_body(body: Incoming) -> ProxyBody {
