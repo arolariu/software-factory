@@ -17,8 +17,8 @@ below. Use [local setup](README.md#quick-start) for a checkout and
 
 ## Runs and jobs
 
-**Start run is missing.** Expand an open GitHub.com issue and check for an
-existing run. If there is none, check **Team runs** in
+**Start run is missing.** Expand an open issue in a GitHub.com or Classic Git
+repository and check for an existing run. If there is none, check **Team runs** in
 **Settings → Managed Runtimes → GitHub**. Choose
 **Factory-managed only** or **All runtimes**, select **Save team runs** and
 sync the issues.

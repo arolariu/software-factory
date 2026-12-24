@@ -37,6 +37,14 @@ body:
       options:
         - GitHub-managed
         - Factory-managed
+  - type: dropdown
+    id: repository
+    attributes:
+      label: Affected repositories, if relevant
+      multiple: true
+      options:
+        - GitHub.com
+        - Classic Git
   - type: textarea
     id: steps
     attributes:

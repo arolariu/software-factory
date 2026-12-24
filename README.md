@@ -1,59 +1,63 @@
 # <img src="src-tauri/app/icons/icon.svg" width="40" height="40" alt=""> Software Factory
 
-**Turn an issue into a reviewed pull request with GitHub Copilot.** Software
-Factory is a self-hosted portal for one owner. You choose where Copilot works,
-approve the plan before implementation and decide whether to merge. Each run
-keeps its plan, changes and reviews together on one branch and one pull request
-in the repository.
+**Turn a GitHub issue into a pull request you have reviewed.** Copilot does the work.
+You approve the plan before any code is written, and you decide whether to merge.
+
+Software Factory is a portal you host yourself, for one owner. Each run keeps its plan,
+changes and reviews together on one branch and one pull request.
 
 [Quick start](#quick-start) · [Deploy](docs/operations.md) · [Documentation](docs/README.md) ·
 [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md)
 
-## From issue to pull request
+![A run waiting for approval. The plan's summary has buttons to approve it, request changes or reject it. Below it are the scope, latest activity and measured usage.](docs/images/plan-approval.png)
 
-1. **Choose the work.** Triage issues and pull requests across connected
-   repositories. Start from an open issue, write one yourself, ask Copilot for
-   a quick draft informed by repository documentation, or use
-   [Brainstorm with AI](docs/operations.md#brainstorm-a-work-item) to steer
-   2–20 peers toward agreement on the idea, with up to three working at a time.
-   Reopen sessions under **Issues > Brainstorming** and review the wording
-   yourself. Publishing an issue and starting a run are separate actions.
-2. **Choose a runtime and review the plan.** **Configure run** shows available
-   options and models. **Start run** asks Copilot to plan, not implement.
-   Inspect the proposed pieces, dependencies and acceptance checks on the draft
-   pull request. Approve that revision, request changes or reject it.
-3. **Follow the run.** **Overview** collects decisions across repositories.
-   Open a run to inspect its plan, pieces, checks, sessions and activity.
-   **Files** shows read-only evidence at the PR head. In **Insights**, select a
-   flow or time interval to compare its contribution with measured cost.
-4. **Decide whether to merge.** Review the final head and merge on GitHub, use
-   Git locally or explicitly confirm the reviewed head in the portal. A
-   completed review never triggers an automatic merge.
+## How a run works
 
-GitHub.com issues support both modes below. [Classic Git](docs/operations.md#classic-git)
-connects a trusted repository on the factory host without a Git server or
-repository grant. It uses **factory-managed only**, with a private clone per
-run. Issues, local pull requests and run history live on a separate branch in
-that repository.
+1. **Choose an issue.** See the issues of all your repositories in one queue. Write a new one,
+   let Copilot draft it, or [brainstorm a vague idea](docs/operations.md#brainstorm-a-work-item)
+   with 2–20 agents first. Creating an issue does not start a run unless you ask for both.
+2. **Approve the plan.** Copilot splits the work into small pieces with checks and puts the plan on
+   a draft pull request. Approve it, ask for changes or reject it.
+3. **Follow the work.** Copilot implements and reviews one piece at a time. **Overview** shows which
+   runs need you. Open a run for its checks, files, activity and measured cost.
+4. **Decide.** Review the final commit and merge it on GitHub or in the portal. Software Factory
+   never merges on its own.
 
-| Run mode | Where the work happens | Choose it when |
+![Overview. The next decision is on the left; other requests and runs in progress are on the right. Below are stage totals, pull request outcomes, weekly usage and the model mix.](docs/images/overview.png)
+
+## Where Copilot works
+
+You choose a runtime for each run, and it stays the same until the run ends.
+
+| | GitHub-managed | Factory-managed |
 |---|---|---|
-| **GitHub-managed** | GitHub's Copilot cloud agent | The repository must allow Copilot assignment. GitHub controls the agent environment. |
-| **Factory-managed** | Local SDK sessions on the factory host | File and shell tools run as the factory user. **Not a sandbox**: use trusted repositories only. |
+| **Runs on** | GitHub's Copilot cloud agent | The computer that hosts your factory |
+| **Works with** | GitHub.com repositories where Copilot can be assigned | GitHub.com and [Classic Git](docs/operations.md#classic-git) repositories |
+| **You choose the model for** | Planning | Planning, implementation, review and conflicts |
+| **Keep in mind** | GitHub controls the environment | Agents run shell commands as the factory's user, **without a sandbox**. Use repositories you trust |
 
-The runtime stays fixed for the run. [Compare requirements and limits](docs/architecture/runtime-capability-matrix.md)
-before granting access. Running the agent locally still sends model requests
-to Copilot. Keep the factory running to advance work; the browser can close.
-For recurring work, [Jobs](docs/architecture/README.md#schedule-a-job) can save
-reports, stage issues for publication or open a tracking issue and assign Copilot
-to prepare a draft pull request.
+Both need Copilot access, because local runs also send model requests to Copilot. Keep the factory
+running so that work can advance; you can close the browser.
+[Compare requirements and limits](docs/architecture/runtime-capability-matrix.md).
+
+## More than single issues
+
+- **[Classic Git](docs/operations.md#classic-git)** works on a repository on the factory's own disk, with
+  no Git server. Issues, local pull requests and history live on a separate branch of that repository.
+- **[Jobs](docs/architecture/README.md#schedule-a-job)** run Copilot on a schedule to write reports,
+  prepare issues or open draft pull requests.
+- **[Insights](docs/operations.md#read-costs)** shows what each stage, model and run cost.
+- **[Takeover](docs/architecture/diagrams/s14-run-takeover.md)** moves a run to another computer of yours.
+- **[Libraries](docs/operations.md#customizations)** keep versioned agents, skills, plugins and MCP
+  servers. Runs do not load them.
 
 ## Quick start
 
-For **local development**, use Bash (Git Bash on Windows) and the
-[pinned toolchain](package.json): Node.js **24.22.3** and npm **12.2.3**.
-Factory-managed runs need Git **2.38+**. For a [Linux container](docs/operations.md#linux-container)
-or the [desktop app](docs/operations.md#desktop), use the deployment instructions instead.
+There are no releases yet, so build from source. These steps start a **local** factory. To host one, use
+the [Linux container](docs/operations.md#linux-container) or the [desktop app](docs/operations.md#desktop).
+
+You need Bash (Git Bash on Windows) and the exact Node.js and npm versions in
+[package.json](package.json). Factory-managed runs also need Git 2.38 or later.
 
 ```bash
 git clone https://github.com/arolariu/software-factory.git
@@ -63,48 +67,38 @@ npm run build
 npm start
 ```
 
-The server listens on `127.0.0.1:3000` and creates `data/` in the checkout.
-Keep that directory private. For first setup, leave the server running and
-open a **second interactive terminal** in the same checkout:
+The server listens on `127.0.0.1:3000` and keeps its data in `data/`. That folder is private. Leave the
+server running, and get a setup code in a **second terminal** in the same folder:
 
 ```bash
 node dist/server/main.js setup-code
 ```
 
-Open [the setup page](http://127.0.0.1:3000/setup). Enter the single-use code
-within ten minutes and choose **Pair this browser**. Select **Sign in with GitHub**,
-approve the separate device code on GitHub, then return and select **Check approval**.
-The account that claims the instance is its only owner.
+1. Open [the setup page](http://127.0.0.1:3000/setup). Enter the code within ten minutes and choose
+   **Pair this browser**.
+2. Choose **Sign in with GitHub** and approve the separate code that GitHub asks for.
+3. Return to the portal and choose **Check approval**. This account is now the factory's only owner.
+
+### Connect a repository
 
 > [!IMPORTANT]
-> Connecting a writable repository can create a
-> `software-factory-artifacts-<owner-alias>` branch. Its [contents and history](docs/architecture/data-model.md#artifact-branch)
-> are visible to repository readers, including the public on public repositories.
-> This can include run instructions, feedback, job outputs and screenshots
-> uploaded **before** you publish an issue.
+> Connecting a repository you can write to creates a branch named
+> `software-factory-artifacts-<owner-alias>`. Everyone who can read the repository can read
+> [what it holds](docs/architecture/data-model.md#artifact-branch), such as run instructions, feedback,
+> job output and screenshots you upload **before** you publish an issue.
 
-In **Settings → Connections**, choose how to connect:
+Go to **Settings → Connections**:
 
-- **GitHub.com:** install the [GitHub App](https://github.com/apps/arolariu-software-factory)
-  on the repository, enable repository authorization if necessary, enter its URL
-  and choose **Connect repository**.
-- **Classic Git:** choose a folder on the desktop, or [register the repository
-  root on the server](docs/operations.md#classic-git). Review the target and
-  artifact branches before confirming. Copilot inference still needs authorization.
+- **GitHub.com:** install the [GitHub App](https://github.com/apps/arolariu-software-factory) on the
+  repository. Then enter its URL and choose **Connect repository**.
+- **Classic Git:** choose a folder in the desktop app, or
+  [register the repository on the server](docs/operations.md#classic-git).
 
-For a hosted installation or the desktop application, follow the
-[operations guide](docs/operations.md) instead of exposing the development server.
+### Check Copilot access
 
-## Check Copilot access
+In **Settings → Connections**, choose **Link GitHub Copilot** and approve the code. It is a separate
+approval from sign-in and repository access. **Check Copilot catalog** then lists your models and quota
+without starting a run. It does not prove that a repository can start one.
 
-In **Settings → Connections**, select **Link GitHub Copilot** and approve the
-device code. Select **Check Copilot catalog** for the account to see models
-and available quota without launching a run. This approval is separate from
-sign-in and repository access. A successful catalog check does not guarantee
-that a particular repository or runtime is eligible. A development build also
-offers a [standalone SDK check](docs/live-proofs.md#check-copilot-access).
-
-Open **Issues** and expand an open issue to start. If a choice is unavailable,
-see [troubleshooting](SUPPORT.md). To explore the implementation without
-connecting an account, start with the [architecture map](docs/architecture/README.md)
-and [local checks](CONTRIBUTING.md#work-locally).
+Now open **Issues**, expand an open issue and choose **Start run**. If something is unavailable, the
+portal says why, and [Support](SUPPORT.md) explains the fix.

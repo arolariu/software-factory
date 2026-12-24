@@ -33,7 +33,7 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
   supports only `factory_managed`. Never silently change runtime.
 - Keep owner agents, skills, plugins and MCP definitions separate from execution
   ([ADR 0037](docs/adr/0037-two-execution-runtimes.md)). A factory-managed turn uses
-  its bundled phase package. Drafting and brainstorming sessions have no tools.
+  its bundled role package. Drafting and brainstorming sessions have no tools.
 - External writes require owner intent. Persist before notifying. Use request receipts
   and the relevant effect ledger; reserve, perform, then confirm. Reconcile uncertain
   outcomes rather than blindly retrying. Merge only on explicit owner confirmation.
@@ -46,7 +46,7 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
   register the version and update upgrade tests as described in
   [Migrations](docs/architecture/data-model.md#migrations).
 - Keep exact dependency and protocol pins. A new framework, database, service or
-  trust boundary needs an ADR. Use Bash for repository automation.
+  trust boundary needs an ADR. Write repository automation in Bash or Node, not PowerShell.
 
 ## Commands
 
@@ -57,14 +57,16 @@ trigger external writes; never run them as routine checks.
 
 ## Before submitting
 
-- Keep the PR focused. Colocate behavior tests with the changed code. Preserve the
-  separate 95% lines, statements, functions and branches gates for server/shared and UI.
-  Check the [container allowlist](.containerignore) when a build input outside `src/` changes.
-- For behavior or structure changes, update the overview, ADR index and affected
-  [Mermaid diagrams](docs/architecture/diagrams/README.md). Add new terms to the glossary.
-- Document what the code does. For design disputes, an accepted ADR outranks a proposal
-  or plan. Do not rewrite an accepted Decision section. Follow [ADR 0000](docs/adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md)
-  for amendments and supersession; stop and raise an `adr-conflict` issue for conflicting
-  accepted decisions that do not name one another.
-- Use an imperative PR title. Explain what changed, why, which ADRs it touches and
-  the commands and results. Call out any new proposed decision at the top.
+Follow [Open a pull request](CONTRIBUTING.md#open-a-pull-request) and the
+[template](.github/PULL_REQUEST_TEMPLATE.md). In addition:
+
+- Colocate behavior tests with the changed code. Keep the separate 95% lines, statements,
+  functions and branches gates for server/shared and UI. Check the
+  [container allowlist](.containerignore) when a build input outside `src/` changes.
+- Document what the code does. In a design dispute, an accepted ADR outranks a proposal or plan. Do not
+  rewrite an accepted Decision section; [ADR 0000](docs/adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md)
+  covers amendments and supersession. If two accepted decisions conflict and neither names the other,
+  stop and raise an `adr-conflict` issue.
+- When a design ships, move what lasts into the guides and delete the design and its plan
+  ([keep the collection small](docs/README.md#keep-this-collection-small)).
+- Name the ADRs the change touches. Call out any new proposed decision at the top of the pull request.
