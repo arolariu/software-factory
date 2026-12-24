@@ -32,9 +32,9 @@ export function createLocalGitStore(db: SQLite.Database) {
       b.generation,b.root,b.git_dir AS gitDir,b.fs_identity AS identity,b.bare,
       b.target_branch AS targetBranch,b.artifact_branch AS artifactBranch,b.head
     FROM local_git_bindings b
-    JOIN repo_connections c ON c.id=b.connection_id AND c.user_id=b.user_id AND c.generation=b.generation
+    JOIN current_connections c ON c.id=b.connection_id AND c.user_id=b.user_id AND c.generation=b.generation
     JOIN repositories r ON r.id=c.repo_id AND r.provider='local_git' AND r.provider_repo_id=b.repository_id
-    WHERE b.user_id=? AND b.connection_id=? AND c.retired_at IS NULL AND c.removal_requested_at IS NULL`);
+    WHERE b.user_id=? AND b.connection_id=?`);
   const save = db.prepare(`
     INSERT INTO local_git_bindings
       (connection_id,repository_id,user_id,generation,root,git_dir,fs_identity,bare,target_branch,artifact_branch,head)
@@ -59,13 +59,14 @@ export function createLocalGitStore(db: SQLite.Database) {
       result=excluded.result,state='prepared' WHERE state='failed' AND fingerprint=excluded.fingerprint`);
   const fail = db.prepare(`UPDATE local_git_operations SET state='failed'
     WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`);
+  const confirmOperation = db.prepare(`UPDATE local_git_operations SET state='confirmed'
+    WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`);
+  const advanceHead = db.prepare(`UPDATE local_git_bindings SET head=?
+    WHERE user_id=? AND repository_id=? AND generation=? AND head=?`);
   const confirm = db.transaction((op: LocalOperation) => {
-    if (!db.prepare(`UPDATE local_git_operations SET state='confirmed'
-      WHERE user_id=? AND request_id=? AND intended_head=? AND state='prepared'`)
-      .run(op.ownerId, op.requestId, op.intendedHead).changes) throw new ApiFailure('LOCAL_GIT_CHANGED');
-    if (op.oldHead !== null && !db.prepare(`UPDATE local_git_bindings SET head=?
-      WHERE user_id=? AND repository_id=? AND generation=? AND head=?`)
-      .run(op.intendedHead, op.ownerId, op.repositoryId, op.generation, op.oldHead).changes) {
+    if (!confirmOperation.run(op.ownerId, op.requestId, op.intendedHead).changes) throw new ApiFailure('LOCAL_GIT_CHANGED');
+    if (op.oldHead !== null
+      && !advanceHead.run(op.intendedHead, op.ownerId, op.repositoryId, op.generation, op.oldHead).changes) {
       throw new ApiFailure('LOCAL_GIT_CHANGED');
     }
   });

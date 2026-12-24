@@ -6,7 +6,9 @@ with the [architecture overview](../architecture/README.md).
 - An **accepted** record is policy: code must follow it. If two accepted records conflict and neither
   names the other, raise an `adr-conflict` issue.
 - A **proposed** record is not approval, even if the code already works that way. Only the owner accepts one.
-- The **Context** of a record describes the code at the time, so its paths can be outdated.
+- The **Context** of a record describes the code at the time, so its paths can be outdated. Migrations 1 to 56,
+  which some records name, are gone: [ADR 0038](0038-one-schema-and-upgrades-from-v56.md) replaced them with
+  schema files.
 
 [ADR 0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md) sets the format and lifecycle; start a
 new record from the [template](template.md).
@@ -18,11 +20,12 @@ new record from the [template](template.md).
 | [0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md) | Record decisions as ADRs and draw diagrams as code | None | [Diagram index](../architecture/diagrams/README.md) |
 | [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a static Svelte portal from the factory's own origin | 0036 for routing, proposed 0032 for the folder layout | [Browser to server](../architecture/README.md#from-the-browser-to-the-server) |
 | [0003](0003-backend-one-node-process-fastify-modular-monolith.md) | Run one Node process with Fastify modules | Proposed 0032 for the folder layout | [Server components](../architecture/diagrams/c3a-factory-server-components.md) |
-| [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Store data in embedded SQLite and credentials in a separate vault | Proposed 0014, 0021, 0029, 0030 and 0035 | [Data model](../architecture/data-model.md) |
+| [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Store data in embedded SQLite and credentials in a separate vault | 0038 for the schema and settings, proposed 0014, 0021, 0029, 0030 and 0035 | [Data model](../architecture/data-model.md) |
 | [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner per factory, and preconditions instead of feature flags | 0026, 0037 | [Claim, connect and sync](../architecture/README.md#claim-connect-and-sync) |
 | [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | The owner can merge a reviewed head in the portal | Proposed 0034 | [Owner commands](../architecture/run-engine.md#owner-commands) |
 | [0036](0036-serve-a-static-sveltekit-portal-from-fastify.md) | Build the portal with static SvelteKit, still served by Fastify | None | [Portal sitemap](../architecture/diagrams/x1-portal-sitemap.md) |
 | [0037](0037-two-execution-runtimes.md) | Two runtimes, GitHub-managed and factory-managed, behind one contract | None | [Runtime matrix](../architecture/runtime-capability-matrix.md) |
+| [0038](0038-one-schema-and-upgrades-from-v56.md) | Create new databases from one schema, and upgrade existing ones from v56 | None | [Database guide](../architecture/database.md) |
 
 ## Proposed
 
@@ -36,7 +39,7 @@ new record from the [template](template.md).
 | [0015](0015-one-connector-per-platform-and-azure-devops-writes.md) | One connector per platform, and Azure DevOps writes | Not built. 0033 and 0034 change it |
 | [0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) | One state machine and one effect ledger for every run | Built, with the differences it lists. See the [run engine](../architecture/run-engine.md) |
 | [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | Poll the platforms and push every change through one stream | Not built. Run activity, brainstorms and telemetry have separate streams |
-| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Each table has one owner; migrations are timestamped and recorded in a ledger | Built, except the ledger. See [migrations](../architecture/data-model.md#migrations) |
+| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Each table has one owner, and migrations have timestamped names | Built, except the rotation of backups. 0038 dropped its migration ledger. See [how to change the schema](../architecture/database.md#change-the-schema) |
 | [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One approval at sign-in covers everything on GitHub | Not built: there are [separate grants](../architecture/diagrams/s1-sign-in-claim-and-grants.md). 0033 proposes linked accounts instead |
 | [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Treat agents and platform text as untrusted | Mostly built. The [threat model](../architecture/threat-model.md) lists each control and its limits |
 | [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Pin SDK, runtime and protocol versions exactly | Built, except its error codes and release tags |

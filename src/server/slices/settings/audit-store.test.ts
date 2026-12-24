@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { createCustomizationAuditSink, recordAudit } from './audit-store.js';
+import { createCustomizationAuditSink } from './audit-store.js';
 
 describe('settings/audit-store', () => {
   it('records metadata-only customization audit rows in management_audit', () => {
@@ -8,11 +8,7 @@ describe('settings/audit-store', () => {
     try {
       const sink = createCustomizationAuditSink(db);
       sink({ actor: 'owner', action: 'SECRET_SET', objectType: 'mcp_server', objectId: 'm1' }, 5);
-      recordAudit(
-        db,
-        { actor: 'owner', action: 'SKILL_VERSION_ADDED', objectType: 'skill', objectId: 's1', version: 2 },
-        6,
-      );
+      sink({ actor: 'owner', action: 'SKILL_VERSION_ADDED', objectType: 'skill', objectId: 's1', version: 2 }, 6);
       expect(
         db
           .prepare('SELECT actor,action,object_type,object_id,object_version,occurred_at FROM management_audit ORDER BY id')

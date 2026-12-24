@@ -8,7 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vite
 import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { builtInSkills } from './builtins.js';
 import { MAX_SKILL_BODY_BYTES } from './constants.js';
 import { createSkillsModule } from './module.js';
@@ -35,7 +35,7 @@ describe('registerSkillRoutes', () => {
         VALUES ('owner-grant','owner','owner-id','github.com','portal','app','ref');
       INSERT INTO management_owner VALUES (1,'github','github.com','42','app');`);
 
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { skills } = createSkillsModule({ db, assertOwner, release: 'rev-1' });
     expect(builtInSkills).toHaveLength(5);
 
@@ -214,7 +214,7 @@ describe('registerSkillRoutes', () => {
   });
 
   it('returns 409 CAPABILITY_UNAVAILABLE when skill generation is omitted and wires generation options', async () => {
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { skills, generate: wiredGen } = createSkillsModule({
       db,
       assertOwner,

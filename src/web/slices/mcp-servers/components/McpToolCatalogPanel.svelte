@@ -112,13 +112,7 @@
     {/if}
   {/if}
 
-  {#if pendingListing?.source === 'historical'}
-    <div class="listing">
-      <h4>Historical listing (not accepted)</h4>
-      <p class="muted">This listing is read-only.{transport === 'http' ? ' List tools again to review a current listing.' : ''}</p>
-      {@render toolTable(pendingListing.tools)}
-    </div>
-  {:else if pendingListing}
+  {#if pendingListing}
     {@const pending = pendingListing}
     <div class="listing review-listing">
       <h4>Listing to review</h4>
@@ -169,7 +163,7 @@
   {#if acceptedListing}
     {@const accepted = acceptedListing}
     <div class="listing">
-      <h4>{accepted.source === 'historical' ? 'Previously accepted listing' : 'Accepted listing'}</h4>
+      <h4>Accepted listing</h4>
       <p class="muted">Listed <time datetime={accepted.listedAt}>{new Date(accepted.listedAt).toLocaleString()}</time></p>
       {@render toolTable(accepted.tools)}
     </div>

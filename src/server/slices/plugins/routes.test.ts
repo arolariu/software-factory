@@ -10,7 +10,7 @@ import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-help
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { createMcpServerStore } from '../mcp-servers/store.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { MAX_PLUGIN_BODY_BYTES, MAX_PLUGIN_ZIP_BODY_BYTES } from './constants.js';
 import { createPluginsModule } from './module.js';
 import { registerPluginRoutes } from './routes.js';
@@ -37,7 +37,7 @@ describe('registerPluginRoutes', () => {
     vault = openCredentialVault(join(directory, 'credentials.sqlite'), randomBytes(32));
     received = [];
 
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const servers = createMcpServerStore(db, vault, { assertOwner });
     const { plugins } = createPluginsModule({ db, vault, servers, assertOwner });
     const guards = createSessionGuards({
@@ -264,7 +264,7 @@ describe('registerPluginRoutes', () => {
       db,
       vault: spyVault,
       servers: failingServers,
-      assertOwner: (requester) => assertInstanceOwner(db, requester),
+      assertOwner: createOwnerAssertion(db),
     });
 
     expect(() =>

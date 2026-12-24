@@ -13,7 +13,8 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
    and the [run engine guide](docs/architecture/run-engine.md).
    Confirm wire values, states and limits against the [shared constants](src/shared/slices/runs/constants.ts),
    [schemas](src/shared/slices/runs/schemas.ts) and [server types](src/server/slices/runs/types.ts).
-4. Before changing storage, read the [data model](docs/architecture/data-model.md).
+4. Before changing storage, read the [database guide](docs/architecture/database.md) and
+   the [data model](docs/architecture/data-model.md).
    Before moving credentials, agent text or any data across a boundary, read the
    [threat model](docs/architecture/threat-model.md).
 
@@ -42,9 +43,9 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
   personal data into logs, events, fixtures, snapshots or test output.
 - Keep credentials in the vault. Fence untrusted agent input and neutralize platform
   text. Use the owning module's operations to change its tables.
-- Never edit a merged migration. Append timestamped SQL,
-  register the version and update upgrade tests as described in
-  [Migrations](docs/architecture/data-model.md#migrations).
+- For a schema change, edit the slice's schema file **and** append a timestamped migration,
+  as described in [Change the schema](docs/architecture/database.md#change-the-schema).
+  Never edit a merged migration.
 - Keep exact dependency and protocol pins. A new framework, database, service or
   trust boundary needs an ADR. Write repository automation in Bash or Node, not PowerShell.
 

@@ -57,7 +57,7 @@ import {
 import { createRunBranchSync } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
 import { createRunEffects } from './store/run-effects.js';
-import { createRunStore, rescheduleVisualEvidenceHeldRuns } from './store/store.js';
+import { createHeldRunsRescheduler, createRunStore } from './store/store.js';
 import type { InsightsSourcePort, LocalGitPort, RunRecord, RunSyncMode } from './types.js';
 import { durableUsage } from './usage.js';
 
@@ -69,7 +69,7 @@ export {
   durableUsage,
   isCopilotLogin,
   isSafeRepoRelativePath,
-  rescheduleVisualEvidenceHeldRuns,
+  createHeldRunsRescheduler,
 };
 
 /** Runtime configuration options passed to {@link createRuns}. */

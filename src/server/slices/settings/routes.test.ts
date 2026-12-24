@@ -13,7 +13,7 @@ import { createRegistry } from '../identity/github-hosts.js';
 import { createIdentity, createIdentitySessionPort } from '../identity/module.js';
 import { createOAuthTransport } from '../identity/oauth.js';
 import { createAuthorizationService } from './authorization.js';
-import { assertInstanceOwner } from './owner.js';
+import { createOwnerAssertion } from './owner.js';
 import { registerSettingsRoutes } from './routes.js';
 import { createManagementSettings } from './settings.js';
 import { createSetupStore } from './setup.js';
@@ -291,8 +291,8 @@ describe('registerSettingsRoutes', () => {
     const ownerCookie = String(completeLogin.headers['set-cookie']).split(';')[0]!;
     const ownerSid = ownerCookie.split('=')[1]!;
     const ownerRequester = identity!.resolveRequester(ownerSid)!;
-    expect(() => assertInstanceOwner(db, ownerRequester)).not.toThrow();
-    expect(() => assertInstanceOwner(db, { id: 'intruder' })).toThrow('ACCESS_DENIED');
+    expect(() => createOwnerAssertion(db)(ownerRequester)).not.toThrow();
+    expect(() => createOwnerAssertion(db)({ id: 'intruder' })).toThrow('ACCESS_DENIED');
     const ownerCsrf = identity!.csrf(ownerSid).csrfToken;
     const ownerHeaders = { cookie: ownerCookie, origin: ORIGIN, 'x-csrf-token': ownerCsrf };
 

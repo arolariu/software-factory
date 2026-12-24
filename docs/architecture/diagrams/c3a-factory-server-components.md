@@ -41,7 +41,7 @@ flowchart TB
   management --> vault
   management --> db
   stores --> vault
-  repos --> db[("Application SQLite (v56)")]
+  repos --> db[("Application SQLite (v57)")]
   boards --> db
   classic --> db
   classic --> localRepo["Host-approved Git repository"]

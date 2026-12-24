@@ -29,7 +29,7 @@ schemas.
 |---|---|
 | The whole system | [Architecture overview](architecture/README.md) · [Diagrams](architecture/diagrams/README.md) |
 | Runs | [Run engine](architecture/run-engine.md) · [Runtime matrix](architecture/runtime-capability-matrix.md) · [GitHub-managed](architecture/diagrams/s5-github-managed-run.md) and [factory-managed](architecture/diagrams/s6-factory-managed-run.md) sequences |
-| Data | [Data model](architecture/data-model.md) · [Artifact branch](architecture/data-model.md#artifact-branch) |
+| Data | [Database guide](architecture/database.md): tables and schema changes · [Data model](architecture/data-model.md): how the data behaves · [Artifact branch](architecture/data-model.md#artifact-branch) |
 | Trust | [Threat model](architecture/threat-model.md) · [Trust boundaries](architecture/diagrams/t1-trust-boundaries-and-data-flows.md) |
 | Observability | [Telemetry](telemetry.md) · [Live activity](architecture/diagrams/s3-poll-event-log-live-update.md) |
 | Portal design | [Product brief](../PRODUCT.md) · [Design system](../DESIGN.md) · [Page briefs](../.impeccable/surfaces/portal.md) |
@@ -45,7 +45,8 @@ The designs below are open. They are not a feature list or a release schedule.
 | Design | State | Decision |
 |---|---|---|
 | [Enterprise and Azure DevOps connectors](superpowers/specs/2026-12-17-repo-connectors-ghe-azure-devops-design.md) | Approved and started ([plan](superpowers/plans/2026-12-17-repo-connectors-ghe-azure-devops.md)) | [ADR 0033](adr/0033-enterprise-repository-connectors.md) |
-| [Checking stored JSON](superpowers/specs/2026-12-22-type-consolidation-design.md) | Approved, not started | [ADR 0032](adr/0032-vertical-slice-architecture-across-shared-server-and-web.md) |
+| [SQLite data layer](superpowers/specs/2026-12-24-sqlite-data-layer-design.md) | Approved; the first of four pull requests is merged | [ADR 0038](adr/0038-one-schema-and-upgrades-from-v56.md) |
+| [Checking stored JSON](superpowers/specs/2026-12-22-type-consolidation-design.md) | Approved; it is the last part of the SQLite data layer | [ADR 0032](adr/0032-vertical-slice-architecture-across-shared-server-and-web.md) |
 | [Routes that are secure by default](superpowers/specs/2026-12-24-route-access-design.md) | Access levels built; headers and host check to come ([plan](superpowers/plans/2026-12-24-route-access.md)) | [ADR 0023](adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) |
 | [One stream for every change](superpowers/specs/2026-11-29-events-and-live-updates-design.md) | Proposed | [ADR 0020](adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) |
 | [One approval and short-lived tokens](superpowers/specs/2026-11-29-identity-and-tokens-design.md) | Proposed | [ADR 0022](adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) |

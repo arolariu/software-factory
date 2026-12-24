@@ -45,8 +45,6 @@ Show the setup guide before selection. Stack panes on smaller screens.
 - Compare added, removed and changed declarations with
   the accepted version. Listing and acceptance are separate owner actions.
   Do not promote pending tools or imply delivery to an active session.
-- Show historical tool schemas read-only, without an acceptance action or
-  outstanding review count. A new HTTPS listing needs its own review.
 - Keep stored secret values out of responses and previews. Preserve CSRF
   protection, error explanations and [browser interactions](../../src/web/slices/mcp-servers/McpServersPage.test.ts).
 - Pair illustrations with text and respect reduced motion. Use flat sheets,

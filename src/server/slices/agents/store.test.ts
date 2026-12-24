@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 import { AGENT_GIT_BRANCH, serializeAgentMd } from '../../../shared/slices/agents/format.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { builtInAgents } from './builtins.js';
 import { createAgentGitMirror } from './git-mirror.js';
 import { createAgentStore, type AgentStoreDeps } from './store.js';
@@ -27,7 +27,7 @@ function setupDb() {
 }
 
 const makeStore = (db: SQLite.Database, deps: Omit<AgentStoreDeps, 'assertOwner'> = {}) =>
-  createAgentStore(db, { assertOwner: (requester) => assertInstanceOwner(db, requester), ...deps });
+  createAgentStore(db, { assertOwner: createOwnerAssertion(db), ...deps });
 
 const sampleMd = (name = 'security-auditor', body = 'Check auth boundaries.') =>
   serializeAgentMd({

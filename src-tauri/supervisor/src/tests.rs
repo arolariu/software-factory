@@ -42,6 +42,7 @@ fn reads_only_exact_allowlisted_readiness() {
             "Packaged portal files are missing",
         ),
         (b"error locked\n".as_slice(), "Another Factory process owns"),
+        (b"error too-old\n".as_slice(), "Database too old to upgrade"),
         (b"error upgrade\n".as_slice(), "Database upgrade blocked"),
         (b"error cleanup\n".as_slice(), "Credential cleanup failed"),
         (

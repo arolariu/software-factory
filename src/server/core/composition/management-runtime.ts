@@ -16,9 +16,9 @@ import { createMcpServersModule } from '../../slices/mcp-servers/module.js';
 import { createPluginsModule } from '../../slices/plugins/module.js';
 import { defaultRepositoryAutoSyncPolicy } from '../../slices/repositories/module.js';
 import { createGitHubAuthorizationProfileSource, createLocalSelections } from '../../slices/repo-connectors/module.js';
-import { rescheduleVisualEvidenceHeldRuns } from '../../slices/runs/module.js';
+import { createHeldRunsRescheduler } from '../../slices/runs/module.js';
 import {
-  assertInstanceOwner,
+  createOwnerAssertion,
   assertManagementData,
   createAuthorizationService,
   createCustomizationAuditSink,
@@ -117,13 +117,13 @@ export function openManagementRuntime(
       });
     const settings = githubClientId
       ? createManagementSettings(db, githubClientId, copilotEnabled, {
-          onVisualEvidenceDisabled: (at) => rescheduleVisualEvidenceHeldRuns(db, at),
+          onVisualEvidenceDisabled: createHeldRunsRescheduler(db),
         })
       : undefined;
     const stores: ManagementCapabilityStores | undefined = githubClientId
       ? (() => {
           const release = options.release ?? DEFAULT_MANAGEMENT_RELEASE;
-          const assertOwner = (requester: Requester) => assertInstanceOwner(db, requester);
+          const assertOwner = createOwnerAssertion(db);
           const audit = createCustomizationAuditSink(db);
           const { skills } = createSkillsModule({ db, assertOwner, release, audit });
           const { agents } = createAgentsModule({

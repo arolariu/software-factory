@@ -15,7 +15,7 @@ import {
 } from '../../../shared/slices/mcp-servers/schemas.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { createMcpServerStore, type McpServerStore } from './store.js';
 import type { ListedToolInput } from './tool-definitions.js';
 
@@ -56,7 +56,7 @@ function vaultEntries(): unknown {
 
 const makeStore = (extra: { clock?: () => number; newId?: () => string } = {}) =>
   createMcpServerStore(db, vault, {
-    assertOwner: (requester) => assertInstanceOwner(db, requester),
+    assertOwner: createOwnerAssertion(db),
     ...extra,
   });
 
@@ -183,7 +183,7 @@ it('records listings for review and accepts only the newest for the current targ
   const first = store.recordListing(owner, id, [getIssue]);
   expect(Value.Check(ToolListing, first)).toBe(true);
   expect(first).toEqual({
-    id: 'id-2', listedAt: iso(1_000), acceptedAt: null, target: 'https://mcp.sentry.dev', source: 'listed',
+    id: 'id-2', listedAt: iso(1_000), acceptedAt: null, target: 'https://mcp.sentry.dev',
     tools: [{ ...getIssue, readOnly: null, definitionHash: expect.stringMatching(/^[0-9a-f]{64}$/), hiddenCharacters: 0 }],
     changes: { ...noChanges, added: ['get_issue'] },
   });
@@ -206,7 +206,7 @@ it('records listings for review and accepts only the newest for the current targ
   store.acceptListing(owner, id, changed.id);
   expect(store.recordListing(owner, id, [rewritten, search]).id).toBe(changed.id);
   const newer = store.recordListing(owner, id, [search]);
-  expect(newer).toMatchObject({ source: 'listed', changes: { added: [], removed: ['get_issue'], changed: [] } });
+  expect(newer).toMatchObject({ changes: { added: [], removed: ['get_issue'], changed: [] } });
   expect(store.detail(owner, id))
     .toMatchObject({ server: { reviewPending: true }, acceptedListing: { id: changed.id }, pendingListing: { id: newer.id } });
   for (const older of [first.id, changed.id]) expect(() => store.acceptListing(owner, id, older)).toThrow('LISTING_SUPERSEDED');

@@ -4,7 +4,7 @@
 
 **Status:** Approved by the owner. URL inspection, profile and grant storage and linked GitHub device sign-in are on `main`. Only grant storage is in use; no route calls the others. The rest has not started. The [plan](../plans/2026-12-17-repo-connectors-ghe-azure-devops.md) tracks each task, and [ADR 0033](../../adr/0033-enterprise-repository-connectors.md) proposes the decision.
 
-**Baseline when written:** Schema v45 (`main` is at v56) and the [current architecture](../../architecture/README.md), not the unimplemented parts of earlier proposals.
+**Baseline when written:** Schema v45 (`main` is at v57) and the [current architecture](../../architecture/README.md), not the unimplemented parts of earlier proposals.
 
 ## 1. Intent and confirmed product choices
 
@@ -264,7 +264,7 @@ Connectivity checks use the actual repository and selected Copilot service requi
 
 ## 10. Persistence and upgrade compatibility
 
-The [data model](../../architecture/data-model.md) remains authoritative. Append timestamped migrations after v56, register contiguous versions and update upgrade tests and the owning slice's `fence.json`. Do not edit merged SQL.
+The [database guide](../../architecture/database.md) and [data model](../../architecture/data-model.md) remain authoritative. For each change, edit the slice's schema file, append a timestamped migration and update the owning slice's `fence.json`, as [Change the schema](../../architecture/database.md#change-the-schema) explains. Do not edit merged SQL.
 
 - `repo-connectors` owns non-secret profiles, application configuration and connection bindings, including immutable repository/native scope IDs and binding generations.
 - `identity` owns any new linked-principal/grant tables or extensions, credential references, OAuth intents and grant status. Connector tables reference identity records through agreed identifiers, not a parallel credential lifecycle.

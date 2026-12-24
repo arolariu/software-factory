@@ -8,7 +8,7 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { hasCurrentSchema } from '../../../core/persistence/migrations.js';
 import { openDatabase } from '../../../core/persistence/open.js';
 import { createLocalConnectionRecords } from '../../identity/module.js';
-import { assertInstanceOwner } from '../../settings/module.js';
+import { createOwnerAssertion } from '../../settings/module.js';
 import { gitText } from './git.js';
 import { branchHead } from './refs.js';
 import { inspectLocalRepository, verifyTarget } from './repository.js';
@@ -47,6 +47,11 @@ export function createLocalSelections(db: SQLite.Database, dataDir: string, now 
     return { repo, preview, artifactBranch: artifactBranch || null };
   }
 
+  const insertSelection = db.prepare(
+    'INSERT INTO local_git_selections(id,user_id,root,fs_identity,label,expires_at) VALUES (?,?,?,?,?,?)',
+  );
+  const consumeSelection = db.prepare('DELETE FROM local_git_selections WHERE id=? AND user_id=? AND expires_at>?');
+
   return {
     async stageLocalSelection(ownerId: string, directory: string): Promise<string> {
       const repo = await inspectLocalRepository(directory, dataDir);
@@ -54,8 +59,7 @@ export function createLocalSelections(db: SQLite.Database, dataDir: string, now 
       const label = basename(repo.root).replace(/[\p{C}]/gu, '').trim().slice(0, 255);
       if (!label) throw new ApiFailure('LOCAL_GIT_UNSAFE');
       sweep.run(now());
-      db.prepare('INSERT INTO local_git_selections(id,user_id,root,fs_identity,label,expires_at) VALUES (?,?,?,?,?,?)')
-        .run(id, ownerId, repo.root, repo.identity, label, now() + selectionLifetime);
+      insertSelection.run(id, ownerId, repo.root, repo.identity, label, now() + selectionLifetime);
       return id;
     },
     list(ownerId: string) {
@@ -64,8 +68,7 @@ export function createLocalSelections(db: SQLite.Database, dataDir: string, now 
     },
     resolve,
     consume(ownerId: string, id: string) {
-      if (!db.prepare('DELETE FROM local_git_selections WHERE id=? AND user_id=? AND expires_at>?')
-        .run(id, ownerId, now()).changes) throw new ApiFailure('NOT_FOUND');
+      if (!consumeSelection.run(id, ownerId, now()).changes) throw new ApiFailure('NOT_FOUND');
     },
   };
 }
@@ -80,7 +83,7 @@ export async function registerLocalRepository(dataDir: string, directory: string
     const owner = db.prepare<[], { id: string }>(`SELECT i.user_id AS id FROM management_owner o
       JOIN identities i ON i.provider=o.provider AND i.issuer='portal:'||o.host AND i.subject=o.subject`).get();
     if (!owner) throw new ApiFailure('AUTH_REQUIRED');
-    assertInstanceOwner(db, owner);
+    createOwnerAssertion(db)(owner);
     await createLocalSelections(db, dataDir).stageLocalSelection(owner.id, directory);
   } finally {
     db.close();

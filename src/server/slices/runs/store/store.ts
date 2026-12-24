@@ -15,7 +15,7 @@ import {
 } from './constants.js';
 import {
   createDefaultsAndRequestQueries,
-  rescheduleVisualEvidenceHeldRuns,
+  createHeldRunsRescheduler,
 } from './defaults-queries.js';
 import { createLifecycleQueries } from './lifecycle-queries.js';
 import { createPiecesAndReviewsQueries } from './pieces-reviews-queries.js';
@@ -44,7 +44,7 @@ import { createTelemetryAndCostsQueries } from './telemetry-costs-queries.js';
 
 export {
   ACTIVITY_EVENT_RETENTION_MS,
-  rescheduleVisualEvidenceHeldRuns,
+  createHeldRunsRescheduler,
   type ClosedPr,
   type HydratedActivity,
   type HydratedEffect,

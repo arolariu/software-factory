@@ -319,6 +319,33 @@ export function createRepositoryService({
     access.resolve(original.id, principal)?.generation === original.generation &&
     access.readGrant(original.id, principal) !== 'denied';
 
+  const requestArtifactBranch = db.prepare('UPDATE repository_sync SET provision_artifact_branch=1 WHERE id=?');
+  const insertSync = db.prepare(`INSERT INTO repository_sync
+    (id,connection_id,user_id,generation,state,problem_code,sources,created_at,provision_artifact_branch)
+    VALUES (?,?,?,?,'queued',NULL,NULL,?,?)`);
+  const saveSource = db.prepare(`INSERT INTO repository_sources (connection_id,source,generation,revision,fetched_at,failed)
+    VALUES (?,?,?,?,?,0) ON CONFLICT(connection_id,source) DO UPDATE SET
+    generation=excluded.generation,revision=excluded.revision,fetched_at=excluded.fetched_at,failed=0`);
+  const deleteRows = db.prepare('DELETE FROM repository_rows WHERE connection_id=? AND source=?');
+  const insertRow = db.prepare(
+    'INSERT INTO repository_rows (connection_id,source,view_state,ordinal,payload) VALUES (?,?,?,?,?)',
+  );
+  const markSourceFailed = db.prepare(`INSERT INTO repository_sources (connection_id,source,generation,revision,fetched_at,failed)
+    VALUES (?,?,?,NULL,NULL,1) ON CONFLICT(connection_id,source) DO UPDATE SET
+    revision=CASE WHEN generation=excluded.generation THEN revision END,
+    fetched_at=CASE WHEN generation=excluded.generation THEN fetched_at END,
+    generation=excluded.generation,failed=1`);
+  const requeueSync = db.prepare(
+    "UPDATE repository_sync SET state='queued',problem_code=NULL,sources=NULL,created_at=? WHERE id=? AND state='running'",
+  );
+  const finishSync = db.prepare(
+    "UPDATE repository_sync SET state=?,problem_code=?,sources=? WHERE id=? AND state='running'",
+  );
+  const claimNextSync = db.prepare<[], Job>(`UPDATE repository_sync SET state='running' WHERE id=(
+      SELECT id FROM repository_sync WHERE state='queued' ORDER BY created_at,id LIMIT 1
+    ) RETURNING *`);
+  const requeueInterrupted = db.prepare("UPDATE repository_sync SET state='queued' WHERE state='running'");
+
   function queueSync(
     requester: Requester,
     id: string,
@@ -333,18 +360,14 @@ export function createRepositoryService({
         if (queued) {
           if (followUp && queued.state === 'running') followUpSyncs.add(queued.id);
           if (provision === 1) {
-            db.prepare('UPDATE repository_sync SET provision_artifact_branch=1 WHERE id=?').run(
+            requestArtifactBranch.run(
               queued.id,
             );
           }
           return { operationId: queued.id, created: false };
         }
         const operationId = randomUUID();
-        db.prepare(
-          `INSERT INTO repository_sync
-          (id,connection_id,user_id,generation,state,problem_code,sources,created_at,provision_artifact_branch)
-          VALUES (?,?,?,?,'queued',NULL,NULL,?,?)`,
-        ).run(operationId, id, requester.id, found.generation, now(), provision);
+        insertSync.run(operationId, id, requester.id, found.generation, now(), provision);
         return { operationId, created: true };
       })
       .immediate();
@@ -433,15 +456,11 @@ export function createRepositoryService({
     kind: Source,
     rows: IssueRowDto[] | PullRequestRowDto[],
   ) {
-    db.prepare(
-      `INSERT INTO repository_sources VALUES (?,?,?,?,?,0) ON CONFLICT(connection_id,source) DO UPDATE SET
-      generation=excluded.generation,revision=excluded.revision,fetched_at=excluded.fetched_at,failed=0`,
-    ).run(active.id, kind, active.generation, randomUUID(), now());
-    db.prepare('DELETE FROM repository_rows WHERE connection_id=? AND source=?').run(
+    saveSource.run(active.id, kind, active.generation, randomUUID(), now());
+    deleteRows.run(
       active.id,
       kind,
     );
-    const insert = db.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)');
     rows.forEach((row, index) => {
       const viewState =
         kind === 'work_items'
@@ -449,7 +468,7 @@ export function createRepositoryService({
           : row.state === 'merged'
             ? 'closed'
             : row.state;
-      insert.run(
+      insertRow.run(
         active.id,
         kind,
         viewState,
@@ -461,12 +480,7 @@ export function createRepositoryService({
 
   function failSource(original: RepositoryAccess, kind: Source): SourceResults[number] {
     const retained = source.get(original.id, kind, original.generation)?.revision;
-    db.prepare(
-      `INSERT INTO repository_sources VALUES (?,?,?,NULL,NULL,1) ON CONFLICT(connection_id,source) DO UPDATE SET
-      revision=CASE WHEN generation=excluded.generation THEN revision END,
-      fetched_at=CASE WHEN generation=excluded.generation THEN fetched_at END,
-      generation=excluded.generation,failed=1`,
-    ).run(original.id, kind, original.generation);
+    markSourceFailed.run(original.id, kind, original.generation);
     return { name: kind, state: retained ? 'unchanged' : 'failed' };
   }
 
@@ -481,14 +495,10 @@ export function createRepositoryService({
       problem !== 'ACCESS_DENIED' &&
       problem !== 'ACCESS_UNVERIFIED'
     ) {
-      db.prepare(
-        "UPDATE repository_sync SET state='queued',problem_code=NULL,sources=NULL,created_at=? WHERE id=? AND state='running'",
-      ).run(now(), job.id);
+      requeueSync.run(now(), job.id);
       return false;
     }
-    db.prepare(
-      "UPDATE repository_sync SET state=?,problem_code=?,sources=? WHERE id=? AND state='running'",
-    ).run(state, problem, sources ? JSON.stringify(sources) : null, job.id);
+    finishSync.run(state, problem, sources ? JSON.stringify(sources) : null, job.id);
     return true;
   }
 
@@ -516,14 +526,7 @@ export function createRepositoryService({
     }
   }
 
-  const claimJob = () =>
-    db
-      .prepare<[], Job>(
-        `UPDATE repository_sync SET state='running' WHERE id=(
-    SELECT id FROM repository_sync WHERE state='queued' ORDER BY created_at,id LIMIT 1
-  ) RETURNING *`,
-      )
-      .get();
+  const claimJob = () => claimNextSync.get();
 
   function assertRunnable(
     found: RepositoryAccess | undefined,
@@ -786,7 +789,7 @@ export function createRepositoryService({
       };
     },
     recoverInterrupted() {
-      db.prepare("UPDATE repository_sync SET state='queued' WHERE state='running'").run();
+      requeueInterrupted.run();
       issueUpdates?.recoverInterrupted();
     },
     async runNextOperation(signal?: AbortSignal): Promise<boolean> {

@@ -4,20 +4,21 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0004"]
-amended_by: ["0032"]
+amended_by: ["0032", "0038"]
 ---
 
 # Each module owns its tables and new migrations use timestamped names
 
 Use forward-only SQL and one writer per data directory. Timestamped names reduce
-collisions between branches. A checksum ledger and automatic backup rotation are
-**proposals**, not current behavior. Follow the [migration procedure](../architecture/data-model.md#migrations)
+collisions between branches. Automatic backup rotation is a **proposal**, not current
+behavior. [ADR 0038](0038-one-schema-and-upgrades-from-v56.md) dropped the checksum ledger
+proposed here. Follow [Change the schema](../architecture/database.md#change-the-schema)
 when contributing.
 
 ## Context
 
-Two branches originally chose `011`. The merged registry now includes `001` through
-`014`, followed by timestamped SQL. The [migration runner](../../src/server/core/persistence/migrations.ts)
+Two branches originally chose `011`. The registry then held `001` through `014`,
+followed by timestamped SQL. The [migration runner](../../src/server/core/persistence/migrations.ts)
 applies explicit contiguous versions, not an alphabetical directory listing. SQLite
 `user_version` records the last applied revision. The vault has its own lifecycle.
 
@@ -78,13 +79,14 @@ deleted data. Adding a migration framework would duplicate the existing runner.
 
 ## Consequences
 
-Backups need local disk space; restoration requires the matching vault key. A future
-ledger would detect more forms of drift but would also need a tested upgrade from
-the current registry. See [E1](../architecture/diagrams/e1-data-model.md) and the
+Backups need local disk space; restoration requires the matching vault key. See [E1](../architecture/diagrams/e1-data-model.md) and the
 [migration tests](../../src/server/core/persistence/migrations.test.ts).
 
 ## Amendments
 
+- 2026-12-24, accepted with [ADR 0038](0038-one-schema-and-upgrades-from-v56.md): migrations 1 to 56 are replaced by
+  schema files. This is the one exception to rule 3. The ledger of rules 5 to 8 is dropped, because a test
+  compares the schemas instead.
 - 2026-12-16: Proposed [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
   places each module's table operations inside its slice, mostly in `store.ts`, `*-store.ts` or `store/`, while
   retaining the central migration runner in `src/server/core/persistence/migrations.ts`.

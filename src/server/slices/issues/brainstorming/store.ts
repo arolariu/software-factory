@@ -141,12 +141,58 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     if (existing.fingerprint !== issueUpdateFingerprint({ binding, id, input })) throw new ApiFailure('REQUEST_ID_REUSED');
     return { id: existing.id, sequence: existing.sequence };
   }
+  const insertRequest = db.prepare(
+    'INSERT INTO issue_brainstorm_requests (owner_id,request_id,fingerprint,board_id,sequence) VALUES (?,?,?,?,?)',
+  );
+  const insertBoard = db.prepare(`INSERT INTO issue_brainstorms
+    (id,owner_id,connection_id,generation,provider,repository_id,account_id,title,seed,roster,state,sequence,guidance_sequence,updated_at)
+    VALUES (@id,@ownerId,@connectionId,@generation,@provider,@repositoryId,@accountId,@title,@seed,@roster,'discussing',1,1,@updatedAt)`);
+  const insertVersion = db.prepare(
+    'INSERT INTO issue_brainstorm_versions (board_id,version,round,guidance_sequence,candidate,digest) VALUES (?,?,?,?,?,?)',
+  );
+  const publishedResult = db.prepare<[string], { result: string }>(
+    "SELECT result FROM issue_brainstorm_publications WHERE board_id=? AND state='confirmed'",
+  );
+  const originOf = db.prepare<[string, string], { connectionId: string; startRequestId: string | null }>(`
+    SELECT b.connection_id AS connectionId, r.request_id AS startRequestId
+    FROM issue_brainstorms b LEFT JOIN issue_brainstorm_requests r
+    ON r.owner_id=b.owner_id AND r.board_id=b.id AND r.sequence=1
+    WHERE b.owner_id=? AND b.id=?`);
+  const pauseBoard = db.prepare(`UPDATE issue_brainstorms SET state='paused',problem=?,sequence=sequence+1,updated_at=?
+    WHERE id=? AND state='discussing'`);
+  const saveMissingContext = db.prepare(`UPDATE issue_brainstorms SET seed=json_set(seed,'$.missingContext',json(@missing)),
+    sequence=sequence+1,updated_at=@now WHERE id=@id AND state='discussing'
+    AND coalesce(json_extract(seed,'$.missingContext'),'[]')<>@missing`);
+  const boardsPage = db.prepare<[Record<string, string | number | null>], BoardRow>(`SELECT ${columns} FROM issue_brainstorms WHERE ${scope}
+    AND (@before IS NULL OR updated_at<@before OR (updated_at=@before AND id>@cursor))
+    ORDER BY updated_at DESC,id LIMIT @limit`);
+  const discussingBoards = db.prepare<[], BoardRow>(
+    `SELECT id,roster,round FROM issue_brainstorms WHERE state='discussing'`,
+  );
+  const openPeers = db.prepare<[string, number], { peer: number }>(`SELECT peer FROM issue_brainstorm_steps
+    WHERE board_id=? AND round=? AND status IN ('working','correcting')`);
+  const saveRoster = db.prepare('UPDATE issue_brainstorms SET roster=? WHERE id=?');
+  const cancelDiscussions = db.prepare(`UPDATE issue_brainstorms SET state='paused',problem='DRAFT_CANCELLED',
+    sequence=sequence+1,updated_at=? WHERE state='discussing'`);
+  const expiredBoards = db.prepare<[number, number], { id: string }>(`SELECT id FROM issue_brainstorms
+    WHERE state='published' AND seed IS NOT NULL AND updated_at<? LIMIT ?`);
+  // Rounds go first: their steps refer to posts.
+  const discussionRows = [
+    db.prepare('DELETE FROM issue_brainstorm_rounds WHERE board_id=?'),
+    db.prepare('DELETE FROM issue_brainstorm_votes WHERE board_id=?'),
+    db.prepare('DELETE FROM issue_brainstorm_versions WHERE board_id=?'),
+    db.prepare('DELETE FROM issue_brainstorm_posts WHERE board_id=?'),
+  ];
+  const clearBoard = db.prepare(
+    "UPDATE issue_brainstorms SET seed=NULL,display_name=NULL,title='Published work item' WHERE id=?",
+  );
+
   function execute(binding: BoardBinding, id: string | null, input: Request, work: () => BrainstormAcceptedDto) {
     const existing = replay(binding, id, input);
     if (existing) return existing;
     const accepted = db.transaction(() => {
       const result = work();
-      db.prepare('INSERT INTO issue_brainstorm_requests VALUES (?,?,?,?,?)').run(
+      insertRequest.run(
         binding.ownerId, input.requestId, issueUpdateFingerprint({ binding, id, input }), result.id, result.sequence,
       );
       return result;
@@ -160,10 +206,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       const seed = JSON.stringify(input.seed);
       const idea = input.seed.prompt?.trim() || input.seed.title?.trim() || input.seed.body?.trim();
       if (!idea || containsSecrets(input.seed)) throw new ApiFailure('DRAFT_INVALID_INPUT');
-      db.prepare(`INSERT INTO issue_brainstorms
-        (id,owner_id,connection_id,generation,provider,repository_id,account_id,title,seed,roster,state,sequence,guidance_sequence,updated_at)
-        VALUES (@id,@ownerId,@connectionId,@generation,@provider,@repositoryId,@accountId,@title,@seed,@roster,'discussing',1,1,@updatedAt)`)
-        .run({ ...binding, id, accountId: input.accountId, title: idea.slice(0, ISSUE_TITLE_MAX_LENGTH),
+      insertBoard.run({ ...binding, id, accountId: input.accountId, title: idea.slice(0, ISSUE_TITLE_MAX_LENGTH),
           seed, roster: JSON.stringify(rosterFor(input)), updatedAt: now() });
       post(byId.get(id)!, 'idea', idea.slice(0, ISSUE_DRAFT_PROMPT_MAX_LENGTH));
       return { id, sequence: 1 };
@@ -296,7 +339,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
           row.version++;
           row.title = change.draft.title;
           const candidate = { ...change.draft, version: row.version, summary: change.summary };
-          db.prepare('INSERT INTO issue_brainstorm_versions VALUES (?,?,?,?,?,?)').run(
+          insertVersion.run(
             row.id, row.version, row.round, row.guidanceSequence, JSON.stringify(candidate), issueUpdateFingerprint(change.draft),
           );
           post(row, 'revision', change.summary, change.peer);
@@ -322,8 +365,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     const recovery = rounds.recovery(row, round);
     const [current, previous] = versions.all(id).map<BrainstormCandidate>(v => JSON.parse(v.candidate));
     const posts = page.all(id, afterSeq, BRAINSTORM_PAGE_SIZE + 1);
-    const result = db.prepare<[string], { result: string }>(
-      "SELECT result FROM issue_brainstorm_publications WHERE board_id=? AND state='confirmed'").get(id);
+    const result = publishedResult.get(id);
     return {
       ...summary(row), roster: JSON.parse(row.roster), guidanceSequence: row.guidanceSequence,
       decisionBasis: round ? 'idea' : 'draft',
@@ -340,25 +382,18 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     publication, start, command, replay, read, beginRound, library,
     workspaceOrigin(ownerId: string, id: string) {
       // Only Start commits sequence 1. Later commands must not replace its receipt.
-      return db.prepare<[string, string], { connectionId: string; startRequestId: string | null }>(`
-        SELECT b.connection_id AS connectionId, r.request_id AS startRequestId
-        FROM issue_brainstorms b LEFT JOIN issue_brainstorm_requests r
-        ON r.owner_id=b.owner_id AND r.board_id=b.id AND r.sequence=1
-        WHERE b.owner_id=? AND b.id=?`).get(ownerId, id);
+      return originOf.get(ownerId, id);
     },
     validVerdicts: rounds.validVerdicts,
     preview: (binding: BoardBinding, id: string, context: RecoveryContext) => rounds.preview(requireBoard(binding, id), context),
     history: (binding: BoardBinding, id: string, before?: number) => rounds.history(requireBoard(binding, id).id, before),
     pauseIfDiscussing(id: string, problem: ProblemCode) {
-      const result = db.prepare(`UPDATE issue_brainstorms SET state='paused',problem=?,sequence=sequence+1,updated_at=?
-        WHERE id=? AND state='discussing'`).run(problem, now(), id);
+      const result = pauseBoard.run(problem, now(), id);
       if (result.changes) notify(id);
     },
     setMissingContext(id: string, missing: BrainstormDetailDto['missingContext'] = []) {
       // Keep the read status with the private seed, not in a post or a transient problem code.
-      const result = db.prepare(`UPDATE issue_brainstorms SET seed=json_set(seed,'$.missingContext',json(@missing)),
-        sequence=sequence+1,updated_at=@now WHERE id=@id AND state='discussing'
-        AND coalesce(json_extract(seed,'$.missingContext'),'[]')<>@missing`).run({ id, missing: JSON.stringify(missing), now: now() });
+      const result = saveMissingContext.run({ id, missing: JSON.stringify(missing), now: now() });
       if (result.changes) notify(id);
     },
     seed(binding: BoardBinding, id: string): { accountId: string; input: StartBrainstormDto['seed'] } {
@@ -369,10 +404,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     },
     list(binding: BoardBinding, cursor?: string): BrainstormListDto {
       const before = cursor ? requireBoard(binding, cursor).updatedAt : null;
-      const rows = db.prepare<[Record<string, string | number | null>], BoardRow>(
-        `SELECT ${columns} FROM issue_brainstorms WHERE ${scope}
-          AND (@before IS NULL OR updated_at<@before OR (updated_at=@before AND id>@cursor))
-          ORDER BY updated_at DESC,id LIMIT @limit`).all({ ...binding, before, cursor: cursor ?? null, limit: BRAINSTORM_PAGE_SIZE + 1 });
+      const rows = boardsPage.all({ ...binding, before, cursor: cursor ?? null, limit: BRAINSTORM_PAGE_SIZE + 1 });
       const items = rows.slice(0, BRAINSTORM_PAGE_SIZE).map(summary);
       return { items, nextCursor: rows.length > items.length ? items.at(-1)!.id : null };
     },
@@ -391,27 +423,22 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       };
     },
     recoverInterrupted: db.transaction(() => {
-      for (const row of db.prepare<[], BoardRow>(`SELECT id,roster,round FROM issue_brainstorms WHERE state='discussing'`).all()) {
-        const interrupted = db.prepare<[string, number], { peer: number }>(`SELECT peer FROM issue_brainstorm_steps
-          WHERE board_id=? AND round=? AND status IN ('working','correcting')`).all(row.id, row.round);
+      for (const row of discussingBoards.all()) {
+        const interrupted = openPeers.all(row.id, row.round);
         if (!interrupted.length) continue;
         const roster: BrainstormMember[] = JSON.parse(row.roster);
         for (const { peer } of interrupted) roster[peer - 1]!.usageIncomplete = true;
-        db.prepare('UPDATE issue_brainstorms SET roster=? WHERE id=?').run(JSON.stringify(roster), row.id);
+        saveRoster.run(JSON.stringify(roster), row.id);
         rounds.interrupt(row.id, 'DRAFT_CANCELLED');
       }
-      db.prepare(`UPDATE issue_brainstorms SET state='paused',problem='DRAFT_CANCELLED',
-        sequence=sequence+1,updated_at=? WHERE state='discussing'`).run(now());
+      cancelDiscussions.run(now());
       publication.recover();
     }).immediate,
     prunePublished: db.transaction((before: number) => {
-      const rows = db.prepare<[number, number], { id: string }>(`SELECT id FROM issue_brainstorms
-        WHERE state='published' AND seed IS NOT NULL AND updated_at<? LIMIT ?`).all(before, BRAINSTORM_PRUNE_BATCH_SIZE);
+      const rows = expiredBoards.all(before, BRAINSTORM_PRUNE_BATCH_SIZE);
       for (const { id } of rows) {
-        for (const table of ['rounds', 'votes', 'versions', 'posts']) {
-          db.prepare(`DELETE FROM issue_brainstorm_${table} WHERE board_id=?`).run(id);
-        }
-        db.prepare("UPDATE issue_brainstorms SET seed=NULL,display_name=NULL,title='Published work item' WHERE id=?").run(id);
+        for (const deleteRows of discussionRows) deleteRows.run(id);
+        clearBoard.run(id);
       }
       return rows.length;
     }).immediate,

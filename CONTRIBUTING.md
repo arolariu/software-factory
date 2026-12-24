@@ -42,8 +42,9 @@ issue change, for example, can touch its [wire schemas](src/shared/slices/issues
 - **Boundaries.** Keep `core/` and the portal's `shell/` independent of features. Connect slices through
   narrow ports where the app is assembled. The [architecture checks](src/server/core/architecture-rules.test.ts)
   enforce imports, file sizes and the ban on `index.ts` barrels.
-- **Storage.** Use the owning slice for writes. Never edit a merged migration. Follow
-  [the migration procedure](docs/architecture/data-model.md#migrations).
+- **Storage.** Use the owning slice for writes, and prepare statements once, when the store is created. For
+  a schema change, edit the slice's schema file **and** add a migration, as the
+  [database guide](docs/architecture/database.md#change-the-schema) explains. Never edit a merged migration.
 - **Trust.** Before moving data across a boundary, use the
   [review checklist](docs/architecture/threat-model.md#review-checklist-for-pull-requests-that-touch-a-boundary).
 - **Portal.** Read the [product brief](PRODUCT.md) and [design system](DESIGN.md). Show missing data as

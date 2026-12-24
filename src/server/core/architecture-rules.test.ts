@@ -518,13 +518,14 @@ describe('scanArchitectureViolations', () => {
   const [workers, telemetry] = ['src/server/core/composition/workers.ts', 'src/server/core/telemetry/routes.ts'];
   const sharedReads = {
     artifact_branches: ['server/repo-connectors', 'server/repositories'],
+    current_connections: ['server/artifacts', 'server/repo-connectors'],
     delegated_grants: ['server/settings', workers, telemetry],
     identities: ['server/repo-connectors', 'server/settings', workers, telemetry],
     management_flows: ['server/identity'],
     management_owner: ['server/identity', 'server/repo-connectors', workers, telemetry],
     mcp_server_secrets: ['server/identity'],
     portal_sessions: ['server/artifacts'],
-    repo_connections: ['server/artifacts', 'server/jobs', 'server/repo-connectors'],
+    repo_connections: ['server/jobs'],
     repositories: ['server/repo-connectors', 'server/runs'],
     repository_rows: ['server/artifacts'],
     users: ['server/settings', workers],
@@ -532,7 +533,7 @@ describe('scanArchitectureViolations', () => {
 
   it('finds no violations in this repository', () => {
     const db = openMigratedTestDb();
-    const names = db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").pluck().all();
+    const names = db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type IN ('table','view') AND name NOT LIKE 'sqlite_%'").pluck().all();
     db.close();
     expect(scanArchitectureViolations({ rootDir: repoRoot, limits, tables: { names, sharedReads } })).toEqual([]);
   });

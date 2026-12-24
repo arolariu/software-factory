@@ -4,7 +4,7 @@ date: 2026-11-28
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0013", "0014", "0017", "0021", "0029", "0030", "0035"]
+amended_by: ["0013", "0014", "0017", "0021", "0029", "0030", "0035", "0038"]
 ---
 
 # Storage: embedded SQLite, with credentials in a separate encrypted file
@@ -81,15 +81,13 @@ The decision covers:
 - **Losing the vault key locks the instance.** The server refuses to start while the vault exists without its matching key, so reconnecting can't recover it. Recovery means restoring the escrowed key.
 - **Runs add their tables through new migrations,** under the invariants in the [data model](../architecture/data-model.md#runs).
 
-For current implementation details, see [migration order](../architecture/data-model.md#migrations),
+For current implementation details, see the [database guide](../architecture/database.md),
 [startup](../../src/server/main.ts), the [container image](../../Containerfile)
 and [schema diagram](../architecture/diagrams/e1-data-model.md).
 
 ## Amendments
 
-- 2026-12-14, implementation note: [the current registry](../../src/server/core/persistence/migrations.ts)
-  keeps serial names through `014` and assigns explicit versions to later timestamped SQL.
-  The ledger in ADR 0021 is still proposed. See the [actual retention and backup rules](../architecture/data-model.md)
+- 2026-12-14, implementation note: see the [actual retention and backup rules](../architecture/data-model.md)
   and [ADR 0029](0029-scheduled-jobs-on-the-artifact-branch.md) for job storage.
 - 2026-12-22, implementation note: migration v56 drops `run_local_session_events`,
   the single-session task tables and `legacy_portal_claims`. Local session events are
@@ -104,13 +102,16 @@ and [schema diagram](../architecture/diagrams/e1-data-model.md).
   Linux Secret Service ([vault-key](../../src-tauri/vault-key/)). Foreign keys are off while
   migrations run and are checked after each one. The online backup API runs only at startup,
   before a migration.
+- 2026-12-24, accepted with [ADR 0038](0038-one-schema-and-upgrades-from-v56.md): a new database is created from
+  the schema files, and migrations only upgrade databases from v56. The application database uses
+  `synchronous = FULL`.
 
 The entries below that say "proposed" take effect when the ADRs they cite are accepted.
 
 - 2026-11-29, proposed with [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md) rule 17: The data directory also holds task workspaces, `<data>/workspaces/<run-id>/`. They are single-branch clones and never hold a credential. The factory deletes them as soon as a run ends, and 24 hours after a run needs attention. They are never backed up or restored, and the location rules above cover them.
 - 2026-11-29, proposed with [ADR 0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md): `factory.sqlite` also stores each draft's conversation with its drafting session (`draft_messages`) as protected application state: bounded, never logged and never in events. `draft_messages` is not built. Agent messages are stored as brainstorm posts (2026-12-18 below) and `run_activity_events` (2026-12-22 above). Plans, review verdicts, job output and a short excerpt of each local turn's output are stored too.
 - 2026-12-21, implementation note: [ADR 0037](0037-two-execution-runtimes.md) retires the proposal in ADR 0017. MCP secrets stay in the vault and are bound to the server and name. The owner can authorize [HTTPS tool discovery](../operations.md#customizations), not tool execution.
-- 2026-11-29, proposed with [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md): a `schema_migrations` ledger would record each applied migration. It is not built: versions are explicit, `user_version` tracks them, and backups are not rotated.
+- 2026-11-29, proposed with [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md): each table has one owner, and new migrations have timestamped names. ADR 0038 dropped the ledger it also proposed. Backups are not rotated.
 - 2026-11-29, following [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): "requester" and "instance owner" in this record mean the owner.
 - 2026-12-12, proposed with [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md): `factory.sqlite` also stores bounded, secret-redacted local Copilot SDK session console events (`run_local_session_events`, capped at 500 high-volume events per turn and 16,384 bytes per row) and redacted local error/output diagnostics on `run_local_turns` for Factory-managed runs. These rows are strictly host-local protected state—never logged to stdout, never synced to `software-factory-artifacts-*`, and automatically purged **30 days** after their run reaches a terminal state (`completed`, `rejected`, `stopped`, or `failed`).
 - 2026-12-18, proposed with [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):

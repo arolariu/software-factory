@@ -66,6 +66,10 @@ export function createGrantBindings({ db, registry, now = Date.now }: GrantBindi
     return current && recorded && sameBinding(current, recorded) ? recorded : undefined;
   }
 
+  const insertBinding = db.prepare(`INSERT INTO identity_grant_bindings
+    (grant_id,user_id,identity_id,purpose,registration_fingerprint,principal_id,principal_fingerprint,created_at)
+    VALUES (?,?,?,?,?,?,?,?)`);
+
   const recordVerifiedGrant = db.transaction((requester: Requester, grantId: string): GrantBinding => {
     const row = selectGrant.get(grantId, requester.id);
     if (row?.provider === 'azure_devops') throw new ApiFailure('ACCESS_UNVERIFIED');
@@ -76,9 +80,7 @@ export function createGrantBindings({ db, registry, now = Date.now }: GrantBindi
       if (!sameBinding(current, recorded)) throw new ApiFailure('CONNECTION_ACCOUNT_CONFLICT');
       return recorded;
     }
-    db.prepare(`INSERT INTO identity_grant_bindings
-      (grant_id,user_id,identity_id,purpose,registration_fingerprint,principal_id,principal_fingerprint,created_at)
-      VALUES (?,?,?,?,?,?,?,?)`).run(
+    insertBinding.run(
       grantId, requester.id, row.identity_id, row.purpose, current.registrationFingerprint,
       current.principalId, current.principalFingerprint, now(),
     );

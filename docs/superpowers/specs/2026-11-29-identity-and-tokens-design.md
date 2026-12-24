@@ -197,27 +197,26 @@ the owner. The owner-change procedure below is **not** an operator command.
 ### The legacy identity mode
 
 This mode is removed. [Server startup](../../../src/server/main.ts) ignores
-`FACTORY_IDENTITY_CONFIG_FILE` with a warning, and migration v56 turned its
+`FACTORY_IDENTITY_CONFIG_FILE` with a warning, and the upgrade to v56 turned its
 sign-in claims into portal identities. `oauth_intents` still exists. Do not treat
 setting a client ID and claiming an existing database as an upgrade procedure.
 Enterprise hosts and organization grants require separate provider work.
 
 ## Records and invariants
 
-The table below is a proposal, not a migration order. Apply the
-[migration rules](../../architecture/data-model.md#migrations), including
-foreign keys into `delegated_grants`
-when planning a transition.
+The table below is a proposal, not a migration order. When planning a transition, follow
+[Change the schema](../../architecture/database.md#change-the-schema) and keep the
+foreign keys into `delegated_grants`.
 
 | Table | Change |
 |---|---|
-| `delegated_grants` (002) | `purpose` becomes `kind` (`owner`); new `state`, `state_reason`, `created_at`, `refreshed_at`, `copilot_state`, `copilot_checked_at`; a partial unique index for one live owner grant |
-| `connection_access` (002) | `grant_id` and `purpose` go: GitHub connections use the live owner grant, Azure DevOps ones their organization grant |
-| `copilot_defaults` (002) | Dropped |
-| `portal_sessions` (002) | New `created_at`, `last_seen_at`, `absolute_expires_at` |
-| `oauth_intents` (002) | Dropped with the legacy mode (its use read from its name). Migration v56 already dropped `legacy_portal_claims`. |
-| `management_flows` (005) | Also Entra flows and renewals; new `outcome_code` |
-| `management_settings` (005) | `repository_enabled` goes: access comes with the owner grant, and ADR 0011 rule 4 forbids a switch (meaning read from the name) |
+| `delegated_grants` | `purpose` becomes `kind` (`owner`); new `state`, `state_reason`, `created_at`, `refreshed_at`, `copilot_state`, `copilot_checked_at`; a partial unique index for one live owner grant |
+| `connection_access` | `grant_id` and `purpose` go: GitHub connections use the live owner grant, Azure DevOps ones their organization grant |
+| `copilot_defaults` | Dropped |
+| `portal_sessions` | New `created_at`, `last_seen_at`, `absolute_expires_at` |
+| `oauth_intents` | Dropped with the legacy mode (its use read from its name). `legacy_portal_claims` is already gone. |
+| `management_flows` | Also Entra flows and renewals; new `outcome_code` |
+| `management_settings` | `repository_enabled` goes: access comes with the owner grant, and ADR 0011 rule 4 forbids a switch (meaning read from the name) |
 | `azure_devops_grants`, `credential_issuances` (ADR 0015) | States `active`, `needs_renewal`, `revoked`; every token issued outside the server recorded, GitHub's too, never the token |
 
 The `identity-owner-grant` file keeps the newest live grant of `main`'s three as the owner grant and retires the others.

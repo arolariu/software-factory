@@ -67,10 +67,10 @@ export function createRunEffects(db: SQLite.Database, now: () => number = Date.n
   );
   const unsettled = db.prepare<[string], EffectRow>(
     `SELECT * FROM run_effects
-    WHERE run_id=? AND state IN ('in_flight','uncertain','failed') ORDER BY reserved_at,rowid`,
+    WHERE run_id=? AND state IN ('in_flight','uncertain','failed') ORDER BY reserved_at,seq`,
   );
   const allForRun = db.prepare<[string], EffectRow>(
-    'SELECT * FROM run_effects WHERE run_id=? ORDER BY reserved_at,rowid',
+    'SELECT * FROM run_effects WHERE run_id=? ORDER BY reserved_at,seq',
   );
   const byPrefixCount = db.prepare<[string, EffectKind, string, string], { total: number }>(
     'SELECT COUNT(*) AS total FROM run_effects WHERE run_id=? AND kind=? AND substr(subject,1,length(?))=?',

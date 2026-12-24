@@ -2,7 +2,7 @@ export { createCustomizationAuditSink } from './audit-store.js';
 export { createAuthorizationService, type AuthorizationService } from './authorization.js';
 export { createFactoryInstanceStore, type FactoryInstanceStore } from './instance.js';
 export { issueOperatorCode } from './operator.js';
-export { assertInstanceOwner } from './owner.js';
+export { createOwnerAssertion } from './owner.js';
 export { rebindManagedOwner } from './owner-rebind.js';
 export { createManagementSettings, type ManagementSettings } from './settings.js';
 export { assertManagementData, createSetupStore, managementOrigin, type SetupStore } from './setup.js';

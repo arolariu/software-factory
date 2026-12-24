@@ -16,7 +16,7 @@ import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseAgentMd } from '../../../shared/slices/agents/format.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { builtInSkills } from '../skills/builtins.js';
 import { parseSkill } from '../skills/module.js';
 import { createSkillStore } from '../skills/store.js';
@@ -237,7 +237,7 @@ describe('builtins disk-backed package loader', () => {
   it('seeds all 5 built-in skills with their scripts into SkillStore and all 4 agents into AgentStore idempotently', () => {
     const db = setupDb();
     try {
-      const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+      const assertOwner = createOwnerAssertion(db);
       const skillStore = createSkillStore(db, { assertOwner, clock: () => 1_700_000_000_000 });
       const agentStore = createAgentStore(db, { assertOwner, clock: () => 1_700_000_000_000 });
 

@@ -184,11 +184,9 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
   const publishedBatchesStmt = db.prepare<[], PublishedBatchRow>(`
     SELECT ab.user_id, ab.connection_id, ab.batch_id, rc.repo_id, ab.issue_url, ab.created_at, ab.updated_at
     FROM attachment_batches ab
-    JOIN repo_connections rc ON rc.id = ab.connection_id AND rc.user_id = ab.user_id
+    JOIN current_connections rc ON rc.id = ab.connection_id AND rc.user_id = ab.user_id
     WHERE ab.state = 'published'
       AND ab.issue_url IS NOT NULL
-      AND rc.retired_at IS NULL
-      AND rc.removal_requested_at IS NULL
     ORDER BY ab.created_at ASC, ab.batch_id ASC
   `);
 
@@ -212,10 +210,8 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
   const readyBranchesStmt = db.prepare<[], ReadyBranchRow>(`
     SELECT ab.connection_id, ab.user_id
     FROM artifact_branches ab
-    JOIN repo_connections rc ON rc.id = ab.connection_id AND rc.user_id = ab.user_id
+    JOIN current_connections rc ON rc.id = ab.connection_id AND rc.user_id = ab.user_id
     WHERE ab.state = 'ready'
-      AND rc.retired_at IS NULL
-      AND rc.removal_requested_at IS NULL
     ORDER BY ab.connection_id ASC
   `);
 
