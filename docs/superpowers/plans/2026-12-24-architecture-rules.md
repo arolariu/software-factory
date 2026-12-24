@@ -425,15 +425,15 @@ reads:
 | `repository_rows` | repositories | artifacts |
 | `users` | identity | settings, `workers.ts` |
 
-- [ ] **Step 1: Write a failing test for each rule.** Include an outside `DELETE FROM`
+- [x] **Step 1: Write a failing test for each rule.** Include an outside `DELETE FROM`
   on a table whose reads are allowed: it must fail.
-- [ ] **Step 2: Run it.** Expected: FAIL.
-- [ ] **Step 3: Implement it.** Read the table names from a migrated database in the
+- [x] **Step 2: Run it.** Expected: FAIL.
+- [x] **Step 3: Implement it.** Read the table names from a migrated database in the
   test. In string and template literals, `INTO`, `UPDATE` and `DELETE FROM` before a
   known table are writes; `FROM` and `JOIN` are reads. Skip tests and
   `core/persistence/migrations.ts`.
-- [ ] **Step 4: Run** `npm run check && npm run coverage:server`. Expected: PASS.
-- [ ] **Step 5: Commit.** `test: give every table one owner`
+- [x] **Step 4: Run** `npm run check && npm run coverage:server`. Expected: PASS.
+- [x] **Step 5: Commit.** `test: give every table one owner`
 
 ---
 

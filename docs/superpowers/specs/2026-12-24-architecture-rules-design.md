@@ -1,7 +1,7 @@
 # Architecture rules for every slice
 
-**Status:** Approved by the owner on 24 December 2026. The container inputs and
-size limits are built. The rest follows in two more pull requests.
+**Status:** Approved by the owner on 24 December 2026. Everything but the linter is
+built. It follows in the last pull request.
 
 ## What you get
 
