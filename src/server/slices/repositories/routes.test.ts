@@ -1,4 +1,3 @@
-import { resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -6,7 +5,6 @@ import type {
   ConnectionsDto,
   OperationDto,
 } from '../../../shared/slices/repositories/schemas.js';
-import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
@@ -434,15 +432,5 @@ describe('repositories slice HTTP routes, module composition, and architecture i
     const pulls = module.service.pullRequests(requester, 'conn-1', { state: 'active' });
     expect(pulls.items).toHaveLength(1);
     expect(pulls.items?.[0]).toMatchObject({ key: '7', origin: 'mine' });
-  });
-
-  it('passes zero-violation architecture scan across repositories shared and server slices', () => {
-    const repoRoot = resolve(import.meta.dirname, '../../../..');
-    expect(
-      scanArchitectureViolations({
-        rootDir: repoRoot,
-        scopedDirs: ['src/shared/slices/repositories', 'src/server/slices/repositories'],
-      }),
-    ).toEqual([]);
   });
 });

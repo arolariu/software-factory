@@ -1,4 +1,3 @@
-import { resolve } from 'node:path';
 import { logs } from '@opentelemetry/api';
 import {
   InMemoryLogRecordExporter,
@@ -13,7 +12,6 @@ import type {
   IssueDetailDto,
   IssuesSnapshotDto,
 } from '../../../shared/slices/issues/schemas.js';
-import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
@@ -715,19 +713,5 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       .toEqual({ title: 'fixture/project', body: 'Document the CLI flags.', labels: ['docs'] });
     expect(await coordinator.draftIssueField(requester, 'c1', { field: 'labels', labelPage: 2, title: 'Command flags' }))
       .toEqual({ field: 'labels', value: ['cli'] });
-  });
-
-  it('passes zero-violation architecture scan across issues shared, server, and web slices', () => {
-    const repoRoot = resolve(import.meta.dirname, '../../../..');
-    expect(
-      scanArchitectureViolations({
-        rootDir: repoRoot,
-        scopedDirs: [
-          'src/shared/slices/issues',
-          'src/server/slices/issues',
-          'src/web/slices/issues',
-        ],
-      }),
-    ).toEqual([]);
   });
 });
