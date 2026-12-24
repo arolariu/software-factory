@@ -229,7 +229,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 |---|---|---|---|---|---|
 | B1.1 | S, T | Cross-site request forgery: a page the owner visits posts Approve | Host-only `SameSite=Lax` cookie; `Origin` and `X-CSRF-Token` on unsafe calls | `main`; rule 17 | Built |
 | B1.2 | T, E | Script in platform or agent text runs in the portal | Markdown sanitized (marked, then DOMPurify); questions and findings shown as text; the page policy lets no other script run | [ADR 0002][a0002]; rules 16, 17 | Built |
-| B1.3 | I | A remote image in platform text reports when the owner reads | Markdown is shown without outside images, and the page policy allows none but GitHub's profile pictures | Rule 17 | Built |
+| B1.3 | I | A remote image in platform text reports when the owner reads | Markdown shows a link in place of an outside image, and the page policy allows none but GitHub's profile pictures | Rule 17 | Built |
 | B1.4 | E | A page frames the portal to win a click on Approve | `frame-ancestors 'none'` | Rule 17 | Built |
 | B1.5 | S | DNS rebinding reaches a loopback listener, such as `npm start` | The sidecar's channel token; the [server](../../src/server/core/http/host.ts) answers only for the host name in its public address | `main`; rule 15 | Built |
 | B1.10 | S, E | A process or page impersonates the desktop WebView to bypass first-run pairing | Only the channel-authenticated proxy request may receive a bounded setup claim; it does not receive a token or vault key, and owner identity still requires GitHub approval | `desktop-sidecar`; `management/setup` | Built (desktop) |

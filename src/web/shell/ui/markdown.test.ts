@@ -48,11 +48,30 @@ it('renders only explicitly mapped receipt images through same-origin preview ro
   expect(splitMarkdownSegments(markdown)[0]).not.toMatchObject({ html: expect.stringContaining('<img') });
   const rendered = splitMarkdownSegments(markdown, new Map([[pinned, proxy]]))[0];
   expect(rendered).toMatchObject({ html: expect.stringContaining(`src="${proxy}"`) });
-  expect(rendered).not.toMatchObject({ html: expect.stringContaining('example.com/image.png') });
+  expect(rendered).not.toMatchObject({ html: expect.stringContaining('src="https:') });
   expect(splitMarkdownSegments(markdown, new Map([[pinned, '//evil.example/image']]))[0])
     .not.toMatchObject({ html: expect.stringContaining('<img') });
   expect(sanitizeHtml(`<a href="${proxy}">link</a><img src="${pinned}" onerror="alert(1)">`, new Map([[pinned, proxy]])))
     .toBe(`<a>link</a><img src="${proxy}">`);
+});
+
+it('shows a link where an outside image would be, because the page may not load it', () => {
+  const linked = (text: string, href = 'https://example.com/a.png') =>
+    `<a href="${href}" target="_blank" rel="noopener noreferrer" data-external="true">${text}</a>`;
+  expect(safeMarkdown('It looks like ![the crash dialog](https://example.com/a.png)')).toBe(`<p>It looks like ${linked('the crash dialog')}</p>\n`);
+  expect(sanitizeHtml('<img src="https://example.com/a.png" onerror="alert(1)">')).toBe(linked('Image'));
+  expect(sanitizeHtml('<img src="https://example.com/a.png" alt=" ">')).toBe(linked('Image'));
+  expect(sanitizeHtml('<img src="https://example.com/a.png" alt="<b>x</b>">')).toBe(linked('&lt;b&gt;x&lt;/b&gt;'));
+
+  // In a link of its own, such as a badge, the description is enough.
+  expect(safeMarkdown('[![Build passes](https://example.com/a.png)](https://example.com/ci)'))
+    .toBe(`<p>${linked('Build passes', 'https://example.com/ci')}</p>\n`);
+  // That link has to work, though. This one is dropped, because it leads nowhere.
+  expect(safeMarkdown('[![The parts](https://example.com/a.png)](docs/parts.md)')).toContain(linked('The parts'));
+
+  for (const src of ['javascript:alert(1)', 'data:image/png;base64,AA==', '/api/me', 'x']) {
+    expect(sanitizeHtml(`<p>a<img src="${src}" alt="b">c</p>`), src).toBe('<p>ac</p>');
+  }
 });
 
 it('preserves headings and splits tagged or untagged Mermaid fences from markdown', () => {
