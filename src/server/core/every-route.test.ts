@@ -65,8 +65,15 @@ async function openFactory(githubClientId?: string): Promise<FastifyInstance> {
 
 const routesAt = (factory: FastifyInstance, level: RouteAccess) => listRoutes(factory).filter(({ access }) => access === level);
 const names = (routes: ReturnType<typeof routesAt>) => routes.map(({ method, url }) => `${method} ${url}`).sort();
-const call = (factory: FastifyInstance, method: string, url: string, headers = {}) =>
-  factory.inject({ method: method as HTTPMethods & 'GET', url: url.replaceAll(/:\w+/g, 'x'), headers });
+const isChange = ({ method }: { readonly method: string }) => !['GET', 'HEAD'].includes(method);
+const call = (factory: FastifyInstance, method: string, url: string, headers = {}, payload?: object) =>
+  factory.inject({ method: method as HTTPMethods & 'GET', url: url.replaceAll(/:\w+/g, 'x'), headers, ...(payload && { payload }) });
+
+/** What a browser sends once it has opened the portal, without signing in. */
+async function visitor(): Promise<Record<string, string>> {
+  const visit = await app.inject('/api/auth/csrf');
+  return { origin, cookie: String(visit.headers['set-cookie']).split(';')[0]!, 'x-csrf-token': visit.json().csrfToken };
+}
 
 let app: FastifyInstance;
 beforeAll(async () => { app = await openFactory('factory-client'); });
@@ -88,7 +95,7 @@ it('lets strangers call only the public routes', async () => {
 });
 
 it('asks for a token before every change', async () => {
-  const changes = [...routesAt(app, 'session'), ...routesAt(app, 'owner')].filter(({ method }) => !['GET', 'HEAD'].includes(method));
+  const changes = [...routesAt(app, 'session'), ...routesAt(app, 'owner')].filter(isChange);
   expect(changes.length).toBeGreaterThan(60);
   for (const { method, url } of changes) {
     const reply = await call(app, method, url, { origin, cookie: 'factory_session=well-formed' });
@@ -97,9 +104,18 @@ it('asks for a token before every change', async () => {
 });
 
 it("doesn't let a browser use the owner's routes before it signs in", async () => {
-  const visit = await app.inject('/api/auth/csrf');
-  const headers = { origin, cookie: String(visit.headers['set-cookie']).split(';')[0], 'x-csrf-token': visit.json().csrfToken };
+  const headers = await visitor();
   for (const { method, url } of routesAt(app, 'owner')) {
     expect((await call(app, method, url, headers)).statusCode, `${method} ${url}`).toBe(401);
+  }
+});
+
+it('takes only small bodies from someone who has not signed in', async () => {
+  const headers = await visitor();
+  const changes = [...routesAt(app, 'public'), ...routesAt(app, 'session')].filter(isChange);
+  for (const { method, url } of [...changes, { method: 'POST', url: '/api/missing' }]) {
+    const reply = await call(app, method, url, headers, { text: 'a'.repeat(100_000) });
+    // Fastify closes the connection when it stops reading a body.
+    expect(reply.headers.connection, `${method} ${url}`).toBe('close');
   }
 });

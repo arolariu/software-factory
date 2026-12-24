@@ -8,6 +8,7 @@ import { registerManagementRoutes } from './composition/management-routes.js';
 import { createPortalGuards, registerPortalRoutes } from './composition/portal-routes.js';
 import type { ManagementRoutes, PortalOptions } from './composition/types.js';
 import { requireRouteAccess, routeAccess } from './http/access.js';
+import { REQUEST_ARRIVAL_LIMIT_MS, STRANGER_BODY_LIMIT } from './http/constants.js';
 import { isApiPath, isPageNavigation } from './http/navigation.js';
 import { ApiFailure, sendProblem } from './http/problems.js';
 import { contentSecurityPolicy, setSecurityHeaders } from './http/security-headers.js';
@@ -52,6 +53,8 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     logger: false,
     logController: new LogController({ disableRequestLogging: true }),
     requestIdHeader: false,
+    bodyLimit: STRANGER_BODY_LIMIT,
+    requestTimeout: REQUEST_ARRIVAL_LIMIT_MS,
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
     // A malformed address gets here without passing the hooks.
     frameworkErrors(error, request, reply) {
