@@ -5,7 +5,7 @@
   import { useShell } from '../../../shell/context.js';
   import PageHeader from '../../../shell/layout/PageHeader.svelte';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
-  import TriageStepperBar from '../../overview/TriageStepperBar.svelte';
+  import TriageStepperBar from './TriageStepperBar.svelte';
   import { runStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';

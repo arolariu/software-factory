@@ -2,7 +2,7 @@ import SQLite from 'better-sqlite3';
 import { expect, it, onTestFinished } from 'vitest';
 import { migrate } from '../../core/persistence/migrations.js';
 import { sha256Hex } from '../../core/security/digest.js';
-import { seedRun, planOf, verdictOf } from './fake-ports.js';
+import { seedRun, planOf, verdictOf } from './fake-ports.test-helper.js';
 import { buildLocalCheckpoint, encodeCheckpoint, historyEntry, restoreLocalHistory } from './local-checkpoint.js';
 import { verifyLocalRecovery } from './local-recovery.js';
 import { planV2Example } from './instructions/plan-v2.js';

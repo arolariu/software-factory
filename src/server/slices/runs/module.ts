@@ -38,7 +38,6 @@ import {
   classifyFrontendWorkItem,
 } from './instructions/visual-evidence-policy.js';
 import { createRunPullReads } from './pull-reads.js';
-import type { LocalGitConnector } from '../repo-connectors/module.js';
 export { documentPaths } from './runtimes/github-managed/documents.js';
 export { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
 export { fileIdFor, previewBytes, reviewedFile } from './pull-file.js';
@@ -60,7 +59,7 @@ import { createRunBranchSync } from './snapshot-hydrator.js';
 import { isTerminal } from './states.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createHeldRunsRescheduler, createRunStore } from './store/store.js';
-import type { InsightsSourcePort, RunRecord, RunSyncMode } from './types.js';
+import type { InsightsSourcePort, LocalGitPort, RunRecord, RunSyncMode } from './types.js';
 import { durableUsage } from './usage.js';
 
 export {
@@ -112,7 +111,7 @@ const NO_DEFAULTS: RunDefaultsDto = {
 /** Dependencies required to compose the `runs` vertical slice module via {@link createRuns}. */
 interface CreateRunsDeps {
   db: SQLite.Database;
-  localGit?: LocalGitConnector | undefined;
+  localGit?: LocalGitPort | undefined;
   options: RunsOptions;
   fetcher: typeof fetch;
   cursorKey: Uint8Array;

@@ -12,7 +12,7 @@ import { migrate } from '../../../core/persistence/migrations.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './run-effects.js';
 import { createRunStore, type HydratedRunBundle, type NewRun, type NewSession } from './store.js';
-import { planOf, verdictOf } from '../fake-ports.js';
+import { planOf, verdictOf } from '../fake-ports.test-helper.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) if (db.open) db.close(); });

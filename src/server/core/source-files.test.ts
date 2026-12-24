@@ -3,8 +3,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 
-// Credentials often come as JSON, so only data for tests may use it.
-const source = /\.(?:css|html|sql|svelte|ts|test\.json)$/;
+// Credentials often come as JSON, so only fences and data for tests may use it.
+const source = /^fence\.json$|\.(?:css|html|sql|svelte|ts|test\.json)$/;
 
 let tree: string | undefined;
 
@@ -29,7 +29,8 @@ it('holds only files the build uses', () => {
 it('names stray files and secrets', () => {
   tree = mkdtempSync(join(tmpdir(), 'factory-source-files-'));
   for (const file of [
-    'server/main.ts', 'server/schema.test.json', 'server/.env', 'server/service-account.json', 'web/notes.txt', 'web/.DS_Store',
+    'server/main.ts', 'server/schema.test.json', 'server/slices/runs/fence.json',
+    'server/.env', 'server/service-account.json', 'web/notes.txt', 'web/.DS_Store',
   ]) {
     mkdirSync(dirname(join(tree, file)), { recursive: true });
     writeFileSync(join(tree, file), '');

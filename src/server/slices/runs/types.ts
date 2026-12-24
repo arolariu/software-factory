@@ -1,3 +1,5 @@
+import type { Requester } from '../../../shared/core/types.js';
+import type { LocalCheckpoint, LocalEntry, LocalPull, LocalRunArchive } from '../../../shared/slices/artifacts/local-records.js';
 import type {
   MergeMethod,
   RUN_AGENT_STATES,
@@ -18,6 +20,7 @@ import type {
   RUN_WORK_MODES,
   WORKSPACE_STATES,
 } from './constants.js';
+import type { RunConnection } from './capabilities.js';
 import type { LocalAuthor } from './runtimes/factory-managed/context.js';
 import type { GitAuth } from './runtimes/factory-managed/git-exec.js';
 import type { PullRequestHostPort } from './runtimes/factory-managed/host-port.js';
@@ -562,6 +565,40 @@ export interface LocalGitTransport {
   publishBranch(directory: string, ref: string, head: string): Promise<void>;
 }
 export type WorkspaceAccess = GitAuth | LocalGitTransport;
+
+/** The Classic Git repository a run is bound to, once the connector has checked it. */
+interface LocalGitBinding {
+  readonly repositoryId: string;
+  readonly generation: number;
+  readonly targetBranch: string;
+}
+
+/** The run records kept on the repository's factory branch. */
+interface LocalGitCheckpoints {
+  write(run: RunRecord, build: (source: { issueRevision: number; baseSha: string }) => {
+    summary: LocalCheckpoint; history: LocalEntry[];
+  }): Promise<string>;
+  read(runId: string): Promise<LocalRunArchive>;
+  hadPullMarker(head: string, pull: LocalPull, tag: string): Promise<boolean>;
+  claim(runId: string, expectedHead: string, bytes: Buffer, targetSha: string, runRef: string,
+    runSha: string | null): Promise<{ commitSha: string; blobSha: string }>;
+}
+
+/** What runs need from Classic Git. The repo-connectors slice provides it. */
+export interface LocalGitPort {
+  resolve(connectionId: string, requester: Requester): Extract<RunConnection, { provider: 'local_git' }> | undefined;
+  verify(connectionId: string, requester: Requester): Promise<LocalGitBinding>;
+  requireBinding(connectionId: string, requester: Requester): LocalGitBinding;
+  /** Takes what `verify` or `requireBinding` returned. The connector needs more than the three fields named here. */
+  checkpoints(binding: LocalGitBinding): LocalGitCheckpoints;
+  runHost(requester: Requester, connectionId: string, run?: RunRecord): Promise<{
+    host: GitHubPort & PullRequestHostPort; transport: LocalGitTransport | null;
+  }>;
+  bindRunHistory(handler: {
+    atomic<T>(work: () => T): T;
+    hydrate(owner: Requester, connectionId: string, archive: LocalRunArchive): void;
+  }): void;
+}
 
 export interface LocalRunAccessPorts {
   host: PullRequestHostPort;

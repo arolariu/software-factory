@@ -4,7 +4,7 @@ import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.j
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
 import { createEffectsRunner } from './effects-runner.js';
-import { createFakePorts, seedRun, planOf } from './fake-ports.js';
+import { createFakePorts, seedRun, planOf } from './fake-ports.test-helper.js';
 import type { PhaseContext } from './phase.js';
 import {
   approveHeldRuns,

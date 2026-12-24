@@ -1,0 +1,8 @@
+{
+  "tags": ["web/insights"],
+  "exports": [
+    "usage-tooltip",
+    { "modules": ["InsightsPage.svelte", "api"], "accessibleTo": "web/composition" }
+  ],
+  "imports": ["web/runs"]
+}

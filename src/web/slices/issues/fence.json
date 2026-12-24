@@ -1,0 +1,7 @@
+{
+  "tags": ["web/issues"],
+  "exports": [
+    { "modules": ["BrainstormPage.svelte", "BrainstormingPage.svelte", "IssuesPage.svelte", "brainstorm-api", "model"], "accessibleTo": "web/composition" }
+  ],
+  "imports": ["web/runs"]
+}

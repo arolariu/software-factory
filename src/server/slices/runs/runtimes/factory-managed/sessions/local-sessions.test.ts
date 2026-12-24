@@ -27,7 +27,7 @@ import {
   type LocalSdkSessionConfig,
   type LocalTurnLaunch,
 } from './supervisor.js';
-import { planOf } from '../../../fake-ports.js';
+import { planOf } from '../../../fake-ports.test-helper.js';
 
 const databases: SQLite.Database[] = [];
 const tempDirs: string[] = [];

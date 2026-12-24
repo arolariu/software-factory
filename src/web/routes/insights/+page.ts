@@ -1,5 +1,5 @@
 import { readInsights } from '../../slices/insights/api.js';
-import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
+import type { AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
 import type { PageLoadEvent } from './$types';
 
 export function load({ depends }: Pick<PageLoadEvent, 'depends'>) {

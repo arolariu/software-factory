@@ -9,12 +9,12 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TelemetryRecordSchema } from '../../../shared/core/telemetry-schemas.js';
 import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar.js';
 import * as main from '../../main.js';
-import * as bootstrap from '../../core/bootstrap.js';
-import { lockDataDirectory } from '../../core/persistence/instance-lock.js';
-import { openDatabase } from '../../core/persistence/open.js';
-import { openMigratedFileTestDb, prepareUpgradeFailure } from '../../core/persistence/test-db.test-helper.js';
-import { openCredentialVault } from '../identity/credentials.js';
-import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
+import * as bootstrap from '../bootstrap.js';
+import { lockDataDirectory } from '../persistence/instance-lock.js';
+import { openDatabase } from '../persistence/open.js';
+import { openMigratedFileTestDb, prepareUpgradeFailure } from '../persistence/test-db.test-helper.js';
+import { openCredentialVault } from '../../slices/identity/credentials.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
 
 let root: string;
 let dataDir: string;

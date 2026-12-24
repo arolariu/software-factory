@@ -1,0 +1,5 @@
+{
+  "tags": ["web/agents"],
+  "exports": [{ "modules": ["AgentsPage.svelte", "api"], "accessibleTo": "web/composition" }],
+  "imports": ["web/skills"]
+}

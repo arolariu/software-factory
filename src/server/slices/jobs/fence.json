@@ -1,0 +1,15 @@
+{
+  "tags": ["server/jobs"],
+  "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }],
+  "imports": ["server/artifacts", "server/repositories", "server/runs"],
+  "tables": [
+    "job_branch_sync",
+    "job_draft_publish_effects",
+    "job_github_launch_effects",
+    "job_instance_meta",
+    "job_pending_completions",
+    "job_records",
+    "job_runs",
+    "job_versions"
+  ]
+}

@@ -23,7 +23,7 @@ ARG BUILD_RUN_URL=
 RUN --network=none npm test -- src/server/core/source-files.test.ts
 # Bound parallel database and server startups on shared build VMs without relaxing test deadlines.
 RUN --network=none npm run check && npm test -- --maxWorkers=2 && npm run build
-RUN rm dist/server/slices/identity/copilot-access.js dist/server/slices/settings/desktop-sidecar.js dist/server/slices/runs/proofs/prove-team-runs.js dist/server/slices/runs/proofs/proof-steps.js
+RUN rm dist/server/slices/identity/copilot-access.js dist/server/core/composition/desktop-sidecar.js dist/server/slices/runs/proofs/prove-team-runs.js dist/server/slices/runs/proofs/proof-steps.js
 
 FROM npm-base AS prod-deps
 RUN --mount=type=secret,id=npm_config,required=true \

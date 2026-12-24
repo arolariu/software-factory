@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterAll, expect, it } from 'vitest';
 import { describeSchema } from './schema.js';
@@ -15,6 +17,21 @@ const uncheckedJson = [
   'job_pending_completions.run_doc_json', 'job_runs.drafts_json', 'job_runs.external_ref_json', 'job_runs.input_snapshot_json',
   'job_runs.output_json', 'job_versions.contract_json', 'repository_issue_updates.result_json',
 ];
+
+it('defines the tables and views of a slice in the schema file of that slice', () => {
+  const root = resolve(import.meta.dirname, '../..');
+  const files = readdirSync(resolve(import.meta.dirname, 'schema'));
+  const defined = files.map((file) => [
+    file.replace('.sql', ''),
+    [...readFileSync(resolve(import.meta.dirname, 'schema', file), 'utf8').matchAll(/^CREATE (?:TABLE|VIEW) (\w+)/gm)].map(([, name]) => name).sort(),
+  ]);
+  const owned = files.map((file) => {
+    const slice = file.replace('.sql', '');
+    const fence = JSON.parse(readFileSync(resolve(root, 'slices', slice, 'fence.json'), 'utf8')) as { tables: string[] };
+    return [slice, [...fence.tables].sort()];
+  });
+  expect(defined).toEqual(owned);
+});
 
 it('enforces the type of every column', () => {
   expect(tables.filter(({ strict }) => strict === 0).map(({ name }) => name)).toEqual([]);

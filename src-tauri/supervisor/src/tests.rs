@@ -242,8 +242,8 @@ fn rejects_linked_runtime_file() {
         .path()
         .join("dist")
         .join("server")
-        .join("slices")
-        .join("settings")
+        .join("core")
+        .join("composition")
         .join("desktop-sidecar.js");
     fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
     fs::write(&sidecar, b"sidecar").unwrap();

@@ -1,0 +1,18 @@
+{
+  "tags": ["web/runs"],
+  "exports": [
+    "api",
+    "components/CustomRunDialog.svelte",
+    "components/PiecesBar.svelte",
+    "components/RunLaunch.svelte",
+    "components/TriageStepperBar.svelte",
+    "constants",
+    "control-room-client",
+    "labels",
+    "page-loader.svelte",
+    "stable-snapshot.svelte",
+    "stop-review",
+    "types",
+    { "modules": ["RunDetailPage.svelte", "RunsPage.svelte", "page-reads"], "accessibleTo": "web/composition" }
+  ]
+}

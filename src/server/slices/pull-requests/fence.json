@@ -1,0 +1,4 @@
+{
+  "tags": ["server/pull-requests"],
+  "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }]
+}

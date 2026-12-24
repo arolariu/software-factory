@@ -1,7 +1,8 @@
 import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
+import { ATTACHMENT_MAX_COUNT } from '../../core/constants.js';
 import {
-  ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT,
+  ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES,
   ATTACHMENT_MAX_DISPLAY_NAME, AttachmentUploadRequest, AttachmentUploadResponse, AttachmentValidationError,
   createAttachmentPath, detectAttachmentMimeTypePreflight, preflightAttachmentImage,
   sanitizeAttachmentDisplayName, validateAttachmentCount, type AttachmentMimeType,

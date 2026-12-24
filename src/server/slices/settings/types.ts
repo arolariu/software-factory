@@ -2,7 +2,6 @@ import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { AuthorizationIntent } from '../../../shared/slices/identity/schemas.js';
 import type { FlowStatus, TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
 import type { HttpSessionGuards } from '../../core/http/guards.js';
-import type { BackendTelemetry } from '../../core/telemetry/sdk.js';
 import type {
   Intent,
   Registration,
@@ -78,19 +77,6 @@ export interface AuthorizationIdentityPort {
 interface SettingsIdentityAuthPort {
   resolveRequester(sessionId: string): MaybePromise<Requester | null>;
   verifyCsrf(sessionId: string, token: string): MaybePromise<boolean>;
-}
-
-/** Startup configuration for the Tauri desktop sidecar process (`runDesktopSidecar`). */
-export interface DesktopSidecarOptions {
-  dataDir: string;
-  artifactDir: string;
-  /** The supervisor needs permission to create a first key for an existing application DB. */
-  vaultKeyPreflight?: boolean;
-  githubClientId?: string | undefined;
-  env?: NodeJS.ProcessEnv | undefined;
-  signal?: AbortSignal | undefined;
-  telemetry?: BackendTelemetry | undefined;
-  attachTelemetryFile?: boolean | undefined;
 }
 
 /** Forwarded contract for `SetupStore` defined in `./setup.ts`. */

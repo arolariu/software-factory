@@ -239,7 +239,8 @@ If another process is writing, upkeep gives up after a quarter of a second and t
      drop the old table, rename the new one, then create its indexes and triggers. Foreign keys are off while
      migrations run, and are checked afterwards.
 3. **Never edit a merged migration.**
-4. **Update this page** if you added a table, JSON column, trigger or view.
+4. **Name the owner** of a new table or view in `tables` of the slice's `fence.json`, and update this page if you
+   added a table, JSON column, trigger or view.
 5. **Run the tests:** `npx vitest run src/server/core/persistence src/server/core/composition/statements.test.ts`.
    They start from a [frozen v56 database](../../src/server/core/persistence/fixtures/v56.sql) with rows in every table.
 

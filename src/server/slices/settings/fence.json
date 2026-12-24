@@ -1,0 +1,16 @@
+{
+  "tags": ["server/settings"],
+  "exports": ["module", "types", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "imports": ["server/identity"],
+  "tables": [
+    "factory_instance",
+    "management_audit",
+    "management_claims",
+    "management_flow_admission",
+    "management_flows",
+    "management_owner",
+    "management_pair_attempts",
+    "management_pairing",
+    "management_settings"
+  ]
+}

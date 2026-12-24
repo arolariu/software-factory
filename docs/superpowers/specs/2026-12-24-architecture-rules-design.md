@@ -1,7 +1,7 @@
 # Architecture rules for every slice
 
-**Status:** Approved by the owner on 24 December 2026. The container inputs and
-size limits are built. The rest follows in two more pull requests.
+**Status:** Approved by the owner on 24 December 2026. Everything but the linter is
+built. It follows in the last pull request.
 
 ## What you get
 
@@ -86,17 +86,21 @@ src/web/slices/jobs/JobsPage.svelte uses runs/model, which the runs slice keeps 
 Use one of its public files, or add "model" to src/web/slices/runs/fence.json.
 ```
 
-## Six moves that remove every cycle
+## Seven moves that remove every cycle
 
-I checked these against today's imports. With all six, no slice cycle is left in
-any tier.
+I checked these against the imports of 24 December. Two more cycles arrived with
+[#180](https://github.com/arolariu/software-factory/pull/180) that day, one in shared code and
+one on the server. So the work modes stay in `runs`, the schema for withheld
+repositories moves there, and the server's `repositories` says which two methods it
+needs of the artifact records. With that, no slice cycle is left in any tier.
 
 | Move | From | To |
 |---|---|---|
 | `TriageStepperBar.svelte` | Portal `overview` | Portal `runs` |
 | The time windows, such as "Last 7 days" | Shared `insights` | Shared `core` |
 | The limit of ten attachments | Shared `artifacts` | Shared `core` |
-| The two work modes | Shared `runs` | Shared `core` |
+| The schema for withheld repositories | Shared `repositories` | Shared `runs` |
+| What repositories need from the artifact records, written as a small interface | The metadata store's own type, in server `artifacts` | Server `repositories` |
 | What runs need from Classic Git, written as a small interface | The connector's own type, in server `repo-connectors` | Server `runs`, which `repo-connectors` then implements |
 | `desktop-sidecar.ts`, the desktop app's entry point | Server `settings` | Server `core/composition` |
 
@@ -175,7 +179,7 @@ portal's `runs` slice:
 
 | Option | Found | Time | Trade-off |
 |---|---:|---:|---|
-| **Our own check, with the parsers already installed (chosen)** | 33 of 33 | 4 s | About 200 lines to look after, in place of today's 440 |
+| **Our own check, with the parsers already installed (chosen)** | 33 of 33 | 4 s | About 380 lines to look after, in place of 440 |
 | [dependency-cruiser](https://github.com/sverweij/dependency-cruiser) | 30 of 33 | 13 s | One more dependency. Misses type-only imports in Svelte files |
 | [good-fences-rs](https://github.com/Adjective-Object/good-fences-rs-core) | 0 of 33 | 0.6 s | Skips Svelte files and imports that end in `.js`, without a warning |
 
@@ -195,7 +199,7 @@ Three pull requests, in this order:
 
 1. **Container inputs and the inventory.** The smallest, and it ends most of the
    conflicts between branches.
-2. **The six moves, fences and tables.**
+2. **The seven moves, fences and tables.**
 3. **The linter.**
 
 [ADR 0032](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)

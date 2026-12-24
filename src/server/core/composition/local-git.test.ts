@@ -5,7 +5,7 @@ import { expect, it, onTestFinished, vi } from 'vitest';
 import { buildApp } from '../app.js';
 import { sha256Hex } from '../security/digest.js';
 import { createRegistry } from '../../slices/identity/module.js';
-import { localFixture } from '../../slices/repo-connectors/local-git/fixtures.js';
+import { localFixture } from '../../slices/repo-connectors/local-git/fixtures.test-helper.js';
 import { openManagementRuntime } from './management-runtime.js';
 
 // Each test starts many Git processes, which is slow on Windows.

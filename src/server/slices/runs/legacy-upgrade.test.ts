@@ -4,7 +4,7 @@ import Value from 'typebox/value';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import * as logger from '../../core/telemetry/logger.js';
 import { MAX_STORED_DOCUMENT_CHARS } from './constants.js';
-import { seedRun } from './fake-ports.js';
+import { seedRun } from './fake-ports.test-helper.js';
 import { planDocumentV2Schema, planV2Example } from './instructions/plan-v2.js';
 import {
   fillPlan, upgradePlan, upgradeStoredRuns, upgradeVerdict, type LegacyPlan, type LegacyVerdict,

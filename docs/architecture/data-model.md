@@ -8,7 +8,9 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 
 The [database guide](database.md) lists every table, its owner and how long rows are
 kept, and explains how to change the schema. This page explains how the data behaves.
-Use the owning module's operations rather than writing another module's tables directly.
+Each table has one owner, the slice whose `fence.json` lists it. Use the owning module's
+operations: `npm test` fails if other code writes the table, or starts to read it
+([point 11 of ADR 0032](../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)).
 
 ## Identity and connections
 

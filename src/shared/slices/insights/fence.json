@@ -1,0 +1,4 @@
+{
+  "tags": ["shared/insights"],
+  "imports": ["shared/repo-connectors", "shared/runs"]
+}

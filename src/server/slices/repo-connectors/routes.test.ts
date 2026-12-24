@@ -7,7 +7,7 @@ import Fastify from 'fastify';
 import { expect, it } from 'vitest';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { migrate } from '../../core/persistence/migrations.js';
-import { localFixture } from './local-git/fixtures.js';
+import { localFixture } from './local-git/fixtures.test-helper.js';
 import { createLocalSelections, registerLocalRepository } from './local-git/selection.js';
 import { createLocalGitConnector } from './local-git/connector.js';
 import { registerLocalGitRoutes } from './routes.js';

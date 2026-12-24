@@ -17,7 +17,7 @@ import { GitExecError } from '../runtimes/factory-managed/git-exec.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
 import { createActivityIngest } from '../activity/ingest.js';
 import { captureCost } from '../costs.js';
-import { createFakePorts, fakeBaseMainSha, seedRun, type FakePorts, planOf, verdictOf } from '../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, type FakePorts, planOf, verdictOf } from '../fake-ports.test-helper.js';
 import { reviewPath } from '../runtimes/github-managed/documents.js';
 import { githubConflicts } from '../runtimes/github-managed/conflicts.js';
 import * as ghInstructions from '../runtimes/github-managed/instructions.js';
