@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { ToolDto } from '../../../shared/slices/mcp-servers/schemas.js';
 import { canonicalJson, nestedDeeperThan } from '../../core/security/digest.js';
-import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
+import { countHiddenCharacters } from '../../../shared/core/hidden-characters.js';
 import { MCP_TOOL_DEFINITION_LIMITS } from './constants.js';
 import { isStorableText, ServerInvalid, toolNamePattern } from './format.js';
 

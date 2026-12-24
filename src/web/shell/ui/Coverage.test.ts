@@ -126,7 +126,7 @@ it('falls back to standalone shell ports when mounted without shell context', as
   standalone.showToast('ok');
   standalone.navigate('/');
   standalone.refreshSummary?.();
-  standalone.refreshSession?.();
+  await standalone.refreshSession?.();
   expect(standalone.scope).toBeNull();
   expect(standalone.scopeName).toBeNull();
   expect(standalone.accessVersion).toBe(0);

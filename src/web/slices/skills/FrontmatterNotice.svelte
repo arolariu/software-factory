@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { HIDDEN_CHARACTER_REGEX } from '../../../shared/slices/agents/constants.js';
+  import { HIDDEN_CHARACTER_PATTERN } from '../../../shared/core/hidden-characters.js';
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import { hiddenCharactersLabel } from './api.js';
 
@@ -11,7 +11,7 @@
       // DOM selection offsets use LF even for a CRLF source. Keep the original for Undo.
       let start = 0;
       for (const [index, line] of field.text.replace(/\r\n?/g, '\n').split('\n').entries()) {
-        for (const match of line.matchAll(HIDDEN_CHARACTER_REGEX)) {
+        for (const match of line.matchAll(HIDDEN_CHARACTER_PATTERN)) {
           result.push({ field, line, number: index + 1, column: match.index + 1, offset: start + match.index, char: match[0] });
         }
         start += line.length + 1;
@@ -49,7 +49,7 @@
   }
 
   function strip() {
-    undo = fields.map(({ id, text }) => ({ id, before: text, after: text.replace(HIDDEN_CHARACTER_REGEX, '') }));
+    undo = fields.map(({ id, text }) => ({ id, before: text, after: text.replace(HIDDEN_CHARACTER_PATTERN, '') }));
     undo.forEach(({ after }, i) => fields[i]!.update(after));
   }
 
@@ -79,8 +79,8 @@
       {#each visible as hit, i}
         {#if hit.field !== visible[i - 1]?.field || hit.number !== visible[i - 1]?.number}
           <div class="preview">
-            <del>{hit.line.replace(HIDDEN_CHARACTER_REGEX, (char) => `[${code(char)}]`)}</del>
-            <ins>{hit.line.replace(HIDDEN_CHARACTER_REGEX, '')}</ins>
+            <del>{hit.line.replace(HIDDEN_CHARACTER_PATTERN, (char) => `[${code(char)}]`)}</del>
+            <ins>{hit.line.replace(HIDDEN_CHARACTER_PATTERN, '')}</ins>
           </div>
         {/if}
       {/each}

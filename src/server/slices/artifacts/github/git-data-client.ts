@@ -31,6 +31,12 @@ export function requireSha(value: unknown, label: string): string {
 export const asObject = (value: unknown): Record<string, unknown> =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
 
+/** The ID of a GitHub account as text, or `null` if `account` has none. */
+export function accountId(account: unknown): string | null {
+  const { id } = asObject(account);
+  return typeof id === 'number' || typeof id === 'string' ? String(id) : null;
+}
+
 /** Computes the canonical Git `blob <size>\0` SHA-1 hex digest of `bytes`. */
 export const gitBlobSha = (bytes: Buffer): string =>
   createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
@@ -140,21 +146,16 @@ function parseCommitProvenance(raw: unknown): ParsedCommitProvenance | null {
     if (!isSha40(parentSha)) return null;
     parents.push(parentSha);
   }
-  const rawAuthor = entry['author'];
-  const authorObj = rawAuthor !== null && typeof rawAuthor === 'object' && !Array.isArray(rawAuthor)
-    ? (rawAuthor as Record<string, unknown>)
-    : null;
-  const authorId = authorObj?.['id'];
-  const author = authorId !== undefined && authorId !== null ? { id: String(authorId) } : null;
+  const authorId = accountId(entry['author']);
+  const author = authorId === null ? null : { id: authorId };
 
   const rawCommitter = entry['committer'];
   const committerObj = rawCommitter !== null && typeof rawCommitter === 'object' && !Array.isArray(rawCommitter)
     ? (rawCommitter as Record<string, unknown>)
     : null;
-  const committerId = committerObj?.['id'];
   const committerLogin = committerObj?.['login'];
   const committer = committerObj === null ? null : {
-    id: committerId !== undefined && committerId !== null ? String(committerId) : null,
+    id: accountId(committerObj),
     login: typeof committerLogin === 'string' ? committerLogin : null,
   };
 
@@ -216,7 +217,7 @@ export function createGitDataClient(params: {
         }
       }
       const response = await fetcher(url, init);
-      const pathname = new URL(String(url)).pathname;
+      const pathname = new URL(url instanceof Request ? url.url : url).pathname;
       const limit = maxResponseBytes ?? (init?.method === 'GET' &&
         (pathname.startsWith(`${base}/contents/`) || pathname.startsWith(`${base}/git/blobs/`))
         ? maxContentBytes
@@ -508,16 +509,16 @@ export function createGitDataClient(params: {
       const payload = asObject(response.data);
       const errors = payload['errors'];
       if (Array.isArray(errors) && errors.length > 0) {
-        const entries = errors.map((entry) => asObject(entry));
-        const messages = entries
-          .map((entry) => (typeof entry['message'] === 'string' ? entry['message'] : ''))
-          .filter(Boolean)
-          .join('; ');
+        const entries = errors.map((entry) => {
+          const { type, message } = asObject(entry);
+          return { type, message: typeof message === 'string' ? message : '' };
+        });
+        const messages = entries.map(({ message }) => message).filter(Boolean).join('; ');
         if (
           entries.some(
             (entry) =>
-              entry['type'] === 'FORBIDDEN' ||
-              /resource not accessible|permission|forbidden/i.test(String(entry['message'] ?? '')),
+              entry.type === 'FORBIDDEN' ||
+              /resource not accessible|permission|forbidden/i.test(entry.message),
           )
         ) {
           throw new ProviderFailure(403, { message: messages });
@@ -525,8 +526,8 @@ export function createGitDataClient(params: {
         if (
           entries.some(
             (entry) =>
-              entry['type'] === 'NOT_FOUND' ||
-              /could not resolve to a branch|does not exist|not found/i.test(String(entry['message'] ?? '')),
+              entry.type === 'NOT_FOUND' ||
+              /could not resolve to a branch|does not exist|not found/i.test(entry.message),
           )
         ) {
           throw new ProviderFailure(404, { message: messages });
@@ -534,9 +535,9 @@ export function createGitDataClient(params: {
         if (
           entries.some(
             (entry) =>
-              entry['type'] === 'UNPROCESSABLE' ||
+              entry.type === 'UNPROCESSABLE' ||
               /\b(?:expectedheadoid|expected head|beforeoid|not a fast forward|cannot be updated|ruleset|rule|protected|expected|mismatch|conflict|stale|out of date)\b/i.test(
-                String(entry['message'] ?? ''),
+                entry.message,
               ),
           )
         ) {

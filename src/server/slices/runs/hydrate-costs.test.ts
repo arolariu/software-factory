@@ -401,7 +401,7 @@ it('handles pre-aborted signals, oversized source IDs, sibling checkpoints, and 
   await hydrateCosts({
     store,
     access: access(async () => {
-      Promise.resolve().then(() => Promise.resolve().then(() => afterTaskAbort.abort()));
+      void Promise.resolve().then(() => Promise.resolve().then(() => afterTaskAbort.abort()));
       return null;
     }),
     signal: afterTaskAbort.signal,

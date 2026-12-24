@@ -33,6 +33,7 @@ import {
   WEB_FLOW_COMMITTER_LOGIN,
 } from './constants.js';
 import {
+  accountId,
   asObject,
   isSha40,
   responseLimit,
@@ -568,12 +569,12 @@ export async function inspectFileCommitProvenance(
     const latest = asObject(commits[0]);
     const commitSha = isSha40(latest['sha']) ? latest['sha'] : null;
     const author = asObject(latest['author']);
-    const authorId = author['id'] !== undefined && author['id'] !== null ? String(author['id']) : null;
+    const authorId = accountId(author);
     const authorLogin = typeof author['login'] === 'string' && author['login'].length > 0
       ? author['login']
       : null;
     const committer = asObject(latest['committer']);
-    const committerId = committer['id'] !== undefined && committer['id'] !== null ? String(committer['id']) : null;
+    const committerId = accountId(committer);
     const committerLogin = typeof committer['login'] === 'string' && committer['login'].length > 0
       ? committer['login']
       : null;

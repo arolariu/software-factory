@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { parseAgentMd } from '../../../shared/slices/agents/format.js';
-import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
+import { countHiddenCharacters } from '../../../shared/core/hidden-characters.js';
 import { parseSkill } from '../skills/module.js';
 import {
   CHECK_MERGE_STATE,

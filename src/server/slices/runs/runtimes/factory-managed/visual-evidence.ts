@@ -108,7 +108,7 @@ function isValidImageUrl(url: string): boolean {
 function sanitizeAltText(rawAlt: string, label: 'Before' | 'After'): string {
   const cleaned = neutralizeGitHubText(rawAlt)
     .replace(/[\r\n\t]+/g, ' ')
-    .replace(/[\[\]<>]/g, '')
+    .replace(/[[\]<>]/g, '')
     .replace(/\\+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();

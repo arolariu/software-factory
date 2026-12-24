@@ -964,7 +964,7 @@ it('revalidates connection generation and authorization at issue write dispatch 
         payload: { title: 'Single flight', attachmentBatchId: 'batch-race', attachmentReceiptIds: [] },
       }),
     ]);
-    expect([r1.statusCode, r2.statusCode].sort()).toEqual([201, 400]);
+    expect([r1.statusCode, r2.statusCode].sort((a, b) => a - b)).toEqual([201, 400]);
     expect(issuePosts).toBe(postsBeforeRace + 1);
 
     // PR #109 Thread 3: generation bump during GET /repos/... aborts before POST /issues hits the wire.
@@ -1230,7 +1230,7 @@ it('skips overlapping sync ticks and logs sync worker failures', async () => {
     const conn = identity.repositoryContext(identity.connections(principal).items[0]!.id, principal)!;
 
     // Queue a sync so running stays active across two worker ticks, then close DB to trigger sync error logging.
-    auth.portal.slices.repositories.sync(principal, conn.id);
+    await auth.portal.slices.repositories.sync(principal, conn.id);
     vi.useFakeTimers();
     auth.start();
     await vi.advanceTimersByTimeAsync(500);

@@ -21,7 +21,8 @@ import {
 export type TelemetryStdoutStream = Pick<NodeJS.WriteStream, 'write'> & {
   once?(event: 'drain', listener: () => void): unknown;
   on?(event: 'error', listener: (error: Error) => void): unknown;
-  off?(event: 'error' | 'drain', listener: (...args: any[]) => void): unknown;
+  off?(event: 'drain', listener: () => void): unknown;
+  off?(event: 'error', listener: (error: Error) => void): unknown;
 };
 
 /** Pre-sequence telemetry record input passed to {@link TelemetrySink.write}. */
@@ -156,7 +157,7 @@ export function createTelemetrySink(options: TelemetrySinkOptions = {}): Telemet
   let dropped = 0;
   let closed = false;
 
-  const ring: Array<TelemetryRecord | undefined> = new Array<TelemetryRecord | undefined>(ringCapacity);
+  const ring = Array.from<TelemetryRecord | undefined>({ length: ringCapacity });
   let ringStart = 0;
   let ringCount = 0;
 

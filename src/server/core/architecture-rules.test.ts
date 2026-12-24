@@ -7,6 +7,7 @@ import Type from 'typebox';
 import { Value } from 'typebox/value';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
+import { walkTokens } from '../../shared/core/markdown.js';
 import { scanArchitectureViolations } from './architecture-rules.js';
 import { openMigratedTestDb } from './persistence/test-db.test-helper.js';
 
@@ -580,7 +581,7 @@ describe('scanArchitectureViolations', () => {
     for (const file of documents) {
       const path = resolve(repoRoot, file);
       const tokens = marked.lexer(readFileSync(path, 'utf8'));
-      marked.walkTokens(tokens, (token) => {
+      walkTokens(tokens, (token) => {
         if (token.type !== 'link' && token.type !== 'image') return;
         const [href] = token.href.split('#');
         if (!href || /^(?:[a-z]+:|\/\/)/i.test(href)) return;
@@ -630,6 +631,7 @@ describe('scanArchitectureViolations', () => {
     const needed = [
       '.containerignore',
       '.npmrc',
+      '.oxlintrc.json',
       'scripts/desktop-targets.json',
       'scripts/package-desktop-sidecar.sh',
       'src/server/main.ts',

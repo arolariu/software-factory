@@ -1,0 +1,31 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import", "promise"],
+  "categories": { "correctness": "error" },
+  "options": { "typeAware": true, "reportUnusedDisableDirectives": "error" },
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    // Fastify's error handlers may return the reply, which counts as a promise because it has a `then`.
+    "typescript/no-misused-promises": ["error", { "checksVoidReturn": { "properties": false } }],
+    "typescript/await-thenable": "error",
+    "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
+    "typescript/no-explicit-any": "error",
+    // Modules here are objects of functions that don't use `this`, so taking a function out is safe.
+    "typescript/unbound-method": "off",
+    // We look for control characters on purpose, to refuse or remove them.
+    "no-control-regex": "off",
+    // A copy protects a loop whose body changes the collection. The rule can't see that.
+    "unicorn/no-useless-spread": "off"
+  },
+  "overrides": [
+    {
+      "files": ["**/*.test.ts", "**/*.test-helper.ts", "**/*.test-helper.svelte"],
+      "rules": {
+        // If a value is missing, the test fails either way.
+        "no-unsafe-optional-chaining": "off",
+        // Fake `fetch` functions turn their input into text. They only ever get text or a URL.
+        "typescript/no-base-to-string": "off"
+      }
+    }
+  ]
+}

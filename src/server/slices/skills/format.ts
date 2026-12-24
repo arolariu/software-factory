@@ -12,7 +12,7 @@ import {
 import type { SkillFile, SkillFrontmatter } from '../../../shared/slices/skills/schemas.js';
 import { skillNameRegex } from '../../../shared/slices/skills/skill-name.js';
 import type { FileEncoding } from '../../core/customization.js';
-import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
+import { countHiddenCharacters } from '../../../shared/core/hidden-characters.js';
 import {
   RECOGNIZED_SKILL_FRONTMATTER_KEYS,
   SCALAR_ONLY_SKILL_KEYS,

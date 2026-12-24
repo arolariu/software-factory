@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import type { Static } from 'typebox';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import { validatePlanDocuments } from '../../../instructions/plan-v2.js';
 import { validateReviewDocument } from '../../../instructions/verdict-v2.js';
 import {
   localSdkProfile,
+  type LocalInstructionSpecSchema,
   renderLocalInstruction,
   type LocalInstructionSpec,
 } from './builders.js';
@@ -505,6 +507,10 @@ describe('renderLocalInstruction', () => {
     expect(res.text).toContain('.software-factory/visual-evidence/manifest.json');
     expect(res.text).toContain('<untrusted-data source="owner-instructions">');
     expect(res.text).toContain('git push');
+  });
+
+  it('accepts only instructions that fit the type', () => {
+    expectTypeOf<Static<typeof LocalInstructionSpecSchema>>().toExtend<LocalInstructionSpec>();
   });
 
   it('rejects invalid instruction specs with clear diagnostics', () => {

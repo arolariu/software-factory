@@ -172,7 +172,7 @@ interface FakeSessionHandle {
 let fakeSessionCounter = 0;
 
 function createFakeClientFactory(options: {
-  metrics?: unknown | (() => Promise<unknown>);
+  metrics?: unknown;
   autoComplete?: boolean;
   onCreated?: (handle: FakeSessionHandle) => void;
 } = {}) {
