@@ -43,7 +43,7 @@ afterAll(async () => {
 });
 
 /** The app as `main.ts` builds it, with every optional route. */
-async function openFactory(githubClientId?: string): Promise<FastifyInstance> {
+async function openFactory(githubClientId?: string, hosted = false): Promise<FastifyInstance> {
   const root = mkdtempSync(join(tmpdir(), 'factory-every-route-'));
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, 'web', 'assets'), { recursive: true });
@@ -57,7 +57,7 @@ async function openFactory(githubClientId?: string): Promise<FastifyInstance> {
     staticRoot: join(root, 'web'),
     build: { revision: null, builtAt: null, runUrl: null },
     portal: management.portal,
-    management: { ...management, nativeSetup: true },
+    management: { ...management, nativeSetup: hosted ? undefined : true },
   });
   cleanups.push(() => factory.close());
   return factory;
@@ -70,6 +70,12 @@ const call = (factory: FastifyInstance, method: string, url: string, headers = {
 
 let app: FastifyInstance;
 beforeAll(async () => { app = await openFactory('factory-client'); });
+
+it('performs desktop actions only in the desktop app', async () => {
+  const actions = (factory: FastifyInstance) => names([...listRoutes(factory)]).filter((name) => name.includes('/api/desktop/'));
+  expect(actions(app)).toEqual(['GET /api/desktop/settings', 'POST /api/desktop/reveal', 'PUT /api/desktop/settings']);
+  expect(actions(await openFactory('factory-client', true))).toEqual([]);
+});
 
 it('lets strangers call only the public routes', async () => {
   expect(names(routesAt(app, 'public'))).toEqual(publicRoutes);

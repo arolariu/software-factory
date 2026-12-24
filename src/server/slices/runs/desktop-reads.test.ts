@@ -1,4 +1,7 @@
 import type SQLite from 'better-sqlite3';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, expect, it } from 'vitest';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunDesktopReads } from './desktop-reads.js';
@@ -7,7 +10,11 @@ import { createRunStore, type NewRun } from './store/store.js';
 import type { RunState } from './types.js';
 
 const databases: SQLite.Database[] = [];
-afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+const folders: string[] = [];
+afterEach(() => {
+  for (const db of databases.splice(0)) db.close();
+  for (const folder of folders.splice(0)) rmSync(folder, { recursive: true, force: true });
+});
 
 const alice = { id: 'alice' };
 const plan = planOf({
@@ -43,7 +50,9 @@ function fixture() {
   const clock = { now: 1_000 };
   const store = createRunStore(db, () => clock.now);
   const grants = new Map<string, 'valid' | 'denied' | 'unverified'>([['conn', 'valid'], ['bob-conn', 'valid']]);
-  const reads = createRunDesktopReads({ store, access: (connectionId) => grants.get(connectionId) ?? 'denied' });
+  const workspacesRoot = mkdtempSync(join(tmpdir(), 'factory-desktop-reads-'));
+  folders.push(workspacesRoot);
+  const reads = createRunDesktopReads({ store, workspacesRoot, access: (connectionId) => grants.get(connectionId) ?? 'denied' });
   let issue = 41;
   const create = (patch: Partial<NewRun> = {}) => store.createRun(newRun(issue += 1, patch));
   const awaitApproval = () => {
@@ -59,7 +68,7 @@ function fixture() {
   };
   const planned = awaitApproval();
   const busy = create();
-  return { db, clock, store, grants, reads, create, awaitApproval, endedRun, planned, busy };
+  return { db, clock, store, workspacesRoot, grants, reads, create, awaitApproval, endedRun, planned, busy };
 }
 
 it('names the first thing each active run needs, unless access is denied', () => {
@@ -142,4 +151,37 @@ it('counts the turns that are queued or running on this computer', () => {
   expect(reads.localSessions()).toBe(2);
   store.updateLocalTurn(running!, { status: 'completed' });
   expect(reads.localSessions()).toBe(1);
+});
+
+it('finds the folder of a run on this computer, or says why there is none', () => {
+  const { db, store, workspacesRoot, grants, reads, create, planned, busy } = fixture();
+  const at = (runId: string) => join(workspacesRoot, runId);
+  const provision = (runId: string) => {
+    store.upsertWorkspace({ runId, branchName: `factory/${runId}`, workspacePath: runId, state: 'provisioning' });
+    mkdirSync(at(runId));
+  };
+  expect(reads.workspace(alice, busy)).toEqual({ reasonCode: 'WORKSPACE_NOT_READY' });
+  provision(busy);
+  expect(reads.workspace(alice, busy)).toEqual({ reasonCode: 'WORKSPACE_NOT_READY' });
+  store.updateWorkspace(busy, { state: 'ready' });
+  expect(reads.workspace(alice, busy)).toEqual({ path: at(busy) });
+  // Somebody deleted it.
+  rmSync(at(busy), { recursive: true });
+  expect(reads.workspace(alice, busy)).toEqual({ reasonCode: 'WORKSPACE_GONE' });
+
+  provision(planned);
+  store.updateWorkspace(planned, { state: 'cleaned' });
+  expect(reads.workspace(alice, planned)).toEqual({ reasonCode: 'WORKSPACE_GONE' });
+  // This one ended before it needed a folder.
+  const failed = create();
+  store.transition(failed, ['planning'], 'failed');
+  expect(reads.workspace(alice, failed)).toEqual({ reasonCode: 'WORKSPACE_GONE' });
+  db.prepare("UPDATE runs SET sync_mode='mirrored' WHERE id=?").run(planned);
+  expect(reads.workspace(alice, planned)).toEqual({ reasonCode: 'WORKSPACE_ELSEWHERE' });
+
+  expect(reads.workspace(alice, 'nope')).toBeNull();
+  expect(reads.workspace({ id: 'bob' }, busy)).toBeNull();
+  expect(reads.workspace(alice, create({ workMode: 'github_managed' }))).toBeNull();
+  grants.set('conn', 'denied');
+  expect(reads.workspace(alice, busy)).toBeNull();
 });

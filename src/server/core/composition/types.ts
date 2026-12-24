@@ -29,7 +29,7 @@ import type {
 import type { RepositoryRoutesPort } from '../../slices/repositories/routes.js';
 import type { createRuns } from '../../slices/runs/module.js';
 import type { RunRoutesPort } from '../../slices/runs/routes.js';
-import type { RunRecord } from '../../slices/runs/types.js';
+import type { RunDesktopReads, RunRecord } from '../../slices/runs/types.js';
 import type {
   AuthorizationService,
   FactoryInstanceStore,
@@ -104,6 +104,7 @@ export interface ManagementRoutes {
   readonly disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
   readonly syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
   readonly nativeSetup?: true | undefined;
+  readonly runWorkspace?: RunDesktopReads['workspace'] | undefined;
   readonly initializeArtifactBranch?:
     | ((requester: Requester, connectionId: string) => void)
     | undefined;

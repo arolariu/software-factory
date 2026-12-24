@@ -221,6 +221,7 @@ export function openManagementRuntime(
       authorization,
       portal: configured?.portal,
       desktop: configured?.desktop,
+      runWorkspace: configured?.runWorkspace,
       localGit: configured?.localGit,
       settings,
       stores,

@@ -371,7 +371,7 @@ export function createRuns(deps: CreateRunsDeps) {
 
   return {
     port,
-    desktop: createRunDesktopReads({ store, access: identity.readGrant }),
+    desktop: createRunDesktopReads({ store, access: identity.readGrant, workspacesRoot: workspacesRoot ?? '' }),
     insightsSource,
     localCheckpointWriter,
     syncLocal: recovery?.sync,

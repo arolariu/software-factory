@@ -503,6 +503,7 @@ export function createConfiguredPortal(
       jobs: jobsModule.desktop,
       discussions: issuesModule.brainstorms.desktop,
     }),
+    runWorkspace: (requester: Requester, runId: string) => teamRuns?.desktop.workspace(requester, runId) ?? null,
     identity,
     localGit,
     disconnectRepository(connectionId: string, requester: Requester) {

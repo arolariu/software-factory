@@ -321,7 +321,7 @@ test('guards Settings reentry after a shallow tab change', async ({ page }) => {
 test('opens the page the desktop app asked for before the portal had started', async ({ page }) => {
   await connectedSettings(page);
   // The app's start-up script leaves its events here. The portal reads them when it starts.
-  await page.addInitScript((events) => { window.__factoryDesktop = { events }; }, [
+  await page.addInitScript((events) => { window.__factoryDesktop = { events, drafts: null }; }, [
     desktopMessage('page', 'host', { platform: 'windows' }),
     desktopMessage('page', 'open', { href: '/settings' }),
   ]);

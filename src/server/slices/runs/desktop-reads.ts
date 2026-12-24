@@ -2,11 +2,14 @@ import type { Requester } from '../../../shared/core/types.js';
 import { runPendingItems } from './control-room.js';
 import type { RunReadsDeps } from './reads.js';
 import type { RunDesktopReads, RunRecord } from './types.js';
+import { locateWorkspace } from './workspace-location.js';
 
 const headline = ({ id, connectionId, workItemKey, title }: RunRecord) => ({ runId: id, connectionId, workItemKey, title });
 
 /** Builds the reads behind the desktop app's tray, badge and notifications. */
-export function createRunDesktopReads({ store, access }: Pick<RunReadsDeps, 'store' | 'access'>): RunDesktopReads {
+export function createRunDesktopReads(
+  { store, access, workspacesRoot }: Pick<RunReadsDeps, 'store' | 'access'> & { workspacesRoot: string },
+): RunDesktopReads {
   // The run page's rule. The pulse hides unverified runs too, but then notifications would come and go with each recheck.
   const visible = (run: RunRecord, requester: Requester) => access(run.connectionId, requester) !== 'denied';
 
@@ -30,5 +33,10 @@ export function createRunDesktopReads({ store, access }: Pick<RunReadsDeps, 'sto
       };
     },
     localSessions: () => store.activeLocalTurns().length,
+    workspace(requester, runId) {
+      const run = store.run(runId);
+      if (run?.requesterId !== requester.id || !visible(run, requester)) return null;
+      return locateWorkspace(store, workspacesRoot, run);
+    },
   };
 }

@@ -13,7 +13,7 @@ interface DesktopFeedDeps {
   signedIn(owner: Requester): boolean;
   repositories(owner: Requester): readonly { id: string; name: string }[];
   access(connectionId: string, owner: Requester): 'valid' | 'denied' | 'unverified';
-  runs?: RunDesktopReads | undefined;
+  runs?: Omit<RunDesktopReads, 'workspace'> | undefined;
   jobs: JobDesktopReads;
   discussions: DiscussionDesktopReads;
   now?: () => number;
