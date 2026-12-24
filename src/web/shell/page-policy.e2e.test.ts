@@ -50,8 +50,8 @@ test('lets no other site embed the portal', async ({ page, baseURL }) => {
   await once(site, 'listening');
   try {
     await page.goto(`http://127.0.0.1:${(site.address() as AddressInfo).port}`);
-    expect(page.frames()).toHaveLength(2);
-    expect(page.frames().map((frame) => frame.url())).not.toContain(`${baseURL}/information`);
+    const [, frame] = page.frames();
+    expect(await frame?.content()).not.toContain('id="app"');
   } finally {
     site.close();
   }
