@@ -286,12 +286,12 @@ flowchart LR
 ### Start order
 
 1. Check for another copy.
-2. Read the desktop settings, open the log and bind the proxy's port. The proxy
-   doesn't need the server yet. Until it has one, it answers `503`, and a page load gets
+2. Read the desktop settings and bind the proxy's port. The proxy doesn't need the
+   server yet. Until it has one, it answers `503`, and a page load gets
    the small page that reloads itself.
 3. Create the tray, and the window with the start screen. Skip the window when
    started at login.
-4. Start the server in the background. On Linux a server stops when the thread that
+4. Open the log, then start the server in the background. On Linux a server stops when the thread that
    started it ends, so the supervisor gives each one a thread that outlives it.
 5. Connect the proxy to it and open the portal in the window.
 

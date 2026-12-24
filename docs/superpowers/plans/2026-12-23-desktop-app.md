@@ -1545,6 +1545,11 @@ Three small reads that only touch the database, because they run every five seco
     macOS uses the one-color template icon.
   - Change the tray and create windows only on the right thread: menus on the main thread, and a new window from a
     thread of its own, because creating one inside a Windows event handler deadlocks.
+  - When `show` creates the window, load `href` directly instead of sending an event: one sent while the "starting
+    again" page shows is lost. If the server has given up, ask Task 9's question again (`ask_what_next`) once the window
+    is open, or the start screen would say "Starting" forever.
+  - After **Try again** nothing is reported until the server is ready or fails, so set the phase to restarting there.
+  - `window.rs` has 755 lines. Move `keep_in_reach` with its helpers and tests to a file of its own, `reach.rs`.
   - `tray_is_available` asks D-Bus on Linux whether `org.kde.StatusNotifierWatcher` has an owner. It's true elsewhere.
 
 - [ ] **Step 4: Check the Linux package carries its tray library**
@@ -1743,6 +1748,7 @@ Click a notification late. Sign out: the tray says so and no title is left in it
   - `RunEvent::ExitRequested { code: None, .. }` means the last window went away, so prevent it. A `Some` code is
     our own exit. `RunEvent::Exit` still stops the server, which covers shutting down the computer.
   - On macOS, `RunEvent::Reopen { has_visible_windows: false, .. }` calls `show(app, None)`.
+  - Once closing the last window never ends the app, `follow_app` needn't check `is_replacing` any more.
   - If the app gives up on the server while the window is hidden, show a notice titled "Software Factory has stopped
     working", and ask the Task 9 question when the window opens.
 
