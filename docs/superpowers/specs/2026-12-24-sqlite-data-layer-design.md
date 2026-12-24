@@ -32,7 +32,8 @@ The numbers below come from a copy of the owner's database.
 1. The current schema is readable in one place, and a new database is created from it.
 2. SQLite rejects a wrong type, a broken reference, an edited immutable version and a
    confirmed write that goes back to unconfirmed.
-3. Data the server filters on, or updates in part, is in columns. JSON remains only for documents.
+3. Data the server filters on, or updates in part, is in columns, stored or generated. JSON remains
+   only for whole documents.
 4. Every query is checked against the schema, and none reads a whole large table by accident.
 5. The database looks after its own statistics and free space.
 6. A guide explains every table. A test fails when the guide and the schema disagree.
@@ -53,7 +54,9 @@ makes the factory publish every run again, or if SQLite features are added that 
 
 ## Constraints
 
-- One process writes, through synchronous better-sqlite3. A slow statement blocks everything else.
+- One server process writes, through synchronous better-sqlite3. A slow statement blocks everything
+  else. Two operator commands, `setup-code` and `register-local-repo`, can also write briefly while
+  it runs, so upkeep must expect a busy database and try again later.
 - Each table has one owning slice ([ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)).
   The [architecture rules](2026-12-24-architecture-rules-design.md) will list each slice's
   tables in its `fence.json`. This design adds no second ownership check.
@@ -116,7 +119,8 @@ The tag `schema-v56` is put on the last commit before PR 1.
 **Why the order rule matters.** Tool listings, run sessions, run effects and local turns are sorted by
 `rowid` today. SQLite [does not promise](https://www.sqlite.org/lang_vacuum.html) that `VACUUM` keeps
 it unless a column claims it. Those four tables get `seq INTEGER PRIMARY KEY`, filled from the
-current `rowid`, and their text `id` becomes `UNIQUE`. This costs no space. The query that sorts
+current `rowid`, and their text key (`session_row_id` for local turns, `id` for the others) becomes
+`NOT NULL UNIQUE`. This costs no space. The query that sorts
 `users` only checks for a second user, so it sorts by `id`.
 
 ### Which SQLite features, and where
@@ -125,7 +129,7 @@ current `rowid`, and their text `id` becomes `UNIQUE`. This costs no space. The 
 |---|---|
 | **Constraints** | Every table, as above |
 | **Partial and covering indexes** | One for each real query. Two redundant ones go: `run_conflict_attempts_by_run` repeats its primary key, and `run_activity_events_by_run_level` already serves pruning, so `run_activity_events_prune` is not needed. |
-| **Generated columns** | `runs.terminal`: whether a run has finished, defined once instead of in every query and index. `schema_version` on plans and verdicts, read from the JSON. |
+| **Generated columns** | `runs.terminal`: whether a run has finished, defined once instead of in every query and index. Read from the JSON: `schema_version` on plans and verdicts, whether a verdict has criteria checks, and `tool_name` on activity events. |
 | **Triggers** | Three rules, below |
 | **Views** | `current_connections`: connections that are neither retired nor being removed. The rule is repeated in about ten queries. A view needs at least two callers. |
 | **Upserts and `RETURNING`** | Already used. They stay the normal way to claim and update rows. |
@@ -139,9 +143,11 @@ The three trigger rules:
    covers `run_effects`, `artifact_effects`, `job_draft_publish_effects`,
    `job_github_launch_effects`, `repository_issue_updates`, `issue_brainstorm_publications` and
    `local_git_operations`.
-3. **Published run data marks the run.** A change to a row that appears in a run's snapshot raises
+3. **Published run data marks the run.** A change to run data that appears in a snapshot raises
    `runs.snapshot_version` if this installation owns the run. Today about 20 places in the code
-   have to remember this. Forgetting one leaves other installations with stale data.
+   have to remember this. Forgetting one leaves other installations with stale data until the
+   next change or restart. As today, a new `observed_at` or `updated_at` alone doesn't count:
+   otherwise every poll of an agent would mark the run. Queueing the publish stays in the code.
 
 **Considered and left out:**
 
@@ -157,12 +163,14 @@ The three trigger rules:
 
 ### Connection settings
 
+These apply to `factory.sqlite` only. The vault opens through the same function and keeps its settings.
+
 | Setting | Value | Reason |
 |---|---|---|
 | `journal_mode` | `WAL` | As today |
 | `foreign_keys` | `ON` | As today |
 | `synchronous` | `FULL` | **Fixes a gap.** The database now runs with `NORMAL`: a power cut can lose the last saved changes, including the record that a GitHub write was about to start. |
-| `auto_vacuum` | `INCREMENTAL` | Freed space can be returned in small steps |
+| `auto_vacuum` | `INCREMENTAL` | Freed space can be returned in small steps. On a new file, set it before `WAL`, or it has no effect. |
 | `trusted_schema` | `OFF` | The schema can't call unsafe functions |
 | `temp_store` | `MEMORY` | Temporary results never reach the disk |
 | `journal_size_limit` | 64 MB | The write-ahead log shrinks again after a burst |
@@ -208,8 +216,8 @@ Of the 37 columns, 21 disappear and 16 stay.
 |---|---|:-:|
 | `repo_snapshots.payload_json` | Nothing. No code reads or writes this table, so it is dropped. | 1 |
 | `run_pieces.acceptance_checks` | `run_piece_checks` | 2 |
-| `run_pieces.depends_on` | `run_piece_dependencies`, with a foreign key to both pieces | 2 |
-| `run_pieces.closed_prs` | `run_piece_closed_pulls`, one row per pull request number | 2 |
+| `run_pieces.depends_on` | `run_piece_dependencies` | 2 |
+| `run_pieces.closed_prs` | `run_piece_closed_pulls` | 2 |
 | `run_local_turns.status_history_json` | `run_local_turn_statuses` | 2 |
 | `run_local_turns.agent_skills_json`, `agent_scripts_json` | `run_local_turn_assets`, with a kind | 2 |
 | `job_records.skills_json`, `mcp_servers_json` | Nothing. Their only legal value is `[]`. The YAML files keep the empty lists. | 3 |
@@ -225,20 +233,26 @@ Of the 37 columns, 21 disappear and 16 stay.
 | `work_item_metadata.attachments_json` | `work_item_attachments` | 3 |
 | `issue_brainstorms.roster` | `issue_brainstorm_peers` | 3 |
 
-Every list keeps its order in an `ordinal` column. For job runs, a reference with no values
-reads back as no reference.
+Every list keeps its order in an `ordinal` column, which is part of the primary key. For job runs, a
+reference with no values reads back as no reference.
+
+**Nothing readable is rejected.** A snapshot from another installation can name a missing piece or
+repeat a closed pull request, and the server accepts that today. So the new tables don't forbid
+either: a dependency's target has no foreign key. Plan validation still catches a missing piece in new plans.
+If a stored list has the wrong shape, such as a number where a name belongs, the upgrade stops,
+changes nothing and names the table. The previous version keeps working.
 
 ### Staying as checked JSON
 
 | Column | Why |
 |---|---|
 | `run_plan_revisions.plan_json`, `run_review_rounds.verdict_json` | Versioned documents that are also published. Splitting them would create a second version of the format. |
-| `run_activity_events.payload_json` | 65 kinds of event, each with its own fields |
+| `run_activity_events.payload_json` | 65 kinds of event, each with its own fields. `tool_name` becomes a generated column. |
 | `repository_rows.payload` | A cached copy of a provider response, replaced as a whole |
 | `job_pending_completions.run_doc_json` | A document waiting to be published |
 | `mcp_server_versions.settings_json`, `declared_tools_json` | Two different shapes by transport, compared as a whole |
 | `mcp_tool_listings.tools_json` | Contains the server's own JSON Schemas |
-| `issue_brainstorms.seed`, `issue_brainstorm_versions.candidate` | Private drafts, always read as a whole |
+| `issue_brainstorms.seed`, `issue_brainstorm_versions.candidate` | Private drafts, read as a whole. The one part of `seed` that is updated alone, the missing context, moves to `issue_brainstorm_missing_context` in PR 3. |
 | `issue_brainstorm_publications.result`, `repository_issue_updates.result_json`, `local_git_operations.result` | Receipts, returned as they were saved |
 | `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.context` | Short-lived sign-in state. In `management_flows`, the four fields used in queries or bindings become columns (`host`, `binding`, `purpose`, `requester_id`), and the rest becomes `intent_json`. |
 
@@ -340,7 +354,8 @@ file and renumber their migration.
 - Tests cover: each row of the startup table, each trigger rule, the order of the four `seq` tables after
   `VACUUM`, and an upkeep failure that doesn't stop the server.
 - For trigger 3, a test changes each piece of stored data that a snapshot contains and sees the
-  version rise. It changes data a snapshot doesn't contain and sees it stay.
+  version rise. It changes only `observed_at` or `updated_at`, or data a snapshot doesn't
+  contain, and sees it stay.
 - The statement test and the guide test pass, and each fails when its rule is broken on purpose.
 - `npm run check`, both coverage gates, the build, browser, container and desktop smoke tests pass.
 
@@ -354,6 +369,7 @@ Please check these:
 4. **Old tool listings from the removed runner are deleted.** An owner may have to accept tools again.
 5. **Runs mark themselves for publishing through triggers**, not through calls in the code.
 6. **Backups are still never deleted automatically.** Each of the three upgrades adds a pair.
+7. **A stored list with the wrong shape stops the upgrade**, rather than being dropped or repaired.
 
 ## Left to the builder
 
