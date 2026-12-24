@@ -8,7 +8,7 @@ it('drops scripts, event handlers and non-https links', () => {
 it('keeps provider HTML to the portal allowlist', () => {
   expect(sanitizeHtml(
     '<p title="t" class="c">Provider <a href="https://example.com" onclick="steal()">link</a></p><img alt="decorative"><script>alert(1)</script>',
-  )).toBe('<p title="t">Provider <a href="https://example.com" target="_blank" rel="noopener noreferrer" data-external="true">link</a></p>');
+  )).toBe('<p title="t">Provider <a href="https://example.com" target="_blank" rel="noopener noreferrer" data-external="true">link</a></p>decorative');
 });
 
 it('shows nothing for a frameset', () => {
@@ -55,7 +55,7 @@ it('renders only explicitly mapped receipt images through same-origin preview ro
     .toBe(`<a>link</a><img src="${proxy}">`);
 });
 
-it('shows a link where an outside image would be, because the page may not load it', () => {
+it('shows a link or the description where the page may not load an image', () => {
   const linked = (text: string, href = 'https://example.com/a.png') =>
     `<a href="${href}" target="_blank" rel="noopener noreferrer" data-external="true">${text}</a>`;
   expect(safeMarkdown('It looks like ![the crash dialog](https://example.com/a.png)')).toBe(`<p>It looks like ${linked('the crash dialog')}</p>\n`);
@@ -66,11 +66,13 @@ it('shows a link where an outside image would be, because the page may not load 
   // In a link of its own, such as a badge, the description is enough.
   expect(safeMarkdown('[![Build passes](https://example.com/a.png)](https://example.com/ci)'))
     .toBe(`<p>${linked('Build passes', 'https://example.com/ci')}</p>\n`);
+  expect(safeMarkdown('[![Build passes](badge.svg)](https://example.com/ci)')).toContain(linked('Build passes', 'https://example.com/ci'));
   // That link has to work, though. This one is dropped, because it leads nowhere.
   expect(safeMarkdown('[![The parts](https://example.com/a.png)](docs/parts.md)')).toContain(linked('The parts'));
 
   for (const src of ['javascript:alert(1)', 'data:image/png;base64,AA==', '/api/me', 'x']) {
-    expect(sanitizeHtml(`<p>a<img src="${src}" alt="b">c</p>`), src).toBe('<p>ac</p>');
+    expect(sanitizeHtml(`<p>See <img src="${src}" alt="the parts">.</p>`), src).toBe('<p>See the parts.</p>');
+    expect(sanitizeHtml(`<p>See <img src="${src}">.</p>`), src).toBe('<p>See .</p>');
   }
 });
 

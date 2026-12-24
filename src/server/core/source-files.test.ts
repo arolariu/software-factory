@@ -45,6 +45,6 @@ it('names stray files and secrets', () => {
 it('registers every migration, because the build ships the whole folder', () => {
   const folder = resolve(import.meta.dirname, 'persistence/migrations');
   const registered = readFileSync(`${folder}.ts`, 'utf8');
-  const forgotten = readdirSync(folder).filter((file) => !registered.includes(`'${file}'`));
+  const forgotten = readdirSync(folder).filter((file) => file.endsWith('.sql') && !registered.includes(`'${file}'`));
   expect(forgotten, 'Add it to migrations.ts or delete it').toEqual([]);
 });

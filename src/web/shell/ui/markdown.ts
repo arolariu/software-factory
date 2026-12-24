@@ -26,15 +26,15 @@ export function isPreviewImage(url: string) {
     && new URL(url, location.origin).pathname === url;
 }
 
-/** What to show for an image that the page may not load: a link to it, or only its description if it is in a working link. */
+/** What to show for an image that the page may not load: a link to it, or its description if it can't be linked or already is. */
 function insteadOfImage(image: Element): (Node | string)[] {
+  const description = image.getAttribute('alt')?.trim();
+  if (image.closest('a[href]')) return [description || 'Image'];
   const src = image.getAttribute('src') ?? '';
-  if (!/^https?:\/\//i.test(src)) return [];
-  const description = image.getAttribute('alt')?.trim() || 'Image';
-  if (image.closest('a[href]')) return [description];
+  if (!/^https?:\/\//i.test(src)) return description ? [description] : [];
   const link = image.ownerDocument.createElement('a');
   link.href = src;
-  link.textContent = description;
+  link.textContent = description || 'Image';
   return [link];
 }
 
