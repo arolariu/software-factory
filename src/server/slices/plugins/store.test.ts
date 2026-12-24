@@ -74,6 +74,8 @@ it('creates, lists, inspects, reads versions, adds versions, diffs idempotently,
   expect(created.created).toBe(true);
   expect(created.version).toBe(1);
   expect(created.detail.plugin.name).toBe('acme-release-kit');
+  const parts = { agents: 1, skills: 1, mcpServers: 1, docs: 0, scripts: 0, unsupported: 0 };
+  expect([created.detail.plugin.parts, created.detail.versions[0]!.parts]).toEqual([parts, parts]);
   expect(created.detail.plugin.needsSecret).toBe(true);
   expect(created.detail.plugin.secrets).toEqual({ total: 1, ready: 0 });
   expect(created.detail.mcpServers).toHaveLength(1);

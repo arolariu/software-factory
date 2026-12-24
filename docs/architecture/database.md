@@ -173,6 +173,7 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 |---|---|---|
 | `skills`, `skill_versions`, `skill_files` | A skill, its versions and their files | The owner deletes the skill |
 | `agents`, `agent_versions` | An agent and its versions | The owner deletes the agent |
+| `agent_version_skills`, `agent_version_tools` | The skills and tools that a version of an agent names | As above |
 | `plugins`, `plugin_versions`, `plugin_files` | A plugin, its versions and their files | The owner deletes the plugin |
 | `mcp_servers`, `mcp_server_versions` | An MCP server definition and its versions | The owner deletes the server or its plugin |
 | `mcp_server_secrets` | Which vault entry holds a secret, and the address it was confirmed for | As above, or the secret is removed |
@@ -191,7 +192,7 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 | `issue_brainstorms.seed`, `issue_brainstorm_versions.candidate` | Private drafts |
 | `issue_brainstorm_publications.result`, `repository_issue_updates.result_json`, `local_git_operations.result` | Receipts, returned as they were saved |
 | `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.context` | Sign-in state that lives for minutes |
-| `agent_versions.skills_json`, `agent_versions.tools_json`, `plugin_versions.parts_json`, `repository_sync.sources`, `work_item_metadata.draft_meta_json`, `work_item_metadata.attachments_json`, `issue_brainstorms.roster` | Small lists and records. They become columns and tables. |
+| `repository_sync.sources`, `work_item_metadata.draft_meta_json`, `work_item_metadata.attachments_json`, `issue_brainstorms.roster` | Small lists and records. They become columns and tables. |
 
 `run_local_history.bytes` also holds JSON, but as a blob: its exact bytes are part of a digest.
 
@@ -210,7 +211,7 @@ documents name their columns, because `SELECT *` would compute these too.
 
 | Name | What it does |
 |---|---|
-| `skill_versions_immutable`, `skill_files_immutable`, `agent_versions_immutable`, `plugin_versions_immutable`, `plugin_files_immutable`, `mcp_server_versions_immutable` | Refuse to edit a saved version. A change is always a new version. |
+| `skill_versions_immutable`, `skill_files_immutable`, `agent_versions_immutable`, `agent_version_skills_immutable`, `agent_version_tools_immutable`, `plugin_versions_immutable`, `plugin_files_immutable`, `mcp_server_versions_immutable` | Refuse to edit a saved version. A change is always a new version. |
 | `run_effects_confirmed_final` | Keeps a confirmed write to GitHub confirmed |
 | `snapshot_<table>_insert`, `snapshot_<table>_update`, `snapshot_<table>_delete` | Mark a run of this installation as changed, so that its snapshot is published again: they raise the snapshot version. A time alone is no change. On `run_plan_revisions`, `run_pieces`, `run_piece_checks`, `run_piece_dependencies`, `run_piece_closed_pulls`, `run_sessions`, `run_review_rounds`, `run_cost_checkpoints`, `run_conflict_stages`, `run_conflict_attempts`, `run_effects` and `run_activity`. |
 | `current_connections` | Connections that new work may use: neither retired nor being removed |

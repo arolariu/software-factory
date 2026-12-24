@@ -143,6 +143,7 @@ interface ColumnChanges {
   readonly times?: readonly string[];
 }
 const columnChanges: Readonly<Record<string, ColumnChanges>> = {
+  agent_versions: { moved: ['skills_json', 'tools_json'] },
   job_records: {
     moved: ['skills_json', 'mcp_servers_json'], times: ['created_at', 'updated_at', 'deleted_at', 'last_schedule_error_at'],
   },
@@ -155,6 +156,9 @@ const columnChanges: Readonly<Record<string, ColumnChanges>> = {
   job_versions: {
     moved: ['contract_json'], times: ['saved_at'],
     added: ['cron', 'timezone', 'target_branch', 'model', 'reasoning_effort', 'runtime', 'output_policy'],
+  },
+  plugin_versions: {
+    moved: ['parts_json'], added: ['agent_count', 'skill_count', 'mcp_server_count', 'doc_count', 'script_count', 'unsupported_count'],
   },
   run_local_turns: { moved: ['status_history_json', 'agent_skills_json', 'agent_scripts_json'] },
   run_pieces: { moved: ['acceptance_checks', 'depends_on', 'closed_prs'] },
@@ -409,6 +413,46 @@ describe('v59', () => {
     const before = db.serialize();
     expect(captured(() => migrate(db))).toMatchObject({ constructor: UpgradeBlockedError, version: 59, table });
     expect(db.serialize().equals(before)).toBe(true);
+  });
+});
+
+describe('v59 agents and plugins', () => {
+  it('moves the skills and tools of an agent, and the counts of a plugin', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    const all = (sql: string) => db.prepare(sql).raw().all();
+    expect(all('SELECT * FROM agent_version_skills')).toEqual([['agent-1', 1, 1, 'repo-conventions']]);
+    expect(all('SELECT * FROM agent_version_tools')).toEqual([['agent-1', 1, 1, 'view'], ['agent-1', 1, 2, 'grep']]);
+    expect(all('SELECT agent_count, skill_count, mcp_server_count, doc_count, script_count, unsupported_count FROM plugin_versions'))
+      .toEqual([[0, 1, 1, 2, 0, 0]]);
+  });
+
+  it.each([
+    ['agent_version_skills', 'agent_versions', 'skills_json', '[5]'],
+    ['agent_version_skills', 'agent_versions', 'skills_json', '"a"'],
+    ['agent_version_tools', 'agent_versions', 'tools_json', '{}'],
+    ['plugin_versions', 'plugin_versions', 'parts_json', '{"agents":0,"skills":1,"mcpServers":1,"scripts":0,"unsupported":0}'],
+    ['plugin_versions', 'plugin_versions', 'parts_json', '{"agents":"0","skills":1,"mcpServers":1,"docs":0,"scripts":0,"unsupported":0}'],
+  ])('stops at a list or count of the wrong type and names %s (%s.%s = %s)', (table, source, column, value) => {
+    const db = openV56TestDb();
+    const trigger = expectedSchema().get(`trigger ${source}_immutable`)!;
+    db.exec(`DROP TRIGGER ${source}_immutable`);
+    db.prepare(`UPDATE ${source} SET ${column} = ?`).run(value);
+    db.exec(trigger);
+    const before = db.serialize();
+    expect(captured(() => migrate(db))).toMatchObject({ constructor: UpgradeBlockedError, version: 59, table });
+    expect(db.serialize().equals(before)).toBe(true);
+  });
+
+  it('refuses to edit the skills and tools of a version, and removes them with it', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    for (const table of ['agent_version_skills', 'agent_version_tools']) {
+      expect(() => db.exec(`UPDATE ${table} SET name = 'x'`)).toThrow('agent versions are immutable');
+    }
+    expect(() => db.exec("UPDATE plugin_versions SET note = 'x'")).toThrow('plugin versions are immutable');
+    db.exec("DELETE FROM agents WHERE id = 'agent-1'");
+    expect(db.prepare('SELECT (SELECT count(*) FROM agent_version_skills) + (SELECT count(*) FROM agent_version_tools)').pluck().get()).toBe(0);
   });
 });
 

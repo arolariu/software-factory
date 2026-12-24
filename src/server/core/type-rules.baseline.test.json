@@ -1,8 +1,6 @@
 {
   "unchecked-json": {
     "src/server/main.ts#readAssets": ["src/server/main.ts"],
-    "src/server/slices/agents/store.ts#toRow": ["src/server/slices/agents/store.ts"],
-    "src/server/slices/agents/store.ts#toRow (2)": ["src/server/slices/agents/store.ts"],
     "src/server/slices/artifacts/metadata-store.ts#toWorkItemRecord": ["src/server/slices/artifacts/metadata-store.ts"],
     "src/server/slices/artifacts/metadata-store.ts#toWorkItemRecord (2)": ["src/server/slices/artifacts/metadata-store.ts"],
     "src/server/slices/artifacts/metadata-sync/service.ts#findCachedIssueTitle": ["src/server/slices/artifacts/metadata-sync/service.ts"],
@@ -33,8 +31,6 @@
     "src/server/slices/plugins/format.ts#parsePlugin": ["src/server/slices/plugins/format.ts"],
     "src/server/slices/plugins/store.ts#activeOwnedServerNames": ["src/server/slices/plugins/store.ts"],
     "src/server/slices/plugins/store.ts#parseZipEntries": ["src/server/slices/plugins/store.ts"],
-    "src/server/slices/plugins/store.ts#toRow": ["src/server/slices/plugins/store.ts"],
-    "src/server/slices/plugins/store.ts#toVersionSummary": ["src/server/slices/plugins/store.ts"],
     "src/server/slices/repo-connectors/local-git/connector.ts#connectLocal": ["src/server/slices/repo-connectors/local-git/connector.ts"],
     "src/server/slices/repo-connectors/local-git/tracker.ts#reconcile": ["src/server/slices/repo-connectors/local-git/tracker.ts"],
     "src/server/slices/repo-connectors/local-git/tracker.ts#settle": ["src/server/slices/repo-connectors/local-git/tracker.ts"],

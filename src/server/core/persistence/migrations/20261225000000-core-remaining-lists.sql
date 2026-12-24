@@ -254,3 +254,70 @@ INSERT INTO new_job_pending_completions (connection_id, user_id, job_id, run_key
   FROM job_pending_completions ORDER BY rowid;
 DROP TABLE job_pending_completions;
 ALTER TABLE new_job_pending_completions RENAME TO job_pending_completions;
+
+CREATE TABLE agent_version_skills (
+  agent_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY (agent_id, version, ordinal),
+  FOREIGN KEY (agent_id, version) REFERENCES agent_versions(agent_id, version) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER agent_version_skills_immutable BEFORE UPDATE ON agent_version_skills
+  BEGIN SELECT RAISE(ABORT, 'agent versions are immutable'); END;
+
+CREATE TABLE agent_version_tools (
+  agent_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY (agent_id, version, ordinal),
+  FOREIGN KEY (agent_id, version) REFERENCES agent_versions(agent_id, version) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER agent_version_tools_immutable BEFORE UPDATE ON agent_version_tools
+  BEGIN SELECT RAISE(ABORT, 'agent versions are immutable'); END;
+INSERT INTO agent_version_skills (agent_id, version, ordinal, name)
+  SELECT v.agent_id, v.version, e.key + 1, CASE e.type WHEN 'text' THEN e.value END
+  FROM agent_versions v, json_each(v.skills_json) e WHERE json_type(v.skills_json) = 'array'
+  UNION ALL SELECT agent_id, version, 1, NULL FROM agent_versions WHERE json_type(skills_json) <> 'array';
+INSERT INTO agent_version_tools (agent_id, version, ordinal, name)
+  SELECT v.agent_id, v.version, e.key + 1, CASE e.type WHEN 'text' THEN e.value END
+  FROM agent_versions v, json_each(v.tools_json) e WHERE json_type(v.tools_json) = 'array'
+  UNION ALL SELECT agent_id, version, 1, NULL FROM agent_versions WHERE json_type(tools_json) <> 'array';
+ALTER TABLE agent_versions DROP COLUMN skills_json;
+ALTER TABLE agent_versions DROP COLUMN tools_json;
+
+CREATE TABLE new_plugin_versions (
+  plugin_id TEXT NOT NULL REFERENCES plugins(id) ON DELETE CASCADE,
+  version INTEGER NOT NULL CHECK (version > 0),
+  tree_hash TEXT NOT NULL CHECK (length(tree_hash) = 64),
+  source_kind TEXT NOT NULL CHECK (source_kind IN ('authored', 'archive')),
+  source_archive_sha256 TEXT CHECK (source_archive_sha256 IS NULL OR length(source_archive_sha256) = 64),
+  description TEXT NOT NULL,
+  hidden_characters INTEGER NOT NULL CHECK (hidden_characters >= 0),
+  agent_count INTEGER NOT NULL CHECK (agent_count >= 0),
+  skill_count INTEGER NOT NULL CHECK (skill_count >= 0),
+  mcp_server_count INTEGER NOT NULL CHECK (mcp_server_count >= 0),
+  doc_count INTEGER NOT NULL CHECK (doc_count >= 0),
+  script_count INTEGER NOT NULL CHECK (script_count >= 0),
+  unsupported_count INTEGER NOT NULL CHECK (unsupported_count >= 0),
+  author TEXT NOT NULL CHECK (author IN ('owner')),
+  note TEXT CHECK (note IS NULL OR length(note) <= 500),
+  created_at INTEGER NOT NULL,
+  PRIMARY KEY (plugin_id, version)
+) STRICT;
+INSERT INTO new_plugin_versions (plugin_id, version, tree_hash, source_kind, source_archive_sha256, description, hidden_characters,
+    agent_count, skill_count, mcp_server_count, doc_count, script_count, unsupported_count, author, note, created_at)
+  SELECT plugin_id, version, tree_hash, source_kind, source_archive_sha256, description, hidden_characters,
+    CASE json_type(parts_json, '$.agents') WHEN 'integer' THEN parts_json ->> '$.agents' END,
+    CASE json_type(parts_json, '$.skills') WHEN 'integer' THEN parts_json ->> '$.skills' END,
+    CASE json_type(parts_json, '$.mcpServers') WHEN 'integer' THEN parts_json ->> '$.mcpServers' END,
+    CASE json_type(parts_json, '$.docs') WHEN 'integer' THEN parts_json ->> '$.docs' END,
+    CASE json_type(parts_json, '$.scripts') WHEN 'integer' THEN parts_json ->> '$.scripts' END,
+    CASE json_type(parts_json, '$.unsupported') WHEN 'integer' THEN parts_json ->> '$.unsupported' END,
+    author, note, created_at
+  FROM plugin_versions ORDER BY rowid;
+DROP TABLE plugin_versions;
+ALTER TABLE new_plugin_versions RENAME TO plugin_versions;
+CREATE TRIGGER plugin_versions_immutable BEFORE UPDATE ON plugin_versions
+  BEGIN SELECT RAISE(ABORT, 'plugin versions are immutable'); END;

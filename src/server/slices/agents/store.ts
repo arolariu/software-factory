@@ -47,8 +47,6 @@ interface AgentRecord {
   description: string;
   phase: AgentPhase;
   model: string | null;
-  skills_json: string;
-  tools_json: string;
   hidden_characters: number;
   source_release: string | null;
   git_branch: string;
@@ -90,7 +88,7 @@ const sortKeyExpr = `(CASE a.origin WHEN 'builtin' THEN '0' ELSE '1' END || '-' 
   '-' || lower(a.name))`;
 
 const latest = `SELECT a.id, a.name, a.origin, a.source_agent, v.version, v.content_hash, v.description, v.phase, v.model,
-    v.skills_json, v.tools_json, v.hidden_characters, v.source_release, v.git_branch, v.git_path, v.git_commit_sha,
+    v.hidden_characters, v.source_release, v.git_branch, v.git_path, v.git_commit_sha,
     v.created_at AS updated_at, ${sortKeyExpr} AS sort_key
   FROM agents a JOIN agent_versions v ON v.agent_id = a.id
     AND v.version = (SELECT max(version) FROM agent_versions WHERE agent_id = a.id)`;
@@ -98,14 +96,14 @@ const latest = `SELECT a.id, a.name, a.origin, a.source_agent, v.version, v.cont
 const iso = (ms: number) => new Date(ms).toISOString();
 const contentHash = (agentMd: string) => createHash('sha256').update(agentMd, 'utf8').digest('hex');
 
-const toRow = (agent: AgentRecord): AgentRow => ({
+const toRow = (agent: AgentRecord, skills: string[], tools: string[]): AgentRow => ({
   id: agent.id,
   name: agent.name,
   origin: agent.origin,
   phase: agent.phase,
   model: agent.model,
-  skills: JSON.parse(agent.skills_json) as string[],
-  tools: JSON.parse(agent.tools_json) as string[],
+  skills,
+  tools,
   latestVersion: agent.version,
   description: agent.description,
   sourceAgent: agent.source_agent,
@@ -136,6 +134,11 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
   const pageAfter = db.prepare<[string, number], AgentRecord & { sort_key: string }>(
     `${latest} WHERE ${sortKeyExpr} > ? ORDER BY sort_key LIMIT ?`,
   );
+  const namesOf = (table: 'agent_version_skills' | 'agent_version_tools') => db.prepare<[string], { agent_id: string; name: string }>(
+    `SELECT t.agent_id, t.name FROM json_each(?) k CROSS JOIN ${table} t
+      ON t.agent_id = k.value ->> 0 AND t.version = k.value ->> 1 ORDER BY t.ordinal`,
+  );
+  const [skillsOf, toolsOf] = [namesOf('agent_version_skills'), namesOf('agent_version_tools')];
   const versionsOf = db.prepare<[string], VersionRecord>(
     `SELECT version, content_hash, author, note, created_at, source_release, hidden_characters, git_branch, git_commit_sha
      FROM agent_versions WHERE agent_id = ? ORDER BY version DESC`,
@@ -156,8 +159,6 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
       AgentPhase,
       string | null,
       string,
-      string,
-      string,
       number,
       CustomizationAuthor,
       string | null,
@@ -169,10 +170,12 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
     ]
   >(
     `INSERT INTO agent_versions (
-      agent_id, version, content_hash, description, phase, model, skills_json, tools_json, agent_md,
+      agent_id, version, content_hash, description, phase, model, agent_md,
       hidden_characters, author, source_release, note, git_branch, git_path, git_commit_sha, created_at
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
+  const insertSkill = db.prepare('INSERT INTO agent_version_skills (agent_id, version, ordinal, name) VALUES (?, ?, ?, ?)');
+  const insertTool = db.prepare('INSERT INTO agent_version_tools (agent_id, version, ordinal, name) VALUES (?, ?, ?, ?)');
   const deleteAgent = db.prepare<[string]>('DELETE FROM agents WHERE id = ?');
 
   function find(id: string): AgentRecord {
@@ -217,8 +220,6 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
       parsed.description,
       parsed.phase,
       parsed.model,
-      JSON.stringify(parsed.skills),
-      JSON.stringify(parsed.tools),
       agentMd,
       parsed.hiddenCharacters,
       provenance.author,
@@ -229,11 +230,24 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
       provenance.gitCommitSha,
       provenance.at,
     );
+    parsed.skills.forEach((name, index) => insertSkill.run(id, version, index + 1, name));
+    parsed.tools.forEach((name, index) => insertTool.run(id, version, index + 1, name));
+  }
+
+  /** Reads the skills and tools of all these agents together. */
+  function toRows(agents: readonly AgentRecord[]): AgentRow[] {
+    const keys = JSON.stringify(agents.map(({ id, version }) => [id, version]));
+    const read = (names: typeof skillsOf) => {
+      const byAgent = Map.groupBy(names.all(keys), (row) => row.agent_id);
+      return (id: string) => (byAgent.get(id) ?? []).map(({ name }) => name);
+    };
+    const [skills, tools] = [read(skillsOf), read(toolsOf)];
+    return agents.map((agent) => toRow(agent, skills(agent.id), tools(agent.id)));
   }
 
   function detailOf(agent: AgentRecord): AgentDetail {
     return {
-      agent: toRow(agent),
+      agent: toRows([agent])[0]!,
       versions: versionsOf.all(agent.id).map((version) => ({
         version: version.version,
         contentHash: version.content_hash,
@@ -283,7 +297,7 @@ export function createAgentStore(db: SQLite.Database, deps: AgentStoreDeps) {
       const slice = rows.slice(0, limit);
       const last = slice.at(-1);
       return {
-        items: slice.map(toRow),
+        items: toRows(slice),
         nextCursor: rows.length > limit && last ? Buffer.from(last.sort_key, 'utf8').toString('base64url') : null,
       };
     },

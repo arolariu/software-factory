@@ -33,7 +33,16 @@ import {
   type ParsedPlugin,
 } from './format.js';
 
-interface PluginRecord {
+interface PartCounts {
+  agent_count: number;
+  skill_count: number;
+  mcp_server_count: number;
+  doc_count: number;
+  script_count: number;
+  unsupported_count: number;
+}
+
+interface PluginRecord extends PartCounts {
   id: string;
   name: string;
   description: string;
@@ -44,18 +53,16 @@ interface PluginRecord {
   version_source_kind: PluginSourceKind;
   version_description: string;
   hidden_characters: number;
-  parts_json: string;
   updated_at: number;
 }
 
-interface VersionRecord {
+interface VersionRecord extends PartCounts {
   version: number;
   tree_hash: string;
   source_kind: PluginSourceKind;
   source_archive_sha256: string | null;
   description: string;
   hidden_characters: number;
-  parts_json: string;
   author: 'owner';
   note: string | null;
   created_at: number;
@@ -99,9 +106,19 @@ export interface PluginMcpServerPort {
 
 const latestQuery = `SELECT p.id, p.name, p.description, p.source_kind, p.archived_at,
     v.version, v.tree_hash, v.source_kind AS version_source_kind, v.description AS version_description,
-    v.hidden_characters, v.parts_json, v.created_at AS updated_at
+    v.hidden_characters, v.agent_count, v.skill_count, v.mcp_server_count, v.doc_count, v.script_count, v.unsupported_count,
+    v.created_at AS updated_at
   FROM plugins p JOIN plugin_versions v ON v.plugin_id = p.id
     AND v.version = (SELECT max(version) FROM plugin_versions WHERE plugin_id = p.id)`;
+
+const toParts = (counts: PartCounts): PluginPartsSummary => ({
+  agents: counts.agent_count,
+  skills: counts.skill_count,
+  mcpServers: counts.mcp_server_count,
+  docs: counts.doc_count,
+  scripts: counts.script_count,
+  unsupported: counts.unsupported_count,
+});
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -159,8 +176,8 @@ export function createPluginStore(
     `${latestQuery} WHERE (p.archived_at IS NOT NULL) = ? AND p.name > ? ORDER BY p.name LIMIT ?`,
   );
   const versionsOf = db.prepare<[string], VersionRecord>(
-    `SELECT version, tree_hash, source_kind, source_archive_sha256, description, hidden_characters, parts_json,
-      author, note, created_at FROM plugin_versions WHERE plugin_id = ? ORDER BY version DESC`,
+    `SELECT version, tree_hash, source_kind, source_archive_sha256, description, hidden_characters,
+      agent_count, skill_count, mcp_server_count, doc_count, script_count, unsupported_count, author, note, created_at FROM plugin_versions WHERE plugin_id = ? ORDER BY version DESC`,
   );
   const versionSummaryFiles = db.prepare<
     [string, number],
@@ -184,10 +201,12 @@ export function createPluginStore(
     'UPDATE plugins SET description = ? WHERE id = ?',
   );
   const insertVersion = db.prepare<
-    [string, number, string, PluginSourceKind, string | null, string, number, string, 'owner', string | null, number]
+    [string, number, string, PluginSourceKind, string | null, string, number, number, number, number, number, number, number,
+      'owner', string | null, number]
   >(
     `INSERT INTO plugin_versions (plugin_id, version, tree_hash, source_kind, source_archive_sha256, description,
-      hidden_characters, parts_json, author, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      hidden_characters, agent_count, skill_count, mcp_server_count, doc_count, script_count, unsupported_count, author, note, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const insertFile = db.prepare<
     [string, number, string, PluginFileMode, FileEncoding, Uint8Array, PluginPartKind]
@@ -239,7 +258,7 @@ export function createPluginStore(
       archived: record.archived_at !== null,
       latestVersion: record.version,
       treeHash: record.tree_hash,
-      parts: JSON.parse(record.parts_json) as PluginPartsSummary,
+      parts: toParts(record),
       secrets: { total: secrets.total, ready: secrets.ready },
       needsSecret: secrets.needsSecret,
       hiddenCharacters: record.hidden_characters,
@@ -265,7 +284,7 @@ export function createPluginStore(
       note: v.note,
       createdAt: iso(v.created_at),
       hiddenCharacters: v.hidden_characters,
-      parts: JSON.parse(v.parts_json) as PluginPartsSummary,
+      parts: toParts(v),
       files,
     };
   }
@@ -313,7 +332,12 @@ export function createPluginStore(
       sourceArchiveSha256,
       parsed.description,
       parsed.hiddenCharacters,
-      JSON.stringify(parsed.parts),
+      parsed.parts.agents,
+      parsed.parts.skills,
+      parsed.parts.mcpServers,
+      parsed.parts.docs,
+      parsed.parts.scripts,
+      parsed.parts.unsupported,
       'owner',
       note,
       at,
