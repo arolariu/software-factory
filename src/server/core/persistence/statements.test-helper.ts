@@ -135,8 +135,7 @@ export function checkStatements(
       const index = /USING (?:COVERING )?INDEX (\w+)/.exec(step)?.[1];
       if (index) usedIndexes.add(index);
       const scanned = /^SCAN (\w+)/.exec(step)?.[1];
-      // Without a WHERE, a LIMIT ends the read early. With one, the read can still visit every row.
-      if (scanned === undefined || (index && /\bLIMIT\b/i.test(sql) && !/\bWHERE\b/i.test(sql))) continue;
+      if (scanned === undefined) continue;
       const table = largeTables.find((name) => name === scanned
         || new RegExp(`\\b${name} (?:AS )?${scanned}\\b`, 'i').test(sql));
       if (table && !isAccepted(sql)) problems.push(`${table}: this statement reads the whole table. ${sql}`);
@@ -146,14 +145,14 @@ export function checkStatements(
   const tables = db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name").pluck().all();
   const references = foreignKeys(db, tables);
   const deleted = deletedTables(references, distinct.flatMap((sql) => /\bDELETE FROM (\w+)/i.exec(sql)?.[1] ?? []));
-  for (const { child, parent, columns } of references.filter((key) => deleted.has(key.parent))) {
-    // SQLite looks for the children of a deleted row with this query.
-    const [step] = planOf(db, `SELECT 1 FROM ${child} WHERE ${columns.map((column) => `"${column}" = ?`).join(' AND ')}`);
-    const index = /USING (?:COVERING )?INDEX (\w+)/.exec(step!)?.[1];
-    if (step!.startsWith('SEARCH')) {
+  for (const parent of new Set(references.map((key) => key.parent).filter((table) => deleted.has(table)))) {
+    const key = db.prepare<[string], string>('SELECT name FROM pragma_table_info(?) WHERE pk > 0').pluck().all(parent);
+    // The plan of a deletion includes how SQLite looks for the children of the deleted row.
+    for (const step of planOf(db, `DELETE FROM ${parent} WHERE ${key.map((column) => `"${column}" = ?`).join(' AND ')}`)) {
+      const index = /USING (?:COVERING )?INDEX (\w+)/.exec(step)?.[1];
       if (index) usedIndexes.add(index);
-    } else {
-      problems.push(`${child}(${columns.join(', ')}): deleting from ${parent} reads this whole table. Add an index.`);
+      const child = /^SCAN (\w+)/.exec(step)?.[1];
+      if (child) problems.push(`${child}: deleting from ${parent} reads this whole table. Add an index.`);
     }
   }
   const indexes = tables.flatMap((table) =>

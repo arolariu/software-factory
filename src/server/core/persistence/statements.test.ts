@@ -36,7 +36,7 @@ it('rejects reading all of a large table, also through an alias', () => {
     'run_activity_events: this statement reads the whole table. SELECT * FROM run_activity_events e WHERE e.title = ?',
   ]);
   expect(check('SELECT count(*) FROM run_activity_events')).toHaveLength(1);
-  expect(check('SELECT level FROM run_activity_events ORDER BY level LIMIT 1')).toEqual([]);
+  expect(check('SELECT sum(level) FROM run_activity_events LIMIT 1')).toHaveLength(1);
   expect(check('SELECT level FROM run_activity_events WHERE level + 0 = ?')).toHaveLength(1);
   expect(check('SELECT level FROM run_activity_events WHERE title = ? ORDER BY level LIMIT 1')).toHaveLength(1);
 });
@@ -54,7 +54,7 @@ it('rejects an index that no statement uses', () => {
 
 it('asks for an index when deleting a parent would read all of its children', () => {
   expect(check('DELETE FROM users WHERE id = ?')).toEqual([
-    'sessions(user_id): deleting from users reads this whole table. Add an index.',
+    'sessions: deleting from users reads this whole table. Add an index.',
   ]);
 });
 
@@ -70,6 +70,20 @@ it.each([
     expect(check('DELETE FROM users WHERE id = ?')).toHaveLength(problems);
   } finally {
     db.exec('DROP INDEX sessions_by_user');
+  }
+});
+
+it('compares text as the parent does', () => {
+  db.exec(`CREATE TABLE tags (name TEXT COLLATE NOCASE PRIMARY KEY) STRICT;
+    CREATE TABLE tagged (id INTEGER PRIMARY KEY, tag TEXT REFERENCES tags(name)) STRICT;
+    CREATE INDEX tagged_by_tag ON tagged(tag)`);
+  try {
+    expect(check('DELETE FROM tags WHERE name = ?')).toEqual([
+      'tagged: deleting from tags reads this whole table. Add an index.',
+      'tagged_by_tag: no statement uses this index.',
+    ]);
+  } finally {
+    db.exec('DROP TABLE tagged; DROP TABLE tags');
   }
 });
 

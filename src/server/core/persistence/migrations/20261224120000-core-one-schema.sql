@@ -284,17 +284,22 @@ CREATE TABLE new_mcp_tool_listings (
   accepted_at INTEGER,
   FOREIGN KEY (server_id, listed_version) REFERENCES mcp_server_versions(server_id, version) ON DELETE CASCADE
 ) STRICT;
+WITH previous_address AS MATERIALIZED (
+  SELECT s.id AS server_id, (
+    SELECT coalesce(max(o.version), 0) FROM mcp_server_versions o WHERE o.server_id = s.id AND o.target <> (
+      SELECT target FROM mcp_server_versions WHERE server_id = s.id ORDER BY version DESC LIMIT 1)) AS last_version
+  FROM mcp_servers s
+), runner AS MATERIALIZED (
+  SELECT r.server_id, p.last_version, max(r.rowid) AS newest,
+    max(CASE WHEN r.accepted_at IS NOT NULL THEN r.rowid END) AS newest_accepted
+  FROM mcp_tool_listings r JOIN previous_address p ON p.server_id = r.server_id
+  WHERE r.source <> 'listed' AND r.listed_version > p.last_version GROUP BY r.server_id
+)
 INSERT INTO new_mcp_tool_listings (seq, id, server_id, listed_version, target, tools_json, listed_at, accepted_at)
-  SELECT rowid, id, server_id, listed_version, target, tools_json, listed_at, accepted_at FROM mcp_tool_listings l
-  WHERE source = 'listed' AND NOT EXISTS (
-    SELECT 1 FROM mcp_tool_listings r
-    WHERE r.server_id = l.server_id AND r.source <> 'listed' AND r.rowid > l.rowid
-      AND (l.accepted_at IS NULL OR r.accepted_at IS NOT NULL)
-      AND min(l.listed_version, r.listed_version) > (
-        SELECT coalesce(max(o.version), 0) FROM mcp_server_versions o
-        WHERE o.server_id = l.server_id AND o.target <> (
-          SELECT target FROM mcp_server_versions WHERE server_id = l.server_id ORDER BY version DESC LIMIT 1)))
-  ORDER BY rowid;
+  SELECT l.rowid, l.id, l.server_id, l.listed_version, l.target, l.tools_json, l.listed_at, l.accepted_at
+  FROM mcp_tool_listings l LEFT JOIN runner r ON r.server_id = l.server_id AND l.listed_version > r.last_version
+    AND l.rowid < CASE WHEN l.accepted_at IS NULL THEN r.newest ELSE r.newest_accepted END
+  WHERE l.source = 'listed' AND r.server_id IS NULL ORDER BY l.rowid;
 DROP TABLE mcp_tool_listings;
 ALTER TABLE new_mcp_tool_listings RENAME TO mcp_tool_listings;
 CREATE INDEX mcp_tool_listings_by_version ON mcp_tool_listings (server_id, listed_version);

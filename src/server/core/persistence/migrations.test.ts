@@ -195,6 +195,17 @@ describe('v57', () => {
     expect(db.prepare('SELECT id FROM mcp_tool_listings ORDER BY seq').pluck().all()).toEqual(kept);
   });
 
+  it('moves a long history of listings in one pass', () => {
+    const db = openV56TestDb();
+    db.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000)
+      INSERT INTO mcp_tool_listings (id, server_id, listed_version, target, source, tools_json, listed_at)
+      SELECT 'long-' || i, server_id, listed_version, target, 'listed', '[]', 1 FROM n, (SELECT * FROM mcp_tool_listings WHERE id = 'listing-c')`);
+    const started = performance.now();
+    migrate(db);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(db.prepare('SELECT count(*) FROM mcp_tool_listings').pluck().get()).toBe(20_002);
+  });
+
   it('stops at a value of the wrong type and names only the table', () => {
     const db = openV56TestDb();
     db.exec("INSERT INTO management_audit (actor, action, occurred_at) VALUES ('a', 'b', 'private text')");
