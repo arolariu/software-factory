@@ -294,7 +294,7 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
 [[ -f $stage/$node_executable ]] ||
   fail 'The staged native runtime is incomplete'
 [[ -s $stage/licenses/THIRD-PARTY.txt ]] ||
-  fail 'The staged product is missing the licenses of its bundled packages'
+  fail 'The staged product is missing the licenses of the packages it leaves out'
 (
   cd "$stage"
   "$stage/$node_executable" --input-type=module -e '

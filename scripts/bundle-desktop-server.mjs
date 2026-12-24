@@ -1,31 +1,25 @@
 #!/usr/bin/env node
 import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { findPackageJSON } from 'node:module';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
 
 // Native packages have files of their own. Telemetry loads its packages by name, where a bundler can't see it.
 const OUTSIDE = /^(better-sqlite3|koffi|sharp|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
-const PACKAGE_FOLDER = /\/node_modules\/((?:.+\/node_modules\/)?(?:@[^/]+\/)?[^/]+)\//;
-const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)/i;
+// Leaves out scripts, such as cytoscape's license-update.mjs.
+const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?!.*\.(?:[cm]?[jt]s|json)$)/i;
 const RULE = '='.repeat(80);
 
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
-const packagesIn = (ids, pattern) => [...new Set(ids.flatMap((id) => pattern.exec(id)?.[1] ?? []))].sort();
 
-/**
- * Bundles the desktop server and copies its migrations beside it. Returns the names of the packages it
- * still loads, and the folders below `node_modules` of the packages it now contains.
- */
+/** Bundles the desktop server, copies its migrations beside it, and returns the packages it still loads. */
 export async function bundleDesktopServer({ input, outDir, migrations }) {
   await using build = await rolldown({
     input,
     platform: 'node',
     external: OUTSIDE,
-    // By default glob is a single file with other packages in it, whose licenses would go unnoticed.
-    resolve: { alias: { glob: 'glob/raw' } },
     plugins: [{
       name: 'one-main-module',
       transform: {
@@ -46,11 +40,8 @@ export async function bundleDesktopServer({ input, outDir, migrations }) {
 
   const { dependencies } = readJson(findPackageJSON(pathToFileURL(input)));
   const imports = output.flatMap((chunk) => [...chunk.imports, ...chunk.dynamicImports]);
-  const modules = output.flatMap((chunk) => chunk.moduleIds.map((id) => id.replaceAll('\\', '/')));
-  return {
-    loaded: packagesIn([...Object.keys({ ...dependencies }), ...imports], OUTSIDE),
-    bundled: packagesIn(modules, PACKAGE_FOLDER),
-  };
+  const names = [...Object.keys({ ...dependencies }), ...imports].flatMap((id) => OUTSIDE.exec(id)?.[1] ?? []);
+  return [...new Set(names)].sort();
 }
 
 /** Returns the folders of `names` and of everything they need, each where Node would find it. */
@@ -78,32 +69,34 @@ function neededFolders(nodeModules, names) {
   return needed;
 }
 
-/** Deletes every installed package that `names` don't need. */
-export function keepOnlyPackages(nodeModules, names) {
-  const needed = neededFolders(nodeModules, names);
-  const clean = (folder) => {
-    for (const entry of readdirSync(folder)) {
-      const path = join(folder, entry);
-      if (entry.startsWith('.')) continue;
-      if (entry.startsWith('@')) {
-        clean(path);
-        if (readdirSync(path).length === 0) rmdirSync(path);
-      } else if (!needed.has(path)) {
-        rmSync(path, { recursive: true, maxRetries: 5 });
-      } else if (existsSync(join(path, 'node_modules'))) {
-        clean(join(path, 'node_modules'));
-      }
-    }
-  };
-  clean(nodeModules);
+/** Returns the folder of every installed package. Those inside another package come after it. */
+function installedFolders(nodeModules) {
+  if (!existsSync(nodeModules)) return [];
+  return readdirSync(nodeModules)
+    .filter((entry) => !entry.startsWith('.'))
+    .map((entry) => join(nodeModules, entry))
+    .flatMap((path) => basename(path).startsWith('@') ? readdirSync(path).map((name) => join(path, name)) : [path])
+    .flatMap((folder) => [folder, ...installedFolders(join(folder, 'node_modules'))]);
 }
 
-/** Returns the name, version and license text of each package in `folders` that isn't kept for `names`. */
-export function thirdPartyLicenses(nodeModules, folders, names) {
-  const kept = neededFolders(nodeModules, names);
-  return folders
-    .map((folder) => join(nodeModules, folder))
-    .filter((folder) => !kept.has(folder))
+function unneededFolders(nodeModules, names) {
+  const needed = neededFolders(nodeModules, names);
+  return installedFolders(nodeModules).filter((folder) => !needed.has(folder));
+}
+
+/** Deletes every installed package that `names` don't need. */
+export function keepOnlyPackages(nodeModules, names) {
+  // From the inside out, so that each folder is still there.
+  for (const folder of unneededFolders(nodeModules, names).reverse()) {
+    rmSync(folder, { recursive: true, maxRetries: 5 });
+    const scope = dirname(folder);
+    if (basename(scope).startsWith('@') && readdirSync(scope).length === 0) rmdirSync(scope);
+  }
+}
+
+/** Returns the name, version and license text of every installed package that `names` don't need. */
+export function thirdPartyLicenses(nodeModules, names) {
+  return unneededFolders(nodeModules, names)
     .map((folder) => {
       const { name, version, license } = readJson(join(folder, 'package.json'));
       const texts = readdirSync(folder, { withFileTypes: true })
@@ -123,12 +116,13 @@ if (import.meta.main) {
   const stage = resolve(process.argv[2]);
   const server = resolve(import.meta.dirname, '../dist/server');
   const nodeModules = join(stage, 'node_modules');
-  const { loaded, bundled } = await bundleDesktopServer({
+  const names = await bundleDesktopServer({
     input: join(server, 'slices/settings/desktop-sidecar.js'),
     outDir: join(stage, 'dist/server/slices/settings'),
     migrations: join(server, 'core/persistence/migrations'),
   });
+  // The code of what goes may be in the server's bundle or the portal's, so its license stays.
   mkdirSync(join(stage, 'licenses'), { recursive: true });
-  writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, bundled, loaded));
-  keepOnlyPackages(nodeModules, loaded);
+  writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, names));
+  keepOnlyPackages(nodeModules, names);
 }

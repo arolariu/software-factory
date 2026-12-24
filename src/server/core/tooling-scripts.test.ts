@@ -510,10 +510,9 @@ setTimeout(() => process.exit(1), 10000);
 });
 
 interface DesktopBundler {
-  bundleDesktopServer: (options: { input: string; outDir: string; migrations: string }) =>
-    Promise<{ loaded: string[]; bundled: string[] }>;
+  bundleDesktopServer: (options: { input: string; outDir: string; migrations: string }) => Promise<string[]>;
   keepOnlyPackages: (nodeModules: string, names: readonly string[]) => void;
-  thirdPartyLicenses: (nodeModules: string, folders: readonly string[], names: readonly string[]) => string;
+  thirdPartyLicenses: (nodeModules: string, names: readonly string[]) => string;
 }
 
 describe('desktop server bundle', () => {
@@ -585,7 +584,7 @@ describe('desktop server bundle', () => {
       dependencies: { left: '1', unused: '1', mermaid: '1', sharp: '1', '@fastify/otel': '1', '@opentelemetry/sdk-node': '1' },
     }));
 
-    const { loaded, bundled } = await bundle(`
+    const loaded = await bundle(`
       import left from 'left';
       import sharp from 'sharp';
       import unused from 'unused';
@@ -593,7 +592,6 @@ describe('desktop server bundle', () => {
       console.log([left(), sharp(), koffi()].join(', '));
     `);
     expect(loaded).toEqual(['@fastify/otel', '@opentelemetry/sdk-node', 'koffi', 'sharp']);
-    expect(bundled).toEqual(['left', 'left/node_modules/part']);
 
     keepOnlyPackages(nodeModules, loaded);
     expect(installed()).toEqual([...loaded, 'detect'].sort());
@@ -602,17 +600,11 @@ describe('desktop server bundle', () => {
 
   it('still loads every package that telemetry names at run time', async () => {
     copyFileSync(join(repoRoot, 'package.json'), join(root, 'package.json'));
-    const { loaded } = await bundle('console.log();');
+    const loaded = await bundle('console.log();');
     const telemetry = readFileSync(join(repoRoot, 'src/server/core/telemetry/sdk.ts'), 'utf8');
     const named = Array.from(telemetry.matchAll(/'([^']+)': typeof import\(/g), ([, name]) => name);
     expect(named).toContain('@fastify/otel');
     expect(loaded).toEqual(expect.arrayContaining(named));
-  });
-
-  it('names the packages that glob brings along in its own file', async () => {
-    const files = JSON.stringify(resolve(repoRoot, 'node_modules/@fastify/static/index.js'));
-    const { bundled } = await bundle(`import ${files};`);
-    expect(bundled).toEqual(expect.arrayContaining(['glob', 'lru-cache', 'minipass', 'path-scurry']));
   });
 
   it('fails if the app would miss an import', async () => {
@@ -646,18 +638,28 @@ describe('desktop server bundle', () => {
     expect(installed()).toEqual(['mermaid']);
   });
 
-  it('collects the license of every bundled package that is not kept', () => {
-    install({ left: [], 'left/node_modules/part': [], semver: [], sharp: ['semver'] });
+  it('collects the license of every package that goes, even if the server never had it', async () => {
+    install({ left: [], mermaid: ['d3'], 'mermaid/node_modules/d3': [], sharp: ['semver'], semver: [] });
     writeFileSync(join(nodeModules, 'left/LICENSE.md'), 'Copyright the authors of left\r\n\r\nInvented terms\r\n');
     writeFileSync(join(nodeModules, 'left/NOTICE'), '\nIncludes invented work\n');
-    const licenses = () => thirdPartyLicenses(nodeModules, ['left/node_modules/part', 'left', 'semver'], ['sharp']);
-    const line = '='.repeat(80);
-    expect(licenses()).toBe([
-      line, 'left 1.0.0', line, '', 'Copyright the authors of left', '', 'Invented terms', '', 'Includes invented work', '',
-      line, 'part 1.0.0', line, '', 'License: MIT', '',
-    ].join('\n'));
+    writeFileSync(join(nodeModules, 'left/license-check.mjs'), 'process.exit(1);\n');
+    writeFileSync(join(nodeModules, 'mermaid/LICENSE'), 'Copyright the authors of mermaid\n');
+    const loaded = await bundle("import left from 'left';\nimport sharp from 'sharp';\nconsole.log(left(), sharp());");
+    expect(readFileSync(join(outDir, 'desktop-sidecar.js'), 'utf8')).not.toContain('mermaid');
 
-    writeFileSync(join(nodeModules, 'left/node_modules/part/package.json'), '{"name":"part","version":"1.0.0"}');
-    expect(licenses).toThrow('part');
+    const line = '='.repeat(80);
+    expect(thirdPartyLicenses(nodeModules, loaded)).toBe([
+      line, 'd3 1.0.0', line, '', 'License: MIT', '',
+      line, 'left 1.0.0', line, '', 'Copyright the authors of left', '', 'Invented terms', '', 'Includes invented work', '',
+      line, 'mermaid 1.0.0', line, '', 'Copyright the authors of mermaid', '',
+    ].join('\n'));
+    keepOnlyPackages(nodeModules, loaded);
+    expect(installed()).toEqual(['semver', 'sharp']);
+  });
+
+  it('refuses a package that does not say what its license is', () => {
+    install({ mermaid: [] });
+    writeFileSync(join(nodeModules, 'mermaid/package.json'), '{"name":"mermaid","version":"1.0.0"}');
+    expect(() => thirdPartyLicenses(nodeModules, [])).toThrow('mermaid');
   });
 });
