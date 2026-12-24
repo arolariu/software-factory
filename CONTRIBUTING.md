@@ -164,9 +164,10 @@ port 3000; use a disposable instance, never one with real grants. The separate
 [live proofs](docs/live-proofs.md) can write to GitHub, run commands and consume
 quota. They are not routine checks.
 
-[The linter](.oxlintrc.json) finds likely mistakes, such as a forgotten `await`. If a line is
-right as it is, say why above it: `// oxlint-disable-next-line <rule> -- <reason>`. A comment
-that no longer hides anything fails too. In Svelte files the linter doesn't check promises.
+[The linter](.oxlintrc.json) finds likely mistakes in `src/`, such as a forgotten `await`. If a
+line is right as it is, say why above it: `// oxlint-disable-next-line <rule> -- <reason>`. A
+comment that no longer hides anything fails too. In Svelte files the linter skips every rule that
+needs types, so it misses a forgotten `await` or a missing `switch` case.
 
 For focused local feedback, use `npm test -- --changed HEAD` or
 `npm exec -- vitest run --config vitest.ui.config.ts --changed HEAD`. Before

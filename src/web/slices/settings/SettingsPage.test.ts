@@ -563,7 +563,7 @@ function disconnectFixture(items: ConnectionsDto['items'], readOwner?: () => Res
   wire.mockImplementation(async (url, init) => {
     if (url === '/api/me' && readOwner) return readOwner();
     if (url === '/api/connections' || url === '/api/access-checks') return json({ items });
-    if (init?.method && init.method !== 'GET') writes.push(`${init.method} ${url}`);
+    if (init?.method && init.method !== 'GET') writes.push(`${init.method} ${String(url)}`);
     if (url === '/api/auth/csrf' && readCsrf) return readCsrf();
     if (url === '/api/connections/c1/authorization' && init?.method === 'DELETE') {
       items.splice(items.findIndex((item) => item.id === 'c1'), 1);

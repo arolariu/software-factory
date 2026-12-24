@@ -964,7 +964,7 @@ it('revalidates connection generation and authorization at issue write dispatch 
         payload: { title: 'Single flight', attachmentBatchId: 'batch-race', attachmentReceiptIds: [] },
       }),
     ]);
-    expect([r1.statusCode, r2.statusCode].sort()).toEqual([201, 400]);
+    expect([r1.statusCode, r2.statusCode].sort((a, b) => a - b)).toEqual([201, 400]);
     expect(issuePosts).toBe(postsBeforeRace + 1);
 
     // PR #109 Thread 3: generation bump during GET /repos/... aborts before POST /issues hits the wire.

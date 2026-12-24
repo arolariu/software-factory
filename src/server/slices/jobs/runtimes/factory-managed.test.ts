@@ -178,7 +178,7 @@ function makeStandardFetcher(options: {
 function makeFakeSdk(replies: Array<{ content: string }>, options: {
   authenticated?: boolean;
   authType?: string;
-  metrics?: unknown | (() => Promise<unknown>);
+  metrics?: unknown;
 } = {}) {
   const { authenticated = true, authType = 'token', metrics } = options;
   const prompts: string[] = [];

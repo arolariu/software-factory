@@ -1,5 +1,5 @@
 import { SpanStatusCode, trace } from '@opentelemetry/api';
-import { mount, unmount } from 'svelte';
+import { mount, unmount, type Component } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
@@ -1765,13 +1765,13 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
   const mounted: { app: ReturnType<typeof mount>; target: HTMLDivElement }[] = [];
 
   function mountComponent<P extends Record<string, unknown>>(
-    Component: any,
+    component: Component<P>,
     props: P,
     ctx?: Map<unknown, unknown>,
   ) {
     const target = document.createElement('div');
     document.body.append(target);
-    const app = mount(Component, { target, props, ...(ctx ? { context: ctx } : {}) });
+    const app = mount(component, { target, props, ...(ctx ? { context: ctx } : {}) });
     mounted.push({ app, target });
     return { app, target };
   }
