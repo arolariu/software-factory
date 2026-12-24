@@ -297,7 +297,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.get(
     '/api/telemetry/config',
     {
-      ...routeAccess('public', 'GET'),
+      ...routeAccess('public'),
       exposeHeadRoute: false,
       schema: { response: { 200: TelemetrySchemas.configResponse } },
       errorHandler: telemetryErrorHandler,
@@ -308,7 +308,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.post<{ Body: TelemetryIngestRequest }>(
     TELEMETRY_INGEST_PATH,
     {
-      ...routeAccess('public', 'POST'),
+      ...routeAccess('public'),
       bodyLimit: TELEMETRY_INGEST_BODY_LIMIT_BYTES,
       schema: { body: TelemetrySchemas.ingestRequest },
       preValidation: async (request) => {
@@ -343,7 +343,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.get<{ Querystring: TelemetryQuery }>(
     '/api/telemetry/recent',
     {
-      ...routeAccess('owner', 'GET', guards),
+      ...routeAccess('owner', guards),
       exposeHeadRoute: false,
       schema: {
         querystring: TelemetrySchemas.query,
@@ -369,7 +369,7 @@ export function registerTelemetryRoutes(app: FastifyInstance, options: Telemetry
   app.get<{ Querystring: TelemetryQuery }>(
     '/api/telemetry/stream',
     {
-      ...routeAccess('owner', 'GET', guards),
+      ...routeAccess('owner', guards),
       exposeHeadRoute: false,
       schema: { querystring: TelemetrySchemas.query },
       errorHandler: telemetryErrorHandler,

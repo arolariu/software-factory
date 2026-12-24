@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createSessionGuards } from '../../core/http/guards.js';
 import { sendProblem } from '../../core/http/problems.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { sha256Hex } from '../../core/security/digest.js';
@@ -85,6 +86,11 @@ async function createSettingsHarness(options: {
     authorization: module.authorization,
     settings: module.settings,
     identity,
+    guards: createSessionGuards({
+      origin: ORIGIN,
+      resolveRequester: (sid) => identity?.resolveRequester(sid) ?? null,
+      verifyCsrf: (sid, csrf) => identity?.verifyCsrf(sid, csrf) ?? false,
+    }),
     disconnectRepository: identity?.disconnectRepository,
     syncConnection: options.syncConnection,
     initializeArtifactBranch: options.initializeArtifactBranch,

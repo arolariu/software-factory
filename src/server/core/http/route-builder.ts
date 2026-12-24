@@ -3,10 +3,13 @@ import type { Static, TSchema } from 'typebox';
 import Compile from 'typebox/compile';
 import { EmptySchema } from '../../../shared/core/schemas.js';
 import type { MaybePromise } from '../../../shared/core/types.js';
-import { callerOf, routeAccess, type RouteAccess, type RouteCaller, type RouteMethod } from './access.js';
+import { callerOf, routeAccess, type RouteAccess, type RouteCaller } from './access.js';
 import { ACCEPTED_HTTP_STATUS, JSON_CONTENT_TYPE, NO_STORE_CACHE_CONTROL } from './constants.js';
 import type { HttpSessionGuards } from './guards.js';
 import { ApiFailure, sendProblem } from './problems.js';
+
+/** HTTP methods that the factory's routes use. */
+type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 const compiledSchemas = new WeakMap<TSchema, { Check(value: unknown): boolean }>();
 
@@ -119,9 +122,9 @@ const emptyBodySchema: TSchema = EmptySchema;
 /** Creates a {@link RouteRegistrar} bound to `app`. Only public routes work without `guards`. */
 export function createRouteRegistrar(app: FastifyInstance, guards?: HttpSessionGuards): RouteRegistrar {
   function accessOptions(access: RouteAccess, method: RouteMethod, url: string) {
-    if (access === 'public') return routeAccess(access, method);
+    if (access === 'public') return routeAccess(access);
     if (!guards) throw new Error(`${method} ${url} needs session guards.`);
-    return routeAccess(access, method, guards);
+    return routeAccess(access, guards);
   }
 
   function route<

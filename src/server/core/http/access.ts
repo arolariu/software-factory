@@ -1,9 +1,6 @@
-import type { FastifyInstance, FastifyRequest, onRequestAsyncHookHandler } from 'fastify';
+import type { FastifyInstance, FastifyRequest, onRequestAsyncHookHandler, preHandlerAsyncHookHandler } from 'fastify';
 import { NO_STORE_CACHE_CONTROL } from './constants.js';
 import type { AuthenticatedSession, HttpSessionGuards } from './guards.js';
-
-/** HTTP methods that the factory's routes use. */
-export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 
 /** Who may call a route: anyone, a browser with a session, or the signed-in owner. */
 export type RouteAccess = 'public' | 'session' | 'owner';
@@ -21,6 +18,7 @@ declare module 'fastify' {
 interface AccessOptions {
   readonly config: { readonly access: RouteAccess };
   readonly onRequest: onRequestAsyncHookHandler;
+  readonly preHandler: preHandlerAsyncHookHandler;
 }
 
 interface ListedRoute {
@@ -32,24 +30,47 @@ interface ListedRoute {
 const callers = new WeakMap<FastifyRequest, RouteCaller<RouteAccess>>();
 const routes = new WeakMap<FastifyInstance, ListedRoute[]>();
 
+/** Node reads the rest of a refused body and throws it away. This stops it at the route's limit, or a stranger could send forever. */
+function limitRest({ raw, routeOptions }: FastifyRequest): void {
+  let left = routeOptions.bodyLimit ?? 0;
+  raw.on('data', (chunk: Buffer) => {
+    left -= chunk.length;
+    if (left < 0) raw.destroy();
+  });
+}
+
 /**
- * Route options that record who may call a route, and check it before the body is read. Every method but `GET` also
- * needs the right origin and CSRF token. For a route that is added without the route builder, spread them into its
- * options, and give it an `errorHandler` that turns the refusal into a reply.
+ * Route options that record who may call a route, and check it before the body is read. At the `session` and `owner`
+ * level, a change also needs the right origin and CSRF token. For a route that is added without the route builder,
+ * spread them into its options, and give it an `errorHandler` that turns the refusal into a reply.
  */
-export function routeAccess(access: 'public', method: RouteMethod): AccessOptions;
-export function routeAccess(access: RouteAccess, method: RouteMethod, guards: HttpSessionGuards): AccessOptions;
-export function routeAccess(access: RouteAccess, method: RouteMethod, guards?: HttpSessionGuards): AccessOptions {
+export function routeAccess(access: 'public'): AccessOptions;
+export function routeAccess(access: RouteAccess, guards: HttpSessionGuards): AccessOptions;
+export function routeAccess(access: RouteAccess, guards?: HttpSessionGuards): AccessOptions {
+  const isRead = ({ method }: FastifyRequest) => method === 'GET' || method === 'HEAD';
+
+  async function check(request: FastifyRequest): Promise<void> {
+    if (access === 'public') return;
+    callers.set(request, access === 'owner'
+      ? await (isRead(request) ? guards!.requireRead(request) : guards!.requireWrite(request))
+      : { sessionId: isRead(request) ? guards!.requireSession(request) : await guards!.requireCsrf(request) });
+  }
+
   return {
     config: { access },
     async onRequest(request, reply) {
       // A refused request never gets to the handler, so its reply needs these from here.
       reply.header('Cache-Control', NO_STORE_CACHE_CONTROL).header('X-Content-Type-Options', 'nosniff');
-      if (access === 'public') return;
-      const isRead = method === 'GET';
-      callers.set(request, access === 'owner'
-        ? await (isRead ? guards!.requireRead(request) : guards!.requireWrite(request))
-        : { sessionId: isRead ? guards!.requireSession(request) : await guards!.requireCsrf(request) });
+      try {
+        await check(request);
+      } catch (refusal) {
+        limitRest(request);
+        throw refusal;
+      }
+    },
+    // The body can arrive long after the first check, for example once the owner has signed out.
+    async preHandler(request) {
+      if (!isRead(request)) await check(request);
     },
   };
 }

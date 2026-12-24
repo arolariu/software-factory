@@ -1,3 +1,7 @@
+import { once } from 'node:events';
+import { connect } from 'node:net';
+import { PassThrough } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import Fastify from 'fastify';
 import Type from 'typebox';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -209,6 +213,33 @@ describe('access', () => {
     expect(reply.json()).toMatchObject({ code: 'AUTH_REQUIRED' });
     expect(reply.headers).toMatchObject({ 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' });
     expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('refuses a change whose session ends before its body has arrived', async () => {
+    let signedIn = true;
+    const resolveRequester = vi.fn(() => (signedIn ? { id: 'alice' } : null));
+    createRouteRegistrar(app, createSessionGuards({ origin, resolveRequester, verifyCsrf: () => true }))
+      .route('POST', '/notes', { access: 'owner', body: CreateBody }, handler);
+    const body = new PassThrough();
+    const pending = app.inject({
+      method: 'POST', url: '/notes', headers: { ...owner, ...token, 'content-type': 'application/json' }, payload: body,
+    });
+    body.write('{"title":');
+    await vi.waitFor(() => expect(resolveRequester).toHaveBeenCalled());
+    signedIn = false;
+    body.end('"One"}');
+    expect((await pending).statusCode).toBe(401);
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it('ends a refused upload at the limit of the route', async () => {
+    createRouteRegistrar(app, guards).route('POST', '/notes', { access: 'owner', body: CreateBody, bodyLimit: 1_000_000 }, handler);
+    const socket = connect(Number(new URL(await app.listen({ port: 0, host: '127.0.0.1' })).port), '127.0.0.1');
+    const reply = once(socket, 'data');
+    socket.write('POST /notes HTTP/1.1\r\nHost: factory.example\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n');
+    const chunk = `10000\r\n${' '.repeat(65_536)}\r\n`;
+    await expect(pipeline(function* () { for (;;) yield chunk; }, socket)).rejects.toThrow();
+    expect(String(await reply)).toContain('HTTP/1.1 401');
   });
 
   it('asks the owner for a token before a change, and tells the handler who called', async () => {

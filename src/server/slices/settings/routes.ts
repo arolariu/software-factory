@@ -13,7 +13,6 @@ import {
 } from '../../../shared/slices/settings/schemas.js';
 import { CSRF_HEADER_NAME } from '../../core/http/constants.js';
 import {
-  createSessionGuards,
   ensureCookiePlugin,
   readSessionId,
   writeSessionCookie,
@@ -28,11 +27,11 @@ import type { SettingsRoutesOptions } from './types.js';
  */
 export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRoutesOptions): void {
   ensureCookiePlugin(app);
-  const beforeSignIn = createRouteRegistrar(app);
-  const { setup } = options;
+  const { setup, guards } = options;
+  const registrar = createRouteRegistrar(app, guards);
   const secureCookie = options.origin.startsWith('https:');
 
-  beforeSignIn.route('GET', '/api/setup/status', { access: 'public' }, (request, reply) => {
+  registrar.route('GET', '/api/setup/status', { access: 'public' }, (request, reply) => {
     const { state } = setup.status();
     let sid = readSessionId(request);
     if (state === 'unclaimed' && options.nativeSetup) {
@@ -43,7 +42,7 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
       }
       setup.grantNativeClaim(sid!);
     }
-    return beforeSignIn.sendJson(reply, 200, SetupStatus, {
+    return registrar.sendJson(reply, 200, SetupStatus, {
       state,
       pairingAvailable: state === 'unclaimed',
       paired: !!sid && setup.hasClaim(sid),
@@ -51,7 +50,7 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
     });
   });
 
-  beforeSignIn.route('POST', '/api/setup/pair', { access: 'public', body: SetupPair }, (request, reply) => {
+  registrar.route('POST', '/api/setup/pair', { access: 'public', body: SetupPair }, (request, reply) => {
     const session = readSessionId(request);
     const csrf = request.headers[CSRF_HEADER_NAME];
     if (
@@ -68,15 +67,6 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
 
   const { authorization, identity, settings, disconnectRepository } = options;
   if (!authorization || !identity || !settings || !disconnectRepository) return;
-
-  const guards =
-    options.guards ??
-    createSessionGuards({
-      origin: options.origin,
-      resolveRequester: (sid) => identity.resolveRequester(sid),
-      verifyCsrf: (sid, token) => identity.verifyCsrf(sid, token),
-    });
-  const registrar = createRouteRegistrar(app, guards);
 
   registrar.route(
     'POST',
