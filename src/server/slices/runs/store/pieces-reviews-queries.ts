@@ -17,6 +17,7 @@ import { MAX_STORE_EVENT_ID_CHARS } from './constants.js';
 import {
   revisionColumns,
   roundColumns,
+  toPiece,
   toRevision,
   toRound,
   toSession,
@@ -179,7 +180,7 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     (runId: string, pieceId: string, patch: PiecePatch, expected?: readonly PieceState[]) => {
       const row = pieceRow.get(runId, pieceId);
       if (!row || (expected && !expected.includes(row.state))) return false;
-      const prev = lists.pieces([row])[0]!;
+      const prev = toPiece(row, { acceptanceChecks: [], dependsOn: [] }); // No update changes these lists.
       const next = { ...prev, ...patch };
       const at = now();
       writePiece.run(

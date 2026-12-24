@@ -50,16 +50,16 @@ export function createRunLists(db: SQLite.Database) {
     FROM run_pieces p WHERE p.run_id=@runId AND p.piece_id=@pieceId
       AND NOT EXISTS (SELECT 1 FROM run_piece_closed_pulls WHERE run_id=@runId AND piece_id=@pieceId AND number=@number)`,
   );
-  const turnsOfRun = 'session_row_id IN (SELECT session_row_id FROM run_local_turns WHERE run_id=?)';
+  const requestedTurns = 'session_row_id IN (SELECT value FROM json_each(?))';
   const statuses = db.prepare<[string], { owner: string; status: string; changed_at: number; note: string | null }>(
-    `SELECT session_row_id AS owner,status,changed_at,note FROM run_local_turn_statuses WHERE ${turnsOfRun} ORDER BY session_row_id,ordinal`,
+    `SELECT session_row_id AS owner,status,changed_at,note FROM run_local_turn_statuses WHERE ${requestedTurns} ORDER BY session_row_id,ordinal`,
   );
   const deleteStatuses = db.prepare('DELETE FROM run_local_turn_statuses WHERE session_row_id=?');
   const insertStatus = db.prepare(
     'INSERT INTO run_local_turn_statuses (session_row_id,ordinal,status,changed_at,note) VALUES (?,?,?,?,?)',
   );
   const assets = db.prepare<[string], ListItem & { kind: 'skill' | 'script' }>(
-    `SELECT session_row_id AS owner,kind,name AS value FROM run_local_turn_assets WHERE ${turnsOfRun} ORDER BY session_row_id,kind,ordinal`,
+    `SELECT session_row_id AS owner,kind,name AS value FROM run_local_turn_assets WHERE ${requestedTurns} ORDER BY session_row_id,kind,ordinal`,
   );
   const deleteAssets = db.prepare('DELETE FROM run_local_turn_assets WHERE session_row_id=? AND kind=?');
   const insertAsset = db.prepare('INSERT INTO run_local_turn_assets (session_row_id,kind,ordinal,name) VALUES (?,?,?,?)');
@@ -97,17 +97,14 @@ export function createRunLists(db: SQLite.Database) {
     },
     /** Adds their lists to local turns of any runs, and keeps the order of `rows`. */
     localTurns(rows: readonly LocalTurnRow[]): LocalTurnRecord[] {
-      const lists = perRun(rows, (runId) => {
-        const names = assets.all(runId);
-        const named = (kind: 'skill' | 'script') => byOwner(names.filter((item) => item.kind === kind), ({ value }) => value);
-        return {
-          history: byOwner(statuses.all(runId), ({ status, changed_at: at, note }): LocalTurnStatusTransition =>
-            note === null ? { status, at } : { status, at, note }),
-          skills: named('skill'), scripts: named('script'),
-        };
-      });
+      if (rows.length === 0) return [];
+      const ids = JSON.stringify(rows.map((row) => row.session_row_id));
+      const names = assets.all(ids);
+      const named = (kind: 'skill' | 'script') => byOwner(names.filter((item) => item.kind === kind), ({ value }) => value);
+      const [skills, scripts] = [named('skill'), named('script')];
+      const history = byOwner(statuses.all(ids), ({ status, changed_at: at, note }): LocalTurnStatusTransition =>
+        note === null ? { status, at } : { status, at, note });
       return rows.map((row) => {
-        const { history, skills, scripts } = lists(row);
         const id = row.session_row_id;
         return toLocalTurn(row, { statusHistory: history(id), agentSkills: skills(id), agentScripts: scripts(id) });
       });

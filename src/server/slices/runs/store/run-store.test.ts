@@ -43,8 +43,8 @@ const implementer = (runId: string, pieceId: string, sessionId: string): NewSess
   sessionId, headSha: null, pendingTurnId: 'turn-1',
 });
 
-function fixture(filename = ':memory:') {
-  const db = filename === ':memory:' ? openMigratedTestDb() : openMigratedFileTestDb(filename);
+function fixture(filename = ':memory:', verbose?: (sql: unknown) => void) {
+  const db = filename === ':memory:' ? openMigratedTestDb({ verbose }) : openMigratedFileTestDb(filename);
   databases.push(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
@@ -1134,6 +1134,30 @@ it('rewrites the lists of a local turn only when they change, and keeps the last
   store.updateLocalTurn(id, { heartbeatAt: 5 });
   expect(written.get()).toBe(before + 1);
   expect(store.localTurn(id)).toEqual({ ...turn, heartbeatAt: 5 });
+});
+
+it('reads the lists of a turn or piece only when they are asked for', () => {
+  const statements: string[] = [];
+  const { store } = fixture(':memory:', (sql) => { statements.push(String(sql)); });
+  const runId = store.createRun(newRun(84));
+  store.createPieces(runId, plan);
+  const [first, second] = ['local-r1', 'local-r2'].map((sessionId, index) => {
+    const { id } = store.addSession({ ...implementer(runId, 'p1', sessionId), ...(index === 0 && { pieceId: null, role: 'planner' }) });
+    store.addLocalTurn({ sessionRowId: id, runId, passKind: 'implement_piece', baseSha: 'c'.repeat(40), agentSkills: ['a'] });
+    return id;
+  });
+  const listReads = (work: () => void) => {
+    statements.length = 0;
+    work();
+    return statements.filter((sql) => /^\s*SELECT.* FROM run_(local_turn_|piece_)/s.test(sql));
+  };
+  expect(listReads(() => { store.updateLocalTurn(first!, { heartbeatAt: 5 }); })).toEqual([]);
+  expect(listReads(() => { store.updatePiece(runId, 'p1', { attempts: 1 }); })).toEqual([]);
+  const single = listReads(() => { store.localTurn(first!); });
+  expect(single).toHaveLength(2);
+  const mentions = (sql: string, id: string) => sql.includes(id.slice(0, 20)); // The log shortens long values.
+  expect(single.every((sql) => mentions(sql, first!) && !mentions(sql, second!) && !mentions(sql, runId))).toBe(true);
+  expect(listReads(() => { store.localTurnsForRun(runId); })).toHaveLength(2);
 });
 
 it('persists local turn telemetry in order and cascades on run delete', () => {

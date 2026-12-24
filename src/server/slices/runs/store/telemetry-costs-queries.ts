@@ -32,6 +32,7 @@ import {
   orderedInsightsMaterial,
   toActivityEvent,
   toCostCheckpoint,
+  toLocalTurn,
   toRun,
   toSession,
   type ActivityEventRow,
@@ -255,7 +256,8 @@ export function createTelemetryAndCostsQueries(
   const updateLocalTurn = db.transaction((sessionRowId: string, patch: LocalTurnPatch): void => {
     const row = localTurnRow.get(sessionRowId);
     if (!row) return;
-    const next = { ...lists.localTurns([row])[0]!, ...patch };
+    // The lists have tables of their own. They are saved below, if the patch contains them.
+    const next = { ...toLocalTurn(row, { statusHistory: [], agentSkills: [], agentScripts: [] }), ...patch };
     writeLocalTurn.run(
       next.resultSha, next.status, next.errorCode,
       next.errorNote === null ? null : clip(next.errorNote, MAX_LOCAL_ERROR_CHARS),
