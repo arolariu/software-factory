@@ -114,10 +114,11 @@ things need you at once, you get one notification.
 
 **Settings** has a **Desktop** tab in the app. There you choose which notifications come. The
 one for a run or job that finishes is off at first. You can also let the app start when you
-sign in to your computer. It then waits in the tray without opening its window. While a
-session runs on this computer, the app keeps it awake, unless you turn that off. The screen
-can still turn off, and closing the lid still sends it to sleep. The tab shows the app's
-version too, and opens the data folder and the logs.
+sign in to your computer. It then waits in the tray without opening its window. If you turn
+that off in Windows' own startup settings, the app goes by it. While a session runs on this
+computer, the app keeps it awake, unless you turn that off. The screen can still turn off,
+and closing the lid still sends it to sleep. The tab shows the app's version too, and opens
+the data folder and the logs.
 
 The page of a factory-managed run has a **Show workspace in Explorer** button in the app,
 which opens the folder where the run's agents work. On macOS it says Finder, and on Linux
@@ -215,7 +216,11 @@ through this list on each system, with an installed package and test data.
 - **Closing and quitting.** Close the window with text in a composer. Open it from the tray, from
   the Dock and by starting the app: the text is there. Quit during a local session, with a
   draft, and with neither. No `node` process stays behind. Shut down during a session: the
-  run can be retried.
+  run can be retried. After the server has stopped four times, choose **Quit** with a draft
+  open and then **Keep running**: the question about the server comes back.
+- **Closing and quitting on macOS.** Close the window in full screen: no black screen stays
+  behind. Choose **Quit** in the Dock's menu with a draft open: the app asks first. Sign out
+  of the computer: the app doesn't get in the way.
 - **Settings.** Change everything in **Desktop** and restart. With starting at sign-in on, sign
   in to the computer: only the tray appears.
 - **Files.** Show a workspace, the data folder and the logs. Export a report from **Insights**

@@ -582,3 +582,15 @@ fn the_window_keeps_its_zoom() {
     assert_eq!(SettingsStore::open(&data).get().zoom_percent, 125);
     std::fs::remove_dir_all(data).unwrap();
 }
+
+/// Notifications stay away from an owner who looks at the window. Not every system says that a window
+/// lost the focus when it hides.
+#[test]
+fn a_window_that_was_put_away_is_not_in_front() {
+    let (app, data) = started_app("put-away");
+    let events = app.state::<Arc<PageEvents>>();
+    events.set_in_front(true);
+    put_away(app.handle());
+    assert!(!events.is_in_front());
+    std::fs::remove_dir_all(data).unwrap();
+}

@@ -47,9 +47,9 @@ GitHub or Classic Git, not a discussion checkpoint.
 The desktop app starts the server and reads its output pipe. On it the server says
 [what's waiting for the owner](../README.md#desktop-messages), with titles that strangers may
 have written. It cleans and shortens them first, and never logs them
-([B1.13](../threat-model.md#threats-per-boundary)). The page can't call the app. It asks the
+([B1.14](../threat-model.md#threats-per-boundary)). The page can't call the app. It asks the
 server, which approves each action first, and the app gives the page only the result
-([B1.14](../threat-model.md#threats-per-boundary)).
+([B1.15](../threat-model.md#threats-per-boundary)).
 
 This shows current paths, not every proposed boundary in the [threat model](../threat-model.md).
 See [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)

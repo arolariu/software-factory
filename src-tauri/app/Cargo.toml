@@ -38,6 +38,11 @@ gdkx11.workspace = true
 gtk.workspace = true
 zbus.workspace = true
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2.workspace = true
+objc2-app-kit.workspace = true
+objc2-foundation.workspace = true
+
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 rfd.workspace = true
 

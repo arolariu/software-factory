@@ -5,17 +5,19 @@ export function sameConnectionBinding(first: ConnectionItemDto, second: Connecti
   return first.id === second.id && first.repoId === second.repoId && first.generation === second.generation;
 }
 
-/** Extracts the requested repository ID from `?repo=`. */
-export function requestedScope(url: URL): string | undefined {
-  return url.searchParams.get('repo') || undefined;
+/** The repository that a link asks for with `?repo=`. Null for all of them (`*`), and undefined if it doesn't say. */
+export function requestedScope(url: URL): string | null | undefined {
+  const repo = url.searchParams.get('repo');
+  return repo === '*' ? null : repo || undefined;
 }
 
 /**
  * Resolves the effective repository `repoId` (`null` for all repositories) and flags unknown `?repo=` links.
  */
 export function resolveScope({ requested, stored, connections }: {
-  requested: string | undefined; stored: string | null; connections: readonly ConnectionItemDto[] | null;
+  requested: string | null | undefined; stored: string | null; connections: readonly ConnectionItemDto[] | null;
 }): { repoId: string | null; unknown: boolean } {
+  if (requested === null) return { repoId: null, unknown: false };
   if (connections === null) return { repoId: requested ?? stored, unknown: false };
   const listed = (repoId: string | null) => connections.some((connection) => connection.repoId === repoId);
   if (requested !== undefined) return listed(requested) ? { repoId: requested, unknown: false } : { repoId: null, unknown: true };

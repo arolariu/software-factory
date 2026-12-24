@@ -123,7 +123,7 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
           item: {
             id: `run:${runId}:${pending.id}`, kind: 'run', decision: pending.decision, label: pending.label, title,
             place: `${nameOf(connectionId)} #${workItemKey}`,
-            href: `${runPath(runId)}#pending-${encode(pending.id)}`, listHref: '/overview',
+            href: `${runPath(runId)}#pending-${encode(pending.id)}`, listHref: '/overview?repo=*',
           },
         }] : []),
         ...allowed(owner, jobs.waiting(owner)).map((job): Dated<WaitingItem> => ({
@@ -139,7 +139,7 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
           item: {
             id: `discussion:${id}:${state}`, kind: 'discussion', decision: state === 'ready',
             label: discussionLabels[state], title, place: nameOf(connectionId),
-            href: `/issues/brainstorming/${encode(id)}`, listHref: '/issues/brainstorming',
+            href: `/issues/brainstorming/${encode(id)}`, listHref: '/issues/brainstorming?repo=*',
           },
         })),
         // Decisions and actions each stay oldest first, because this keeps the order of equals.

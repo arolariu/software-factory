@@ -13,6 +13,8 @@ pub mod adapter;
 mod awake;
 #[cfg(any(not(target_os = "macos"), test))]
 mod badge;
+#[cfg(target_os = "macos")]
+mod dock;
 mod external;
 mod issue;
 mod logging;
@@ -160,6 +162,8 @@ fn set_up(app: &AppHandle, launched: Instant, at_sign_in: bool) {
     #[cfg(not(windows))]
     notify::follow_clicks(app);
     if at_sign_in {
+        // First, so that it can say why there's no tray.
+        logging::open_log(app);
         tray::create(app);
     }
     match start(app, at_sign_in) {
@@ -172,8 +176,11 @@ fn set_up(app: &AppHandle, launched: Instant, at_sign_in: bool) {
     }
     app.state::<Arc<StartScreen>>().set_up();
     #[cfg(target_os = "macos")]
-    if let Err(error) = menu::create(app) {
-        log::warn!("The app keeps the system's own menu: {error}.");
+    {
+        if let Err(error) = menu::create(app) {
+            log::warn!("The app keeps the system's own menu: {error}.");
+        }
+        dock::ask_before_quitting(app);
     }
     if !at_sign_in {
         // After the window, which the owner is waiting for.
@@ -486,19 +493,27 @@ fn ask_what_next<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
             .parent(&window);
         question.show_with_result(move |answer| {
             ASKING.store(false, Ordering::Relaxed);
-            match chosen(&answer) {
-                Choice::TryAgain => {
-                    set_phase(&handle, Phase::Starting);
-                    handle.state::<Arc<ServerKeeper>>().retry();
-                }
-                Choice::ShowLogs => {
-                    logging::show_logs(&handle);
-                    ask_what_next(&handle, issue);
-                }
-                Choice::Quit => quit::request_quit(&handle),
-            }
+            follow_choice(&handle, issue, chosen(&answer));
         });
     });
+}
+
+fn follow_choice<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue, choice: Choice) {
+    match choice {
+        Choice::TryAgain => {
+            set_phase(app, Phase::Starting);
+            app.state::<Arc<ServerKeeper>>().retry();
+        }
+        Choice::ShowLogs => {
+            logging::show_logs(app);
+            ask_what_next(app, issue);
+        }
+        Choice::Quit => {
+            // The owner may still decide to stay, and then nothing has started the server.
+            app.state::<Arc<StartScreen>>().keep(issue);
+            quit::request_quit(app);
+        }
+    }
 }
 
 fn question(issue: StartupIssue) -> String {

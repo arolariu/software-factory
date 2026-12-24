@@ -701,8 +701,8 @@ reads. The app never answers there. It stops the server by closing the server's 
 
 Nothing else may write to that output. The server's log goes to a file. The app must keep
 reading: on Windows a full pipe stops the whole server until there's room again. So the
-thread that reads never waits for the rest of the app. If the pipe breaks, the server logs
-`DESKTOP_PIPE_BROKEN` and sends nothing more, but runs on until its input closes.
+thread that reads never waits for the rest of the app. If the pipe breaks after `ready`, the
+server logs `DESKTOP_PIPE_BROKEN` and sends nothing more, but runs on until its input closes.
 
 **From the app to the portal.**
 
@@ -738,7 +738,7 @@ or `saveFailed`. With the ID it can ask to see the file in its folder.
 3. [`actions.rs`](../../src-tauri/app/src/actions.rs) does what the action says: it reads or
    changes the app's settings, or shows a folder in the file manager. It never opens a file,
    because that would run it. The page gets a `settings` or `done` message, or an error that
-   looks like the server's own ([B1.14](threat-model.md#threats-per-boundary)).
+   looks like the server's own ([B1.15](threat-model.md#threats-per-boundary)).
 
 **From the portal to its window.** Zoom and quitting have to work before sign-in and while the
 server is down. So the page sends `zoom` or `quit` to `/__factory_desktop_window`, and the
@@ -750,7 +750,7 @@ and keys for these and for back, forward, reload and find. On macOS the keys bel
 The [start screen](../../src-tauri/app/start-screen/) doesn't use these messages. It's the
 only page that can call Tauri commands: [`retry`, `show_logs` and
 `quit`](../../src-tauri/app/src/start_screen.rs). Tauri refuses the portal
-([B1.11](threat-model.md#threats-per-boundary)).
+([B1.12](threat-model.md#threats-per-boundary)).
 
 **To add a message,** start with [the schemas](../../src/shared/core/desktop.ts), which
 define what TypeScript and Rust send each other. The tests of both languages read

@@ -21,54 +21,75 @@ pub fn is_at_sign_in(arguments: impl IntoIterator<Item = String>) -> bool {
     arguments.into_iter().any(|argument| argument == AT_SIGN_IN)
 }
 
+/// Lets the system start the app at sign-in, or no longer. If that fails, the log says why.
+pub fn apply<R: Runtime>(app: &AppHandle<R>, wanted: bool) -> bool {
+    let system = app.autolaunch();
+    is_done(if wanted {
+        system.enable().map_err(Into::into)
+    } else {
+        let registered = system.is_enabled().map_err(Into::into);
+        registered.and_then(|registered| match registered {
+            true => system.disable().map_err(Into::into),
+            false => Ok(()),
+        })
+    })
+}
+
+fn is_done(result: Result<(), Box<dyn Error>>) -> bool {
+    if let Err(error) = &result {
+        log::warn!("The app can't change whether it starts at sign-in: {error}.");
+    }
+    result.is_ok()
+}
+
+/// What a start of the app does about starting at sign-in.
 #[derive(Debug, PartialEq)]
-enum Registration {
+enum Renewal {
+    /// Registers again, because the app may have moved. An AppImage is just a file.
     Enable,
     Disable,
     Leave,
+    /// The owner turned it off in the system's own settings, after they had turned it on here.
+    Forget,
 }
 
-/// Registers again at each start, because the app may have moved. An AppImage is just a file.
-fn registration(wanted: bool, registered: bool) -> Registration {
+fn renewal(wanted: bool, registered: bool) -> Renewal {
     match (wanted, registered) {
-        (true, _) => Registration::Enable,
-        (false, true) => Registration::Disable,
-        (false, false) => Registration::Leave,
+        (true, true) => Renewal::Enable,
+        (true, false) => Renewal::Forget,
+        (false, true) => Renewal::Disable,
+        (false, false) => Renewal::Leave,
     }
 }
 
-/// Lets the system start the app at sign-in, or no longer. If that fails, the log says why.
-pub fn apply<R: Runtime>(app: &AppHandle<R>, wanted: bool) -> bool {
-    let applied = register(app, wanted);
-    if let Err(error) = &applied {
-        log::warn!("The app can't change whether it starts at sign-in: {error}.");
-    }
-    applied.is_ok()
-}
-
-fn register<R: Runtime>(app: &AppHandle<R>, wanted: bool) -> Result<(), Box<dyn Error>> {
-    let system = app.autolaunch();
-    match registration(wanted, system.is_enabled()?) {
-        Registration::Enable => system.enable()?,
-        Registration::Disable => system.disable()?,
-        Registration::Leave => {}
-    }
-    Ok(())
-}
-
-/// Brings the system in line with the owner's choice, in the background.
+/// Brings the system and the owner's settings in line, in the background.
 pub fn renew<R: Runtime>(app: &AppHandle<R>) {
     let app = app.clone();
     thread::spawn(move || {
-        if let Some(wanted) = choice(app.try_state::<Arc<SettingsStore>>().as_deref()) {
-            apply(&app, wanted);
-        }
+        let Some(settings) = app.try_state::<Arc<SettingsStore>>() else {
+            return;
+        };
+        let Some(wanted) = choice(&settings) else {
+            return;
+        };
+        let renew = || -> Result<(), Box<dyn Error>> {
+            let system = app.autolaunch();
+            match renewal(wanted, system.is_enabled()?) {
+                Renewal::Enable => system.enable()?,
+                Renewal::Disable => system.disable()?,
+                Renewal::Leave => {}
+                Renewal::Forget => {
+                    settings.change(|settings| settings.start_at_login = false)?;
+                }
+            }
+            Ok(())
+        };
+        is_done(renew());
     });
 }
 
 /// What the owner chose. None if the file couldn't be read: "off" is only the default then.
-fn choice(settings: Option<&Arc<SettingsStore>>) -> Option<bool> {
-    let settings = settings?;
+fn choice(settings: &SettingsStore) -> Option<bool> {
     // In this order. The server's thread may read the file in between, and the other order could pair
     // the default with "no problem".
     let problem = settings.problem();
@@ -82,11 +103,12 @@ mod tests {
     use crate::proxy::tests::temp_dir;
 
     #[test]
-    fn registers_again_at_every_start_because_the_app_may_have_moved() {
-        assert_eq!(registration(true, true), Registration::Enable);
-        assert_eq!(registration(true, false), Registration::Enable);
-        assert_eq!(registration(false, true), Registration::Disable);
-        assert_eq!(registration(false, false), Registration::Leave);
+    fn each_start_follows_the_newest_choice() {
+        assert_eq!(renewal(true, true), Renewal::Enable);
+        // Windows has a list of what starts with it, and the owner can turn the app off there.
+        assert_eq!(renewal(true, false), Renewal::Forget);
+        assert_eq!(renewal(false, true), Renewal::Disable);
+        assert_eq!(renewal(false, false), Renewal::Leave);
     }
 
     #[test]
@@ -102,8 +124,7 @@ mod tests {
     fn settings_that_cannot_be_read_are_not_a_choice() {
         let data = temp_dir("login");
         let file = data.join("desktop-settings.json");
-        let read = || choice(Some(&Arc::new(SettingsStore::open(&data))));
-        assert_eq!(choice(None), None);
+        let read = || choice(&SettingsStore::open(&data));
         assert_eq!(read(), Some(false));
         std::fs::write(&file, r#"{"v":1,"startAtLogin":true}"#).unwrap();
         assert_eq!(read(), Some(true));

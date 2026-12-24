@@ -18,6 +18,7 @@ use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKin
 
 use crate::{
     adapter::DesktopAdapter,
+    issue::StartupIssue,
     start_screen::StartScreen,
     status::StatusBoard,
     window::{self, MAIN},
@@ -142,10 +143,25 @@ pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
             if quits {
                 thread::spawn(move || quit(&handle));
             } else {
-                quitting.has_begun.store(false, Ordering::Relaxed);
+                keep_running(&handle, crate::ask_what_next);
             }
         });
     });
+}
+
+/// The owner stays after all. If the app had given up on its server, that question is still open.
+fn keep_running<R: Runtime>(
+    app: &AppHandle<R>,
+    ask_what_next: impl FnOnce(&AppHandle<R>, StartupIssue),
+) {
+    let quitting = app.state::<Arc<Quitting>>();
+    quitting.has_begun.store(false, Ordering::Relaxed);
+    let start = app.state::<Arc<StartScreen>>();
+    if start.has_left()
+        && let Some(issue) = start.problem()
+    {
+        ask_what_next(app, issue);
+    }
 }
 
 /// Whether the portal in the window has something unsaved.
@@ -162,7 +178,7 @@ fn drafts<R: Runtime>(app: &AppHandle<R>) -> Unsaved {
 /// Ends the app. The window goes first, because the server can take a few seconds.
 fn quit<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = app.get_webview_window(MAIN) {
-        let _ = window.hide();
+        window::hide(&window);
     }
     crate::stop(app);
     app.exit(0);
@@ -170,10 +186,10 @@ fn quit<R: Runtime>(app: &AppHandle<R>) {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Instant;
+    use std::{cell::Cell, time::Instant};
 
     use super::*;
-    use crate::tests::mock_app;
+    use crate::{issue::StartupIssue, tests::mock_app};
 
     #[test]
     fn asks_only_when_quitting_interrupts_something() {
@@ -204,6 +220,30 @@ mod tests {
         ] {
             assert_eq!(quit_question(sessions, unsaved), expected);
         }
+    }
+
+    /// The question about the server is over once the owner chose **Quit** there. If they then keep the
+    /// app running, nothing else could start the server again.
+    #[test]
+    fn an_owner_who_keeps_the_app_running_is_asked_about_its_server_again() {
+        let (app, data) = mock_app("keep-running");
+        let start = app.state::<Arc<StartScreen>>();
+        start.portal_started();
+        let asked = Cell::new(None);
+        let ask = |_: &AppHandle<_>, issue| asked.set(Some(issue));
+        // Nothing is wrong yet.
+        keep_running(app.handle(), ask);
+        assert_eq!(asked.take(), None);
+
+        // It asks about quitting already, so no dialog opens here.
+        let quitting = app.state::<Arc<Quitting>>();
+        quitting.has_begun.store(true, Ordering::Relaxed);
+        let issue = StartupIssue::RuntimeExited;
+        crate::follow_choice(app.handle(), issue, crate::Choice::Quit);
+        keep_running(app.handle(), ask);
+        assert_eq!(asked.take(), Some(issue));
+        assert!(!quitting.has_begun.load(Ordering::Relaxed));
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

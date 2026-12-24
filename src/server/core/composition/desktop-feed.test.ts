@@ -89,11 +89,11 @@ it('puts decisions first, then the oldest, in the words of the portal', () => {
     signedIn: true, waitingTotal: 3, inProgress: 1, localSessions: 2,
     waiting: [
       { id: 'run:r1:plan', kind: 'run', decision: true, label: 'Plan approval', title: 'Fix login timeout',
-        place: 'acme/web-portal #214', href: '/runs/r1#pending-plan', listHref: '/overview' },
+        place: 'acme/web-portal #214', href: '/runs/r1#pending-plan', listHref: '/overview?repo=*' },
       { id: 'job:c1:daily:4', kind: 'job', decision: true, label: '2 drafts to publish', title: 'Daily groomer',
         place: 'acme/web-portal', href: '/jobs?job=c1%3Adaily', listHref: '/jobs' },
       { id: 'discussion:b1:paused', kind: 'discussion', decision: false, label: 'Discussion paused', title: 'Offline mode',
-        place: 'acme/web-portal', href: '/issues/brainstorming/b1', listHref: '/issues/brainstorming' },
+        place: 'acme/web-portal', href: '/issues/brainstorming/b1', listHref: '/issues/brainstorming?repo=*' },
     ],
   });
 });

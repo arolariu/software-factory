@@ -401,14 +401,26 @@ async fn an_approved_action_is_performed_and_never_reaches_the_page() {
 }
 
 #[tokio::test]
-async fn an_answer_that_is_not_for_the_app_goes_to_the_page() {
-    for (path, status, marked) in [
-        (REVEAL_ROUTE, StatusCode::FORBIDDEN, true),
-        (REVEAL_ROUTE, StatusCode::OK, false),
+async fn the_page_never_sees_what_the_server_approved() {
+    for (path, status) in [
+        (REVEAL_ROUTE, StatusCode::FORBIDDEN),
         // Nothing else on the server can approve an action.
-        ("/api/build", StatusCode::OK, true),
+        ("/api/build", StatusCode::OK),
+        // The server reads this as the first one.
+        ("/api/%64esktop/reveal", StatusCode::OK),
     ] {
-        let (page, actions) = answered(FakeNative::none(), path, status, marked, REVEAL).await;
+        let (page, actions) = answered(FakeNative::none(), path, status, true, REVEAL).await;
+        assert_problem(&page, 502, "Internal server error", "INTERNAL_ERROR");
+        assert!(!page.contains("secret"), "{page}");
+        assert!(actions.is_empty());
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_for_the_app_goes_to_the_page() {
+    for status in [StatusCode::OK, StatusCode::FORBIDDEN] {
+        let native = FakeNative::none();
+        let (page, actions) = answered(native, REVEAL_ROUTE, status, false, REVEAL).await;
         let expected = format!("HTTP/1.1 {}", status.as_u16());
         assert!(
             page.starts_with(&expected) && page.ends_with(REVEAL),

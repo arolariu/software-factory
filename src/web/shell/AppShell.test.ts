@@ -2739,6 +2739,15 @@ it('says where a file went, and shows it there', async () => {
   await expect.element(page.getByText('big.csv could not be saved.')).toBeVisible();
 });
 
+it('opens a list from the app for all repositories, whichever one is chosen', async () => {
+  const desktop = fakeDesktop('windows');
+  show('/insights?repo=rb', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  desktop.receive(openInApp('/overview?repo=*'));
+  await expect.poll(where).toBe('/overview');
+  await expect.poll(scopeLabel).toBe('All repositories');
+});
+
 it('opens what the app asked for before the start, although the shell records the scope meanwhile', async () => {
   const loaded = Promise.withResolvers<void>();
   fakeDesktop('linux', openInApp('/settings'));

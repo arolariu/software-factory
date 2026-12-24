@@ -108,7 +108,7 @@ impl Notifier {
                 }
             }
         };
-        announce(&fresh, count)
+        announce(status, &fresh, count)
     }
 
     pub fn on_ended(&self, ended: &Ended, settings: &Settings, in_front: bool) -> Option<Notice> {
@@ -125,30 +125,37 @@ impl Notifier {
 }
 
 /// One notification for everything that's new: `count` items, of which some are listed.
-fn announce(fresh: &[&WaitingItem], count: u32) -> Option<Notice> {
-    let first = fresh.first()?;
-    match count {
-        0 => None,
-        1 if fresh.len() == 1 => Some(Notice {
-            title: first.label.clone(),
-            body: body(&first.title, &first.place),
-            href: Some(first.href.clone()),
-        }),
-        1 => Some(Notice {
-            title: "1 thing needs you".into(),
-            body: String::new(),
-            href: Some(first.list_href.clone()),
-        }),
-        _ => {
+fn announce(status: &Status, fresh: &[&WaitingItem], count: u32) -> Option<Notice> {
+    let title = match count {
+        0 => return None,
+        1 => "1 thing needs you".into(),
+        _ => format!("{count} things need you"),
+    };
+    let (body, href) = match (fresh, count) {
+        ([only], 1) => {
+            return Some(Notice {
+                title: only.label.clone(),
+                body: body(&only.title, &only.place),
+                href: Some(only.href.clone()),
+            });
+        }
+        // The list was full before they came, so all it can show is the others.
+        ([], _) => (String::new(), status.waiting.first()?.list_href.clone()),
+        ([first, ..], 1) => (String::new(), first.list_href.clone()),
+        ([first, ..], _) => {
             // The overview shows runs and leads to the rest.
             let run = fresh.iter().find(|item| item.kind == ItemKind::Run);
-            Some(Notice {
-                title: format!("{count} things need you"),
-                body: format!("{} and {} more", first.title, count - 1),
-                href: Some(run.unwrap_or(first).list_href.clone()),
-            })
+            (
+                format!("{} and {} more", first.title, count - 1),
+                run.unwrap_or(first).list_href.clone(),
+            )
         }
-    }
+    };
+    Some(Notice {
+        title,
+        body,
+        href: Some(href),
+    })
 }
 
 fn body(title: &str, place: &str) -> String {
@@ -364,6 +371,25 @@ pub mod tests {
         let notice = notifier.on_status(&one_more, &on(), false).unwrap();
         assert_eq!(notice.title, "1 thing needs you");
         assert_eq!(notice.href.unwrap().as_str(), "/jobs");
+    }
+
+    #[test]
+    fn announces_what_a_full_list_leaves_out() {
+        let mut notifier = Notifier::new(false);
+        notifier.on_status(&waiting(&ids(0..20)), &on(), false);
+        for (total, title) in [
+            (21, "1 thing needs you"),
+            (22, "1 thing needs you"),
+            (25, "3 things need you"),
+        ] {
+            let full = waiting_of(&ids(0..20), total);
+            let notice = notifier.on_status(&full, &on(), false).unwrap();
+            assert_eq!(notice.title, title);
+            // Nobody knows its name, only where the others are.
+            assert_eq!(notice.body, "");
+            assert_eq!(notice.href.unwrap().as_str(), "/jobs");
+            assert_eq!(notifier.on_status(&full, &on(), false), None);
+        }
     }
 
     #[test]

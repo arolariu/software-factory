@@ -112,7 +112,7 @@ permissions, limits and model selection.
 | **Copilot SDK**, **Copilot runtime** | The library a host uses to manage Copilot sessions, and the process it drives. |
 | **Local session** | An agent at work on the factory's own computer: the current turn of a **factory-managed** run, a factory-managed job or a **brainstorm** in progress. It stops when the server stops. Model calls still go to GitHub's Copilot service. |
 | **Task workspace** | The checkout in `workspaces/<run-id>/` for a factory-managed run. Shell tools run on the host. |
-| **Drafting session** | Tool-less local session for text generation. *Offline* in older designs means no agent repository access, not no network. |
+| **Drafting session** | Tool-less session on the factory's computer for text generation. It isn't a **local session**. *Offline* in older designs means no agent repository access, not no network. |
 | **Agent task** | GitHub's API resource for cloud agent work. Not a factory run. |
 | **Copilot code review** | GitHub's native PR review service, distinct from a mention asking an agent to review a piece. |
 

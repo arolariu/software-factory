@@ -208,6 +208,11 @@ impl StartScreen {
         self.state().problem
     }
 
+    /// Keeps a problem that the owner hasn't decided about. The app asks again when they look.
+    pub fn keep(&self, issue: StartupIssue) {
+        self.state().problem = Some(issue);
+    }
+
     /// Whether the window says why the app can't start. Then there's nothing to keep running.
     pub fn shows_problem(&self) -> bool {
         let state = self.state();

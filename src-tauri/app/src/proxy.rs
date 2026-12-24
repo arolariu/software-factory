@@ -301,11 +301,13 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
     {
         return pick_repository(headers, &server, &state).await;
     }
-    if asks_the_app
-        && upstream.status() == StatusCode::OK
-        && upstream.headers().contains_key(ACTION_HEADER)
-    {
-        return perform_action(upstream.into_body(), &state).await;
+    if upstream.headers().contains_key(ACTION_HEADER) {
+        if asks_the_app && upstream.status() == StatusCode::OK {
+            return perform_action(upstream.into_body(), &state).await;
+        }
+        // It can hold a path, so the page mustn't see it either.
+        log::warn!("The server approved something where it can't.");
+        return failed(StatusCode::BAD_GATEWAY);
     }
     prepare_response(upstream, &state.proxy_authority)
 }

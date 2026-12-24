@@ -1,3 +1,5 @@
+#[cfg(target_os = "macos")]
+use std::time::Instant;
 use std::{
     io,
     sync::{Arc, mpsc},
@@ -80,11 +82,14 @@ pub fn put_away<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
-    if on_close(tray::is_available(app)) == OnClose::Minimize {
+    let on_close = on_close(tray::is_available(app));
+    // Not every system says that a window lost the focus when it goes away.
+    app.state::<Arc<PageEvents>>().set_in_front(false);
+    if on_close == OnClose::Minimize {
         let _ = window.minimize();
         return;
     }
-    let _ = window.hide();
+    hide(&window);
     let Some(settings) = app.try_state::<Arc<SettingsStore>>() else {
         return;
     };
@@ -94,6 +99,49 @@ pub fn put_away<R: Runtime>(app: &AppHandle<R>) {
         // If that can't be saved, the next close says it again.
         let _ = settings.change(|settings| settings.close_notice_shown = true);
     }
+}
+
+/// Hides the window. On macOS it leaves full screen first, or its screen would stay behind, all black.
+/// Never call this on the main thread, because that takes a moment.
+pub fn hide<R: Runtime>(window: &WebviewWindow<R>) {
+    #[cfg(target_os = "macos")]
+    leave_full_screen(window);
+    let _ = window.hide();
+}
+
+#[cfg(target_os = "macos")]
+fn leave_full_screen<R: Runtime>(window: &WebviewWindow<R>) {
+    if !window.is_fullscreen().unwrap_or(false) {
+        return;
+    }
+    let _ = window.set_fullscreen(false);
+    // From here on, `is_fullscreen` says that it's over. The window's own style knows better.
+    let began = Instant::now();
+    while has_full_screen_style(window) && began.elapsed() < Duration::from_secs(3) {
+        thread::sleep(Duration::from_millis(50));
+    }
+    // The style can change before the animation ends.
+    thread::sleep(Duration::from_millis(700));
+}
+
+#[cfg(target_os = "macos")]
+fn has_full_screen_style<R: Runtime>(window: &WebviewWindow<R>) -> bool {
+    use objc2_app_kit::{NSWindow, NSWindowStyleMask};
+
+    let (answer, answers) = mpsc::channel();
+    let target = window.clone();
+    let _ = window.run_on_main_thread(move || {
+        let is_full = target.ns_window().is_ok_and(|window| {
+            // SAFETY: It's this window's `NSWindow`, which lives as long as `target`, and this is the
+            // main thread.
+            let window = unsafe { &*window.cast::<NSWindow>() };
+            window.styleMask().contains(NSWindowStyleMask::FullScreen)
+        });
+        let _ = answer.send(is_full);
+    });
+    answers
+        .recv_timeout(Duration::from_secs(1))
+        .unwrap_or(false)
 }
 
 /// Calls `then` once there's a window, on a thread that may wait for it.
