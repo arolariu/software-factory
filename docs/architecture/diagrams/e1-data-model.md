@@ -52,7 +52,7 @@ erDiagram
   mcp_servers ||--o{ mcp_server_secrets : references
 ```
 
-This is a subset of `factory.sqlite` (schema `v58`). The vault
+This is a subset of `factory.sqlite`. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 With credential cleanup pending, Identity requires the original key and an
 existing, initialized vault with a verified marker. [Desktop startup](d1-deployment.md)

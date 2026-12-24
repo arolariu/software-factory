@@ -83,7 +83,7 @@ indexes, triggers and views. These files are the current truth.
 - **A new database** is created from them in one transaction, and its `user_version` is set to the
   current version. It never runs a migration.
 - **An existing database** runs the migrations after its version, as today: timestamped files,
-  registered in order, each in its own transaction, never edited after merge.
+  registered in order, all in one transaction, never edited after merge.
 - **A test compares both.** A v56 database, upgraded, must have the same objects with the same SQL
   as a new one, ignoring whitespace, comments and quoted names. So a change needs both the schema
   file and a migration, and forgetting either fails.

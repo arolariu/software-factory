@@ -2217,7 +2217,7 @@ it('finds the newest run this instance owns for a connection', () => {
 });
 
 it('publishes only what changed', async () => {
-  const { runs, store, db, clock, enqueued } = syncFixture();
+  const { runs, store, db, clock, enqueued, workItemRunChanges } = syncFixture();
   const { runId } = await runs.port.start(alice, 'conn', startRun());
   const synced = () => { store.markSnapshotSynced(runId, 'a'.repeat(40)); enqueued.length = 0; };
   synced();
@@ -2228,6 +2228,15 @@ it('publishes only what changed', async () => {
   synced();
   await runs.port.stop(alice, runId);
   expect(enqueued).toMatchObject([{ runId, snapshotVersion: store.run(runId)!.snapshotVersion }]);
+
+  // Another writer publishes the change before this one is announced.
+  const raced = seedRun(db, store).id;
+  db.exec('CREATE TEMP TRIGGER published AFTER INSERT ON run_requests BEGIN UPDATE runs SET synced_snapshot_version=snapshot_version; END');
+  enqueued.length = 0;
+  workItemRunChanges.length = 0;
+  await runs.port.stop(alice, raced);
+  expect(enqueued).toEqual([]);
+  expect(workItemRunChanges).toHaveLength(1);
 });
 
 it('reports a run published only while its current version is on the branch', () => {

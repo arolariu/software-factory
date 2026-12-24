@@ -38,7 +38,7 @@ flowchart TB
   end
   identity --> vault[("Credential vault")]
   stores --> vault
-  repos --> db[("Application SQLite (v57)")]
+  repos --> db[("Application SQLite")]
   boards --> db
   classic --> db
   classic --> localRepo["Host-approved Git repository"]
