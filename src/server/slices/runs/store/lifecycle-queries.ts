@@ -45,7 +45,7 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
   );
   const collidingActive = db.prepare<[string, string, string], RunRow>(
     `SELECT * FROM runs
-    WHERE repo_id=? AND work_item_key=? AND id<>? AND state NOT IN ('stopping','completed','rejected','stopped','failed')
+    WHERE repo_id=? AND work_item_key=? AND id<>? AND ${NONTERMINAL_RUN_SQL} AND state<>'stopping'
     ORDER BY CASE WHEN sync_mode='owned' THEN 0 ELSE 1 END, created_at ASC, id ASC LIMIT 1`,
   );
   const listed = db.prepare<ListQuery, RunRow>(
@@ -68,9 +68,9 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
   const scheduleRun = db.prepare('UPDATE runs SET next_poll_at=? WHERE id=?');
   const oldRecordRuns = db.prepare<[], { id: string }>(
     `SELECT id FROM runs WHERE state='needs_attention' AND attention_code='PLAN_INCOMPATIBLE'
-      OR EXISTS (SELECT 1 FROM run_plan_revisions WHERE run_id=runs.id AND json_extract(plan_json,'$.schemaVersion') IS NULL)
+      OR EXISTS (SELECT 1 FROM run_plan_revisions WHERE run_id=runs.id AND schema_version IS NULL)
       OR EXISTS (SELECT 1 FROM run_review_rounds WHERE run_id=runs.id AND verdict_json IS NOT NULL
-        AND (json_extract(verdict_json,'$.schemaVersion') IS NULL OR json_extract(verdict_json,'$.criteriaChecks') IS NULL))
+        AND (schema_version IS NULL OR has_criteria_checks=0))
     ORDER BY created_at,id`,
   );
   const bumpSnapshotVersionStmt = db.prepare<[string], { snapshot_version: number }>(

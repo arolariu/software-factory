@@ -139,7 +139,11 @@ const movedLists = [
 ];
 
 describe('v57', () => {
-  const rowsOf = (db: SQLite.Database, table: string) => db.prepare(`SELECT * FROM ${table}`).all() as Record<string, unknown>[];
+  /** All rows, without generated columns. */
+  const rowsOf = (db: SQLite.Database, table: string) => {
+    const columns = db.prepare<[string], string>('SELECT name FROM pragma_table_info(?)').pluck().all(table);
+    return db.prepare(`SELECT ${columns.join()} FROM ${table}`).all() as Record<string, unknown>[];
+  };
   const ordered = [['run_sessions', 'id'], ['run_effects', 'id'], ['run_local_turns', 'session_row_id'], ['mcp_tool_listings', 'id']] as const;
 
   it('keeps the order of rows saved at the same time, also after VACUUM', () => {
@@ -233,6 +237,21 @@ describe('v57', () => {
 });
 
 describe('v58', () => {
+  it('reads the version of plans and verdicts', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    const plan = db.prepare('SELECT schema_version FROM run_plan_revisions').pluck();
+    expect(plan.get()).toBe(2);
+    db.exec("UPDATE run_plan_revisions SET plan_json = json_remove(plan_json, '$.schemaVersion')");
+    expect(plan.get()).toBeNull();
+    const verdict = db.prepare('SELECT schema_version, has_criteria_checks FROM run_review_rounds').raw();
+    expect(verdict.get()).toEqual([2, 1]);
+    db.exec("UPDATE run_review_rounds SET verdict_json = json_remove(verdict_json, '$.criteriaChecks')");
+    expect(verdict.get()).toEqual([2, 0]);
+    db.exec('UPDATE run_review_rounds SET verdict_json = NULL');
+    expect(verdict.get()).toEqual([null, 0]);
+  });
+
   it('moves every list to its table, in order', () => {
     const db = openV56TestDb();
     migrate(db);

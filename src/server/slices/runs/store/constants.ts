@@ -5,7 +5,7 @@ import type { RunState } from '../types.js';
 export const ACTIVITY_EVENT_RETENTION_MS = 30 * 86_400_000;
 
 /** SQL `WHERE` predicate matching all non-terminal run states. */
-export const NONTERMINAL_RUN_SQL = "state NOT IN ('completed','rejected','stopped','failed')";
+export const NONTERMINAL_RUN_SQL = 'terminal=0';
 
 /** Run states considered blocked on owner action, authentication, or recovery. */
 export const BLOCKED_RUN_STATES: readonly RunState[] = [

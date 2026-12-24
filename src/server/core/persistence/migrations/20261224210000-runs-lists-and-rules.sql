@@ -79,3 +79,45 @@ INSERT INTO run_local_turn_assets (session_row_id, kind, ordinal, name)
 ALTER TABLE run_local_turns DROP COLUMN status_history_json;
 ALTER TABLE run_local_turns DROP COLUMN agent_skills_json;
 ALTER TABLE run_local_turns DROP COLUMN agent_scripts_json;
+
+-- Facts that queries need, computed from the row.
+ALTER TABLE runs ADD COLUMN terminal INTEGER NOT NULL GENERATED ALWAYS AS (state IN ('completed', 'rejected', 'stopped', 'failed')) VIRTUAL;
+DROP INDEX one_active_run_per_issue;
+CREATE UNIQUE INDEX one_active_run_per_issue ON runs(repo_id, work_item_key)
+  WHERE sync_mode = 'owned' AND terminal = 0 AND state <> 'stopping';
+DROP INDEX runs_due;
+CREATE INDEX runs_due ON runs(next_poll_at)
+  WHERE sync_mode = 'owned' AND terminal = 0;
+DROP INDEX runs_pending_activity_finalization;
+CREATE INDEX runs_pending_activity_finalization ON runs(updated_at) WHERE activity_finalized_at IS NULL AND terminal = 1;
+ALTER TABLE run_plan_revisions ADD COLUMN schema_version INTEGER GENERATED ALWAYS AS (plan_json ->> '$.schemaVersion') VIRTUAL;
+ALTER TABLE run_review_rounds ADD COLUMN schema_version INTEGER GENERATED ALWAYS AS (verdict_json ->> '$.schemaVersion') VIRTUAL;
+ALTER TABLE run_review_rounds ADD COLUMN has_criteria_checks INTEGER NOT NULL GENERATED ALWAYS AS (verdict_json ->> '$.criteriaChecks' IS NOT NULL) VIRTUAL;
+ALTER TABLE run_activity_events ADD COLUMN tool_name TEXT GENERATED ALWAYS AS (payload_json ->> '$.toolName') VIRTUAL;
+
+-- Five kinds of write no longer exist. v56 deleted their rows.
+CREATE TABLE new_run_effects (
+  seq INTEGER PRIMARY KEY,
+  id TEXT NOT NULL UNIQUE,
+  run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+  piece_id TEXT,
+  kind TEXT NOT NULL CHECK (kind IN ('post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run',
+    'request_copilot_review', 'mark_ready', 'merge_pull', 'push_branch', 'create_pull', 'update_pull_body')),
+  subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 200),
+  state TEXT NOT NULL CHECK (state IN ('reserved', 'in_flight', 'confirmed', 'uncertain', 'failed')),
+  provider_ref TEXT CHECK (provider_ref IS NULL OR length(provider_ref) BETWEEN 1 AND 200),
+  problem_code TEXT CHECK (problem_code IS NULL OR length(problem_code) BETWEEN 1 AND 80),
+  connection_generation INTEGER NOT NULL CHECK (connection_generation > 0),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  reserved_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE (run_id, kind, subject),
+  CHECK ((state = 'confirmed') = (provider_ref IS NOT NULL))
+) STRICT;
+INSERT INTO new_run_effects (seq, id, run_id, piece_id, kind, subject, state, provider_ref, problem_code, connection_generation,
+    attempts, reserved_at, updated_at)
+  SELECT seq, id, run_id, piece_id, kind, subject, state, provider_ref, problem_code, connection_generation,
+    attempts, reserved_at, updated_at FROM run_effects ORDER BY seq;
+DROP TABLE run_effects;
+ALTER TABLE new_run_effects RENAME TO run_effects;
+CREATE INDEX run_effects_unsettled ON run_effects(run_id) WHERE state IN ('in_flight', 'uncertain', 'failed');

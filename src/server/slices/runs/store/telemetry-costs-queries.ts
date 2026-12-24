@@ -177,7 +177,7 @@ export function createTelemetryAndCostsQueries(
     agent_package=?,agent_name=?,started_at=?,ended_at=?,heartbeat_at=?,updated_at=?
     WHERE session_row_id=?`);
   const countRunFindingsRow = db.prepare<[string], { total: number }>(
-    "SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND sdk_type='supervisor.status' AND json_extract(payload_json, '$.toolName')='report_finding'",
+    "SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND sdk_type='supervisor.status' AND tool_name='report_finding'",
   );
   const countActivityEventsBySessionEventStmt = db.prepare<
     [string, string, string],
@@ -190,12 +190,12 @@ export function createTelemetryAndCostsQueries(
   );
   const pendingActivityFinalizationRows = db.prepare<[number], RunRow>(`
     SELECT * FROM runs
-    WHERE activity_finalized_at IS NULL AND state IN ('completed', 'rejected', 'stopped', 'failed')
+    WHERE activity_finalized_at IS NULL AND terminal=1
     ORDER BY updated_at ASC, id ASC LIMIT ?`);
   const pruneOldActivityEventsStmt = db.prepare<[number]>(`
     DELETE FROM run_activity_events
     WHERE level >= 4 AND run_id IN (
-      SELECT id FROM runs WHERE state IN ('completed', 'rejected', 'stopped', 'failed') AND updated_at <= ?
+      SELECT id FROM runs WHERE terminal=1 AND updated_at <= ?
     )`);
 
   const upsertCostCheckpointTxn = db.transaction((checkpoint: NewRunCostCheckpoint): boolean => {

@@ -68,18 +68,16 @@ CREATE TABLE runs (
     (length(remote_blob_sha) BETWEEN 40 AND 64 AND remote_blob_sha NOT GLOB '*[^0-9a-f]*')),
   merger_effort TEXT CHECK (merger_effort IS NULL OR length(merger_effort) BETWEEN 1 AND 32),
   activity_finalized_at INTEGER,
+  terminal INTEGER NOT NULL GENERATED ALWAYS AS (state IN ('completed', 'rejected', 'stopped', 'failed')) VIRTUAL,
   CHECK ((pull_number IS NULL) = (pull_url IS NULL) AND (pull_number IS NULL) = (pull_head_sha IS NULL))
 ) STRICT;
 CREATE UNIQUE INDEX one_active_run_per_issue ON runs(repo_id, work_item_key)
-  WHERE sync_mode = 'owned' AND state NOT IN ('stopping', 'completed', 'rejected', 'stopped', 'failed');
+  WHERE sync_mode = 'owned' AND terminal = 0 AND state <> 'stopping';
 CREATE INDEX runs_by_connection ON runs(connection_id, created_at DESC, id);
 CREATE INDEX runs_due ON runs(next_poll_at)
-  WHERE sync_mode = 'owned' AND state NOT IN ('completed', 'rejected', 'stopped', 'failed');
+  WHERE sync_mode = 'owned' AND terminal = 0;
 CREATE INDEX runs_insights_scope ON runs(requester_id, connection_id, repo_id, id);
-CREATE INDEX runs_pending_activity_finalization
-  ON runs(updated_at)
-  WHERE activity_finalized_at IS NULL
-    AND state IN ('completed', 'rejected', 'stopped', 'failed');
+CREATE INDEX runs_pending_activity_finalization ON runs(updated_at) WHERE activity_finalized_at IS NULL AND terminal = 1;
 
 CREATE TABLE run_plan_revisions (
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
@@ -91,6 +89,7 @@ CREATE TABLE run_plan_revisions (
   feedback TEXT CHECK (feedback IS NULL OR length(feedback) BETWEEN 1 AND 4000),
   decided_at INTEGER,
   created_at INTEGER NOT NULL,
+  schema_version INTEGER GENERATED ALWAYS AS (plan_json ->> '$.schemaVersion') VIRTUAL,
   PRIMARY KEY (run_id, revision),
   CHECK ((head_sha IS NULL) = (outside_files IS NULL)),
   CHECK ((decision IS NULL) = (decided_at IS NULL)),
@@ -222,6 +221,8 @@ CREATE TABLE run_review_rounds (
   api_review_completed_at INTEGER,
   api_review_reason TEXT CHECK (api_review_reason IS NULL OR length(api_review_reason) BETWEEN 1 AND 80),
   api_review_finding_count INTEGER CHECK (api_review_finding_count IS NULL OR api_review_finding_count >= 0),
+  schema_version INTEGER GENERATED ALWAYS AS (verdict_json ->> '$.schemaVersion') VIRTUAL,
+  has_criteria_checks INTEGER NOT NULL GENERATED ALWAYS AS (verdict_json ->> '$.criteriaChecks' IS NOT NULL) VIRTUAL,
   PRIMARY KEY (run_id, piece_id, attempt),
   FOREIGN KEY (run_id, piece_id) REFERENCES run_pieces(run_id, piece_id) ON DELETE CASCADE
 ) STRICT;
@@ -299,8 +300,7 @@ CREATE TABLE run_effects (
   id TEXT NOT NULL UNIQUE,
   run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
   piece_id TEXT,
-  kind TEXT NOT NULL CHECK (kind IN ('create_session', 'resume_session', 'create_issue', 'link_sub_issue',
-    'add_dependency', 'post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run',
+  kind TEXT NOT NULL CHECK (kind IN ('post_comment', 'assign_copilot', 'unassign_copilot', 'approve_workflow_run',
     'request_copilot_review', 'mark_ready', 'merge_pull', 'push_branch', 'create_pull', 'update_pull_body')),
   subject TEXT NOT NULL CHECK (length(subject) BETWEEN 1 AND 200),
   state TEXT NOT NULL CHECK (state IN ('reserved', 'in_flight', 'confirmed', 'uncertain', 'failed')),
@@ -343,7 +343,8 @@ CREATE TABLE run_activity_events (
   status TEXT NOT NULL CHECK (status IN ('running', 'succeeded', 'failed', 'denied', 'cancelled', 'info')),
   title TEXT NOT NULL CHECK (length(title) BETWEEN 1 AND 300),
   payload_json TEXT NOT NULL CHECK (json_valid(payload_json) AND length(payload_json) <= 16384),
-  occurred_at INTEGER NOT NULL
+  occurred_at INTEGER NOT NULL,
+  tool_name TEXT GENERATED ALWAYS AS (payload_json ->> '$.toolName') VIRTUAL
 ) STRICT;
 CREATE INDEX run_activity_events_by_run ON run_activity_events(run_id, seq);
 CREATE INDEX run_activity_events_by_run_level ON run_activity_events(run_id, level, seq);

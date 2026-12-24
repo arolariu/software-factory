@@ -7,7 +7,9 @@ import {
   levelToNumber, numberToLevel,
   type Plan, type Verdict, type WorkMode,
 } from '../types.js';
+import { EFFECT_KINDS, RUN_STATES } from '../constants.js';
 import { captureCost, costObservationMarker } from '../costs.js';
+import { isTerminal } from '../states.js';
 import { migrate } from '../../../core/persistence/migrations.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './run-effects.js';
@@ -1760,6 +1762,22 @@ it('reads back lists in order, with a missing piece and a repeated pull request'
   store.hydrateMirroredRun(newer);
   expect(store.pieces('run-lists')).toMatchObject([{ acceptanceChecks: [], dependsOn: ['gone'] }]);
   expect(store.closedPrs('run-lists')).toEqual(new Map([['p1', pulls.slice(0, 1)]]));
+});
+
+it('knows which runs have finished', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun(90));
+  const set = db.prepare('UPDATE runs SET state=? WHERE id=? RETURNING terminal').pluck();
+  for (const state of RUN_STATES) expect(set.get(state, runId), state).toBe(Number(isTerminal(state)));
+});
+
+it('refuses write kinds that no longer exist', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun(90));
+  const insert = db.prepare(`INSERT INTO run_effects (id,run_id,kind,subject,state,connection_generation,reserved_at,updated_at)
+    VALUES (@kind,@runId,@kind,'new','reserved',1,1,1)`);
+  for (const kind of EFFECT_KINDS) expect(insert.run({ kind, runId }).changes).toBe(1);
+  expect(() => insert.run({ kind: 'create_session', runId })).toThrow('CHECK constraint failed');
 });
 
 it('durably tracks dirty snapshot_version across owned mutations while ignoring poll-only schedule/advanceGeneration/observedAt updates', () => {

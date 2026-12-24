@@ -232,13 +232,13 @@ function fixture() {
   }
   const hold = (id: string, attentionCode: RunAttentionCode) =>
     store.transition(id, ['working'], 'needs_attention', { attentionCode, attentionNote: 'Parked.' });
-  // Every stored column except the two documents and the snapshot version.
+  // Every stored column except the two documents, what is computed from them and the snapshot version.
   const rest = (id: string) => ({
     run: { ...db.prepare('SELECT * FROM runs WHERE id=?').get(id) as object, snapshot_version: null },
     revisions: db.prepare('SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision').all(id)
-      .map((row) => ({ ...row as object, plan_json: null })),
+      .map((row) => ({ ...row as object, plan_json: null, schema_version: null })),
     rounds: db.prepare('SELECT * FROM run_review_rounds WHERE run_id=?').all(id)
-      .map((row) => ({ ...row as object, verdict_json: null })),
+      .map((row) => ({ ...row as object, verdict_json: null, schema_version: null, has_criteria_checks: null })),
     activity: db.prepare('SELECT * FROM run_activity WHERE run_id=?').all(id),
     events: db.prepare('SELECT * FROM run_activity_events WHERE run_id=?').all(id),
     history: db.prepare('SELECT * FROM run_local_history WHERE run_id=?').all(id),
