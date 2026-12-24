@@ -670,8 +670,8 @@ values, and upgrades idle branches that still use them.
 ### Desktop messages
 
 The server tells the desktop app what's waiting for the owner, and the app sends events to
-the portal. The portal can ask for the app's help, but only through the server. The messages
-for zoom and quitting are defined but not used yet.
+the portal. The portal can ask for the app's help, but only through the server. Zoom and
+quitting are the exceptions.
 [ADR 0039](../adr/0039-the-server-drives-the-desktop-app.md) proposes what they're for.
 
 **From the server to the app.** The server's standard output is a pipe that only the app
@@ -739,6 +739,13 @@ or `saveFailed`. With the ID it can ask to see the file in its folder.
    changes the app's settings, or shows a folder in the file manager. It never opens a file,
    because that would run it. The page gets a `settings` or `done` message, or an error that
    looks like the server's own ([B1.14](threat-model.md#threats-per-boundary)).
+
+**From the portal to its window.** Zoom and quitting have to work before sign-in and while the
+server is down. So the page sends `zoom` or `quit` to `/__factory_desktop_window`, and the
+proxy answers without the server. Like every request, it needs the window's proof cookie.
+[`DesktopControls.svelte`](../../src/web/shell/layout/DesktopControls.svelte) has the buttons
+and keys for these and for back, forward, reload and find. On macOS the keys belong to the
+app's menu, which sends the page a `command`.
 
 The [start screen](../../src-tauri/app/start-screen/) doesn't use these messages. It's the
 only page that can call Tauri commands: [`retry`, `show_logs` and

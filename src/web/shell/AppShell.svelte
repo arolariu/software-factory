@@ -40,6 +40,7 @@
   import { tooltip } from './ui/tooltip.svelte.js';
   import TooltipHost from './ui/TooltipHost.svelte';
   import { createShellPulse } from './shell-pulse.svelte.js';
+  import DesktopControls from './layout/DesktopControls.svelte';
   import ShellActivity from './layout/ShellActivity.svelte';
   import ShellBanners, { type ReloadWork } from './layout/ShellBanners.svelte';
   import ErrorBoundary from './ui/ErrorBoundary.svelte';
@@ -60,6 +61,10 @@
   const toasts = createToastQueue();
   const pulse = createShellPulse(isRunTerminal);
   const desktop = createDesktop();
+  let controls = $state<ReturnType<typeof DesktopControls>>();
+  let banners = $state<ReturnType<typeof ShellBanners>>();
+  let FindBar = $state<typeof import('./feedback/FindBar.svelte').default | null>(null);
+  let findBar = $state<ReturnType<typeof import('./feedback/FindBar.svelte').default>>();
   const route = $derived(router.route);
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
@@ -136,7 +141,7 @@
   let freshness = $state<FreshnessState | null>(null);
   const commands = $derived(buildCommands({ hrefs, connections, scope, mode: shortcuts.mode, activeRuns: pulse.activeRuns,
     nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed,
-    desktop: desktop.platform !== null }));
+    platform: desktop.platform }));
   const toggleRail = () => preferences.setRailCollapsed(!preferences.railCollapsed);
   const summary = $derived.by(() => {
     if (connections === null) return null;
@@ -489,7 +494,13 @@
       case 'check-access': return performCheckAccess(command.action.connectionId);
       case 'shortcuts': shortcutsOpen = true; break;
       case 'toggle-rail': toggleRail(); break;
+      case 'desktop': controls?.run(command.action.command); break;
     }
+  }
+
+  async function find() {
+    if (findBar) findBar.focus();
+    else FindBar = (await import('./feedback/FindBar.svelte')).default;
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
@@ -622,6 +633,7 @@
     }, SUMMARY_POLL_MS);
     const stopListening = desktop.listen({
       open: (href) => { void navigation.go(href); },
+      command: (name) => controls?.run(name),
       saved: ({ id, name, folder }) => {
         const files = fileManager[desktop.platform!];
         toasts.push({
@@ -664,6 +676,9 @@
     onShortcuts={() => { if (railOpen) closeRail(); shortcutsOpen = true; }} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
+      {#if desktop.platform}
+        <DesktopControls bind:this={controls} platform={desktop.platform} {toasts} onReload={() => banners?.requestReload()} onFind={() => void find()} />
+      {/if}
       <ScopePicker {connections} {scope} repoCounts={pulse.repoCounts} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
         shortcut={shortcutLabel('R', shortcuts.mode)} />
       <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-label="Go to a page or repository" aria-keyshortcuts="Control+K Meta+K"
@@ -693,9 +708,10 @@
   {/if}
   <ConfirmDialog controller={confirmation} />
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
+  {#if FindBar}<FindBar bind:this={findBar} root={() => main} onClose={() => { FindBar = null; }} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} route={me ? route : undefined} hash={navigation.url.hash} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
-    <ShellBanners {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
+    <ShellBanners bind:this={banners} {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />
     <div class="loading" aria-live="polite">{#if loadingView}<div class="sheet">Loading view…</div>{/if}</div>
     {#if signOutError}

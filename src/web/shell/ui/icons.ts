@@ -2,7 +2,7 @@
 export type IconName =
   | 'overview' | 'runs' | 'issues' | 'brainstorming' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'host' | 'desktop' | 'settings'
   | 'search' | 'menu' | 'chevron' | 'check' | 'plus' | 'external' | 'refresh' | 'stop' | 'keyboard'
-  | 'copy' | 'collapse' | 'expand' | 'alert';
+  | 'copy' | 'collapse' | 'expand' | 'alert' | 'back' | 'forward' | 'close';
 
 /** SVG path data for a 24 × 24 viewBox, drawn at 16px with 1.5px round strokes. */
 export const icons: Record<IconName, string> = {
@@ -33,5 +33,8 @@ export const icons: Record<IconName, string> = {
   plus: 'M12 5v14M5 12h14',
   external: 'M14 5h5v5m0-5-9 9M19 14v5H5V5h5',
   refresh: 'M20 12a8 8 0 1 1-2.34-5.66L20 9m0-5v5h-5',
+  back: 'M19 12H5m6-6-6 6 6 6',
+  forward: 'M5 12h14m-6-6 6 6-6 6',
+  close: 'M6 6l12 12M18 6 6 18',
   stop: 'M7 7h10v10H7z',
 };

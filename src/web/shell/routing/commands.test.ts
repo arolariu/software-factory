@@ -58,10 +58,16 @@ it('navigates to the next decision and settings without running any writes', () 
   expect(matchCommands(commands, 'brainstorm')[0]?.action).toEqual({ kind: 'navigate', href: '/issues/brainstorming' });
 });
 
-it('leads to the settings of the desktop app only in that app', () => {
-  const build = (desktop: boolean) => buildCommands({ hrefs, connections: [], scope: null, activeRuns: [], desktop });
-  expect(build(true).find(({ id }) => id === 'desktop')).toMatchObject({ group: 'Settings sections', action: { kind: 'navigate', href: '/settings#desktop' } });
-  expect(build(false).some(({ id }) => id === 'desktop')).toBe(false);
+it('has the commands of the desktop app only in that app', () => {
+  const build = (platform: 'windows' | 'linux' | null) => buildCommands({ hrefs, connections: [], scope: null, activeRuns: [], platform });
+  expect(build('windows').find(({ id }) => id === 'desktop')).toMatchObject({ group: 'Settings sections', action: { kind: 'navigate', href: '/settings#desktop' } });
+  const own = (platform: 'windows' | 'linux' | null) => build(platform).filter(({ action }) => action.kind === 'desktop').map(({ label }) => label);
+  // A script can't open WebView2's own find box.
+  expect(own('windows')).toEqual(['Back', 'Forward', 'Reload', 'Zoom in', 'Zoom out', 'Actual size', 'Quit Software Factory']);
+  expect(own('linux')).toEqual(['Back', 'Forward', 'Reload', 'Find on this page', 'Zoom in', 'Zoom out', 'Actual size', 'Quit Software Factory']);
+  expect(build(null).filter(({ id }) => id.startsWith('desktop'))).toEqual([]);
+  expect(matchCommands(build('windows'), 'exit')[0]).toMatchObject({ label: 'Quit Software Factory', action: { kind: 'desktop', command: 'quit' } });
+  expect(matchCommands(build('linux'), 'reload')[0]).toMatchObject({ shortcut: 'Ctrl R', group: 'Actions' });
 });
 
 it('distinguishes work in progress from owner actions and respects disabled key hints', () => {

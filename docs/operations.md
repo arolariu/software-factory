@@ -126,6 +126,18 @@ time within five minutes, the app asks whether to try again, show the logs or qu
 Closing that question tries again, so text you haven't saved stays on the page. If the
 window is closed, a notification says that the app has stopped working.
 
+The top bar has **Back**, **Forward** and **Reload** in the app. If you have drafts,
+**Reload** shows them first. The command palette has the same commands and the ones below,
+and the list of keyboard shortcuts has their keys. The app remembers the zoom.
+
+| Action | Windows and Linux | macOS |
+|---|---|---|
+| Back, forward | Alt Left, Alt Right, side buttons of the mouse | ⌘[, ⌘], side buttons of the mouse |
+| Reload | Ctrl R, F5 | ⌘R |
+| Zoom in, zoom out, actual size | Ctrl +, Ctrl −, Ctrl 0, Ctrl with the wheel | ⌘+, ⌘−, ⌘0 |
+| Find on this page | Ctrl F | ⌘F |
+| Quit | The tray or the command palette | ⌘Q |
+
 The logs are in `telemetry` in the data folder: `desktop.log` from the app and
 [`otel.ndjson`](telemetry.md) from its server. The app's log says how long the window
 and the server took to appear, when and why the server stopped and, up to a limit, when a

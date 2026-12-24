@@ -1,5 +1,5 @@
 import { mount, tick, unmount } from 'svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { AccessCheckRequestDto, ConnectionItemDto } from '../../shared/slices/repositories/schemas.js';
 import AppShell from '../routes/Portal.test-helper.svelte';
@@ -2603,6 +2603,115 @@ it.each([true, false])('leads to the settings of the app only in the app: %s', a
   await page.getByRole('button', { name: 'Account: Owner' }).click();
   await expect.element(page.getByRole('link', { name: 'Agentic Runs', exact: true })).toBeVisible();
   expect(page.getByRole('link', { name: 'Desktop', exact: true }).query()?.getAttribute('href') ?? null).toBe(inApp ? '/settings#desktop' : null);
+});
+
+/** Presses a key, and says whether the page kept it from the web view. */
+const press = (init: KeyboardEventInit) =>
+  !document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+/** Counts reloads and keeps this document alive. */
+function countReloads() {
+  const reloads = vi.fn();
+  const stop = new AbortController();
+  window.navigation!.addEventListener('navigate', (event) => {
+    if (event.navigationType !== 'reload') return;
+    event.preventDefault();
+    reloads();
+  }, { signal: stop.signal });
+  onTestFinished(() => stop.abort());
+  return reloads;
+}
+
+it('leaves going back, reloading and zooming to a browser', async () => {
+  show('/settings');
+  await expect.element(rail()).toBeVisible();
+  for (const name of ['Back', 'Forward', 'Reload']) await expect.element(page.getByRole('button', { name, exact: true })).not.toBeInTheDocument();
+  expect(press({ key: 'r', ctrlKey: true })).toBe(false);
+  expect(window.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, ctrlKey: true, cancelable: true }))).toBe(true);
+});
+
+it('reloads in the app, but shows drafts first', async () => {
+  fakeDesktop('windows');
+  const reloads = countReloads();
+  editableSession('/issues?repo=ra&new=1');
+  const title = page.getByLabelText('Title', { exact: true });
+  await expect.element(title).toBeVisible();
+  await page.getByRole('button', { name: 'Reload', exact: true }).click();
+  expect(reloads).toHaveBeenCalledOnce();
+  expect(press({ key: 'F5' })).toBe(true);
+  expect(reloads).toHaveBeenCalledTimes(2);
+  // Holding the key isn't asking again.
+  expect(press({ key: 'F5', repeat: true })).toBe(true);
+  expect(reloads).toHaveBeenCalledTimes(2);
+
+  await title.fill('Unpublished change');
+  expect(press({ key: 'r', ctrlKey: true })).toBe(true);
+  const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+  await dialog.getByRole('button', { name: 'Stay' }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(reloads).toHaveBeenCalledTimes(2);
+  press({ key: 'r', ctrlKey: true });
+  await dialog.getByRole('button', { name: 'Reload and lose drafts' }).click();
+  expect(reloads).toHaveBeenCalledTimes(3);
+});
+
+it('goes back and forward in the app, with keys, buttons and the menu', async () => {
+  const desktop = fakeDesktop('linux');
+  editableSession('/overview');
+  await railLink('Settings').click();
+  await expect.poll(where).toBe('/settings');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect.poll(where).toBe('/overview');
+  expect(press({ key: 'ArrowRight', altKey: true })).toBe(true);
+  await expect.poll(where).toBe('/settings');
+  desktop.receive({ v: 1, type: 'command', data: { name: 'back' } });
+  await expect.poll(where).toBe('/overview');
+  await page.getByRole('button', { name: 'Forward', exact: true }).click();
+  await expect.poll(where).toBe('/settings');
+});
+
+it('zooms and quits in the app', async () => {
+  fakeDesktop('windows');
+  const sent: unknown[] = [];
+  let percent = 100;
+  show('/settings', undefined, (url, init) => {
+    if (url !== '/__factory_desktop_window') return signedOut(url);
+    const { type, data } = JSON.parse(String(init?.body)) as { type: string; data: object };
+    sent.push([type, data]);
+    percent += 10;
+    return Response.json(type === 'zoom' ? { v: 1, type: 'zoomed', data: { percent } } : { v: 1, type: 'done', data: {} });
+  });
+  await expect.element(rail()).toBeVisible();
+  expect(press({ key: '+', ctrlKey: true })).toBe(true);
+  await expect.element(page.getByText('Zoom 110%')).toBeVisible();
+  // A touchpad sends many small steps where a wheel sends one.
+  const wheel = (deltaY: number) => window.dispatchEvent(new WheelEvent('wheel', { deltaY, ctrlKey: true, cancelable: true }));
+  for (let step = 0; step < 10; step++) expect(wheel(6)).toBe(false);
+  await expect.element(page.getByText('Zoom 120%')).toBeVisible();
+  await expect.element(page.getByText('Zoom 110%')).not.toBeInTheDocument();
+  expect(window.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, cancelable: true }))).toBe(true);
+  expect(sent).toEqual([['zoom', { step: 'in' }], ['zoom', { step: 'out' }]]);
+
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await page.getByRole('combobox').fill('quit');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent.at(-1)).toEqual(['quit', {}]);
+});
+
+it.each(['linux', 'macos'] as const)('finds text on the page on %s', async (platform) => {
+  const desktop = fakeDesktop(platform);
+  show('/settings');
+  await expect.element(rail()).toBeVisible();
+  if (platform === 'linux') expect(press({ key: 'f', ctrlKey: true })).toBe(true);
+  else desktop.receive({ v: 1, type: 'command', data: { name: 'find' } });
+  const field = page.getByRole('searchbox', { name: 'Find on this page' });
+  await expect.element(field).toHaveFocus();
+  await field.fill('settings');
+  await expect.element(page.getByText(/^1 of \d+$/)).toBeVisible();
+  (document.activeElement as HTMLElement).blur();
+  desktop.receive({ v: 1, type: 'command', data: { name: 'find' } });
+  await expect.element(field).toHaveFocus();
+  await page.getByRole('search').getByRole('button', { name: 'Close' }).click();
+  await expect.element(field).not.toBeInTheDocument();
 });
 
 it('says where a file went, and shows it there', async () => {

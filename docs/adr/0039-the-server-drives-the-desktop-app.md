@@ -28,7 +28,8 @@ desktop, the owner stays signed in until they sign out.
 >   which can change the app's settings, or show a run's folder, a saved file, the app's
 >   data or its logs. The owner stays signed in until sign-out, also when the app or the
 >   computer restarts. Before quitting, the app asks the page whether something is unsaved.
-> - **Not built yet:** zoom and quit from the page.
+>   The page can zoom, and quit the app, without the server.
+> - **Not built yet:** the menu on macOS.
 
 ## Context
 
