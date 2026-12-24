@@ -47,7 +47,7 @@ erDiagram
   mcp_servers ||--o{ mcp_server_secrets : references
 ```
 
-This is a subset of `factory.sqlite` (schema `v56`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v57`). The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 With credential cleanup pending, Identity requires the original key and an
 existing, initialized vault with a verified marker. [Desktop startup](d1-deployment.md)
@@ -63,7 +63,5 @@ version-bound ballots stay in `issue_brainstorm_votes`; no upgrade turns them
 into review steps.
 Linked intents pin the original session and profile generation without a cascading
 session foreign key; their device codes and checkpointed tokens remain in the vault.
-The [data model](../data-model.md) lists the other tables, branch namespaces and
-backup requirements. [Registered migrations](../../../src/server/core/persistence/migrations.ts)
-define constraints; [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)
-proposes a different migration ledger.
+The [database guide](../database.md) lists every table and explains the constraints. The
+[data model](../data-model.md) covers branch namespaces and backup requirements.

@@ -87,7 +87,8 @@ it('records a safe startup failure in telemetry and writes a sanitized failure c
 });
 
 it.each([
-  ['upgrade', 'UPGRADE_BLOCKED', "Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry. If the previous version no longer starts, first restore both databases from the newest backups/pre-migration-vN-... folder, where N is that version's schema number."],
+  ['too-old', 'UPGRADE_TOO_OLD', "This database is from an older version, so this build can't upgrade it. Start a build of commit a87f8565f once, then start this one. Nothing was changed."],
+  ['upgrade', 'UPGRADE_BLOCKED', "Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version. Table: management_audit."],
   ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'restore both databases from the same backup and use the matching vault key'],
 ] as const)('reports safe recovery instructions for a failed %s', async (failure, code, remedy) => {
   prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), failure);
@@ -102,7 +103,7 @@ it.each([
     expect(process.exitCode).toBe(1);
     expect(message).toContain(`Factory startup failed: ${code}\n`);
     expect(message).toContain(remedy);
-    expect(message).not.toMatch(/private cleanup failure|pending-ref|SQLITE|job_pending/);
+    expect(message).not.toMatch(/private cleanup failure|private value|pending-ref|SQLITE|users/);
     if (failure === 'cleanup') {
       expect(existsSync(join(dataDir, 'management-vault.key'))).toBe(false);
       expect(existsSync(join(dataDir, 'credentials.sqlite'))).toBe(false);
@@ -111,6 +112,18 @@ it.each([
     process.exitCode = previous;
     await telemetry.shutdown();
   }
+});
+
+it('leaves every byte of a database that is too old, also when it is not in WAL mode', async () => {
+  const path = join(dataDir, 'factory.sqlite');
+  prepareUpgradeFailure(path, 'too-old');
+  const old = openDatabase(path);
+  old.pragma('journal_mode = DELETE');
+  old.close();
+  const before = readFileSync(path);
+  await expect(startServer({ dataDir, artifactDir, port: 0, loopback: true })).rejects.toThrow('too old');
+  expect(readFileSync(path).equals(before)).toBe(true);
+  expect(existsSync(`${path}-wal`)).toBe(false);
 });
 
 it('assigns distinct bounded startup failure codes and writes stderr even when OTEL_SDK_DISABLED=true', async () => {
@@ -281,30 +294,15 @@ it('attaches stdout NDJSON and rolling file sink in normal HTTP server mode and 
 
 it('emits db.pre_migration_backup span when upgrading an older database schema', async () => {
   const telemetry = startBackendTelemetry({ NODE_ENV: 'development' }, { instrumentations: [] });
-  const { migrate } = await import('./core/persistence/migrations.js');
-  const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  migrate(db, [{
-    version: 1,
-    sql: readFileSync(new URL('./core/persistence/migrations/001-foundation.sql', import.meta.url), 'utf8'),
-  }]);
-  db.close();
+  prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), 'upgrade');
 
-  const server = await startServer({
-    dataDir,
-    artifactDir,
-    port: 0,
-    telemetry,
-    attachTelemetryFile: true,
-  });
-  await server.close();
+  await expect(startServer({ dataDir, artifactDir, port: 0, telemetry, attachTelemetryFile: true })).rejects.toThrow('blocked');
   await telemetry.shutdown();
 
   const spanNames = telemetry.sink.query({ signal: 'trace' })
     .map((r) => r.signal === 'trace' ? r.name : '');
-  expect(spanNames).toContain('server.startup');
   expect(spanNames).toContain('db.pre_migration_backup');
   expect(spanNames).toContain('db.migrate');
-  expect(spanNames).toContain('server.shutdown');
 });
 
 it('exposes deferred attach helpers from bootstrap.ts without eagerly attaching stdout', async () => {

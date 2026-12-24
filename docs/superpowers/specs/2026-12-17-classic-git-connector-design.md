@@ -394,8 +394,8 @@ the local workflow rather than parsing a GitHub closing keyword.
 ## 9. Compatibility and proof before shipping
 
 - Split repository platform from identity provider. The existing
-  [foundation](../../../src/server/core/persistence/migrations/001-foundation.sql)
-  constrains both; [connection access](../../../src/server/core/persistence/migrations/002-identity.sql)
+  [identity schema](../../../src/server/core/persistence/schema/identity.sql)
+  constrains both; its connection access
   requires a repository grant. Extend repository storage and join the local
   binding to the existing owner/connection without manufacturing a grant.
   Keep hosted grant checks unchanged. Update connection lists, access checks,

@@ -9,6 +9,7 @@
   "tables": [
     "connection_access",
     "copilot_defaults",
+    "current_connections",
     "delegated_grants",
     "identities",
     "identity_grant_bindings",

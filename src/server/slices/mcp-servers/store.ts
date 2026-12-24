@@ -26,7 +26,6 @@ import {
 } from './tool-definitions.js';
 
 type ServerOrigin = Extract<CustomizationOrigin, 'owner'>;
-type ListingSource = ToolListing['source'];
 
 interface ServerRecord {
   id: string; name: string; origin: ServerOrigin; owner_plugin_id: string | null; archived_at: number | null;
@@ -39,8 +38,7 @@ interface VersionRecord {
 }
 interface SecretRecord { name: string; vault_ref: string; confirmed_target: string; changed_at: number }
 interface ListingRecord {
-  id: string; listed_version: number; target: string; source: ListingSource;
-  tools_json: string; listed_at: number; accepted_at: number | null;
+  id: string; listed_version: number; target: string; tools_json: string; listed_at: number; accepted_at: number | null;
 }
 interface Listings { accepted: ListingRecord | undefined; pending: ListingRecord | undefined }
 interface VersionContent {
@@ -61,9 +59,8 @@ const latest = `SELECT s.id, s.name, s.origin, s.owner_plugin_id, s.archived_at,
     (SELECT coalesce(max(o.version), 0) + 1 FROM mcp_server_versions o WHERE o.server_id = s.id AND o.target <> v.target) AS run_start
   FROM mcp_servers s JOIN mcp_server_versions v ON v.server_id = s.id
     AND v.version = (SELECT max(version) FROM mcp_server_versions WHERE server_id = s.id)`;
-const selectListing = `SELECT id, listed_version, target, CASE WHEN source = 'listed' THEN source ELSE 'historical' END AS source,
-  tools_json, listed_at, accepted_at FROM mcp_tool_listings`;
-const newestFirst = 'ORDER BY rowid DESC LIMIT 1';
+const selectListing = 'SELECT id, listed_version, target, tools_json, listed_at, accepted_at FROM mcp_tool_listings';
+const newestFirst = 'ORDER BY seq DESC LIMIT 1';
 const selectSecret = 'SELECT name, vault_ref, confirmed_target, changed_at FROM mcp_server_secrets';
 
 const iso = (ms: number) => new Date(ms).toISOString();
@@ -99,7 +96,7 @@ function toListing(listing: ListingRecord, accepted: ListingRecord | undefined):
   const tools = toolsOf(listing);
   return {
     id: listing.id, listedAt: iso(listing.listed_at), acceptedAt: listing.accepted_at === null ? null : iso(listing.accepted_at),
-    target: listing.target, source: listing.source, tools,
+    target: listing.target, tools,
     changes: diffTools(accepted === undefined ? [] : toolsOf(accepted), tools),
   };
 }
@@ -169,9 +166,9 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
   const acceptedBefore = db.prepare<[string, number], { found: number }>(
     'SELECT 1 AS found FROM mcp_tool_listings WHERE server_id = ? AND listed_version < ? AND accepted_at IS NOT NULL LIMIT 1');
   const listingOf = db.prepare<[string, string], ListingRecord>(`${selectListing} WHERE id = ? AND server_id = ?`);
-  const insertListing = db.prepare<[string, string, number, string, ListingSource, string, number, number | null]>(`INSERT INTO
-    mcp_tool_listings (id, server_id, listed_version, target, source, tools_json, listed_at, accepted_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`);
+  const insertListing = db.prepare<[string, string, number, string, string, number, number | null]>(`INSERT INTO
+    mcp_tool_listings (id, server_id, listed_version, target, tools_json, listed_at, accepted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`);
   const markAccepted = db.prepare<[number, string]>('UPDATE mcp_tool_listings SET accepted_at = ? WHERE id = ?');
 
   function find(id: string): ServerRecord {
@@ -251,7 +248,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
       ...(server.owner_plugin_id !== null && { ownerPluginId: server.owner_plugin_id }),
       transport: server.transport, target: server.target, tools: toolSummary(listings.accepted, JSON.parse(server.declared_tools_json)),
       secrets: { total: referenced.length, ready: referenced.filter((secret) => secret.state === 'set').length },
-      reviewPending: listings.pending?.source === 'listed', incomplete: referenced.some((secret) => secret.state !== 'set'),
+      reviewPending: listings.pending !== undefined, incomplete: referenced.some((secret) => secret.state !== 'set'),
       listingNeeded: needsListing(server, listings), updatedAt: iso(server.updated_at),
     };
   }
@@ -458,14 +455,14 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         if (listedVersion !== undefined && listedVersion < server.run_start) throw new ApiFailure('SERVER_CHANGED');
         const listed = listedTools(tools);
         const { accepted, pending } = listingsOf(server);
-        const unchanged = accepted?.source === 'listed' && canonicalJson(toolsOf(accepted)) === canonicalJson(listed);
+        const unchanged = accepted !== undefined && canonicalJson(toolsOf(accepted)) === canonicalJson(listed);
         if (unchanged && pending === undefined) return toListing(accepted, accepted);
         const at = clock();
         const listing: ListingRecord = {
-          id: newId(), listed_version: server.version, target: server.target, source: 'listed', tools_json: JSON.stringify(listed),
+          id: newId(), listed_version: server.version, target: server.target, tools_json: JSON.stringify(listed),
           listed_at: at, accepted_at: unchanged ? at : null,
         };
-        insertListing.run(listing.id, id, listing.listed_version, listing.target, listing.source, listing.tools_json, at, listing.accepted_at);
+        insertListing.run(listing.id, id, listing.listed_version, listing.target, listing.tools_json, at, listing.accepted_at);
         audit({
           actor: requester.id, action: 'LISTING_RECORDED', objectType: 'mcp_server', objectId: id, version: server.version,
         }, at);
@@ -479,9 +476,6 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         const server = find(id);
         const listing = listingOf.get(listingId, id);
         if (!listing) throw new ApiFailure('NOT_FOUND');
-        if (listing.source === 'historical') {
-          throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [{ field: 'listing', code: 'READ_ONLY' }]);
-        }
         if (newestIn.get(id, server.run_start)?.id !== listing.id) throw new ApiFailure('LISTING_SUPERSEDED');
         if (listing.accepted_at === null) {
           const at = clock();

@@ -44,10 +44,10 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
   const branches = createArtifactBranchStore(db);
   const query = `SELECT c.id,r.name,c.identity_id AS identityId,c.repo_id AS repoId,
     b.repository_id AS repositoryId,c.generation,i.subject,b.target_branch AS targetBranch,a.owner_alias AS alias
-    FROM local_git_bindings b JOIN repo_connections c ON c.id=b.connection_id
+    FROM local_git_bindings b JOIN current_connections c ON c.id=b.connection_id
     JOIN identities i ON i.id=c.identity_id JOIN repositories r ON r.id=c.repo_id
     JOIN artifact_branches a ON a.connection_id=c.id
-    WHERE c.user_id=? AND b.user_id=c.user_id AND c.retired_at IS NULL AND c.removal_requested_at IS NULL
+    WHERE c.user_id=? AND b.user_id=c.user_id
       AND c.generation=b.generation AND r.provider='local_git' AND r.provider_repo_id=b.repository_id`;
   const all = db.prepare<[string], ConnectionRow>(`${query} ORDER BY r.name,c.id`);
   const one = db.prepare<[string, string], ConnectionRow>(`${query} AND c.id=?`);

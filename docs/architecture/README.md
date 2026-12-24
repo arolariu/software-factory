@@ -148,7 +148,6 @@ shared schema does not by itself make a capability available.
   read and directs edits of plugin-owned definitions to **Plugins**. Both
   inspectors show [pending tool changes](diagrams/m5-customization-versions.md).
   Filtering only changes the view. Acceptance still covers the complete listing ID.
-  Historical listings remain read-only, including proposals never accepted.
   [Agent suggestions](../../src/web/slices/agents/NameCompletion.svelte) use the first
   skill page on demand. Entering a name grants no access.
   Classic Git registration expires at the server's deadline.
@@ -166,7 +165,7 @@ shared schema does not by itself make a capability available.
   desktop sidecar and development CLIs. Test fixtures and the architecture
   scanner stay out of the compiled application. Rebuilds clear the server and
   shared output before compiling. [Build artifacts](../../scripts/build-artifacts.mjs)
-  include migrations, bundled agent packages and build metadata.
+  include the database schema and migrations, bundled agent packages and build metadata.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a
@@ -643,7 +642,7 @@ Each type has one definition and one home, enforced by
 | [repositories](../../src/server/slices/repositories/), [issues](../../src/server/slices/issues/), [pull-requests](../../src/server/slices/pull-requests/) and [artifacts](../../src/server/slices/artifacts/) | Provider reads, Sync, issue drafting/editing, documentation selection, attachments and artifact-branch metadata sync |
 | [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/) and [mcp-servers](../../src/server/slices/mcp-servers/) | Versioned libraries and guarded tool listing, not execution permissions |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v56`), instance lock and SQLite database lifecycle ([migration guide](data-model.md#migrations)) |
+| [server/core/persistence](../../src/server/core/persistence/) | Database schema (`v57`), migrations, upkeep and instance lock ([database guide](database.md)) |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry, sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`
@@ -672,5 +671,4 @@ values, and upgrades idle branches that still use them.
 - The stored Team runs policy and automatic Sync settings exist even though
   [ADR 0011](../adr/0011-one-owner-per-factory-and-every-capability-on.md) directs new
   work away from switches. The single owner grant, persistence for all ordinary drafts,
-  unified factory-wide event hub and migration ledger are proposals, not operational
-  dependencies.
+  and unified factory-wide event hub are proposals, not operational dependencies.

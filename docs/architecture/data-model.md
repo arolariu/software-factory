@@ -6,33 +6,13 @@ One process holds the instance lock for one private, local data directory.
 Both use SQLite in WAL mode. The databases are **not** interchangeable with the
 repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core relationships.
 
-## Application tables
-
-The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v56`**) and registered SQL are the source of truth for columns, constraints and
-indexes. Each table has one owner, the slice whose `fence.json` lists it. Use the owning
-module's operations: `npm test` fails if other code writes the table, or starts to read it
+The [database guide](database.md) lists every table, its owner and how long rows are
+kept, and explains how to change the schema. This page explains how the data behaves.
+Each table has one owner, the slice whose `fence.json` lists it. Use the owning module's
+operations: `npm test` fails if other code writes the table, or starts to read it
 ([point 11 of ADR 0032](../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)).
 
-| Responsibility | Tables in `factory.sqlite` |
-|---|---|
-| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults` |
-| Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
-| [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
-| [Linked authorization](../../src/server/slices/identity/linked-authorization.ts) | `identity_linked_flows` |
-| [Pending vault cleanup](../../src/server/slices/identity/credentials.ts) | `identity_retired_credentials` |
-| [Hosted connector profiles and authorization](../../src/server/slices/repo-connectors/profiles-store.ts) | `connector_profiles`, `repo_connector_bindings` |
-| [Classic Git](../../src/server/slices/repo-connectors/local-git/) | `local_git_selections`, `local_git_bindings`, `local_git_operations` |
-| [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
-| [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
-| [Private brainstorms](../../src/server/slices/issues/brainstorming/store.ts) | `issue_brainstorms`, `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_requests`, `issue_brainstorm_publications` |
-| [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_ownership_holds`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
-| [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs`, `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
-| Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events`, `run_cost_checkpoints` |
-| Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_history` |
-| [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
-| [Agent](../../src/server/slices/agents/), [skill](../../src/server/slices/skills/) and [plugin](../../src/server/slices/plugins/) stores | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
-| [MCP definitions](../../src/server/slices/mcp-servers/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings` |
+## Identity and connections
 
 The vault contains `credential_entries`, `vault_marker` and, after the first
 credential retirement, `credential_deletion_receipts`. It has its own lifecycle
@@ -41,7 +21,6 @@ AES-256-GCM binds each encrypted value to its reference and purpose. The marker 
 the key. Vault writes commit separately: on application failure delete the new reference;
 retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
 
-Migrations v47-v48 append non-secret hosted connector metadata after Classic Git v46.
 `connector_profiles` keeps immutable versions under one profile ID; an update names
 both that ID and its expected generation. `repo_connector_bindings` retains the exact
 profile generation, grant, principal and native repository for each connection generation,
@@ -49,7 +28,7 @@ plus optional Azure Boards scope/defaults. Replacement does not overwrite that h
 Foreign keys do not cascade away historical authority. SQL alone creates no inferred
 authorization: identity can backfill only proven public-device GitHub.com grants.
 
-Migration v49 adds identity-owned linked authorization intents. Each pins the original
+`identity_linked_flows` holds linked authorization intents. Each pins the original
 owner/session, profile generation, App registration and purpose. Confirmation and grant
 persistence share one application transaction. Device codes and checkpointed tokens
 are vault values, never application columns. Superseded and terminal vault references
@@ -57,24 +36,19 @@ remain tracked until deletion succeeds; reconstruction retries cleanup. Poll res
 expiry and terminal receipt retention are bounded. The table deliberately has no
 cascading session foreign key that could orphan its vault references on logout.
 
-Classic Git v46 keeps the host path and filesystem identity in the installation.
+Classic Git keeps the host path and filesystem identity in the installation.
 There is no repository token. A prepared operation records the intended Git
 commit and old refs so a restart can confirm a completed write. For an issue
 with images, the attachment batch is reserved, released or confirmed in the
-same SQLite transactions as its local operation receipt. Migration v50
-adds `run_local_history`: a plan, owner decision or verdict is recorded in the
+same SQLite transactions as its local operation receipt.
+`run_local_history` keeps the published records of these runs: a plan, owner decision or verdict is recorded in the
 same transaction as its run change, keyed by run and immutable artifact path.
 
 ## Work-item brainstorming
 
-[Migration 51](../../src/server/core/persistence/migrations/20261218200000-issues-brainstorms.sql)
-adds Issues-owned, installation-local boards.
-[Migration 52](../../src/server/core/persistence/migrations/20261218223046-issues-brainstorm-rosters.sql)
-widens the roster to 2–20 peers and the peer numbers on posts and votes to
-1–20. It preserves existing board IDs, versions, votes and receipts.
-[Migration 53](../../src/server/core/persistence/migrations/20261220120000-issues-brainstorm-rounds.sql)
-adds an optional session name independent of the work-item title, an owner
-library index and round checkpoints. A round pins its base version, guidance,
+[Boards](../../src/server/core/persistence/schema/issues.sql) belong to Issues and stay
+on this installation. A board has 2–20 peers and an optional session name,
+independent of the work-item title. A round pins its base version, guidance,
 context digest, attempt, stage and correction count. A step belongs to one
 round, stage and peer. A submitted step links to a committed post. Idea
 verdicts are steps, not legacy version votes. The writer saves the recap
@@ -250,24 +224,23 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 
 ## Migrations
 
-[Version 54](../../src/server/core/persistence/migrations/20261221093000-core-two-runtimes.sql)
-restricts execution to the [two supported runtimes](runtime-capability-matrix.md).
-It clears an unsupported default without changing model selections. Every
-session, including an inactive one, must match its parent run's runtime.
-The upgrade rejects a mismatch even when both modes are supported, rather
-than rewriting history or leaving a run that cannot be published.
-Incompatible work or unresolved writes block the transaction, leaving the prior version intact.
-Only a pending write can be reconciled and retried. Unsupported run or job
-history requires the [previous build](../operations.md#upgrade-or-roll-back).
+New databases are created from the [schema files](database.md#how-it-fits-together). Existing ones,
+from **v56**, are upgraded by migrations. An older database is refused with
+[`UPGRADE_TOO_OLD`](../operations.md#upgrade-or-roll-back) before anything changes.
 
-The migration removes tool listings only for the retired built-in server.
-It keeps owner and plugin listings in place: the [MCP store](../../src/server/slices/mcp-servers/store.ts)
-uses insertion order, not wall-clock time, to find the latest accepted tools
-for the current target. The original source, schema and acceptance time survive.
-Database triggers prevent inserting or editing historical listings. Explicit
-server or plugin deletion still removes its history.
+[Startup](../../src/server/main.ts) backs up an older database before workers start. Each
+migration runs in its own immediate transaction, including `foreign_key_check`.
+`user_version` tracks progress. A newer database is refused, and readiness requires every
+table, index, trigger and view of the schema.
 
-Only obsolete credential references are queued in the application database.
+To [change the schema](database.md#change-the-schema), edit the slice's schema file and add a
+migration. Never decrement `user_version` or run an older build against upgraded data.
+To [roll back](../operations.md#upgrade-or-roll-back), restore a compatible backup and its
+matching key.
+
+### Retired credentials
+
+An upgrade queues obsolete credential references in the application database.
 On every start, [Identity](../../src/server/slices/identity/credentials.ts)
 checks for pending cleanup and surviving grant, authorization flow or MCP
 secret references. Either requires an existing vault with a stored marker
@@ -289,51 +262,3 @@ queue remains intact. Only after the vault commit does Identity acknowledge
 the references in the application database. If startup stops between commits,
 the receipts let the next start finish without guessing whether a replacement
 vault was empty or the deletion already succeeded.
-
-[Version 55](../../src/server/core/persistence/migrations/20261222183300-artifacts-run-ownership-holds.sql)
-adds durable ownership holds. A previous build could mark a head hydrated
-despite a missing run blob. For connections with locally owned runs, the
-upgrade clears only the hydration watermark, preserving the Git head, ETag
-and outbox. The next poll or queued run write rechecks that head even if
-GitHub reports no change. If an earlier build recorded drift on the verified
-head without recording the disputed paths, Sync checks that head first.
-
-[Version 56](../../src/server/core/persistence/migrations/20261222210000-core-retire-legacy-tasks-and-console-events.sql)
-first checks for multi-PR writes. One that is `in_flight` or `uncertain` blocks
-the upgrade before any change if this installation owns the run and the run is
-unfinished, because this build cannot look up its outcome. The database then
-stays at v55. Settle the write or stop the run with a v55 build, then retry.
-Finished runs and mirrored copies do not block, since the old build no longer
-picks them up either. Neither does a `reserved` write, which never started. An
-installation that started below v55 has already committed the earlier steps, so
-its old build needs a [pre-migration backup](../operations.md#upgrade-or-roll-back). Otherwise v56:
-
-- deletes `run_effects` of the kinds `create_session`, `resume_session`,
-  `create_issue`, `link_sub_issue` and `add_dependency`. The table constraint
-  still lists them. Each owned run that had one gets a new snapshot version, so
-  startup publishes it again without them;
-- removes `taskId` from cached issues and saved edit results;
-- gives a paused, discussing or archived brainstorm round without a checkpoint
-  one with an empty context digest, and records its saved proposals as steps. It
-  skips a round that already has a draft or that later guidance replaced;
-- turns each `legacy_portal_claims` row into the portal identity it stood for.
-  An existing portal identity keeps its user;
-- drops the single-session task tables, `legacy_portal_claims` and
-  `run_local_session_events`. Version 41 copied those console events to
-  `run_activity_events`.
-
-1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
-   Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.
-2. Append the next contiguous version to [migrations.ts](../../src/server/core/persistence/migrations.ts).
-   **Registration order wins**, not the filename timestamp. Update required tables and
-   indexes and the [upgrade tests](../../src/server/core/persistence/migrations.test.ts).
-   Add a new table to `tables` in the `fence.json` of the slice that owns it.
-3. [Startup](../../src/server/main.ts) backs up an older nonempty schema before workers
-   start. Each migration runs in its own immediate transaction, including its optional
-   backfill and `foreign_key_check`. SQLite `user_version` tracks progress. A newer
-   database is refused; readiness requires the registered schema objects.
-
-To roll back, stop the server and restore a compatible backup and its matching key.
-Never decrement `user_version` or run an older build against upgraded data.
-[ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)
-proposes a filename/checksum ledger. There is no `schema_migrations` table today.

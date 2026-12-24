@@ -41,32 +41,38 @@ export function createPortalWorkerContext(fetcher: typeof fetch = fetch): Portal
 }
 
 /**
- * Resolves the single Factory owner principal (`management_owner`, the only user, or the only
+ * Returns a lookup of the single Factory owner principal (`management_owner`, the only user, or the only
  * user with an active portal grant) for background scheduled-job execution.
  */
-export function resolvePortalOwnerRequester(db: SQLite.Database): Requester | null {
-  if (!db.open) return null;
-  const managed = db.prepare<[], { provider: string; host: string; subject: string; registration_id: string }>(
+export function createPortalOwnerResolver(db: SQLite.Database): () => Requester | null {
+  const managedOwner = db.prepare<[], { provider: string; host: string; subject: string; registration_id: string }>(
     'SELECT provider, host, subject, registration_id FROM management_owner LIMIT 1',
-  ).get();
-  if (managed) {
-    const owner = db.prepare<[string, string, string, string], { id: string }>(
-      `SELECT i.user_id AS id FROM identities i
-       JOIN delegated_grants g ON g.identity_id = i.id AND g.purpose = 'portal'
-         AND g.registration_binding = ? AND g.revoked_at IS NULL
-       WHERE i.provider = ? AND i.issuer = ? AND i.subject = ? LIMIT 1`,
-    ).get(managed.registration_id, managed.provider, `portal:${managed.host}`, managed.subject);
-    return owner ? { id: owner.id } : null;
-  }
-  const users = db.prepare<[], { id: string }>('SELECT id FROM users ORDER BY rowid ASC LIMIT 2').all();
-  if (users.length === 1) return { id: users[0]!.id };
-  if (users.length > 1) {
-    const portalGrants = db.prepare<[], { id: string }>(
-      "SELECT DISTINCT user_id AS id FROM delegated_grants WHERE purpose = 'portal' AND revoked_at IS NULL LIMIT 2",
-    ).all();
-    if (portalGrants.length === 1) return { id: portalGrants[0]!.id };
-  }
-  return null;
+  );
+  const portalIdentity = db.prepare<[string, string, string, string], { id: string }>(
+    `SELECT i.user_id AS id FROM identities i
+     JOIN delegated_grants g ON g.identity_id = i.id AND g.purpose = 'portal'
+       AND g.registration_binding = ? AND g.revoked_at IS NULL
+     WHERE i.provider = ? AND i.issuer = ? AND i.subject = ? LIMIT 1`,
+  );
+  const firstUsers = db.prepare<[], { id: string }>('SELECT id FROM users ORDER BY id LIMIT 2');
+  const firstPortalUsers = db.prepare<[], { id: string }>(
+    "SELECT DISTINCT user_id AS id FROM delegated_grants WHERE purpose = 'portal' AND revoked_at IS NULL LIMIT 2",
+  );
+  return () => {
+    if (!db.open) return null;
+    const managed = managedOwner.get();
+    if (managed) {
+      const owner = portalIdentity.get(managed.registration_id, managed.provider, `portal:${managed.host}`, managed.subject);
+      return owner ? { id: owner.id } : null;
+    }
+    const users = firstUsers.all();
+    if (users.length === 1) return { id: users[0]!.id };
+    if (users.length > 1) {
+      const portalGrants = firstPortalUsers.all();
+      if (portalGrants.length === 1) return { id: portalGrants[0]!.id };
+    }
+    return null;
+  };
 }
 
 /**
@@ -79,6 +85,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
     db, context, factoryInstance, artifactBranches, artifactGitHub,
     metadataStore, metadataSync, repositories, checkAccess,
   } = deps;
+  const resolveOwner = createPortalOwnerResolver(db);
   let timer: ReturnType<typeof setInterval> | undefined;
   let jobsTimer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> | undefined;
@@ -238,7 +245,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
       jobsRecoveryTimer = setImmediate(() => {
         jobsRecoveryTimer = undefined;
         if (context.signal.aborted) return;
-        const owner = resolvePortalOwnerRequester(db);
+        const owner = resolveOwner();
         if (!owner) return;
         jobsRecovering = context.runWithSignal(context.signal, () => runOwnerJobsTask(owner, jobsModule.recoverInterrupted))
           .catch(() => { recordSafeFailure('JOBS_STARTUP_RECOVERY_FAILED'); })
@@ -266,7 +273,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
       }, WORKER_TICK_INTERVAL_MS).unref();
       jobsTimer = setInterval(() => {
         if (jobsTicking || context.signal.aborted) return;
-        const owner = resolvePortalOwnerRequester(db);
+        const owner = resolveOwner();
         if (!owner) return;
         jobsTicking = context.runWithSignal(context.signal, () => runOwnerJobsTask(owner, jobsModule.tick))
           .catch(() => { recordSafeFailure('JOBS_SCHEDULER_TICK_FAILED'); })

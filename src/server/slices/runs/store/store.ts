@@ -15,7 +15,7 @@ import {
 } from './constants.js';
 import {
   createDefaultsAndRequestQueries,
-  rescheduleVisualEvidenceHeldRuns,
+  createHeldRunsRescheduler,
 } from './defaults-queries.js';
 import { createLifecycleQueries } from './lifecycle-queries.js';
 import { createPiecesAndReviewsQueries } from './pieces-reviews-queries.js';
@@ -61,7 +61,7 @@ import {
 export {
   ACTIVITY_EVENT_RETENTION_MS,
   insightsMaterialSql,
-  rescheduleVisualEvidenceHeldRuns,
+  createHeldRunsRescheduler,
   type ClaimTakeoverPatch,
   type ClosedPr,
   type ConflictAttemptPatch,

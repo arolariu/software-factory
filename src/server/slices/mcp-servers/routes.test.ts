@@ -11,7 +11,7 @@ import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-help
 import { ListingFailure, type HttpTransport, type ListingReason } from '../../core/security/network-guard.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { createPluginsModule } from '../plugins/module.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { MAX_MCP_IMPORT_BODY_BYTES, SUPPORTED_MCP_PROTOCOL_VERSIONS } from './constants.js';
 import { createMcpServersModule } from './module.js';
 import { registerMcpServerRoutes } from './routes.js';
@@ -58,7 +58,7 @@ describe('registerMcpServerRoutes', () => {
     };
     received = [];
 
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { servers, listTools } = createMcpServersModule({
       db,
       vault,
@@ -221,7 +221,7 @@ describe('registerMcpServerRoutes', () => {
     expect((await get(`${SERVERS_URL}/${id}`, 'sess-owner')).statusCode).toBe(404);
 
     // PLUGIN_OWNED lock on plugin-managed MCP servers while still allowing secret writes
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { servers } = createMcpServersModule({ db, vault, assertOwner });
     const { plugins } = createPluginsModule({ db, vault, servers, assertOwner });
     const pluginSaved = plugins.create(
@@ -324,7 +324,7 @@ describe('registerMcpServerRoutes', () => {
       const { servers: rollbackServers } = createMcpServersModule({
         db,
         vault: spyVault,
-        assertOwner: (requester) => assertInstanceOwner(db, requester),
+        assertOwner: createOwnerAssertion(db),
       });
       expect(() =>
         rollbackServers.importServers(
@@ -407,7 +407,7 @@ describe('registerMcpServerRoutes', () => {
     const guardedModule = createMcpServersModule({
       db,
       vault,
-      assertOwner: (requester) => assertInstanceOwner(db, requester),
+      assertOwner: createOwnerAssertion(db),
     });
     const loopbackId = guardedModule.servers.create({ id: 'owner' }, {
       name: 'loopback',

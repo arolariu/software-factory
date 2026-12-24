@@ -67,6 +67,25 @@ export function createSetupStore(
   const claimExpires = db.prepare<[string, number], { expires_at: number }>(
     'SELECT expires_at FROM management_claims WHERE session_hash=? AND expires_at>?',
   );
+  const deleteExpiredClaims = db.prepare('DELETE FROM management_claims WHERE expires_at<=?');
+  const grantClaim = db.prepare(`INSERT INTO management_claims (session_hash,expires_at) VALUES (?,?)
+    ON CONFLICT(session_hash) DO UPDATE SET expires_at=MAX(expires_at, excluded.expires_at)`);
+  const extendClaimUntil = db.prepare('UPDATE management_claims SET expires_at=? WHERE session_hash=?');
+  const savePairing = db.prepare('INSERT OR REPLACE INTO management_pairing (singleton,digest,expires_at) VALUES (1,?,?)');
+  const clearClaims = db.prepare('DELETE FROM management_claims');
+  const clearPairing = db.prepare('DELETE FROM management_pairing');
+  const clearPairAttempts = db.prepare('DELETE FROM management_pair_attempts');
+  const countPairAttempt = db.prepare<[number], { attempts: number }>(`INSERT INTO management_pair_attempts (singleton,window,attempts) VALUES (1,?,1)
+    ON CONFLICT(singleton) DO UPDATE SET attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END,
+    window=excluded.window RETURNING attempts`);
+  const redeemPairing = db.prepare<[string, number], { expires_at: number }>(
+    'DELETE FROM management_pairing WHERE digest=? AND expires_at>? RETURNING expires_at',
+  );
+  const saveClaim = db.prepare('INSERT OR REPLACE INTO management_claims (session_hash,expires_at) VALUES (?,?)');
+  const insertOwner = db.prepare(
+    'INSERT INTO management_owner (singleton,provider,host,subject,registration_id) VALUES (1,?,?,?,?)',
+  );
+
   return {
     owner,
     status: () => ({ state: owner() ? ('claimed' as const) : ('unclaimed' as const) }),
@@ -75,10 +94,8 @@ export function createSetupStore(
       db.transaction(() => {
         unclaimed();
         const now = clock();
-        db.prepare('DELETE FROM management_claims WHERE expires_at<=?').run(now);
-        db.prepare(`INSERT INTO management_claims VALUES (?, ?)
-          ON CONFLICT(session_hash) DO UPDATE SET expires_at=MAX(expires_at, excluded.expires_at)`)
-          .run(sessionHash(sessionId), now + PAIRING_CLAIM_TTL_MS);
+        deleteExpiredClaims.run(now);
+        grantClaim.run(sessionHash(sessionId), now + PAIRING_CLAIM_TTL_MS);
       }).immediate();
     },
     extendClaim(sessionId: string, expiresAt: number): void {
@@ -92,8 +109,7 @@ export function createSetupStore(
         if (!sessions.extendAnonymousSession(hash, now, admittedUntil)) {
           throw new ApiFailure('SETUP_CODE_INVALID');
         }
-        db.prepare('UPDATE management_claims SET expires_at=? WHERE session_hash=?')
-          .run(admittedUntil, hash);
+        extendClaimUntil.run(admittedUntil, hash);
       }).immediate();
     },
     issueCode() {
@@ -101,8 +117,8 @@ export function createSetupStore(
         unclaimed();
         const code = randomBytes(PAIRING_CODE_RANDOM_BYTES).toString('base64url');
         const expiresAt = clock() + PAIRING_CLAIM_TTL_MS;
-        db.prepare('INSERT OR REPLACE INTO management_pairing VALUES (1, ?, ?)').run(sessionHash(code), expiresAt);
-        db.prepare('DELETE FROM management_pair_attempts').run();
+        savePairing.run(sessionHash(code), expiresAt);
+        clearPairAttempts.run();
         return { code, expiresAt };
       }).immediate();
     },
@@ -110,16 +126,12 @@ export function createSetupStore(
       const result = db.transaction(() => {
         unclaimed();
         const now = clock();
-        const attempt = db.prepare<[number], { attempts: number }>(`INSERT INTO management_pair_attempts VALUES (1, ?, 1)
-          ON CONFLICT(singleton) DO UPDATE SET attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END,
-          window=excluded.window RETURNING attempts`).get(Math.floor(now / ADMISSION_WINDOW_MS));
+        const attempt = countPairAttempt.get(Math.floor(now / ADMISSION_WINDOW_MS));
         if (attempt && attempt.attempts > PAIRING_MAX_ATTEMPTS_PER_MINUTE) return 'rate';
-        const match = db.prepare<[string, number], { expires_at: number }>(
-          'DELETE FROM management_pairing WHERE digest=? AND expires_at>? RETURNING expires_at',
-        ).get(sessionHash(code), now);
+        const match = redeemPairing.get(sessionHash(code), now);
         if (!match) return 'invalid';
-        db.prepare('DELETE FROM management_claims WHERE expires_at<=?').run(now);
-        db.prepare('INSERT OR REPLACE INTO management_claims VALUES (?, ?)').run(sessionHash(sessionId), match.expires_at);
+        deleteExpiredClaims.run(now);
+        saveClaim.run(sessionHash(sessionId), match.expires_at);
         return 'paired';
       }).immediate();
       if (result === 'rate') throw new ApiFailure('RATE_LIMITED', RATE_LIMIT_RETRY_AFTER_SECONDS);
@@ -129,9 +141,10 @@ export function createSetupStore(
       db.transaction(() => {
         unclaimed();
         if (!claimExpires.get(sessionHash(sessionId), clock())) throw new ApiFailure('SETUP_CODE_INVALID');
-        db.prepare('INSERT INTO management_owner VALUES (1, ?, ?, ?, ?)')
-          .run(account.provider, account.host, account.subject, account.registrationId);
-        db.exec('DELETE FROM management_claims; DELETE FROM management_pairing; DELETE FROM management_pair_attempts');
+        insertOwner.run(account.provider, account.host, account.subject, account.registrationId);
+        clearClaims.run();
+        clearPairing.run();
+        clearPairAttempts.run();
       }).immediate();
     },
     preSession(sessionId?: string): { csrfToken: string; sessionId?: string } {

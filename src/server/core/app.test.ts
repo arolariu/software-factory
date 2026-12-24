@@ -341,11 +341,12 @@ describe('SQLite foundation', () => {
   });
 
   it('rolls back a failed migration without advancing readiness', async () => {
+    db.pragma('user_version = 56');
     expect(() => migrate(db, [{
-      version: 1,
+      version: 57,
       sql: 'CREATE TABLE partial (id TEXT); INSERT INTO nonexistent VALUES (1);',
     }])).toThrow();
-    expect(db.pragma('user_version', { simple: true })).toBe(0);
+    expect(db.pragma('user_version', { simple: true })).toBe(56);
     expect(db.prepare("SELECT name FROM sqlite_master WHERE name = 'partial'").get()).toBeUndefined();
     expect((await (await makeApp()).inject('/healthz')).statusCode).toBe(503);
   });
@@ -356,18 +357,13 @@ describe('SQLite foundation', () => {
     expect((await (await makeApp()).inject('/healthz')).statusCode).toBe(503);
   });
 
-  it('rejects cross-owner connections and snapshots, and permits replacement only after retirement', () => {
+  it('rejects cross-owner connections, and permits replacement only after retirement', () => {
     migrate(db);
     seedConnections();
     const connect = db.prepare(`
       INSERT INTO repo_connections(id, repo_id, user_id, identity_id, connected_at)
       VALUES (?, 'r1', 'u1', ?, 1)
     `);
-    const insertSnapshot = db.prepare(`
-      INSERT INTO repo_snapshots(connection_id, repo_id, user_id, identity_id, kind, payload_json, fetched_at)
-      VALUES ('c2', 'r1', 'u1', 'i1', 'work_items', '[]', 1)
-    `);
-    expect(() => insertSnapshot.run()).toThrow(/FOREIGN KEY/);
     expect(() => connect.run('duplicate', 'i1')).toThrow(/UNIQUE/);
     db.exec("UPDATE repo_connections SET retired_at = 2 WHERE id = 'c1'");
     expect(() => connect.run('cross-owner', 'i2')).toThrow(/FOREIGN KEY/);

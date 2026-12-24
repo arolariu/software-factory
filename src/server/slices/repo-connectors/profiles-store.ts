@@ -49,6 +49,15 @@ export function createProfilesStore({ db, identity, now = Date.now }: ProfilesSt
     return selectProfile.get(profileId, requester.id, profileId);
   }
 
+  const insertProfile = db.prepare(`INSERT INTO connector_profiles
+    (id,user_id,generation,kind,label,hostname,client_id,tenant_id,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?)`);
+  const insertBinding = db.prepare(`INSERT INTO repo_connector_bindings
+    (connection_id,connection_generation,user_id,repo_id,identity_id,profile_id,profile_generation,
+     native_repository_id,grant_id,registration_fingerprint,principal_id,principal_fingerprint,
+     project_id,area_path,default_work_item_type,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
+
   function saveProfile(requester: Requester, input: ProfileInput, profileId?: string): ConnectorProfile {
     if (
       !Value.Check(ProfileInputSchema, input) ||
@@ -64,9 +73,7 @@ export function createProfilesStore({ db, identity, now = Date.now }: ProfilesSt
       const profile = {
         ...configuration, id: profileId ?? randomUUID(), generation: (original?.generation ?? 0) + 1,
       };
-      db.prepare(`INSERT INTO connector_profiles
-        (id,user_id,generation,kind,label,hostname,client_id,tenant_id,created_at)
-        VALUES (?,?,?,?,?,?,?,?,?)`).run(
+      insertProfile.run(
         profile.id, requester.id, profile.generation, profile.kind, profile.label,
         profile.hostname, profile.clientId, profile.tenantId, now(),
       );
@@ -144,11 +151,7 @@ export function createProfilesStore({ db, identity, now = Date.now }: ProfilesSt
       }
       return binding;
     }
-    db.prepare(`INSERT INTO repo_connector_bindings
-      (connection_id,connection_generation,user_id,repo_id,identity_id,profile_id,profile_generation,
-       native_repository_id,grant_id,registration_fingerprint,principal_id,principal_fingerprint,
-       project_id,area_path,default_work_item_type,created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+    insertBinding.run(
       binding.connectionId, binding.connectionGeneration, requester.id, context.repoId, context.identityId,
       binding.profileId, input.profileGeneration, binding.repositoryId, binding.grantId,
       binding.registrationFingerprint, binding.principalId, binding.principalFingerprint,
