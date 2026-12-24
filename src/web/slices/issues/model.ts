@@ -6,7 +6,7 @@ import type {
   IssueRowDto,
 } from '../../../shared/slices/issues/schemas.js';
 import { ATTACHMENT_MAX_COUNT } from '../../../shared/core/constants.js';
-import { walkTokens } from '../../../shared/core/markdown.js';
+import { findImageDescriptions, walkTokens } from '../../../shared/core/markdown.js';
 import {
   ATTACHMENT_MAX_BYTES,
   attachmentMimeTypes,
@@ -86,15 +86,8 @@ export function extractReferencedReceipts(
   receipts: readonly AttachmentUploadResponse[],
 ): AttachmentUploadResponse[] {
   const destinations = new Set<string>();
-  const descriptions = new WeakSet<object>();
   const tokens = marked.lexer(markdownBody);
-  walkTokens(tokens, (token) => {
-    if (token.type === 'image' && !descriptions.has(token)) {
-      walkTokens(token.tokens ?? [], (child) => {
-        descriptions.add(child);
-      });
-    }
-  });
+  const descriptions = findImageDescriptions(tokens);
   walkTokens(tokens, (token) => {
     if (
       token.type === 'image' &&
