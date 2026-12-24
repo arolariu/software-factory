@@ -1,10 +1,12 @@
 import { mkdtempSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import SQLite from 'better-sqlite3';
-import { afterEach, beforeEach, expect, it, vi, type MockInstance } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import * as telemetry from '../telemetry/errors.js';
-import { OPTIMIZE_INTERVAL_MS, RELEASED_BYTES_PER_PASS } from './constants.js';
+import { startBackendTelemetry } from '../telemetry/sdk.js';
+import { OPTIMIZE_INTERVAL_MS, RELEASED_BYTES_PER_PASS, REWRITE_LIMIT_BYTES } from './constants.js';
 import { openDatabase } from './open.js';
 import { releaseFreeSpace, startDatabaseUpkeep } from './upkeep.js';
 
@@ -103,6 +105,56 @@ it('refreshes statistics every six hours until it stops, and once more then', ()
   stop();
   vi.advanceTimersByTime(OPTIMIZE_INTERVAL_MS);
   expect(runs()).toBe(3);
+});
+
+it('keeps a file that takes too long to rewrite, so that the server can start', () => {
+  openOlderFile();
+  const db = keep(new SQLite(path));
+  const pages = REWRITE_LIMIT_BYTES / pragma(db, 'page_size') + pragma(db, 'freelist_count') + 1;
+  const read = db.pragma.bind(db);
+  vi.spyOn(db, 'pragma').mockImplementation((source, options) =>
+    source === 'page_count' ? pages : read(source, options));
+  startDatabaseUpkeep(db)();
+  expect(pragma(db, 'auto_vacuum')).toBe(0);
+  expect(failures).toHaveBeenCalledExactlyOnceWith('DATABASE_UPKEEP_FAILED', 'warn', { 'reason.code': 'FILE_TOO_LARGE' });
+});
+
+describe('with telemetry', () => {
+  const disable = () => { for (const api of [trace, logs, metrics, propagation, context]) api.disable(); };
+  let backend: ReturnType<typeof startBackendTelemetry>;
+  beforeEach(() => {
+    disable();
+    backend = startBackendTelemetry({ NODE_ENV: 'development', OTEL_TRACES_SAMPLER: 'always_on' }, { instrumentations: [] });
+  });
+  afterEach(async () => {
+    await backend.shutdown();
+    disable();
+  });
+
+  it('logs a busy database as a warning only', () => {
+    const db = openOlderFile();
+    keep(new SQLite(path)).exec('BEGIN IMMEDIATE');
+    startDatabaseUpkeep(db)();
+    const levels = backend.sink.query({ signal: 'log' }).map((record) => record.signal === 'log' && record.level);
+    expect(levels.length).toBeGreaterThan(0);
+    expect(new Set(levels)).toEqual(new Set(['warn']));
+  });
+
+  it('keeps its timer out of the trace that started it', () => {
+    const db = keep(openDatabase(path));
+    const spans: unknown[] = [];
+    const setTimer = globalThis.setInterval;
+    vi.spyOn(globalThis, 'setInterval').mockImplementation(((...args: Parameters<typeof setInterval>) => {
+      spans.push(trace.getActiveSpan());
+      return setTimer(...args);
+    }) as typeof setInterval);
+    trace.getTracer('test').startActiveSpan('server.startup', (span) => {
+      expect(trace.getActiveSpan()).toBe(span);
+      startDatabaseUpkeep(db)();
+      span.end();
+    });
+    expect(spans).toEqual([undefined]);
+  });
 });
 
 it('never throws, even when the database is closed', () => {

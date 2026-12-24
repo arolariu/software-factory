@@ -21,3 +21,9 @@ export const WAL_SIZE_LIMIT_BYTES = 64 * 1_024 * 1_024;
 
 /** How long upkeep waits for another writer. It can try again later, so it must not hold up the server. */
 export const UPKEEP_BUSY_TIMEOUT_MS = 250;
+
+/**
+ * The most data that startup rewrites to turn on incremental vacuum. The desktop app waits 15 seconds for the server,
+ * and a rewrite that is cut off would start again each time.
+ */
+export const REWRITE_LIMIT_BYTES = 256 * 1_024 * 1_024;

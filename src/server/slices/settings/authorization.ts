@@ -218,13 +218,13 @@ export function createAuthorizationService({
           userCode: grant.userCode,
         } satisfies PendingSecret);
         const result = startPolling.run(
-            ref,
-            grant.expiresAt,
-            clock() + grant.intervalMs,
-            grant.intervalMs,
-            id,
-            clock(),
-          );
+          ref,
+          grant.expiresAt,
+          clock() + grant.intervalMs,
+          grant.intervalMs,
+          id,
+          clock(),
+        );
         if (result.changes !== 1) {
           vault.delete(ref);
           throw new ApiFailure('AUTH_FLOW_NOT_READY');

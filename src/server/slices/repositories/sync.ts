@@ -461,7 +461,6 @@ export function createRepositoryService({
       active.id,
       kind,
     );
-    const insert = insertRow;
     rows.forEach((row, index) => {
       const viewState =
         kind === 'work_items'
@@ -469,7 +468,7 @@ export function createRepositoryService({
           : row.state === 'merged'
             ? 'closed'
             : row.state;
-      insert.run(
+      insertRow.run(
         active.id,
         kind,
         viewState,

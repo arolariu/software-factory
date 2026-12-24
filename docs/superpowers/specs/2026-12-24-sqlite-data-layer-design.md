@@ -189,7 +189,8 @@ A small module in `core/persistence` owns this:
 - **After pruning activity events:** return at most 4 MB of free space at a time.
 - **Once, when `auto_vacuum` is not `INCREMENTAL` yet:** set it and run `VACUUM` before the
   server reports ready (about half a second for 45 MB). It needs free disk space of about
-  twice the file's size.
+  twice the file's size, and about as much memory as the file is large. A file with more than
+  256 MB of data is skipped, because the desktop app waits only 15 seconds for the server.
 
 A failure is logged with a safe code and never stops the server. The next start tries again.
 
@@ -290,6 +291,9 @@ working product.
 - Move the six run columns to tables. Add the generated columns, and triggers 2 and 3 for runs.
 - Remove the effect kinds that v56 retired from the `run_effects` check.
 - The upgrade creates the triggers after it copies the data, so no run gets a new snapshot version.
+- From now on an upgrade can have two steps, and the first stays when the second is blocked. The
+  `UPGRADE_BLOCKED` text in the server, the desktop app and the operations guide must then say to
+  roll back from the backup, instead of promising that nothing was changed.
 
 ### PR 3: everything else
 

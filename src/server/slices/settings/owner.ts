@@ -5,7 +5,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 /**
  * Returns a check that `requester` matches the singleton bound `management_owner` with a live, unrevoked
  * portal delegated grant for the active GitHub App registration.
-* The check throws an {@link ApiFailure} with `ACCESS_DENIED` (`403`) when `requester` is not the active owner.
+ * The check throws an {@link ApiFailure} with `ACCESS_DENIED` (`403`) when `requester` is not the active owner.
  */
 export function createOwnerAssertion(db: SQLite.Database): (requester: Requester) => void {
   const owner = db.prepare<[string]>(`SELECT 1 FROM management_owner o JOIN identities i
