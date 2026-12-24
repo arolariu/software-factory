@@ -8,7 +8,7 @@ import { createBrainstormStore } from '../../slices/issues/brainstorming/store.j
 import type { WaitingDiscussion } from '../../slices/issues/types.js';
 import { createJobStore } from '../../slices/jobs/store/store.js';
 import type { EndedJobRun, WaitingJob } from '../../slices/jobs/types.js';
-import { planOf } from '../../slices/runs/fake-ports.js';
+import { planOf } from '../../slices/runs/fake-ports.test-helper.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
 import type { RunDesktopReads } from '../../slices/runs/types.js';
 import { isPortalPath } from '../http/navigation.js';
@@ -317,7 +317,7 @@ it.each([
 
 it.each([
   ['Fix\u202Egnp.exe\u202C', 'Fixgnp.exe'], ['a\r\nb\tc', 'a b c'], ['   ', 'Untitled'], ['Party \ud83c', 'Party \ufffd'],
-  ['👩‍💻'.repeat(60), `${[...'👩‍💻'.repeat(60)].slice(0, 119).join('')}…`],
+  ['👩‍💻'.repeat(60), `${Array.from('👩‍💻'.repeat(60)).slice(0, 119).join('')}…`],
 ])('cleans %j', (title, shown) => { expect(plainText(title, 120)).toBe(shown); });
 
 it('takes out every kind of control character and direction mark, and cuts only what is too long', () => {
@@ -374,7 +374,7 @@ function factory() {
   return { db, management, sha };
 }
 
-it('gathers from a real factory, with links that the portal has a page for', () => {
+it('gathers from a real factory, with links that the portal has a page for', async () => {
   const { db, management, sha } = factory();
   let clock = Date.parse(at('09:00:00'));
   const now = () => clock += 1_000;
@@ -438,6 +438,6 @@ it('gathers from a real factory, with links that the portal has a page for', () 
   expect(desktop.ended()).toEqual([]);
   runs.transition(planned, ['awaiting_approval'], 'failed');
   expect(desktop.ended()).toMatchObject([{ id: `run:${planned}`, label: 'Run failed', place: 'acme/web-portal #214' }]);
-  portal.slices.identity.logout(owner, 'session');
+  await portal.slices.identity.logout(owner, 'session');
   expect(desktop.status()).toEqual({ signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 0 });
 });

@@ -1,5 +1,4 @@
-import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
-import { ANALYTICS_TIME_WINDOW_SPECS, DAY_MS, HOUR_MS } from '../../../shared/slices/insights/constants.js';
+import { ANALYTICS_TIME_WINDOW_SPECS, DAY_MS, HOUR_MS, type AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
 import type {
   ControlRoomRunDto,
   PendingItemDto,

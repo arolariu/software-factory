@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { createFakePorts } from '../../fake-ports.js';
+import { createFakePorts } from '../../fake-ports.test-helper.js';
 import type { PhaseContext } from '../../phase.js';
 import type { Plan, PullFile, Verdict } from '../../types.js';
 import { classifyChanges, documentPaths, documentUrl, readPlan, readVerdict, reviewPath } from './documents.js';

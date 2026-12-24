@@ -2,7 +2,6 @@ import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { AuthorizationIntent } from '../../../shared/slices/identity/schemas.js';
 import type { FlowStatus, TeamRunsMode } from '../../../shared/slices/settings/schemas.js';
 import type { HttpSessionGuards } from '../../core/http/guards.js';
-import type { BackendTelemetry } from '../../core/telemetry/sdk.js';
 import type {
   Intent,
   Registration,
@@ -74,23 +73,9 @@ export interface AuthorizationIdentityPort {
   recordRepositoryDenial(requester: Requester, intent: Intent, subject: string): void;
 }
 
-/** Narrow session/CSRF verification port consumed by `registerSettingsRoutes` when `guards` is not pre-built. */
+/** Finds out who a session belongs to, for the owner who has just finished signing in. */
 interface SettingsIdentityAuthPort {
   resolveRequester(sessionId: string): MaybePromise<Requester | null>;
-  verifyCsrf(sessionId: string, token: string): MaybePromise<boolean>;
-}
-
-/** Startup configuration for the Tauri desktop sidecar process (`runDesktopSidecar`). */
-export interface DesktopSidecarOptions {
-  dataDir: string;
-  artifactDir: string;
-  /** The supervisor needs permission to create a first key for an existing application DB. */
-  vaultKeyPreflight?: boolean;
-  githubClientId?: string | undefined;
-  env?: NodeJS.ProcessEnv | undefined;
-  signal?: AbortSignal | undefined;
-  telemetry?: BackendTelemetry | undefined;
-  attachTelemetryFile?: boolean | undefined;
 }
 
 /** Forwarded contract for `SetupStore` defined in `./setup.ts`. */
@@ -142,10 +127,10 @@ export interface SettingsRoutesOptions {
         ): import('../../../shared/slices/settings/schemas.js').InstanceSettings;
       }
     | undefined;
-  /** Identity session resolver & CSRF verifier required to mount authenticated management routes. */
+  /** Session resolver. Without it, only `/api/setup/*` routes are mounted. */
   readonly identity?: SettingsIdentityAuthPort | undefined;
-  /** Optional pre-constructed `HttpSessionGuards` bound to `origin` and `identity`. */
-  readonly guards?: HttpSessionGuards | undefined;
+  /** The portal's guards. */
+  readonly guards: HttpSessionGuards;
   /** Repository disconnect callback invoked by `DELETE /api/connections/:id/authorization`. */
   readonly disconnectRepository?: ((id: string, requester: Requester) => void) | undefined;
   /** Optional post-connect read-only sync trigger fired when a device flow connects a repository. */

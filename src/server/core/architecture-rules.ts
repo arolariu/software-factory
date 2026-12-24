@@ -1,440 +1,425 @@
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { basename, dirname, join, relative, resolve } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { join, posix, relative } from 'node:path';
+import Type, { type Static } from 'typebox';
+import { Value } from 'typebox/value';
+import { strictObject } from '../../shared/core/schemas.js';
+import { readImports, readStrings } from './architecture-parser.js';
 
-/** Default maximum allowed line count for non-test, non-SQL implementation files under `src/`. */
-export const DEFAULT_MAX_IMPLEMENTATION_LINES = 1000;
-
-/** Directory names skipped during source-tree traversal. */
-const IGNORED_DIRECTORY_NAMES = new Set([
-  '.git',
-  '.superpowers',
-  'coverage',
-  'dist',
-  'node_modules',
-  'target',
-]);
-
-/** Tier-relative files exempt from the implementation line-count ceiling. */
-const LINE_LIMIT_EXEMPT_TIER_PATHS = new Set(['web/portal.css']);
-
-/** Characters after which a `/` token begins a regular-expression literal rather than division. */
-const REGEX_PRECEDING_CHARS = new Set([
-  '(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';', '+', '-', '*', '%', '<', '>', '^', '~',
-]);
-
-/** Keywords after which a `/` token begins a regular-expression literal rather than division. */
-const REGEX_PRECEDING_KEYWORDS = new Set([
-  'case', 'delete', 'do', 'else', 'in', 'instanceof', 'new', 'of', 'return', 'throw', 'typeof', 'void', 'yield',
-]);
-
-/** Matches HTML comments or `<script>` blocks inside `.svelte` component files. */
-const SVELTE_COMMENT_OR_SCRIPT_PATTERN = /<!--[\s\S]*?-->|<script\b[^>]*>([\s\S]*?)<\/script>/gi;
-
-/** Matches static ESM `import ... from __STR_n__` and `export ... from __STR_n__` clauses after literal masking. */
-const STATIC_FROM_CLAUSE_PATTERN =
-  /(?:^|[^.$\w])(?:import|export)\s+(type\s+)?(\*(?:\s+as\s+[A-Za-z0-9_$]+)?|[A-Za-z0-9_$]+(?:\s*,\s*(?:\*\s+as\s+[A-Za-z0-9_$]+|\{[^;{}]*\}))?|\{[^;{}]*\})\s*from\s*__STR_(\d+)__/g;
-
-/** Matches bare side-effect imports (`import __STR_n__`) and dynamic `import(__STR_n__)` expressions after literal masking. */
-const DIRECT_IMPORT_PATTERN = /(?:^|[^.$\w])import\s*(?:\(\s*__STR_(\d+)__\s*\)|__STR_(\d+)__)/g;
-
-/** Machine-readable rule identifiers emitted by {@link scanArchitectureViolations}. */
 type ArchitectureRuleId =
-  | 'missing-scoped-dir'
   | 'max-file-lines'
+  | 'unused-limit'
   | 'no-barrel-index'
-  | 'no-web-to-server-import'
+  | 'wrong-tier'
+  | 'uses-test-code'
   | 'no-core-or-shell-to-slices-import'
-  | 'no-cross-slice-internal-import';
+  | 'slice-uses-assembler'
+  | 'missing-fence'
+  | 'invalid-fence'
+  | 'private-file'
+  | 'assembly-only'
+  | 'undeclared-slice'
+  | 'server-public-file'
+  | 'slice-cycle'
+  | 'unused-entry'
+  | 'unowned-table'
+  | 'shared-table'
+  | 'foreign-table'
+  | 'unused-shared-read';
 
-/** Single architectural invariant violation discovered while scanning source files. */
+/** One broken rule. */
 interface ArchitectureViolation {
-  /** Machine-readable identifier of the violated rule. */
   readonly rule: ArchitectureRuleId;
-  /** POSIX-normalized path of the offending file or missing directory relative to `rootDir`. */
+  /** The file, slice, limit or reader of a table that breaks it. Paths are relative to `rootDir`. */
   readonly file: string;
-  /** Actionable description of the violation. */
+  /** Says what is wrong and what to do next. */
   readonly message: string;
-  /** Offending module specifier when the violation originates from an import or re-export. */
-  readonly importSpecifier?: string;
-  /** Measured line count when `rule` is `'max-file-lines'`. */
+  /** Set for `max-file-lines`. */
   readonly lineCount?: number;
 }
 
-/** Configuration options for {@link scanArchitectureViolations}. */
 interface ScanArchitectureOptions {
-  /** Root directory to inspect (either the repository root containing `src/` or `src/` itself). */
+  /** Repository root, which contains `src/`. */
   readonly rootDir: string;
-  /** Optional directory subset (relative to `rootDir`) enforced during incremental migration waves. */
-  readonly scopedDirs?: readonly string[];
-  /** Maximum permitted line count for non-test, non-SQL implementation files (defaults to `1000`). */
-  readonly maxImplementationLines?: number;
+  /** The most lines a file may have. A path ending in `/` covers a folder, and the longest match decides. */
+  readonly limits?: Readonly<Record<string, number>>;
+  /** Without this, nothing about tables is checked. */
+  readonly tables?: {
+    /** Every table of the database. */
+    readonly names: readonly string[];
+    /** Code outside the owner that may still read a table: the tag of a slice, or a file outside the slices. */
+    readonly sharedReads: Readonly<Record<string, readonly string[]>>;
+  };
 }
 
-interface ExtractedImport {
-  readonly specifier: string;
-  readonly typeOnly: boolean;
+const MIGRATIONS = 'src/server/core/persistence/migrations.ts';
+
+/** What the SQL does, then the table. A table that the code fills in is a `?`. */
+const TABLE_USE = /\b(INTO|UPDATE(?:\s+OR\s+\w+)?|DELETE\s+FROM|(?:DROP|ALTER)\s+TABLE(?:\s+IF\s+EXISTS)?|FROM|JOIN)\s+(?:main\.)?["`[]?(\w+|\?)/g;
+
+const DEFAULT_LIMITS: Readonly<Record<string, number>> = { 'src/': 1000 };
+
+/** What code of each tier can do instead of using another tier. */
+const TIER_ADVICE: Readonly<Record<string, string>> = {
+  shared: "Shared code can't use the server or the portal. Move it to the one that needs it.",
+  server: "The server can't use the portal. Share code through src/shared/.",
+  web: "The portal can't use the server. Share code through src/shared/.",
+};
+
+/** The only files that a server slice may offer to other slices. */
+const SERVER_PUBLIC: readonly string[] = ['module', 'types'];
+
+/** Code that puts the app together. It may use files that slices don't offer to each other. */
+const ASSEMBLERS: Readonly<Record<string, RegExp>> = {
+  'server/composition': /^src\/server\/(?:main\.ts$|core\/composition\/)/,
+  'web/composition': /^src\/web\/(?:routes\/|shell\/AppShell\.(?:svelte|test\.ts)$)/,
+};
+
+const oneOrMore = Type.Union([Type.String(), Type.Array(Type.String())]);
+
+/** `fence.json`: what others may use of a slice, which slices of its tier it uses itself, and the tables it owns. */
+const FenceSchema = strictObject({
+  tags: Type.Tuple([Type.String()]),
+  exports: Type.Optional(Type.Array(Type.Union([
+    Type.String(),
+    strictObject({ modules: oneOrMore, accessibleTo: oneOrMore }),
+  ]))),
+  imports: Type.Optional(Type.Array(Type.String())),
+  tables: Type.Optional(Type.Array(Type.String())),
+});
+
+/** A file that others may use. */
+interface Offer {
+  /** Its path inside the slice, without `.ts`. */
+  readonly module: string;
+  /** The only code that may use it. Without this, every slice may. */
+  readonly to?: string;
 }
 
-function toPosix(filePath: string): string {
-  return filePath.replaceAll('\\', '/');
+/** A slice, or a folder inside one with a fence of its own. */
+interface Area {
+  /** `server/runs`, or `server/runs/proofs`. */
+  readonly tag: string;
+  /** `src/server/slices/runs/`. */
+  readonly folder: string;
+  readonly offers: readonly Offer[];
+  /** The tags of the slices that it uses. */
+  readonly imports: readonly string[];
+  readonly tables: readonly string[];
 }
 
-function countLines(content: string): number {
-  if (content.length === 0) return 0;
-  const parts = content.split(/\r?\n/);
-  return parts.at(-1) === '' ? parts.length - 1 : parts.length;
+/** What the imports of the code need from the fences. */
+interface UsedEntries {
+  readonly offers: Set<Offer>;
+  /** The tag of each area, with the tags of the areas that it uses. */
+  readonly areas: Map<string, Set<string>>;
 }
 
-function isTestFile(fileName: string): boolean {
-  return /\.(?:test|test-helper)\.[cm]?[jt]sx?$/.test(fileName);
-}
+type Report = (rule: ArchitectureRuleId, file: string, message: string, lineCount?: number) => void;
 
-function isCodeFile(fileName: string): boolean {
-  return /\.(?:[cm]?[jt]sx?|svelte)$/.test(fileName);
-}
+const isTest = (file: string) => /\.(?:test|test-helper)\.(?:ts|svelte)$/.test(file);
+const isSlice = (tag: string) => !(tag in ASSEMBLERS) && tag.split('/').length === 2;
+const assemblerOf = (file: string) => Object.keys(ASSEMBLERS).find((tag) => ASSEMBLERS[tag]!.test(file));
+const tierOf = (path: string) => /^src\/(\w+)\//.exec(path)?.[1] ?? '';
+/** `runs/proofs`, as people call it. */
+const nameOf = ({ tag }: Area) => tag.slice(tag.indexOf('/') + 1);
 
-function canStartRegexLiteral(maskedPrefix: string): boolean {
-  const trimmed = maskedPrefix.trimEnd();
-  if (trimmed.length === 0) return true;
-  const lastChar = trimmed.at(-1)!;
-  if (REGEX_PRECEDING_CHARS.has(lastChar)) return true;
-  const wordMatch = /(?:^|[^.$\w])([A-Za-z_$][A-Za-z0-9_$]*)$/.exec(trimmed);
-  return wordMatch !== null && REGEX_PRECEDING_KEYWORDS.has(wordMatch[1]!);
-}
+/** Scans `src/` and returns every place that breaks a rule of ADR 0032, sorted by file. */
+export function scanArchitectureViolations({ rootDir, limits, tables }: ScanArchitectureOptions): ArchitectureViolation[] {
+  const violations: ArchitectureViolation[] = [];
+  const report: Report = (rule, file, message, lineCount) => {
+    violations.push({ rule, file, message, ...(lineCount !== undefined && { lineCount }) });
+  };
+  const sources = new Map(readdirSync(join(rootDir, 'src'), { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .map((path) => [relative(rootDir, path).replaceAll('\\', '/'), readFileSync(path, 'utf8')] as const));
 
-function consumeRegexLiteral(scriptText: string, start: number): number | null {
-  let idx = start + 1;
-  let inCharClass = false;
-  while (idx < scriptText.length) {
-    const ch = scriptText[idx]!;
-    if (ch === '\r' || ch === '\n') return null;
-    if (ch === '\\') {
-      idx += 2;
-      continue;
-    }
-    if (ch === '[') inCharClass = true;
-    else if (ch === ']') inCharClass = false;
-    else if (ch === '/' && !inCharClass) {
-      idx += 1;
-      while (idx < scriptText.length && /[A-Za-z]/.test(scriptText[idx]!)) idx += 1;
-      return idx;
-    }
-    idx += 1;
+  checkFiles(sources, limits, report);
+  const areas = readAreas(sources, report);
+  // With a fence missing, the other checks would blame code that is fine.
+  if (areas) {
+    const used = checkImports(sources, areas, report);
+    for (const area of areas) checkEntries(area, used, report);
+    checkCycles(areas, used, report);
+    if (tables) checkTables(sources, areas, tables, report);
   }
-  return null;
+  return violations.sort((a, b) => (a.file < b.file ? -1 : a.file > b.file ? 1 : 0));
 }
 
-function maskCommentsAndStrings(scriptText: string): { masked: string; strings: readonly string[] } {
-  const strings: string[] = [];
-  const templateBraceDepths: number[] = [];
-  let braceDepth = 0;
-  let out = '';
-  let idx = 0;
-
-  function consumeTemplateSpan(start: number): void {
-    let pos = start;
-    while (pos < scriptText.length) {
-      const ch = scriptText[pos]!;
-      if (ch === '\\') {
-        pos += 2;
-        continue;
-      }
-      if (ch === '`') {
-        out += ' __TPL__ ';
-        idx = pos + 1;
-        return;
-      }
-      if (ch === '$' && scriptText[pos + 1] === '{') {
-        out += ' __TPL__ (';
-        templateBraceDepths.push(braceDepth);
-        idx = pos + 2;
-        return;
-      }
-      pos += 1;
+/** Checks the size of every file, and that none only passes code on. */
+function checkFiles(sources: ReadonlyMap<string, string>, given: ScanArchitectureOptions['limits'], report: Report): void {
+  const limits = Object.entries(given ?? DEFAULT_LIMITS).sort(([a], [b]) => b.length - a.length);
+  const unused = new Set(Object.keys(given ?? {}));
+  for (const [file, text] of sources) {
+    if (file.endsWith('/index.ts')) {
+      report('no-barrel-index', file, `${file} only passes code on. Import from the files themselves.`);
     }
-    out += ' __TPL__ ';
-    idx = scriptText.length;
+    if (isTest(file) || !/\.(?:ts|svelte|css)$/.test(file) || file === 'src/web/portal.css') continue;
+    const matching = limits.filter(([path]) => (path.endsWith('/') ? file.startsWith(path) : file === path));
+    for (const [path] of matching) unused.delete(path);
+    const [limit] = matching;
+    const lineCount = text.split('\n').length - (text.endsWith('\n') || text === '' ? 1 : 0);
+    if (!limit || lineCount <= limit[1]) continue;
+    const allowed = limit[0] === file ? 'its limit is' : `${limit[0]} allows`;
+    report('max-file-lines', file, `${file} has ${lineCount} lines, but ${allowed} ${limit[1]}. Split it.`, lineCount);
   }
+  for (const path of unused) report('unused-limit', path, `No file is at ${path}. Remove its limit. A folder ends in "/".`);
+}
 
-  while (idx < scriptText.length) {
-    const ch = scriptText[idx]!;
-    const next = scriptText[idx + 1];
-
-    if (ch === '/' && next === '/') {
-      idx += 2;
-      while (idx < scriptText.length && scriptText[idx] !== '\n') idx += 1;
-      out += ' ';
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      const end = scriptText.indexOf('*/', idx + 2);
-      idx = end === -1 ? scriptText.length : end + 2;
-      out += ' ';
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      let end = idx + 1;
-      while (end < scriptText.length && scriptText[end] !== ch && scriptText[end] !== '\r' && scriptText[end] !== '\n') {
-        end += scriptText[end] === '\\' ? 2 : 1;
-      }
-      const literal = scriptText.slice(idx + 1, end);
-      const strIdx = strings.length;
-      strings.push(literal);
-      out += ` __STR_${strIdx}__ `;
-      idx = end < scriptText.length && scriptText[end] === ch ? end + 1 : end;
-      continue;
-    }
-    if (ch === '`') {
-      consumeTemplateSpan(idx + 1);
-      continue;
-    }
-    if (ch === '{') {
-      braceDepth += 1;
-      out += ch;
-      idx += 1;
-      continue;
-    }
-    if (ch === '}') {
-      if (templateBraceDepths.length > 0 && braceDepth === templateBraceDepths.at(-1)) {
-        templateBraceDepths.pop();
-        out += ')';
-        consumeTemplateSpan(idx + 1);
-        continue;
-      }
-      if (braceDepth > 0) braceDepth -= 1;
-      out += ch;
-      idx += 1;
-      continue;
-    }
-    if (ch === '/' && canStartRegexLiteral(out)) {
-      const regexEnd = consumeRegexLiteral(scriptText, idx);
-      if (regexEnd !== null) {
-        out += ' __RGX__ ';
-        idx = regexEnd;
-        continue;
-      }
-    }
-
-    out += ch;
-    idx += 1;
+/** Finds the slices and reads their fences, the most deeply nested first. Returns nothing if one is missing or wrong. */
+function readAreas(sources: ReadonlyMap<string, string>, report: Report): Area[] | undefined {
+  const folders = new Set<string>();
+  for (const file of sources.keys()) {
+    const slice = /^src\/(?:shared|server|web)\/slices\/[^/]+\//.exec(file)?.[0];
+    if (slice) folders.add(slice);
+    if (!file.endsWith('/fence.json')) continue;
+    if (slice) folders.add(`${posix.dirname(file)}/`);
+    else report('invalid-fence', file, `${file} isn't valid: it has to be in a slice.`);
   }
-
-  return { masked: out, strings };
-}
-
-function extractExecutableScripts(content: string, isSvelte: boolean): readonly string[] {
-  if (!isSvelte) return [content];
-  const blocks: string[] = [];
-  for (const match of content.matchAll(SVELTE_COMMENT_OR_SCRIPT_PATTERN)) {
-    if (match[1] !== undefined) blocks.push(match[1]);
+  const areas: Area[] = [];
+  for (const folder of [...folders].sort((a, b) => b.length - a.length)) {
+    const tag = folder.slice('src/'.length, -1).replace('/slices/', '/');
+    const path = `${folder}fence.json`;
+    const text = sources.get(path);
+    const fence = text === undefined ? undefined : parseFence(text, tag);
+    if (fence === undefined) {
+      report('missing-fence', folder.slice(0, -1), `${folder.slice(0, -1)} has no fence.json. Add one with "tags": ["${tag}"].`);
+    } else if (typeof fence === 'string') report('invalid-fence', path, `${path} isn't valid: ${fence}.`);
+    else areas.push({ tag, folder, ...fence });
   }
-  return blocks;
+  return areas.length === folders.size ? areas : undefined;
 }
 
-function isNamedBraceListTypeOnly(clauseBody: string): boolean {
-  if (!clauseBody.startsWith('{') || !clauseBody.endsWith('}')) return false;
-  const specifiers = clauseBody
-    .slice(1, -1)
-    .split(',')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  return specifiers.length > 0 && specifiers.every((part) => /^type\s+[A-Za-z0-9_$]/.test(part));
+/** Returns the fence, or what is wrong with it. */
+function parseFence(text: string, tag: string): Omit<Area, 'tag' | 'folder'> | string {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch (error) {
+    return (error as SyntaxError).message;
+  }
+  if (!Value.Check(FenceSchema, value)) {
+    const { instancePath, keyword, message } = Value.Errors(FenceSchema, value)[0]!;
+    const [entry] = /^\/exports\/\d+/.exec(instancePath) ?? [];
+    if (entry) return `${entry} has to be a file name, or an object with "modules" and "accessibleTo"`;
+    return `${instancePath || 'it'} ${keyword === 'boolean' ? "isn't allowed" : message}`;
+  }
+  if (value.tags[0] !== tag) return `its tag has to be "${tag}"`;
+  if (value.tables && !tag.startsWith('server/')) return 'only a server slice owns tables';
+  return { offers: (value.exports ?? []).flatMap(toOffers), imports: value.imports ?? [], tables: value.tables ?? [] };
 }
 
-function extractImports(content: string, isSvelte: boolean): ExtractedImport[] {
-  const results: ExtractedImport[] = [];
+function toOffers(entry: NonNullable<Static<typeof FenceSchema>['exports']>[number]): Offer[] {
+  if (typeof entry === 'string') return [{ module: entry }];
+  return [entry.modules].flat().flatMap((module) => [entry.accessibleTo].flat().map((to) => ({ module, to })));
+}
 
-  for (const scriptBlock of extractExecutableScripts(content, isSvelte)) {
-    const { masked, strings } = maskCommentsAndStrings(scriptBlock);
-
-    for (const match of masked.matchAll(STATIC_FROM_CLAUSE_PATTERN)) {
-      const typeKeyword = match[1];
-      const clause = match[2]!.trim();
-      const specifier = strings[Number(match[3]!)]!;
-      const typeOnly = Boolean(typeKeyword) || isNamedBraceListTypeOnly(clause);
-      results.push({ specifier, typeOnly });
-    }
-
-    for (const match of masked.matchAll(DIRECT_IMPORT_PATTERN)) {
-      const idx = Number(match[1] ?? match[2]!);
-      results.push({ specifier: strings[idx]!, typeOnly: false });
+/** Checks every import, and returns what the imports need from the fences. */
+function checkImports(sources: ReadonlyMap<string, string>, areas: readonly Area[], report: Report): UsedEntries {
+  const used: UsedEntries = { offers: new Set(), areas: new Map(areas.map(({ tag }) => [tag, new Set()])) };
+  const areaOf = (path: string) => areas.find(({ folder }) => path.startsWith(folder));
+  for (const [file, text] of sources) {
+    if (!/\.(?:ts|svelte)$/.test(file)) continue;
+    const from = areaOf(file);
+    const assembler = assemblerOf(file);
+    for (const { specifier, typeOnly } of readImports(file, text)) {
+      if (!specifier.startsWith('.')) continue;
+      const path = posix.join(posix.dirname(file), specifier);
+      const target = sources.has(path) ? path : `${path.replace(/\.js$/, '')}.ts`;
+      const to = areaOf(target);
+      if (reportForbidden(file, target, from, report) || !to) continue;
+      const module = target.slice(to.folder.length).replace(/\.ts$/, '');
+      if (from || assembler) checkFences({ file, from, assembler, to, module }, used, report);
+      else checkOutsider(file, typeOnly, to, module, report);
     }
   }
-
-  return results;
-}
-
-function collectFiles(dir: string, files: Set<string>): void {
-  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
-  for (const entry of entries) {
-    if (entry.isDirectory()) {
-      if (!IGNORED_DIRECTORY_NAMES.has(entry.name)) collectFiles(join(dir, entry.name), files);
-    } else if (entry.isFile()) {
-      files.add(join(dir, entry.name));
-    }
-  }
-}
-
-function isAllowedCrossSliceTarget(subpath: string): boolean {
-  return subpath === 'module.js' || subpath === 'types.js';
-}
-
-function isStandaloneSliceEntrypoint(sliceName: string, subpath: string): boolean {
-  if (sliceName === 'settings' && subpath === 'desktop-sidecar.ts') return true;
-  if (sliceName === 'identity' && subpath === 'copilot-access.ts') return true;
-  return subpath.startsWith('proofs/');
-}
-
-function isAllowedCoreOrShellImporter(tierPath: string, fileName: string): boolean {
-  return (
-    tierPath.startsWith('server/core/composition/') ||
-    tierPath === 'web/shell/AppShell.svelte' ||
-    tierPath === 'web/shell/AppShell.test.ts' ||
-    fileName.endsWith('.e2e.test.ts')
-  );
+  return used;
 }
 
 /**
- * Scans `rootDir` (or `scopedDirs`) and returns all Vertical Slice Architecture violations:
- * 1. Non-test, non-SQL implementation files must not exceed `maxImplementationLines` (excluding `src/web/portal.css`).
- * 2. Pass-through `index.ts` barrel files are forbidden.
- * 3. `src/web/**` (excluding `*.e2e.test.ts`) must never import `src/server/**`.
- * 4. `core/` and `shell/` (excluding `server/core/composition/**`, `web/shell/AppShell.*`, and `web/shell/** -> import type ... from shared/slices/**`) must never import `slices/`.
- * 5. `server/slices/<A>/**` (excluding tests and standalone CLI/proof entrypoints) importing from `server/slices/<B>/**` may only target `<B>/module.js` or `<B>/types.js`.
+ * Reports an import that no fence can allow, and returns whether it did: an import of another tier, of code for tests,
+ * or of the code that assembles the app.
  */
-export function scanArchitectureViolations(options: ScanArchitectureOptions): ArchitectureViolation[] {
-  const absRoot = resolve(options.rootDir);
-  const maxLines = options.maxImplementationLines ?? DEFAULT_MAX_IMPLEMENTATION_LINES;
-  const candidateSrc = join(absRoot, 'src');
-  const srcBaseDir = existsSync(candidateSrc) && statSync(candidateSrc).isDirectory() ? candidateSrc : absRoot;
+function reportForbidden(file: string, target: string, slice: Area | undefined, report: Report): boolean {
+  const tier = tierOf(file);
+  const targetTier = tierOf(target);
+  // Tests may use any tier, except the portal's, because they run in a browser.
+  const anyTier = tier === 'web' ? file.endsWith('.e2e.test.ts') : isTest(file);
+  if (tier !== targetTier && targetTier !== 'shared' && targetTier in TIER_ADVICE && !anyTier) {
+    const advice = TIER_ADVICE[tier] ?? 'Only shared, server and web belong in src/. Move it into one of them.';
+    report('wrong-tier', file, `${file} uses ${target}. ${advice}`);
+  } else if (isTest(target) && !isTest(file)) {
+    report('uses-test-code', file, `${file} uses ${target}, which is only for tests. Move what it needs out of there.`);
+  } else if (slice && assemblerOf(target) && !isTest(file)) {
+    report('slice-uses-assembler', file, `${file} uses ${target}, which assembles the app. Let it pass in what this slice needs.`);
+  } else return false;
+  return true;
+}
 
-  const violations: ArchitectureViolation[] = [];
-  const scanDirs: string[] = [];
+/** Checks code that is neither in a slice nor assembles the app. Only the portal's shell may use a slice, for its shared types. */
+function checkOutsider(file: string, typeOnly: boolean, to: Area, module: string, report: Report): void {
+  const inCore = /^src\/(?:(?:shared|server)\/core|web\/shell)\//.test(file);
+  if ((isTest(file) && !inCore) || file.endsWith('.e2e.test.ts')) return;
+  const mayTakeTypes = file.startsWith('src/web/shell/') && tierOf(to.folder) === 'shared';
+  if (mayTakeTypes && typeOnly) return;
+  const advice = mayTakeTypes
+    ? 'The shell may only take types from a shared slice, with "import type".'
+    : `Only the code that assembles the app may use slices from outside. ${
+      isTest(file) ? 'Move this test there or into the slice.' : 'Let it pass in what this file needs.'}`;
+  report('no-core-or-shell-to-slices-import', file, `${file} uses ${nameOf(to)}/${module}. ${advice}`);
+}
 
-  if (options.scopedDirs === undefined) {
-    scanDirs.push(srcBaseDir);
-  } else {
-    for (const rawDir of options.scopedDirs) {
-      const normalizedScoped = toPosix(rawDir);
-      const directCandidate = resolve(absRoot, rawDir);
-      if (existsSync(directCandidate) && statSync(directCandidate).isDirectory()) {
-        scanDirs.push(directCandidate);
+interface SliceUse {
+  readonly file: string;
+  readonly from: Area | undefined;
+  readonly assembler: string | undefined;
+  readonly to: Area;
+  readonly module: string;
+}
+
+/** Checks a file of one slice, or one that assembles the app, that uses a file of another slice. */
+function checkFences({ file, from, assembler, to, module }: SliceUse, used: UsedEntries, report: Report): void {
+  // Tests may use anything, and shared code is open to both other tiers.
+  if (isTest(file) || tierOf(file) !== tierOf(to.folder) || from === to) return;
+  if (from) used.areas.get(from.tag)!.add(to.tag);
+  // A folder with a fence of its own may use the slice around it.
+  if (from?.folder.startsWith(to.folder)) return;
+
+  const name = `${nameOf(to)}/${module}`;
+  const user = assembler ?? from!.tag;
+  const offers = to.offers.filter((offer) => offer.module === module);
+  const own = offers.find((offer) => offer.to === user);
+  const open = offers.find((offer) => offer.to === undefined);
+  // An open entry is for slices, so the code that assembles the app is no reason to keep it.
+  const needed = own ?? (from && open);
+  if (needed) used.offers.add(needed);
+  else if (!open) {
+    const [rule, reason] = from && offers.some((offer) => offer.to! in ASSEMBLERS)
+      ? ['assembly-only', 'is only for the code that assembles the app'] as const
+      : ['private-file', `the ${nameOf(to)} slice keeps private`] as const;
+    report(rule, file, `${file} uses ${name}, which ${reason}.\n${advise(user, to, module)}`);
+  }
+
+  if (from && !from.imports.includes(to.tag)) {
+    report('undeclared-slice', file, `${file} uses ${name}, but the ${nameOf(from)} slice doesn't list "${to.tag}".\n` +
+      `If it should use it, add it to "imports" in ${from.folder}fence.json.`);
+  }
+}
+
+/** Says how `user` can get what it wants from `module`. */
+function advise(user: string, to: Area, module: string): string {
+  if (isSlice(user) && tierOf(to.folder) === 'server' && !SERVER_PUBLIC.includes(module)) {
+    return `Ask it through ${nameOf(to)}/module or ${nameOf(to)}/types.`;
+  }
+  const entry = isSlice(user) ? `"${module}"` : `{ "modules": "${module}", "accessibleTo": "${user}" }`;
+  return `Use one of its public files, or add ${entry} to "exports" in ${to.folder}fence.json.`;
+}
+
+/** Checks that a fence offers only what it may, and lists nothing that no import needs. */
+function checkEntries({ tag, folder, offers, imports }: Area, used: UsedEntries, report: Report): void {
+  const path = `${folder}fence.json`;
+  for (const offer of offers) {
+    const { module, to } = offer;
+    if (tag.startsWith('server/') && (to === undefined || isSlice(to)) && !SERVER_PUBLIC.includes(module)) {
+      report('server-public-file', path, `${path} offers "${module}" to other slices. A server slice offers only "module" and "types".`);
+    } else if (used.offers.has(offer)) continue;
+    else if (to) report('unused-entry', path, `${path} offers "${module}" to ${to}, which doesn't use it. Remove that.`);
+    else {
+      report('unused-entry', path, `${path} opens "${module}" to other ${tierOf(folder)} slices, but none uses it. ` +
+        (tierOf(folder) === 'shared' ? 'Remove it.' : 'Remove it, or limit it with "accessibleTo".'));
+    }
+  }
+  for (const other of imports) {
+    if (used.areas.get(tag)!.has(other)) continue;
+    const reason = other.split('/')[0] === tag.split('/')[0] ? "doesn't use it" : 'only slices of its own tier belong there';
+    report('unused-entry', path, `${path} lists "${other}" in "imports", but ${reason}. Remove it.`);
+  }
+}
+
+/** Reports the first circle of slices, starting from the first slice by name. */
+function checkCycles(areas: readonly Area[], used: UsedEntries, report: Report): void {
+  const byTag = new Map(areas.map((area) => [area.tag, area]));
+  const done = new Set<string>();
+  const findCycle = (tag: string, path: readonly string[]): readonly string[] | undefined => {
+    if (path.includes(tag)) return [...path.slice(path.indexOf(tag)), tag];
+    if (done.has(tag)) return undefined;
+    for (const next of used.areas.get(tag)!) {
+      const cycle = findCycle(next, [...path, tag]);
+      if (cycle) return cycle;
+    }
+    done.add(tag);
+    return undefined;
+  };
+  for (const tag of [...byTag.keys()].sort()) {
+    const cycle = findCycle(tag, []);
+    if (!cycle) continue;
+    const names = cycle.map((member) => nameOf(byTag.get(member)!));
+    report('slice-cycle', `${byTag.get(cycle[0]!)!.folder}fence.json`, `Slices use each other in a circle: ${names.join(' → ')}.\n` +
+      'Move what they share into one of them, or into core.');
+    return;
+  }
+}
+
+/** Checks that every table has one owner, and that other code reads it only where that is still allowed. */
+function checkTables(
+  sources: ReadonlyMap<string, string>,
+  areas: readonly Area[],
+  { names, sharedReads }: NonNullable<ScanArchitectureOptions['tables']>,
+  report: Report,
+): void {
+  const owners = new Map<string, Area>();
+  for (const area of areas) {
+    const path = `${area.folder}fence.json`;
+    for (const table of area.tables) {
+      const other = owners.get(table);
+      if (other) report('shared-table', path, `The table "${table}" is in two fences: ${other.tag} and ${area.tag}. Keep it in one.`);
+      else if (names.includes(table)) owners.set(table, area);
+      else report('unused-entry', path, `${path} lists the table "${table}", which doesn't exist. Remove it.`);
+    }
+  }
+  for (const table of names) {
+    if (!owners.has(table)) report('unowned-table', MIGRATIONS, `No slice owns the table "${table}". Add it to "tables" in the fence of the slice that writes it.`);
+  }
+
+  const unusedReads = new Set(Object.entries(sharedReads).flatMap(([table, readers]) => readers.map((reader) => `${reader} ${table}`)));
+  const allowedReads = new Set(unusedReads);
+  for (const [file, text] of sources) {
+    if (!/^src\/server\/.*\.ts$/.test(file) || isTest(file) || file === MIGRATIONS) continue;
+    const area = areas.find(({ folder }) => file.startsWith(folder));
+    const reader = area?.tag ?? file;
+    for (const { table, verb } of readTableUse(text)) {
+      const owner = owners.get(table);
+      if (!owner || file.startsWith(owner.folder)) continue;
+      const read = `${reader} ${table}`;
+      if (verb === 'reads' && allowedReads.has(read)) {
+        unusedReads.delete(read);
         continue;
       }
-      if (normalizedScoped.startsWith('src/')) {
-        const strippedCandidate = resolve(srcBaseDir, normalizedScoped.slice(4));
-        if (existsSync(strippedCandidate) && statSync(strippedCandidate).isDirectory()) {
-          scanDirs.push(strippedCandidate);
-          continue;
-        }
-      }
-      violations.push({
-        rule: 'missing-scoped-dir',
-        file: normalizedScoped,
-        message: `Scoped architecture directory "${normalizedScoped}" does not exist.`,
-      });
+      report('foreign-table', file, `${file} ${verb} the table "${table}", which belongs to ${owner.tag}.\n${
+        area || assemblerOf(file) ? 'Ask that slice through its module.' : 'Let the code that assembles the app pass in what this file needs.'}`);
     }
   }
-
-  const collected = new Set<string>();
-  for (const dir of scanDirs) collectFiles(dir, collected);
-
-  const sortedFiles = [...collected].sort((a, b) =>
-    toPosix(relative(absRoot, a)).localeCompare(toPosix(relative(absRoot, b))),
-  );
-
-  for (const filePath of sortedFiles) {
-    const displayPath = toPosix(relative(absRoot, filePath));
-    const tierPath = toPosix(relative(srcBaseDir, filePath));
-    const fileName = basename(filePath);
-
-    if (fileName === 'index.ts') {
-      violations.push({
-        rule: 'no-barrel-index',
-        file: displayPath,
-        message: `Barrel file "${displayPath}" is forbidden; import concrete modules directly.`,
-      });
-    }
-
-    const content = readFileSync(filePath, 'utf8');
-    const testFile = isTestFile(fileName);
-
-    if (!testFile && !fileName.endsWith('.sql') && !LINE_LIMIT_EXEMPT_TIER_PATHS.has(tierPath)) {
-      const lineCount = countLines(content);
-      if (lineCount > maxLines) {
-        violations.push({
-          rule: 'max-file-lines',
-          file: displayPath,
-          lineCount,
-          message: `Implementation file "${displayPath}" has ${lineCount} lines (maximum allowed is ${maxLines}).`,
-        });
-      }
-    }
-
-    if (!isCodeFile(fileName)) continue;
-
-    const imports = extractImports(content, fileName.endsWith('.svelte'));
-    for (const imp of imports) {
-      if (!imp.specifier.startsWith('.')) continue;
-
-      const resolvedAbs = resolve(dirname(filePath), imp.specifier);
-      const targetTierPath = toPosix(relative(srcBaseDir, resolvedAbs));
-
-      if (
-        tierPath.startsWith('web/') &&
-        !fileName.endsWith('.e2e.test.ts') &&
-        (targetTierPath === 'server' || targetTierPath.startsWith('server/'))
-      ) {
-        violations.push({
-          rule: 'no-web-to-server-import',
-          file: displayPath,
-          importSpecifier: imp.specifier,
-          message: `Browser module "${displayPath}" must not import server module "${imp.specifier}".`,
-        });
-      }
-
-      const isCoreOrShell = /^(?:(?:shared|server|web)\/)?(?:core|shell)\//.test(tierPath);
-      const targetsSlices = /^(?:(?:shared|server|web)\/)?slices(?:\/|$)/.test(targetTierPath);
-      const isAllowedShellSharedTypeImport =
-        tierPath.startsWith('web/shell/') && imp.typeOnly && targetTierPath.startsWith('shared/slices/');
-      if (
-        isCoreOrShell &&
-        !isAllowedCoreOrShellImporter(tierPath, fileName) &&
-        targetsSlices &&
-        !isAllowedShellSharedTypeImport
-      ) {
-        violations.push({
-          rule: 'no-core-or-shell-to-slices-import',
-          file: displayPath,
-          importSpecifier: imp.specifier,
-          message: `Kernel module "${displayPath}" must remain acyclic and never import slice module "${imp.specifier}".`,
-        });
-      }
-
-      if (!testFile) {
-        const sourceSliceMatch = /^server\/slices\/([^/]+)\/(.+)$/.exec(tierPath);
-        const targetSliceMatch = /^server\/slices\/([^/]+)\/(.+)$/.exec(targetTierPath);
-        if (sourceSliceMatch && targetSliceMatch) {
-          const sourceSlice = sourceSliceMatch[1]!;
-          const sourceSubpath = sourceSliceMatch[2]!;
-          const targetSlice = targetSliceMatch[1]!;
-          const targetSubpath = targetSliceMatch[2]!;
-          if (
-            sourceSlice !== targetSlice &&
-            !isStandaloneSliceEntrypoint(sourceSlice, sourceSubpath) &&
-            !isAllowedCrossSliceTarget(targetSubpath)
-          ) {
-            violations.push({
-              rule: 'no-cross-slice-internal-import',
-              file: displayPath,
-              importSpecifier: imp.specifier,
-              message: `Server slice "${sourceSlice}" ("${displayPath}") must only import sibling slice "${targetSlice}" via "${targetSlice}/module.js" or "${targetSlice}/types.js" (found "${imp.specifier}").`,
-            });
-          }
-        }
-      }
-    }
+  for (const read of unusedReads) {
+    const [reader, table] = read.split(' ') as [string, string];
+    report('unused-shared-read', reader, `${reader} no longer reads the table "${table}". Remove it from the list of shared reads.`);
   }
+}
 
-  return violations;
+/**
+ * Returns each table that the SQL in a file reads or changes, once per verb.
+ * If the SQL fills in the table, it can be any table that the file names in a string of its own.
+ * It doesn't see a table after a comma, keywords in small letters, or SQL put together from several strings.
+ */
+function readTableUse(text: string): { readonly table: string; readonly verb: 'reads' | 'changes' }[] {
+  const reads = new Set<string>();
+  const changes = new Set<string>();
+  const strings = readStrings(text);
+  for (const [, keyword, table] of strings.join(';').matchAll(TABLE_USE)) {
+    const found = keyword === 'FROM' || keyword === 'JOIN' ? reads : changes;
+    for (const name of table === '?' ? strings : [table!]) found.add(name);
+  }
+  return [
+    ...[...reads].map((table) => ({ table, verb: 'reads' as const })),
+    ...[...changes].map((table) => ({ table, verb: 'changes' as const })),
+  ];
 }

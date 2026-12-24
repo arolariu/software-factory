@@ -490,8 +490,8 @@ it.each(['owned', 'mirrored'] as const)('hydrates a snapshot shortened to fit it
   const base = makeSnapshot();
   const full = planV2Example(42);
   const verdict = {
-    schemaVersion: 2 as const, pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), verdict: 'approve',
-    criteriaChecks: [{ index: 1, status: 'pass', evidence: 'E'.repeat(2_000) }], findings: [],
+    schemaVersion: 2 as const, pieceId: 'p1', round: 1, headSha: 'a'.repeat(40), verdict: 'approve' as const,
+    criteriaChecks: [{ index: 1, status: 'pass' as const, evidence: 'E'.repeat(2_000) }], findings: [],
   };
   const large = {
     ...base, activity: [], reviewRounds: [{ ...base.reviewRounds[0]!, verdict }],
@@ -532,8 +532,8 @@ it('hydrates an upgraded v1 plan that grows close to the storage limit here', ()
 it('accepts a plan and verdict too large to fill, and stores them as published', () => {
   const base = makeSnapshot();
   const plan = { ...base.revisions[1]!.plan, summary: 'S'.repeat(39_600) };
-  const verdict = { verdict: 'approve', findings: Array.from({ length: 10 }, () => ({
-    severity: 'low', path: 'a.ts', summary: 'S'.repeat(1_980), suggestion: 'S'.repeat(1_950),
+  const verdict = { verdict: 'approve' as const, findings: Array.from({ length: 10 }, () => ({
+    severity: 'low' as const, path: 'a.ts', summary: 'S'.repeat(1_980), suggestion: 'S'.repeat(1_950),
   })) };
   expect(JSON.stringify(verdict).length).toBeGreaterThan(39_900);
   const { store, outcome } = hydrateOver('owned', {

@@ -14,7 +14,7 @@ import {
   strictObject,
   urlSchema,
 } from '../../core/schemas.js';
-import { ATTACHMENT_MAX_COUNT } from '../artifacts/constants.js';
+import { ATTACHMENT_MAX_COUNT } from '../../core/constants.js';
 import { IdentityPersonSchema } from '../identity/schemas.js';
 import { localIssueLink, localReviewLink } from '../repo-connectors/local-git.js';
 import {

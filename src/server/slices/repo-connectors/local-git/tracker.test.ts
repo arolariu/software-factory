@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { LocalCounters } from '../../../../shared/slices/artifacts/local-records.js';
-import { connectedFixture, localFixture } from './fixtures.js';
+import { connectedFixture, localFixture } from './fixtures.test-helper.js';
 import { assertUnoccupied, branchRef, commitRefs, isAncestor } from './refs.js';
 import { createLocalGitStore } from './store.js';
 import { createTracker, initialRecords, jsonEntry, readRecord, trackerPaths } from './tracker.js';

@@ -405,7 +405,7 @@ describe('5-tier levels, 13 categories, and outcome-dependent elevation', () => 
       seenCategories.add(out!.category);
     }
 
-    expect([...seenLevels].sort()).toEqual([1, 2, 3, 4, 5]);
+    expect([...seenLevels].sort((a, b) => a - b)).toEqual([1, 2, 3, 4, 5]);
     expect(seenCategories.size).toBe(13);
   });
 

@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { MAX_SKILL_BODY_BYTES } from './constants.js';
 import { builtInSkills, createSkillsModule } from './module.js';
 import { registerSkillRoutes } from './routes.js';
@@ -23,7 +23,7 @@ describe('registerSkillRoutes', () => {
   let directory: string;
   let db: SQLite.Database;
   let app: FastifyInstance;
-  let generate: ReturnType<typeof vi.fn>;
+  let generate: Mock<MarkdownGenerator>;
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'factory-skill-routes-'));
@@ -34,11 +34,11 @@ describe('registerSkillRoutes', () => {
         VALUES ('owner-grant','owner','owner-id','github.com','portal','app','ref');
       INSERT INTO management_owner VALUES (1,'github','github.com','42','app');`);
 
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { skills } = createSkillsModule({ db, assertOwner, release: 'rev-1' });
     expect(builtInSkills).toHaveLength(5);
 
-    generate = vi.fn(async () => '---\nname: generated-skill\ndescription: Generated\n---\nBody');
+    generate = vi.fn<MarkdownGenerator>(async () => '---\nname: generated-skill\ndescription: Generated\n---\nBody');
     const guards = createSessionGuards({
       origin: ORIGIN,
       resolveRequester: (sid) => (sid === 'sess-owner' ? { id: 'owner' } : sid === 'sess-guest' ? { id: 'guest' } : null),
@@ -50,7 +50,7 @@ describe('registerSkillRoutes', () => {
       skills,
       guards,
       assertOwner,
-      generate: generate as MarkdownGenerator,
+      generate,
     });
   });
 
@@ -193,7 +193,8 @@ describe('registerSkillRoutes', () => {
 
     // Client disconnect aborts generation
     const entered = Promise.withResolvers<AbortSignal>();
-    generate.mockImplementationOnce((_req, _desc, signal: AbortSignal) => {
+    generate.mockImplementationOnce((_req, _desc, signal) => {
+      if (!signal) throw new Error('Missing signal');
       entered.resolve(signal);
       return new Promise<string>((_res, rej) => {
         signal.addEventListener('abort', () => rej(signal.reason), { once: true });
@@ -212,7 +213,7 @@ describe('registerSkillRoutes', () => {
   });
 
   it('returns 409 CAPABILITY_UNAVAILABLE when skill generation is omitted and wires generation options', async () => {
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { skills, generate: wiredGen } = createSkillsModule({
       db,
       assertOwner,

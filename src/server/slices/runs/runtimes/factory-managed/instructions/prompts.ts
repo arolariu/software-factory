@@ -1,4 +1,4 @@
-import Type, { type Static } from 'typebox';
+import Type from 'typebox';
 import { strictObject } from '../../../../../../shared/core/schemas.js';
 import { RUN_LIMITS } from '../../../constants.js';
 import type { InstructionBlueprint, TransportProfile } from '../../../instructions/blueprint.js';
@@ -378,12 +378,6 @@ export type LocalInstructionSpec = (
   workspacePath?: string | null | undefined;
   bundledScripts?: readonly { name: string; path: string }[] | undefined;
 };
-
-type _AssertSchemaMatchesSpec = Static<typeof LocalInstructionSpecSchema> extends LocalInstructionSpec
-  ? true
-  : never;
-const _assertSchemaMatchesSpec: _AssertSchemaMatchesSpec = true;
-void _assertSchemaMatchesSpec;
 
 export type UntrustedEntry = InstructionBlueprint['untrusted'][number];
 

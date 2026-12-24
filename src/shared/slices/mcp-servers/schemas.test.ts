@@ -61,7 +61,6 @@ const listing = {
   listedAt: at,
   acceptedAt: at,
   target: 'https://mcp.sentry.dev',
-  source: 'listed',
   tools: [tool],
   changes: { added: [], removed: [], changed: [] },
 };

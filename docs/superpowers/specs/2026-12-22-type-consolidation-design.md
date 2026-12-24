@@ -1,7 +1,7 @@
 # Type consolidation
 
 **Date:** 2026-12-22
-**Status:** Approved on 2026-12-22 as two PRs. PR 1 (types) is done. PR 2 (stored JSON) is open and needs its own plan.
+**Status:** Approved on 2026-12-22 as two PRs. PR 1 (types) is done. PR 2 (stored JSON) is now PR 4 of the [SQLite data layer](2026-12-24-sqlite-data-layer-design.md#pr-4-check-the-json-that-stays).
 
 PR 1 gave each type one definition and one home, and added a check that keeps it that way.
 [Contributing](../../../CONTRIBUTING.md#where-types-live) explains the result, and
@@ -43,9 +43,6 @@ from the result, because API responses reject them. This loses nothing: the serv
 refuses to open a database written by a newer version, so an unknown field can only be obsolete.
 API and artifact schemas are too strict to use directly. Each store derives a tolerant version
 or defines a small schema of its own.
-
-A shared schema built with `names()` accepts only the listed values, but its TypeScript type is
-`string`. A store that needs the exact values in its type must get them another way.
 
 **What happens to bad data.** Reading never changes or deletes the bad row.
 

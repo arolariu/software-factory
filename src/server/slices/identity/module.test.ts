@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../core/security/digest.js';
 import { fallbackOwnerAliasFromHash } from '../../../shared/slices/artifacts/manifest.js';
-import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -492,26 +491,24 @@ it('invalidates a reconnect denial only for the verified bound account and gener
   expect(identity.readGrant(connection.id, signed.requester)).toBe('denied');
 });
 
-it('preserves v1 connection ownership after exact portal proof without adopting later delegated links', async () => {
-  const legacyDb = openDatabase(join(directory, 'legacy.sqlite'));
+it('keeps an upgraded connection with its owner after exact portal proof, without adopting later delegated links', async () => {
+  const legacyDb = openMigratedFileTestDb(join(directory, 'legacy.sqlite'));
   try {
-    migrate(legacyDb, [{ version: 1, sql: readFileSync(new URL('../../core/persistence/migrations/001-foundation.sql', import.meta.url), 'utf8') }]);
     legacyDb.exec(`
       INSERT INTO users VALUES ('legacy-owner');
-      INSERT INTO identities VALUES ('legacy-identity','legacy-owner','github','github.com','42');
-      INSERT INTO repositories VALUES ('legacy-repo','github','github.com','org','101','https://github.com/org/repo');
+      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES
+        ('legacy-identity','legacy-owner','github','github.com','42'), ('legacy-portal','legacy-owner','github','portal:github.com','42');
+      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url) VALUES ('legacy-repo','github','github.com','org','101','https://github.com/org/repo');
       INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at)
         VALUES ('legacy-connection','legacy-repo','legacy-owner','legacy-identity',0);
     `);
-    migrate(legacyDb);
     const portalIdentities = () => legacyDb.prepare("SELECT id, user_id, display_name FROM identities WHERE issuer LIKE 'portal:%'").all();
-    const [upgraded] = portalIdentities() as { id: string }[];
     const identity = createIdentity({
       db: legacyDb, vault, origin, registry: createRegistry([github]), redeem, refresh, fetchProfileLogin, verifyIdentity, now: () => now,
     });
     const signed = await signIn(identity);
     expect(signed.requester.id).toBe('legacy-owner');
-    expect(portalIdentities()).toEqual([{ id: upgraded!.id, user_id: 'legacy-owner', display_name: 'Test User' }]);
+    expect(portalIdentities()).toEqual([{ id: 'legacy-portal', user_id: 'legacy-owner', display_name: 'Test User' }]);
     redeem.mockResolvedValueOnce({ ...authorization, subject: '43' });
     expect((await signIn(identity)).requester.id).not.toBe('legacy-owner');
     expect(identity.connections(signed.requester).items[0]?.id).toBe('legacy-connection');

@@ -611,6 +611,15 @@ async function advance(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): P
       return followImplementer(ctx, piece, pull);
     case 'in_review':
       return review(ctx, piece, pull);
+    case 'filed':
+    case 'blocked':
+    case 'ready':
+    case 'merged':
+    case 'closed':
+    case 'failed':
+    case 'needs_recovery':
+    case 'skipped':
+      return;
   }
 }
 

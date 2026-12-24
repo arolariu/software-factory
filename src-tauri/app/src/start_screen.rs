@@ -368,6 +368,7 @@ mod tests {
             StartupIssue::DataDirectory,
             StartupIssue::Owner,
             StartupIssue::Vault,
+            StartupIssue::UpgradeTooOld,
             StartupIssue::UpgradeBlocked,
             StartupIssue::CredentialCleanup,
             StartupIssue::Runtime,

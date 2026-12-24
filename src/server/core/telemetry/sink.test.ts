@@ -840,7 +840,7 @@ describe('TelemetrySink', () => {
       once: vi.fn((_event: 'drain', listener: () => void) => {
         drainListeners.push(listener);
       }),
-      off: vi.fn((_event: 'error' | 'drain', listener: (...args: any[]) => void) => {
+      off: vi.fn((_event: 'error' | 'drain', listener: (...args: never[]) => void) => {
         const idx = drainListeners.indexOf(listener as () => void);
         if (idx >= 0) drainListeners.splice(idx, 1);
       }),

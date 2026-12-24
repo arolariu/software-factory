@@ -138,7 +138,7 @@ export async function runParallelTasks(tasks, options = {}) {
             const body = chunks.join('');
             const suffix = body.length === 0 ? '' : body.endsWith('\n') ? body : `${body}\n`;
             if (!aborted || code !== 0) {
-              write(`=== [${label}] (${elapsedSec}s) ===\n${suffix}`);
+              write(`=== [${label}] (${elapsedSec}s${aborted ? ', stopped' : ''}) ===\n${suffix}`);
             }
             if (code !== 0 && firstFailureCode === 0) {
               firstFailureCode = code;

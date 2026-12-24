@@ -5,7 +5,7 @@ import { RECONCILE_DELAY_MS } from '../../constants.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
-import { createFakePorts, seedRun } from '../../fake-ports.js';
+import { createFakePorts, seedRun } from '../../fake-ports.test-helper.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import { planProblemNote, validatePlanDocuments } from '../../instructions/plan-v2.js';
 import type { PhaseContext } from '../../phase.js';

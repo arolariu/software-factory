@@ -168,6 +168,7 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     const controller = new AbortController();
     const done = work(binding, id, lease, controller, recovery)
       .catch((error: unknown) => store.pauseIfDiscussing(id, discussionProblem(error)))
+      // oxlint-disable-next-line typescript/no-misused-promises -- finally() waits for the promise
       .finally(async () => {
         try { await lease.release(); }
         catch { recordSafeFailure('BRAINSTORM_CLEANUP_FAILED'); }

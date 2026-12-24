@@ -57,9 +57,6 @@ export const ARTIFACT_PROVIDERS = ['github', 'azure_devops'] as const;
 /** Maximum permitted raw image byte size (`10 MiB`) for a single uploaded work-item attachment. */
 export const ATTACHMENT_MAX_BYTES = 10 * 1024 * 1024;
 
-/** Maximum number of attachments permitted inside a single work-item attachment batch. */
-export const ATTACHMENT_MAX_COUNT = 10;
-
 /** Repository-relative directory storing immutable uploaded image attachments. */
 export const ATTACHMENT_DIRECTORY = 'attachments';
 

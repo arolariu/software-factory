@@ -4,12 +4,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { assertInstanceOwner } from '../settings/module.js';
+import { createOwnerAssertion } from '../settings/module.js';
 import { builtInAgents, createAgentsModule } from './module.js';
 import { registerAgentRoutes } from './routes.js';
 
@@ -20,7 +20,7 @@ describe('registerAgentRoutes', () => {
   let directory: string;
   let db: SQLite.Database;
   let app: FastifyInstance;
-  let generateAgent: ReturnType<typeof vi.fn>;
+  let generateAgent: Mock<MarkdownGenerator>;
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'factory-agent-routes-'));
@@ -31,7 +31,7 @@ describe('registerAgentRoutes', () => {
         VALUES ('owner-grant','owner','owner-id','github.com','portal','app','ref');
       INSERT INTO management_owner VALUES (1,'github','github.com','42','app');`);
 
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { agents } = createAgentsModule({
       db,
       assertOwner,
@@ -39,7 +39,7 @@ describe('registerAgentRoutes', () => {
     });
     expect(builtInAgents).toHaveLength(4);
 
-    generateAgent = vi.fn(
+    generateAgent = vi.fn<MarkdownGenerator>(
       async () => '---\nname: generated-agent\ndescription: Generated agent\nphase: review\nmodel: factory-default\n---\nBody',
     );
     const guards = createSessionGuards({
@@ -53,7 +53,7 @@ describe('registerAgentRoutes', () => {
       agents,
       guards,
       assertOwner,
-      generateAgent: generateAgent as MarkdownGenerator,
+      generateAgent,
     });
   });
 
@@ -190,7 +190,8 @@ describe('registerAgentRoutes', () => {
 
     // Client disconnect aborts generation
     const entered = Promise.withResolvers<AbortSignal>();
-    generateAgent.mockImplementationOnce((_req, _desc, signal: AbortSignal) => {
+    generateAgent.mockImplementationOnce((_req, _desc, signal) => {
+      if (!signal) throw new Error('Missing signal');
       entered.resolve(signal);
       return new Promise<string>((_res, rej) => {
         signal.addEventListener('abort', () => rej(signal.reason), { once: true });
@@ -209,7 +210,7 @@ describe('registerAgentRoutes', () => {
   });
 
   it('returns 409 CAPABILITY_UNAVAILABLE when generateAgent is omitted and wires gitDir/generation options', async () => {
-    const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
+    const assertOwner = createOwnerAssertion(db);
     const { agents, git, generateAgent: wiredGen } = createAgentsModule({
       db,
       assertOwner,

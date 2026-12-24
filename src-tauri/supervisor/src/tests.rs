@@ -46,6 +46,7 @@ fn reads_only_exact_allowlisted_readiness() {
             "Packaged portal files are missing",
         ),
         (b"error locked\n".as_slice(), "Another Factory process owns"),
+        (b"error too-old\n".as_slice(), "Database too old to upgrade"),
         (b"error upgrade\n".as_slice(), "Database upgrade blocked"),
         (b"error cleanup\n".as_slice(), "Credential cleanup failed"),
         (
@@ -240,8 +241,8 @@ fn rejects_linked_runtime_file() {
         .path()
         .join("dist")
         .join("server")
-        .join("slices")
-        .join("settings")
+        .join("core")
+        .join("composition")
         .join("desktop-sidecar.js");
     fs::create_dir_all(sidecar.parent().unwrap()).unwrap();
     fs::write(&sidecar, b"sidecar").unwrap();
@@ -271,7 +272,7 @@ fn each_start_gets_exactly_its_own_arguments() {
     } else {
         "bin/node"
     };
-    for file in [node, "dist/server/slices/settings/desktop-sidecar.js"] {
+    for file in [node, "dist/server/core/composition/desktop-sidecar.js"] {
         let file = stage.path().join(file);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, b"").unwrap();

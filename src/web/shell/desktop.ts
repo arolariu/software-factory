@@ -68,6 +68,7 @@ function handle(event: DesktopPageEvent, handlers: Partial<DesktopHandlers>): vo
     case 'saved': handlers.saved?.(event.data); break;
     case 'saveFailed': handlers.saveFailed?.(event.data.name); break;
     case 'command': handlers.command?.(event.data.name); break;
+    case 'host': break; // Only the first event counts.
   }
 }
 

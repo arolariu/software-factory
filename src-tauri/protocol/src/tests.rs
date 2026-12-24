@@ -9,7 +9,7 @@ use super::{
 };
 
 const CONTRACT: &str = include_str!("../../../src/shared/core/desktop.ts");
-const SAMPLES: &str = include_str!("../../../src/shared/core/desktop.samples.json");
+const SAMPLES: &str = include_str!("../../../src/shared/core/desktop.samples.test.json");
 
 /// The fields that a message can leave out, each with its type. Every other field is required.
 const OPTIONAL: [(&str, &str); 5] = [

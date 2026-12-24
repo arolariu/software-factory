@@ -466,7 +466,7 @@ describe('createJobScheduler', () => {
       const job = makeJobDoc('tick-guard');
       branch.seedJob(job, makeVersionDoc(job));
 
-      const { db, store, factoryManaged, githubManaged } = createHarness({ branch });
+      const { store, factoryManaged, githubManaged } = createHarness({ branch });
       const artifacts = branch.asService();
       const baseSync = createJobSyncService({
         artifacts,
@@ -486,7 +486,6 @@ describe('createJobScheduler', () => {
         listConnections: () => defaultConnections,
         now: () => Date.parse('2026-12-10T07:31:00.000Z'),
       });
-      void db;
 
       const first = scheduler.tick(requester);
       const second = scheduler.tick(requester);
@@ -1325,7 +1324,7 @@ describe('createJobScheduler', () => {
         poll: vi.fn(async ({ externalRef }) => ({ done: false as const, externalRef })),
       };
 
-      const { db, store, sync, factoryManaged } = createHarness({ branch, githubManaged });
+      const { store, sync, factoryManaged } = createHarness({ branch, githubManaged });
       const artifacts = branch.asService();
       const scheduler = createJobScheduler({
         store,
@@ -1337,7 +1336,6 @@ describe('createJobScheduler', () => {
         getConnection: (_req, id) => defaultConnections.find((item) => item.id === id),
         now: () => Date.parse('2026-12-10T09:00:00.000Z'),
       });
-      void db;
 
       await expect(scheduler.runNow(requester, 'missing', 'valid-job', { requestId: 'r-1' }))
         .rejects.toMatchObject({ code: 'NOT_FOUND' });

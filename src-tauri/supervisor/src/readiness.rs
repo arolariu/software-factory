@@ -29,6 +29,7 @@ fn read_startup_line(output: impl BufRead) -> io::Result<Vec<u8>> {
             Some("Packaged portal files are missing or invalid. Reinstall the desktop runtime.")
         }
         b"error locked\n" => Some("Another Factory process owns this data directory."),
+        b"error too-old\n" => Some("Database too old to upgrade."),
         b"error upgrade\n" => Some("Database upgrade blocked."),
         b"error cleanup\n" => Some("Credential cleanup failed."),
         b"error startup\n" => Some(

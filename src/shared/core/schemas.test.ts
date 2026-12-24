@@ -1,6 +1,6 @@
-import Type from 'typebox';
+import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   HTTPS_URL_PATTERN,
   ISO_UTC_DATETIME_PATTERN,
@@ -79,6 +79,11 @@ describe('shared core constants, types, and schemas', () => {
     expect(Value.Check(CustomSchema, { mode: 'fast', note: null })).toBe(true);
     expect(Value.Check(CustomSchema, { mode: 'thorough', note: 'ok' })).toBe(true);
     expect(Value.Check(CustomSchema, { mode: 'fast', note: null, extra: 1 })).toBe(false);
+  });
+
+  it('keeps the values of names in the type', () => {
+    const state = names('on', 'off');
+    expectTypeOf<Static<typeof state>>().toEqualTypeOf<'on' | 'off'>();
   });
 
   it('validates pagination, page, listOf, snapshot, and availability', () => {

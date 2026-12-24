@@ -30,7 +30,7 @@ import { createInsightsModule } from '../../slices/insights/module.js';
 import type { InsightsRoutesPort } from '../../slices/insights/routes.js';
 import { DraftExecutionError, DraftResponseError } from '../../slices/issues/module.js';
 import type { ActivityStreamMessage } from '../../slices/runs/activity/bus.js';
-import { seedRun } from '../../slices/runs/fake-ports.js';
+import { seedRun } from '../../slices/runs/fake-ports.test-helper.js';
 import { createRuns } from '../../slices/runs/module.js';
 import type { RunActivityStreamHandle, RunRoutesPort } from '../../slices/runs/routes.js';
 import { createRunStore } from '../../slices/runs/store/store.js';

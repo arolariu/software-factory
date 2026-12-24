@@ -1,0 +1,24 @@
+{
+  "tags": ["server/identity"],
+  "exports": [
+    "module",
+    "types",
+    { "modules": "routes", "accessibleTo": "server/composition" },
+    { "modules": ["copilot-access", "copilot-catalog", "device-flow"], "accessibleTo": "server/runs/proofs" }
+  ],
+  "tables": [
+    "connection_access",
+    "copilot_defaults",
+    "current_connections",
+    "delegated_grants",
+    "identities",
+    "identity_grant_bindings",
+    "identity_linked_flows",
+    "identity_retired_credentials",
+    "oauth_intents",
+    "portal_sessions",
+    "repo_connections",
+    "repositories",
+    "users"
+  ]
+}

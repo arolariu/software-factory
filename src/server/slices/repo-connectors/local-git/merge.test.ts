@@ -3,7 +3,7 @@ import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import type { LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
-import { connectedFixture } from './fixtures.js';
+import { connectedFixture } from './fixtures.test-helper.js';
 import * as commands from './git.js';
 import { createLocalMerger, mergeTree } from './merge.js';
 import { createLocalSource } from './source.js';

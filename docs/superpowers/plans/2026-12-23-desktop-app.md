@@ -65,7 +65,9 @@ if its session and the window's cookie live equally long.
   as it does today.
 - In the portal, only `src/web/shell/desktop.ts` reads `window.__factoryDesktop`. Everything
   else asks `useShell().desktop`.
-- Each new file under `src/` needs its own `!path` line in `.containerignore`.
+- The container takes `src/` as one folder. A new script or another file outside it needs a line in `.containerignore`.
+- Each slice has a `fence.json` that lists what it offers and uses. Each route says who may call it. Each SQL statement is
+  prepared when its store is created. `npm run check` includes the linter.
 - Files stay under 1,000 lines, `SettingsPage.svelte` and `JobsPage.svelte` under 500, and
   `composition/portal.ts` under 650.
 - Tests sit beside the code: `<name>.test.ts`, and for Rust a `tests` module or `tests.rs`.
@@ -103,7 +105,7 @@ if its session and the window's cookie live equally long.
 
 | Where | What it's for |
 |---|---|
-| `src/shared/core/desktop.ts`, `desktop.samples.json` | The contract and its samples |
+| `src/shared/core/desktop.ts`, `desktop.samples.test.json` | The contract and its samples |
 | `src-tauri/protocol/` | The contract in Rust, shared by the other two crates |
 | `src-tauri/supervisor/src/output.rs` | Reads the server's lines after start-up |
 | `src-tauri/app/src/main.rs` | Plugins, setup and the run loop only |
@@ -400,7 +402,7 @@ minutes.
 ### Task 5: Define the message contract
 
 **Files:**
-- Create: `src/shared/core/desktop.ts`, `src/shared/core/desktop.samples.json`
+- Create: `src/shared/core/desktop.ts`, `src/shared/core/desktop.samples.test.json`
 - Modify: `.containerignore`
 - Test: `src/shared/core/desktop.test.ts`
 
@@ -477,7 +479,7 @@ minutes.
 - [ ] **Step 2: Write the failing tests**
 
   ```ts
-  const samples = JSON.parse(readFileSync(new URL('./desktop.samples.json', import.meta.url), 'utf8'));
+  const samples = JSON.parse(readFileSync(new URL('./desktop.samples.test.json', import.meta.url), 'utf8'));
   const channels = Object.keys(DESKTOP_MESSAGES) as (keyof typeof DESKTOP_MESSAGES)[];
 
   it('has samples for exactly the places messages travel', () => {
@@ -521,7 +523,7 @@ minutes.
 - Modify: `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`
 
 **Interfaces:**
-- Consumes: `src/shared/core/desktop.samples.json`
+- Consumes: `src/shared/core/desktop.samples.test.json`
 - Produces the crate `factory-desktop-protocol`:
 
   ```rust
@@ -564,7 +566,7 @@ minutes.
 - [ ] **Step 1: Write the failing tests**
 
   ```rust
-  const SAMPLES: &str = include_str!("../../../src/shared/core/desktop.samples.json");
+  const SAMPLES: &str = include_str!("../../../src/shared/core/desktop.samples.test.json");
 
   fn follows_the_samples<T: Message>(channel: &str) {
       for sample in samples(channel, "current") {
@@ -619,7 +621,7 @@ minutes.
 
 **Files:**
 - Create: `src-tauri/app/src/page.rs`, `src/web/shell/desktop.ts`,
-  `docs/adr/0038-the-server-drives-the-desktop-app.md`
+  `docs/adr/0039-the-server-drives-the-desktop-app.md`
 - Modify: `src-tauri/app/Cargo.toml` and `Cargo.lock` (the protocol crate), `src-tauri/app/src/{main,window,storage}.rs`,
   `src/server/core/architecture-rules.test.ts`, `src/web/shell/{context.ts,AppShell.svelte}`,
   `src/web/shell/layout/ShellBanners.svelte`, `src/web/slices/issues/IssueEditDialog.svelte`,
@@ -729,7 +731,7 @@ minutes.
 
 - [ ] **Step 5: Record the decision**
 
-  Write ADR 0038 as **proposed**: the server drives the app's native features, the page has no native
+  Write ADR 0039 as **proposed**: the server drives the app's native features, the page has no native
   permissions, and desktop sessions last until sign-out. It amends the session limit in ADR 0022. In the
   architecture guide, add how to add a message (schema, sample, Rust type) and when version 2 is needed.
   Add **Desktop app**, **Waiting item** and **Local session** to the glossary.
@@ -1566,7 +1568,7 @@ Three small reads that only touch the database, because they run every five seco
 **Files:**
 - Create: `src-tauri/app/src/{status,tray,badge}.rs`, `src-tauri/app/icons/tray-template.png`
 - Modify: `src-tauri/app/src/{main,window}.rs`, `src-tauri/Cargo.toml`, `Cargo.lock`, `docs/operations.md`,
-  `docs/adr/0038-the-server-drives-the-desktop-app.md`
+  `docs/adr/0039-the-server-drives-the-desktop-app.md`
 - Test: tests in `status.rs` and `badge.rs`
 
 **Interfaces:**
@@ -2389,7 +2391,7 @@ logs. Export the same report twice from **Insights**, then show the second file.
 - [ ] **Step 3: Document and commit**
 
   Say where the saved cookie lives, that it's useless without the proxy's proof cookie and the channel token, and
-  that sign-out ends it. Point to ADR 0038 from the session rule in the threat model.
+  that sign-out ends it. Point to ADR 0039 from the session rule in the threat model.
 
   Commit: `feat(desktop): stay signed in until sign-out`
 

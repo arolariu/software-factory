@@ -1,7 +1,7 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
-import { connectedFixture } from '../../repo-connectors/local-git/fixtures.js';
+import { connectedFixture } from '../../repo-connectors/local-git/fixtures.test-helper.js';
 import { createLocalGitStore } from '../../repo-connectors/local-git/store.js';
 import { createIssueMutations, prepareIssueCandidate } from '../mutations.js';
 import { createBrainstormPublisher } from './publisher.js';

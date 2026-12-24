@@ -232,6 +232,52 @@ export function createIdentity({
     return { registration, pending: { intent, target, connection } satisfies Intent };
   }
 
+  const deleteExpiredIntents = db.prepare('DELETE FROM oauth_intents WHERE expires_at <= ?');
+  const insertIntent = db.prepare(`INSERT INTO oauth_intents
+    (state_hash,session_hash,provider,host_id,registration_binding,intent_json,verifier,expires_at) VALUES (?,?,?,?,?,?,?,?)`);
+  const redeemIntent = db.prepare<[string, string, string, number], PendingAuthorization>(`DELETE FROM oauth_intents
+    WHERE state_hash=? AND session_hash=? AND provider=? AND expires_at>?
+    RETURNING host_id, registration_binding, intent_json, verifier`);
+  const grantOfRegistration = db.prepare<[string, string, string, string], Grant>(
+    'SELECT * FROM delegated_grants WHERE user_id=? AND identity_id=? AND purpose=? AND registration_binding=?',
+  );
+  const upsertGrant = db.prepare(`INSERT INTO delegated_grants
+    (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref,revoked_at) VALUES (?,?,?,?,?,?,?,NULL)
+    ON CONFLICT(id) DO UPDATE SET credential_ref=excluded.credential_ref,revoked_at=NULL,superseded_by=NULL`);
+  const supersedeGrant = db.prepare('UPDATE delegated_grants SET superseded_by=?,revoked_at=? WHERE id=?');
+  const replaceDefaultAccount = db.prepare('UPDATE copilot_defaults SET account_id=? WHERE user_id=? AND account_id=?');
+  const deleteSession = db.prepare('DELETE FROM portal_sessions WHERE session_hash=?');
+  const subjectOf = db.prepare<[string, string], { subject: string }>(
+    'SELECT subject FROM identities WHERE id=? AND user_id=?',
+  );
+  const rotateGrantCredential = db.prepare(`UPDATE delegated_grants SET credential_ref=? WHERE id=? AND user_id=?
+    AND credential_ref=? AND revoked_at IS NULL`);
+  const revokeGrant = db.prepare('UPDATE delegated_grants SET revoked_at=? WHERE id=? AND credential_ref=?');
+  const denyGrantAccess = db.prepare('UPDATE connection_access SET access_verified_at=NULL, denied_at=? WHERE grant_id=?');
+  const deleteOwnSession = db.prepare('DELETE FROM portal_sessions WHERE user_id=? AND session_hash=?');
+  const portalIdentities = db.prepare<[string], Person>(
+    "SELECT * FROM identities WHERE user_id=? AND issuer LIKE 'portal:%'",
+  );
+  const linkedIdentities = db.prepare<[string], Person>(`SELECT DISTINCT i.* FROM identities i
+    JOIN delegated_grants g ON g.identity_id=i.id WHERE i.user_id=? AND g.purpose IN ('portal','repository')`);
+  const copilotGrants = db.prepare<[string], Grant & { display_name: string }>(`SELECT g.*, i.display_name FROM delegated_grants g
+    JOIN identities i ON i.id=g.identity_id WHERE g.user_id=? AND g.purpose='copilot' AND g.superseded_by IS NULL
+    ORDER BY i.display_name,g.id`);
+  const defaultAccount = db.prepare<[string], { account_id: string }>(
+    'SELECT account_id FROM copilot_defaults WHERE user_id=?',
+  );
+  const clearDefaultAccount = db.prepare('DELETE FROM copilot_defaults WHERE user_id=?');
+  const setDefaultAccount = db.prepare(
+    'INSERT INTO copilot_defaults (user_id,account_id) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET account_id=excluded.account_id',
+  );
+  const portalGrant = db.prepare<[string, string], Grant>(
+    "SELECT * FROM delegated_grants WHERE user_id=? AND identity_id=? AND purpose='portal' AND revoked_at IS NULL AND superseded_by IS NULL",
+  );
+  const setLogin = db.prepare('UPDATE identities SET login=? WHERE id=?');
+  const publicGitHubIdentity = db.prepare<[string, string], { id: string }>(
+    "SELECT id FROM identities WHERE id=? AND user_id=? AND provider='github' AND issuer='github.com'",
+  );
+
   function beginAuthorization(
     provider: AuthorizationProvider,
     intent: AuthorizationIntent,
@@ -242,8 +288,8 @@ export function createIdentity({
     if (registration.flow === 'device') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     const state = token();
     const verifier = token();
-    db.prepare('DELETE FROM oauth_intents WHERE expires_at <= ?').run(now());
-    db.prepare('INSERT INTO oauth_intents VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(
+    deleteExpiredIntents.run(now());
+    insertIntent.run(
       sha256Hex(state),
       sha256Hex(sessionId),
       provider,
@@ -263,11 +309,7 @@ export function createIdentity({
   ) {
     const session = getSession(sessionId);
     if (!session) throw new ApiFailure('INVALID_REQUEST');
-    const pending = db
-      .prepare<[string, string, string, number], PendingAuthorization>(`DELETE FROM oauth_intents
-      WHERE state_hash=? AND session_hash=? AND provider=? AND expires_at>?
-      RETURNING host_id, registration_binding, intent_json, verifier`)
-      .get(sha256Hex(input.state), sha256Hex(sessionId), provider, now());
+    const pending = redeemIntent.get(sha256Hex(input.state), sha256Hex(sessionId), provider, now());
     if (!pending) throw new ApiFailure('INVALID_REQUEST');
     const intent = JSON.parse(pending.intent_json) as Intent;
     const purpose = purposeOf(intent.intent);
@@ -332,11 +374,7 @@ export function createIdentity({
           registration,
           proof,
         );
-        const old = db
-          .prepare<[string, string, string, string], Grant>(
-            'SELECT * FROM delegated_grants WHERE user_id=? AND identity_id=? AND purpose=? AND registration_binding=?',
-          )
-          .get(person.user_id, person.id, purpose, registration.binding);
+        const old = grantOfRegistration.get(person.user_id, person.id, purpose, registration.binding);
         const previousAccount = reconnectCopilot
           ? getGrant(reconnectCopilot, person.user_id)
           : undefined;
@@ -364,9 +402,7 @@ export function createIdentity({
         }
         const newRef = stagedVault.put(vaultBinding(grant), proof.tokens);
         stagedVault.deleteAfterCommit(old?.credential_ref);
-        db.prepare(`INSERT INTO delegated_grants
-          (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref,revoked_at) VALUES (?,?,?,?,?,?,?,NULL)
-          ON CONFLICT(id) DO UPDATE SET credential_ref=excluded.credential_ref,revoked_at=NULL,superseded_by=NULL`).run(
+        upsertGrant.run(
           grant.id,
           grant.user_id,
           grant.identity_id,
@@ -382,12 +418,12 @@ export function createIdentity({
           connectedId = store.persistConnection(person, registration, connectionIntent, proof.repo, grant.id);
         }
         if (previousAccount && previousAccount.id !== grant.id) {
-          db.prepare('UPDATE delegated_grants SET superseded_by=?,revoked_at=? WHERE id=?').run(
+          supersedeGrant.run(
             grant.id,
             now(),
             previousAccount.id,
           );
-          db.prepare('UPDATE copilot_defaults SET account_id=? WHERE user_id=? AND account_id=?').run(
+          replaceDefaultAccount.run(
             grant.id,
             grant.user_id,
             previousAccount.id,
@@ -398,7 +434,7 @@ export function createIdentity({
         if (purpose !== 'portal') {
           return { grantId: grant.id, redirectTo: destination[purpose], ...(connectedId && { connectionId: connectedId }) };
         }
-        db.prepare('DELETE FROM portal_sessions WHERE session_hash=?').run(sessionHash);
+        deleteSession.run(sessionHash);
         // A session whose cookie got lost would never run out, and the owner would count as signed in for good.
         if (keepSignedIn) store.endSessions(person.user_id);
         return {
@@ -424,8 +460,7 @@ export function createIdentity({
       throw new ApiFailure('ACCESS_DENIED');
     }
     const expectedSubject = registration.flow === 'device'
-      ? db.prepare<[string, string], { subject: string }>('SELECT subject FROM identities WHERE id=? AND user_id=?')
-        .get(grant.identity_id, requester.id)?.subject
+      ? subjectOf.get(grant.identity_id, requester.id)?.subject
       : undefined;
     if (registration.flow === 'device' && !expectedSubject) throw new ApiFailure('ACCESS_UNVERIFIED');
     const key = JSON.stringify([
@@ -445,10 +480,7 @@ export function createIdentity({
         if (originalBinding) grantBindings.assertGrantBinding(requester, originalBinding);
         return withVaultCompensation(vault, (stagedVault) => {
           const ref = stagedVault.put(vaultBinding(grant), next);
-          const changed = db
-            .prepare(`UPDATE delegated_grants SET credential_ref=? WHERE id=? AND user_id=?
-            AND credential_ref=? AND revoked_at IS NULL`)
-            .run(ref, grant.id, requester.id, grant.credential_ref);
+          const changed = rotateGrantCredential.run(ref, grant.id, requester.id, grant.credential_ref);
           if (changed.changes === 0) {
             throw new ApiFailure('ACCESS_UNVERIFIED');
           }
@@ -458,13 +490,9 @@ export function createIdentity({
       } catch (error) {
         if (error instanceof ApiFailure && error.code === 'ACCESS_DENIED') {
           db.transaction(() => {
-            const changed = db
-              .prepare('UPDATE delegated_grants SET revoked_at=? WHERE id=? AND credential_ref=?')
-              .run(now(), grant.id, grant.credential_ref);
+            const changed = revokeGrant.run(now(), grant.id, grant.credential_ref);
             if (changed.changes !== 0) {
-              db.prepare(
-                'UPDATE connection_access SET access_verified_at=NULL, denied_at=? WHERE grant_id=?',
-              ).run(now(), grant.id);
+              denyGrantAccess.run(now(), grant.id);
             }
           }).immediate();
         }
@@ -521,20 +549,15 @@ export function createIdentity({
     completeAuthorization,
     logout(requester: Requester, sessionId: string): void {
       if (keepSignedIn) return store.endSessions(requester.id);
-      db.prepare('DELETE FROM portal_sessions WHERE user_id=? AND session_hash=?').run(
+      deleteOwnSession.run(
         requester.id,
         sha256Hex(sessionId),
       );
     },
     me(requester: Requester): MeDto {
-      const person = db
-        .prepare<[string], Person>("SELECT * FROM identities WHERE user_id=? AND issuer LIKE 'portal:%'")
-        .get(requester.id);
+      const person = portalIdentities.get(requester.id);
       if (!person) throw new ApiFailure('AUTH_REQUIRED');
-      const accounts = db
-        .prepare<[string], Person>(`SELECT DISTINCT i.* FROM identities i
-        JOIN delegated_grants g ON g.identity_id=i.id WHERE i.user_id=? AND g.purpose IN ('portal','repository')`)
-        .all(requester.id);
+      const accounts = linkedIdentities.all(requester.id);
       return {
         user: { id: requester.id, displayName: person.display_name, avatarUrl: person.avatar_url },
         accounts: accounts.map((item) => ({
@@ -547,16 +570,8 @@ export function createIdentity({
       };
     },
     copilotAccounts(requester: Requester): CopilotAccountsDto {
-      const rows = db
-        .prepare<[string], Grant & { display_name: string }>(`SELECT g.*, i.display_name FROM delegated_grants g
-        JOIN identities i ON i.id=g.identity_id WHERE g.user_id=? AND g.purpose='copilot' AND g.superseded_by IS NULL
-        ORDER BY i.display_name,g.id`)
-        .all(requester.id);
-      const selected = db
-        .prepare<[string], { account_id: string }>(
-          'SELECT account_id FROM copilot_defaults WHERE user_id=?',
-        )
-        .get(requester.id);
+      const rows = copilotGrants.all(requester.id);
+      const selected = defaultAccount.get(requester.id);
       return {
         items: rows.map((g) => ({
           id: g.id,
@@ -570,7 +585,7 @@ export function createIdentity({
     },
     setDefaultCopilotAccount(requester: Requester, accountId: string | null): void {
       if (accountId === null) {
-        db.prepare('DELETE FROM copilot_defaults WHERE user_id=?').run(requester.id);
+        clearDefaultAccount.run(requester.id);
         return;
       }
       const grant = getGrant(accountId, requester.id);
@@ -578,16 +593,12 @@ export function createIdentity({
       if (!bound(grant) || grant.revoked_at !== null) {
         throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
       }
-      db.prepare(
-        'INSERT INTO copilot_defaults (user_id,account_id) VALUES (?,?) ON CONFLICT(user_id) DO UPDATE SET account_id=excluded.account_id',
-      ).run(requester.id, accountId);
+      setDefaultAccount.run(requester.id, accountId);
     },
   };
 
   async function resolveOwnerAlias(requester: Requester): Promise<OwnerAliasResolution> {
-    const person = db
-      .prepare<[string], Person>("SELECT * FROM identities WHERE user_id=? AND issuer LIKE 'portal:%'")
-      .get(requester.id);
+    const person = portalIdentities.get(requester.id);
     if (!person) throw new ApiFailure('AUTH_REQUIRED');
     const fallbackAlias = () =>
       sanitizeOwnerAlias(person.display_name) ?? fallbackOwnerAliasFromHash(sha256Hex(person.subject));
@@ -597,11 +608,7 @@ export function createIdentity({
         ? { ownerAlias: stored, source: 'stored' }
         : { ownerAlias: fallbackAlias(), source: 'fallback' };
     }
-    const grants = db
-      .prepare<[string, string], Grant>(
-        "SELECT * FROM delegated_grants WHERE user_id=? AND identity_id=? AND purpose='portal' AND revoked_at IS NULL AND superseded_by IS NULL",
-      )
-      .all(requester.id, person.id);
+    const grants = portalGrant.all(requester.id, person.id);
     const active = grants
       .map((grant) => ({ grant, registration: bound(grant) }))
       .find((entry): entry is { grant: Grant; registration: Registration } => entry.registration !== undefined);
@@ -609,7 +616,7 @@ export function createIdentity({
     const tokens = await readTokens(active.grant.id, requester);
     const { login } = await fetchProfileLogin(active.registration, tokens.accessToken);
     if (login !== null) {
-      db.prepare('UPDATE identities SET login=? WHERE id=?').run(login, person.id);
+      setLogin.run(login, person.id);
       const backfilled = sanitizeOwnerAlias(login);
       return backfilled
         ? { ownerAlias: backfilled, source: 'backfilled' }
@@ -626,11 +633,7 @@ export function createIdentity({
     copilotLaunchAccount(requester: Requester, explicitId?: string) {
       const id =
         explicitId ??
-        db
-          .prepare<[string], { account_id: string }>(
-            'SELECT account_id FROM copilot_defaults WHERE user_id=?',
-          )
-          .get(requester.id)?.account_id;
+        defaultAccount.get(requester.id)?.account_id;
       if (!id) return undefined;
       const grant = getGrant(id, requester.id);
       if (
@@ -642,11 +645,7 @@ export function createIdentity({
       ) {
         return undefined;
       }
-      const person = db
-        .prepare<[string, string], { id: string }>(
-          "SELECT id FROM identities WHERE id=? AND user_id=? AND provider='github' AND issuer='github.com'",
-        )
-        .get(grant.identity_id, requester.id);
+      const person = publicGitHubIdentity.get(grant.identity_id, requester.id);
       return person && { id, identityId: person.id };
     },
     async readCopilotToken(accountId: string, requester: Requester) {

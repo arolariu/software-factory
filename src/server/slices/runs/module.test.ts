@@ -12,8 +12,7 @@ import {
 import { ApiFailure } from '../../core/http/problems.js';
 import { createFactoryInstanceStore } from '../settings/instance.js';
 import type { TeamRunSettings } from '../settings/types.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openMigratedTestDb, openTestDbAtVersion } from '../../core/persistence/test-db.test-helper.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { RECONCILE_DELAY_MS } from './constants.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
@@ -26,7 +25,7 @@ import {
 } from '../artifacts/module.js';
 import type { RunConnection } from './capabilities.js';
 import { POLL_MS } from './engine/engine.js';
-import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from './fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from './fake-ports.test-helper.js';
 import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions/supervisor.js';
 import type { GitWorkspacePort } from './runtimes/factory-managed/workspace/workspace.js';
@@ -963,8 +962,8 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   vi.restoreAllMocks();
 });
 
-function syncFixture(extra?: { activityBus?: import('./activity/bus.js').ActivityEventBus; version?: number }) {
-  const db = extra?.version ? openTestDbAtVersion(extra.version) : openMigratedTestDb();
+function syncFixture(extra?: { activityBus?: import('./activity/bus.js').ActivityEventBus }) {
+  const db = openMigratedTestDb();
   databases.push(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
@@ -1460,28 +1459,6 @@ it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced
 
   // Without metadataSync wired, enqueueStartupBackfill returns 0 safely.
   expect(fixture().runs.enqueueStartupBackfill()).toBe(0);
-});
-
-it('republishes a synced run after migration 56 deletes its retired effects', () => {
-  const { db, start, store, enqueued } = syncFixture({ version: 55 });
-  const synced = (issue: number, kind: string) => {
-    const { id } = seedRun(db, store, { parentIssueNumber: issue, workItemKey: String(issue) });
-    store.markSnapshotSynced(id, 'a'.repeat(40));
-    db.prepare(`INSERT INTO run_effects (id,run_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
-      VALUES (?,?,?,'subject','confirmed','ref',1,1,1,1)`).run(`${kind}:${id}`, id, kind);
-    return id;
-  };
-  const retired = synced(42, 'create_issue');
-  synced(43, 'post_comment');
-  const { snapshotVersion } = store.run(retired)!;
-  migrate(db);
-
-  const runs = start();
-  expect(runs.enqueueStartupBackfill()).toBe(1);
-  expect(enqueued).toMatchObject([{ runId: retired, snapshotVersion: snapshotVersion + 1, urgent: false }]);
-  const { bytes } = runs.serializeRunForBranch(retired)!;
-  expect(parseRunBranchSnapshot(bytes.toString('utf8'), { provider: 'github', repositoryId: '7', runId: retired }))
-    .toMatchObject({ snapshotVersion: snapshotVersion + 1, effects: [] });
 });
 
 it('integrates directly with MetadataSyncService to refresh work-items/<key>.json runs[] only for existing work_item_metadata rows', async () => {

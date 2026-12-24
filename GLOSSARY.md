@@ -13,10 +13,11 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Operator** | The person administering the host, issuing a setup code or restoring a backup. Not a second portal role. |
 | **Team** | The people who collaborate in the repository, not a collection of agents or users of one factory. |
 | **Portal** | The Svelte application the owner uses in a browser or desktop window. |
-| **Desktop app** | Software Factory installed as an app on Windows, macOS or Linux. It runs the server on the owner's computer and shows the **portal** in its own window ([ADR 0038](docs/adr/0038-the-server-drives-the-desktop-app.md)). |
+| **Desktop app** | Software Factory installed as an app on Windows, macOS or Linux. It runs the server on the owner's computer and shows the **portal** in its own window ([ADR 0039](docs/adr/0039-the-server-drives-the-desktop-app.md)). |
 | **Start screen** | What the **desktop app**'s window shows while the server starts. If the app can't start, it says why and lets the owner try again, look in the logs or quit. Not part of the **portal**. |
 | **Device identity** | An instance ID and device label that distinguish installations owned by the same person. |
 | **Portal session** | An authenticated browser session. Not a Copilot session or a GitHub grant. |
+| **Access level** | Who may call a route of the server: anyone (`public`), a browser that has opened the portal (`session`) or the signed-in **owner** (`owner`). |
 | **Linked authorization** | Authorizing another repository or Copilot principal without changing the portal owner. |
 | **Grant** | Delegated access for a purpose. The same GitHub App supports separate sign-in, repository and Copilot grants. |
 | **Owner grant** | **Proposed:** one grant serving the first three purposes ([ADR 0022](docs/adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)). |
@@ -130,13 +131,15 @@ permissions, limits and model selection.
 | Term | Meaning |
 |---|---|
 | **Vertical slice** | One business capability organized end-to-end across shared contracts, server store/domain/routes and portal UI, rather than split across horizontal technical layers ([ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)). |
-| **Owner module** | The slice store responsible for writing a table. Other slices use its narrow module operations. |
-| **Migration** | A forward-only SQL step registered by contiguous version in [migrations.ts](src/server/core/persistence/migrations.ts). |
+| **Fence** (of a slice) | Its `fence.json`. It names the files that other slices may use, the slices it uses itself and the tables it owns. The [architecture checks](src/server/core/architecture-rules.test.ts) enforce it ([ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)). |
+| **Owner module** | The slice responsible for a table, as listed in its fence. Other slices use its narrow module operations. |
+| **Schema file** | The definition of one slice's tables, indexes, triggers and views. New databases are created from these files ([database guide](docs/architecture/database.md)). |
+| **Migration** | A forward-only SQL step that upgrades an existing database, registered by contiguous version in [migrations.ts](src/server/core/persistence/migrations.ts). |
 | **Backup pair** | Consistent copies of the application and credential databases. Escrow the vault key separately. |
 | **Pin** | An exact dependency version, revision or digest. |
 | **Telemetry sink** | The shared destination for sanitized OpenTelemetry records from the browser and server. |
 | **Trust boundary** | A point where data moves between differently trusted components. See the [threat model](docs/architecture/threat-model.md). |
-| **Fence**, **neutralizer** | Mark untrusted input as data for an agent; limit the effects of text written back to a platform. |
+| **Fence** (around input), **neutralizer** | Mark untrusted input as data for an agent; limit the effects of text written back to a platform. |
 | **ADR** | A numbered [architecture decision record](docs/adr/README.md). Only the owner accepts one. |
 | **Spec**, **implementation plan** | A design and its work breakdown. Neither is a statement that a feature shipped. |
 | **Proof** | An explicit exercise of a capability, possibly against live services. It is not an ordinary offline test. |

@@ -2,7 +2,7 @@ import SQLite from 'better-sqlite3';
 import { expect, it, onTestFinished } from 'vitest';
 import { migrate } from '../../core/persistence/migrations.js';
 import { sha256Hex } from '../../core/security/digest.js';
-import { seedRun, planOf, verdictOf } from './fake-ports.js';
+import { seedRun, planOf, verdictOf } from './fake-ports.test-helper.js';
 import { buildLocalCheckpoint, encodeCheckpoint, historyEntry, restoreLocalHistory } from './local-checkpoint.js';
 import { verifyLocalRecovery } from './local-recovery.js';
 import { planV2Example } from './instructions/plan-v2.js';
@@ -290,7 +290,7 @@ it('revalidates imported work, budgets and every plan and review against committ
   const { archive, host, files, reviewPath, headSha } = reviewFixture();
   const { snapshot } = archive;
   expect(await verifyLocalRecovery(host, archive)).toMatchObject({ planRevision: 1, pendingEffects: 0 });
-  const altered = [
+  const altered: (typeof snapshot)[] = [
     { ...snapshot, pieces: [] },
     { ...snapshot, pieces: snapshot.pieces.toReversed() },
     { ...snapshot, pieces: snapshot.pieces.map((p) => ({ ...p, dependsOn: [] })) },
@@ -322,8 +322,10 @@ it('requires proof of each interrupted external effect, never a generic claim of
   const { archive, host, runId, documentSha } = reviewFixture();
   const { snapshot } = archive;
   const pull = archive.pull!;
-  const effect = { id: 'write', kind: 'merge_pull', state: 'in_flight', subject: `merge:1:${documentSha}:${snapshot.baseSha}:1`,
-    pieceId: null, providerRef: null, problemCode: null, attempts: 1, reservedAt: snapshot.createdAt, updatedAt: snapshot.updatedAt };
+  const effect: (typeof snapshot.effects)[number] = {
+    id: 'write', kind: 'merge_pull', state: 'in_flight', subject: `merge:1:${documentSha}:${snapshot.baseSha}:1`,
+    pieceId: null, providerRef: null, problemCode: null, attempts: 1, reservedAt: snapshot.createdAt, updatedAt: snapshot.updatedAt,
+  };
   snapshot.effects = [effect];
   await expect(verifyLocalRecovery(host, archive)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
   pull.reviewedHead = documentSha;

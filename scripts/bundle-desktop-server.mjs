@@ -14,8 +14,8 @@ const RULE = '='.repeat(80);
 
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
-/** Bundles the desktop server, copies its migrations beside it, and returns the packages it still loads. */
-export async function bundleDesktopServer({ input, outDir, migrations }) {
+/** Bundles the desktop server, copies the folders with its SQL beside it, and returns the packages it still loads. */
+export async function bundleDesktopServer({ input, outDir, sql }) {
   await using build = await rolldown({
     input,
     platform: 'node',
@@ -36,7 +36,7 @@ export async function bundleDesktopServer({ input, outDir, migrations }) {
     },
   });
   const { output } = await build.write({ dir: outDir, format: 'esm', minify: false });
-  cpSync(migrations, join(outDir, 'migrations'), { recursive: true });
+  for (const folder of sql) cpSync(folder, join(outDir, basename(folder)), { recursive: true });
 
   const { dependencies } = readJson(findPackageJSON(pathToFileURL(input)));
   const imports = output.flatMap((chunk) => [...chunk.imports, ...chunk.dynamicImports]);
@@ -117,9 +117,9 @@ if (import.meta.main) {
   const server = resolve(import.meta.dirname, '../dist/server');
   const nodeModules = join(stage, 'node_modules');
   const names = await bundleDesktopServer({
-    input: join(server, 'slices/settings/desktop-sidecar.js'),
-    outDir: join(stage, 'dist/server/slices/settings'),
-    migrations: join(server, 'core/persistence/migrations'),
+    input: join(server, 'core/composition/desktop-sidecar.js'),
+    outDir: join(stage, 'dist/server/core/composition'),
+    sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });
   // The code of what goes may be in the server's bundle or the portal's, so its license stays.
   mkdirSync(join(stage, 'licenses'), { recursive: true });

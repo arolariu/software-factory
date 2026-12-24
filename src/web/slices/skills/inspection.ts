@@ -1,4 +1,5 @@
-import { countHidden, textInvalid } from '../../../shared/slices/agents/format.js';
+import { countHiddenCharacters } from '../../../shared/core/hidden-characters.js';
+import { textInvalid } from '../../../shared/slices/agents/format.js';
 import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
 import { readFrontmatter } from './frontmatter.js';
 import {
@@ -111,7 +112,7 @@ export async function inspectBundle(
     if ('text' in file) {
       if (textInvalid(file.text)) encoding.push(path);
       const text = path === 'SKILL.md' ? file.text.replace(/^\uFEFF/, '') : file.text;
-      if (countHidden(text) || countHidden(path)) hidden.push(path);
+      if (countHiddenCharacters(text) || countHiddenCharacters(path)) hidden.push(path);
     } else {
       try {
         if (file === main || btoa(atob(file.base64)) !== file.base64) encoding.push(path);

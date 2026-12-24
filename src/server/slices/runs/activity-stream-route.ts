@@ -66,9 +66,8 @@ export function registerRunActivityStreamRoute(
   registrar.route(
     'GET',
     RUN_ACTIVITY_STREAM_ROUTE_PATH,
-    { params: ByIdParams, querystring: options.querySchema },
-    async (request, reply) => {
-      const { requester: principal, sessionId: streamSessionId } = await guards.requireRead(request);
+    { access: 'owner', params: ByIdParams, querystring: options.querySchema },
+    async (request, reply, { requester: principal, sessionId: streamSessionId }) => {
       const openActivityStream = options.resolveActivityStream();
       if (!openActivityStream) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
 

@@ -92,7 +92,7 @@ current behavior of supported runtimes and output-policy refusals.
 ## Upgrade and storage
 
 Follow the [migration rules](../../architecture/data-model.md#migrations).
-[Migration 54](../../../src/server/core/persistence/migrations/20261221093000-core-two-runtimes.sql)
+Migration 54, since folded into the [schema](../../../src/server/core/persistence/schema/runs.sql),
 follows the registered v53 prefix on upgrades and new installations. Never
 remove or renumber an earlier step.
 

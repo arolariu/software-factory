@@ -6,7 +6,6 @@ import type {
   OperationAcceptedDto,
   OperationDto,
 } from '../../../shared/slices/repositories/schemas.js';
-import type { MetadataStore } from '../artifacts/module.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createAccessChecks, recentCheck } from './access-checks.js';
 import { createRepositoryProvider } from './adapters.js';
@@ -40,6 +39,7 @@ import {
 } from './sync.js';
 import type {
   ArtifactBranchSyncHooks,
+  FactoryWorkItems,
   IssueChanges,
   IssueEdit,
   IssueUpdatesPort,
@@ -102,9 +102,7 @@ interface RepositoriesModuleOptions {
   readonly provider?: RepositoryServiceOptions['provider'] | undefined;
   readonly localProvider?: ((id: string, requester: Requester) => RepositoryProvider) | undefined;
   readonly artifactBranchHooks?: ArtifactBranchSyncHooks | undefined;
-  readonly metadata?:
-    | Pick<MetadataStore, 'listWorkItemKeysCreatedInFactory' | 'getWorkItem'>
-    | undefined;
+  readonly metadata?: FactoryWorkItems | undefined;
   readonly issueUpdates?: IssueUpdatesPort | undefined;
   readonly authorizeRemove?:
     | ((requester: Requester, connectionId: string) => MaybePromise<void>)

@@ -27,7 +27,7 @@ import {
   type LocalSdkSessionConfig,
   type LocalTurnLaunch,
 } from './supervisor.js';
-import { planOf } from '../../../fake-ports.js';
+import { planOf } from '../../../fake-ports.test-helper.js';
 
 const databases: SQLite.Database[] = [];
 const tempDirs: string[] = [];
@@ -172,7 +172,7 @@ interface FakeSessionHandle {
 let fakeSessionCounter = 0;
 
 function createFakeClientFactory(options: {
-  metrics?: unknown | (() => Promise<unknown>);
+  metrics?: unknown;
   autoComplete?: boolean;
   onCreated?: (handle: FakeSessionHandle) => void;
 } = {}) {

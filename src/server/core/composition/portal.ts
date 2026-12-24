@@ -50,7 +50,7 @@ import type {
   PortalOptions,
   PortalSlicePorts,
 } from './types.js';
-import { createPortalWorkerContext, createPortalWorkers, resolvePortalOwnerRequester, type PortalWorkers } from './workers.js';
+import { createPortalWorkerContext, createPortalOwnerResolver, createPortalWorkers, type PortalWorkers } from './workers.js';
 
 export {
   createArtifactVisualUploader,
@@ -495,7 +495,7 @@ export function createConfiguredPortal(
   return {
     portal,
     desktop: createDesktopFeed({
-      owner: () => resolvePortalOwnerRequester(db),
+      owner: createPortalOwnerResolver(db),
       signedIn: identity.hasSession,
       repositories: (owner) => listRepositories(owner).items.map((item) => ({ id: item.id, name: repositoryLabel(item) })),
       access: repositoryAccess,

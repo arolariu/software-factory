@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import samples from '../../shared/core/desktop.samples.json';
+import samples from '../../shared/core/desktop.samples.test.json';
 import { createDesktop, readDesktopEvent } from './desktop.js';
 import { fakeDesktop } from './desktop.test-helper.js';
 import { logUiEvent } from './telemetry/logger.js';

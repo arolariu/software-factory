@@ -1,5 +1,5 @@
 import { SpanStatusCode, trace } from '@opentelemetry/api';
-import { mount, unmount } from 'svelte';
+import { mount, unmount, type Component } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
@@ -745,8 +745,8 @@ describe('navigation and SSE console instrumentation', () => {
 
     const nav = createNavigation();
     try {
-      nav.go('/runs/run-abc-123?tab=console');
-      nav.go('/issues/brainstorming/board-99?state=open', { replace: true });
+      await nav.go('/runs/run-abc-123?tab=console');
+      await nav.go('/issues/brainstorming/board-99?state=open', { replace: true });
       const popped = new Promise<void>((resolve) =>
         addEventListener('popstate', () => resolve(), { once: true }),
       );
@@ -1765,14 +1765,13 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
   const mounted: { app: ReturnType<typeof mount>; target: HTMLDivElement }[] = [];
 
   function mountComponent<P extends Record<string, unknown>>(
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
-    Component: any,
+    component: Component<P>,
     props: P,
     ctx?: Map<unknown, unknown>,
   ) {
     const target = document.createElement('div');
     document.body.append(target);
-    const app = mount(Component, { target, props, ...(ctx ? { context: ctx } : {}) });
+    const app = mount(component, { target, props, ...(ctx ? { context: ctx } : {}) });
     mounted.push({ app, target });
     return { app, target };
   }

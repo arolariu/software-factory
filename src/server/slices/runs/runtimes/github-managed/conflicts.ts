@@ -552,8 +552,8 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
   }
   if (mergeability === 'clean') {
     if (stage.manualRecheck && (stage.attempts === 0 || stage.expectedBaseSha !== null)) {
-      const validation = await validateClean(ctx, pull);
-      return void validation;
+      await validateClean(ctx, pull);
+      return;
     }
     if (stage.attempts === 0) return enterClean(ctx, pull);
     if (!supportedTarget(ctx, pull)) {
@@ -565,8 +565,8 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
         return fail(ctx, pull, codes.base, `The default branch ${run.defaultBranch} could not be read.`);
       }
       store.updateConflictStage(run.id, { expectedBaseSha: baseSha });
-      const validation = await validateResolved(ctx, pull, undefined);
-      return void validation;
+      await validateResolved(ctx, pull, undefined);
+      return;
     }
     if (stage.expectedBaseSha !== null) {
       return requestResolution(ctx, pull, stage.expectedBaseSha);

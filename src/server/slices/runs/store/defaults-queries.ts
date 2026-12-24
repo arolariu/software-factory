@@ -17,11 +17,12 @@ import {
   type TakeoverIntentRow,
 } from './row-mappers.js';
 
-/** Immediately reschedules `needs_attention` runs held on `VISUAL_EVIDENCE_INVALID` when the visual-evidence gate is disabled. */
-export function rescheduleVisualEvidenceHeldRuns(db: SQLite.Database, at: number): void {
-  db.prepare(
+/** Returns a callback for when the visual-evidence gate is disabled: runs held on `VISUAL_EVIDENCE_INVALID` are due at once. */
+export function createHeldRunsRescheduler(db: SQLite.Database): (at: number) => void {
+  const reschedule = db.prepare<[number]>(
     "UPDATE runs SET next_poll_at=? WHERE state='needs_attention' AND attention_code='VISUAL_EVIDENCE_INVALID'",
-  ).run(at);
+  );
+  return (at) => { reschedule.run(at); };
 }
 
 /** Builds request-receipt, user run-defaults, and repository-scoped active-run queries. */

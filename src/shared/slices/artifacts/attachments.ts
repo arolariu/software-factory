@@ -1,10 +1,9 @@
 import Type, { type Static } from 'typebox';
-import { LOCAL_IMAGE_URL_PATTERN } from '../../core/constants.js';
+import { ATTACHMENT_MAX_COUNT, LOCAL_IMAGE_URL_PATTERN } from '../../core/constants.js';
 import { id, strictObject } from '../../core/schemas.js';
 import {
   ATTACHMENT_DIRECTORY,
   ATTACHMENT_MAX_BYTES,
-  ATTACHMENT_MAX_COUNT,
   ATTACHMENT_MAX_DISPLAY_NAME,
   ATTACHMENT_MIME_TYPES,
 } from './constants.js';
@@ -13,7 +12,6 @@ import { assertArtifactPath } from './manifest.js';
 export {
   ATTACHMENT_DIRECTORY,
   ATTACHMENT_MAX_BYTES,
-  ATTACHMENT_MAX_COUNT,
   ATTACHMENT_MAX_DISPLAY_NAME,
 };
 

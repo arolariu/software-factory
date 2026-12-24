@@ -9,11 +9,10 @@ import {
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
-import type { LocalGitConnector } from '../repo-connectors/module.js';
 import { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
 import { projectRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
 import type { RunStore } from './store/store.js';
-import type { RunRecord } from './types.js';
+import type { LocalGitPort, RunRecord } from './types.js';
 
 function invalid(): never {
   throw new ApiFailure('LOCAL_GIT_DRIFT');
@@ -138,7 +137,7 @@ export function buildLocalCheckpoint(input: LocalCheckpointInput) {
 }
 
 export function createLocalCheckpointSync(
-  connector: LocalGitConnector | undefined, store: RunStore,
+  connector: LocalGitPort | undefined, store: RunStore,
   snapshotInput: (runId: string) => SerializeRunSnapshotInput | null,
   verifyHosted?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down' | 'unverified'>,
 ) {

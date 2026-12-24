@@ -5,12 +5,12 @@ import { createRuns } from '../../runs/module.js';
 import { marker } from '../../runs/instructions/shared-instructions.js';
 import { createRunStore } from '../../runs/store/store.js';
 import type { LocalTurnLaunch } from '../../runs/runtimes/factory-managed/sessions/types.js';
-import { connectedFixture, localFixture } from './fixtures.js';
+import { connectedFixture, localFixture } from './fixtures.test-helper.js';
 import { createLocalGitConnector } from './connector.js';
 import { createLocalSelections } from './selection.js';
 import { createRunEffects } from '../../runs/store/run-effects.js';
 import { jsonEntry } from './tracker.js';
-import { planOf } from '../../runs/fake-ports.js';
+import { planOf } from '../../runs/fake-ports.test-helper.js';
 
 // Each test starts many Git processes, which is slow on Windows.
 vi.setConfig({ testTimeout: 300_000 });

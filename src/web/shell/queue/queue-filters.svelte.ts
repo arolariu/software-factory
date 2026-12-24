@@ -2,7 +2,7 @@ import { onDestroy } from 'svelte';
 import { useShell } from '../context.js';
 
 /** A fresh snapshot invalidates even an edit followed by a return to the same filters. */
-export function createFilterReset<T>(view: () => string, read: () => T, apply: (value: T) => void, empty: T) {
+export function createFilterReset<T>(view: () => string, read: () => T, apply: (value: T) => void, empty: NoInfer<T>) {
   const shell = useShell();
   const snapshot = $derived({ filters: read(), view: view(), scope: shell.scope, owner: shell.drafts, access: shell.accessVersion });
   let retired = false;

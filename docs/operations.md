@@ -486,8 +486,7 @@ Listing a server's tools does not authorize any session to invoke them.
 - For a plugin-owned server, edit the definition in **Plugins**, not **MCP servers**.
   Both views let you inspect a proposed HTTPS listing against the accepted
   definitions. **Changes only** filters the view, not what you accept.
-  Historical listings are read-only. Use **List tools** on a public HTTPS
-  server to obtain a new proposal; the upgrade never contacts the server.
+  Use **List tools** on a public HTTPS server to obtain a new proposal.
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,
   metadata, paths, encoding and local links without executing anything. The
@@ -517,13 +516,12 @@ Listing a server's tools does not authorize any session to invoke them.
    key is not in that folder. Startup then upgrades old data without asking.
    This is safe to repeat.
 
-| Old data | After the upgrade to schema v56 |
+| Old data | After the upgrade to schema v57 |
 |---|---|
 | Plans and review verdicts in the first format | Rewritten in the current one. Approvals, feedback, commits and dates stay the same. Values that were never recorded are neutral, and missing check results stay empty. |
 | Runs held only because their plan was in the first format | GitHub-managed runs resume. No other run changes state. |
-| Unfinished brainstorm rounds without a checkpoint | [Recovery](#recover-a-paused-brainstorm) offers their saved proposals. A round that has a draft or was replaced by later guidance stays as it is. |
-| Sign-in claims from file-configured identity | Become portal identities for the same user. |
-| Single-session tasks, old console events and multi-PR writes | Deleted. The backup still has them. Console events were already copied to **Activity**. |
+| Tool listings from the removed runner | Deleted, together with the older listings they replaced. If they were the accepted ones, use **List tools** and accept them again. |
+| Unused space in the database file | Returned to the disk. The first start can take a few seconds longer. It needs free disk space of about twice the file's size, and about as much memory as the file is large. A file with more than 256 MB of data is left as it is. |
 | Artifact branches with an older manifest or run schema | Upgraded by one metadata commit once the factory next checks the idle branch, usually within a few minutes. |
 
 A plan in the current format that lacks fields, usually because it was
@@ -536,21 +534,13 @@ has upgraded the branch, and stops writing to it. Upgrade that installation,
 then choose **Recheck** in **Settings → Connections**. Do not acknowledge the
 drift from the older version: its next write could put the old format back.
 
-**`UPGRADE_BLOCKED`** means that the blocked step changed nothing. Do not force
-a version change. There are two causes:
+**`UPGRADE_TOO_OLD`** means that the database is older than v56. Nothing was changed.
+Start a build of commit `a87f8565f`, the last one with v56, once. Stop it, then start this version. If there
+is nothing to keep, move the data directory away and set up the factory again.
 
-- **A pending write has an unknown outcome.** It may have changed GitHub, and
-  the new version cannot check it. For v56 this is a write from an unfinished
-  multi-PR run on this installation. Reconcile it, or stop the run, in the
-  previous version and retry. Finished runs and runs from other installations
-  do not block.
-- **Run or job history is unsupported** (upgrades from below v54). This includes
-  an inactive session whose runtime differs from its parent run. Stopping runs
-  or deleting jobs does not remove that history. Keep using the previous version.
-
-If the previous version no longer starts after `UPGRADE_BLOCKED`, the upgrade
-had already completed earlier steps. Roll back as below, then reconcile the
-write there or keep using that version.
+**`UPGRADE_BLOCKED`** means that some stored data breaks a rule of the new version. The
+upgrade changed nothing, and the message names the table if it is known. Keep using the
+previous version and report the table. Do not force a version change.
 
 **To roll back to the previous version:**
 

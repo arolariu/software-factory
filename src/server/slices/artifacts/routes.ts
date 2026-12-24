@@ -45,7 +45,7 @@ interface ArtifactRoutesOptions {
   /** Artifact-branch lifecycle port, or `undefined` when the portal is unconfigured (`503 TEMPORARILY_UNAVAILABLE`). */
   readonly artifacts?: ArtifactRoutesPort | undefined;
   /** Unified session and Origin/CSRF request guards bound to the portal origin. */
-  readonly guards: Pick<HttpSessionGuards, 'requireRead' | 'requireWrite'>;
+  readonly guards: HttpSessionGuards;
 }
 
 /**
@@ -55,8 +55,7 @@ interface ArtifactRoutesOptions {
  */
 export function registerArtifactRoutes(app: FastifyInstance, options: ArtifactRoutesOptions): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
-  const { guards } = options;
+  const registrar = createRouteRegistrar(app, options.guards);
 
   function requireArtifacts(): ArtifactRoutesPort {
     if (!options.artifacts) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
@@ -66,9 +65,8 @@ export function registerArtifactRoutes(app: FastifyInstance, options: ArtifactRo
   registrar.route(
     'GET',
     '/api/connections/:id/artifacts/branch',
-    { params: ByIdParams },
-    async (request, reply) => {
-      const { requester } = await guards.requireRead(request);
+    { access: 'owner', params: ByIdParams },
+    async (request, reply, { requester }) => {
       const port = requireArtifacts();
       if (!port.getBranch) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return registrar.sendJson(
@@ -83,9 +81,8 @@ export function registerArtifactRoutes(app: FastifyInstance, options: ArtifactRo
   registrar.route(
     'GET',
     '/api/connections/:id/artifacts/branch/drift',
-    { params: ByIdParams, querystring: ArtifactBranchDriftQuery },
-    async (request, reply) => {
-      const { requester } = await guards.requireRead(request);
+    { access: 'owner', params: ByIdParams, querystring: ArtifactBranchDriftQuery },
+    async (request, reply, { requester }) => {
       const port = requireArtifacts();
       if (!port.getDrift) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const query: { offset?: number; limit?: number } = {};
@@ -101,9 +98,8 @@ export function registerArtifactRoutes(app: FastifyInstance, options: ArtifactRo
   registrar.route(
     'POST',
     '/api/connections/:id/artifacts/branch/initialize',
-    { params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       const port = requireArtifacts();
       if (!port.initialize) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return registrar.sendJson(
@@ -118,9 +114,8 @@ export function registerArtifactRoutes(app: FastifyInstance, options: ArtifactRo
   registrar.route(
     'POST',
     '/api/connections/:id/artifacts/branch/recheck',
-    { params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       const port = requireArtifacts();
       if (!port.recheck) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return registrar.sendJson(
@@ -135,9 +130,8 @@ export function registerArtifactRoutes(app: FastifyInstance, options: ArtifactRo
   registrar.route(
     'POST',
     '/api/connections/:id/artifacts/branch/acknowledge-drift',
-    { params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       const port = requireArtifacts();
       if (!port.acknowledgeDrift) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return registrar.sendJson(

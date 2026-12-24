@@ -162,7 +162,7 @@ test('maps direct, legacy and invalid portal URLs without issuing invalid run re
   const details: string[] = [];
   page.on('request', (request) => {
     const { pathname } = new URL(request.url());
-    if (/^\/api\/runs\//.test(pathname)) details.push(pathname);
+    if (pathname.startsWith('/api/runs/')) details.push(pathname);
   });
   const cases: [string, string[]][] = [
     ['Overview', ['/', '/overview']], ['Runs', ['/runs']], ['Issues', ['/issues']],
@@ -1443,7 +1443,7 @@ test('hydrates a Factory-created work item and mirrored active run across device
           }),
         );
 
-        await auth.initializeArtifactBranch(principal, connection.id);
+        auth.initializeArtifactBranch(principal, connection.id);
         await auth.metadataSync.hydrateConnection(principal, connection.id, initialCommitSha);
 
         await server.listen({ host: '127.0.0.1', port });

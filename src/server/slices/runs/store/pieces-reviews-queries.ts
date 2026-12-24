@@ -92,12 +92,12 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     "SELECT piece_id,closed_prs FROM run_pieces WHERE run_id=? AND closed_prs<>'[]' ORDER BY ordinal",
   );
   const sessionRows = db.prepare<[string], SessionRow>(
-    'SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,rowid',
+    'SELECT * FROM run_sessions WHERE run_id=? ORDER BY created_at,seq',
   );
   const sessionRow = db.prepare<[string], SessionRow>('SELECT * FROM run_sessions WHERE id=?');
   const activeSessionRow = db.prepare<[string, SessionRole, string | null], SessionRow>(
     `SELECT * FROM run_sessions
-    WHERE run_id=? AND role=? AND piece_id IS ? AND active=1 ORDER BY created_at DESC,rowid DESC LIMIT 1`,
+    WHERE run_id=? AND role=? AND piece_id IS ? AND active=1 ORDER BY created_at DESC,seq DESC LIMIT 1`,
   );
   const insertSession = db.prepare<unknown[], SessionRow>(
     `INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,

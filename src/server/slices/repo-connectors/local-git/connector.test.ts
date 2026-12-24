@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createLocalGitConnector } from './connector.js';
 import { createLocalConnectionRecords } from '../../identity/module.js';
-import { connectedFixture, localFixture } from './fixtures.js';
+import { connectedFixture, localFixture } from './fixtures.test-helper.js';
 import { createLocalSelections } from './selection.js';
 import { jsonEntry } from './tracker.js';
 

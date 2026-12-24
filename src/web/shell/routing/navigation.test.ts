@@ -98,7 +98,7 @@ it('keeps router scroll offsets separate from edits retired on lost repository a
   navigation = createNavigation(confirm, () => drafts.queues);
   const scroll = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(420);
   try {
-    navigation.go('/queue');
+    await navigation.go('/queue');
     scroll.mockReturnValue(0);
     await back();
     expect(navigation.scrollTarget).toBe(420);
@@ -166,7 +166,7 @@ it('replays an ordinary link only after the guard accepts the still-current dest
 });
 
 it('pushes an entry, and remounts the page', async () => {
-  navigation.go('/one?state=open');
+  await navigation.go('/one?state=open');
   expect(where()).toBe('/one?state=open');
   expect(`${navigation.url.pathname}${navigation.url.search}`).toBe('/one?state=open');
   expect(navigation.visit).toBe(1);
@@ -175,8 +175,8 @@ it('pushes an entry, and remounts the page', async () => {
 });
 
 it('replaces the entry when asked', async () => {
-  navigation.go('/one');
-  navigation.go('/two', { replace: true });
+  await navigation.go('/one');
+  await navigation.go('/two', { replace: true });
   expect(navigation.url.pathname).toBe('/two');
   expect(navigation.visit).toBe(2);
   await back();
@@ -184,15 +184,15 @@ it('replaces the entry when asked', async () => {
 });
 
 it('replaces the entry when going to the address it is already at', async () => {
-  navigation.go('/one');
-  navigation.go('/one');
+  await navigation.go('/one');
+  await navigation.go('/one');
   expect(navigation.visit).toBe(2);
   await back();
   expect(where()).toBe('/start');
 });
 
-it('keeps the page mounted with remount: false', () => {
-  navigation.go('/one', { remount: false });
+it('keeps the page mounted with remount: false', async () => {
+  await navigation.go('/one', { remount: false });
   expect(navigation.url.pathname).toBe('/one');
   expect(navigation.visit).toBe(0);
 });
@@ -218,7 +218,7 @@ it('is not loading while it only records something on this entry', async () => {
 });
 
 it('keeps the current entry when a non-recoverable edit blocks leaving', async () => {
-  navigation.go('/editing');
+  await navigation.go('/editing');
   const release = navigation.guardLeave(() => true);
   try {
     await navigation.go('/other');
@@ -233,14 +233,14 @@ it('keeps the current entry when a non-recoverable edit blocks leaving', async (
     expect(where()).toBe('/other');
     release();
     confirm.mockResolvedValue(false);
-    navigation.go('/free');
+    await navigation.go('/free');
     expect(where()).toBe('/free');
   } finally { release(); }
 });
 
 it('restores history during async decisions and replays exactly one accepted Back', async () => {
-  navigation.go('/queue');
-  navigation.go('/editor');
+  await navigation.go('/queue');
+  await navigation.go('/editor');
   const onDiscard = vi.fn();
   navigation.guardLeave(() => 'unsaved job', onDiscard);
   for (const accepted of [false, true]) {
@@ -260,10 +260,10 @@ it('restores history during async decisions and replays exactly one accepted Bac
 });
 
 it.each(['Back', 'Forward'] as const)('restores the original history entry after cancelling %s without truncating either side', async (direction) => {
-  navigation.go('/queue', { state: { queue: 'first' } });
-  navigation.go('/editing', { state: { scope: 'repo' } });
-  navigation.go('/later');
-  navigation.go('/end');
+  await navigation.go('/queue', { state: { queue: 'first' } });
+  await navigation.go('/editing', { state: { scope: 'repo' } });
+  await navigation.go('/later');
+  await navigation.go('/end');
   await traverse(-2);
   const size = history.length;
   const release = navigation.guardLeave(() => true);
@@ -301,8 +301,8 @@ it('reverses a cancelled multi-entry traversal without the Navigation API, inclu
     navigation = createNavigation(confirm);
     history.pushState({ scope: 'ra' }, '', '/issues');
     navigation.sync();
-    navigation.go('/settings');
-    navigation.go('/settings#connections', { replace: true, state: { scope: 'rb' } });
+    await navigation.go('/settings');
+    await navigation.go('/settings#connections', { replace: true, state: { scope: 'rb' } });
     const release = navigation.guardLeave(() => true);
     await traverse(-2);
     await expect.poll(() => location.hash).toBe('#connections');
@@ -316,18 +316,18 @@ it('reverses a cancelled multi-entry traversal without the Navigation API, inclu
   }
 });
 
-it('writes the state it is given to the entry, and exposes it', () => {
-  navigation.go('/one', { state: { scope: 'rb' } });
+it('writes the state it is given to the entry, and exposes it', async () => {
+  await navigation.go('/one', { state: { scope: 'rb' } });
   expect(history.state).toEqual({ scope: 'rb' });
   expect(navigation.state).toEqual({ scope: 'rb' });
-  navigation.go('/one', { replace: true, remount: false, state: { scope: null } });
+  await navigation.go('/one', { replace: true, remount: false, state: { scope: null } });
   expect(history.state).toEqual({ scope: null });
   expect(navigation.state).toEqual({ scope: null });
 });
 
-it('writes a null state when given none', () => {
-  navigation.go('/one', { state: { scope: 'rb' } });
-  navigation.go('/one', { remount: false });
+it('writes a null state when given none', async () => {
+  await navigation.go('/one', { state: { scope: 'rb' } });
+  await navigation.go('/one', { remount: false });
   expect(history.state).toBeNull();
   expect(navigation.state).toBeNull();
 });
@@ -337,21 +337,21 @@ it("starts from the entry's state, and exposes the earlier entry's after Back", 
   history.replaceState({ scope: null }, '', '/start');
   navigation = createNavigation();
   expect(navigation.state).toEqual({ scope: null });
-  navigation.go('/one', { state: { scope: 'rb' } });
+  await navigation.go('/one', { state: { scope: 'rb' } });
   await back();
   expect(navigation.state).toEqual({ scope: null });
 });
 
 it('follows Back without remounting the page by itself', async () => {
-  navigation.go('/one');
-  navigation.go('/two');
+  await navigation.go('/one');
+  await navigation.go('/two');
   await back();
   expect(navigation.url.pathname).toBe('/one');
   expect(navigation.visit).toBe(2);
 });
 
 it('stops following Back once disposed', async () => {
-  navigation.go('/one');
+  await navigation.go('/one');
   navigation.dispose();
   await back();
   expect(where()).toBe('/start');
@@ -381,8 +381,8 @@ it('records ui.navigate metrics with normalized route templates when telemetry i
   const metricSpy = vi.spyOn(telemetry, 'recordMetric');
   try {
     await telemetry.ready;
-    navigation.go('/runs/run-42?tab=console');
-    navigation.go('/issues?state=open', { replace: true });
+    await navigation.go('/runs/run-42?tab=console');
+    await navigation.go('/issues?state=open', { replace: true });
     await back();
     expect(metricSpy).toHaveBeenCalledWith(expect.objectContaining({
       name: 'ui.navigation.count',
@@ -451,7 +451,7 @@ it('skips ui.navigate telemetry for same-route remount:false bookkeeping while r
     navigation.sync();
 
     // Same-route bookkeeping with remount: false -> must emit ZERO spans and ZERO metrics
-    navigation.go('/issues?state=closed', { replace: true, remount: false, state: { scope: 'r1' } });
+    await navigation.go('/issues?state=closed', { replace: true, remount: false, state: { scope: 'r1' } });
     expect(navigation.state).toEqual({ scope: 'r1' });
     expect(metricSpy).not.toHaveBeenCalled();
 
@@ -460,9 +460,9 @@ it('skips ui.navigate telemetry for same-route remount:false bookkeeping while r
     expect(ingested.filter((r) => r.signal === 'metric' && r.name === 'ui.navigation.count')).toHaveLength(0);
 
     // Route-changing go (even with remount: false) -> MUST record navigation
-    navigation.go('/runs/run-1', { replace: true, remount: false });
+    await navigation.go('/runs/run-1', { replace: true, remount: false });
     // Same-route remounting go (remount: true) -> MUST record navigation
-    navigation.go('/runs/run-2');
+    await navigation.go('/runs/run-2');
 
     await telemetry.flush();
     const navSpans = ingested.filter((r) => r.signal === 'trace' && r.name === 'ui.navigate');

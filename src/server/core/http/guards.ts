@@ -35,7 +35,7 @@ interface SessionGuardsDeps {
 }
 
 /** Verified portal session and resolved owner principal returned by {@link HttpSessionGuards.requireRead} and {@link HttpSessionGuards.requireWrite}. */
-interface AuthenticatedSession {
+export interface AuthenticatedSession {
   readonly requester: Requester;
   readonly sessionId: string;
 }

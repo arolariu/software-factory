@@ -1,6 +1,6 @@
 <script module lang="ts">
   import type { ControlRoomRunDto, RunDetailDto, RunsOverviewDto, RunStageDto } from '../../../shared/slices/runs/schemas.js';
-  import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
+  import type { AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
 
@@ -37,7 +37,7 @@
   } from './constants.js';
   import CreditsChart from './CreditsChart.svelte';
   import OnboardingChecklist from './OnboardingChecklist.svelte';
-  import TriageStepperBar from './TriageStepperBar.svelte';
+  import TriageStepperBar from '../runs/components/TriageStepperBar.svelte';
   import { createBufferedData } from '../runs/stable-snapshot.svelte.js';
   import { tooltip } from '../../shell/ui/tooltip.svelte.js';
   import { creditText } from '../../shell/ui/units.js';

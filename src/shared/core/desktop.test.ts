@@ -41,10 +41,10 @@ const SamplesFile = Type.Object({
   pipe: Samples, action: Samples, window: Samples, reply: Samples, page: Samples, answer: Samples,
 });
 
-const samples: unknown = JSON.parse(readFileSync(new URL('./desktop.samples.json', import.meta.url), 'utf8'));
+const samples: unknown = JSON.parse(readFileSync(new URL('./desktop.samples.test.json', import.meta.url), 'utf8'));
 if (!Value.Check(SamplesFile, samples)) {
   const [problem] = Value.Errors(SamplesFile, samples);
-  throw new Error(`desktop.samples.json${problem?.instancePath}: ${problem?.message}`);
+  throw new Error(`desktop.samples.test.json${problem?.instancePath}: ${problem?.message}`);
 }
 
 /** Sends a sample. TypeScript can't tell that its type and its data belong together. */
@@ -95,7 +95,7 @@ function sampledPaths(messages: readonly Static<typeof Message>[]): Set<string> 
     } else if (typeof value === 'object' && value !== null) {
       for (const [name, field] of Object.entries(value)) visit(field, `${path}.${name}`);
     } else {
-      paths.add(`${path}=${value}`);
+      paths.add(`${path}=${String(value as string | number | boolean | null)}`);
     }
   };
   for (const { type, data } of messages) visit(data, type);

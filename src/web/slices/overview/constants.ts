@@ -1,4 +1,4 @@
-import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
+import type { AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
 
 /** Default rolling window selected when opening the Overview page. */
 export const DEFAULT_OVERVIEW_RANGE: AnalyticsTimeRange = '7d';

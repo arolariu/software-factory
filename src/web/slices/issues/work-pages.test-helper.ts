@@ -1,6 +1,8 @@
 import { createSubscriber } from 'svelte/reactivity';
+import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 
-export const connections = [
+export const connections: ConnectionItemDto[] = [
   {
     id: 'c1',
     repoId: 'r1',
@@ -28,7 +30,7 @@ export const labelChoices = [
   'enhanced',
 ];
 
-export const sampleIssue = {
+export const sampleIssue: IssueRowDto = {
   key: '42',
   title: 'Add cursor pagination',
   url: 'https://github.com/contoso/catalog-api/issues/42',

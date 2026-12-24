@@ -2,7 +2,7 @@ import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunDesktopReads } from './desktop-reads.js';
-import { planOf } from './fake-ports.js';
+import { planOf } from './fake-ports.test-helper.js';
 import { createRunStore, type NewRun } from './store/store.js';
 import type { RunState } from './types.js';
 

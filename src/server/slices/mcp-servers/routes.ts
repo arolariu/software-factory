@@ -43,7 +43,7 @@ interface McpServerRoutesOptions {
   /** Guarded remote MCP tool-discovery handler from {@link createMcpServersModule}. */
   readonly listTools: (requester: Requester, serverId: string) => Promise<ToolListing>;
   /** Unified session and Origin/CSRF request guards. */
-  readonly guards: Pick<HttpSessionGuards, 'requireRead' | 'requireWrite'>;
+  readonly guards: HttpSessionGuards;
 }
 
 /**
@@ -52,20 +52,18 @@ interface McpServerRoutesOptions {
  */
 export function registerMcpServerRoutes(app: FastifyInstance, options: McpServerRoutesOptions): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
   const { servers, listTools, guards } = options;
+  const registrar = createRouteRegistrar(app, guards);
 
-  registrar.route('GET', '/api/settings/mcp-servers', { querystring: McpServerListQuery }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/settings/mcp-servers', { access: 'owner', querystring: McpServerListQuery }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, McpServerPage, servers.list(requester, toServerListOptions(request.query)));
   });
 
   registrar.route(
     'POST',
     '/api/settings/mcp-servers',
-    { body: CreateServer, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', body: CreateServer, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(reply, 201, McpServerSaved, servers.create(requester, request.body));
     },
   );
@@ -73,24 +71,21 @@ export function registerMcpServerRoutes(app: FastifyInstance, options: McpServer
   registrar.route(
     'POST',
     '/api/settings/mcp-servers/import',
-    { body: ImportServers, bodyLimit: MAX_MCP_IMPORT_BODY_BYTES },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', body: ImportServers, bodyLimit: MAX_MCP_IMPORT_BODY_BYTES },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(reply, 200, ImportResult, servers.importServers(requester, request.body));
     },
   );
 
-  registrar.route('GET', '/api/settings/mcp-servers/:id', { params: ByIdParams }, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', '/api/settings/mcp-servers/:id', { access: 'owner', params: ByIdParams }, async (request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, McpServerDetail, servers.detail(requester, request.params.id));
   });
 
   registrar.route(
     'POST',
     '/api/settings/mcp-servers/:id/versions',
-    { params: ByIdParams, body: AddServerVersion, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: AddServerVersion, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       const saved = servers.addVersion(requester, request.params.id, request.body);
       return registrar.sendJson(reply, saved.created ? 201 : 200, McpServerSaved, saved);
     },
@@ -99,9 +94,8 @@ export function registerMcpServerRoutes(app: FastifyInstance, options: McpServer
   registrar.route(
     'PUT',
     '/api/settings/mcp-servers/:id/secrets/:name',
-    { params: BySecretParams, body: SetSecret, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: BySecretParams, body: SetSecret, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       servers.setSecret(requester, request.params.id, request.params.name, request.body.value);
       return reply.code(204).send();
     },
@@ -110,9 +104,8 @@ export function registerMcpServerRoutes(app: FastifyInstance, options: McpServer
   registrar.route(
     'DELETE',
     '/api/settings/mcp-servers/:id/secrets/:name',
-    { params: BySecretParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: BySecretParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       servers.deleteSecret(requester, request.params.id, request.params.name);
       return reply.code(204).send();
     },
@@ -121,9 +114,8 @@ export function registerMcpServerRoutes(app: FastifyInstance, options: McpServer
   registrar.route(
     'POST',
     '/api/settings/mcp-servers/:id/secrets/:name/confirm',
-    { params: BySecretParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: BySecretParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       servers.confirmSecret(requester, request.params.id, request.params.name);
       return reply.code(204).send();
     },
@@ -132,9 +124,8 @@ export function registerMcpServerRoutes(app: FastifyInstance, options: McpServer
   registrar.route(
     'POST',
     '/api/settings/mcp-servers/:id/tool-listing',
-    { params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(reply, 200, ToolListing, await listTools(requester, request.params.id));
     },
   );
@@ -142,9 +133,8 @@ export function registerMcpServerRoutes(app: FastifyInstance, options: McpServer
   registrar.route(
     'POST',
     '/api/settings/mcp-servers/:id/tool-listings/:listingId/accept',
-    { params: ByListingParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByListingParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
@@ -158,9 +148,8 @@ export function registerMcpServerRoutes(app: FastifyInstance, options: McpServer
     registrar.route(
       'POST',
       `/api/settings/mcp-servers/:id/${action}`,
-      { params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
-      async (request, reply) => {
-        const { requester } = await guards.requireWrite(request);
+      { access: 'owner', params: ByIdParams, body: EmptySchema, bodyLimit: SMALL_JSON_BODY_LIMIT },
+      async (request, reply, { requester }) => {
         return registrar.sendJson(reply, 200, McpServerDetail, servers[action](requester, request.params.id));
       },
     );
@@ -169,9 +158,8 @@ export function registerMcpServerRoutes(app: FastifyInstance, options: McpServer
   registrar.route(
     'DELETE',
     '/api/settings/mcp-servers/:id',
-    { params: ByIdParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       servers.remove(requester, request.params.id);
       return reply.code(204).send();
     },

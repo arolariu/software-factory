@@ -1,6 +1,5 @@
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import type { LocalGitConnector } from '../repo-connectors/module.js';
 import { ABSENT_TASKS } from './engine/reconcile.js';
 import type { RunConnection } from './capabilities.js';
 import type { GitAuth } from './runtimes/factory-managed/git-exec.js';
@@ -8,7 +7,7 @@ import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import { createAgentTasks } from './github/agent-tasks.js';
 import { createGitHubPort } from './github/github-port.js';
 import { createGitHubRest } from '../../core/provider/github-rest.js';
-import { RunAccessLost, type LocalRunAccessPorts, type RunAccess, type RunPorts, type RunRecord } from './types.js';
+import { RunAccessLost, type LocalGitPort, type LocalRunAccessPorts, type RunAccess, type RunPorts, type RunRecord } from './types.js';
 
 // The requester's grants, as the identity module holds them. A run binds to the identity behind its connection, which the
 // repository context carries.
@@ -41,7 +40,7 @@ async function token(read: () => Promise<string>): Promise<string> {
 export function createRunAccess(deps: {
   identity: AccessIdentity;
   fetcher: typeof fetch;
-  localGit?: LocalGitConnector | undefined;
+  localGit?: LocalGitPort | undefined;
 }): RunAccessService {
   const { identity, fetcher } = deps;
 

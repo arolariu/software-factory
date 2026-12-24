@@ -57,6 +57,10 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
   const { db, vault, registry, fetcher, now } = options;
   const inFlight = new Map<string, Promise<LinkedFlowDto>>();
   const select = db.prepare<[string, string], FlowRow>('SELECT * FROM identity_linked_flows WHERE id=? AND user_id=?');
+  const clearReference = {
+    cleanup_ref: db.prepare('UPDATE identity_linked_flows SET cleanup_ref=NULL WHERE id=? AND cleanup_ref=?'),
+    credential_ref: db.prepare('UPDATE identity_linked_flows SET credential_ref=NULL WHERE id=? AND credential_ref=?'),
+  };
   const vaultBinding = (id: string) => `identity-linked-flow:${id}`;
 
   function read(requester: Requester, id: string): FlowRow {
@@ -72,8 +76,7 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
       const ref = row[field];
       if (!ref) continue;
       vault.delete(ref);
-      db.prepare(`UPDATE identity_linked_flows SET ${field}=NULL WHERE id=? AND ${field}=?`)
-        .run(row.id, ref);
+      clearReference[field].run(row.id, ref);
     }
   }
 
@@ -93,10 +96,36 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
     };
   }
 
+  const failFlow = db.prepare(`UPDATE identity_linked_flows
+    SET state='failed',reason_code=? WHERE id=? AND user_id=?
+    AND state='pending' AND credential_ref IS ?`);
+  const expiredFlows = db.prepare<[number], FlowRow>(`
+      SELECT * FROM identity_linked_flows WHERE state='pending' AND expires_at<=? LIMIT 32`);
+  const flowsToClean = db.prepare<[], FlowRow>(`SELECT * FROM identity_linked_flows
+    WHERE cleanup_ref IS NOT NULL OR (state<>'pending' AND credential_ref IS NOT NULL) LIMIT 32`);
+  const deleteFinishedFlows = db.prepare(`DELETE FROM identity_linked_flows WHERE state<>'pending'
+    AND credential_ref IS NULL AND cleanup_ref IS NULL AND expires_at<?`);
+  const checkpointFlow = db.prepare(
+    'UPDATE identity_linked_flows SET cleanup_ref=credential_ref,credential_ref=? WHERE id=?',
+  );
+  const claimPoll = db.prepare(`UPDATE identity_linked_flows SET next_poll=?
+    WHERE id=? AND state='pending' AND next_poll<=? AND credential_ref=?`);
+  const reschedulePoll = db.prepare(`UPDATE identity_linked_flows SET next_poll=?,interval_ms=?
+    WHERE id=? AND state='pending'`);
+  const authorizeFlow = db.prepare(`UPDATE identity_linked_flows
+    SET state='authorized',grant_id=? WHERE id=?`);
+  const countPending = db.prepare<[string], { total: number }>(
+    "SELECT count(*) AS total FROM identity_linked_flows WHERE user_id=? AND state='pending'",
+  );
+  const insertFlow = db.prepare(`INSERT INTO identity_linked_flows
+    (id,user_id,session_hash,profile_id,profile_generation,purpose,host_id,registration_binding,
+     intent_json,state,expires_at,next_poll,interval_ms,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?,0,?)`);
+  const startPolling = db.prepare(`UPDATE identity_linked_flows
+    SET credential_ref=?,expires_at=?,next_poll=?,interval_ms=? WHERE id=?`);
+
   function finish(row: FlowRow, reasonCode: string): LinkedFlowDto {
-    db.prepare(`UPDATE identity_linked_flows
-      SET state='failed',reason_code=? WHERE id=? AND user_id=?
-      AND state='pending' AND credential_ref IS ?`).run(reasonCode, row.id, row.user_id, row.credential_ref);
+    failFlow.run(reasonCode, row.id, row.user_id, row.credential_ref);
     return status(read({ id: row.user_id }, row.id));
   }
 
@@ -129,24 +158,18 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
   }
 
   function sweep() {
-    const expired = db.prepare<[number], FlowRow>(`
-      SELECT * FROM identity_linked_flows WHERE state='pending' AND expires_at<=? LIMIT 32
-    `).all(now());
+    const expired = expiredFlows.all(now());
     for (const row of expired) finish(row, 'AUTHORIZATION_EXPIRED');
-    const obsolete = db.prepare<[], FlowRow>(`SELECT * FROM identity_linked_flows
-      WHERE cleanup_ref IS NOT NULL OR (state<>'pending' AND credential_ref IS NOT NULL) LIMIT 32`).all();
+    const obsolete = flowsToClean.all();
     for (const row of obsolete) cleanup(row);
-    db.prepare(`DELETE FROM identity_linked_flows WHERE state<>'pending'
-      AND credential_ref IS NULL AND cleanup_ref IS NULL AND expires_at<?`)
-      .run(now() - PRE_AUTH_SESSION_TTL_MS);
+    deleteFinishedFlows.run(now() - PRE_AUTH_SESSION_TTL_MS);
   }
 
   function checkpoint(row: FlowRow, secret: FlowSecret): FlowRow {
     const updated = withVaultCompensation(vault, (stage) => db.transaction(() => {
       assertLive(row);
       const ref = stage.put(vaultBinding(row.id), secret);
-      db.prepare('UPDATE identity_linked_flows SET cleanup_ref=credential_ref,credential_ref=? WHERE id=?')
-        .run(ref, row.id);
+      checkpointFlow.run(ref, row.id);
       return read({ id: row.user_id }, row.id);
     }).immediate());
     cleanup(updated);
@@ -159,9 +182,7 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
     if ('reasonCode' in current) return finish(row, current.reasonCode);
     if (!row.credential_ref) return finish(row, 'ACCESS_UNVERIFIED');
     if (row.next_poll > now()) return status(row);
-    const claimed = db.prepare(`UPDATE identity_linked_flows SET next_poll=?
-      WHERE id=? AND state='pending' AND next_poll<=? AND credential_ref=?`)
-      .run(now() + row.interval_ms, row.id, now(), row.credential_ref);
+    const claimed = claimPoll.run(now() + row.interval_ms, row.id, now(), row.credential_ref);
     if (!claimed.changes) return status(read({ id: row.user_id }, row.id));
     try {
       cleanup(row);
@@ -178,8 +199,7 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
         if ('reasonCode' in availability) return finish(latest, availability.reasonCode);
         if (result.kind === 'pending') return status(read({ id: row.user_id }, row.id));
         if (result.kind === 'slow_down') {
-          db.prepare(`UPDATE identity_linked_flows SET next_poll=?,interval_ms=?
-            WHERE id=? AND state='pending'`).run(
+          reschedulePoll.run(
             now() + row.interval_ms + DEVICE_FLOW_SLOW_DOWN_INCREMENT_MS,
             row.interval_ms + DEVICE_FLOW_SLOW_DOWN_INCREMENT_MS, row.id,
           );
@@ -199,8 +219,7 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
         row.intent_json ? JSON.parse(row.intent_json) as Intent : null,
         (grantId) => {
           assertLive(row);
-          db.prepare(`UPDATE identity_linked_flows
-            SET state='authorized',grant_id=? WHERE id=?`).run(grantId, row.id);
+          authorizeFlow.run(grantId, row.id);
         },
       );
       return status(read({ id: row.user_id }, row.id));
@@ -218,8 +237,7 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
         const retryMs = typeof retryAfter === 'number' && Number.isFinite(retryAfter) && retryAfter >= 0
           ? Math.min(Math.ceil(retryAfter * 1_000), PRE_AUTH_SESSION_TTL_MS) : 0;
         const interval = Math.max(row.interval_ms + DEVICE_FLOW_SLOW_DOWN_INCREMENT_MS, retryMs);
-        db.prepare(`UPDATE identity_linked_flows SET next_poll=?,interval_ms=? WHERE id=? AND state='pending'`)
-          .run(now() + interval, interval, row.id);
+        reschedulePoll.run(now() + interval, interval, row.id);
         return status(latest);
       }
       return finish(latest, error instanceof AuthorizationDenied
@@ -239,14 +257,9 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
       sweep();
       const id = randomUUID();
       db.transaction(() => {
-        const active = db.prepare<[string], { total: number }>(
-          "SELECT count(*) AS total FROM identity_linked_flows WHERE user_id=? AND state='pending'",
-        ).get(requester.id);
+        const active = countPending.get(requester.id);
         if (active && active.total >= 8) throw new ApiFailure('RATE_LIMITED', 60);
-        db.prepare(`INSERT INTO identity_linked_flows
-          (id,user_id,session_hash,profile_id,profile_generation,purpose,host_id,registration_binding,
-           intent_json,state,expires_at,next_poll,interval_ms,created_at)
-          VALUES (?,?,?,?,?,?,?,?,?,'pending',?,?,0,?)`).run(
+        insertFlow.run(
           id, requester.id, sha256Hex(sessionId), profile.profileId, profile.profileGeneration,
           input.purpose, profile.registration.hostId, profile.registration.binding,
           intent ? JSON.stringify(intent) : null, now() + PRE_AUTH_SESSION_TTL_MS,
@@ -262,8 +275,7 @@ export function createLinkedAuthorization(options: LinkedAuthorizationOptions) {
           const ref = stage.put(vaultBinding(id), {
             deviceCode: challenge.deviceCode, userCode: challenge.userCode,
           } satisfies FlowSecret);
-          db.prepare(`UPDATE identity_linked_flows
-            SET credential_ref=?,expires_at=?,next_poll=?,interval_ms=? WHERE id=?`).run(
+          startPolling.run(
             ref, Math.min(row.expires_at, challenge.expiresAt), now() + challenge.intervalMs,
             challenge.intervalMs, id,
           );

@@ -1,10 +1,7 @@
 import { context, type Context } from '@opentelemetry/api';
-import { ANALYTICS_TIME_WINDOWS } from '../../../shared/slices/insights/constants.js';
+import { ANALYTICS_TIME_WINDOWS, type AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
-import {
-  analyticsTimeWindowLabel,
-  type AnalyticsTimeRange,
-} from '../../../shared/slices/insights/analytics.js';
+import { analyticsTimeWindowLabel } from '../../../shared/slices/insights/analytics.js';
 import type {
   ControlRoomRunDto,
   PendingItemDto,

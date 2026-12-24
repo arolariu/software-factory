@@ -148,7 +148,6 @@ shared schema does not by itself make a capability available.
   read and directs edits of plugin-owned definitions to **Plugins**. Both
   inspectors show [pending tool changes](diagrams/m5-customization-versions.md).
   Filtering only changes the view. Acceptance still covers the complete listing ID.
-  Historical listings remain read-only, including proposals never accepted.
   [Agent suggestions](../../src/web/slices/agents/NameCompletion.svelte) use the first
   skill page on demand. Entering a name grants no access.
   Classic Git registration expires at the server's deadline.
@@ -166,8 +165,9 @@ shared schema does not by itself make a capability available.
   desktop sidecar and development CLIs. Test fixtures and the architecture
   scanner stay out of the compiled application. Rebuilds clear the server and
   shared output before compiling. [Build artifacts](../../scripts/build-artifacts.mjs)
-  include migrations, bundled agent packages and build metadata. The desktop app ships
-  the compiled sidecar as [a bundle](../../scripts/bundle-desktop-server.mjs) of a few files.
+  include the database schema and migrations, bundled agent packages and build metadata.
+  The desktop app ships the compiled sidecar as [a bundle](../../scripts/bundle-desktop-server.mjs)
+  of a few files.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a
@@ -628,6 +628,8 @@ See [manual and scheduled job claims](diagrams/s15-job-claims.md).
 Code across `src/shared/`, `src/server/` and `src/web/` is organized into vertical slices
 around a thin acyclic kernel ([ADR 0032](../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md),
 enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)).
+Each slice's `fence.json` lists the files that others may use, the slices it uses itself and the
+tables it owns.
 Each type has one definition and one home, enforced by
 [type-rules.ts](../../src/server/core/type-rules.ts); see
 [where types live](../../CONTRIBUTING.md#where-types-live).
@@ -635,14 +637,15 @@ Each type has one definition and one home, enforced by
 | Code | Responsibility |
 |---|---|
 | [web/routes](../../src/web/routes/), [web/shell](../../src/web/shell/) and [web/slices](../../src/web/slices/) | SvelteKit page composition and loaders, shared navigation and session state, and feature views and actions respectively ([ADR 0036](../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)) |
-| [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration, background worker lifecycle and [what the desktop app is told](#desktop-messages) |
-| [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization, desktop sidecar and instance identity |
+| [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration, background worker lifecycle, the desktop entry point and [what the desktop app is told](#desktop-messages) |
+| [server/core/http](../../src/server/core/http/) | One [route builder](../../src/server/core/http/route-builder.ts) checks a route's access level (`public`, `session` or `owner`) before it reads the body, and again before a change. It also validates the input and the reply. The server doesn't start if a route has no level |
+| [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants, credential vault and Copilot catalog |
 | [repo-connectors](../../src/server/slices/repo-connectors/) | Hosted profile metadata, Classic Git host selection, local bindings, tracker and conditional Git writes |
 | [repositories](../../src/server/slices/repositories/), [issues](../../src/server/slices/issues/), [pull-requests](../../src/server/slices/pull-requests/) and [artifacts](../../src/server/slices/artifacts/) | Provider reads, Sync, issue drafting/editing, documentation selection, attachments and artifact-branch metadata sync |
 | [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/) and [mcp-servers](../../src/server/slices/mcp-servers/) | Versioned libraries and guarded tool listing, not execution permissions |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v56`), instance lock and SQLite database lifecycle ([migration guide](data-model.md#migrations)) |
+| [server/core/persistence](../../src/server/core/persistence/) | Database schema (`v57`), migrations, upkeep and instance lock ([database guide](database.md)) |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry, sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`
@@ -668,7 +671,7 @@ values, and upgrades idle branches that still use them.
 
 The server tells the desktop app what's waiting for the owner, and the app sends events to
 the portal. The other messages are defined but not used yet.
-[ADR 0038](../adr/0038-the-server-drives-the-desktop-app.md) proposes what they're for.
+[ADR 0039](../adr/0039-the-server-drives-the-desktop-app.md) proposes what they're for.
 
 **From the server to the app.** The server's standard output is a pipe that only the app
 reads. The app never answers there. It stops the server by closing the server's input.
@@ -724,7 +727,7 @@ only page that can call Tauri commands: [`retry`, `show_logs` and
 
 **To add a message,** start with [the schemas](../../src/shared/core/desktop.ts), which
 define what TypeScript and Rust send each other. The tests of both languages read
-[the same samples](../../src/shared/core/desktop.samples.json) and fail until both know the
+[the same samples](../../src/shared/core/desktop.samples.test.json) and fail until both know the
 message.
 
 1. Add its schema to `DESKTOP_MESSAGES`, in the channel it travels on.
@@ -750,5 +753,4 @@ contract, not to a release. The app and its server ship together, so they don't 
 - The stored Team runs policy and automatic Sync settings exist even though
   [ADR 0011](../adr/0011-one-owner-per-factory-and-every-capability-on.md) directs new
   work away from switches. The single owner grant, persistence for all ordinary drafts,
-  unified factory-wide event hub and migration ledger are proposals, not operational
-  dependencies.
+  and unified factory-wide event hub are proposals, not operational dependencies.

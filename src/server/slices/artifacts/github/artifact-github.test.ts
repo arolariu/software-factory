@@ -3406,11 +3406,12 @@ describe('artifact-github', () => {
   const readRunSchema = (version: string) =>
     readFileSync(new URL(`../${version}-run-schema.test.json`, import.meta.url));
   type RunSnapshotSample = ReturnType<typeof sampleRunSnapshot>;
+  interface JsonSchema { properties: Record<string, JsonSchema>; items: JsonSchema; enum: string[] }
   const previousRunSchemas = [
     {
       version: 'v53',
       retired: (run: RunSnapshotSample) => ({ ...run, config: { ...run.config, workMode: 'byoc' } }),
-      enumOf: (schema: any): string[] => schema.properties.config.properties.workMode.enum,
+      enumOf: (schema: JsonSchema) => schema.properties['config']!.properties['workMode']!.enum,
     },
     {
       version: 'v54',
@@ -3421,7 +3422,7 @@ describe('artifact-github', () => {
           problemCode: null, attempts: 1, reservedAt: '2026-12-10T10:00:00.000Z', updatedAt: '2026-12-10T10:00:00.000Z',
         }],
       }),
-      enumOf: (schema: any): string[] => schema.properties.effects.items.properties.kind.enum,
+      enumOf: (schema: JsonSchema) => schema.properties['effects']!.items.properties['kind']!.enum,
     },
   ];
 
@@ -3431,7 +3432,7 @@ describe('artifact-github', () => {
       pin: '23d17897d554b7abbac310018463070a4daeb9c55de7acc1f8492344e2a58eee',
       steps: [
         'Branches that hold the old schema stop loading unless it stays accepted. Before you update this pin:',
-        '1. Save the schema from before your change as src/server/slices/artifacts/<version>-run-schema.test.json and add it to .containerignore.',
+        '1. Save the schema from before your change as src/server/slices/artifacts/<version>-run-schema.test.json.',
         '2. Add sha256Hex(canonicalJson(old schema)) to PREVIOUS_RUN_SCHEMA_SHA256 in manifest-ops.ts. That is not the old pin, which hashes the raw bytes.',
         '3. Test that the old schema is accepted, like previousRunSchemas in this file.',
         'Then set the pin to the received hash.',
@@ -4281,6 +4282,18 @@ describe('artifact-github', () => {
       reason: 'different_author',
       commitSha: movedSha,
       authorLogin: 'arolariu',
+    });
+
+    // Provenance: an id that isn't a number or text is nobody's, even if it reads like the owner's -> different_author
+    f.hooks.onListCommits = () => Response.json([{
+      sha: movedSha,
+      author: { id: [12345], login: 'arolariu' },
+      committer: { id: 19864447, login: 'web-flow' },
+      commit: { verification: { verified: true } },
+    }]);
+    expect(await f.service.inspectFileCommitProvenance(alice, 'conn-1', 'runs/r1.json', '12345')).toMatchObject({
+      verified: false,
+      reason: 'different_author',
     });
 
     // Provenance: verifyRepository() failure fails closed as provider_error without calling /commits
@@ -6942,6 +6955,21 @@ describe('artifact-github', () => {
         reasonCode: 'EXTERNAL_COMMITS_DETECTED',
       });
       missingCommitFix.hooks.onGetRepoCommit = undefined;
+
+      // An account ID that isn't a number or text is nobody's, even if it reads like the owner's -> drifted
+      const listIdFix = createFixture({ subject: '1001' });
+      const listIdSha = listIdFix.seedBranch(branchName, activeJobFiles(listIdFix.validManifestText()));
+      listIdFix.hooks.onGetRepoCommit = () => Response.json({
+        sha: listIdSha,
+        parents: [],
+        author: { id: [1001] },
+        committer: { id: 19864447, login: 'web-flow' },
+        commit: { verification: { verified: true } },
+      });
+      expect(await listIdFix.service.ensureBranch(alice, 'conn-1')).toMatchObject({
+        state: 'drifted',
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED',
+      });
     });
 
     it('PR #113 Thread #23: enforces job/version/run referential integrity on adoption, fast-forward, drift diff, and acknowledgeDrift', async () => {

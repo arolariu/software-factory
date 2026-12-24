@@ -129,15 +129,15 @@ it('fits a busy decision and its action above the laptop fold and the analytical
 it('shows piece evidence for the next action and opens a waiting provider approval in a new tab', async () => {
   const [waiting, building] = sampleOverview.runs as [RunsOverviewDto['runs'][number], RunsOverviewDto['runs'][number]];
   const action = { ...waiting.pendingItems[0]!, kind: 'action' as const, pieceId: 'p1', pieceOrdinal: 1 };
-  const runs = [
+  const runs: RunsOverviewDto['runs'] = [
     { ...building, pull: null, pieces: [{ ...building.pieces[0]!, state: 'failed', checks: null }], pendingItems: [{
-      ...action, id: 'retry', type: 'piece_failed' as const, label: 'Piece failed', actionLabel: 'Review piece', since: '2026-12-02T10:00:00.000Z',
+      ...action, id: 'retry', type: 'retry_piece', label: 'Piece failed', actionLabel: 'Review piece', since: '2026-12-02T10:00:00.000Z',
     }] },
     { ...waiting, pendingItems: [{
-      ...action, id: 'workflow', type: 'workflow_approval' as const, label: 'Workflow approval', actionLabel: 'Approve on GitHub',
+      ...action, id: 'workflow', type: 'checks_approval', label: 'Workflow approval', actionLabel: 'Approve on GitHub',
       externalUrl: 'https://github.com/contoso/catalog-api/pull/84/checks',
     }] },
-  ] as RunsOverviewDto['runs'];
+  ];
   vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, runs }));
   instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
   await expect.element(page.getByRole('heading', { name: 'Next action' })).toBeVisible();

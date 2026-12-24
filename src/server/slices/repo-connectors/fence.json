@@ -1,0 +1,18 @@
+{
+  "tags": ["server/repo-connectors"],
+  "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "imports": [
+    "server/artifacts",
+    "server/identity",
+    "server/repositories",
+    "server/runs",
+    "server/settings"
+  ],
+  "tables": [
+    "connector_profiles",
+    "local_git_bindings",
+    "local_git_operations",
+    "local_git_selections",
+    "repo_connector_bindings"
+  ]
+}

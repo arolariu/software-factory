@@ -79,8 +79,8 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
   const byUser = db.prepare<[string], Row>(
     'SELECT * FROM artifact_branches WHERE user_id = ? ORDER BY created_at ASC, connection_id ASC',
   );
-  const activeConnection = db.prepare<[string, string], { id: string }>(`SELECT id FROM repo_connections
-    WHERE id = ? AND user_id = ? AND retired_at IS NULL AND removal_requested_at IS NULL`);
+  const activeConnection = db.prepare<[string, string], { id: string }>(`SELECT id FROM current_connections
+    WHERE id = ? AND user_id = ?`);
 
   const insertBound = db.prepare<[string, string, string, string, string, number, number, number], Row>(
     `INSERT INTO artifact_branches

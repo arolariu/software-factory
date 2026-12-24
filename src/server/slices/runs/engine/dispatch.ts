@@ -148,7 +148,8 @@ export function createDispatchHelpers(
     const pull = await github.pull(run.pull.number);
     if (!pull || pull.state !== 'open') {
       if (activeVisual) retire(ctx, activeVisual);
-      return void (await phases.githubWatch(ctx));
+      await phases.githubWatch(ctx);
+      return;
     }
     if (ctx.visualEvidenceEnabled === false) {
       store.atomic(() => {

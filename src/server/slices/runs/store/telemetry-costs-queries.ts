@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import type SQLite from 'better-sqlite3';
+import { releaseFreeSpace } from '../../../core/persistence/upkeep.js';
 import {
   levelToNumber,
   numberToLevel,
@@ -107,7 +109,7 @@ export function createTelemetryAndCostsQueries(
   const insightsEpoch = randomUUID();
 
   const hydrationBounds = db.prepare<[], { minimum: number | null; maximum: number | null }>(
-    `SELECT min(s.rowid) AS minimum,max(s.rowid) AS maximum FROM run_sessions s
+    `SELECT min(s.seq) AS minimum,max(s.seq) AS maximum FROM run_sessions s
       JOIN runs r ON r.id=s.run_id
       WHERE r.sync_mode='owned' AND s.session_id IS NOT NULL AND s.session_id<>''`,
   );
@@ -117,10 +119,10 @@ export function createTelemetryAndCostsQueries(
     db.prepare<[number, number, number], SessionRow>(
       `SELECT s.* FROM run_sessions s
     JOIN runs r ON r.id=s.run_id
-    WHERE r.sync_mode='owned' AND s.rowid>=? AND s.rowid<? AND s.session_id IS NOT NULL AND s.session_id<>'' AND (${condition})
+    WHERE r.sync_mode='owned' AND s.seq>=? AND s.seq<? AND s.session_id IS NOT NULL AND s.session_id<>'' AND (${condition})
       AND NOT EXISTS (SELECT 1 FROM run_sessions later WHERE later.run_id=s.run_id AND later.session_id=s.session_id
-        AND (later.created_at>s.created_at OR (later.created_at=s.created_at AND later.rowid>s.rowid)))
-    ORDER BY s.rowid LIMIT ?`,
+        AND (later.created_at>s.created_at OR (later.created_at=s.created_at AND later.seq>s.seq)))
+    ORDER BY s.seq LIMIT ?`,
     );
   const hydrationMissing = hydrationQuery(missingCost);
   const hydrationActive = hydrationQuery(`NOT (${missingCost}) AND s.active=1`);
@@ -132,7 +134,7 @@ export function createTelemetryAndCostsQueries(
   const candidates = db.prepare<[string, number, number], { runId: string; connectionId: string }>(usageCandidatesSql);
   const periodSessions = db.prepare<[string], SessionRow>(`
     SELECT * FROM run_sessions WHERE run_id IN (SELECT value FROM json_each(?))
-    ORDER BY run_id,created_at,rowid`);
+    ORDER BY run_id,created_at,seq`);
   const periodCosts = db.prepare<[string], CostCheckpointRow>(`
     SELECT * FROM run_cost_checkpoints WHERE run_id IN (SELECT value FROM json_each(?))
     ORDER BY run_id,observation_marker,created_at,run_session_id,stage,source,source_id`);
@@ -165,13 +167,13 @@ export function createTelemetryAndCostsQueries(
     'SELECT * FROM run_local_turns WHERE session_row_id=?',
   );
   const localTurnsByRunRows = db.prepare<[string], LocalTurnRow>(
-    'SELECT * FROM run_local_turns WHERE run_id=? ORDER BY created_at ASC,rowid ASC',
+    'SELECT * FROM run_local_turns WHERE run_id=? ORDER BY created_at ASC,seq ASC',
   );
   const activeLocalTurnRows = db.prepare<[], LocalTurnRow>(
-    "SELECT * FROM run_local_turns WHERE status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
+    "SELECT * FROM run_local_turns WHERE status IN ('queued','running') ORDER BY created_at ASC,seq ASC",
   );
   const activeLocalTurnRowsByRun = db.prepare<[string], LocalTurnRow>(
-    "SELECT * FROM run_local_turns WHERE run_id=? AND status IN ('queued','running') ORDER BY created_at ASC,rowid ASC",
+    "SELECT * FROM run_local_turns WHERE run_id=? AND status IN ('queued','running') ORDER BY created_at ASC,seq ASC",
   );
   const writeLocalTurn = db.prepare(`UPDATE run_local_turns SET
     result_sha=?,status=?,error_code=?,error_note=?,failure_category=?,error_detail=?,exit_code=?,exit_signal=?,
@@ -268,6 +270,17 @@ export function createTelemetryAndCostsQueries(
     );
   });
 
+  // The activity filters combine fixed clauses, so each combination is prepared once, when it is first used.
+  const filtered = new Map<string, SQLite.Statement<unknown[]>>();
+  function filteredStatement<Row>(sql: string): SQLite.Statement<unknown[], Row> {
+    let statement = filtered.get(sql);
+    if (statement === undefined) {
+      statement = db.prepare<unknown[]>(sql);
+      filtered.set(sql, statement);
+    }
+    return statement as SQLite.Statement<unknown[], Row>;
+  }
+
   function buildScopeWhere(runId: string, scope?: { sessionRowId?: string; pieceId?: string }) {
     const clauses = ['run_id = ?'];
     const params: unknown[] = [runId];
@@ -320,7 +333,7 @@ export function createTelemetryAndCostsQueries(
       return inputs.values();
     },
     insightsRevision(): string {
-      return `${insightsEpoch}:${db.pragma('data_version', { simple: true })}:${changes.get()!.changes}`;
+      return `${insightsEpoch}:${Number(db.pragma('data_version', { simple: true }))}:${changes.get()!.changes}`;
     },
     *insightsMaterials(scope: InsightsScope): Generator<InsightsMaterial> {
       if (scope.connectionIds.length === 0) return;
@@ -405,8 +418,8 @@ export function createTelemetryAndCostsQueries(
       if (query.categories !== undefined && query.categories.length > 0) {
         const allowed = query.categories.filter((category) => ALLOWED_ACTIVITY_CATEGORIES.has(category));
         if (allowed.length === 0) return [];
-        clauses.push(`category IN (${allowed.map(() => '?').join(',')})`);
-        params.push(...allowed);
+        clauses.push('category IN (SELECT value FROM json_each(?))');
+        params.push(JSON.stringify(allowed));
       }
       if (query.sessionRowId !== undefined) {
         clauses.push('session_row_id = ?');
@@ -427,17 +440,15 @@ export function createTelemetryAndCostsQueries(
       const descending = query.tail === true || (query.beforeSeq !== undefined && query.afterSeq === undefined);
       const sql = `SELECT * FROM run_activity_events WHERE ${clauses.join(' AND ')} ORDER BY seq ${descending ? 'DESC' : 'ASC'} LIMIT ?`;
       params.push(limit);
-      const rows = db.prepare<unknown[], ActivityEventRow>(sql).all(...params);
+      const rows = filteredStatement<ActivityEventRow>(sql).all(...params);
       return (descending ? rows.reverse() : rows).map(toActivityEvent);
     },
     activityLevelCounts(runId: string, scope?: { sessionRowId?: string; pieceId?: string }): ActivityLevelCounts {
       const { where, params } = buildScopeWhere(runId, scope);
       const counts: ActivityLevelCounts = { error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
-      const rows = db
-        .prepare<unknown[], { level: ActivityLevel; total: number }>(
-          `SELECT level, COUNT(*) AS total FROM run_activity_events WHERE ${where} GROUP BY level`,
-        )
-        .all(...params);
+      const rows = filteredStatement<{ level: ActivityLevel; total: number }>(
+        `SELECT level, COUNT(*) AS total FROM run_activity_events WHERE ${where} GROUP BY level`,
+      ).all(...params);
       for (const row of rows) counts[numberToLevel(row.level)] = row.total;
       return counts;
     },
@@ -448,11 +459,9 @@ export function createTelemetryAndCostsQueries(
       const { where, params } = buildScopeWhere(runId, scope);
       const levelCounts: ActivityLevelCounts = { error: 0, warn: 0, info: 0, debug: 0, trace: 0 };
       let maxSeq = 0;
-      const rows = db
-        .prepare<unknown[], { level: ActivityLevel; total: number; max_seq: number | null }>(
-          `SELECT level, COUNT(*) AS total, MAX(seq) AS max_seq FROM run_activity_events WHERE ${where} GROUP BY level`,
-        )
-        .all(...params);
+      const rows = filteredStatement<{ level: ActivityLevel; total: number; max_seq: number | null }>(
+        `SELECT level, COUNT(*) AS total, MAX(seq) AS max_seq FROM run_activity_events WHERE ${where} GROUP BY level`,
+      ).all(...params);
       for (const row of rows) {
         levelCounts[numberToLevel(row.level)] = row.total;
         if (row.max_seq !== null && row.max_seq > maxSeq) maxSeq = row.max_seq;
@@ -467,7 +476,10 @@ export function createTelemetryAndCostsQueries(
       return pendingActivityFinalizationRows.all(limit).map(toRun);
     },
     pruneOldActivityEvents(olderThanMs: number): number {
-      return pruneOldActivityEventsStmt.run(olderThanMs).changes;
+      const { changes: pruned } = pruneOldActivityEventsStmt.run(olderThanMs);
+      // Also when nothing was pruned: a larger backlog is released over several passes.
+      releaseFreeSpace(db);
+      return pruned;
     },
     countRunFindings(runId: string): number {
       return countRunFindingsRow.get(runId)?.total ?? 0;

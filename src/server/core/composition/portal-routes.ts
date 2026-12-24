@@ -8,13 +8,23 @@ import { registerJobRoutes } from '../../slices/jobs/routes.js';
 import { registerPullRequestRoutes } from '../../slices/pull-requests/routes.js';
 import { registerRepositoryRoutes } from '../../slices/repositories/routes.js';
 import { registerRunRoutes } from '../../slices/runs/routes.js';
-import { createSessionGuards } from '../http/guards.js';
+import { createSessionGuards, type HttpSessionGuards } from '../http/guards.js';
 import { ApiFailure } from '../http/problems.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../http/sse-registry.js';
 import { UNCONFIGURED_PORTAL_ORIGIN } from './constants.js';
 import type { PortalOptions, PortalSlicePorts } from './types.js';
 
 export { logDraftFailure };
+
+/** The portal's guards. They refuse everyone until sign-in is configured. */
+export function createPortalGuards(options?: PortalOptions): HttpSessionGuards {
+  return createSessionGuards({
+    origin: options?.publicOrigin ?? UNCONFIGURED_PORTAL_ORIGIN,
+    cookieMaxAge: options?.cookieMaxAge,
+    resolveRequester: (sid) => options?.slices.identity.resolveRequester(sid) ?? null,
+    verifyCsrf: (sid, token) => options?.slices.identity.verifyCsrf(sid, token) ?? false,
+  });
+}
 
 /**
  * Registers all portal slice HTTP routes (`identity`, `artifacts`, `repositories`, `pull-requests`,
@@ -26,20 +36,10 @@ export function registerPortalRoutes(
   options?: PortalOptions,
   preSession?: IdentityPort['csrf'],
   sseRegistry: SseSessionRegistry = createSseSessionRegistry(),
+  guards: HttpSessionGuards = createPortalGuards(options),
 ): void {
   app.addHook('preClose', async () => {
     sseRegistry.closeAll();
-  });
-
-  const guards = createSessionGuards({
-    origin: options?.publicOrigin ?? UNCONFIGURED_PORTAL_ORIGIN,
-    cookieMaxAge: options?.cookieMaxAge,
-    resolveRequester: options
-      ? (sid) => options.slices.identity.resolveRequester(sid)
-      : () => null,
-    verifyCsrf: options
-      ? (sid, token) => options.slices.identity.verifyCsrf(sid, token)
-      : () => false,
   });
 
   function requireSlices(): PortalSlicePorts {

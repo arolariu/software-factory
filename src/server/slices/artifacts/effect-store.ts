@@ -195,8 +195,7 @@ export function createArtifactEffectStore(db: SQLite.Database, now: () => number
       ORDER BY updated_at DESC, id DESC LIMIT 1`,
   );
   const activeConnection = db.prepare<[string, string], { id: string }>(
-    `SELECT id FROM repo_connections
-      WHERE id = ? AND user_id = ? AND retired_at IS NULL AND removal_requested_at IS NULL`,
+    'SELECT id FROM current_connections WHERE id = ? AND user_id = ?',
   );
   const occupiedAttachments = db.prepare<[string, string, string], { count: number }>(
     `SELECT count(*) AS count FROM artifact_effects

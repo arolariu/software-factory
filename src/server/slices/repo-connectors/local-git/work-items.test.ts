@@ -1,7 +1,7 @@
 import Value from 'typebox/value';
 import { expect, it, vi } from 'vitest';
 import { IssueDetailResponse } from '../../../../shared/slices/issues/schemas.js';
-import { connectedFixture } from './fixtures.js';
+import { connectedFixture } from './fixtures.test-helper.js';
 import { jsonEntry } from './tracker.js';
 
 // Each test starts many Git processes, which is slow on Windows.

@@ -5,8 +5,7 @@ import { createSessionGuards } from '../../../core/http/guards.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { createRouteRegistrar } from '../../../core/http/route-builder.js';
 import { createSseSessionRegistry } from '../../../core/http/sse-registry.js';
-import { migrate } from '../../../core/persistence/migrations.js';
-import { openMigratedTestDb, openTestDbAtVersion } from '../../../core/persistence/test-db.test-helper.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import * as telemetry from '../../../core/telemetry/errors.js';
 import type {
   BrainstormNoticeDto, BrainstormRecoveryDto, DraftContextSource, StartBrainstormDto,
@@ -16,7 +15,7 @@ import type { BrainstormWorkerFactory } from './pool.js';
 import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormService } from './service.js';
 import { registerBrainstormRoutes } from './routes.js';
-import { addOldRound } from './old-round.test-helper.js';
+import { addOldRound, checkpointOldRounds } from './old-round.test-helper.js';
 import { createBrainstormStore } from './store.js';
 
 const owner = { id: 'owner' };
@@ -110,7 +109,7 @@ function setup(workerFactory?: BrainstormWorkerFactory, db = openMigratedTestDb(
 }
 
 it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only the reviewed steps after a timeout (%s)', async mode => {
-  const db = mode === 'legacy' ? openTestDbAtVersion(55) : openMigratedTestDb();
+  const db = openMigratedTestDb();
   const { service, control, store, wait } = setup(undefined, db);
   const team = { ...input, agents: 5 };
   const binding = { ownerId: owner.id, connectionId: 'c', generation: 1, repositoryId: '9', provider: 'github' } as const;
@@ -124,7 +123,7 @@ it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only th
       action: 'refine', text: 'Include all pages', requestId: 'refine', expectedSequence: store.read(binding, id).sequence,
     });
     addOldRound(db, id, { proposals: [1, 2, 3, 4, 5], state: 'paused' });
-    migrate(db);
+    checkpointOldRounds(db);
   } else {
     if (mode === 'group') control.timeoutPeers = new Set([2, 4]);
     else control.timeoutWriter = true;
@@ -636,7 +635,7 @@ async function portal(highWaterMark?: number) {
   const origin = 'https://factory.example';
   const guards = createSessionGuards({ origin, resolveRequester: () => owner, verifyCsrf: () => true });
   const unused = (): never => { throw new Error('Not a manual issue operation'); };
-  registerBrainstormRoutes(createRouteRegistrar(app), {
+  registerBrainstormRoutes(createRouteRegistrar(app, guards), {
     guards, sseRegistry, issues: { brainstorms: service, issue: unused, issues: unused, closeIssue: unused },
   });
   const host = await app.listen({ host: '127.0.0.1', port: 0 });

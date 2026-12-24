@@ -1,6 +1,4 @@
 import { createHash } from 'node:crypto';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -13,7 +11,6 @@ import type { RepositoryAccess } from '../repositories/types.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { createFactoryInstanceStore } from '../settings/instance.js';
 import {
   createArtifactsModule,
@@ -66,20 +63,7 @@ const sampleDrift: ArtifactBranchDriftResponse = {
   omittedCount: 0,
 };
 
-function collectTsFiles(dir: string): string[] {
-  const results: string[] = [];
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
-    const full = join(dir, entry.name);
-    if (entry.isDirectory()) {
-      results.push(...collectTsFiles(full));
-    } else if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts')) {
-      results.push(full);
-    }
-  }
-  return results;
-}
-
-describe('artifacts slice routes, module composition, and architectural invariants', () => {
+describe('artifacts slice routes and module composition', () => {
   let app: FastifyInstance | undefined;
   const databases: SQLite.Database[] = [];
 
@@ -475,42 +459,5 @@ describe('artifacts slice routes, module composition, and architectural invarian
         displayName: 'after.png',
       }),
     ).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
-  });
-
-  it('enforces <= 750 LOC per implementation file and single-slice SQLite write ownership across artifacts', () => {
-    const repoRoot = resolve(import.meta.dirname, '../../../..');
-    const serverSliceDir = resolve(repoRoot, 'src/server/slices/artifacts');
-    const sharedSliceDir = resolve(repoRoot, 'src/shared/slices/artifacts');
-
-    const violations = scanArchitectureViolations({
-      rootDir: repoRoot,
-      scopedDirs: ['src/shared/slices/artifacts', 'src/server/slices/artifacts'],
-      maxImplementationLines: 750,
-    });
-    expect(violations).toEqual([]);
-
-    const ownedTables = new Set([
-      'artifact_branches',
-      'artifact_ownership_holds',
-      'artifact_effects',
-      'attachment_batches',
-      'work_item_metadata',
-      'synced_artifact_blobs',
-      'artifact_metadata_outbox',
-    ]);
-    const writeTablePattern =
-      /\b(?:INSERT(?:\s+OR\s+\w+)?\s+INTO|(?<!DO\s+)UPDATE(?=\s+[a-z_][a-z0-9_]*\s+SET\b)|DELETE\s+FROM)\s+([a-z_][a-z0-9_]*)\b/gi;
-
-    for (const filePath of collectTsFiles(serverSliceDir)) {
-      const content = readFileSync(filePath, 'utf8');
-      for (const match of content.matchAll(writeTablePattern)) {
-        const table = match[1]!.toLowerCase();
-        expect(
-          ownedTables.has(table),
-          `Unexpected write to "${table}" in ${relative(repoRoot, filePath)}`,
-        ).toBe(true);
-      }
-    }
-    expect(collectTsFiles(sharedSliceDir).length).toBeGreaterThanOrEqual(5);
   });
 });

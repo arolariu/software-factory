@@ -47,15 +47,48 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
 - Keep dependency and protocol versions exact. Keep `type-fest` although `src/`
   never imports it: Mermaid's published types need it but do not declare it, and
   `skipLibCheck` is off. Use Bash for automation and
-  `--locked` for Cargo builds and tests. Update the [container allowlist](.containerignore)
-  when adding, moving or removing build inputs, including tests. The
+  `--locked` for Cargo builds and tests. The
   [server build](tsconfig.build.json) follows imports from entry points;
   register new standalone CLIs there.
-- Use the owning slice for writes. Never edit a merged migration. Follow
-  [the migration procedure](docs/architecture/data-model.md#migrations).
+- Keep only source files in `src/`. The container image takes the whole folder, and
+  [a test](src/server/core/source-files.test.ts) fails for anything else. Update the
+  [container allowlist](.containerignore) when a build input outside `src/` changes.
+- Use the owning slice for writes. For a schema change, edit the
+  slice's schema file **and** add a migration, as the [database guide](docs/architecture/database.md#change-the-schema)
+  explains. Never edit a merged migration. Prepare statements once, when the store is created.
   Before moving data across a boundary, use the [trust checklist](docs/architecture/threat-model.md#review-checklist-for-pull-requests-that-touch-a-boundary).
 - For UI work, read the [product brief](PRODUCT.md) and [design system](DESIGN.md).
   Keep missing data distinct from zero, and reading distinct from acting.
+
+## Fences between slices
+
+Each slice has a `fence.json`. This is the one of the server's `skills`:
+
+```json
+{
+  "tags": ["server/skills"],
+  "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "imports": ["server/settings"],
+  "tables": ["skill_files", "skill_versions", "skills"]
+}
+```
+
+- `exports` names the files that other slices may use, without `.ts`. So `page-loader.svelte`
+  stands for `page-loader.svelte.ts`. A file with `accessibleTo` is only for the code named there.
+- `imports` names the slices of the same tier that this one uses.
+- `tables` names the database tables of this slice. No other code may change them, or read them
+  unless `sharedReads` in [the test](src/server/core/architecture-rules.test.ts) still allows it.
+
+[The check](src/server/core/architecture-rules.ts) runs with `npm test`. To run it alone, use
+`npm test -- src/server/core/architecture-rules.test.ts`. A failure says what to change. A new
+entry in `exports` or `imports` ties two slices together, so say why in the pull request. The
+rules are points 6 to 11 of [ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md).
+
+**What the check cannot see:**
+
+- An import whose path is put together at run time, `import.meta.glob`, and `@import` in CSS.
+- In SQL, a table after a comma, keywords in small letters, and a query put together from several strings.
+- What a test uses. Tests in a slice may use any other slice and any table.
 
 ## Where types live
 
@@ -117,7 +150,7 @@ beside the module in `<module>.test.ts`; use `*.e2e.test.ts` for browser flows.
 | Change | Command or guide |
 |---|---|
 | Guides, architecture or file moves | `npm test -- src/server/core/architecture-rules.test.ts` |
-| Types and Svelte diagnostics | `npm run check` |
+| Types, Svelte diagnostics and the linter | `npm run check`, or `npm run lint` for the linter alone |
 | Added, moved or exported types, or `JSON.parse` | `npm test -- src/server/core/type-rules.test.ts` |
 | Server and shared code | `npm test` or `npm test -- src/server/slices/repositories/sync.test.ts` for one file |
 | Portal components in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
@@ -132,6 +165,11 @@ port 3000; use a disposable instance, never one with real grants. The separate
 [live proofs](docs/live-proofs.md) can write to GitHub, run commands and consume
 quota. They are not routine checks.
 
+[The linter](.oxlintrc.json) finds likely mistakes in `src/`, such as a forgotten `await`. If a
+line is right as it is, say why above it: `// oxlint-disable-next-line <rule> -- <reason>`. A
+comment that no longer hides anything fails too. In Svelte files the linter skips every rule that
+needs types, so it misses a forgotten `await` or a missing `switch` case.
+
 For focused local feedback, use `npm test -- --changed HEAD` or
 `npm exec -- vitest run --config vitest.ui.config.ts --changed HEAD`. Before
 submitting, run both full suites: dependency selection can miss files read at
@@ -144,7 +182,7 @@ catch a hang, not to measure speed. Files that mostly run Git and the type
 check allow five minutes per test, and the Classic Git and brainstorming E2E
 tests set 150 seconds. Portal tests load [Selawik](src/web/shell/test-fonts.test-helper.ts) in
 place of Segoe UI, so ordinary text wraps the same on every machine. Monospace
-text and symbols such as ≥ still use the machine's own fonts. Their
+text and symbols such as ≥ still use the machine's own fonts. In portal tests,
 `page.viewport()` also [waits two frames](src/web/shell/test-resize.test-helper.ts),
 so layouts that measure their own width have settled.
 
@@ -162,12 +200,8 @@ changes.
    Keep browser flows in `*.e2e.test.ts`. Do not hide coverage gaps with
    exclusions.
 2. Use Bash for scripts and locked Cargo commands for Rust workspaces. Keep
-   dependency pins exact. Update the explicit [container allowlist](.containerignore)
-   for every added, moved or removed build input, including tests. In SvelteKit
-   route patterns, write a literal `[` as `[[]` and a literal `+` as `[+]`;
-   for example, allow `runs/[runId=opaque]/+page.ts` with
-   `!src/web/routes/runs/[[]runId=opaque]/[+]page.ts`. Follow the
-   [migration procedure](docs/architecture/data-model.md#migrations) for schema changes.
+   dependency pins exact. Follow the
+   [database guide](docs/architecture/database.md#change-the-schema) for schema changes.
 3. Update the affected guides and links. For behavior or structure changes,
    update the architecture overview, ADR register and relevant
    [Mermaid views](docs/architecture/diagrams/README.md). Preserve accepted

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { ANALYTICS_TIME_WINDOWS, COST_BUCKETS } from './constants.js';
+import { ANALYTICS_TIME_WINDOWS } from '../../core/time-windows.js';
+import { COST_BUCKETS } from './constants.js';
 import {
   analyticsTimeWindowLabel,
   costBucketFor,

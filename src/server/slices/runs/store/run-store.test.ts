@@ -12,7 +12,7 @@ import { migrate } from '../../../core/persistence/migrations.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './run-effects.js';
 import { createRunStore, type HydratedRunBundle, type NewRun, type NewSession } from './store.js';
-import { planOf, verdictOf } from '../fake-ports.js';
+import { planOf, verdictOf } from '../fake-ports.test-helper.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) if (db.open) db.close(); });
@@ -1080,7 +1080,7 @@ it('persists local turns, returns active turns in FIFO order, and cascades delet
     statusHistory: [{ status: 'queued', at: 1_000 }],
     startedAt: null, endedAt: null, heartbeatAt: null, createdAt: 1_000, updatedAt: 1_000,
   });
-  // Same created_at exercises rowid ASC tie-breaking
+  // Same created_at exercises seq ASC tie-breaking
   const t2 = store.addLocalTurn({ sessionRowId: s2.id, runId: run1, passKind: 'implement_piece', baseSha: sha1 });
   clock.now = 2_000;
   const t3 = store.addLocalTurn({ sessionRowId: s3.id, runId: run2, passKind: 'implement_piece', baseSha: sha1 });

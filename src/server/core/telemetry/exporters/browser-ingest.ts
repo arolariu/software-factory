@@ -331,7 +331,7 @@ export function createBrowserMetricAggregator(
           };
           if (record.kind === 'histogram') {
             const boundaries = histogramBoundariesForUnit(unit);
-            const bucketCounts = new Array<number>(boundaries.length + 1).fill(0);
+            const bucketCounts = Array.from({ length: boundaries.length + 1 }, () => 0);
             const countDelta = Math.max(0, record.count ?? 0);
             addHistogramObservation(boundaries, bucketCounts, record, countDelta);
             entry = {

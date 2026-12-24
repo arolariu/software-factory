@@ -104,13 +104,12 @@ export const ToolDto = strictObject({
 });
 export type ToolDto = Static<typeof ToolDto>;
 
-/** Tool listing with changes against the accepted baseline. Historical listings are read-only. */
+/** Tool listing with changes against the accepted baseline. */
 export const ToolListing = strictObject({
   id,
   listedAt: at,
   acceptedAt: nullable(at),
   target: Type.String(),
-  source: Type.Enum(['listed', 'historical']),
   tools: Type.Array(ToolDto),
   changes: strictObject({ added: toolNames, removed: toolNames, changed: toolNames }),
 });

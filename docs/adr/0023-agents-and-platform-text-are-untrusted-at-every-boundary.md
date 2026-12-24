@@ -61,7 +61,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 ### The portal
 
 16. The portal MUST be a static app served from the factory's own origin, and it MUST sanitize Markdown before rendering it (ADR 0002). _[settled]_
-17. Unsafe calls MUST carry the `factory_session` cookie, a matching `Origin` and an `X-CSRF-Token`, as on `main`. Pages MUST carry a Content Security Policy that allows only the factory's origin, with no inline script, no framing and no third-party image (header in the threat model). _[proposed]_
+17. Every route MUST say who may call it. The server MUST check that before it reads the body, and again before a change once the body is there. Unsafe calls MUST carry the `factory_session` cookie, a matching `Origin` and an `X-CSRF-Token`, as on `main`. Pages MUST carry a Content Security Policy that allows only the factory's origin, with no inline script, no framing and no third-party image (header in the threat model). _[proposed]_
 
 ### Accepted risks
 

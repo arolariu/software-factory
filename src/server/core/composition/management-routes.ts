@@ -6,7 +6,7 @@ import { registerPluginRoutes } from '../../slices/plugins/routes.js';
 import { registerLocalGitRoutes } from '../../slices/repo-connectors/routes.js';
 import { registerSettingsRoutes } from '../../slices/settings/routes.js';
 import { registerSkillRoutes } from '../../slices/skills/routes.js';
-import { createSessionGuards } from '../http/guards.js';
+import type { HttpSessionGuards } from '../http/guards.js';
 import type { ManagementRoutes } from './types.js';
 
 export type { ManagementRoutes };
@@ -18,17 +18,9 @@ export type { ManagementRoutes };
 export function registerManagementRoutes(
   app: FastifyInstance,
   management: ManagementRoutes,
+  guards: HttpSessionGuards,
   identity?: IdentityPort,
 ): void {
-  const guards = identity
-    ? createSessionGuards({
-        origin: management.origin,
-        cookieMaxAge: management.cookieMaxAge,
-        resolveRequester: (sid) => identity.resolveRequester(sid),
-        verifyCsrf: (sid, token) => identity.verifyCsrf(sid, token),
-      })
-    : undefined;
-
   registerSettingsRoutes(app, {
     origin: management.origin,
     cookieMaxAge: management.cookieMaxAge,
@@ -46,7 +38,6 @@ export function registerManagementRoutes(
   if (
     !management.authorization ||
     !identity ||
-    !guards ||
     !management.settings ||
     !management.disconnectRepository
   ) {

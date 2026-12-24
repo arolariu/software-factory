@@ -116,7 +116,7 @@ it('reserves at most three corrections across concurrent failures without droppi
     };
   });
   await f.run();
-  expect([...attempts.values()].sort()).toEqual([1, 1, 2, 2, 2]);
+  expect([...attempts.values()].sort((a, b) => a - b)).toEqual([1, 1, 2, 2, 2]);
   expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE',
     progress: { corrections: 3, proposals: 4, stage: 'propose' }, recovery: 'retry' });
   expect(f.read().roster.slice(0, 4).map(p => p.credits)).toEqual([0.25, 0.25, 0.25, 0.25]);
@@ -145,7 +145,7 @@ it.each([
   expect(board.progress?.steps[0]).toMatchObject({ peer: 1, status: 'failed', problem: 'DRAFT_NETWORK' });
   expect(board.roster[0]?.usageIncomplete).toBe(true);
   expect(failures).toBe(1);
-  expect(f.calls.filter(c => c.request.stage === stage).map(c => c.peer).sort()).toEqual([2, 3, 4, 5]);
+  expect(f.calls.filter(c => c.request.stage === stage).map(c => c.peer).sort((a, b) => a - b)).toEqual([2, 3, 4, 5]);
   expect(f.calls).toHaveLength(proposals + verdicts);
 });
 
