@@ -890,9 +890,12 @@ The proxy's port is the page's address. It has to outlive the server for the pag
 
 - [ ] **Step 4: Add the log**
 
-  Register `tauri-plugin-log` with one `LogDir` target named `desktop`, 2 MB files, `KeepSome(3)`, level
-  `Warn`, and `Info` for our own crates. Log how long the window and the server took to appear, each stop
-  with its issue, each restart and giving up. In `docs/operations.md`, also say that packages and plain `cargo run`
+  Register `tauri-plugin-log` with one `Folder` target: `telemetry` in the data folder, file name `desktop`, 2 MB files,
+  `KeepSome(3)`, level `Warn`, and `Info` for our own crates. The server records its own errors in that folder
+  (`otel.ndjson`), so **Show logs** opens one folder that says why it stopped. On macOS and Linux, create the folder
+  with mode 0700, as the server does. If it can't be written, start without a log: a log must never stop the app.
+  Log how long the window and the server took to appear, each stop with its issue and exit code, each restart and
+  giving up. In `docs/operations.md`, also say that packages and plain `cargo run`
   binaries use the installed app's data, and only `npm run desktop:dev` doesn't.
   In the portal, `McpServerDetail.svelte` (`explainListing`) reads `reasons[0]!`, so **List tools** fails without a
   message while there's no server. Fall back to the general message there, with a test.
