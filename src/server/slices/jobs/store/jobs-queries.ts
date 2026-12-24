@@ -13,7 +13,6 @@ import type {
   JobRunDraft,
   JobRunExternalRef,
   JobRunInputSnapshot,
-  JobRunOutput,
   JobRunYamlDocument,
   JobVersionYamlDocument,
   JobYamlDocument,
@@ -29,6 +28,7 @@ import type {
   JobTrigger,
   PruneMissingPathsResult,
 } from '../types.js';
+import { createJobDrafts, toIso, toMs } from './job-drafts.js';
 
 type BranchSyncRow = {
   connection_id: string;
@@ -38,7 +38,17 @@ type BranchSyncRow = {
   sync_error_code: string | null;
 };
 
-type JobRecordRow = {
+type ContractRow = {
+  cron: string;
+  timezone: string;
+  target_branch: string;
+  model: string;
+  reasoning_effort: ReasoningEffort;
+  runtime: JobRuntime;
+  output_policy: OutputPolicy;
+};
+
+type JobRecordRow = ContractRow & {
   connection_id: string;
   user_id: string;
   job_id: string;
@@ -47,30 +57,20 @@ type JobRecordRow = {
   description: string;
   status: JobStatus;
   current_version: number;
-  cron: string;
-  timezone: string;
-  target_branch: string;
-  model: string;
-  reasoning_effort: ReasoningEffort;
-  runtime: JobRuntime;
-  skills_json: string;
-  mcp_servers_json: string;
-  output_policy: OutputPolicy;
-  created_at: string;
-  updated_at: string;
-  deleted_at: string | null;
+  created_at: number;
+  updated_at: number;
+  deleted_at: number | null;
   last_schedule_error_code: string | null;
-  last_schedule_error_at: string | null;
+  last_schedule_error_at: number | null;
 };
 
-type JobVersionRow = {
+type JobVersionRow = ContractRow & {
   connection_id: string;
   job_id: string;
   version: number;
   blob_sha: string;
-  saved_at: string;
+  saved_at: number;
   note: string;
-  contract_json: string;
   instructions: string;
 };
 
@@ -81,12 +81,12 @@ type JobRunRow = {
   blob_sha: string;
   run_number: number;
   trigger: JobTrigger;
-  scheduled_slot: string | null;
+  scheduled_slot: number | null;
   version: number;
   claimed_by_instance_id: string;
-  lease_expires_at: string;
-  started_at: string;
-  finished_at: string | null;
+  lease_expires_at: number;
+  started_at: number;
+  finished_at: number | null;
   duration_sec: number;
   runtime: JobRuntime;
   model: string;
@@ -96,10 +96,18 @@ type JobRunRow = {
   outcome: ExecutionOutcome;
   summary: string;
   error_detail: string | null;
-  external_ref_json: string | null;
-  input_snapshot_json: string | null;
-  output_json: string | null;
-  drafts_json: string;
+  ref_issue_number: number | null;
+  ref_issue_url: string | null;
+  ref_task_id: string | null;
+  ref_task_url: string | null;
+  ref_pull_number: number | null;
+  ref_pull_url: string | null;
+  input_target_branch: string | null;
+  input_instructions_digest: string | null;
+  input_context_summary: string | null;
+  input_context_digest: string | null;
+  report_markdown: string | null;
+  report_truncated: 0 | 1 | null;
 };
 
 const jobPath = (jobId: string) => `jobs/${jobId}/job.yaml`;
@@ -114,14 +122,28 @@ const toBranchSync = (row: BranchSyncRow): JobBranchSyncRecord => ({
   syncErrorCode: row.sync_error_code,
 });
 
+// The order of these fields is also their order in the job files.
+const toContract = (row: ContractRow): JobContractDocument => ({
+  cron: row.cron,
+  timezone: row.timezone,
+  targetBranch: row.target_branch,
+  model: row.model,
+  reasoningEffort: row.reasoning_effort,
+  runtime: row.runtime,
+  // The file format allows no skills and no MCP servers.
+  skills: [],
+  mcpServers: [],
+  outputPolicy: row.output_policy,
+});
+
 const toJobVersion = (row: JobVersionRow): HydratedJobVersion => ({
   connectionId: row.connection_id,
   jobId: row.job_id,
   version: row.version,
   blobSha: row.blob_sha,
-  savedAt: row.saved_at,
+  savedAt: toIso(row.saved_at),
   note: row.note,
-  contractSnapshot: JSON.parse(row.contract_json) as JobContractDocument,
+  contractSnapshot: toContract(row),
   instructions: row.instructions,
 });
 
@@ -133,20 +155,10 @@ const toJobYamlDocument = (row: JobRecordRow): JobYamlDocument => ({
   description: row.description,
   status: row.status,
   currentVersion: row.current_version,
-  createdAt: row.created_at,
-  updatedAt: row.updated_at,
-  deletedAt: row.deleted_at,
-  contract: {
-    cron: row.cron,
-    timezone: row.timezone,
-    targetBranch: row.target_branch,
-    model: row.model,
-    reasoningEffort: row.reasoning_effort,
-    runtime: row.runtime,
-    skills: JSON.parse(row.skills_json) as string[],
-    mcpServers: JSON.parse(row.mcp_servers_json) as string[],
-    outputPolicy: row.output_policy,
-  },
+  createdAt: toIso(row.created_at),
+  updatedAt: toIso(row.updated_at),
+  deletedAt: toIso(row.deleted_at),
+  contract: toContract(row),
 });
 
 const toJobVersionYamlDocument = (row: JobVersionRow): JobVersionYamlDocument => ({
@@ -154,53 +166,43 @@ const toJobVersionYamlDocument = (row: JobVersionRow): JobVersionYamlDocument =>
   kind: 'software-factory-job-version',
   jobId: row.job_id,
   version: row.version,
-  savedAt: row.saved_at,
+  savedAt: toIso(row.saved_at),
   note: row.note,
-  contractSnapshot: JSON.parse(row.contract_json) as JobContractDocument,
+  contractSnapshot: toContract(row),
   instructions: row.instructions,
 });
 
-const toJobRunYamlDocument = (row: JobRunRow): JobRunYamlDocument => ({
-  schemaVersion: 1,
-  kind: 'software-factory-job-run',
-  jobId: row.job_id,
-  runKey: row.run_key,
-  runNumber: row.run_number,
-  trigger: row.trigger,
-  scheduledSlot: row.scheduled_slot,
-  version: row.version,
-  claimedByInstanceId: row.claimed_by_instance_id,
-  leaseExpiresAt: row.lease_expires_at,
-  startedAt: row.started_at,
-  finishedAt: row.finished_at,
-  durationSec: row.duration_sec,
-  runtime: row.runtime,
-  model: row.model,
-  reasoningEffort: row.reasoning_effort,
-  outputPolicy: row.output_policy,
-  credits: row.credits,
-  outcome: row.outcome,
-  summary: row.summary,
-  errorDetail: row.error_detail,
-  externalRef: row.external_ref_json ? (JSON.parse(row.external_ref_json) as JobRunExternalRef) : null,
-  inputSnapshot: row.input_snapshot_json ? (JSON.parse(row.input_snapshot_json) as JobRunInputSnapshot) : null,
-  output: row.output_json ? (JSON.parse(row.output_json) as JobRunOutput) : null,
-  drafts: JSON.parse(row.drafts_json) as JobRunDraft[],
-});
+function toExternalRef(row: JobRunRow): JobRunExternalRef | null {
+  const ref = {
+    issueNumber: row.ref_issue_number,
+    issueUrl: row.ref_issue_url,
+    taskId: row.ref_task_id,
+    taskUrl: row.ref_task_url,
+    pullNumber: row.ref_pull_number,
+    pullUrl: row.ref_pull_url,
+  };
+  return Object.values(ref).some((value) => value !== null) ? ref : null;
+}
 
-const toJobRun = (row: JobRunRow): HydratedJobRun => ({
-  connectionId: row.connection_id,
+/** The table keeps all four values or none. */
+const toInputSnapshot = (row: JobRunRow): JobRunInputSnapshot | null => row.input_target_branch === null ? null : {
+  targetBranch: row.input_target_branch,
+  instructionsDigest: row.input_instructions_digest!,
+  contextSummary: row.input_context_summary!,
+  contextDigest: row.input_context_digest!,
+};
+
+const toRunFields = (row: JobRunRow, drafts: JobRunDraft[]): Omit<JobRunYamlDocument, 'schemaVersion' | 'kind'> => ({
   jobId: row.job_id,
   runKey: row.run_key,
-  blobSha: row.blob_sha,
   runNumber: row.run_number,
   trigger: row.trigger,
-  scheduledSlot: row.scheduled_slot,
+  scheduledSlot: toIso(row.scheduled_slot),
   version: row.version,
   claimedByInstanceId: row.claimed_by_instance_id,
-  leaseExpiresAt: row.lease_expires_at,
-  startedAt: row.started_at,
-  finishedAt: row.finished_at,
+  leaseExpiresAt: toIso(row.lease_expires_at),
+  startedAt: toIso(row.started_at),
+  finishedAt: toIso(row.finished_at),
   durationSec: row.duration_sec,
   runtime: row.runtime,
   model: row.model,
@@ -210,10 +212,10 @@ const toJobRun = (row: JobRunRow): HydratedJobRun => ({
   outcome: row.outcome,
   summary: row.summary,
   errorDetail: row.error_detail,
-  externalRef: row.external_ref_json ? (JSON.parse(row.external_ref_json) as JobRunExternalRef) : null,
-  inputSnapshot: row.input_snapshot_json ? (JSON.parse(row.input_snapshot_json) as JobRunInputSnapshot) : null,
-  output: row.output_json ? (JSON.parse(row.output_json) as JobRunOutput) : null,
-  drafts: JSON.parse(row.drafts_json) as JobRunDraft[],
+  externalRef: toExternalRef(row),
+  inputSnapshot: toInputSnapshot(row),
+  output: row.report_markdown === null ? null : { reportMarkdown: row.report_markdown, truncated: row.report_truncated === 1 },
+  drafts,
 });
 
 /** Subset of {@link JobStore} managing `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, and `job_runs`. */
@@ -268,13 +270,15 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
       RETURNING *`,
   );
 
+  const drafts = createJobDrafts(db);
+
   const upsertJobStmt = db.prepare(
     `INSERT INTO job_records (
         connection_id, user_id, job_id, blob_sha, name, description, status, current_version,
         cron, timezone, target_branch, model, reasoning_effort, runtime,
-        skills_json, mcp_servers_json, output_policy, created_at, updated_at, deleted_at
+        output_policy, created_at, updated_at, deleted_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(connection_id, job_id) DO UPDATE SET
         user_id = excluded.user_id,
         blob_sha = excluded.blob_sha,
@@ -288,8 +292,6 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
         model = excluded.model,
         reasoning_effort = excluded.reasoning_effort,
         runtime = excluded.runtime,
-        skills_json = excluded.skills_json,
-        mcp_servers_json = excluded.mcp_servers_json,
         output_policy = excluded.output_policy,
         created_at = excluded.created_at,
         updated_at = excluded.updated_at,
@@ -298,14 +300,21 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
 
   const upsertVersionStmt = db.prepare(
     `INSERT INTO job_versions (
-        connection_id, job_id, version, blob_sha, saved_at, note, contract_json, instructions
+        connection_id, job_id, version, blob_sha, saved_at, note,
+        cron, timezone, target_branch, model, reasoning_effort, runtime, output_policy, instructions
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(connection_id, job_id, version) DO UPDATE SET
         blob_sha = excluded.blob_sha,
         saved_at = excluded.saved_at,
         note = excluded.note,
-        contract_json = excluded.contract_json,
+        cron = excluded.cron,
+        timezone = excluded.timezone,
+        target_branch = excluded.target_branch,
+        model = excluded.model,
+        reasoning_effort = excluded.reasoning_effort,
+        runtime = excluded.runtime,
+        output_policy = excluded.output_policy,
         instructions = excluded.instructions`,
   );
 
@@ -314,9 +323,11 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
         connection_id, job_id, run_key, blob_sha, run_number, trigger, scheduled_slot, version,
         claimed_by_instance_id, lease_expires_at, started_at, finished_at, duration_sec,
         runtime, model, reasoning_effort, output_policy, credits, outcome, summary, error_detail,
-        external_ref_json, input_snapshot_json, output_json, drafts_json
+        ref_issue_number, ref_issue_url, ref_task_id, ref_task_url, ref_pull_number, ref_pull_url,
+        input_target_branch, input_instructions_digest, input_context_summary, input_context_digest,
+        report_markdown, report_truncated
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(connection_id, job_id, run_key) DO UPDATE SET
         blob_sha = excluded.blob_sha,
         run_number = excluded.run_number,
@@ -336,10 +347,18 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
         outcome = excluded.outcome,
         summary = excluded.summary,
         error_detail = excluded.error_detail,
-        external_ref_json = excluded.external_ref_json,
-        input_snapshot_json = excluded.input_snapshot_json,
-        output_json = excluded.output_json,
-        drafts_json = excluded.drafts_json`,
+        ref_issue_number = excluded.ref_issue_number,
+        ref_issue_url = excluded.ref_issue_url,
+        ref_task_id = excluded.ref_task_id,
+        ref_task_url = excluded.ref_task_url,
+        ref_pull_number = excluded.ref_pull_number,
+        ref_pull_url = excluded.ref_pull_url,
+        input_target_branch = excluded.input_target_branch,
+        input_instructions_digest = excluded.input_instructions_digest,
+        input_context_summary = excluded.input_context_summary,
+        input_context_digest = excluded.input_context_digest,
+        report_markdown = excluded.report_markdown,
+        report_truncated = excluded.report_truncated`,
   );
 
   const selectJobShas = db.prepare<[string], { job_id: string; blob_sha: string }>(
@@ -389,7 +408,7 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
     `SELECT * FROM job_records
       WHERE user_id = ? AND connection_id = ? AND job_id = ?`,
   );
-  const updateScheduleProblemStmt = db.prepare<[string, string, string, string]>(
+  const updateScheduleProblemStmt = db.prepare<[string, number, string, string]>(
     `UPDATE job_records
       SET last_schedule_error_code = ?, last_schedule_error_at = ?
       WHERE connection_id = ? AND job_id = ?`,
@@ -405,23 +424,22 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
   const selectVersionsForJob = db.prepare<[string, string], JobVersionRow>(
     'SELECT * FROM job_versions WHERE connection_id = ? AND job_id = ? ORDER BY version ASC',
   );
-  const selectLatestRunsForJob = db.prepare<[string, string, number, string, string], JobRunRow>(
-    `SELECT * FROM (
-        SELECT * FROM (
-          SELECT * FROM job_runs
-          WHERE connection_id = ? AND job_id = ?
-          ORDER BY run_number DESC, started_at DESC, run_key DESC
-          LIMIT ?
-        )
-        UNION
-        SELECT * FROM job_runs
-        WHERE connection_id = ? AND job_id = ?
-          AND (
-            outcome IN ('running', 'needs_decision')
-            OR drafts_json LIKE '%"status":"pending"%'
-            OR drafts_json LIKE '%"status":"publishing"%'
+  const selectLatestRunsForJob = db.prepare<{ connectionId: string; jobId: string; limit: number }, JobRunRow>(
+    `SELECT * FROM job_runs
+      WHERE connection_id = @connectionId AND job_id = @jobId
+        AND (
+          outcome IN ('running', 'needs_decision')
+          OR run_key IN (
+            SELECT run_key FROM job_runs
+            WHERE connection_id = @connectionId AND job_id = @jobId
+            ORDER BY run_number DESC, started_at DESC, run_key DESC
+            LIMIT @limit
           )
-      )
+          OR run_key IN (
+            SELECT run_key FROM job_run_drafts
+            WHERE connection_id = @connectionId AND job_id = @jobId AND status IN ('pending', 'publishing')
+          )
+        )
       ORDER BY run_number ASC, started_at ASC, run_key ASC`,
   );
   const selectJobRun = db.prepare<[string, string, string], JobRunRow>(
@@ -455,12 +473,10 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
       doc.contract.model,
       doc.contract.reasoningEffort,
       doc.contract.runtime,
-      JSON.stringify(doc.contract.skills),
-      JSON.stringify(doc.contract.mcpServers),
       doc.contract.outputPolicy,
-      doc.createdAt,
-      doc.updatedAt,
-      doc.deletedAt,
+      toMs(doc.createdAt),
+      toMs(doc.updatedAt),
+      toMs(doc.deletedAt),
     );
   }
 
@@ -470,9 +486,15 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
       doc.jobId,
       doc.version,
       blobSha,
-      doc.savedAt,
+      toMs(doc.savedAt),
       doc.note,
-      JSON.stringify(doc.contractSnapshot),
+      doc.contractSnapshot.cron,
+      doc.contractSnapshot.timezone,
+      doc.contractSnapshot.targetBranch,
+      doc.contractSnapshot.model,
+      doc.contractSnapshot.reasoningEffort,
+      doc.contractSnapshot.runtime,
+      doc.contractSnapshot.outputPolicy,
       doc.instructions,
     );
   }
@@ -485,12 +507,12 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
       blobSha,
       doc.runNumber,
       doc.trigger,
-      doc.scheduledSlot,
+      toMs(doc.scheduledSlot),
       doc.version,
       doc.claimedByInstanceId,
-      doc.leaseExpiresAt,
-      doc.startedAt,
-      doc.finishedAt,
+      toMs(doc.leaseExpiresAt),
+      toMs(doc.startedAt),
+      toMs(doc.finishedAt),
       doc.durationSec,
       doc.runtime,
       doc.model,
@@ -500,11 +522,20 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
       doc.outcome,
       doc.summary,
       doc.errorDetail,
-      doc.externalRef ? JSON.stringify(doc.externalRef) : null,
-      doc.inputSnapshot ? JSON.stringify(doc.inputSnapshot) : null,
-      doc.output ? JSON.stringify(doc.output) : null,
-      JSON.stringify(doc.drafts),
+      doc.externalRef?.issueNumber,
+      doc.externalRef?.issueUrl,
+      doc.externalRef?.taskId,
+      doc.externalRef?.taskUrl,
+      doc.externalRef?.pullNumber,
+      doc.externalRef?.pullUrl,
+      doc.inputSnapshot?.targetBranch,
+      doc.inputSnapshot?.instructionsDigest,
+      doc.inputSnapshot?.contextSummary,
+      doc.inputSnapshot?.contextDigest,
+      doc.output?.reportMarkdown,
+      doc.output && Number(doc.output.truncated),
     );
+    drafts.save(connectionId, doc);
   }
 
   function pruneRaw(connectionId: string, keepSet: ReadonlySet<string>): PruneMissingPathsResult {
@@ -529,6 +560,11 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
     return { jobsDeleted, versionsDeleted, runsDeleted };
   }
 
+  function hydrateRuns(rows: readonly JobRunRow[]): HydratedJobRun[] {
+    const draftsOf = drafts.ofRuns(rows);
+    return rows.map((row) => ({ connectionId: row.connection_id, blobSha: row.blob_sha, ...toRunFields(row, draftsOf(row)) }));
+  }
+
   function hydrateJob(row: JobRecordRow): HydratedJobRecord {
     return {
       connectionId: row.connection_id,
@@ -539,27 +575,17 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
       description: row.description,
       status: row.status,
       currentVersion: row.current_version,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-      deletedAt: row.deleted_at,
-      contract: {
-        cron: row.cron,
-        timezone: row.timezone,
-        targetBranch: row.target_branch,
-        model: row.model,
-        reasoningEffort: row.reasoning_effort,
-        runtime: row.runtime,
-        skills: JSON.parse(row.skills_json) as string[],
-        mcpServers: JSON.parse(row.mcp_servers_json) as string[],
-        outputPolicy: row.output_policy,
-      },
+      createdAt: toIso(row.created_at),
+      updatedAt: toIso(row.updated_at),
+      deletedAt: toIso(row.deleted_at),
+      contract: toContract(row),
       versions: selectVersionsForJob.all(row.connection_id, row.job_id).map(toJobVersion),
-      runs: selectLatestRunsForJob
-        .all(row.connection_id, row.job_id, LATEST_RUNS_LIMIT, row.connection_id, row.job_id)
-        .map(toJobRun),
+      runs: hydrateRuns(
+        selectLatestRunsForJob.all({ connectionId: row.connection_id, jobId: row.job_id, limit: LATEST_RUNS_LIMIT }),
+      ),
       lastScheduleProblem:
         row.last_schedule_error_code !== null && row.last_schedule_error_at !== null
-          ? { code: row.last_schedule_error_code, at: row.last_schedule_error_at }
+          ? { code: row.last_schedule_error_code, at: toIso(row.last_schedule_error_at) }
           : null,
     };
   }
@@ -584,6 +610,11 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
     const result = pruneRaw(connectionId, new Set(keep));
     bumpGeneration(connectionId);
     return result;
+  }).immediate;
+
+  const upsertJobRun = db.transaction((connectionId: string, blobSha: string, doc: JobRunYamlDocument): void => {
+    upsertJobRunRaw(connectionId, blobSha, doc);
+    bumpGeneration(connectionId);
   }).immediate;
 
   const replaceConnectionProjection = db.transaction(
@@ -664,8 +695,12 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
       for (const row of selectVersionsForConnection.all(connectionId)) {
         map.set(versionPath(row.job_id, row.version), toJobVersionYamlDocument(row));
       }
-      for (const row of selectRunsForConnection.all(connectionId)) {
-        map.set(runPath(row.job_id, row.run_key), toJobRunYamlDocument(row));
+      const runs = selectRunsForConnection.all(connectionId);
+      const draftsOf = drafts.ofRuns(runs);
+      for (const row of runs) {
+        map.set(runPath(row.job_id, row.run_key), {
+          schemaVersion: 1, kind: 'software-factory-job-run', ...toRunFields(row, draftsOf(row)),
+        });
       }
       return map;
     },
@@ -678,10 +713,7 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
       upsertJobVersionRaw(connectionId, blobSha, doc);
       bumpGeneration(connectionId);
     },
-    upsertJobRun(connectionId, blobSha, doc) {
-      upsertJobRunRaw(connectionId, blobSha, doc);
-      bumpGeneration(connectionId);
-    },
+    upsertJobRun,
     pruneMissingPaths,
     listJobsForUser(userId) {
       return selectJobsForUser.all(userId).map(hydrateJob);
@@ -696,7 +728,7 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
     },
     getJobRun(connectionId, jobId, runKey) {
       const row = selectJobRun.get(connectionId, jobId, runKey);
-      return row && toJobRun(row);
+      return row && hydrateRuns([row])[0];
     },
     hasJobSlug(connectionId, jobId) {
       return selectSlugExists.get(connectionId, jobId) !== undefined;
@@ -705,10 +737,10 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
       return selectActiveJobsForUser.all(userId).map(hydrateJob);
     },
     listRunningRuns(userId) {
-      return (userId === undefined ? selectAllRunningRuns.all() : selectUserRunningRuns.all(userId)).map(toJobRun);
+      return hydrateRuns(userId === undefined ? selectAllRunningRuns.all() : selectUserRunningRuns.all(userId));
     },
     recordScheduleProblem(connectionId, jobId, code, atIso) {
-      updateScheduleProblemStmt.run(code, atIso, connectionId, jobId);
+      updateScheduleProblemStmt.run(code, Date.parse(atIso), connectionId, jobId);
     },
     clearScheduleProblem(connectionId, jobId) {
       clearScheduleProblemStmt.run(connectionId, jobId);

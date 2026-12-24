@@ -286,11 +286,20 @@ function assertValidContract(contract: JobContractDocument): void {
   }
 }
 
+/** The format accepts a leap second, such as 23:59:60, which neither JavaScript nor SQLite can read. */
+function assertReadableTimes(...times: readonly (string | null | undefined)[]): void {
+  const unreadable = times.find((time) => time != null && Number.isNaN(Date.parse(time)));
+  if (unreadable !== undefined) {
+    throw new Error(`Unreadable time: "${unreadable}".`);
+  }
+}
+
 function assertValidJobDoc(raw: unknown): JobYamlDocument {
   if (!Value.Check(JobYamlSchema, raw)) {
     throw new Error('Invalid job.yaml document schema.');
   }
   assertValidContract(raw.contract);
+  assertReadableTimes(raw.createdAt, raw.updatedAt, raw.deletedAt);
   if (raw.status === 'deleted' && raw.deletedAt === null) {
     throw new Error('Deleted job must set deletedAt.');
   }
@@ -305,6 +314,7 @@ function assertValidJobVersionDoc(raw: unknown): JobVersionYamlDocument {
     throw new Error('Invalid job version YAML document schema.');
   }
   assertValidContract(raw.contractSnapshot);
+  assertReadableTimes(raw.savedAt);
   if (Buffer.byteLength(raw.instructions, 'utf8') > JOB_INSTRUCTIONS_MAX_BYTES) {
     throw new Error(`Job instructions exceed ${JOB_INSTRUCTIONS_MAX_BYTES} bytes.`);
   }
@@ -315,6 +325,10 @@ function assertValidJobRunDoc(raw: unknown): JobRunYamlDocument {
   if (!Value.Check(JobRunYamlSchema, raw)) {
     throw new Error('Invalid job run YAML document schema.');
   }
+  assertReadableTimes(
+    raw.scheduledSlot, raw.leaseExpiresAt, raw.startedAt, raw.finishedAt,
+    ...raw.drafts.flatMap((draft) => [draft.publishedAt, draft.publishClaimExpiresAt]),
+  );
   if (raw.trigger === 'schedule' && raw.scheduledSlot === null) {
     throw new Error('Scheduled job run must set scheduledSlot.');
   }

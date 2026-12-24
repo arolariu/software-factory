@@ -2,6 +2,7 @@ import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import type {
   JobContractDocument,
+  JobRunDraft,
   JobRunYamlDocument,
   JobVersionYamlDocument,
   JobYamlDocument,
@@ -794,6 +795,88 @@ describe('createJobStore', () => {
     expect(updated.runs.map((r) => r.runNumber)).toEqual([
       1, 2, 3, ...Array.from({ length: 20 }, (_, i) => i + 6),
     ]);
+  });
+
+  const makeDraft = (overrides: Partial<JobRunDraft> = {}): JobRunDraft => ({
+    id: 'draft-1', kind: 'issue', title: 'Title', summary: '', body: 'Body', labels: [], status: 'pending',
+    publishedAt: null, publishedUrl: null, publishedNumber: null, ...overrides,
+  });
+
+  it('returns every job document as it was saved', () => {
+    const store = createJobStore(open());
+    const job = makeJob({ status: 'deleted', createdAt: '2026-12-10T07:00:00.001Z', updatedAt: '2026-12-10T07:30:00.020Z', deletedAt: '2026-12-10T09:00:00.300Z' });
+    const version = makeVersion(job.id, 1, { savedAt: '2026-12-10T07:00:00.400Z', contractSnapshot: { ...baseContract, model: '' } });
+    const full = makeRun(job.id, 1, {
+      scheduledSlot: '2026-12-10T07:30:00.000Z', leaseExpiresAt: '2026-12-10T07:45:00.005Z', startedAt: '2026-12-10T07:30:01.006Z', finishedAt: '2026-12-10T07:31:00.007Z',
+      errorDetail: 'Detail',
+      externalRef: {
+        issueNumber: 1, issueUrl: 'https://github.com/a/b/issues/1', taskId: 't', taskUrl: 'https://github.com/a/b/tasks/t',
+        pullNumber: 2, pullUrl: 'https://github.com/a/b/pull/2',
+      },
+      output: { reportMarkdown: '', truncated: true },
+      drafts: [
+        makeDraft({ labels: ['b', 'a', 'b'], status: 'published', publishedAt: '2026-12-10T08:00:00.008Z', publishedUrl: 'https://github.com/a/b/issues/3', publishedNumber: 3 }),
+        makeDraft({ id: 'draft-2', kind: 'pr', status: 'publishing', publishClaimedBy: 'inst-0123abcd', publishClaimExpiresAt: '2026-12-10T08:00:00.009Z' }),
+        makeDraft({ id: 'draft-3', status: 'discarded' }),
+      ],
+    });
+    const empty = makeRun(job.id, 2, {
+      trigger: 'manual', runKey: 'manual-20261210T070000Z-aaaaaa', scheduledSlot: null, leaseExpiresAt: '2026-12-10T07:45:00.000Z',
+      startedAt: '2026-12-10T07:30:00.000Z', finishedAt: null, credits: null, inputSnapshot: null, output: null,
+    });
+    store.upsertJobRecord('c1', 'u1', sha('1'), job);
+    store.upsertJobVersion('c1', sha('2'), version);
+    store.upsertJobRun('c1', sha('3'), full);
+    store.upsertJobRun('c1', sha('4'), empty);
+
+    const documents = store.listCachedDocuments('c1');
+    // The text of the published files shows the order of fields too.
+    expect([...documents].map(([path, doc]) => [path, JSON.stringify(doc)])).toEqual([
+      [`jobs/${job.id}/job.yaml`, JSON.stringify(job)],
+      [`jobs/${job.id}/versions/v1.yaml`, JSON.stringify(version)],
+      [`jobs/${job.id}/runs/${empty.runKey}.yaml`, JSON.stringify(empty)],
+      [`jobs/${job.id}/runs/${full.runKey}.yaml`, JSON.stringify(full)],
+    ]);
+
+    store.upsertJobRun('c1', sha('4'), {
+      ...empty, startedAt: '2026-12-10T07:30:00Z',
+      externalRef: { issueNumber: null, issueUrl: null, taskId: null, taskUrl: null, pullNumber: null, pullUrl: null },
+    });
+    expect(store.getJobRun('c1', job.id, empty.runKey)).toMatchObject({ startedAt: '2026-12-10T07:30:00.000Z', externalRef: null });
+  });
+
+  it('finds a run with an open draft beyond the latest runs', () => {
+    const store = createJobStore(open());
+    store.upsertJobRecord('c1', 'u1', sha('1'), makeJob());
+    const old: Record<number, Partial<JobRunDraft>> = {
+      1: { status: 'pending' },
+      2: { status: 'publishing', publishClaimedBy: 'inst-0123abcd', publishClaimExpiresAt: '2026-12-10T08:00:00.000Z' },
+      3: { status: 'discarded', body: '"status":"pending"' },
+    };
+    for (let number = 1; number <= 25; number += 1) {
+      const drafts = old[number] ? [makeDraft(old[number])] : [];
+      store.upsertJobRun('c1', sha('a'), makeRun('daily-digest', number, { drafts }));
+    }
+    const { runs } = store.getJob('u1', 'c1', 'daily-digest')!;
+    expect(runs.map(({ runNumber }) => runNumber)).toEqual([1, 2, ...Array.from({ length: 20 }, (_, index) => index + 6)]);
+    expect(runs.slice(0, 3).map(({ drafts }) => drafts.map(({ status }) => status))).toEqual([['pending'], ['publishing'], []]);
+  });
+
+  it('replaces drafts and labels with the document', () => {
+    const db = open();
+    const store = createJobStore(db);
+    store.upsertJobRun('c1', sha('a'), makeRun('daily-digest', 1, {
+      drafts: [makeDraft({ labels: ['a', 'b'] }), makeDraft({ id: 'draft-2', labels: ['c'] })],
+    }));
+    store.upsertJobRun('c1', sha('a'), makeRun('daily-digest', 2, { drafts: [makeDraft({ labels: ['other'] })] }));
+    const smaller = makeRun('daily-digest', 1, { drafts: [makeDraft({ labels: ['b'] })] });
+    store.upsertJobRun('c1', sha('b'), smaller);
+    expect(store.getJobRun('c1', 'daily-digest', smaller.runKey)!.drafts).toEqual(smaller.drafts);
+    const count = (table: string) => db.prepare(`SELECT count(*) FROM ${table}`).pluck().get();
+    expect([count('job_run_drafts'), count('job_run_draft_labels')]).toEqual([2, 2]);
+
+    store.pruneMissingPaths('c1', []);
+    expect([count('job_run_drafts'), count('job_run_draft_labels')]).toEqual([0, 0]);
   });
 
   it('PR #113 Thread #8: tracks per-connection projectionGeneration and rejects stale replaceConnectionProjection snapshots', () => {

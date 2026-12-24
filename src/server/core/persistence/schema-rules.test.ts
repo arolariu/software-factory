@@ -12,11 +12,8 @@ const tables = db.prepare<[], { name: string; strict: number }>(
   "SELECT name, strict FROM pragma_table_list WHERE schema = 'main' AND type = 'table' AND name NOT GLOB 'sqlite_*' ORDER BY name",
 ).all();
 
-/** Job documents that are still stored as they came from the artifact branch. They become columns and tables. */
-const uncheckedJson = [
-  'job_pending_completions.run_doc_json', 'job_runs.drafts_json', 'job_runs.external_ref_json', 'job_runs.input_snapshot_json',
-  'job_runs.output_json', 'job_versions.contract_json', 'repository_issue_updates.result_json',
-];
+/** Still without a check, because the table is not rebuilt yet. */
+const uncheckedJson = ['repository_issue_updates.result_json'];
 
 it('defines the tables and views of a slice in the schema file of that slice', () => {
   const root = resolve(import.meta.dirname, '../..');

@@ -9,6 +9,8 @@
     "job_instance_meta",
     "job_pending_completions",
     "job_records",
+    "job_run_draft_labels",
+    "job_run_drafts",
     "job_runs",
     "job_versions"
   ]

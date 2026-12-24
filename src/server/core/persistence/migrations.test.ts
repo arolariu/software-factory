@@ -134,9 +134,31 @@ describe('migrate', () => {
   });
 });
 
-const movedLists = [
-  'acceptance_checks', 'depends_on', 'closed_prs', 'status_history_json', 'agent_skills_json', 'agent_scripts_json',
-];
+/** How columns differ after all steps. The tests of each step check the values that moved elsewhere. */
+interface ColumnChanges {
+  readonly moved?: readonly string[];
+  readonly added?: readonly string[];
+  readonly renamed?: Readonly<Record<string, string>>;
+  /** ISO text that became milliseconds. */
+  readonly times?: readonly string[];
+}
+const columnChanges: Readonly<Record<string, ColumnChanges>> = {
+  job_records: {
+    moved: ['skills_json', 'mcp_servers_json'], times: ['created_at', 'updated_at', 'deleted_at', 'last_schedule_error_at'],
+  },
+  job_runs: {
+    moved: ['external_ref_json', 'input_snapshot_json', 'output_json', 'drafts_json'],
+    added: ['ref_issue_number', 'ref_issue_url', 'ref_task_id', 'ref_task_url', 'ref_pull_number', 'ref_pull_url', 'input_target_branch',
+      'input_instructions_digest', 'input_context_summary', 'input_context_digest', 'report_markdown', 'report_truncated'],
+    times: ['scheduled_slot', 'lease_expires_at', 'started_at', 'finished_at'],
+  },
+  job_versions: {
+    moved: ['contract_json'], times: ['saved_at'],
+    added: ['cron', 'timezone', 'target_branch', 'model', 'reasoning_effort', 'runtime', 'output_policy'],
+  },
+  run_local_turns: { moved: ['status_history_json', 'agent_skills_json', 'agent_scripts_json'] },
+  run_pieces: { moved: ['acceptance_checks', 'depends_on', 'closed_prs'] },
+};
 
 describe('v57', () => {
   /** All rows, without generated columns. */
@@ -160,14 +182,22 @@ describe('v57', () => {
     const tables = db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name <> 'repo_snapshots'")
       .pluck().all();
     const before = new Map(tables.map((table) => [table, rowsOf(db, table)]));
-    for (const table of ['run_pieces', 'run_local_turns']) {
-      for (const row of before.get(table)!) for (const column of movedLists) delete row[column];
+    for (const [table, { moved = [], renamed = {}, times = [] }] of Object.entries(columnChanges)) {
+      for (const row of before.get(table)!) {
+        for (const column of moved) delete row[column];
+        for (const column of times) if (row[column] !== null) row[column] = Date.parse(row[column] as string);
+        for (const [from, to] of Object.entries(renamed)) {
+          row[to] = row[from];
+          delete row[from];
+        }
+      }
     }
     migrate(db);
     for (const table of tables) {
       const kept = before.get(table)!.filter((row) => row['source'] !== 'runner').map(({ source, ...row }) =>
         table === 'mcp_tool_listings' ? row : { ...row, ...(source !== undefined && { source }) });
       const after = rowsOf(db, table).map(({ seq, ...row }) => table === 'run_activity_events' ? { seq, ...row } : row);
+      for (const row of after) for (const column of columnChanges[table]?.added ?? []) delete row[column];
       expect(after, table).toEqual(kept);
     }
     expect(describeSchema(db).has('table repo_snapshots')).toBe(false);
@@ -293,6 +323,91 @@ describe('v58', () => {
     db.prepare(`UPDATE ${source} SET ${column} = ?`).run(value);
     const before = db.serialize();
     expect(captured(() => migrate(db))).toMatchObject({ constructor: UpgradeBlockedError, version: 58, table });
+    expect(db.serialize().equals(before)).toBe(true);
+  });
+});
+
+describe('v59', () => {
+  const upgraded = () => {
+    const db = openV56TestDb();
+    migrate(db);
+    return { db, all: (sql: string) => db.prepare(sql).raw().all() };
+  };
+
+  it('moves job times, contracts, references and drafts', () => {
+    const { all } = upgraded();
+    expect(all('SELECT created_at, updated_at, deleted_at FROM job_records')).toEqual([
+      [Date.parse('2026-12-20T06:00:00.000Z'), Date.parse('2026-12-20T06:00:00.123Z'), null],
+    ]);
+    expect(all('SELECT cron, timezone, target_branch, model, reasoning_effort, runtime, output_policy FROM job_versions')).toEqual([
+      ['0 6 * * *', 'UTC', 'main', 'model-a', 'medium', 'factory_managed', 'draft_issues'],
+    ]);
+    expect(all('SELECT ref_issue_number, ref_issue_url, ref_task_id, ref_task_url, ref_pull_number, ref_pull_url FROM job_runs ORDER BY run_number')).toEqual([
+      [null, null, null, null, null, null], [10, 'https://github.com/example/widgets/issues/10', null, null, null, null],
+    ]);
+    expect(all(`SELECT input_target_branch, input_instructions_digest, input_context_summary, input_context_digest, report_markdown, report_truncated
+      FROM job_runs ORDER BY run_number`)).toEqual([
+      ['main', '0a1b2c3d', 'Two new issues.', '0a1b2c3e', '# Report', 0], [null, null, null, null, null, null],
+    ]);
+    expect(all('SELECT * FROM job_run_drafts')).toEqual([
+      ['connection-1', 'daily-triage', 's-20261220T060000Z', 1, 'draft-1', 'issue', 'Label imports', 'Add a label.', 'Please label it.', 'pending',
+        null, null, null, null, null],
+    ]);
+    expect(all('SELECT * FROM job_run_draft_labels')).toEqual([
+      ['connection-1', 'daily-triage', 's-20261220T060000Z', 1, 1, 'performance'],
+      ['connection-1', 'daily-triage', 's-20261220T060000Z', 1, 2, 'imports'],
+    ]);
+  });
+
+  it('moves a published draft and one that is being published', () => {
+    const db = openV56TestDb();
+    const draft = { id: 'd', kind: 'pr', title: 't', summary: '', body: 'b', labels: [] };
+    db.prepare("UPDATE job_runs SET drafts_json = ? WHERE run_key = 'm-1'").run(JSON.stringify([
+      { ...draft, status: 'published', publishedAt: '2026-12-20T07:00:00.5Z', publishedUrl: 'https://github.com/a/b/issues/1', publishedNumber: 1 },
+      { ...draft, status: 'publishing', publishedAt: null, publishedUrl: null, publishedNumber: null,
+        publishClaimedBy: 'inst-0a1b2c3d', publishClaimExpiresAt: '2026-12-20T07:00:01Z' },
+    ]));
+    migrate(db);
+    expect(db.prepare(`SELECT status, published_at, published_url, published_number, claimed_by, claim_expires_at FROM job_run_drafts
+      WHERE run_key = 'm-1' ORDER BY ordinal`).raw().all()).toEqual([
+      ['published', Date.parse('2026-12-20T07:00:00.500Z'), 'https://github.com/a/b/issues/1', 1, null, null],
+      ['publishing', null, null, null, 'inst-0a1b2c3d', Date.parse('2026-12-20T07:00:01Z')],
+    ]);
+  });
+
+  const draftWith = (changes: object) => JSON.stringify([{
+    id: 'd', kind: 'issue', title: 't', summary: '', body: 'b', labels: [], status: 'pending', publishedAt: null, publishedUrl: null,
+    publishedNumber: null, ...changes,
+  }]);
+  it.each([
+    ['job_records', 'job_records', 'updated_at', '2026-12-31T23:59:60Z'],
+    ['job_records', 'job_records', 'last_schedule_error_at', 'nonsense nonsense nonsense', "last_schedule_error_code = 'X'"],
+    ['job_versions', 'job_versions', 'saved_at', '2026-12-31T23:59:60Z'],
+    ['job_versions', 'job_versions', 'contract_json', '{"timezone":"UTC"}'],
+    ['job_versions', 'job_versions', 'contract_json', '{"cron":"* * * * *","timezone":"UTC","targetBranch":5,"model":"","reasoningEffort":"low","runtime":"factory_managed","outputPolicy":"draft_pr"}'],
+    ['job_runs', 'job_runs', 'finished_at', 'nonsense nonsense nonsense'],
+    ['job_runs', 'job_runs', 'external_ref_json', '{"issueNumber":"10"}'],
+    ['job_runs', 'job_runs', 'external_ref_json', '{"taskId":10}'],
+    ['job_runs', 'job_runs', 'external_ref_json', '[]'],
+    ['job_runs', 'job_runs', 'input_snapshot_json', '{"targetBranch":"main","instructionsDigest":"0a","contextSummary":"s"}'],
+    ['job_runs', 'job_runs', 'input_snapshot_json', '{}'],
+    ['job_runs', 'job_runs', 'output_json', '{"reportMarkdown":"r"}'],
+    ['job_runs', 'job_runs', 'output_json', '{"reportMarkdown":"r","truncated":0}'],
+    ['job_run_drafts', 'job_runs', 'drafts_json', '[{}]'],
+    ['job_run_drafts', 'job_runs', 'drafts_json', '{}'],
+    ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ title: 5 })],
+    ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ publishedAt: 'nonsense' })],
+    ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ publishedAt: 1 })],
+    ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ publishedNumber: '1' })],
+    ['job_run_draft_labels', 'job_runs', 'drafts_json', draftWith({ labels: [5] })],
+    ['job_run_draft_labels', 'job_runs', 'drafts_json', draftWith({ labels: 'text' })],
+    ['job_run_draft_labels', 'job_runs', 'drafts_json', draftWith({ labels: undefined })],
+    ['job_pending_completions', 'job_pending_completions', 'run_doc_json', '{'],
+  ])('stops at a job value it can\'t read and names %s (%s.%s = %s)', (table, source, column, value, also = `${column} = ${column}`) => {
+    const db = openV56TestDb();
+    db.prepare(`UPDATE ${source} SET ${also}, ${column} = ?`).run(value);
+    const before = db.serialize();
+    expect(captured(() => migrate(db))).toMatchObject({ constructor: UpgradeBlockedError, version: 59, table });
     expect(db.serialize().equals(before)).toBe(true);
   });
 });

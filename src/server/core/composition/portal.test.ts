@@ -1852,10 +1852,10 @@ it('exposes jobs port and getArtifactBranchDrift on portal and runs startup reco
       `INSERT INTO job_records (
         connection_id, user_id, job_id, blob_sha, name, description, status, current_version,
         cron, timezone, target_branch, model, reasoning_effort, runtime,
-        skills_json, mcp_servers_json, output_policy, created_at, updated_at, deleted_at
+        output_policy, created_at, updated_at, deleted_at
       ) VALUES (?, ?, 'portal-job', ?, 'Portal Job', 'Test job', 'paused', 1,
         '0 9 * * *', 'UTC', 'main', 'claude-sonnet-4.5', 'medium', 'factory_managed',
-        '[]', '[]', 'draft_issues', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', NULL)`,
+        'draft_issues', 1796860800000, 1796860800000, NULL)`,
     ).run(connection.id, principal.id, 'a'.repeat(40));
 
     transport.mockImplementation(async (href) => {
@@ -2099,30 +2099,18 @@ it('passes targetBranch as ref into documentation.index from jobs readDocumentat
       `INSERT INTO job_records (
         connection_id, user_id, job_id, blob_sha, name, description, status, current_version,
         cron, timezone, target_branch, model, reasoning_effort, runtime,
-        skills_json, mcp_servers_json, output_policy, created_at, updated_at, deleted_at
+        output_policy, created_at, updated_at, deleted_at
       ) VALUES (?, ?, 'docs-branch-job', ?, 'Docs Branch Job', 'Check release docs', 'active', 1,
         '0 9 * * *', 'UTC', 'release/v2', 'claude-sonnet-4.5', 'medium', 'factory_managed',
-        '[]', '[]', 'report_only', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', NULL)`,
+        'report_only', 1796860800000, 1796860800000, NULL)`,
     ).run(connection.id, principal.id, 'a'.repeat(40));
     data.prepare(
       `INSERT INTO job_versions (
-        connection_id, job_id, version, blob_sha, saved_at, note, contract_json, instructions
-      ) VALUES (?, 'docs-branch-job', 1, ?, '2026-12-10T00:00:00.000Z', '', ?, 'Review docs on release/v2.')`,
-    ).run(
-      connection.id,
-      'b'.repeat(40),
-      JSON.stringify({
-        cron: '0 9 * * *',
-        timezone: 'UTC',
-        targetBranch: 'release/v2',
-        model: 'claude-sonnet-4.5',
-        reasoningEffort: 'medium',
-        runtime: 'factory_managed',
-        skills: [],
-        mcpServers: [],
-        outputPolicy: 'report_only',
-      }),
-    );
+        connection_id, job_id, version, blob_sha, saved_at, note, cron, timezone, target_branch, model, reasoning_effort,
+        runtime, output_policy, instructions
+      ) VALUES (?, 'docs-branch-job', 1, ?, 1796860800000, '', '0 9 * * *', 'UTC', 'release/v2', 'claude-sonnet-4.5', 'medium',
+        'factory_managed', 'report_only', 'Review docs on release/v2.')`,
+    ).run(connection.id, 'b'.repeat(40));
 
     let currentHeadSha = headSha;
     const blobsByPath = new Map<string, { sha: string; bytes: Buffer }>();

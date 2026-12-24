@@ -20,14 +20,14 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v58**. The oldest version that can be upgraded is v56.
+The current version is **v59**. The oldest version that can be upgraded is v56.
 
 ## Conventions
 
 | Topic | Rule |
 |---|---|
 | Types | Every table is `STRICT`. |
-| Time | `INTEGER` milliseconds since 1970. The code supplies the value, because tests control the clock. Job tables still store ISO text; [that changes](../superpowers/specs/2026-12-24-sqlite-data-layer-design.md#pr-3-everything-else). |
+| Time | `INTEGER` milliseconds since 1970. The code supplies the value, because tests control the clock. |
 | Yes or no | `INTEGER NOT NULL CHECK (x IN (0, 1))` |
 | Fixed choices | `TEXT` with a `CHECK` list |
 | Order | An explicit column. Never SQLite's `rowid`: `VACUUM` may renumber it. |
@@ -159,7 +159,8 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 |---|---|---|
 | `job_instance_meta` | The ID this installation uses in job files | Kept |
 | `job_branch_sync` | The last commit whose job files were read | Kept |
-| `job_records`, `job_versions`, `job_runs` | A copy of the job files on the artifact branch | The file disappears from the branch |
+| `job_records`, `job_versions`, `job_runs` | A copy of the job files on the artifact branch. The files hold times as ISO text. | The file disappears from the branch |
+| `job_run_drafts`, `job_run_draft_labels` | Issues and pull requests that a job run proposes, with their labels | As above |
 | `job_draft_publish_effects`, `job_github_launch_effects` | Issues created for a job, recorded before they are sent | Kept |
 | `job_pending_completions` | Finished job runs waiting to be written to the branch | Written |
 
@@ -190,7 +191,6 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 | `issue_brainstorms.seed`, `issue_brainstorm_versions.candidate` | Private drafts |
 | `issue_brainstorm_publications.result`, `repository_issue_updates.result_json`, `local_git_operations.result` | Receipts, returned as they were saved |
 | `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.context` | Sign-in state that lives for minutes |
-| `job_records.skills_json`, `job_records.mcp_servers_json`, `job_versions.contract_json`, `job_runs.external_ref_json`, `job_runs.input_snapshot_json`, `job_runs.output_json`, `job_runs.drafts_json` | Parts of the job files. They become columns and tables. |
 | `agent_versions.skills_json`, `agent_versions.tools_json`, `plugin_versions.parts_json`, `repository_sync.sources`, `work_item_metadata.draft_meta_json`, `work_item_metadata.attachments_json`, `issue_brainstorms.roster` | Small lists and records. They become columns and tables. |
 
 `run_local_history.bytes` also holds JSON, but as a blob: its exact bytes are part of a digest.

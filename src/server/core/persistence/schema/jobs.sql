@@ -40,14 +40,12 @@ CREATE TABLE job_records (
   model TEXT NOT NULL CHECK (length(model) <= 128),
   reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('low', 'medium', 'high')),
   runtime TEXT NOT NULL CHECK (runtime IN ('factory_managed', 'github_managed')),
-  skills_json TEXT NOT NULL CHECK (json_valid(skills_json) AND json(skills_json) = '[]'),
-  mcp_servers_json TEXT NOT NULL CHECK (json_valid(mcp_servers_json) AND json(mcp_servers_json) = '[]'),
   output_policy TEXT NOT NULL CHECK (output_policy IN ('report_only', 'draft_issues', 'draft_pr')),
-  created_at TEXT NOT NULL CHECK (length(created_at) BETWEEN 20 AND 40),
-  updated_at TEXT NOT NULL CHECK (length(updated_at) BETWEEN 20 AND 40),
-  deleted_at TEXT CHECK (deleted_at IS NULL OR length(deleted_at) BETWEEN 20 AND 40),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER,
   last_schedule_error_code TEXT CHECK (last_schedule_error_code IS NULL OR length(last_schedule_error_code) BETWEEN 1 AND 80),
-  last_schedule_error_at TEXT CHECK (last_schedule_error_at IS NULL OR length(last_schedule_error_at) BETWEEN 20 AND 40),
+  last_schedule_error_at INTEGER,
   PRIMARY KEY (connection_id, job_id),
   CHECK ((status = 'deleted' AND deleted_at IS NOT NULL) OR (status <> 'deleted' AND deleted_at IS NULL)),
   CHECK (
@@ -66,9 +64,15 @@ CREATE TABLE job_versions (
   ),
   version INTEGER NOT NULL CHECK (version >= 1),
   blob_sha TEXT NOT NULL CHECK (length(blob_sha) BETWEEN 40 AND 64 AND blob_sha NOT GLOB '*[^0-9a-f]*'),
-  saved_at TEXT NOT NULL CHECK (length(saved_at) BETWEEN 20 AND 40),
+  saved_at INTEGER NOT NULL,
   note TEXT NOT NULL CHECK (length(note) <= 500),
-  contract_json TEXT NOT NULL,
+  cron TEXT NOT NULL CHECK (length(cron) BETWEEN 1 AND 128),
+  timezone TEXT NOT NULL CHECK (length(timezone) BETWEEN 1 AND 128),
+  target_branch TEXT NOT NULL CHECK (length(target_branch) BETWEEN 1 AND 255),
+  model TEXT NOT NULL CHECK (length(model) <= 128),
+  reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('low', 'medium', 'high')),
+  runtime TEXT NOT NULL CHECK (runtime IN ('factory_managed', 'github_managed')),
+  output_policy TEXT NOT NULL CHECK (output_policy IN ('report_only', 'draft_issues', 'draft_pr')),
   instructions TEXT NOT NULL,
   PRIMARY KEY (connection_id, job_id, version)
 ) STRICT;
@@ -85,12 +89,12 @@ CREATE TABLE job_runs (
   blob_sha TEXT NOT NULL CHECK (length(blob_sha) BETWEEN 40 AND 64 AND blob_sha NOT GLOB '*[^0-9a-f]*'),
   run_number INTEGER NOT NULL CHECK (run_number >= 1),
   trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual')),
-  scheduled_slot TEXT CHECK (scheduled_slot IS NULL OR length(scheduled_slot) BETWEEN 20 AND 40),
+  scheduled_slot INTEGER,
   version INTEGER NOT NULL CHECK (version >= 1),
   claimed_by_instance_id TEXT NOT NULL CHECK (length(claimed_by_instance_id) BETWEEN 1 AND 128),
-  lease_expires_at TEXT NOT NULL CHECK (length(lease_expires_at) BETWEEN 20 AND 40),
-  started_at TEXT NOT NULL CHECK (length(started_at) BETWEEN 20 AND 40),
-  finished_at TEXT CHECK (finished_at IS NULL OR length(finished_at) BETWEEN 20 AND 40),
+  lease_expires_at INTEGER NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
   duration_sec INTEGER NOT NULL DEFAULT 0 CHECK (duration_sec >= 0),
   runtime TEXT NOT NULL CHECK (runtime IN ('factory_managed', 'github_managed')),
   model TEXT NOT NULL CHECK (length(model) <= 128),
@@ -100,14 +104,60 @@ CREATE TABLE job_runs (
   outcome TEXT NOT NULL CHECK (outcome IN ('running', 'succeeded', 'needs_decision', 'failed')),
   summary TEXT NOT NULL CHECK (length(summary) <= 2000),
   error_detail TEXT CHECK (error_detail IS NULL OR length(error_detail) <= 4000),
-  external_ref_json TEXT,
-  input_snapshot_json TEXT,
-  output_json TEXT,
-  drafts_json TEXT NOT NULL,
+  ref_issue_number INTEGER,
+  ref_issue_url TEXT,
+  ref_task_id TEXT,
+  ref_task_url TEXT,
+  ref_pull_number INTEGER,
+  ref_pull_url TEXT,
+  input_target_branch TEXT,
+  input_instructions_digest TEXT,
+  input_context_summary TEXT,
+  input_context_digest TEXT,
+  report_markdown TEXT,
+  report_truncated INTEGER CHECK (report_truncated IN (0, 1)),
   PRIMARY KEY (connection_id, job_id, run_key),
-  CHECK ((trigger = 'schedule' AND scheduled_slot IS NOT NULL) OR (trigger = 'manual' AND scheduled_slot IS NULL))
+  CHECK ((trigger = 'schedule' AND scheduled_slot IS NOT NULL) OR (trigger = 'manual' AND scheduled_slot IS NULL)),
+  CHECK (
+    (input_target_branch IS NULL) = (input_instructions_digest IS NULL)
+    AND (input_target_branch IS NULL) = (input_context_summary IS NULL)
+    AND (input_target_branch IS NULL) = (input_context_digest IS NULL)
+  ),
+  CHECK ((report_markdown IS NULL) = (report_truncated IS NULL))
 ) STRICT;
 CREATE INDEX job_runs_active ON job_runs(outcome) WHERE outcome = 'running';
+
+CREATE TABLE job_run_drafts (
+  connection_id TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  run_key TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  draft_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('issue', 'pr')),
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'publishing', 'published', 'discarded')),
+  published_at INTEGER,
+  published_url TEXT,
+  published_number INTEGER,
+  claimed_by TEXT,
+  claim_expires_at INTEGER,
+  PRIMARY KEY (connection_id, job_id, run_key, ordinal),
+  FOREIGN KEY (connection_id, job_id, run_key) REFERENCES job_runs(connection_id, job_id, run_key) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE job_run_draft_labels (
+  connection_id TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  run_key TEXT NOT NULL,
+  draft_ordinal INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  PRIMARY KEY (connection_id, job_id, run_key, draft_ordinal, ordinal),
+  FOREIGN KEY (connection_id, job_id, run_key, draft_ordinal)
+    REFERENCES job_run_drafts(connection_id, job_id, run_key, ordinal) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
 
 CREATE TABLE job_draft_publish_effects (
   id TEXT NOT NULL PRIMARY KEY,
@@ -156,7 +206,7 @@ CREATE TABLE job_pending_completions (
   user_id TEXT NOT NULL REFERENCES users(id),
   job_id TEXT NOT NULL,
   run_key TEXT NOT NULL,
-  run_doc_json TEXT NOT NULL,
+  run_doc_json TEXT NOT NULL CHECK (json_valid(run_doc_json)),
   attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
   created_at INTEGER NOT NULL CHECK (created_at BETWEEN 0 AND 253402300799999),
   updated_at INTEGER NOT NULL CHECK (updated_at BETWEEN 0 AND 253402300799999),

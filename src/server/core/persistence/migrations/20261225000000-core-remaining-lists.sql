@@ -1,0 +1,256 @@
+-- The last lists and small records move out of JSON, and job times become milliseconds. A value that the new column can't
+-- hold must stop the upgrade, but SQLite would turn a JSON number into text. So a required value of the wrong JSON type
+-- becomes empty, and an optional one becomes x'', which no text or integer column accepts. Text that is no time stays text,
+-- which an integer column refuses.
+
+CREATE TABLE new_job_records (
+  connection_id TEXT NOT NULL REFERENCES repo_connections(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  job_id TEXT NOT NULL CHECK (
+    length(job_id) BETWEEN 1 AND 63
+    AND job_id NOT GLOB '*[^a-z0-9-]*'
+    AND job_id NOT LIKE '-%'
+    AND job_id NOT LIKE '%-'
+  ),
+  blob_sha TEXT NOT NULL CHECK (length(blob_sha) BETWEEN 40 AND 64 AND blob_sha NOT GLOB '*[^0-9a-f]*'),
+  name TEXT NOT NULL CHECK (length(name) BETWEEN 1 AND 128),
+  description TEXT NOT NULL CHECK (length(description) <= 2000),
+  status TEXT NOT NULL CHECK (status IN ('active', 'paused', 'deleted')),
+  current_version INTEGER NOT NULL CHECK (current_version >= 1),
+  cron TEXT NOT NULL CHECK (length(cron) BETWEEN 1 AND 128),
+  timezone TEXT NOT NULL CHECK (length(timezone) BETWEEN 1 AND 128),
+  target_branch TEXT NOT NULL CHECK (length(target_branch) BETWEEN 1 AND 255),
+  model TEXT NOT NULL CHECK (length(model) <= 128),
+  reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('low', 'medium', 'high')),
+  runtime TEXT NOT NULL CHECK (runtime IN ('factory_managed', 'github_managed')),
+  output_policy TEXT NOT NULL CHECK (output_policy IN ('report_only', 'draft_issues', 'draft_pr')),
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  deleted_at INTEGER,
+  last_schedule_error_code TEXT CHECK (last_schedule_error_code IS NULL OR length(last_schedule_error_code) BETWEEN 1 AND 80),
+  last_schedule_error_at INTEGER,
+  PRIMARY KEY (connection_id, job_id),
+  CHECK ((status = 'deleted' AND deleted_at IS NOT NULL) OR (status <> 'deleted' AND deleted_at IS NULL)),
+  CHECK (
+    (last_schedule_error_code IS NULL AND last_schedule_error_at IS NULL)
+    OR (last_schedule_error_code IS NOT NULL AND last_schedule_error_at IS NOT NULL)
+  )
+) STRICT;
+INSERT INTO new_job_records (connection_id, user_id, job_id, blob_sha, name, description, status, current_version, cron, timezone,
+    target_branch, model, reasoning_effort, runtime, output_policy, created_at, updated_at, deleted_at, last_schedule_error_code,
+    last_schedule_error_at)
+  SELECT connection_id, user_id, job_id, blob_sha, name, description, status, current_version, cron, timezone,
+    target_branch, model, reasoning_effort, runtime, output_policy,
+    coalesce(CAST(round(unixepoch(created_at, 'subsec') * 1000) AS INTEGER), created_at),
+    coalesce(CAST(round(unixepoch(updated_at, 'subsec') * 1000) AS INTEGER), updated_at),
+    coalesce(CAST(round(unixepoch(deleted_at, 'subsec') * 1000) AS INTEGER), deleted_at),
+    last_schedule_error_code,
+    coalesce(CAST(round(unixepoch(last_schedule_error_at, 'subsec') * 1000) AS INTEGER), last_schedule_error_at)
+  FROM job_records ORDER BY rowid;
+DROP TABLE job_records;
+ALTER TABLE new_job_records RENAME TO job_records;
+
+CREATE TABLE new_job_versions (
+  connection_id TEXT NOT NULL REFERENCES repo_connections(id),
+  job_id TEXT NOT NULL CHECK (
+    length(job_id) BETWEEN 1 AND 63
+    AND job_id NOT GLOB '*[^a-z0-9-]*'
+    AND job_id NOT LIKE '-%'
+    AND job_id NOT LIKE '%-'
+  ),
+  version INTEGER NOT NULL CHECK (version >= 1),
+  blob_sha TEXT NOT NULL CHECK (length(blob_sha) BETWEEN 40 AND 64 AND blob_sha NOT GLOB '*[^0-9a-f]*'),
+  saved_at INTEGER NOT NULL,
+  note TEXT NOT NULL CHECK (length(note) <= 500),
+  cron TEXT NOT NULL CHECK (length(cron) BETWEEN 1 AND 128),
+  timezone TEXT NOT NULL CHECK (length(timezone) BETWEEN 1 AND 128),
+  target_branch TEXT NOT NULL CHECK (length(target_branch) BETWEEN 1 AND 255),
+  model TEXT NOT NULL CHECK (length(model) <= 128),
+  reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('low', 'medium', 'high')),
+  runtime TEXT NOT NULL CHECK (runtime IN ('factory_managed', 'github_managed')),
+  output_policy TEXT NOT NULL CHECK (output_policy IN ('report_only', 'draft_issues', 'draft_pr')),
+  instructions TEXT NOT NULL,
+  PRIMARY KEY (connection_id, job_id, version)
+) STRICT;
+INSERT INTO new_job_versions (connection_id, job_id, version, blob_sha, saved_at, note, cron, timezone, target_branch, model,
+    reasoning_effort, runtime, output_policy, instructions)
+  SELECT connection_id, job_id, version, blob_sha, coalesce(CAST(round(unixepoch(saved_at, 'subsec') * 1000) AS INTEGER), saved_at), note,
+    CASE json_type(contract_json, '$.cron') WHEN 'text' THEN contract_json ->> '$.cron' END,
+    CASE json_type(contract_json, '$.timezone') WHEN 'text' THEN contract_json ->> '$.timezone' END,
+    CASE json_type(contract_json, '$.targetBranch') WHEN 'text' THEN contract_json ->> '$.targetBranch' END,
+    CASE json_type(contract_json, '$.model') WHEN 'text' THEN contract_json ->> '$.model' END,
+    CASE json_type(contract_json, '$.reasoningEffort') WHEN 'text' THEN contract_json ->> '$.reasoningEffort' END,
+    CASE json_type(contract_json, '$.runtime') WHEN 'text' THEN contract_json ->> '$.runtime' END,
+    CASE json_type(contract_json, '$.outputPolicy') WHEN 'text' THEN contract_json ->> '$.outputPolicy' END,
+    instructions
+  FROM job_versions ORDER BY rowid;
+DROP TABLE job_versions;
+ALTER TABLE new_job_versions RENAME TO job_versions;
+
+CREATE TABLE new_job_runs (
+  connection_id TEXT NOT NULL REFERENCES repo_connections(id),
+  job_id TEXT NOT NULL CHECK (
+    length(job_id) BETWEEN 1 AND 63
+    AND job_id NOT GLOB '*[^a-z0-9-]*'
+    AND job_id NOT LIKE '-%'
+    AND job_id NOT LIKE '%-'
+  ),
+  run_key TEXT NOT NULL CHECK (length(run_key) BETWEEN 1 AND 64),
+  blob_sha TEXT NOT NULL CHECK (length(blob_sha) BETWEEN 40 AND 64 AND blob_sha NOT GLOB '*[^0-9a-f]*'),
+  run_number INTEGER NOT NULL CHECK (run_number >= 1),
+  trigger TEXT NOT NULL CHECK (trigger IN ('schedule', 'manual')),
+  scheduled_slot INTEGER,
+  version INTEGER NOT NULL CHECK (version >= 1),
+  claimed_by_instance_id TEXT NOT NULL CHECK (length(claimed_by_instance_id) BETWEEN 1 AND 128),
+  lease_expires_at INTEGER NOT NULL,
+  started_at INTEGER NOT NULL,
+  finished_at INTEGER,
+  duration_sec INTEGER NOT NULL DEFAULT 0 CHECK (duration_sec >= 0),
+  runtime TEXT NOT NULL CHECK (runtime IN ('factory_managed', 'github_managed')),
+  model TEXT NOT NULL CHECK (length(model) <= 128),
+  reasoning_effort TEXT NOT NULL CHECK (reasoning_effort IN ('low', 'medium', 'high')),
+  output_policy TEXT NOT NULL CHECK (output_policy IN ('report_only', 'draft_issues', 'draft_pr')),
+  credits REAL CHECK (credits IS NULL OR credits >= 0),
+  outcome TEXT NOT NULL CHECK (outcome IN ('running', 'succeeded', 'needs_decision', 'failed')),
+  summary TEXT NOT NULL CHECK (length(summary) <= 2000),
+  error_detail TEXT CHECK (error_detail IS NULL OR length(error_detail) <= 4000),
+  ref_issue_number INTEGER,
+  ref_issue_url TEXT,
+  ref_task_id TEXT,
+  ref_task_url TEXT,
+  ref_pull_number INTEGER,
+  ref_pull_url TEXT,
+  input_target_branch TEXT,
+  input_instructions_digest TEXT,
+  input_context_summary TEXT,
+  input_context_digest TEXT,
+  report_markdown TEXT,
+  report_truncated INTEGER CHECK (report_truncated IN (0, 1)),
+  PRIMARY KEY (connection_id, job_id, run_key),
+  CHECK ((trigger = 'schedule' AND scheduled_slot IS NOT NULL) OR (trigger = 'manual' AND scheduled_slot IS NULL)),
+  CHECK (
+    (input_target_branch IS NULL) = (input_instructions_digest IS NULL)
+    AND (input_target_branch IS NULL) = (input_context_summary IS NULL)
+    AND (input_target_branch IS NULL) = (input_context_digest IS NULL)
+  ),
+  CHECK ((report_markdown IS NULL) = (report_truncated IS NULL))
+) STRICT;
+INSERT INTO new_job_runs (connection_id, job_id, run_key, blob_sha, run_number, trigger, scheduled_slot, version,
+    claimed_by_instance_id, lease_expires_at, started_at, finished_at, duration_sec, runtime, model, reasoning_effort,
+    output_policy, credits, outcome, summary, error_detail, ref_issue_number, ref_issue_url, ref_task_id, ref_task_url,
+    ref_pull_number, ref_pull_url, input_target_branch, input_instructions_digest, input_context_summary, input_context_digest,
+    report_markdown, report_truncated)
+  SELECT connection_id, job_id, run_key, blob_sha, run_number, trigger,
+    coalesce(CAST(round(unixepoch(scheduled_slot, 'subsec') * 1000) AS INTEGER), scheduled_slot), version, claimed_by_instance_id,
+    coalesce(CAST(round(unixepoch(lease_expires_at, 'subsec') * 1000) AS INTEGER), lease_expires_at),
+    coalesce(CAST(round(unixepoch(started_at, 'subsec') * 1000) AS INTEGER), started_at),
+    coalesce(CAST(round(unixepoch(finished_at, 'subsec') * 1000) AS INTEGER), finished_at),
+    duration_sec, runtime, model, reasoning_effort, output_policy, credits, outcome, summary, error_detail,
+    CASE WHEN json_type(external_ref_json) <> 'object' THEN x''
+      WHEN coalesce(json_type(external_ref_json, '$.issueNumber'), 'null') IN ('null', 'integer') THEN external_ref_json ->> '$.issueNumber' ELSE x'' END,
+    CASE WHEN coalesce(json_type(external_ref_json, '$.issueUrl'), 'null') IN ('null', 'text')
+      THEN external_ref_json ->> '$.issueUrl' ELSE x'' END,
+    CASE WHEN coalesce(json_type(external_ref_json, '$.taskId'), 'null') IN ('null', 'text')
+      THEN external_ref_json ->> '$.taskId' ELSE x'' END,
+    CASE WHEN coalesce(json_type(external_ref_json, '$.taskUrl'), 'null') IN ('null', 'text')
+      THEN external_ref_json ->> '$.taskUrl' ELSE x'' END,
+    CASE WHEN coalesce(json_type(external_ref_json, '$.pullNumber'), 'null') IN ('null', 'integer')
+      THEN external_ref_json ->> '$.pullNumber' ELSE x'' END,
+    CASE WHEN coalesce(json_type(external_ref_json, '$.pullUrl'), 'null') IN ('null', 'text')
+      THEN external_ref_json ->> '$.pullUrl' ELSE x'' END,
+    CASE WHEN json_type(input_snapshot_json, '$.targetBranch') = 'text'
+      THEN input_snapshot_json ->> '$.targetBranch' WHEN input_snapshot_json IS NOT NULL THEN x'' END,
+    CASE WHEN json_type(input_snapshot_json, '$.instructionsDigest') = 'text'
+      THEN input_snapshot_json ->> '$.instructionsDigest' WHEN input_snapshot_json IS NOT NULL THEN x'' END,
+    CASE WHEN json_type(input_snapshot_json, '$.contextSummary') = 'text'
+      THEN input_snapshot_json ->> '$.contextSummary' WHEN input_snapshot_json IS NOT NULL THEN x'' END,
+    CASE WHEN json_type(input_snapshot_json, '$.contextDigest') = 'text'
+      THEN input_snapshot_json ->> '$.contextDigest' WHEN input_snapshot_json IS NOT NULL THEN x'' END,
+    CASE WHEN json_type(output_json, '$.reportMarkdown') = 'text'
+      THEN output_json ->> '$.reportMarkdown' WHEN output_json IS NOT NULL THEN x'' END,
+    CASE WHEN json_type(output_json, '$.truncated') IN ('true', 'false')
+      THEN output_json ->> '$.truncated' WHEN output_json IS NOT NULL THEN x'' END
+  FROM job_runs ORDER BY rowid;
+
+CREATE TABLE job_run_drafts (
+  connection_id TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  run_key TEXT NOT NULL,
+  ordinal INTEGER NOT NULL,
+  draft_id TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('issue', 'pr')),
+  title TEXT NOT NULL,
+  summary TEXT NOT NULL,
+  body TEXT NOT NULL,
+  status TEXT NOT NULL CHECK (status IN ('pending', 'publishing', 'published', 'discarded')),
+  published_at INTEGER,
+  published_url TEXT,
+  published_number INTEGER,
+  claimed_by TEXT,
+  claim_expires_at INTEGER,
+  PRIMARY KEY (connection_id, job_id, run_key, ordinal),
+  FOREIGN KEY (connection_id, job_id, run_key) REFERENCES job_runs(connection_id, job_id, run_key) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE job_run_draft_labels (
+  connection_id TEXT NOT NULL,
+  job_id TEXT NOT NULL,
+  run_key TEXT NOT NULL,
+  draft_ordinal INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  label TEXT NOT NULL,
+  PRIMARY KEY (connection_id, job_id, run_key, draft_ordinal, ordinal),
+  FOREIGN KEY (connection_id, job_id, run_key, draft_ordinal)
+    REFERENCES job_run_drafts(connection_id, job_id, run_key, ordinal) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+-- An entry that is no object, and a list that is no array, become a draft without values, which the table refuses.
+CREATE TEMP VIEW stored_drafts AS
+  SELECT r.connection_id, r.job_id, r.run_key, e.key + 1 AS ordinal, CASE e.type WHEN 'object' THEN e.value ELSE '{}' END AS draft
+  FROM job_runs r, json_each(r.drafts_json) e WHERE json_type(r.drafts_json) = 'array'
+  UNION ALL SELECT connection_id, job_id, run_key, 1, '{}' FROM job_runs WHERE json_type(drafts_json) <> 'array';
+INSERT INTO job_run_drafts (connection_id, job_id, run_key, ordinal, draft_id, kind, title, summary, body, status, published_at,
+    published_url, published_number, claimed_by, claim_expires_at)
+  SELECT connection_id, job_id, run_key, ordinal,
+    CASE json_type(draft, '$.id') WHEN 'text' THEN draft ->> '$.id' END,
+    CASE json_type(draft, '$.kind') WHEN 'text' THEN draft ->> '$.kind' END,
+    CASE json_type(draft, '$.title') WHEN 'text' THEN draft ->> '$.title' END,
+    CASE json_type(draft, '$.summary') WHEN 'text' THEN draft ->> '$.summary' END,
+    CASE json_type(draft, '$.body') WHEN 'text' THEN draft ->> '$.body' END,
+    CASE json_type(draft, '$.status') WHEN 'text' THEN draft ->> '$.status' END,
+    CASE WHEN coalesce(json_type(draft, '$.publishedAt'), 'null') IN ('null', 'text')
+      THEN coalesce(CAST(round(unixepoch(draft ->> '$.publishedAt', 'subsec') * 1000) AS INTEGER), draft ->> '$.publishedAt') ELSE x'' END,
+    CASE WHEN coalesce(json_type(draft, '$.publishedUrl'), 'null') IN ('null', 'text')
+      THEN draft ->> '$.publishedUrl' ELSE x'' END,
+    CASE WHEN coalesce(json_type(draft, '$.publishedNumber'), 'null') IN ('null', 'integer')
+      THEN draft ->> '$.publishedNumber' ELSE x'' END,
+    CASE WHEN coalesce(json_type(draft, '$.publishClaimedBy'), 'null') IN ('null', 'text')
+      THEN draft ->> '$.publishClaimedBy' ELSE x'' END,
+    CASE WHEN coalesce(json_type(draft, '$.publishClaimExpiresAt'), 'null') IN ('null', 'text')
+      THEN coalesce(CAST(round(unixepoch(draft ->> '$.publishClaimExpiresAt', 'subsec') * 1000) AS INTEGER), draft ->> '$.publishClaimExpiresAt') ELSE x'' END
+  FROM stored_drafts;
+INSERT INTO job_run_draft_labels (connection_id, job_id, run_key, draft_ordinal, ordinal, label)
+  SELECT d.connection_id, d.job_id, d.run_key, d.ordinal, e.key + 1, CASE e.type WHEN 'text' THEN e.value END
+  FROM stored_drafts d, json_each(d.draft, '$.labels') e WHERE json_type(d.draft, '$.labels') = 'array'
+  UNION ALL SELECT connection_id, job_id, run_key, ordinal, 1, NULL FROM stored_drafts WHERE json_type(draft, '$.labels') IS NOT 'array';
+DROP VIEW stored_drafts;
+DROP TABLE job_runs;
+ALTER TABLE new_job_runs RENAME TO job_runs;
+CREATE INDEX job_runs_active ON job_runs(outcome) WHERE outcome = 'running';
+
+CREATE TABLE new_job_pending_completions (
+  connection_id TEXT NOT NULL REFERENCES repo_connections(id),
+  user_id TEXT NOT NULL REFERENCES users(id),
+  job_id TEXT NOT NULL,
+  run_key TEXT NOT NULL,
+  run_doc_json TEXT NOT NULL CHECK (json_valid(run_doc_json)),
+  attempts INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+  created_at INTEGER NOT NULL CHECK (created_at BETWEEN 0 AND 253402300799999),
+  updated_at INTEGER NOT NULL CHECK (updated_at BETWEEN 0 AND 253402300799999),
+  PRIMARY KEY (connection_id, job_id, run_key)
+) STRICT;
+INSERT INTO new_job_pending_completions (connection_id, user_id, job_id, run_key, run_doc_json, attempts, created_at, updated_at)
+  SELECT connection_id, user_id, job_id, run_key, CASE json_valid(run_doc_json) WHEN 1 THEN run_doc_json END, attempts, created_at,
+    updated_at
+  FROM job_pending_completions ORDER BY rowid;
+DROP TABLE job_pending_completions;
+ALTER TABLE new_job_pending_completions RENAME TO job_pending_completions;
