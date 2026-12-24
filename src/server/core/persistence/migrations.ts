@@ -3,7 +3,7 @@ import SQLite from 'better-sqlite3';
 import { INVALID_SCHEMA_MESSAGE } from './constants.js';
 import { createSchema, describeSchema, expectedSchema } from './schema.js';
 
-/** One step from the version before it to `version`, applied in its own transaction by {@link migrate}. */
+/** One step from the version before it to `version`, applied by {@link migrate}. */
 interface Migration {
   readonly version: number;
   readonly sql: string;
@@ -35,7 +35,7 @@ export class UpgradeTooOldError extends Error {
   }
 }
 
-/** The stored data breaks a rule of a newer schema. That step and its version were rolled back. */
+/** The stored data breaks a rule of a newer schema. The whole upgrade was rolled back. */
 export class UpgradeBlockedError extends Error {
   readonly version: number;
   /** The table that SQLite named, if it named one. */
@@ -67,8 +67,9 @@ export function assertUpgradable(db: SQLite.Database, current = SCHEMA_VERSION):
 }
 
 /**
- * Creates the current schema in an empty database, or applies the pending steps to an existing one. Each step is
- * atomic and must leave every foreign key intact.
+ * Creates the current schema in an empty database, or applies all pending steps to an existing one in a single
+ * transaction. So a failed upgrade changes nothing, and the previous version can still open the database. Each step must
+ * leave every foreign key intact.
  */
 export function migrate(db: SQLite.Database, steps: readonly Migration[] = migrations): void {
   if (steps.some(({ version }, index) => version !== OLDEST_UPGRADABLE_VERSION + 1 + index)) {
@@ -83,7 +84,7 @@ export function migrate(db: SQLite.Database, steps: readonly Migration[] = migra
     return;
   }
 
-  const apply = db.transaction(({ version, sql }: Migration) => {
+  const apply = ({ version, sql }: Migration): void => {
     try {
       db.exec(sql);
     } catch (error) {
@@ -95,13 +96,13 @@ export function migrate(db: SQLite.Database, steps: readonly Migration[] = migra
     const fkErrors = db.pragma('foreign_key_check') as unknown[];
     if (fkErrors.length > 0) throw new Error('Migration violated foreign key constraints.');
     db.pragma(`user_version = ${version}`);
-  });
+  };
   const pending = steps.slice(versionOf(db) - OLDEST_UPGRADABLE_VERSION);
   if (pending.length === 0) return;
   const fkEnabled = db.pragma('foreign_keys', { simple: true }) === 1;
   if (fkEnabled) db.pragma('foreign_keys = OFF');
   try {
-    for (const step of pending) apply.immediate(step);
+    db.transaction(() => { pending.forEach(apply); }).immediate();
   } finally {
     if (fkEnabled) db.pragma('foreign_keys = ON');
   }

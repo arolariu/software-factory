@@ -112,16 +112,16 @@ describe('migrate', () => {
     expect(migrations.map(({ version }) => version)).toEqual(migrations.map((_, index) => OLDEST_UPGRADABLE_VERSION + 1 + index));
   });
 
-  it('keeps earlier steps when a later one fails, and rolls that one back', () => {
+  it('changes nothing when a later step fails', () => {
     const db = openV56TestDb();
-    const steps = [
-      { version: 57, sql: 'CREATE TABLE first (id TEXT)' },
-      { version: 58, sql: 'CREATE TABLE second (id TEXT); INSERT INTO missing VALUES (1)' },
-    ];
-    expect(() => migrate(db, steps)).toThrow('no such table');
-    expect(versionOf(db)).toBe(57);
-    expect([...describeSchema(db).keys()]).toEqual(expect.arrayContaining(['table first']));
-    expect(describeSchema(db).has('table second')).toBe(false);
+    const first = { version: 57, sql: 'CREATE TABLE first (id TEXT)' };
+    const before = db.serialize();
+    expect(() => migrate(db, [first, { version: 58, sql: 'CREATE TABLE second (id TEXT); INSERT INTO missing VALUES (1)' }]))
+      .toThrow('no such table');
+    expect(db.serialize().equals(before)).toBe(true);
+    expect(captured(() => migrate(db, [first, { version: 58, sql: 'INSERT INTO users (id) VALUES (NULL)' }])))
+      .toMatchObject({ constructor: UpgradeBlockedError, version: 58, table: 'users' });
+    expect(db.serialize().equals(before)).toBe(true);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
   });
 
