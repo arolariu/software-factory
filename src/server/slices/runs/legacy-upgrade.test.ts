@@ -247,7 +247,7 @@ function fixture() {
 }
 
 describe('upgradeStoredRuns', () => {
-  it('rewrites only the documents, raises an owned snapshot version once, and does nothing the second time', () => {
+  it('rewrites only the documents, publishes owned runs again, and does nothing the second time', () => {
     const { db, clock, store, oldRun, hold, rest, upgrade } = fixture();
     const working = oldRun();
     const parked = oldRun();
@@ -262,7 +262,7 @@ describe('upgradeStoredRuns', () => {
     clock.now += 60_000;
     expect(upgrade()).toEqual({ plans: 6, verdicts: 3, resumed: 0 });
     expect(ids.map(rest)).toEqual(before);
-    expect(ids.map((id) => store.run(id)!.snapshotVersion)).toEqual([versions[0]! + 1, versions[1]! + 1, versions[2]]);
+    expect(ids.map((id, index) => store.run(id)!.snapshotVersion > versions[index]!)).toEqual([true, true, false]);
     for (const id of ids) {
       const { parentIssueNumber } = store.run(id)!;
       expect(store.revisions(id).map(({ plan }) => plan)).toEqual(Array(2).fill(upgradePlan(v1Plan, parentIssueNumber)));

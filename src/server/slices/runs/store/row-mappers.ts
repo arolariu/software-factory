@@ -242,7 +242,6 @@ export interface RunStoreContext {
   afterCommit(fn: () => void): void;
   getActivityBus(): RunStoreActivityBus | null;
   load(runId: string): RunRecord | undefined;
-  touchOwnedSnapshotVersion(runId: string): void;
   insertActivityRow(runId: string, kind: ActivityKind, label: string, pieceId?: string | null): void;
   persistProjectedActivity(input: ActivityEventInput): ActivityEventRecord | null;
   countActivityEventsByEventId(runId: string, eventId: string): number;

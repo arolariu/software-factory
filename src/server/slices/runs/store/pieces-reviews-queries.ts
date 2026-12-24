@@ -32,7 +32,7 @@ import {
 
 /** Builds plan-revision, piece, session, and review-round persistence queries. */
 export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
-  const { db, now, lists, runInTx, load, touchOwnedSnapshotVersion, persistProjectedActivity } = ctx;
+  const { db, now, lists, runInTx, load, persistProjectedActivity } = ctx;
   const localRun = db.prepare<[string]>(`SELECT 1 FROM runs r JOIN repositories p ON p.id=r.repo_id
     WHERE r.id=? AND r.sync_mode='owned' AND p.provider='local_git'`);
   const historyRows = db.prepare<[string], { path: string; bytes: Buffer }>(
@@ -164,7 +164,6 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
           schemaVersion: 1, kind: 'decision', runId, revision, headSha, decision, feedback, decidedAt,
         }));
       }
-      touchOwnedSnapshotVersion(runId);
     },
   );
   const createPieces = db.transaction((runId: string, plan: Plan) => {
@@ -173,7 +172,6 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
       insertPiece.run(runId, piece.id, index + 1, piece.title, piece.scope, at);
       lists.addPieceLists(runId, piece.id, piece);
     });
-    if (plan.pieces.length > 0) touchOwnedSnapshotVersion(runId);
   });
   const updatePiece = runInTx(
     (runId: string, pieceId: string, patch: PiecePatch, expected?: readonly PieceState[]) => {
@@ -205,26 +203,6 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
         runId,
         pieceId,
       );
-      const changed =
-        next.state !== prev.state ||
-        next.blocker !== prev.blocker ||
-        next.issueNumber !== prev.issueNumber ||
-        next.issueId !== prev.issueId ||
-        next.issueUrl !== prev.issueUrl ||
-        next.prNumber !== prev.prNumber ||
-        next.prUrl !== prev.prUrl ||
-        next.headSha !== prev.headSha ||
-        next.headRef !== prev.headRef ||
-        next.roundsUsed !== prev.roundsUsed ||
-        next.openFindings !== prev.openFindings ||
-        next.checks !== prev.checks ||
-        next.checksPassed !== prev.checksPassed ||
-        next.checksTotal !== prev.checksTotal ||
-        next.checksWaitStartedAt !== prev.checksWaitStartedAt ||
-        next.assignedAt !== prev.assignedAt ||
-        next.attempts !== prev.attempts ||
-        next.retryGuidance !== prev.retryGuidance;
-      if (changed) touchOwnedSnapshotVersion(runId);
       const checksChanged =
         next.checks !== null &&
         (next.checks !== prev.checks ||
@@ -284,7 +262,6 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   const appendClosedPrTxn = db.transaction((runId: string, pieceId: string, pr: ClosedPr): void => {
     if (!lists.appendClosedPull(runId, pieceId, pr)) return;
     touchPiece.run(now(), runId, pieceId);
-    touchOwnedSnapshotVersion(runId);
   });
   const addSessionTxn = db.transaction((session: NewSession): SessionRecord => {
     const at = now();
@@ -304,7 +281,6 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
       at,
     );
     if (!row) throw new ApiFailure('PIECE_BUSY');
-    touchOwnedSnapshotVersion(session.runId);
     return toSession(row);
   });
   const updateSession = db.transaction((id: string, patch: SessionPatch) => {
@@ -330,27 +306,11 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
       now(),
       id,
     );
-    const prevUsage = prev.usage ?? { aiCredits: null, premiumRequests: null };
-    const changed =
-      next.model !== prev.model ||
-      (next.modelSource ?? null) !== (prev.modelSource ?? null) ||
-      next.sessionId !== prev.sessionId ||
-      next.sessionUrl !== prev.sessionUrl ||
-      next.pendingTurnId !== prev.pendingTurnId ||
-      next.providerState !== prev.providerState ||
-      next.readMarker !== prev.readMarker ||
-      next.turnEndedAt !== prev.turnEndedAt ||
-      next.active !== prev.active ||
-      next.usageSource !== prev.usageSource ||
-      usage.aiCredits !== prevUsage.aiCredits ||
-      usage.premiumRequests !== prevUsage.premiumRequests;
-    if (changed) touchOwnedSnapshotVersion(row.run_id);
   });
   const addRoundTxn = db.transaction(
     (round: Pick<RoundRecord, 'runId' | 'pieceId' | 'headSha' | 'reviewerSession'>): RoundRecord => {
       const { runId, pieceId, headSha, reviewerSession } = round;
       const inserted = insertRound.get({ runId, pieceId, headSha, reviewerSession, at: now() }) as RoundRow;
-      touchOwnedSnapshotVersion(runId);
       return toRound(inserted);
     },
   );
@@ -380,20 +340,6 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
         pieceId,
         attempt,
       );
-      const changed =
-        next.state !== prev.state ||
-        next.counted !== prev.counted ||
-        nextVerdictJson !== row.verdict_json ||
-        next.commentId !== prev.commentId ||
-        next.followUpRef !== prev.followUpRef ||
-        next.apiReviewStatus !== prev.apiReviewStatus ||
-        next.apiReviewHeadSha !== prev.apiReviewHeadSha ||
-        next.apiReviewProviderRef !== prev.apiReviewProviderRef ||
-        next.apiReviewRequestedAt !== prev.apiReviewRequestedAt ||
-        next.apiReviewCompletedAt !== prev.apiReviewCompletedAt ||
-        next.apiReviewReason !== prev.apiReviewReason ||
-        next.apiReviewFindingCount !== prev.apiReviewFindingCount;
-      if (changed) touchOwnedSnapshotVersion(runId);
       if (next.verdict !== null && nextVerdictJson !== row.verdict_json) {
         const run = load(runId);
         if (run && run.syncMode === 'owned') {
@@ -440,7 +386,7 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     revisions(runId: string): RevisionRecord[] {
       return revisionRows.all(runId).map(toRevision);
     },
-    /** Changes only the stored format: no date, decision, activity, Classic Git history or snapshot version. */
+    /** Changes only the stored format: no date, decision, activity or Classic Git history. The run is published again. */
     replacePlan(runId: string, revision: number, plan: Plan): void {
       rewritePlan.run(JSON.stringify(plan), runId, revision);
     },

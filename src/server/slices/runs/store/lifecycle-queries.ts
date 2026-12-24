@@ -26,7 +26,7 @@ import {
 
 /** Builds core run lifecycle, state-machine, snapshot-version, workspace, and legacy activity queries. */
 export function createLifecycleQueries(ctx: RunStoreContext) {
-  const { db, now, runInTx, load, touchOwnedSnapshotVersion, insertActivityRow, persistProjectedActivity } = ctx;
+  const { db, now, runInTx, load, insertActivityRow, persistProjectedActivity } = ctx;
 
   const insertRun = db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,
       copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
@@ -72,9 +72,6 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       OR EXISTS (SELECT 1 FROM run_review_rounds WHERE run_id=runs.id AND verdict_json IS NOT NULL
         AND (schema_version IS NULL OR has_criteria_checks=0))
     ORDER BY created_at,id`,
-  );
-  const bumpSnapshotVersionStmt = db.prepare<[string], { snapshot_version: number }>(
-    "UPDATE runs SET snapshot_version=snapshot_version+1 WHERE id=? AND sync_mode='owned' RETURNING snapshot_version",
   );
   const markSnapshotSyncedStmt = db.prepare<[string, number | null, string]>(
     "UPDATE runs SET remote_blob_sha=?,synced_snapshot_version=MAX(synced_snapshot_version,COALESCE(?,snapshot_version)) WHERE id=? AND sync_mode='owned'",
@@ -185,7 +182,6 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
   const addActivity = runInTx(
     (runId: string, kind: ActivityKind, label: string, pieceId: string | null = null): void => {
       insertActivityRow(runId, kind, label, pieceId);
-      touchOwnedSnapshotVersion(runId);
     },
   );
   const setPullTxn = runInTx((runId: string, pull: PullRef): void => {
@@ -297,9 +293,6 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       return id;
     },
     run: load,
-    bumpSnapshotVersion(runId: string): number {
-      return bumpSnapshotVersionStmt.get(runId)?.snapshot_version ?? 0;
-    },
     markSnapshotSynced(runId: string, remoteBlobSha: string, syncedVersion?: number): void {
       markSnapshotSyncedStmt.run(remoteBlobSha, syncedVersion ?? null, runId);
     },

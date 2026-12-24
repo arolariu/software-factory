@@ -237,6 +237,14 @@ describe('v57', () => {
 });
 
 describe('v58', () => {
+  it('gives no run a new snapshot version', () => {
+    const db = openV56TestDb();
+    const versions = db.prepare('SELECT id, snapshot_version, synced_snapshot_version FROM runs ORDER BY id');
+    const before = versions.all();
+    migrate(db);
+    expect(versions.all()).toEqual(before);
+  });
+
   it('reads the version of plans and verdicts', () => {
     const db = openV56TestDb();
     migrate(db);

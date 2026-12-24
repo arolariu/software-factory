@@ -191,7 +191,7 @@ export function createRuns(deps: CreateRunsDeps) {
 
   function publishRunChange(
     runId: string,
-    change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
+    change: { urgent: boolean; initial?: boolean; stateChanged?: boolean },
   ): void {
     const run = store.run(runId);
     if (!run || run.syncMode !== 'owned') return;
@@ -199,13 +199,12 @@ export function createRuns(deps: CreateRunsDeps) {
     else if (change.stateChanged && isTerminal(run.state)) {
       recordRunTerminal(run.state, run.workMode);
     }
-    const needsBump =
-      !change.initial && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
-    const version = needsBump ? store.bumpSnapshotVersion(runId) : run.snapshotVersion;
-    if (version <= 0) return;
-    metadataSync?.enqueueRunSnapshot(run.connectionId, run.requesterId, run.id, version, {
-      urgent: change.urgent,
-    });
+    // The database raises the version with every change to published data, so an equal one is already on the branch.
+    if (run.snapshotVersion > run.syncedSnapshotVersion) {
+      metadataSync?.enqueueRunSnapshot(run.connectionId, run.requesterId, run.id, run.snapshotVersion, {
+        urgent: change.urgent,
+      });
+    }
     if ((change.initial || change.stateChanged) && !deps.localGit?.resolve(run.connectionId, { id: run.requesterId })) {
       metadataSync?.notifyWorkItemRunChanged(run.connectionId, run.requesterId, run.workItemKey);
     }
@@ -365,7 +364,7 @@ export function createRuns(deps: CreateRunsDeps) {
 
   // Before any request or worker can read a run. The startup backfill then publishes what changed.
   upgradeStoredRuns(store, now, (runId) => {
-    publishRunChange(runId, { urgent: true, stateChanged: true, versionBumped: true });
+    publishRunChange(runId, { urgent: true, stateChanged: true });
   });
 
   return {

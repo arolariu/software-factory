@@ -14,7 +14,7 @@ interface StartRunCommandDeps {
   readonly onRunChanged?:
     | ((
         runId: string,
-        change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
+        change: { urgent: boolean; initial?: boolean; stateChanged?: boolean },
       ) => void)
     | undefined;
 }

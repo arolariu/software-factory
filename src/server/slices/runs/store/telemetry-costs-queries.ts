@@ -81,7 +81,7 @@ export function createTelemetryAndCostsQueries(
   ctx: RunStoreContext,
   insertActivityEventStmt: ReturnType<RunStoreContext['db']['prepare']>,
 ) {
-  const { db, now, lists, touchOwnedSnapshotVersion } = ctx;
+  const { db, now, lists } = ctx;
   const insertActivityEvent = insertActivityEventStmt as ReturnType<
     typeof db.prepare<unknown[], ActivityEventRow>
   >;
@@ -224,7 +224,6 @@ export function createTelemetryAndCostsQueries(
         checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests, coverage?.aiCredits ?? null,
         coverage?.premiumRequests ?? null, marker, at, at,
       ).changes === 1;
-    if (updated) touchOwnedSnapshotVersion(checkpoint.runId);
     return updated;
   });
   const fillMissingCostCheckpointTxn = db.transaction(
@@ -239,7 +238,6 @@ export function createTelemetryAndCostsQueries(
           usage.aiCredits, usage.premiumRequests, now(), checkpoint.runId, checkpoint.stage,
           checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId, checkpoint.observationMarker,
         ).changes === 1;
-      if (updated) touchOwnedSnapshotVersion(checkpoint.runId);
       return updated;
     },
   );

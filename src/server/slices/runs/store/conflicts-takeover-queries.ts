@@ -12,7 +12,7 @@ import {
 /** Builds conflict-stage, conflict-attempt, cross-device mirror hydration, and takeover queries. */
 export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const {
-    db, now, lists, runInTx, afterCommit, load, touchOwnedSnapshotVersion,
+    db, now, lists, runInTx, afterCommit, load,
     insertActivityRow, persistProjectedActivity, insertRawActivityRow,
   } = ctx;
 
@@ -151,31 +151,22 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const startConflictStageTxn = db.transaction((runId: string, expectedHeadSha: string): ConflictStageRecord => {
     const at = now();
     const run = load(runId) as RunRecord;
-    const inserted = insertConflictStage.run(
+    insertConflictStage.run(
       runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
       at, at + run.conflictLimits.timeoutMs, null, 0, at,
     );
-    if (inserted.changes === 1) touchOwnedSnapshotVersion(runId);
     return toConflictStage(conflictStageRow.get(runId) as ConflictStageRow);
   });
   const updateConflictStage = db.transaction(
     (runId: string, patch: Partial<Omit<ConflictStageRecord, 'runId' | 'updatedAt'>>) => {
       const row = conflictStageRow.get(runId);
       if (!row) return;
-      const prev = toConflictStage(row);
-      const next = { ...prev, ...patch };
+      const next = { ...toConflictStage(row), ...patch };
       writeConflictStage.run(
         next.outcome, next.attempts, next.maxAttempts, next.expectedBaseSha, next.expectedHeadSha,
         next.testMergeBaseSha, next.testMergeSha, next.startedAt, next.deadlineAt, next.problemCode,
         Number(next.manualRecheck), now(), runId,
       );
-      const changed =
-        next.outcome !== prev.outcome || next.attempts !== prev.attempts || next.maxAttempts !== prev.maxAttempts ||
-        next.expectedBaseSha !== prev.expectedBaseSha || next.expectedHeadSha !== prev.expectedHeadSha ||
-        next.testMergeBaseSha !== prev.testMergeBaseSha || next.testMergeSha !== prev.testMergeSha ||
-        next.startedAt !== prev.startedAt || next.deadlineAt !== prev.deadlineAt ||
-        next.problemCode !== prev.problemCode || next.manualRecheck !== prev.manualRecheck;
-      if (changed) touchOwnedSnapshotVersion(runId);
     },
   );
   const resetConflictStage = db.transaction((runId: string, expectedHeadSha: string, manualRecheck = true) => {
@@ -187,7 +178,6 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
         runId, 'running', 0, run.conflictLimits.maxAttempts, null, expectedHeadSha, null, null,
         at, at + run.conflictLimits.timeoutMs, null, Number(manualRecheck), at,
       );
-      touchOwnedSnapshotVersion(runId);
       return;
     }
     const at = now();
@@ -195,7 +185,6 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       'running', row.attempts, row.max_attempts, null, expectedHeadSha, null, null, at,
       at + (row.deadline_at - row.started_at), null, Number(manualRecheck), at, runId,
     );
-    touchOwnedSnapshotVersion(runId);
   });
   const addConflictAttempt = db.transaction((input: NewConflictAttempt): ConflictAttemptRecord => {
     const run = load(input.runId);
@@ -206,23 +195,16 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       input.runId, attempt, input.trigger, input.guidance, input.mergerModel, null, input.expectedBaseSha,
       input.expectedHeadSha, 'requested', null, null, null, at, at,
     );
-    touchOwnedSnapshotVersion(input.runId);
     return toConflictAttempt(conflictAttemptRow.get(input.runId, attempt) as ConflictAttemptRow);
   });
   const updateConflictAttempt = db.transaction((runId: string, attempt: number, patch: ConflictAttemptPatch): void => {
     const row = conflictAttemptRow.get(runId, attempt);
     if (!row) return;
-    const prev = toConflictAttempt(row);
-    const next = { ...prev, ...patch };
+    const next = { ...toConflictAttempt(row), ...patch };
     writeConflictAttempt.run(
       next.observedModel, next.expectedBaseSha, next.expectedHeadSha, next.state, next.outcome,
       next.problemCode, next.problemNote, now(), runId, attempt,
     );
-    const changed =
-      next.observedModel !== prev.observedModel || next.expectedBaseSha !== prev.expectedBaseSha ||
-      next.expectedHeadSha !== prev.expectedHeadSha || next.state !== prev.state || next.outcome !== prev.outcome ||
-      next.problemCode !== prev.problemCode || next.problemNote !== prev.problemNote;
-    if (changed) touchOwnedSnapshotVersion(runId);
   });
 
   function writeHydratedBundle(bundle: HydratedRunBundle, existing: boolean): void {
@@ -452,22 +434,6 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     const nextCustomInstructions = patch.clearGuidance ? null : current.customInstructions;
     const nextPendingFeedback = patch.clearGuidance ? null : current.pendingFeedback;
 
-    try {
-      const updated = claimTakeoverRunStmt.run(
-        patch.ownerDeviceId, patch.ownerDeviceName, patch.ownershipEpoch, patch.snapshotVersion,
-        patch.snapshotVersion, patch.copilotAccountId, patch.connectionGeneration, patch.remoteBlobSha,
-        nextState, nextResumeState, nextAttentionCode, nextAttentionNote,
-        nextCustomInstructions, nextPendingFeedback, at, at, runId, patch.expectedEpoch,
-      );
-      if (updated.changes !== 1) throw new ApiFailure('RUN_STATE_CHANGED');
-    } catch (error) {
-      if (error instanceof ApiFailure) throw error;
-      if (error instanceof Error && (error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
-        throw new ApiFailure('RUN_ALREADY_ACTIVE');
-      }
-      throw error;
-    }
-
     if (patch.factoryManagedTransfer) {
       const remaining = sessionRows.all(runId);
       const remainingActiveImplementer = new Set(
@@ -503,6 +469,24 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     deleteTakeoverIntentStmt.run(runId);
     if (nextState !== current.state) insertActivityRow(runId, 'state', stateLabel(nextState));
     insertActivityRow(runId, 'note', `Taken over by ${patch.ownerDeviceName} (epoch ${patch.ownershipEpoch})`);
+
+    // Last: the rows above change while the run is still mirrored. The published snapshot already contains them, so they
+    // must not mark it.
+    try {
+      const updated = claimTakeoverRunStmt.run(
+        patch.ownerDeviceId, patch.ownerDeviceName, patch.ownershipEpoch, patch.snapshotVersion,
+        patch.snapshotVersion, patch.copilotAccountId, patch.connectionGeneration, patch.remoteBlobSha,
+        nextState, nextResumeState, nextAttentionCode, nextAttentionNote,
+        nextCustomInstructions, nextPendingFeedback, at, at, runId, patch.expectedEpoch,
+      );
+      if (updated.changes !== 1) throw new ApiFailure('RUN_STATE_CHANGED');
+    } catch (error) {
+      if (error instanceof ApiFailure) throw error;
+      if (error instanceof Error && (error as { code?: string }).code === 'SQLITE_CONSTRAINT_UNIQUE') {
+        throw new ApiFailure('RUN_ALREADY_ACTIVE');
+      }
+      throw error;
+    }
     return load(runId) as RunRecord;
   });
 

@@ -1373,9 +1373,8 @@ it('records optional owner device metadata on createRun, bumps snapshotVersion, 
     ownershipEpoch: 1, snapshotVersion: 1, remoteBlobSha: null,
   });
 
-  expect(store.bumpSnapshotVersion(ownedA)).toBe(2);
-  expect(store.bumpSnapshotVersion(ownedA)).toBe(3);
-  expect(store.bumpSnapshotVersion('missing-run')).toBe(0);
+  store.addActivity(ownedA, 'note', 'First');
+  store.addActivity(ownedA, 'note', 'Second');
   expect(store.run(ownedA)?.snapshotVersion).toBe(3);
 
   expect(store.listRunsPendingBackfill()).toEqual([
@@ -1389,9 +1388,10 @@ it('records optional owner device metadata on createRun, bumps snapshotVersion, 
     { id: ownedB, requesterId: 'alice', connectionId: 'conn', snapshotVersion: 1 },
   ]);
 
-  // Mirrored runs are excluded from backfill and bumpSnapshotVersion
+  // Mirrored runs are never published
   expect(store.hydrateMirroredRun(makeHydratedBundle('mirrored-backfill', { workItemKey: '44' }))).toBe('inserted');
-  expect(store.bumpSnapshotVersion('mirrored-backfill')).toBe(0);
+  store.addActivity('mirrored-backfill', 'note', 'Local');
+  expect(store.run('mirrored-backfill')?.snapshotVersion).toBe(2);
   expect(store.listRunsPendingBackfill().map((r) => r.id)).toEqual([ownedB]);
 
   // takeover request kind round-trips via receipt & operation
@@ -1764,6 +1764,22 @@ it('reads back lists in order, with a missing piece and a repeated pull request'
   expect(store.closedPrs('run-lists')).toEqual(new Map([['p1', pulls.slice(0, 1)]]));
 });
 
+it('starts clean after a takeover', () => {
+  const { db, store } = fixture();
+  const bundle = makeHydratedBundle('takeover-clean', { workItemKey: '65', workMode: 'factory_managed', state: 'working', snapshotVersion: 2 });
+  bundle.conflictAttempts[0]!.guidance = 'Keep both changes.';
+  store.hydrateMirroredRun(bundle);
+  db.exec("UPDATE run_effects SET state='in_flight' WHERE state='uncertain'");
+  store.claimTakeover('takeover-clean', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 3,
+    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('1'),
+    intent: 'resume', factoryManagedTransfer: true, clearGuidance: true,
+  });
+  expect(store.sessions('takeover-clean').some(({ active }) => active)).toBe(false);
+  expect(store.conflictAttempts('takeover-clean')).toMatchObject([{ guidance: null }]);
+  expect(store.run('takeover-clean')).toMatchObject({ syncMode: 'owned', snapshotVersion: 3, syncedSnapshotVersion: 3 });
+});
+
 it('knows which runs have finished', () => {
   const { db, store } = fixture();
   const runId = store.createRun(newRun(90));
@@ -1804,17 +1820,19 @@ it('durably tracks dirty snapshot_version across owned mutations while ignoring 
 
   // 4. Meaningful mutations atomically bump snapshot_version so crash-before-outbox is recovered on restart
   store.transition(runId, ['planning'], 'awaiting_approval');
-  expect(store.run(runId)).toMatchObject({ snapshotVersion: 2, syncedSnapshotVersion: 1 });
+  const dirty = store.run(runId)!;
+  expect(dirty.syncedSnapshotVersion).toBe(1);
+  expect(dirty.snapshotVersion).toBeGreaterThan(1);
   expect(store.listRunsPendingBackfill()).toEqual([
-    expect.objectContaining({ id: runId, snapshotVersion: 2 }),
+    expect.objectContaining({ id: runId, snapshotVersion: dirty.snapshotVersion }),
   ]);
 
   // 5. Out-of-order / stale syncedVersion never regresses synced_snapshot_version and keeps dirty run pending
   store.markSnapshotSynced(runId, sha, 1);
-  expect(store.run(runId)).toMatchObject({ snapshotVersion: 2, syncedSnapshotVersion: 1 });
+  expect(store.run(runId)).toEqual(dirty);
   expect(store.listRunsPendingBackfill().map((r) => r.id)).toEqual([runId]);
 
-  // 6. Syncing to v2 clears pending; observedAt-only session update is a no-op, while state/usage change bumps
+  // 6. Syncing the current version clears pending; observedAt-only session update is a no-op, while state/usage change bumps
   store.createPieces(runId, plan);
   const sess = store.addSession(implementer(runId, 'p1', 'sess-dirty-1'));
   const syncedV = store.run(runId)!.snapshotVersion;

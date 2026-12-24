@@ -199,6 +199,8 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 | Name | What it does |
 |---|---|
 | `skill_versions_immutable`, `skill_files_immutable`, `agent_versions_immutable`, `plugin_versions_immutable`, `plugin_files_immutable`, `mcp_server_versions_immutable` | Refuse to edit a saved version. A change is always a new version. |
+| `run_effects_confirmed_final` | Keeps a confirmed write to GitHub confirmed |
+| `snapshot_<table>_insert`, `snapshot_<table>_update`, `snapshot_<table>_delete` | Mark a run of this installation as changed, so that its snapshot is published again: they raise the snapshot version. A time alone is no change. On `run_plan_revisions`, `run_pieces`, `run_piece_checks`, `run_piece_dependencies`, `run_piece_closed_pulls`, `run_sessions`, `run_review_rounds`, `run_cost_checkpoints`, `run_conflict_stages`, `run_conflict_attempts`, `run_effects` and `run_activity`. |
 | `current_connections` | Connections that new work may use: neither retired nor being removed |
 
 Use a trigger only for a rule that must always hold. What a run does next is decided in the
