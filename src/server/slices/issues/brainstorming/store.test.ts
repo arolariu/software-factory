@@ -275,6 +275,59 @@ it('requires all peers to agree, including after a refinement', () => {
   expect(read()).toMatchObject({ state: 'paused', previous: { version: 1 }, current: { version: 2 } });
 });
 
+type Board = ReturnType<typeof setup>;
+function finishRound({ store, id, propose, read }: Board, verdict: 'agree' | 'object') {
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
+  for (const peer of [1, 2]) store.record(key, { ...vote, peer, verdict });
+  store.record(key, { kind: 'candidate', peer: read().progress!.writer, draft, summary: 'Draft' });
+}
+function disagree(board: Board) {
+  for (let round = 1; round <= 3; round++) finishRound(board, 'object');
+}
+type OwnerCommand = { action: 'pause' | 'archive' } | { action: 'post'; text: string } | { action: 'approve'; version: number };
+const act = ({ store, id, read }: Board, command: OwnerCommand) =>
+  store.command(binding, id, { ...command, requestId: command.action, expectedSequence: read().sequence });
+
+it.each<[string, (board: Board) => void, string | null]>([
+  ['is ready', board => finishRound(board, 'agree'), 'ready'],
+  ['has an unconfirmed publication', board => {
+    finishRound(board, 'agree');
+    act(board, { action: 'approve', version: 1 });
+    board.store.publication.uncertain(board.store.publication.begin(board.id));
+  }, 'uncertain'],
+  ['hit a problem', ({ store, id }) => {
+    store.record(store.beginRound(binding, id, 'context')!, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  }, 'paused'],
+  ['ended without agreement', disagree, 'paused'],
+  ['ended without agreement, then got guidance', board => {
+    disagree(board);
+    act(board, { action: 'post', text: 'All pages' });
+  }, null],
+  ['the owner paused in its second round', board => {
+    finishRound(board, 'object');
+    board.store.beginRound(binding, board.id, 'context');
+    act(board, { action: 'pause' });
+  }, null],
+  ['the owner archived', board => { finishRound(board, 'agree'); act(board, { action: 'archive' }); }, null],
+  ['is still going', board => finishRound(board, 'object'), null],
+])('tells whether a discussion that %s waits for the owner', (_name, prepare, state) => {
+  const board = setup();
+  prepare(board);
+  expect(board.store.waiting('owner').map(waiting => waiting.state)).toEqual(state ? [state] : []);
+});
+
+it('names a waiting discussion as the library does, and only to its owner', () => {
+  const board = setup();
+  const { store, id, read } = board;
+  finishRound(board, 'agree');
+  const waiting = { id, connectionId: 'repo', generation: 1, title: 'Export orders', state: 'ready', since: read().updatedAt };
+  expect(store.waiting('owner')).toEqual([waiting]);
+  expect(store.waiting('someone')).toEqual([]);
+  store.command(binding, id, { action: 'rename', name: 'Orders', requestId: 'name', expectedSequence: read().sequence });
+  expect(store.waiting('owner')).toEqual([{ ...waiting, title: 'Orders', since: read().updatedAt }]);
+});
+
 it('keeps guidance submitted while drafting if the draft commits first, without replaying a round', () => {
   const { store, id, propose, read } = setup();
   const key = store.beginRound(binding, id, 'context')!;

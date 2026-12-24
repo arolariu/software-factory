@@ -1,3 +1,4 @@
+import type { Requester } from '../../../shared/core/types.js';
 import type {
   MergeMethod,
   RUN_AGENT_STATES,
@@ -639,4 +640,25 @@ export interface InsightsMaterial {
 export interface InsightsSourcePort {
   insightsMaterials(scope: InsightsScope): Iterable<InsightsMaterial>;
   insightsRevision(): string;
+}
+
+/** What names a run in the desktop app. */
+interface RunHeadline {
+  runId: string;
+  connectionId: string;
+  workItemKey: string;
+  title: string;
+}
+
+interface ActiveRun extends RunHeadline {
+  /** The first thing it needs from the owner, or null. */
+  pending: { id: string; decision: boolean; label: string; since: string } | null;
+}
+
+/** The runs that the desktop app shows. It asks every five seconds, so these only read the database. */
+export interface RunDesktopReads {
+  active(requester: Requester): ActiveRun[];
+  /** Null while it's going, and for one the owner stopped or rejected. */
+  ended(runId: string): (RunHeadline & { outcome: 'failed' | 'finished' }) | null;
+  localSessions(): number;
 }

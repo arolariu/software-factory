@@ -13,6 +13,7 @@ import { ApiFailure, type ProblemCode } from '../../../core/http/problems.js';
 import { containsSecrets } from '../../../core/security/activity-redact.js';
 import { createCursorCodec } from '../../repositories/module.js';
 import { BRAINSTORM_PRUNE_BATCH_SIZE } from '../constants.js';
+import type { WaitingDiscussion } from '../types.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import { createPublicationStore } from './publication-store.js';
 import { createRoundStore } from './round-store.js';
@@ -44,6 +45,9 @@ export type BoardRow = BrainstormNoticeDto & {
 const scope = `owner_id=@ownerId AND connection_id=@connectionId AND generation=@generation
   AND provider=@provider AND repository_id=@repositoryId`;
 const columns = `id,title,display_name AS displayName,sequence,state,updated_at AS updatedAt`;
+// Guidance after a round leaves a board without a current one.
+const currentRound = `LEFT JOIN issue_brainstorm_rounds r ON r.board_id=b.id AND r.round=b.round
+  AND r.guidance_sequence=b.guidance_sequence`;
 const iso = (ms: number) => new Date(ms).toISOString();
 const summary = (row: Pick<BoardRow, keyof BrainstormSummaryDto>): BrainstormSummaryDto => ({
   id: row.id, title: row.title, sequence: row.sequence, state: row.state, updatedAt: iso(row.updatedAt),
@@ -90,7 +94,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   }], LibraryRow>(`SELECT b.id,b.title,b.display_name AS displayName,b.sequence,b.state,b.updated_at AS updatedAt,
     b.round,b.connection_id AS connectionId,json_extract(a.value,'$.repoId') AS repoId,
     json_array_length(b.roster) AS agents,r.stage ${authorized}
-    LEFT JOIN issue_brainstorm_rounds r ON r.board_id=b.id AND r.round=b.round AND r.guidance_sequence=b.guidance_sequence
+    ${currentRound}
     WHERE (@state IS NULL OR b.state=@state)
     AND (@before IS NULL OR b.updated_at<@before OR (b.updated_at=@before AND b.id>@cursor))
     ORDER BY b.updated_at DESC,b.id LIMIT ${BRAINSTORM_PAGE_SIZE + 1}`);
@@ -114,6 +118,12 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       ? libraryCursor.encode('brainstorm-library', scope, `${last.updatedAt} ${last.id}`) : null;
     return { counts, items, nextCursor };
   }
+  // A board the owner paused has neither a problem nor a finished round.
+  const waiting = db.prepare<[string], Omit<WaitingDiscussion, 'since'> & Pick<BoardRow, 'updatedAt'> & Pick<BoardBinding, 'generation'>>(
+    `SELECT b.id,b.connection_id AS connectionId,b.generation,coalesce(b.display_name,b.title) AS title,b.state,
+    b.updated_at AS updatedAt FROM issue_brainstorms b ${currentRound}
+    WHERE b.owner_id=? AND (b.state IN ('ready','uncertain')
+      OR (b.state='paused' AND (b.problem IS NOT NULL OR r.stage='complete')))`);
   const insertPost = db.prepare(`INSERT INTO issue_brainstorm_posts
     (board_id,sequence,round,peer,version,kind,text,posted_at) VALUES (?,?,?,?,?,?,?,?)`);
   const post = (row: BoardRow, kind: BrainstormPost['kind'], text: string, peer: number | null = null, version = row.version || null) =>
@@ -336,6 +346,8 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   }
   return {
     publication, start, command, replay, read, beginRound, library,
+    /** The owner's boards that wait for them, also those from an earlier connection generation. */
+    waiting: (ownerId: string) => waiting.all(ownerId).map(({ updatedAt, ...row }) => ({ ...row, since: iso(updatedAt) })),
     workspaceOrigin(ownerId: string, id: string) {
       // Only Start commits sequence 1. Later commands must not replace its receipt.
       return db.prepare<[string, string], { connectionId: string; startRequestId: string | null }>(`

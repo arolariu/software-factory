@@ -254,6 +254,10 @@ it('takes a factory-managed run from planning to awaiting approval, cleans works
   expect(await runs.port.overview!(alice, {})).toMatchObject({
     runs: [{ runId, state: 'awaiting_approval' }], summary: { runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: true },
   });
+  expect(runs.desktop.active(alice)).toMatchObject([{ runId, pending: { label: 'Plan approval' } }]);
+  world.state.access = 'denied';
+  expect(runs.desktop.active(alice)).toEqual([]);
+  world.state.access = 'valid';
 
   await runs.port.decide(alice, runId, { requestId: 'reject-1', revision: 1, decision: 'reject' });
   await vi.waitFor(() => expect(cleanedPaths).toContain(join(workspacesRoot, runId)));

@@ -325,6 +325,8 @@ src/server/slices/jobs/**
 !src/server/slices/jobs/constants.ts
 !src/server/slices/jobs/crud.test.ts
 !src/server/slices/jobs/crud.ts
+!src/server/slices/jobs/desktop-reads.test.ts
+!src/server/slices/jobs/desktop-reads.ts
 !src/server/slices/jobs/draft-publisher.test.ts
 !src/server/slices/jobs/draft-publisher.ts
 !src/server/slices/jobs/module.test.ts
@@ -454,6 +456,8 @@ src/server/slices/runs/**
 !src/server/slices/runs/control-room.test.ts
 !src/server/slices/runs/control-room.ts
 !src/server/slices/runs/costs.ts
+!src/server/slices/runs/desktop-reads.test.ts
+!src/server/slices/runs/desktop-reads.ts
 !src/server/slices/runs/effects-runner.test.ts
 !src/server/slices/runs/effects-runner.ts
 !src/server/slices/runs/evidence.test.ts

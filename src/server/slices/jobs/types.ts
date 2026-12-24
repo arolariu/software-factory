@@ -483,3 +483,36 @@ export interface JobScheduler {
   recoverInterrupted(requester: Requester): Promise<void>;
   close(): Promise<void>;
 }
+
+/** A job with drafts to publish. */
+export interface WaitingJob {
+  connectionId: string;
+  jobId: string;
+  name: string;
+  /** Drafts left to publish, over all its runs. */
+  drafts: number;
+  /** The newest run that has any of them. */
+  runNumber: number;
+  /** When the oldest run that has any of them ended. */
+  since: string;
+}
+
+/** A job run that ended without drafts to publish. */
+export interface EndedJobRun {
+  connectionId: string;
+  jobId: string;
+  name: string;
+  runKey: string;
+  outcome: 'failed' | 'finished';
+}
+
+/**
+ * The jobs that the desktop app shows. It asks every five seconds, so these only read the database.
+ * They include jobs in repositories the owner is denied, because this slice can't tell. The caller leaves those out.
+ */
+export interface JobDesktopReads {
+  waiting(requester: Requester): WaitingJob[];
+  /** Runs this computer claimed that ended at or after `iso`, oldest first. */
+  endedSince(requester: Requester, iso: string): EndedJobRun[];
+  localSessions(): number;
+}

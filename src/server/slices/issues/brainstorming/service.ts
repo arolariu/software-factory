@@ -13,7 +13,7 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import { BRAINSTORM_PRUNE_BATCH_SIZE } from '../constants.js';
 import type { IssueDraftCoordinator } from '../drafting/coordinator.js';
-import type { DraftContext, IssueIdentityPort } from '../types.js';
+import type { DiscussionDesktopReads, DraftContext, IssueIdentityPort } from '../types.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import { discussionProblem, runDiscussion } from './discussion.js';
 import { createSdkWorkerFactory, resolveRoster, validateModels } from './peer.js';
@@ -221,7 +221,18 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     }
     pruneTimer = setTimeout(prune, delay).unref();
   }
+  const desktop: DiscussionDesktopReads = {
+    waiting: owner => store.waiting(owner.id).flatMap(({ generation, ...discussion }) => {
+      const { connectionId } = discussion;
+      // In this order, because the context throws once the grant is gone.
+      const open = identity.readGrant(connectionId, owner) !== 'denied' &&
+        identity.repositoryContext(connectionId, owner)?.generation === generation;
+      return open ? [discussion] : [];
+    }),
+    localSessions: () => active.size,
+  };
   return {
+    desktop,
     library: (owner: Requester, query: LibraryQuery) => store.library(accessible(owner), query),
     workspace(owner: Requester, id: string) {
       const origin = store.workspaceOrigin(owner.id, id);

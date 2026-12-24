@@ -208,3 +208,18 @@ export interface IssueIdentityPort {
   copilotAccounts(requester: Requester): CopilotAccountsSnapshot;
   readCopilotToken(accountId: string, requester: Requester): Promise<string>;
 }
+
+/** A discussion that is ready, has an unconfirmed publication, or stopped by itself. */
+export interface WaitingDiscussion {
+  id: string;
+  connectionId: string;
+  title: string;
+  state: 'ready' | 'uncertain' | 'paused';
+  since: string;
+}
+
+/** The discussions that the desktop app shows. It asks every five seconds, so these only read the database. */
+export interface DiscussionDesktopReads {
+  waiting(owner: Requester): WaitingDiscussion[];
+  localSessions(): number;
+}

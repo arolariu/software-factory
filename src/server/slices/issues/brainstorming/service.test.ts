@@ -53,10 +53,14 @@ function setup(workerFactory?: BrainstormWorkerFactory, db = openMigratedTestDb(
     store, publisher,
     connections: () => ({ items: control.connected ? [{ id: 'c', repoId: 'r', access: 'checked', state: 'connected' }] : [] }),
     identity: {
-      repositoryContext: () => !control.connected ? undefined : ({
-        id: 'c', repoId: 'r', generation: control.generation, repositoryId: '9', grantId: 'g',
-        provider: 'github', scope: 'sample', target: { host: control.host, scope: 'sample', name: 'app', project: null },
-      }),
+      repositoryContext: () => {
+        // Like the identity module once a grant is gone.
+        if (control.access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+        return !control.connected ? undefined : ({
+          id: 'c', repoId: 'r', generation: control.generation, repositoryId: '9', grantId: 'g',
+          provider: 'github', scope: 'sample', target: { host: control.host, scope: 'sample', name: 'app', project: null },
+        });
+      },
       readGrant: () => control.access,
       copilotAccounts: () => ({ defaultAccountId: null, items: control.enabled
         ? [{ id: 'a', accountLabel: 'Account', host: 'github.com', state: 'connected', entitlement: 'verified' }] : [] }),
@@ -454,6 +458,26 @@ it('aborts a detached discussion on access loss without waiting for the peer or 
     expect(service.read(owner, 'c', id)).toMatchObject({ state: 'paused', problem: 'ACCESS_DENIED', current: null, votes: [] });
     expect((await service.options(owner, 'c')).available).toBe(20);
   } finally { vi.useRealTimers(); }
+});
+
+it('shows what waits for the owner unless access is denied or the repository was reconnected', async () => {
+  const { service, control, wait } = setup();
+  const { id } = await service.start(owner, 'c', input);
+  const { waiting, localSessions } = service.desktop;
+  expect([waiting(owner), localSessions()]).toEqual([[], 1]);
+  wait.resolve();
+  await vi.waitFor(() => expect(localSessions()).toBe(0));
+  const ready = [{ id, connectionId: 'c', title: 'Export', state: 'ready', since: service.read(owner, 'c', id).updatedAt }];
+  expect(waiting(owner)).toEqual(ready);
+  control.access = 'unverified';
+  expect(waiting(owner)).toEqual(ready);
+  control.access = 'denied';
+  expect(waiting(owner)).toEqual([]);
+  control.access = 'valid';
+  control.generation++;
+  expect(waiting(owner)).toEqual([]);
+  control.connected = false;
+  expect(waiting(owner)).toEqual([]);
 });
 
 it('drains a running team during shutdown without starting replacement clients', async () => {

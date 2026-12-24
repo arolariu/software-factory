@@ -9,6 +9,7 @@ import type {
 import { ApiFailure } from '../../core/http/problems.js';
 import type { ArtifactGitHubService } from '../artifacts/module.js';
 import { createJobCrudService, slugifyJobName, toJobDto, toJobExecutionDto, toJobVersionDto } from './crud.js';
+import { createJobDesktopReads } from './desktop-reads.js';
 import {
   createJobDraftPublisher,
   draftPublishMarker,
@@ -34,6 +35,7 @@ import {
 import { createJobScheduler, type JobScheduler, type JobSchedulerDeps } from './scheduler/scheduler.js';
 import { createJobStore, jobDraftPublishFingerprint, type JobStore } from './store/store.js';
 import { createJobSyncService, type JobConnectionInfo, type JobSyncService } from './sync.js';
+import type { JobDesktopReads } from './types.js';
 
 export {
   createFactoryManagedJobExecutor,
@@ -102,6 +104,7 @@ interface JobsModuleDeps
 interface JobsModule {
   readonly port: JobRoutesPort;
   readonly routesPort: JobRoutesPort;
+  readonly desktop: JobDesktopReads;
   tick(requester: Requester): Promise<void>;
   recoverInterrupted(requester: Requester): Promise<void>;
   close(): Promise<void>;
@@ -292,6 +295,7 @@ export function createJobsModule(deps: JobsModuleDeps): JobsModule {
   return {
     port,
     routesPort: port,
+    desktop: createJobDesktopReads(db, now),
     tick: scheduler.tick,
     recoverInterrupted: scheduler.recoverInterrupted,
     close: scheduler.close,
