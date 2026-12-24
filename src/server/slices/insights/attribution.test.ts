@@ -3,7 +3,8 @@ import { Value } from 'typebox/value';
 import { InsightsResponse } from '../../../shared/slices/insights/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { createRunStore, insightsMaterialSql, type NewRun } from '../runs/store/store.js';
+import { createRunStore, type NewRun } from '../runs/store/store.js';
+import { insightsMaterialSql } from '../runs/store/telemetry-costs-queries.js';
 import { selectedUsage, summarizeInsights } from './attribution.js';
 import { createInsightsReads } from './reads.js';
 

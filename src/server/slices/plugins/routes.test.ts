@@ -9,11 +9,12 @@ import { createSessionGuards } from '../../core/http/guards.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
-import { createMcpServerStore } from '../mcp-servers/module.js';
+import { createMcpServerStore } from '../mcp-servers/store.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { MAX_PLUGIN_BODY_BYTES, MAX_PLUGIN_ZIP_BODY_BYTES } from './constants.js';
-import { createPluginsModule, type PluginMcpServerPort } from './module.js';
+import { createPluginsModule } from './module.js';
 import { registerPluginRoutes } from './routes.js';
+import type { PluginMcpServerPort } from './store.js';
 
 const ORIGIN = 'http://localhost:3000';
 const PLUGINS_URL = '/api/settings/plugins';

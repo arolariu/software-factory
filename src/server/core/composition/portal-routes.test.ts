@@ -28,13 +28,15 @@ import { instrumentDatabase } from '../telemetry/sqlite.js';
 import { startBackendTelemetry } from '../telemetry/sdk.js';
 import { createInsightsModule } from '../../slices/insights/module.js';
 import type { InsightsRoutesPort } from '../../slices/insights/routes.js';
-import { DraftExecutionError, DraftResponseError } from '../../slices/issues/module.js';
+import { DraftExecutionError, DraftResponseError } from '../../slices/issues/drafting/drafter.js';
+import type { RunActivityStreamHandle } from '../../slices/runs/activity-stream-route.js';
+import { logDraftFailure } from '../../slices/issues/routes.js';
 import type { ActivityStreamMessage } from '../../slices/runs/activity/bus.js';
 import { seedRun } from '../../slices/runs/fake-ports.test-helper.js';
 import { createRuns } from '../../slices/runs/module.js';
-import type { RunActivityStreamHandle, RunRoutesPort } from '../../slices/runs/routes.js';
+import type { RunRoutesPort } from '../../slices/runs/routes.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
-import { logDraftFailure, registerPortalRoutes } from './portal-routes.js';
+import { registerPortalRoutes } from './portal-routes.js';
 import type { PortalSlicePorts } from './types.js';
 
 const origin = 'https://factory.example';

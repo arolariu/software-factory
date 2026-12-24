@@ -112,7 +112,7 @@ export async function changeLocalIssue(
 }
 
 /** Posts a whole-work-item AI draft request to `POST /api/connections/:id/issues/draft`. */
-export function postIssueDraftWithCsrf(
+function postIssueDraftWithCsrf(
   connectionId: string,
   csrfToken: string,
   payload: DraftIssueDto,
@@ -132,7 +132,7 @@ export function postIssueDraftWithCsrf(
 }
 
 /** Posts a single-field AI draft request to `POST /api/connections/:id/issues/draft-field`. */
-export function postIssueFieldDraftWithCsrf(
+function postIssueFieldDraftWithCsrf(
   connectionId: string,
   csrfToken: string,
   payload: DraftIssueFieldDto,
@@ -152,7 +152,7 @@ export function postIssueFieldDraftWithCsrf(
 }
 
 /** Publishes a new work item via `POST /api/connections/:id/issues`. */
-export async function postCreateIssue(
+async function postCreateIssue(
   connectionId: string,
   payload: CreateIssueDto,
   signal: AbortSignal,
@@ -239,7 +239,7 @@ export async function postAttachmentCancelWithCsrf(
 }
 
 /** Abandons an unpublished composer attachment batch via `POST /api/connections/:id/attachments/batches/:key/abandon`. */
-export async function postAbandonAttachmentBatch(
+async function postAbandonAttachmentBatch(
   connectionId: string,
   batchId: string,
   signal: AbortSignal,

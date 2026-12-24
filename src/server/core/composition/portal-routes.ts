@@ -3,7 +3,7 @@ import { registerArtifactRoutes } from '../../slices/artifacts/routes.js';
 import { registerIdentityRoutes } from '../../slices/identity/routes.js';
 import type { IdentityPort } from '../../slices/identity/types.js';
 import { registerInsightsRoutes } from '../../slices/insights/routes.js';
-import { logDraftFailure, registerIssueRoutes } from '../../slices/issues/routes.js';
+import { registerIssueRoutes } from '../../slices/issues/routes.js';
 import { registerJobRoutes } from '../../slices/jobs/routes.js';
 import { registerPullRequestRoutes } from '../../slices/pull-requests/routes.js';
 import { registerRepositoryRoutes } from '../../slices/repositories/routes.js';
@@ -13,8 +13,6 @@ import { ApiFailure } from '../http/problems.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../http/sse-registry.js';
 import { UNCONFIGURED_PORTAL_ORIGIN } from './constants.js';
 import type { PortalOptions, PortalSlicePorts } from './types.js';
-
-export { logDraftFailure };
 
 /** The portal's guards. They refuse everyone until sign-in is configured. */
 export function createPortalGuards(options?: PortalOptions): HttpSessionGuards {

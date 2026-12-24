@@ -11,7 +11,19 @@ import type { DraftedIssueFieldDto, IssueCreatedDto, IssuesSnapshotDto } from '.
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { buildApp } from '../app.js';
 import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
-import { createArtifactVisualUploader, createConfiguredPortal } from './portal.js';
+import {
+  createArtifactBranchStore,
+  createArtifactEffectStore,
+  createArtifactVisualUploader,
+} from '../../slices/artifacts/module.js';
+import { createMetadataStore } from '../../slices/artifacts/metadata-store.js';
+import { draftWorkItemWithClient } from '../../slices/issues/drafting/drafter.js';
+import type {
+  FieldDraftContext,
+  OfflineDraftClient,
+  OfflineDraftSession,
+} from '../../slices/issues/types.js';
+import { createConfiguredPortal } from './portal.js';
 import { openIdentityPortal } from './portal.test-helper.js';
 import { openManagementRuntime } from './management-runtime.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
@@ -20,13 +32,9 @@ import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import type { TeamRunSettings } from '../../slices/settings/types.js';
 import { createRunEffects } from '../../slices/runs/store/run-effects.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
-import { createArtifactBranchStore, createArtifactEffectStore, createMetadataStore } from '../../slices/artifacts/module.js';
 import type { Plan, WorkMode } from '../../slices/runs/types.js';
 import type { CatalogInspection } from '../../slices/identity/module.js';
-import {
-  draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
-  type WorkItemDrafter, type WorkItemFieldDrafter,
-} from '../../slices/issues/module.js';
+import type { WorkItemDrafter, WorkItemFieldDrafter } from '../../slices/issues/module.js';
 import { planOf } from '../../slices/runs/fake-ports.test-helper.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));

@@ -45,7 +45,7 @@ export const gitBlobSha = (bytes: Buffer): string =>
 export const sha256Digest = (bytes: Buffer): string => createHash('sha256').update(bytes).digest('hex');
 
 /** Percent-encodes each `/`-delimited segment of `path`. */
-export const pathEncode = (path: string): string => path.split('/').map(encodeURIComponent).join('/');
+const pathEncode = (path: string): string => path.split('/').map(encodeURIComponent).join('/');
 
 /** Normalizes an optional HTTP `ETag` header string within bounded length. */
 export const normalizeEtag = (etag: string | null | undefined): string | null =>

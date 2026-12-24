@@ -16,7 +16,6 @@ import { createFactoryInstanceStore, type FactoryInstanceStore, type TeamRunSett
 import { createRunAccess, type AccessIdentity, type RunAccessService } from './access.js';
 import { createActivityEventBus, type ActivityEventBus } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
-import { createSdkEventNormalizer, type RawSdkEvent, type SdkEventNormalizer } from './activity/normalize.js';
 import { createRunCapabilities, type CapabilityDeps, type CatalogModel } from './capabilities.js';
 import {
   createArtifactTakeoverPort,
@@ -40,7 +39,7 @@ import {
 import { createRunPullReads } from './pull-reads.js';
 export { documentPaths } from './runtimes/github-managed/documents.js';
 export { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
-export { fileIdFor, previewBytes, reviewedFile } from './pull-file.js';
+export { previewBytes, reviewedFile } from './pull-file.js';
 export { MAX_PULL_FILE_PREVIEW_BYTES } from './constants.js';
 import { createRunReads } from './reads.js';
 import type { RunRoutesPort } from './routes.js';
@@ -67,13 +66,10 @@ export {
   classifyFrontendWorkItem,
   createAgentTasks,
   createGitHubPort,
-  createSdkEventNormalizer,
   durableUsage,
   isCopilotLogin,
   isSafeRepoRelativePath,
   rescheduleVisualEvidenceHeldRuns,
-  type RawSdkEvent,
-  type SdkEventNormalizer,
 };
 
 /** Runtime configuration options passed to {@link createRuns}. */

@@ -26,13 +26,11 @@ import { parseCron, validateTimezone } from './cron.js';
 
 export {
   JOB_DRAFT_BODY_MAX_BYTES,
-  JOB_ID_PATTERN,
   JOB_INSTRUCTIONS_MAX_BYTES,
   JOB_MAX_DRAFTS_PER_RUN,
   JOB_REPORT_MAX_BYTES,
   JOB_RUN_YAML_MAX_BYTES,
   JOB_YAML_MAX_BYTES,
-  RUN_KEY_PATTERN,
 };
 
 /** Anchored slug pattern (`1..63` lowercase alphanumeric/hyphen characters) for job identifiers. */
@@ -69,16 +67,10 @@ export const jobRuntimes = JOB_RUNTIMES;
 export const jobReasoningEfforts = JOB_REASONING_EFFORTS;
 /** Supported output policies for scheduled jobs. */
 export const jobOutputPolicies = JOB_OUTPUT_POLICIES;
-/** Supported lifecycle statuses for `job.yaml` documents. */
-export const jobStatuses = JOB_STATUSES;
 /** Supported outcomes for `runs/<runKey>.yaml` documents. */
 export const jobRunOutcomes = JOB_RUN_OUTCOMES;
 /** Supported trigger kinds for `runs/<runKey>.yaml` documents. */
 export const jobRunTriggers = JOB_RUN_TRIGGERS;
-/** Supported draft kinds inside a job execution. */
-export const jobDraftKinds = JOB_DRAFT_KINDS;
-/** Supported draft publication statuses inside a job execution. */
-export const jobDraftStatuses = JOB_DRAFT_STATUSES;
 
 /** TypeBox schema for a scheduled job's execution contract. */
 export const JobContractSchema = strictObject({
@@ -95,13 +87,13 @@ export const JobContractSchema = strictObject({
 export type JobContractDocument = Static<typeof JobContractSchema>;
 
 /** TypeBox schema for `jobs/<jobId>/job.yaml` documents on the artifact branch. */
-export const JobYamlSchema = strictObject({
+const JobYamlSchema = strictObject({
   schemaVersion: Type.Literal(1),
   kind: Type.Literal('software-factory-job'),
   id: Type.String({ pattern: jobIdPattern }),
   name: noControlString(128, 1),
   description: Type.String({ maxLength: 2000 }),
-  status: Type.Enum(jobStatuses),
+  status: Type.Enum(JOB_STATUSES),
   currentVersion: Type.Integer({ minimum: 1 }),
   createdAt: isoUtcTimestamp,
   updatedAt: isoUtcTimestamp,
@@ -111,7 +103,7 @@ export const JobYamlSchema = strictObject({
 export type JobYamlDocument = Static<typeof JobYamlSchema>;
 
 /** TypeBox schema for `jobs/<jobId>/versions/v<N>.yaml` instruction snapshots. */
-export const JobVersionYamlSchema = strictObject({
+const JobVersionYamlSchema = strictObject({
   schemaVersion: Type.Literal(1),
   kind: Type.Literal('software-factory-job-version'),
   jobId: Type.String({ pattern: jobIdPattern }),
@@ -153,12 +145,12 @@ export type JobRunOutput = Static<typeof JobRunOutputSchema>;
 /** TypeBox schema for a staged issue or PR draft recorded on a job execution. */
 export const JobRunDraftSchema = strictObject({
   id: Type.String({ pattern: JOB_DRAFT_ID_PATTERN }),
-  kind: Type.Enum(jobDraftKinds),
+  kind: Type.Enum(JOB_DRAFT_KINDS),
   title: noControlString(256, 1),
   summary: Type.String({ maxLength: 1000 }),
   body: Type.String(),
   labels: Type.Array(noControlString(50, 1), { maxItems: 20 }),
-  status: Type.Enum(jobDraftStatuses),
+  status: Type.Enum(JOB_DRAFT_STATUSES),
   publishedAt: nullable(isoUtcTimestamp),
   publishedUrl: nullable(httpsUrl),
   publishedNumber: nullable(Type.Integer({ minimum: 1 })),
@@ -168,7 +160,7 @@ export const JobRunDraftSchema = strictObject({
 export type JobRunDraft = Static<typeof JobRunDraftSchema>;
 
 /** TypeBox schema for `jobs/<jobId>/runs/<runKey>.yaml` execution records on the artifact branch. */
-export const JobRunYamlSchema = strictObject({
+const JobRunYamlSchema = strictObject({
   schemaVersion: Type.Literal(1),
   kind: Type.Literal('software-factory-job-run'),
   jobId: Type.String({ pattern: jobIdPattern }),

@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { migrate } from '../../core/persistence/migrations.js';
-import { createIdentity, createRegistry, openCredentialVault } from '../identity/module.js';
+import { openCredentialVault } from '../identity/credentials.js';
+import { createIdentity, createRegistry } from '../identity/module.js';
 import { createGitHubAuthorizationProfileSource, createProfilesStore } from './profiles-store.js';
 
 const input = {

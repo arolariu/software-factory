@@ -31,53 +31,27 @@ import {
   listNamespaceTreeAt,
 } from './manifest-ops.js';
 import { createMetadataBatchWriter } from './metadata-batch-writer.js';
-import {
-  inspectFileCommitProvenance,
-  isOwnerVerifiedCommit,
-} from './provenance.js';
+import { inspectFileCommitProvenance } from './provenance.js';
 import {
   ArtifactStaleHeadError,
-  type ArtifactGitHubErrorCode,
   type ArtifactGitHubOptions,
   type ArtifactGitHubService,
   type ArtifactTreeEntry,
-  type CommitArtifactFile,
   type CommitArtifactsInput,
-  type DriftDiffOptions,
-  type EnsureBranchOptions,
-  type FastForwardDelta,
-  type FileCommitProvenance,
   type FileCommitProvenanceReason,
-  type InspectBranchDeltaResult,
-  type MetadataTreeEntry,
-  type PutArtifactInput,
   type PutMetadataBatchInput,
   type PutMetadataBatchResult,
-  type PutMetadataFile,
-  type VerifiedCommitRecord,
 } from './types.js';
 
 export {
   ArtifactStaleHeadError,
-  isOwnerVerifiedCommit,
-  type ArtifactGitHubErrorCode,
   type ArtifactGitHubOptions,
   type ArtifactGitHubService,
   type ArtifactTreeEntry,
-  type CommitArtifactFile,
   type CommitArtifactsInput,
-  type DriftDiffOptions,
-  type EnsureBranchOptions,
-  type FastForwardDelta,
-  type FileCommitProvenance,
   type FileCommitProvenanceReason,
-  type InspectBranchDeltaResult,
-  type MetadataTreeEntry,
-  type PutArtifactInput,
   type PutMetadataBatchInput,
   type PutMetadataBatchResult,
-  type PutMetadataFile,
-  type VerifiedCommitRecord,
 };
 
 /**

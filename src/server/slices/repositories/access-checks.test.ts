@@ -8,7 +8,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
 import { createAccessChecks } from './access-checks.js';
-import type { RepositoryAccess } from './provider.js';
+import type { RepositoryAccess } from './types.js';
 
 type Connection = ConnectionsDto['items'][number];
 const requester = { id: 'user' };

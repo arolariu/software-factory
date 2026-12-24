@@ -15,7 +15,7 @@ import {
 } from '../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import type { ArtifactTreeEntry } from '../artifacts/module.js';
+import type { ArtifactTreeEntry } from '../artifacts/github/types.js';
 import { createJobStore } from './store/store.js';
 import { createJobSyncService, type JobConnectionInfo } from './sync.js';
 

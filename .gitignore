@@ -1,7 +1,5 @@
 /node_modules/
 /dist/
-/src-tauri/vault-key/target/
-/src-tauri/supervisor/target/
 /src-tauri/target/
 /src-tauri/app/gen/
 /.factory-desktop-package.*/

@@ -10,9 +10,9 @@ import {
   sanitizeProviderOperation,
 } from '../provider/http.js';
 import { recordSafeFailure } from './errors.js';
+import { DOMAIN_OPERATIONS } from './constants.js';
 import {
   domainOperation,
-  DOMAIN_OPERATIONS,
   domainSyncOperation,
   markActiveDomainFailure,
   observeLocalSessions,

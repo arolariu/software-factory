@@ -29,7 +29,7 @@ const toolNames = Type.Array(Type.String());
 const timeoutMs = Type.Optional(Type.Integer());
 
 /** Transport-specific MCP server settings (`local` stdio or remote `http`/`sse`). */
-export const McpSettings = Type.Union([
+const McpSettings = Type.Union([
   strictObject({ command: Type.String(), args: Type.Array(Type.String()), env: strings }),
   strictObject({ url: Type.String(), headers: strings }),
 ]);

@@ -6,9 +6,10 @@ import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } f
 import { afterEach, expect, it, vi } from 'vitest';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
+import { ManagementVaultError } from '../../slices/settings/types.js';
 import { openDatabase } from '../persistence/open.js';
 import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
-import { ManagementVaultError, openManagementRuntime } from './management-runtime.js';
+import { openManagementRuntime } from './management-runtime.js';
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {

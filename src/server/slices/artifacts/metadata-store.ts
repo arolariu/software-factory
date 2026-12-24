@@ -17,17 +17,7 @@ import type {
   WorkItemMetadataRecord,
 } from './types.js';
 
-export type {
-  DueOutboxGroup,
-  MetadataEntityKind,
-  MetadataOutboxItem,
-  MetadataStore,
-  SyncedBlobRecord,
-  WorkItemAttachmentMeta,
-  WorkItemDraftMeta,
-  WorkItemMetadataOrigin,
-  WorkItemMetadataRecord,
-};
+export type { MetadataStore };
 
 type WorkItemRow = {
   connection_id: string;

@@ -12,12 +12,7 @@ import {
 } from './constants.js';
 import type { ListedToolInput } from './tool-definitions.js';
 
-export {
-  ListingFailure,
-  type HttpReply,
-  type HttpTransport,
-  type ListingReason,
-} from '../../core/security/network-guard.js';
+export { type HttpTransport } from '../../core/security/network-guard.js';
 
 /** MCP Streamable HTTP protocol versions accepted by `listRemoteTools`. */
 export const supportedProtocolVersions = SUPPORTED_MCP_PROTOCOL_VERSIONS;

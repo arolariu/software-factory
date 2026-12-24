@@ -108,15 +108,3 @@ export type UpdateInstanceSettings = Static<typeof UpdateInstanceSettings>;
 
 /** Union of valid team-runs policy mode literals. */
 export type TeamRunsMode = (typeof TEAM_RUNS_MODES)[number];
-
-/** Map of all `settings` slice TypeBox wire schemas. */
-export const SettingsSchemas = {
-  setupStatus: SetupStatus,
-  setupPair: SetupPair,
-  flowPath: FlowPath,
-  flowStart: FlowStart,
-  activeFlow: ActiveFlow,
-  flowStatus: FlowStatus,
-  instanceSettings: InstanceSettings,
-  updateInstanceSettings: UpdateInstanceSettings,
-} as const;

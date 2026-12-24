@@ -2,10 +2,7 @@ import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
-import {
-  createArtifactsModule,
-  createArtifactVisualUploader,
-} from '../../slices/artifacts/module.js';
+import { createArtifactsModule } from '../../slices/artifacts/module.js';
 import {
   createCopilotCatalog,
   createIdentity,
@@ -42,17 +39,8 @@ import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubRest } from '../provider/github-rest.js';
 import { DEFAULT_GITHUB_API_ORIGIN } from './constants.js';
-import type {
-  PortalOptions,
-  PortalSlicePorts,
-} from './types.js';
+import type { PortalOptions } from './types.js';
 import { createPortalWorkerContext, createPortalWorkers, type PortalWorkers } from './workers.js';
-
-export {
-  createArtifactVisualUploader,
-  type PortalOptions,
-  type PortalSlicePorts,
-};
 
 /**
  * Composes every server vertical slice (`identity`, `artifacts`, `repositories`, `pull-requests`,

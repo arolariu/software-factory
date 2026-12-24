@@ -9,13 +9,13 @@ import { openCredentialVault } from '../../../server/slices/identity/credentials
 import { createRegistry } from '../../../server/slices/identity/github-hosts.js';
 import { createConfiguredPortal } from '../../../server/core/composition/portal.js';
 import { createJobsModule } from '../../../server/slices/jobs/module.js';
-import type { FactoryManagedJobClient } from '../../../server/slices/jobs/runtimes/factory-managed.js';
+import type { FactoryManagedJobClient } from '../../../server/slices/jobs/types.js';
+import { createArtifactGitHubService } from '../../../server/slices/artifacts/github/service.js';
 import { migrate } from '../../../server/core/persistence/migrations.js';
 import { openDatabase } from '../../../server/core/persistence/open.js';
 import {
   createArtifactBranchStore,
   createArtifactEffectStore,
-  createArtifactGitHubService,
 } from '../../../server/slices/artifacts/module.js';
 import { serializeJobVersionYaml, serializeJobYaml } from '../../../shared/slices/jobs/yaml-schema.js';
 

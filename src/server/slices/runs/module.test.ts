@@ -17,15 +17,12 @@ import { openMigratedTestDb, openTestDbAtVersion } from '../../core/persistence/
 import { RECONCILE_DELAY_MS } from './constants.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
-import {
-  createArtifactBranchStore,
-  createMetadataStore,
-  createMetadataSyncService,
-  type ArtifactGitHubService,
-  type PutMetadataBatchInput,
-} from '../artifacts/module.js';
+import { createMetadataStore } from '../artifacts/metadata-store.js';
+import { createMetadataSyncService } from '../artifacts/metadata-sync/service.js';
+import type { PutMetadataBatchInput } from '../artifacts/github/types.js';
+import { POLL_MS } from './engine/constants.js';
+import { createArtifactBranchStore, type ArtifactGitHubService } from '../artifacts/module.js';
 import type { RunConnection } from './capabilities.js';
-import { POLL_MS } from './engine/engine.js';
 import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from './fake-ports.test-helper.js';
 import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions/supervisor.js';

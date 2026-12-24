@@ -8,7 +8,6 @@ import {
 } from '@opentelemetry/sdk-metrics';
 import type { ReadableSpan, SpanExporter } from '@opentelemetry/sdk-trace';
 import {
-  DEFAULT_HISTOGRAM_S_BOUNDARIES,
   DEFAULT_TELEMETRY_SERVICE_NAME,
   OTLP_EXPORT_SUCCESS,
   SPAN_KIND_TO_WIRE,
@@ -17,17 +16,11 @@ import {
 import { sanitizeAttributes, sanitizeSpanName } from '../sanitize.js';
 import type { TelemetrySink } from '../sink.js';
 import {
-  createBrowserMetricAggregator,
-  forwardBrowserRecordsToOtlp,
-  sanitizeBrowserIngestRecord,
-} from './browser-ingest.js';
-import {
   extractSpanError,
   hrTimeToIso,
   hrTimeToMs,
   mapSeverityToLevel,
   sanitizeEventName,
-  sanitizeFrames,
   sanitizeMetricBuckets,
   sanitizeMetricName,
   sanitizeSafeErrorInfo,
@@ -39,20 +32,6 @@ import {
   serviceNameFromResource,
 } from './otlp-builders.js';
 
-export {
-  DEFAULT_HISTOGRAM_S_BOUNDARIES,
-  createBrowserMetricAggregator,
-  forwardBrowserRecordsToOtlp,
-  mapSeverityToLevel,
-  sanitizeBrowserIngestRecord,
-  sanitizeEventName,
-  sanitizeFrames,
-  sanitizeMetricName,
-  sanitizeSafeErrorInfo,
-  sanitizeSpanId,
-  sanitizeTraceId,
-  sanitizeUnit,
-};
 
 type SpanExportCallback = Parameters<SpanExporter['export']>[1];
 type MetricExportCallback = Parameters<PushMetricExporter['export']>[1];

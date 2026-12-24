@@ -9,8 +9,9 @@ import type { MarkdownGenerator } from '../../core/copilot/generation.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { assertInstanceOwner } from '../settings/module.js';
+import { builtInSkills } from './builtins.js';
 import { MAX_SKILL_BODY_BYTES } from './constants.js';
-import { builtInSkills, createSkillsModule } from './module.js';
+import { createSkillsModule } from './module.js';
 import { registerSkillRoutes } from './routes.js';
 
 const ORIGIN = 'http://localhost:3000';

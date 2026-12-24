@@ -1,7 +1,7 @@
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ArtifactBranchDriftResponse } from '../../../shared/slices/artifacts/schemas.js';
 import type {
-  ArtifactBranchDriftResponse,
   CreateJobRequest,
   DeleteJobRequest,
   DeleteJobResponse,

@@ -1,16 +1,8 @@
 import type { Requester } from '../../../shared/core/types.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { InsightsSourcePort } from '../runs/types.js';
-import { selectedUsage, summarizeInsights } from './attribution.js';
 import { createInsightsReads, type InsightsReads } from './reads.js';
 
-export {
-  createInsightsReads,
-  selectedUsage,
-  summarizeInsights,
-  type InsightsReads,
-  type InsightsSourcePort,
-};
 
 /** Dependencies required to compose the `insights` vertical slice module. */
 interface InsightsModuleDeps {

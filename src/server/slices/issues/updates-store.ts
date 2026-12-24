@@ -5,7 +5,6 @@ import type { IssueUpdatedDto } from '../../../shared/slices/issues/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { IssueUpdatesPort, StartedIssueUpdate } from './types.js';
 
-export type { StartedIssueUpdate };
 
 interface UpdateRow {
   id: string;

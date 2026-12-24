@@ -17,11 +17,8 @@ import type { RepositoryAccess } from '../../repositories/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createArtifactBranchStore } from '../branch-store.js';
-import {
-  ArtifactRequestIdReuseError,
-  createArtifactEffectStore,
-  type ArtifactEffect,
-} from '../effect-store.js';
+import { ArtifactRequestIdReuseError, type ArtifactEffect } from '../types.js';
+import { createArtifactEffectStore } from '../effect-store.js';
 import { createArtifactGitHubService, type ArtifactGitHubService } from '../github/service.js';
 import { createArtifactAttachmentService } from './service.js';
 

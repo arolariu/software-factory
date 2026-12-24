@@ -8,21 +8,7 @@ import {
   type PluginVaultPort,
 } from './store.js';
 
-export {
-  classifyPluginPart,
-  computePluginTreeHash,
-  parsePlugin,
-  PluginInvalid,
-  pluginLimits,
-  type ImportedServer,
-  type ParsedPlugin,
-} from './format.js';
-export {
-  createPluginStore,
-  type PluginMcpServerPort,
-  type PluginStore,
-  type PluginVaultPort,
-} from './store.js';
+export { type PluginStore } from './store.js';
 
 /** Configuration dependencies for {@link createPluginsModule}. */
 interface PluginsModuleOptions {

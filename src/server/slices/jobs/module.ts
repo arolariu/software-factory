@@ -8,10 +8,9 @@ import type {
 } from '../../../shared/slices/jobs/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { ArtifactGitHubService } from '../artifacts/module.js';
-import { createJobCrudService, slugifyJobName, toJobDto, toJobExecutionDto, toJobVersionDto } from './crud.js';
+import { createJobCrudService, slugifyJobName, toJobDto } from './crud.js';
 import {
   createJobDraftPublisher,
-  draftPublishMarker,
   type CreatePublishedDraftIssueInput,
   type JobDraftPublisherDeps,
   type PublishedDraftIssueResult,
@@ -19,54 +18,17 @@ import {
 import type { JobRoutesPort } from './routes.js';
 import {
   createFactoryManagedJobExecutor,
-  type FactoryManagedJobClient,
   type FactoryManagedJobExecutor,
   type FactoryManagedJobExecutorDeps,
-  type FactoryManagedJobInput,
-  type FactoryManagedJobResult,
-  type FactoryManagedJobSession,
 } from './runtimes/factory-managed.js';
 import {
   createGitHubManagedJobExecutor,
-  jobRunMarker,
   type GitHubManagedJobExecutor,
 } from './runtimes/github-managed.js';
-import { createJobScheduler, type JobScheduler, type JobSchedulerDeps } from './scheduler/scheduler.js';
-import { createJobStore, jobDraftPublishFingerprint, type JobStore } from './store/store.js';
-import { createJobSyncService, type JobConnectionInfo, type JobSyncService } from './sync.js';
+import { createJobScheduler } from './scheduler/scheduler.js';
+import { createJobStore } from './store/store.js';
+import { createJobSyncService, type JobConnectionInfo } from './sync.js';
 
-export {
-  createFactoryManagedJobExecutor,
-  createGitHubManagedJobExecutor,
-  createJobCrudService,
-  createJobDraftPublisher,
-  createJobScheduler,
-  createJobStore,
-  createJobSyncService,
-  draftPublishMarker,
-  jobDraftPublishFingerprint,
-  jobRunMarker,
-  slugifyJobName,
-  toJobDto,
-  toJobExecutionDto,
-  toJobVersionDto,
-  type CreatePublishedDraftIssueInput,
-  type FactoryManagedJobClient,
-  type FactoryManagedJobExecutor,
-  type FactoryManagedJobExecutorDeps,
-  type FactoryManagedJobInput,
-  type FactoryManagedJobResult,
-  type FactoryManagedJobSession,
-  type GitHubManagedJobExecutor,
-  type JobConnectionInfo,
-  type JobDraftPublisherDeps,
-  type JobRoutesPort,
-  type JobScheduler,
-  type JobSchedulerDeps,
-  type JobStore,
-  type JobSyncService,
-  type PublishedDraftIssueResult,
-};
 
 /** Dependencies required to construct {@link createJobsModule}. */
 interface JobsModuleDeps

@@ -6,31 +6,10 @@ import { builtInSkills, type BuiltInSkill } from './builtins.js';
 import { createSkillGenerator } from './generation.js';
 import { createSkillStore, type SkillStore } from './store.js';
 
-export {
-  builtInSkills,
-  loadBuiltInSkillFromPackage,
-  loadBuiltInSkills,
-  resolveBuiltInSkillsRoot,
-  type BuiltInSkill,
-} from './builtins.js';
-export {
-  parseSkill,
-  renameSkill,
-  skillContentHash,
-  SkillInvalid,
-  skillLimits,
-  skillNamePattern,
-  type ParsedSkill,
-} from './format.js';
-export {
-  buildSkillGenerationPrompt,
-  createSkillGenerator,
-  stripSkillMarkdownFence,
-} from './generation.js';
-export {
-  createSkillStore,
-  type SkillStore,
-} from './store.js';
+export { loadBuiltInSkillFromPackage, resolveBuiltInSkillsRoot, type BuiltInSkill } from './builtins.js';
+export { parseSkill, SkillInvalid } from './format.js';
+export { createSkillGenerator, stripSkillMarkdownFence } from './generation.js';
+export { type SkillStore } from './store.js';
 
 /** Configuration dependencies for {@link createSkillsModule}. */
 interface SkillsModuleOptions {

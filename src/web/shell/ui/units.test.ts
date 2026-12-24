@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { creditText, formatAiCreditsUsdEstimate, hiddenCharactersLabel, USD_PER_AI_CREDIT } from './units.js';
+import { USD_PER_AI_CREDIT } from '../constants.js';
+import { creditText, formatAiCreditsUsdEstimate, hiddenCharactersLabel } from './units.js';
 
 it('labels single and multiple hidden characters in customization files', () => {
   expect(hiddenCharactersLabel(1)).toBe('1 hidden character');

@@ -136,7 +136,7 @@ export const RUNTIME_LANES: readonly RuntimeLaneOption[] = [
 ];
 
 /** Folder-tab badge descriptors for each `teamRuns` mode. */
-export const COMPUTE_BADGES: Readonly<Record<InstanceSettings['teamRuns'], StatusBadge>> = {
+const COMPUTE_BADGES: Readonly<Record<InstanceSettings['teamRuns'], StatusBadge>> = {
   all: { text: 'All modes', family: 'working' },
   factory_managed: { text: 'Factory only', family: 'working' },
   off: { text: 'Off', family: 'waiting' },

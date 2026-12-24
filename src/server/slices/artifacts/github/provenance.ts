@@ -88,7 +88,7 @@ export function isOwnerVerifiedCommit(
 }
 
 /** Walks up to {@link MAX_FAST_FORWARD_COMMITS} linear commits verifying owner-signed lineage back to root. */
-export async function verifyOwnerVerifiedLineage(
+async function verifyOwnerVerifiedLineage(
   api: GitDataApiClient,
   headSha: string,
   subject: string,
@@ -143,7 +143,7 @@ export async function evaluateBranchAdoption(
 }
 
 /** Validates an added/modified/removed `work-items/` or `runs/` record or JSON Schema change at `headSha`. */
-export async function validateMetadataFileChange(
+async function validateMetadataFileChange(
   api: GitDataApiClient,
   params: {
     headSha: string;

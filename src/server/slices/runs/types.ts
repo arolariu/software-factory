@@ -33,9 +33,7 @@ export {
   type ActivityEventRecord,
   type ActivityEventQuery,
   type ActivityLevelCounts,
-  type ActivityIngestPort,
 } from './activity/types.js';
-export type { RawSdkEvent, SdkEventNormalizer } from './activity/normalize.js';
 
 export type WorkMode = (typeof RUN_WORK_MODES)[number];
 export type RunSyncMode = (typeof RUN_SYNC_MODES)[number];

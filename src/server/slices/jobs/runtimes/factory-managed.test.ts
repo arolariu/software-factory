@@ -10,13 +10,9 @@ import {
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import type { RepositoryDocumentationEntry } from '../../repositories/documentation/selection.js';
-import type { RepositoryAccess } from '../../repositories/provider.js';
-import {
-  createFactoryManagedJobExecutor,
-  type FactoryManagedJobClient,
-  type FactoryManagedJobInput,
-  type FactoryManagedJobSession,
-} from './factory-managed.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
+import type { FactoryManagedJobClient, FactoryManagedJobInput, FactoryManagedJobSession } from '../types.js';
+import { createFactoryManagedJobExecutor } from './factory-managed.js';
 
 const requester = { id: 'u1' };
 const fixedNow = Date.parse('2026-12-10T12:00:00.000Z');

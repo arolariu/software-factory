@@ -7,7 +7,7 @@ import type {
   OperationDto,
 } from '../../../shared/slices/repositories/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { createAccessChecks, recentCheck } from './access-checks.js';
+import { createAccessChecks } from './access-checks.js';
 import { createRepositoryProvider } from './adapters.js';
 import { numeric } from './client.js';
 import { PORTAL_DOC_DEADLINE_MS } from './constants.js';
@@ -18,16 +18,12 @@ export {
 import { createCursorCodec } from './cursors.js';
 import {
   createGitHubDocumentation,
-  type GitHubDocumentationOptions,
   type GitHubDocumentationService,
-  type GitHubDocumentationSource,
 } from './documentation/github-documentation.js';
 import {
   selectRepositoryDocumentation,
   type RepositoryDocumentationEntry,
-  type RepositoryDocumentationSelectionOptions,
 } from './documentation/selection.js';
-import { classifyIssueView } from './provider.js';
 import type { RepositoryRoutesPort } from './routes.js';
 import {
   createRepositoryService,
@@ -40,48 +36,26 @@ import {
 import type {
   ArtifactBranchSyncHooks,
   FactoryWorkItems,
-  IssueChanges,
-  IssueEdit,
   IssueUpdatesPort,
-  IssueView,
   RepositoryAccess,
   RepositoryAccessPorts,
   RepositoryAutoSyncPolicy,
-  RepositoryDocumentationIndex,
   RepositoryProvider,
   StartedIssueUpdate,
 } from './types.js';
 
 export {
-  classifyIssueView,
-  createAccessChecks,
   createCursorCodec,
-  createGitHubDocumentation,
-  createRepositoryProvider,
-  createRepositoryService,
   defaultRepositoryAutoSyncPolicy,
   numeric,
   parseRepositoryAutoSyncPolicy,
-  recentCheck,
   selectRepositoryDocumentation,
   validateIssueChanges,
-  type ArtifactBranchSyncHooks,
-  type GitHubDocumentationOptions,
   type GitHubDocumentationService,
-  type GitHubDocumentationSource,
-  type IssueChanges,
-  type IssueEdit,
   type IssueUpdatesPort,
-  type IssueView,
   type RepositoryAccess,
-  type RepositoryAccessPorts,
   type RepositoryAutoSyncPolicy,
   type RepositoryDocumentationEntry,
-  type RepositoryDocumentationIndex,
-  type RepositoryDocumentationSelectionOptions,
-  type RepositoryProvider,
-  type RepositoryService,
-  type RepositoryServiceOptions,
   type StartedIssueUpdate,
 };
 

@@ -26,13 +26,13 @@ export const PullRequestsQuery = strictObject({
 });
 
 /** Linked session descriptor on a synced pull request snapshot row. */
-export const PullRequestSessionSchema = Type.Union([
+const PullRequestSessionSchema = Type.Union([
   strictObject({ kind: Type.Literal('github_cloud'), url: urlSchema }),
   strictObject({ kind: Type.Literal('ado_worktree'), id }),
 ]);
 
 /** Wire schema for a single pull request item in a synced repository snapshot. */
-export const PullRequestRowSchema = strictObject({
+const PullRequestRowSchema = strictObject({
   key: id,
   title: text,
   url: Type.Union([urlSchema, localReviewLink]),
@@ -47,12 +47,6 @@ export const PullRequestRowSchema = strictObject({
 
 /** Snapshot response schema for `GET /api/connections/:id/pull-requests`. */
 export const PullRequestsResponse = snapshot(PullRequestRowSchema);
-
-/** Map of all `pull-requests` slice TypeBox wire schemas. */
-export const PullRequestSchemas = {
-  prQuery: PullRequestsQuery,
-  pullRequests: PullRequestsResponse,
-} as const;
 
 /** Static wire type for `GET /api/connections/:id/pull-requests` query parameters. */
 export type PullRequestsQueryDto = Static<typeof PullRequestsQuery>;

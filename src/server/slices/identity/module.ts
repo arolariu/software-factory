@@ -44,7 +44,6 @@ import type {
   GrantBinding,
   IdentityConnectionSummary,
   IdentityPort,
-  IdentityProvider,
   IdentityRepositoryContext,
   IdentitySessionPort,
   OwnerAliasResolution,
@@ -63,9 +62,7 @@ export {
   assertCanStartWithoutVault,
   CredentialCleanupError,
   CredentialRestoreError,
-  hasPendingCredentialCleanup,
   openApplicationVault,
-  openCredentialVault,
   type CredentialVault,
 } from './credentials.js';
 export { createLocalConnectionRecords } from './local-connections.js';
@@ -81,14 +78,7 @@ export {
   type VerifiedAuthorization,
 } from './oauth.js';
 export { purposeOf, type Intent } from './records.js';
-export {
-  createIdentitySessionPort,
-  type IdentityProvider,
-  type IdentitySessionPort,
-  type Registration,
-  type RepoTarget,
-  type Tokens,
-};
+export { createIdentitySessionPort, type IdentitySessionPort, type Registration, type Tokens };
 
 type Transport = Pick<
   ReturnType<typeof createOAuthTransport>,

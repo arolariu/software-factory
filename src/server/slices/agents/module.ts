@@ -7,27 +7,9 @@ import { createAgentGenerator } from './generation.js';
 import { createAgentGitMirror, type AgentGitMirror } from './git-mirror.js';
 import { createAgentStore, type AgentStore } from './store.js';
 
-export {
-  builtInAgentPackages,
-  builtInAgents,
-  loadBuiltInAgentPackages,
-  resolveBuiltInAgentsRoot,
-  type BuiltInAgent,
-  type BuiltInAgentPackage,
-} from './builtins.js';
-export {
-  buildAgentGenerationPrompt,
-  createAgentGenerator,
-} from './generation.js';
-export {
-  createAgentGitMirror,
-  type AgentGitMirror,
-} from './git-mirror.js';
-export {
-  createAgentStore,
-  type AgentStore,
-  type AgentStoreDeps,
-} from './store.js';
+export { builtInAgentPackages, type BuiltInAgentPackage } from './builtins.js';
+export { createAgentGenerator } from './generation.js';
+export { type AgentStore } from './store.js';
 
 /** Configuration dependencies for {@link createAgentsModule}. */
 interface AgentsModuleOptions {

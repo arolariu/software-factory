@@ -9,7 +9,8 @@ import { RunActivityResponse, RunDetailResponse, RunsOverviewResponse } from '..
 import type { ActivityLevelName } from '../../../shared/slices/runs/constants.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
-import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from './store/store.js';
+import type { NewSession } from './store/row-mappers.js';
+import { createRunStore, type NewRun, type RequestKind, type RunStore } from './store/store.js';
 import { upgradeStoredRuns } from './legacy-upgrade.js';
 import { pieceNotes } from './piece-context.js';
 import { gateNotes } from './pull-checks.js';
