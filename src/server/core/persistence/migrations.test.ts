@@ -112,16 +112,16 @@ describe('migrate', () => {
     expect(migrations.map(({ version }) => version)).toEqual(migrations.map((_, index) => OLDEST_UPGRADABLE_VERSION + 1 + index));
   });
 
-  it('keeps earlier steps when a later one fails, and rolls that one back', () => {
+  it('changes nothing when a later step fails', () => {
     const db = openV56TestDb();
-    const steps = [
-      { version: 57, sql: 'CREATE TABLE first (id TEXT)' },
-      { version: 58, sql: 'CREATE TABLE second (id TEXT); INSERT INTO missing VALUES (1)' },
-    ];
-    expect(() => migrate(db, steps)).toThrow('no such table');
-    expect(versionOf(db)).toBe(57);
-    expect([...describeSchema(db).keys()]).toEqual(expect.arrayContaining(['table first']));
-    expect(describeSchema(db).has('table second')).toBe(false);
+    const first = { version: 57, sql: 'CREATE TABLE first (id TEXT)' };
+    const before = db.serialize();
+    expect(() => migrate(db, [first, { version: 58, sql: 'CREATE TABLE second (id TEXT); INSERT INTO missing VALUES (1)' }]))
+      .toThrow('no such table');
+    expect(db.serialize().equals(before)).toBe(true);
+    expect(captured(() => migrate(db, [first, { version: 58, sql: 'INSERT INTO users (id) VALUES (NULL)' }])))
+      .toMatchObject({ constructor: UpgradeBlockedError, version: 58, table: 'users' });
+    expect(db.serialize().equals(before)).toBe(true);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
   });
 
@@ -134,8 +134,16 @@ describe('migrate', () => {
   });
 });
 
+const movedLists = [
+  'acceptance_checks', 'depends_on', 'closed_prs', 'status_history_json', 'agent_skills_json', 'agent_scripts_json',
+];
+
 describe('v57', () => {
-  const rowsOf = (db: SQLite.Database, table: string) => db.prepare(`SELECT * FROM ${table}`).all() as Record<string, unknown>[];
+  /** All rows, without generated columns. */
+  const rowsOf = (db: SQLite.Database, table: string) => {
+    const columns = db.prepare<[string], string>('SELECT name FROM pragma_table_info(?)').pluck().all(table);
+    return db.prepare(`SELECT ${columns.join()} FROM ${table}`).all() as Record<string, unknown>[];
+  };
   const ordered = [['run_sessions', 'id'], ['run_effects', 'id'], ['run_local_turns', 'session_row_id'], ['mcp_tool_listings', 'id']] as const;
 
   it('keeps the order of rows saved at the same time, also after VACUUM', () => {
@@ -152,6 +160,9 @@ describe('v57', () => {
     const tables = db.prepare<[], string>("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' AND name <> 'repo_snapshots'")
       .pluck().all();
     const before = new Map(tables.map((table) => [table, rowsOf(db, table)]));
+    for (const table of ['run_pieces', 'run_local_turns']) {
+      for (const row of before.get(table)!) for (const column of movedLists) delete row[column];
+    }
     migrate(db);
     for (const table of tables) {
       const kept = before.get(table)!.filter((row) => row['source'] !== 'runner').map(({ source, ...row }) =>
@@ -222,6 +233,67 @@ describe('v57', () => {
     const db = openV56TestDb();
     migrate(db);
     expect(db.prepare('SELECT id FROM current_connections').pluck().all()).toEqual(['connection-1']);
+  });
+});
+
+describe('v58', () => {
+  it('gives no run a new snapshot version', () => {
+    const db = openV56TestDb();
+    const versions = db.prepare('SELECT id, snapshot_version, synced_snapshot_version FROM runs ORDER BY id');
+    const before = versions.all();
+    migrate(db);
+    expect(versions.all()).toEqual(before);
+  });
+
+  it('reads the version of plans and verdicts', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    const plan = db.prepare('SELECT schema_version FROM run_plan_revisions').pluck();
+    expect(plan.get()).toBe(2);
+    db.exec("UPDATE run_plan_revisions SET plan_json = json_remove(plan_json, '$.schemaVersion')");
+    expect(plan.get()).toBeNull();
+    const verdict = db.prepare('SELECT schema_version, has_criteria_checks FROM run_review_rounds').raw();
+    expect(verdict.get()).toEqual([2, 1]);
+    db.exec("UPDATE run_review_rounds SET verdict_json = json_remove(verdict_json, '$.criteriaChecks')");
+    expect(verdict.get()).toEqual([2, 0]);
+    db.exec('UPDATE run_review_rounds SET verdict_json = NULL');
+    expect(verdict.get()).toEqual([null, 0]);
+  });
+
+  it('moves every list to its table, in order', () => {
+    const db = openV56TestDb();
+    migrate(db);
+    const all = (sql: string) => db.prepare(sql).raw().all();
+    expect(all('SELECT piece_id, ordinal, text FROM run_piece_checks ORDER BY piece_id DESC, ordinal')).toEqual([
+      ['stream-rows', 1, 'Memory stays flat'], ['stream-rows', 2, 'Empty files work'], ['page-results', 1, 'A page has at most 100 rows'],
+    ]);
+    expect(all('SELECT * FROM run_piece_dependencies')).toEqual([['run-1', 'page-results', 1, 'stream-rows']]);
+    expect(all('SELECT * FROM run_piece_closed_pulls')).toEqual([['run-1', 'stream-rows', 1, 5, 'https://github.com/example/widgets/pull/5']]);
+    expect(all('SELECT * FROM run_local_turn_statuses ORDER BY ordinal')).toEqual([
+      ['session-c', 1, 'queued', 1790000000000, null], ['session-c', 2, 'completed', 1790000000000, 'Plan written.'],
+    ]);
+    expect(all('SELECT * FROM run_local_turn_assets ORDER BY kind DESC')).toEqual([
+      ['session-c', 'skill', 1, 'factory-planner'], ['session-c', 'script', 1, 'validate-plan.mjs'],
+    ]);
+  });
+
+  it.each([
+    ['run_piece_checks', 'run_pieces', 'acceptance_checks', '[5]'],
+    ['run_piece_checks', 'run_pieces', 'acceptance_checks', '"text"'],
+    ['run_piece_checks', 'run_pieces', 'acceptance_checks', '{}'],
+    ['run_piece_dependencies', 'run_pieces', 'depends_on', '[null]'],
+    ['run_piece_closed_pulls', 'run_pieces', 'closed_prs', '[{"number":"5","url":"u"}]'],
+    ['run_piece_closed_pulls', 'run_pieces', 'closed_prs', '[7]'],
+    ['run_local_turn_statuses', 'run_local_turns', 'status_history_json', '[{"status":"queued"}]'],
+    ['run_local_turn_statuses', 'run_local_turns', 'status_history_json', '[{"status":"queued","at":1,"note":5}]'],
+    ['run_local_turn_assets', 'run_local_turns', 'agent_skills_json', '[["a"]]'],
+    ['run_local_turn_assets', 'run_local_turns', 'agent_scripts_json', '{}'],
+  ])('stops at a list of the wrong shape and names %s (%s.%s = %s)', (table, source, column, value) => {
+    const db = openV56TestDb();
+    db.prepare(`UPDATE ${source} SET ${column} = ?`).run(value);
+    const before = db.serialize();
+    expect(captured(() => migrate(db))).toMatchObject({ constructor: UpgradeBlockedError, version: 58, table });
+    expect(db.serialize().equals(before)).toBe(true);
   });
 });
 

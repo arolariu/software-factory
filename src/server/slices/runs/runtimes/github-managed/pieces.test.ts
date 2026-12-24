@@ -2172,8 +2172,8 @@ it('rebinds a deferred unattempted review reservation to the live head while pre
   expect(skipped.posted('mention:implement:b:1')[0]).toContain('skipped');
 
   const mismatch = fixture();
-  databases.at(-1)!.prepare('INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at) VALUES (?,?,?,?,?,?,?,?,?)')
-    .run(mismatch.run.id, 'extra', 3, 'Extra', 'Outside plan', '[]', '[]', 'pending', mismatch.clock.now);
+  databases.at(-1)!.prepare('INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,state,updated_at) VALUES (?,?,?,?,?,?,?)')
+    .run(mismatch.run.id, 'extra', 3, 'Extra', 'Outside plan', 'pending', mismatch.clock.now);
   mismatch.store.updatePiece(mismatch.run.id, 'a', { state: 'ready' });
   mismatch.store.updatePiece(mismatch.run.id, 'b', { state: 'ready' });
   await mismatch.tick();

@@ -170,8 +170,6 @@ function upgradeRun(store: RunStore, runId: string, now: () => number) {
     verdicts += 1;
   }
   const resumed = resumeIncompatibleRun(store, runId, now);
-  // Resuming already raised the version. One increase makes the startup backfill publish the upgraded snapshot.
-  if (!resumed && plans + verdicts > 0) store.bumpSnapshotVersion(runId);
   return { plans, verdicts, resumed: Number(resumed), planKept };
 }
 

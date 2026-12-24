@@ -269,6 +269,9 @@ export interface PieceRecord {
   updatedAt: number;
 }
 
+/** What a new run and the issue list need to know about the pieces of unfinished runs. */
+export type ActivePiece = Pick<PieceRecord, 'runId' | 'pieceId' | 'issueNumber'>;
+
 export interface SessionRecord {
   id: string;
   runId: string;

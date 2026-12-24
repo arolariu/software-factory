@@ -7,7 +7,9 @@ import {
   levelToNumber, numberToLevel,
   type Plan, type Verdict, type WorkMode,
 } from '../types.js';
+import { EFFECT_KINDS, RUN_STATES } from '../constants.js';
 import { captureCost, costObservationMarker } from '../costs.js';
+import { isTerminal } from '../states.js';
 import { migrate } from '../../../core/persistence/migrations.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './run-effects.js';
@@ -41,8 +43,8 @@ const implementer = (runId: string, pieceId: string, sessionId: string): NewSess
   sessionId, headSha: null, pendingTurnId: 'turn-1',
 });
 
-function fixture(filename = ':memory:') {
-  const db = filename === ':memory:' ? openMigratedTestDb() : openMigratedFileTestDb(filename);
+function fixture(filename = ':memory:', verbose?: (sql: unknown) => void) {
+  const db = filename === ':memory:' ? openMigratedTestDb({ verbose }) : openMigratedFileTestDb(filename);
   databases.push(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
@@ -665,8 +667,9 @@ it("finds a repository's nonterminal runs and their pieces, whoever started them
   store.createPieces(elsewhere, plan);
 
   expect(store.activeRunsIn('repo').map(({ id }) => id)).toEqual([mine, theirs]);
-  expect(store.activePiecesIn('repo').map(({ runId, pieceId, issueNumber }) => [runId, pieceId, issueNumber])).toEqual([
-    [mine, 'p1', 57], [mine, 'p2', null], [theirs, 'p1', null],
+  expect(store.activePiecesIn('repo')).toEqual([
+    { runId: mine, pieceId: 'p1', issueNumber: 57 }, { runId: mine, pieceId: 'p2', issueNumber: null },
+    { runId: theirs, pieceId: 'p1', issueNumber: null },
   ]);
   expect(store.activeRunsIn('missing')).toEqual([]);
   expect(store.activePiecesIn('missing')).toEqual([]);
@@ -1117,6 +1120,47 @@ it('persists local turns, returns active turns in FIFO order, and cascades delet
   expect(store.localTurn(s3.id)?.sessionRowId).toBe(t3.sessionRowId);
 });
 
+it('rewrites the lists of a local turn only when they change, and keeps the last 32 status changes', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun(83));
+  const { id } = store.addSession({ ...implementer(runId, 'p1', 'local-l1'), pieceId: null, role: 'planner' });
+  store.addLocalTurn({ sessionRowId: id, runId, passKind: 'planner_initial', baseSha: 'c'.repeat(40), agentSkills: ['b', 'a'], agentScripts: ['x.mjs'] });
+  const history = Array.from({ length: 40 }, (_, at) => ({ status: 'running', at, ...(at % 2 === 0 && { note: `note ${at}` }) }));
+  store.updateLocalTurn(id, { statusHistory: history });
+  const turn = store.localTurn(id)!;
+  expect(turn).toMatchObject({ statusHistory: history.slice(-32), agentSkills: ['b', 'a'], agentScripts: ['x.mjs'] });
+
+  const written = db.prepare('SELECT total_changes()').pluck();
+  const before = written.get() as number;
+  store.updateLocalTurn(id, { heartbeatAt: 5 });
+  expect(written.get()).toBe(before + 1);
+  expect(store.localTurn(id)).toEqual({ ...turn, heartbeatAt: 5 });
+});
+
+it('reads the lists of a turn or piece only when they are asked for', () => {
+  const statements: string[] = [];
+  const { store } = fixture(':memory:', (sql) => { statements.push(String(sql)); });
+  const runId = store.createRun(newRun(84));
+  store.createPieces(runId, plan);
+  const [first, second] = ['local-r1', 'local-r2'].map((sessionId, index) => {
+    const { id } = store.addSession({ ...implementer(runId, 'p1', sessionId), ...(index === 0 && { pieceId: null, role: 'planner' }) });
+    store.addLocalTurn({ sessionRowId: id, runId, passKind: 'implement_piece', baseSha: 'c'.repeat(40), agentSkills: ['a'] });
+    return id;
+  });
+  const listReads = (work: () => void) => {
+    statements.length = 0;
+    work();
+    return statements.filter((sql) => /^\s*SELECT.* FROM run_(local_turn_|piece_)/s.test(sql));
+  };
+  expect(listReads(() => { store.updateLocalTurn(first!, { heartbeatAt: 5 }); })).toEqual([]);
+  expect(listReads(() => { store.updatePiece(runId, 'p1', { attempts: 1 }); })).toEqual([]);
+  const single = listReads(() => { store.localTurn(first!); });
+  expect(single).toHaveLength(2);
+  const mentions = (sql: string, id: string) => sql.includes(id.slice(0, 20)); // The log shortens long values.
+  expect(single.every((sql) => mentions(sql, first!) && !mentions(sql, second!) && !mentions(sql, runId))).toBe(true);
+  expect(listReads(() => { store.localTurnsForRun(runId); })).toHaveLength(2);
+});
+
 it('persists local turn telemetry in order and cascades on run delete', () => {
   const { db, store, clock } = fixture();
   const runId = store.createRun(newRun(81));
@@ -1354,9 +1398,8 @@ it('records optional owner device metadata on createRun, bumps snapshotVersion, 
     ownershipEpoch: 1, snapshotVersion: 1, remoteBlobSha: null,
   });
 
-  expect(store.bumpSnapshotVersion(ownedA)).toBe(2);
-  expect(store.bumpSnapshotVersion(ownedA)).toBe(3);
-  expect(store.bumpSnapshotVersion('missing-run')).toBe(0);
+  store.addActivity(ownedA, 'note', 'First');
+  store.addActivity(ownedA, 'note', 'Second');
   expect(store.run(ownedA)?.snapshotVersion).toBe(3);
 
   expect(store.listRunsPendingBackfill()).toEqual([
@@ -1370,9 +1413,10 @@ it('records optional owner device metadata on createRun, bumps snapshotVersion, 
     { id: ownedB, requesterId: 'alice', connectionId: 'conn', snapshotVersion: 1 },
   ]);
 
-  // Mirrored runs are excluded from backfill and bumpSnapshotVersion
+  // Mirrored runs are never published
   expect(store.hydrateMirroredRun(makeHydratedBundle('mirrored-backfill', { workItemKey: '44' }))).toBe('inserted');
-  expect(store.bumpSnapshotVersion('mirrored-backfill')).toBe(0);
+  store.addActivity('mirrored-backfill', 'note', 'Local');
+  expect(store.run('mirrored-backfill')?.snapshotVersion).toBe(2);
   expect(store.listRunsPendingBackfill().map((r) => r.id)).toEqual([ownedB]);
 
   // takeover request kind round-trips via receipt & operation
@@ -1729,6 +1773,54 @@ it('hydrateMirroredRun and stepDownToMirrored reject a change to the repository,
   expect(store.run(existingId)).toEqual(before);
 });
 
+it('reads back lists in order, with a missing piece and a repeated pull request', () => {
+  const { store } = fixture();
+  const pulls = [5, 9, 5].map((number) => ({ number, url: `https://github.com/org/repo/pull/${number}` }));
+  const first = makeHydratedBundle('run-lists', { snapshotVersion: 2 });
+  Object.assign(first.pieces[0]!, { acceptanceChecks: ['b', 'a', 'b'], dependsOn: ['gone', 'also-gone'], closedPrs: pulls });
+  store.hydrateMirroredRun(first);
+  expect(store.pieces('run-lists')).toMatchObject([{ acceptanceChecks: ['b', 'a', 'b'], dependsOn: ['gone', 'also-gone'] }]);
+  expect(store.closedPrs('run-lists')).toEqual(new Map([['p1', pulls]]));
+
+  const newer = makeHydratedBundle('run-lists', { snapshotVersion: 3 });
+  Object.assign(newer.pieces[0]!, { acceptanceChecks: [], dependsOn: ['gone'], closedPrs: pulls.slice(0, 1) });
+  store.hydrateMirroredRun(newer);
+  expect(store.pieces('run-lists')).toMatchObject([{ acceptanceChecks: [], dependsOn: ['gone'] }]);
+  expect(store.closedPrs('run-lists')).toEqual(new Map([['p1', pulls.slice(0, 1)]]));
+});
+
+it('starts clean after a takeover', () => {
+  const { db, store } = fixture();
+  const bundle = makeHydratedBundle('takeover-clean', { workItemKey: '65', workMode: 'factory_managed', state: 'working', snapshotVersion: 2 });
+  bundle.conflictAttempts[0]!.guidance = 'Keep both changes.';
+  store.hydrateMirroredRun(bundle);
+  db.exec("UPDATE run_effects SET state='in_flight' WHERE state='uncertain'");
+  store.claimTakeover('takeover-clean', {
+    ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 3,
+    copilotAccountId: 'copilot-local', connectionGeneration: 2, remoteBlobSha: remoteSha('1'),
+    intent: 'resume', factoryManagedTransfer: true, clearGuidance: true,
+  });
+  expect(store.sessions('takeover-clean').some(({ active }) => active)).toBe(false);
+  expect(store.conflictAttempts('takeover-clean')).toMatchObject([{ guidance: null }]);
+  expect(store.run('takeover-clean')).toMatchObject({ syncMode: 'owned', snapshotVersion: 3, syncedSnapshotVersion: 3 });
+});
+
+it('knows which runs have finished', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun(90));
+  const set = db.prepare('UPDATE runs SET state=? WHERE id=? RETURNING terminal').pluck();
+  for (const state of RUN_STATES) expect(set.get(state, runId), state).toBe(Number(isTerminal(state)));
+});
+
+it('refuses write kinds that no longer exist', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun(90));
+  const insert = db.prepare(`INSERT INTO run_effects (id,run_id,kind,subject,state,connection_generation,reserved_at,updated_at)
+    VALUES (@kind,@runId,@kind,'new','reserved',1,1,1)`);
+  for (const kind of EFFECT_KINDS) expect(insert.run({ kind, runId }).changes).toBe(1);
+  expect(() => insert.run({ kind: 'create_session', runId })).toThrow('CHECK constraint failed');
+});
+
 it('durably tracks dirty snapshot_version across owned mutations while ignoring poll-only schedule/advanceGeneration/observedAt updates', () => {
   const { store, clock } = fixture();
   const sha = remoteSha('a');
@@ -1753,17 +1845,19 @@ it('durably tracks dirty snapshot_version across owned mutations while ignoring 
 
   // 4. Meaningful mutations atomically bump snapshot_version so crash-before-outbox is recovered on restart
   store.transition(runId, ['planning'], 'awaiting_approval');
-  expect(store.run(runId)).toMatchObject({ snapshotVersion: 2, syncedSnapshotVersion: 1 });
+  const dirty = store.run(runId)!;
+  expect(dirty.syncedSnapshotVersion).toBe(1);
+  expect(dirty.snapshotVersion).toBeGreaterThan(1);
   expect(store.listRunsPendingBackfill()).toEqual([
-    expect.objectContaining({ id: runId, snapshotVersion: 2 }),
+    expect.objectContaining({ id: runId, snapshotVersion: dirty.snapshotVersion }),
   ]);
 
   // 5. Out-of-order / stale syncedVersion never regresses synced_snapshot_version and keeps dirty run pending
   store.markSnapshotSynced(runId, sha, 1);
-  expect(store.run(runId)).toMatchObject({ snapshotVersion: 2, syncedSnapshotVersion: 1 });
+  expect(store.run(runId)).toEqual(dirty);
   expect(store.listRunsPendingBackfill().map((r) => r.id)).toEqual([runId]);
 
-  // 6. Syncing to v2 clears pending; observedAt-only session update is a no-op, while state/usage change bumps
+  // 6. Syncing the current version clears pending; observedAt-only session update is a no-op, while state/usage change bumps
   store.createPieces(runId, plan);
   const sess = store.addSession(implementer(runId, 'p1', 'sess-dirty-1'));
   const syncedV = store.run(runId)!.snapshotVersion;

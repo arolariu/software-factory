@@ -34,7 +34,7 @@ interface RunCommandsDeps {
   localTakeover?: (owner: Requester, run: RunRecord) => RunTakeoverPort | undefined;
   onRunChanged?: (
     runId: string,
-    change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
+    change: { urgent: boolean; initial?: boolean; stateChanged?: boolean },
   ) => void;
   newId?: () => string;
   now?: () => number;
