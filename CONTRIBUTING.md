@@ -53,8 +53,9 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
 - Keep only source files in `src/`. The container image takes the whole folder, and
   [a test](src/server/core/source-files.test.ts) fails for anything else. Update the
   [container allowlist](.containerignore) when a build input outside `src/` changes.
-- Use the owning slice for writes. Never edit a merged migration. Follow
-  [the migration procedure](docs/architecture/data-model.md#migrations).
+- Use the owning slice for writes. For a schema change, edit the
+  slice's schema file **and** add a migration, as the [database guide](docs/architecture/database.md#change-the-schema)
+  explains. Never edit a merged migration. Prepare statements once, when the store is created.
   Before moving data across a boundary, use the [trust checklist](docs/architecture/threat-model.md#review-checklist-for-pull-requests-that-touch-a-boundary).
 - For UI work, read the [product brief](PRODUCT.md) and [design system](DESIGN.md).
   Keep missing data distinct from zero, and reading distinct from acting.
@@ -165,7 +166,7 @@ changes.
    exclusions.
 2. Use Bash for scripts and locked Cargo commands for Rust workspaces. Keep
    dependency pins exact. Follow the
-   [migration procedure](docs/architecture/data-model.md#migrations) for schema changes.
+   [database guide](docs/architecture/database.md#change-the-schema) for schema changes.
 3. Update the affected guides and links. For behavior or structure changes,
    update the architecture overview, ADR register and relevant
    [Mermaid views](docs/architecture/diagrams/README.md). Preserve accepted

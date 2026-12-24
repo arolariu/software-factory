@@ -30,7 +30,7 @@ wire values, limits and schema definitions.
 | Processes and code ownership | [Architecture](architecture/README.md) · [Slice map](architecture/README.md#building-blocks) · [Mermaid diagrams](architecture/diagrams/README.md) |
 | Issue runs | [Runtime contract](superpowers/specs/2026-11-29-runtime-contract-design.md) · [Run engine, documents and recovery](superpowers/specs/2026-11-29-run-engine-design.md) · [Live activity](architecture/diagrams/s3-poll-event-log-live-update.md) |
 | Execution | [GitHub-managed](architecture/diagrams/s5-github-managed-run.md) · [Factory-managed](architecture/diagrams/s6-factory-managed-run.md) |
-| Persistence and trust | [Data model and migrations](architecture/data-model.md) · [Artifact branch](architecture/data-model.md#artifact-branch) · [Current trust boundaries](architecture/diagrams/t1-trust-boundaries-and-data-flows.md) |
+| Persistence and trust | [Database guide](architecture/database.md) · [Data model](architecture/data-model.md) · [Artifact branch](architecture/data-model.md#artifact-branch) · [Current trust boundaries](architecture/diagrams/t1-trust-boundaries-and-data-flows.md) |
 | Portal UI | [Product brief](../PRODUCT.md) · [Design system](../DESIGN.md) · [Portal surfaces](../.impeccable/surfaces/portal.md) |
 | Development | [Local checks](../CONTRIBUTING.md#work-locally) · [Agent instructions](../AGENTS.md) · [Integration proofs and their side effects](live-proofs.md) |
 

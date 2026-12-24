@@ -128,7 +128,8 @@ permissions, limits and model selection.
 |---|---|
 | **Vertical slice** | One business capability organized end-to-end across shared contracts, server store/domain/routes and portal UI, rather than split across horizontal technical layers ([ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)). |
 | **Owner module** | The slice store responsible for writing a table. Other slices use its narrow module operations. |
-| **Migration** | A forward-only SQL step registered by contiguous version in [migrations.ts](src/server/core/persistence/migrations.ts). |
+| **Schema file** | The definition of one slice's tables, indexes, triggers and views. New databases are created from these files ([database guide](docs/architecture/database.md)). |
+| **Migration** | A forward-only SQL step that upgrades an existing database, registered by contiguous version in [migrations.ts](src/server/core/persistence/migrations.ts). |
 | **Backup pair** | Consistent copies of the application and credential databases. Escrow the vault key separately. |
 | **Pin** | An exact dependency version, revision or digest. |
 | **Telemetry sink** | The shared destination for sanitized OpenTelemetry records from the browser and server. |

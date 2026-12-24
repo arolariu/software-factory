@@ -23,8 +23,7 @@ It checks for zero coding runs and no private guidance in browser storage,
 telemetry or the published issue. It does **not** verify live Copilot
 entitlement, model concurrency or real GitHub writes.
 
-The migration suite restores a v52 backup with historical votes, five
-suggestions and creation receipts. The service suite checks that explicit
+The service suite checks that explicit
 review of five saved suggestions costs six normal turns, whereas five
 saved idea verdicts with unchanged context need only the writer.
 

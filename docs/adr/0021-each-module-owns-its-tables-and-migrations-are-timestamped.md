@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0004"]
-amended_by: ["0032"]
+amended_by: ["0032", "0038"]
 ---
 
 # Each module owns its tables and new migrations use timestamped names
@@ -83,6 +83,9 @@ the current registry. See [E1](../architecture/diagrams/e1-data-model.md) and th
 
 ## Amendments
 
+- 2026-12-24, accepted with [ADR 0038](0038-one-schema-and-upgrades-from-v56.md): migrations 1 to 56 are replaced by
+  schema files. This is the one exception to rule 3. The ledger of rules 5 to 8 is dropped, because a test
+  compares the schemas instead.
 - 2026-12-16: Proposed [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
   places each module's table operations inside `src/server/slices/<slice>/store/` while
   retaining the central migration runner in `src/server/core/persistence/migrations.ts`.

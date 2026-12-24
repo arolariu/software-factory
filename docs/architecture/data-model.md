@@ -6,32 +6,11 @@ One process holds the instance lock for one private, local data directory.
 Both use SQLite in WAL mode. The databases are **not** interchangeable with the
 repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core relationships.
 
-## Application tables
+The [database guide](database.md) lists every table, its owner and how long rows are
+kept, and explains how to change the schema. This page explains how the data behaves.
+Use the owning module's operations rather than writing another module's tables directly.
 
-The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v56`**) and registered SQL are the source of truth for columns, constraints and
-indexes. Use the owning module's operations rather than writing another module's tables
-directly.
-
-| Responsibility | Tables in `factory.sqlite` |
-|---|---|
-| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults` |
-| Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
-| [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
-| [Linked authorization](../../src/server/slices/identity/linked-authorization.ts) | `identity_linked_flows` |
-| [Pending vault cleanup](../../src/server/slices/identity/credentials.ts) | `identity_retired_credentials` |
-| [Hosted connector profiles and authorization](../../src/server/slices/repo-connectors/profiles-store.ts) | `connector_profiles`, `repo_connector_bindings` |
-| [Classic Git](../../src/server/slices/repo-connectors/local-git/) | `local_git_selections`, `local_git_bindings`, `local_git_operations` |
-| [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
-| [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
-| [Private brainstorms](../../src/server/slices/issues/brainstorming/store.ts) | `issue_brainstorms`, `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_requests`, `issue_brainstorm_publications` |
-| [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_ownership_holds`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
-| [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs`, `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
-| Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events`, `run_cost_checkpoints` |
-| Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_history` |
-| [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
-| [Agent](../../src/server/slices/agents/), [skill](../../src/server/slices/skills/) and [plugin](../../src/server/slices/plugins/) stores | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
-| [MCP definitions](../../src/server/slices/mcp-servers/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings` |
+## Identity and connections
 
 The vault contains `credential_entries`, `vault_marker` and, after the first
 credential retirement, `credential_deletion_receipts`. It has its own lifecycle
@@ -40,7 +19,6 @@ AES-256-GCM binds each encrypted value to its reference and purpose. The marker 
 the key. Vault writes commit separately: on application failure delete the new reference;
 retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
 
-Migrations v47-v48 append non-secret hosted connector metadata after Classic Git v46.
 `connector_profiles` keeps immutable versions under one profile ID; an update names
 both that ID and its expected generation. `repo_connector_bindings` retains the exact
 profile generation, grant, principal and native repository for each connection generation,
@@ -48,7 +26,7 @@ plus optional Azure Boards scope/defaults. Replacement does not overwrite that h
 Foreign keys do not cascade away historical authority. SQL alone creates no inferred
 authorization: identity can backfill only proven public-device GitHub.com grants.
 
-Migration v49 adds identity-owned linked authorization intents. Each pins the original
+`identity_linked_flows` holds linked authorization intents. Each pins the original
 owner/session, profile generation, App registration and purpose. Confirmation and grant
 persistence share one application transaction. Device codes and checkpointed tokens
 are vault values, never application columns. Superseded and terminal vault references
@@ -56,7 +34,7 @@ remain tracked until deletion succeeds; reconstruction retries cleanup. Poll res
 expiry and terminal receipt retention are bounded. The table deliberately has no
 cascading session foreign key that could orphan its vault references on logout.
 
-Classic Git v46 keeps the host path and filesystem identity in the installation.
+Classic Git keeps the host path and filesystem identity in the installation.
 There is no repository token. A prepared operation records the intended Git
 commit and old refs so a restart can confirm a completed write. For an issue
 with images, the attachment batch is reserved, released or confirmed in the
@@ -244,14 +222,19 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 
 ## Migrations
 
-The files in [`schema/`](../../src/server/core/persistence/schema/), one per slice, define
-every table, index and trigger. A new database is created from them and never runs a
-migration. An existing one runs the steps after its version, and a
-[test](../../src/server/core/persistence/migrations.test.ts) checks that both ways lead to
-the same schema.
-
-The oldest version that can upgrade is **v56**. An older database is refused with
+New databases are created from the [schema files](database.md#how-it-fits-together). Existing ones,
+from **v56**, are upgraded by migrations. An older database is refused with
 [`UPGRADE_TOO_OLD`](../operations.md#upgrade-or-roll-back) before anything changes.
+
+[Startup](../../src/server/main.ts) backs up an older database before workers start. Each
+migration runs in its own immediate transaction, including `foreign_key_check`.
+`user_version` tracks progress. A newer database is refused, and readiness requires every
+table, index, trigger and view of the schema.
+
+To [change the schema](database.md#change-the-schema), edit the slice's schema file and add a
+migration. Never decrement `user_version` or run an older build against upgraded data.
+To [roll back](../operations.md#upgrade-or-roll-back), restore a compatible backup and its
+matching key.
 
 ### Retired credentials
 
@@ -277,22 +260,3 @@ queue remains intact. Only after the vault commit does Identity acknowledge
 the references in the application database. If startup stops between commits,
 the receipts let the next start finish without guessing whether a replacement
 vault was empty or the deletion already succeeded.
-
-### Change the schema
-
-1. Change the slice's file in [`schema/`](../../src/server/core/persistence/schema/). A new
-   column goes after the last one and before the table's own constraints, where
-   `ALTER TABLE` also puts it.
-2. Add a migration that brings an existing database to the same result. Name it
-   `YYYYMMDDHHMMSS-<module>-<slug>.sql` and append the next version to
-   [migrations.ts](../../src/server/core/persistence/migrations.ts). **Registration
-   order wins**, not the filename. Never edit a merged migration.
-3. [Startup](../../src/server/main.ts) backs up an older nonempty schema before workers
-   start. Each migration runs in its own immediate transaction, including
-   `foreign_key_check`. SQLite `user_version` tracks progress. A newer
-   database is refused; readiness requires the registered schema objects.
-
-To roll back, stop the server and restore a compatible backup and its matching key.
-Never decrement `user_version` or run an older build against upgraded data.
-[ADR 0021](../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)
-proposes a filename/checksum ledger. There is no `schema_migrations` table today.

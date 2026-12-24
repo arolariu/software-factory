@@ -1,7 +1,7 @@
 # SQLite data layer
 
 **Date:** 2026-12-24
-**Status:** Approved by the owner on 2026-12-24. Nothing here is built yet.
+**Status:** Approved by the owner on 2026-12-24. PR 1 is built; see the [database guide](../../architecture/database.md).
 
 One readable schema replaces 56 piled-up migrations. SQLite enforces the rules it can enforce.
 Lists stored as JSON become tables. A tested guide explains all of it.
@@ -128,10 +128,10 @@ current `rowid`, and their text key (`session_row_id` for local turns, `id` for 
 | Feature | Where it is used |
 |---|---|
 | **Constraints** | Every table, as above |
-| **Partial and covering indexes** | One for each real query. Two redundant ones go: `run_conflict_attempts_by_run` repeats its primary key, and `run_activity_events_by_run_level` already serves pruning, so `run_activity_events_prune` is not needed. |
+| **Partial and covering indexes** | One for each real query. Eight that no statement needs go, and two that deletes need are added. |
 | **Generated columns** | `runs.terminal`: whether a run has finished, defined once instead of in every query and index. Read from the JSON: `schema_version` on plans and verdicts, whether a verdict has criteria checks, and `tool_name` on activity events. |
 | **Triggers** | Three rules, below |
-| **Views** | `current_connections`: connections that are neither retired nor being removed. The rule is repeated in about ten queries. A view needs at least two callers. |
+| **Views** | `current_connections`: connections that are neither retired nor being removed. The rule was repeated in six queries. A view needs at least two callers. |
 | **Upserts and `RETURNING`** | Already used. They stay the normal way to claim and update rows. |
 | **Built-in JSON functions** | Generated columns, and passing a list of IDs to a query |
 
