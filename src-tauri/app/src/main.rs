@@ -19,6 +19,7 @@ mod notify;
 mod notify_windows;
 mod page;
 mod proxy;
+mod quit;
 mod reach;
 mod server;
 mod settings;
@@ -50,6 +51,7 @@ use adapter::DesktopAdapter;
 use issue::{StartupFailure, StartupIssue};
 use notify::{Notice, Notifier};
 use page::PageEvents;
+use quit::Quitting;
 use server::{RestartPolicy, ServerEvent, ServerKeeper};
 use settings::SettingsStore;
 use start_screen::StartScreen;
@@ -91,7 +93,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
     let builder = tauri::Builder::default()
         // Keep this first: a second copy has to end before it touches anything.
         .plugin(tauri_plugin_single_instance::init(|app, _, _| {
-            window::show(app, None);
+            quit::launched_again(app);
         }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(
@@ -109,6 +111,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         .manage(Arc::new(PageEvents::default()))
         .manage(Arc::new(StartScreen::default()))
         .manage(Arc::new(StatusBoard::default()))
+        .manage(Arc::new(Quitting::default()))
         .invoke_handler(start_screen::only_here(tauri::generate_handler![
             start_screen::retry,
             start_screen::show_logs,
@@ -123,7 +126,10 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
     let app = builder
         .build(context())
         .map_err(|_| StartupFailure::Builder)?;
-    match app.run_return(follow_app) {
+    let (env, quitting) = (app.env(), Arc::clone(&app.state::<Arc<Quitting>>()));
+    let exit_code = app.run_return(follow_app);
+    quitting.finish(&env);
+    match exit_code {
         0 => Ok(()),
         exit_code => Err(StartupFailure::Run(exit_code)),
     }
@@ -452,7 +458,7 @@ fn ask_what_next<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
                     logging::show_logs(&handle);
                     ask_what_next(&handle, issue);
                 }
-                Choice::Quit => handle.exit(0),
+                Choice::Quit => quit::request_quit(&handle),
             }
         });
     });

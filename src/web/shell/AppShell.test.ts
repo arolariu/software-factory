@@ -2563,7 +2563,10 @@ it('opens what the app asks for in this window, and asks first if that would los
   const desktop = fakeDesktop('windows', openInApp('/settings'));
   editableSession('/overview');
   const device = await factoryDevice();
+  const unsaved = () => (JSON.parse(desktop.drafts!()) as { data: unknown }).data;
+  expect(unsaved()).toEqual({ unsaved: false });
   await device.fill('Unsaved host');
+  expect(unsaved()).toEqual({ unsaved: true });
   desktop.receive(openInApp('/insights?repo=ra'));
   await page.getByRole('button', { name: 'Keep editing' }).click();
   expect(where()).toBe('/settings');

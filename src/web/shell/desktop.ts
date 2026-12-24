@@ -20,12 +20,18 @@ export interface Desktop {
   readonly platform: DesktopPlatform | null;
   /** Passes on the app's events. The first to listen also gets those that came before. Call the result to stop. */
   listen(handlers: Partial<DesktopHandlers>): () => void;
+  /** Lets the app ask whether something is unsaved, before it quits. Call the result to stop. */
+  answerDrafts(unsaved: () => boolean): () => void;
 }
 
 declare global {
   interface Window {
     /** The app's start-up script sets this up. See `receiver_script` in `src-tauri/app/src/page.rs`. */
-    __factoryDesktop?: { readonly events: unknown[] };
+    __factoryDesktop?: {
+      readonly events: unknown[];
+      /** The app calls this before it quits, and gets a message as text. */
+      drafts: (() => string) | null;
+    };
   }
 }
 
@@ -75,7 +81,7 @@ function handle(event: DesktopPageEvent, handlers: Partial<DesktopHandlers>): vo
 /** Finds the desktop app around the page. In a browser there is none, and nothing ever happens. */
 export function createDesktop(target: Window = window): Desktop {
   const app = target.__factoryDesktop;
-  if (!app) return { platform: null, listen: () => () => {} };
+  if (!app) return { platform: null, listen: () => () => {}, answerDrafts: () => () => {} };
   const { events } = app;
   // The start-up script puts `host` first. It stays there, so whoever asks next finds the platform too.
   const host = readDesktopEvent(events[0]);
@@ -106,6 +112,10 @@ export function createDesktop(target: Window = window): Desktop {
       listeners.add(handlers);
       deliver();
       return () => { listeners.delete(handlers); };
+    },
+    answerDrafts(unsaved) {
+      app.drafts = () => JSON.stringify({ v: version, type: 'drafts', data: { unsaved: unsaved() } });
+      return () => { app.drafts = null; };
     },
   };
 }

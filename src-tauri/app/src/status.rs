@@ -135,6 +135,15 @@ impl StatusBoard {
         self.board().status = Some(status);
     }
 
+    /// How much work runs on this computer. It ends with the server, so there's none without one.
+    pub fn local_sessions(&self) -> u32 {
+        let board = self.board();
+        board
+            .status
+            .as_ref()
+            .map_or(0, |status| status.local_sessions)
+    }
+
     pub fn view(&self) -> TrayView {
         let board = self.board();
         tray_view(board.phase, board.status.as_ref())
@@ -297,7 +306,13 @@ pub mod tests {
         board.set_phase(Phase::Running);
         board.set_status(nine_waiting());
         assert_eq!(board.view().waiting, 9);
+        board.set_status(Status {
+            local_sessions: 2,
+            ..signed_out()
+        });
+        assert_eq!(board.local_sessions(), 2);
         board.set_phase(Phase::Restarting);
+        assert_eq!(board.local_sessions(), 0);
         board.set_phase(Phase::Running);
         assert_eq!(board.view().heading, "Starting");
     }

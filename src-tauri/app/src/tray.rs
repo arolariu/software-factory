@@ -11,7 +11,7 @@ use tauri::{
 };
 
 use crate::{
-    badge,
+    badge, quit,
     status::{StatusBoard, TrayItem, TrayView},
     window::{self, MAIN},
 };
@@ -29,7 +29,7 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) {
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match chosen(event.id().as_ref()) {
             Some(Choice::Show(href)) => window::show(app, href),
-            Some(Choice::Quit) => app.exit(0),
+            Some(Choice::Quit) => quit::request_quit(app),
             None => {}
         });
     #[cfg(not(target_os = "macos"))]

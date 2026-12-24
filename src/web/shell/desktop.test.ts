@@ -21,6 +21,7 @@ it('is absent in a browser', () => {
   window.dispatchEvent(new Event('factory-desktop'));
   stop();
   expect(open).not.toHaveBeenCalled();
+  desktop.answerDrafts(() => true)();
 });
 
 it('knows the platform and replays what arrived before it was listening', () => {
@@ -78,6 +79,19 @@ it('skips a message it cannot read, says so once for its type, and carries on wi
   // The log names the type and nothing from inside the message.
   expect(vi.mocked(logUiEvent).mock.calls).toEqual(['open', 'theme', 'none'].map((type) =>
     ['warn', 'UI_DESKTOP_EVENT_SKIPPED', { 'operation.name': type }]));
+});
+
+it('answers the app about unsaved work until it is told to stop', () => {
+  const app = fakeDesktop('windows');
+  let unsaved = true;
+  const stop = createDesktop().answerDrafts(() => unsaved);
+  const answer = () => (window.__factoryDesktop!.drafts as () => string)();
+  expect(JSON.parse(answer())).toEqual(message('drafts', { unsaved: true }));
+  unsaved = false;
+  expect(JSON.parse(answer())).toEqual(message('drafts', { unsaved: false }));
+  expect(samples.answer.current).toContainEqual(JSON.parse(answer()));
+  stop();
+  expect(app.drafts).toBeNull();
 });
 
 it('reads every message of today unchanged', () => {

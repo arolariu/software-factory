@@ -620,8 +620,10 @@
       if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal, true);
     }, SUMMARY_POLL_MS);
     const stopListening = desktop.listen({ open: (href) => { void navigation.go(href); } });
+    const stopAnswering = desktop.answerDrafts(() => drafts.areas().length > 0 || navigation.pendingReasons().length > 0);
     return () => {
       stopListening();
+      stopAnswering();
       clearInterval(summaryTimer);
       pulse.dispose();
       wide.removeEventListener('change', syncWide);

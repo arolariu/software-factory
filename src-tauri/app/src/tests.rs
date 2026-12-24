@@ -37,6 +37,7 @@ use crate::{
     page::PageEvents,
     proxy::tests::{FakeNative, fake_server, send, temp_dir},
     question,
+    quit::Quitting,
     server::{RestartPolicy, RunningServer, ServerEvent, ServerKeeper},
     settings::SettingsStore,
     start_screen::{self, StartScreen, start_script},
@@ -59,6 +60,7 @@ pub(crate) fn mock_app(name: &str) -> (App<MockRuntime>, PathBuf) {
     start.set_up();
     app.manage(Arc::new(start));
     app.manage(Arc::new(StatusBoard::default()));
+    app.manage(Arc::new(Quitting::default()));
     (app, data)
 }
 

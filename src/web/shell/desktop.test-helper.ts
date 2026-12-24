@@ -12,7 +12,7 @@ export function fakeDesktop(platform: NonNullable<Desktop['platform']>, ...waiti
       this.events.push(message);
       window.dispatchEvent(new Event('factory-desktop'));
     },
-    drafts: null,
+    drafts: null as (() => string) | null,
   };
   window.__factoryDesktop = app;
   return app;

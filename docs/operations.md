@@ -77,8 +77,9 @@ app remembers the window's size and place.
 
 Closing the window keeps the app and its server running, so runs go on and text you
 haven't saved stays. Open it again from the tray, from the Dock or by starting the app.
-**Quit** in the tray ends the app and its server. On a Linux desktop without tray icons,
-closing minimizes the window instead. If the app can't start and you close its window, it
+**Quit** in the tray ends the app and its server. It asks first if a session is running on
+this computer or if you have unsaved text. On a Linux desktop without tray icons, closing
+minimizes the window instead. If the app can't start and you close its window, it
 quits.
 
 You stay signed in until you sign out, also after you quit the app or restart the

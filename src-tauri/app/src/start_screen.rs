@@ -11,7 +11,7 @@ use factory_desktop_protocol::PortalPath;
 use tauri::{AppHandle, Manager as _, Runtime, WebviewWindow, ipc::Invoke};
 use url::{Position, Url};
 
-use crate::{issue::StartupIssue, logging, window::MAIN};
+use crate::{issue::StartupIssue, logging, quit, window::MAIN};
 
 /// Where Tauri serves the pages that come with the app.
 pub const ADDRESS: &str = if cfg!(windows) {
@@ -42,7 +42,7 @@ pub fn show_logs<R: Runtime>(app: AppHandle<R>) {
 
 #[tauri::command]
 pub fn quit<R: Runtime>(app: AppHandle<R>) {
-    app.exit(0);
+    quit::request_quit(&app);
 }
 
 /// Refuses all commands once the portal is in the window. Tauri can't always tell who's asking: on
