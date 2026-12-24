@@ -237,14 +237,14 @@ function validateBodyUrls(body: string, urls: Set<string>, target: { host: strin
 
   const tokens = marked.lexer(body);
   const imageDescriptions = new WeakSet<object>();
-  marked.walkTokens(tokens, (token) => {
+  void marked.walkTokens(tokens, (token) => {
     if (token.type === 'image' && !imageDescriptions.has(token)) {
-      marked.walkTokens(token.tokens ?? [], (child) => { imageDescriptions.add(child); });
+      void marked.walkTokens(token.tokens ?? [], (child) => { imageDescriptions.add(child); });
     }
   });
 
   const found = new Set<string>();
-  marked.walkTokens(tokens, (token) => {
+  void marked.walkTokens(tokens, (token) => {
     if (token.type === 'image' || token.type === 'link' || token.type === 'def') {
       if (!reservedDestination(token.href)) return;
       if (token.type !== 'image' || imageDescriptions.has(token) || !urls.has(token.href)) invalid();

@@ -3,6 +3,7 @@
 !package.json
 !package-lock.json
 !.npmrc
+!.oxlintrc.json
 !tsconfig*.json
 !vite.config.ts
 !vitest.config.ts

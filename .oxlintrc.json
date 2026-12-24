@@ -1,0 +1,17 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "import", "promise"],
+  "categories": { "correctness": "error" },
+  "options": { "typeAware": true, "reportUnusedDisableDirectives": "error" },
+  "rules": {
+    "typescript/no-floating-promises": "error",
+    "typescript/no-misused-promises": ["error", { "checksVoidReturn": { "properties": false } }],
+    "typescript/await-thenable": "error",
+    "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
+    "typescript/no-explicit-any": "error",
+    "typescript/unbound-method": "off",
+    "no-control-regex": "off",
+    "unicorn/no-useless-spread": "off"
+  },
+  "ignorePatterns": ["**/*.test.ts", "**/*.test-helper.ts", "**/*.test-helper.svelte"]
+}

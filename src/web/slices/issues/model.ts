@@ -87,14 +87,14 @@ export function extractReferencedReceipts(
   const destinations = new Set<string>();
   const descriptions = new WeakSet<object>();
   const tokens = marked.lexer(markdownBody);
-  marked.walkTokens(tokens, (token) => {
+  void marked.walkTokens(tokens, (token) => {
     if (token.type === 'image' && !descriptions.has(token)) {
-      marked.walkTokens(token.tokens ?? [], (child) => {
+      void marked.walkTokens(token.tokens ?? [], (child) => {
         descriptions.add(child);
       });
     }
   });
-  marked.walkTokens(tokens, (token) => {
+  void marked.walkTokens(tokens, (token) => {
     if (
       token.type === 'image' &&
       !descriptions.has(token) &&

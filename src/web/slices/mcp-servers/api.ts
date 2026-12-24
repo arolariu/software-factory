@@ -61,7 +61,7 @@ export function fieldMessage(problem: { field: string; code: string }): string {
     return `${place}: ${placeMessage}`;
   }
   const message = MCP_STATIC_FIELD_MESSAGES[problem.code] ?? problem.code;
-  return /^servers\./.test(problem.field) && !message.startsWith(place) ? `${place}: ${message}` : message;
+  return problem.field.startsWith('servers.') && !message.startsWith(place) ? `${place}: ${message}` : message;
 }
 
 /** Translates a failed remote MCP tool-listing reason code into an actionable owner message. */

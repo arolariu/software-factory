@@ -13,7 +13,8 @@
   "packageManager": "npm@12.2.3",
   "scripts": {
     "build": "node scripts/build-artifacts.mjs --clean-server && node scripts/run-parallel.mjs \"web=vite build\" \"server=tsc -p tsconfig.build.json\" && node scripts/build-artifacts.mjs",
-    "check": "svelte-kit sync && node scripts/run-parallel.mjs \"tsc:server=tsc -p tsconfig.server.json\" \"tsc:test=tsc -p tsconfig.test.json\" \"svelte=node scripts/run-svelte-check.mjs --tsconfig ./tsconfig.json --tsgo --incremental\"",
+    "check": "svelte-kit sync && node scripts/run-parallel.mjs \"tsc:server=tsc -p tsconfig.server.json\" \"tsc:test=tsc -p tsconfig.test.json\" \"svelte=node scripts/run-svelte-check.mjs --tsconfig ./tsconfig.json --tsgo --incremental\" && npm run lint",
+    "lint": "svelte-kit sync && node scripts/run-parallel.mjs \"lint:server=oxlint --tsconfig tsconfig.server.json src/server src/shared\" \"lint:web=oxlint --tsconfig tsconfig.json src/web\"",
     "desktop:dev": "bash scripts/package-desktop-sidecar.sh --dev",
     "desktop:package": "bash scripts/package-desktop-sidecar.sh",
     "desktop:smoke": "bash scripts/test-desktop-sidecar.sh",
@@ -75,6 +76,8 @@
     "@vitest/browser-playwright": "5.1.1",
     "@vitest/coverage-v8": "5.1.1",
     "dompurify": "3.4.18",
+    "oxlint": "1.98.0",
+    "oxlint-tsgolint": "7.0.2009",
     "svelte": "5.58.0",
     "svelte-check": "4.7.9",
     "type-fest": "4.41.0",

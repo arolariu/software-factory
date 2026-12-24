@@ -1,4 +1,5 @@
 import { parseDocument, stringify, visit } from 'yaml';
+import { countHiddenCharacters } from '../../core/hidden-characters.js';
 import { SKILL_NAME_PATTERN } from '../skills/skill-name.js';
 import {
   AGENT_GIT_BRANCH,
@@ -6,7 +7,6 @@ import {
   AGENT_MODEL_REGEX,
   AGENT_PHASES,
   DISALLOWED_C0_CONTROL_REGEX,
-  HIDDEN_CHARACTER_REGEX,
   INHERITED_AGENT_MODELS,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_ITEM_LENGTH,
@@ -67,10 +67,6 @@ const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
 /** Returns `true` when `text` contains lone UTF-16 surrogates or disallowed C0 control bytes. */
 export const textInvalid = (text: string): boolean =>
   !text.isWellFormed() || DISALLOWED_C0_CONTROL_REGEX.test(text);
-
-/** Counts invisible, bidirectional, and Unicode tag characters in `text`. */
-export const countHidden = (text: string): number =>
-  text.match(HIDDEN_CHARACTER_REGEX)?.length ?? 0;
 
 /** Computes the canonical Git mirror path for a built-in or owner-authored `.agent.md` definition. */
 export function agentGitPath(name: string, origin: 'builtin' | 'owner'): string {
@@ -191,7 +187,7 @@ export function parseAgentMd(source: string): ParsedAgent {
     tools,
     frontmatter,
     body: split.body,
-    hiddenCharacters: countHidden(clean),
+    hiddenCharacters: countHiddenCharacters(clean),
   };
 }
 

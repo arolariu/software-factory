@@ -41,7 +41,7 @@ export function localPath(source: string, href: string): string | null {
 export function bundleLinks(file: SkillFile): string[] {
   if (!('text' in file) || !/\.md(?:own|x)?$/i.test(file.path)) return [];
   const paths = new Set<string>();
-  marked.walkTokens(marked.lexer(file.text), (token) => {
+  void marked.walkTokens(marked.lexer(file.text), (token) => {
     if (token.type !== 'link' && token.type !== 'image') return;
     const path = localPath(file.path, token.href);
     if (path !== null) paths.add(path || token.href);

@@ -519,6 +519,7 @@ describe('scanArchitectureViolations', () => {
     const needed = [
       '.containerignore',
       '.npmrc',
+      '.oxlintrc.json',
       'scripts/desktop-targets.json',
       'scripts/package-desktop-sidecar.sh',
       'src/server/main.ts',

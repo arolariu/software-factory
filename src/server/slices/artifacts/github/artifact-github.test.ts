@@ -4283,6 +4283,18 @@ describe('artifact-github', () => {
       authorLogin: 'arolariu',
     });
 
+    // Provenance: an id that isn't a number or text is nobody's, even if it reads like the owner's -> different_author
+    f.hooks.onListCommits = () => Response.json([{
+      sha: movedSha,
+      author: { id: [12345], login: 'arolariu' },
+      committer: { id: 19864447, login: 'web-flow' },
+      commit: { verification: { verified: true } },
+    }]);
+    expect(await f.service.inspectFileCommitProvenance(alice, 'conn-1', 'runs/r1.json', '12345')).toMatchObject({
+      verified: false,
+      reason: 'different_author',
+    });
+
     // Provenance: verifyRepository() failure fails closed as provider_error without calling /commits
     let commitsCalledOnBadRepo = false;
     f.hooks.onRepo = () => Response.json({ id: 999999, permissions: { push: true } });

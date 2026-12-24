@@ -152,7 +152,7 @@ export function splitMarkdownSegments(markdown: string, images?: ReadonlyMap<str
   const tokens = marked.lexer(markdown);
   if (localRepositoryId) {
     const local = new Map<string, string>();
-    marked.walkTokens(tokens, (token) => {
+    void marked.walkTokens(tokens, (token) => {
       if (token.type === 'image' && localImagePattern.test(token.href) &&
         token.href.startsWith(`/api/connectors/local/attachments/${localRepositoryId}/`)) {
         local.set(token.href, token.href);

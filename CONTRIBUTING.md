@@ -123,7 +123,7 @@ beside the module in `<module>.test.ts`; use `*.e2e.test.ts` for browser flows.
 | Change | Command or guide |
 |---|---|
 | Guides, architecture or file moves | `npm test -- src/server/core/architecture-rules.test.ts` |
-| Types and Svelte diagnostics | `npm run check` |
+| Types, Svelte diagnostics and the linter | `npm run check`, or `npm run lint` for the linter alone |
 | Added, moved or exported types, or `JSON.parse` | `npm test -- src/server/core/type-rules.test.ts` |
 | Server and shared code | `npm test` or `npm test -- src/server/slices/repositories/sync.test.ts` for one file |
 | Portal components in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
@@ -137,6 +137,10 @@ gaps with exclusions. [Playwright](playwright.config.ts) can reuse a server on
 port 3000; use a disposable instance, never one with real grants. The separate
 [live proofs](docs/live-proofs.md) can write to GitHub, run commands and consume
 quota. They are not routine checks.
+
+[The linter](.oxlintrc.json) finds likely mistakes, such as a forgotten `await`. If a line is
+right as it is, say why above it: `// oxlint-disable-next-line <rule> -- <reason>`. A comment
+that no longer hides anything fails too. In Svelte files the linter doesn't check promises.
 
 For focused local feedback, use `npm test -- --changed HEAD` or
 `npm exec -- vitest run --config vitest.ui.config.ts --changed HEAD`. Before

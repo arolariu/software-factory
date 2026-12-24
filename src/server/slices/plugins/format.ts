@@ -17,7 +17,7 @@ import type {
 import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
 import { skillNameRegex } from '../../../shared/slices/skills/skill-name.js';
 import type { FileEncoding } from '../../core/customization.js';
-import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
+import { countHiddenCharacters } from '../../../shared/core/hidden-characters.js';
 import { parseImport, ServerInvalid, type ImportedServer } from '../mcp-servers/module.js';
 import { parseSkill, SkillInvalid } from '../skills/module.js';
 import {

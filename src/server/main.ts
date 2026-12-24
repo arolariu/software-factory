@@ -370,8 +370,9 @@ export async function runCli(
         repositoryAutoSync,
       },
     });
+    const onSignal = () => { void stop(); };
     const stop = async () => {
-      process.off('SIGTERM', stop).off('SIGINT', stop);
+      process.off('SIGTERM', onSignal).off('SIGINT', onSignal);
       const deadline = setTimeout(() => process.exit(1), CLI_STOP_DEADLINE_MS).unref();
       try {
         try {
@@ -383,7 +384,7 @@ export async function runCli(
         clearTimeout(deadline);
       }
     };
-    process.once('SIGTERM', stop).once('SIGINT', stop);
+    process.once('SIGTERM', onSignal).once('SIGINT', onSignal);
     return { ...server, close: stop };
   } catch (error) {
     const knownCode = classifyStartupFailureCode(error);
