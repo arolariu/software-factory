@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { createArtifactAttachmentService, createArtifactEffectStore, createArtifactVisualUploader } from '../../artifacts/module.js';
 import { fileIdFor } from '../../runs/pull-file.js';
-import { connectedFixture } from './fixtures.js';
+import { connectedFixture } from './fixtures.test-helper.js';
 import { createLocalSource } from './source.js';
 
 // Each test starts many Git processes, which is slow on Windows.

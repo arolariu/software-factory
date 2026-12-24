@@ -2,10 +2,10 @@ import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } fr
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { createRunAccess } from '../../runs/access.js';
-import { seedRun } from '../../runs/fake-ports.js';
+import { seedRun } from '../../runs/fake-ports.test-helper.js';
 import { createGitWorkspacePort, runBranchName } from '../../runs/runtimes/factory-managed/workspace/workspace.js';
 import { createRunStore } from '../../runs/store/store.js';
-import { connectedFixture } from './fixtures.js';
+import { connectedFixture } from './fixtures.test-helper.js';
 import { jsonEntry } from './tracker.js';
 
 // Each test starts many Git processes, which is slow on Windows.

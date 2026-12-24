@@ -16,7 +16,7 @@ import {
 import { RUN_ATTENTION_CODES, RUN_WORK_MODES } from './constants.js';
 import { runActions } from './states.js';
 import type { Plan, RunAttentionCode, RunState } from './types.js';
-import { planOf } from './fake-ports.js';
+import { planOf } from './fake-ports.test-helper.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });

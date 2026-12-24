@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { classifyChecks } from '../checks.js';
-import { createFakePorts, type FakePull, type FakeState } from '../fake-ports.js';
+import { createFakePorts, type FakePull, type FakeState } from '../fake-ports.test-helper.js';
 import type { AgentTask } from '../types.js';
 import { proofs, type ProofContext, type ProofReceipt } from './proof-steps.js';
 

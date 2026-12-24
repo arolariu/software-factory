@@ -26,7 +26,7 @@ import {
 } from '../artifacts/module.js';
 import type { RunConnection } from './capabilities.js';
 import { POLL_MS } from './engine/engine.js';
-import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from './fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from './fake-ports.test-helper.js';
 import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions/supervisor.js';
 import type { GitWorkspacePort } from './runtimes/factory-managed/workspace/workspace.js';

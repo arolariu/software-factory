@@ -17,7 +17,7 @@ import { createRunReads } from './reads.js';
 import { captureCost } from './costs.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import type { Plan, RunAccess, SessionRecord } from './types.js';
-import { planOf, verdictOf } from './fake-ports.js';
+import { planOf, verdictOf } from './fake-ports.test-helper.js';
 
 const databases: SQLite.Database[] = [];
 const directories: string[] = [];

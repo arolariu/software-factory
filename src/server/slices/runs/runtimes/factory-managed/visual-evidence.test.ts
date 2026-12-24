@@ -10,7 +10,7 @@ import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-he
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner, RunStopping } from '../../effects-runner.js';
-import { createFakePorts, seedRun } from '../../fake-ports.js';
+import { createFakePorts, seedRun } from '../../fake-ports.test-helper.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import type { PhaseContext } from '../../phase.js';
 import type { PullInfo } from '../../types.js';

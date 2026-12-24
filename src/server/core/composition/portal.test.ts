@@ -27,7 +27,7 @@ import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
   type WorkItemDrafter, type WorkItemFieldDrafter,
 } from '../../slices/issues/module.js';
-import { planOf } from '../../slices/runs/fake-ports.js';
+import { planOf } from '../../slices/runs/fake-ports.test-helper.js';
 
 const documentation = vi.hoisted(() => ({ index: vi.fn(), invalidate: vi.fn() }));
 vi.mock('../../slices/repositories/documentation/github-documentation.js', () => ({ createGitHubDocumentation: () => documentation }));

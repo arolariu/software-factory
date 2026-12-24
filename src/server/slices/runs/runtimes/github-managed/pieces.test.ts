@@ -8,7 +8,7 @@ import { createRunStore } from '../../store/store.js';
 import type { RunCapabilities } from '../../capabilities.js';
 import { createRunCommands } from '../../commands/commands.js';
 import { createEffectsRunner } from '../../effects-runner.js';
-import { createFakePorts, planOf, seedRun, verdictOf } from '../../fake-ports.js';
+import { createFakePorts, planOf, seedRun, verdictOf } from '../../fake-ports.test-helper.js';
 import { decisionComment, marker } from '../../instructions/shared-instructions.js';
 import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import { fillPlan, upgradeStoredRuns, type LegacyPlan } from '../../legacy-upgrade.js';

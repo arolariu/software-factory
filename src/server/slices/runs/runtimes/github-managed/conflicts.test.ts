@@ -5,7 +5,7 @@ import { RECONCILE_DELAY_MS, RUN_LIMITS } from '../../constants.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
-import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.test-helper.js';
 import type { PhaseContext } from '../../phase.js';
 import { enterConflictStage, githubConflicts } from './conflicts.js';
 import * as ghInstructions from './instructions.js';
