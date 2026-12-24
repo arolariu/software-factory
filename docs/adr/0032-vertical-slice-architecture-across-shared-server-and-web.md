@@ -37,24 +37,25 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
 1. `src/shared/` MUST contain only `core/` and `slices/`.
 2. `src/server/` MUST contain only `main.ts` (with its colocated `main*.test.ts`),
    `core/` and `slices/`.
-3. `src/web/` MUST contain only `index.html`, `main.ts` (with `main.test.ts`),
-   `portal.css`, `shell/`, `slices/` and top-level design-token tests (`theme.test.ts`,
-   `type-floor.test.ts`).
+3. `src/web/` MUST contain only `routes/`, `shell/`, `slices/`, `portal.css`, SvelteKit's
+   entry files (`app.html`, `app.d.ts`, `hooks.ts`, `hooks.client.ts` with its test and
+   `params.ts`) and top-level design-token tests (`theme.test.ts`, `type-floor.test.ts`).
 4. `src/shared/slices/` and `src/server/slices/` MUST partition domain capabilities into
    aligned kebab-case slice directories (`settings`, `identity`, `repositories`,
-   `artifacts`, `issues`, `pull-requests`, `runs`, `tasks`, `insights`, `jobs`, `agents`,
-   `skills`, `plugins` and `mcp-servers`), plus server-only slices when no browser wire contract exists.
+   `repo-connectors`, `artifacts`, `issues`, `pull-requests`, `runs`, `insights`, `jobs`,
+   `agents`, `skills`, `plugins` and `mcp-servers`), plus server-only slices when no browser wire contract exists.
 5. `src/web/slices/` MUST align 1:1 with the server slices that own dedicated pages and
-   MAY define read-only portal view slices (`overview`, `workbench`, `information`). Global
+   MAY define read-only portal view slices (`overview` and `information`). Global
    session chrome and repository scope selection live in `src/web/shell/`.
 
 ### Dependency direction and encapsulation
 
 6. `src/shared/core/**` MUST NOT import from `src/shared/slices/**`, and no shared code may
    import from `src/server/**` or `src/web/**`.
-7. `src/server/core/**` outside `src/server/core/composition/**` MUST NOT import from
-   `src/server/slices/**` or `src/shared/slices/**`. `src/server/core/composition/**` is
-   the sole server composition root permitted to wire slice modules and route registrars.
+7. `src/server/core/**` MUST NOT import from `src/server/slices/**` or `src/shared/slices/**`,
+   except the code that assembles the app: `src/server/core/composition/**` and
+   `src/server/core/app.ts`. Only they and `src/server/main.ts` may wire slice modules and
+   route registrars.
 8. `src/web/shell/**` outside `AppShell.{svelte,test.ts}`, the E2E tests and their helper MUST NOT
    import from `src/web/slices/**` and MUST NOT import runtime values from
    `src/shared/slices/**`; type-only wire DTO imports (`import type`) from
@@ -66,14 +67,16 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
     - `exports` names the files that other slices may use. Every other file is private.
     - `imports` names the slices of the same tier that this one uses.
     - Slices MUST NOT use each other in a circle, and an entry that nothing uses MUST go.
-    - A slice MUST NOT use the code that assembles the app. That code passes in what the
-      slice needs.
+    - Only tests and other assembling code MAY use the code that assembles the app. It
+      passes in what the rest needs.
     - On the server, a slice MUST offer only `module.ts` and `types.ts` to other slices.
       They work together through narrow ports, wired by `src/server/core/composition/`.
     - A file with `accessibleTo` is only for the code named there. For the code that
-      assembles the app, that is `server/composition` (`src/server/main.ts` and
-      `src/server/core/composition/`) or `web/composition` (`src/web/routes/` and
-      `AppShell.svelte`).
+      assembles the app, that is `server/composition` (`src/server/main.ts`,
+      `src/server/core/app.ts` and `src/server/core/composition/`) or `web/composition`
+      (`src/web/routes/` and `AppShell.svelte`). It MAY also name a folder with its own
+      fence. So `identity` opens three private files to the live proofs in
+      `server/runs/proofs`, and to nobody else.
     - Shared slices are open to the server and the portal, colocated tests may use
       anything, and a folder with its own fence may use the slice around it.
 11. Every table in `factory.sqlite` MUST have one owner: the server slice that lists it
@@ -144,9 +147,8 @@ Apart from `tables`, the files keep the good-fences format, so switching later s
 - 2026-12-18: Accepted [ADR 0036](0036-serve-a-static-sveltekit-portal-from-fastify.md)
   adds SvelteKit route composition and web entry files to points 3 and 8,
   retaining the existing shell and feature slices.
-- 2026-12-22: The `tasks` slice in point 4 and the `workbench` view slice in point 5
-  no longer exist. Their pages (`/active-sessions` and `/connections/...`) and endpoints have no
-  redirects. The queue helpers that the work pages share live in
+- 2026-12-22: The `tasks` slice and the `workbench` view slice are gone. Their pages
+  (`/active-sessions` and `/connections/...`) and endpoints have no redirects. The queue helpers that the work pages share live in
   [`src/web/shell/queue/`](../../src/web/shell/queue/) and follow point 8. The Copilot usage
   reader is in [`src/server/core/copilot/`](../../src/server/core/copilot/). The development
   trials are gone.
@@ -155,7 +157,7 @@ Apart from `tables`, the files keep the good-fences format, so switching later s
   | Kind | Home |
   |---|---|
   | Request or response | The shared slice's `schemas.ts`, derived from its schema and named `…Dto` |
-  | Fixed set of values used in several files | One list with its derived type in the owning slice's `constants.ts`: the server or portal slice if only that side uses it, otherwise the shared slice, or `src/shared/core/constants.ts` if no slice owns it |
+  | Fixed set of values used in several files | One list with its derived type in the owning slice's `constants.ts`: the server or portal slice if only that side uses it, otherwise the shared slice, or `src/shared/core/constants.ts` or a file beside it if no slice owns it |
   | Server or portal type used by several files | The slice's `types.ts`, or `src/server/core/` if several server slices share it |
   | Database row | Private to the store that reads it |
   | What a module needs from another | The `types.ts` of the module that needs it |
