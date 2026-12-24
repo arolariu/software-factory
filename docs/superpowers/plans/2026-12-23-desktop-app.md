@@ -10,7 +10,7 @@
 
 **Spec:** [Standalone desktop app](../specs/2026-12-22-desktop-app-design.md)
 
-**Status:** Approved on 23 December 2026, to be built subagent-driven. Starts once PR #178 is merged. Nothing is built.
+**Status:** Approved on 23 December 2026, and built. Tasks 1 to 16 and 28 were built by subagents, the others in one session.
 
 | Part | Tasks | What works afterwards |
 |---|---|---|

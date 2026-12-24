@@ -187,6 +187,41 @@ from a plain `cargo run` use the installed app's data.
 | Windows | `%LOCALAPPDATA%\dev.arolariu.softwarefactory` | In `EBWebView` in the data folder, encrypted for your Windows account |
 | macOS | `~/Library/Application Support/dev.arolariu.softwarefactory` | `~/Library/HTTPStorages/dev.arolariu.softwarefactory.binarycookies` |
 
+### Try the app by hand
+
+Tests can't see a tray or a notification, and can't restart a computer. Before a release, go
+through this list on each system, with an installed package and test data.
+
+- **Start.** The window opens within half a second, without a white flash. The portal follows
+  within two seconds. `desktop.log` has both times. Start the app again: its window comes
+  forward, also when it's minimized. Move the window and restart: it's in the same place.
+  Leave it on a second screen, unplug that and start: you can still reach it.
+- **A start that fails.** Take away write access to the data folder. The start screen says
+  what's wrong, and **Try again** works once that's fixed.
+- **A server that stops.** End its `node` process. The page says that the factory is
+  restarting, and text in a composer stays. Do it four times within five minutes, and try all
+  three buttons of the question.
+- **What's waiting.** Let a run wait for you while another window is in front. The
+  notification, the tray, the badge and the title show the same number, and each opens the
+  right page. Click a notification late, in the system's list. Sign out: the tray shows no
+  title any more.
+- **Closing and quitting.** Close the window with text in a composer. Open it from the tray, from
+  the Dock and by starting the app: the text is there. Quit during a local session, with a
+  draft, and with neither. No `node` process stays behind. Shut down during a session: the
+  run can be retried.
+- **Settings.** Change everything in **Desktop** and restart. With starting at sign-in on, sign
+  in to the computer: only the tray appears.
+- **Files.** Show a workspace, the data folder and the logs. Export a report from **Insights**
+  twice, and show the second file. On Windows, save an image from the page's menu to another
+  folder. Drop a file on **Plugins**, and one beside the drop zone: that one does nothing.
+  Choose a folder for **Classic Git**.
+- **Signing in.** Sign in, quit, restart the computer and open the app: you're signed in. Sign
+  out and restart: you aren't.
+- **Moving around.** Try every key in the table above, the side buttons of the mouse and a
+  touchpad. Zoom, and restart. On macOS, choose every item of the menu.
+- **Linux.** Use GNOME with and without its AppIndicator extension, and KDE, both in a Wayland
+  session. Leave the AppImage open for five minutes.
+
 ## Repository Sync
 
 **Settings** manages repository authorization and connections. For GitHub.com,

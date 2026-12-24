@@ -15,21 +15,20 @@ The portal page, which shows text written by agents and strangers, can't call an
 native. TypeScript and Rust exchange versioned messages with one definition. On the
 desktop, the owner stays signed in until they sign out.
 
-> **Proposed, and only partly built.**
+> **Proposed. It's built, and works like this:**
 >
-> - **Works today:** the portal page has no native permissions. The window opens on the
->   start screen, the only page that can call the app. Both languages know every message,
->   and the app sends four of them by itself: `host` tells the page which system it runs on,
->   `open` opens a portal page in the app's window, and `saved` and `saveFailed` say what
->   became of a file from the page. The server sends two: `status` says what's waiting for
->   the owner, and `ended` what has just ended. The tray, the badge, the window's title and
->   notifications show that. The folder picker for Classic Git opens only after the server
->   has checked who's asking. The server also approves each action under `/api/desktop/`,
->   which can change the app's settings, or show a run's folder, a saved file, the app's
->   data or its logs. The owner stays signed in until sign-out, also when the app or the
->   computer restarts. Before quitting, the app asks the page whether something is unsaved.
->   The page can zoom, and quit the app, without the server.
-> - **Not built yet:** the menu on macOS.
+> - The portal page has no native permissions. The window opens on the start screen, the
+>   only page that can call the app.
+> - The server tells the app what's waiting for the owner (`status`) and what has just ended
+>   (`ended`). The tray, the badge, the window's title and notifications show that.
+> - The app tells the page which system it runs on (`host`), which page to open (`open`) and
+>   what became of a file (`saved`, `saveFailed`). On macOS it also passes on what the owner
+>   chose in the menu (`command`). Before quitting, it asks whether something is unsaved.
+> - The server approves each action under `/api/desktop/`. They change the app's settings,
+>   and show a run's folder, a saved file, the app's data or its logs. The folder picker for
+>   Classic Git also opens only after the server has checked who's asking. Zoom and quitting
+>   skip the server.
+> - The owner stays signed in until sign-out, also when the app or the computer restarts.
 
 ## Context
 
@@ -120,8 +119,8 @@ desktop, the owner stays signed in until they sign out.
   local storage are older than the contract and keep their own formats.
 - **Cost:** whoever can use the owner's account on the computer is signed in to the factory
   too. They could already open its files.
-- **Follow-ups:** the [plan](../superpowers/plans/2026-12-23-desktop-app.md) builds the rest
-  in steps. Each step updates the diagrams, the threat model and the data model it affects.
+- **Follow-ups:** tests can't see a tray or a notification. Before a release, somebody has to
+  [try the app by hand](../operations.md#try-the-app-by-hand) on each system.
 
 ## References
 

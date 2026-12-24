@@ -33,6 +33,10 @@ it.each([
   // The menu owns every shortcut on macOS.
   ['macos', { key: 'r', metaKey: true }, null],
   ['macos', { key: 'F5' }, null],
+  // Except this one. Tauri can't name the key, so the menu only knows ⌘=.
+  ['macos', { key: '+', metaKey: true }, 'zoom-in'],
+  ['macos', { key: '+', metaKey: true, shiftKey: true }, 'zoom-in'],
+  ['macos', { key: '+' }, null],
   ['windows', { key: 'r' }, null],
   // AltGr counts as Ctrl and Alt.
   ['windows', { key: '0', ctrlKey: true, altKey: true }, null],

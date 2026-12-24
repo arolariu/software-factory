@@ -745,7 +745,7 @@ server is down. So the page sends `zoom` or `quit` to `/__factory_desktop_window
 proxy answers without the server. Like every request, it needs the window's proof cookie.
 [`DesktopControls.svelte`](../../src/web/shell/layout/DesktopControls.svelte) has the buttons
 and keys for these and for back, forward, reload and find. On macOS the keys belong to the
-app's menu, which sends the page a `command`.
+[app's menu](../../src-tauri/app/src/menu.rs), which sends the page a `command`.
 
 The [start screen](../../src-tauri/app/start-screen/) doesn't use these messages. It's the
 only page that can call Tauri commands: [`retry`, `show_logs` and

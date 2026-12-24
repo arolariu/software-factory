@@ -16,6 +16,8 @@ mod external;
 mod issue;
 mod logging;
 mod login;
+#[cfg(any(target_os = "macos", test))]
+mod menu;
 mod native;
 mod notify;
 #[cfg(windows)]
@@ -167,6 +169,10 @@ fn set_up(app: &AppHandle, launched: Instant, at_sign_in: bool) {
         Err(error) => fail_without_window(app, &error),
     }
     app.state::<Arc<StartScreen>>().set_up();
+    #[cfg(target_os = "macos")]
+    if let Err(error) = menu::create(app) {
+        log::warn!("The app keeps the system's own menu: {error}.");
+    }
     if !at_sign_in {
         // After the window, which the owner is waiting for.
         tray::create(app);

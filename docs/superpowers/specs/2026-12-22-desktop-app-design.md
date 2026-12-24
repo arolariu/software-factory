@@ -1,8 +1,8 @@
 # Standalone desktop app
 
-**Status:** Approved by the owner, 2026-12-23. Not built yet. The owner asked for one
+**Status:** Approved by the owner, 2026-12-23, and built. The owner asked for one
 addition, the [message contract](#the-message-contract). Planning then added two
-messages to it: `command` and `drafts`.
+messages to it, `command` and `drafts`, and building it added the folder to `saved`.
 
 Someone installs Software Factory and never opens a browser. The app supplies
 what the browser used to, plus what only a desktop app can: notifications, a

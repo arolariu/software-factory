@@ -22,7 +22,9 @@ export function desktopCommands(platform: DesktopPlatform): readonly { command: 
 
 /** Returns the command for a key, or null if the page has nothing to do with it. */
 export function desktopKey({ key, code, ctrlKey, altKey, shiftKey, metaKey }: KeyInput, platform: DesktopPlatform): DesktopCommand | null {
-  if (platform === 'macos' || metaKey) return null;
+  // The menu has the other keys. It can't have this one, only ⌘=.
+  if (platform === 'macos') return key === '+' && metaKey && !ctrlKey && !altKey ? 'zoom-in' : null;
+  if (metaKey) return null;
   // The letter on the key, or its place on a keyboard without Latin letters.
   const isLetter = (letter: string) => key.toLowerCase() === letter || (code === `Key${letter.toUpperCase()}` && !/^[a-z]$/i.test(key));
   if (altKey) {
