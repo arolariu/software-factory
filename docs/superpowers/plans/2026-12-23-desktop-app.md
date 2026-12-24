@@ -912,8 +912,8 @@ The proxy's port is the page's address. It has to outlive the server for the pag
 
 **Files:**
 - Create: `src-tauri/app/start-screen/{index.html,start.css,start.js}` (replaces `empty-frontend/`),
-  `src-tauri/app/src/start_screen.rs`, `src-tauri/app/capabilities/start-screen.json` (replaces
-  `desktop-minimal.json`)
+  `src-tauri/app/src/start_screen.rs`, `src-tauri/app/src/logging.rs` (moved out of `main.rs`),
+  `src-tauri/app/capabilities/start-screen.json` (replaces `desktop-minimal.json`)
 - Modify: `src-tauri/app/{build.rs,tauri.conf.json}`, `src-tauri/app/src/{main,window,tests}.rs`,
   `docs/architecture/threat-model.md` (B1.10)
 - Test: `tests.rs`, `window.rs` tests, `start_screen.rs` tests
@@ -995,6 +995,8 @@ The proxy's port is the page's address. It has to outlive the server for the pag
     portal's address; make sure that can't send an event too early now that something waits at start-up.
   - If the data folder or the proxy fails, keep the window. **Try again** opens them, then recreates
     the window, because its start-up script needs the proxy's address.
+  - `main.rs` is for plugins, setup and the run loop. Move the log to `logging.rs`. What Task 9 kept only for the old
+    start-up dialog can go: `fail`, its `OnceLock` and `StartupFailure::Setup`.
   - While you're in `window.rs`: `keep_in_reach` leaves 100 pixels to grab, but the caption buttons take the last 153 on
     Windows. Use about 200. In `main.rs`, keep only the first reason for leaving out `VISIBLE`; the plugin never hides a
     window.
