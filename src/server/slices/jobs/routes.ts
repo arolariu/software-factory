@@ -93,7 +93,7 @@ interface JobRoutesOptions {
   /** Jobs domain port (or lazy resolver), returning `409 CAPABILITY_UNAVAILABLE` when `undefined`. */
   readonly jobs?: JobRoutesPort | (() => JobRoutesPort | undefined) | undefined;
   /** Unified session read and Origin/CSRF write guards bound to the portal origin. */
-  readonly guards: Pick<HttpSessionGuards, 'requireRead' | 'requireWrite'>;
+  readonly guards: HttpSessionGuards;
 }
 
 /**
@@ -102,8 +102,7 @@ interface JobRoutesOptions {
  */
 export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOptions): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
-  const { guards } = options;
+  const registrar = createRouteRegistrar(app, options.guards);
 
   function requireJobs(): JobRoutesPort {
     const port = typeof options.jobs === 'function' ? options.jobs() : options.jobs;
@@ -111,17 +110,15 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
     return port;
   }
 
-  registrar.route('GET', JOBS_LIST_ROUTE_PATH, {}, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
+  registrar.route('GET', JOBS_LIST_ROUTE_PATH, { access: 'owner' }, async (_request, reply, { requester }) => {
     return registrar.sendJson(reply, 200, JobsListResponse, await requireJobs().list(requester));
   });
 
   registrar.route(
     'POST',
     JOBS_SYNC_ROUTE_PATH,
-    { body: JobsSyncRequest, optionalBody: true, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', body: JobsSyncRequest, optionalBody: true, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
@@ -134,9 +131,8 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
   registrar.route(
     'POST',
     CONNECTION_JOBS_ROUTE_PATH,
-    { params: ByIdParams, body: CreateJobRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: CreateJobRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       const match = request.headers['if-match'];
       if (match !== undefined && !/^"[0-9a-f]{40}"$/.test(match)) throw new ApiFailure('INVALID_REQUEST');
       return registrar.sendJson(
@@ -151,9 +147,8 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
   registrar.route(
     'PATCH',
     JOB_CONTRACT_ROUTE_PATH,
-    { params: ByJobParams, body: UpdateJobContractRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByJobParams, body: UpdateJobContractRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
@@ -171,9 +166,8 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
   registrar.route(
     'POST',
     JOB_VERSIONS_ROUTE_PATH,
-    { params: ByJobParams, body: SaveJobVersionRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByJobParams, body: SaveJobVersionRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         201,
@@ -191,9 +185,8 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
   registrar.route(
     'POST',
     JOB_STATUS_ROUTE_PATH,
-    { params: ByJobParams, body: SetJobStatusRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByJobParams, body: SetJobStatusRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
@@ -211,9 +204,8 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
   registrar.route(
     'DELETE',
     JOB_DETAIL_ROUTE_PATH,
-    { params: ByJobParams, body: DeleteJobRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByJobParams, body: DeleteJobRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
@@ -231,9 +223,8 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
   registrar.route(
     'POST',
     JOB_RUN_ROUTE_PATH,
-    { params: ByJobParams, body: TriggerJobRunRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByJobParams, body: TriggerJobRunRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         202,
@@ -251,9 +242,8 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
   registrar.route(
     'POST',
     JOB_DRAFT_PUBLISH_ROUTE_PATH,
-    { params: ByJobDraftParams, body: ResolveJobDraftRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByJobDraftParams, body: ResolveJobDraftRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
@@ -273,9 +263,8 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
   registrar.route(
     'POST',
     JOB_DRAFT_DISCARD_ROUTE_PATH,
-    { params: ByJobDraftParams, body: ResolveJobDraftRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByJobDraftParams, body: ResolveJobDraftRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
+    async (request, reply, { requester }) => {
       return registrar.sendJson(
         reply,
         200,
