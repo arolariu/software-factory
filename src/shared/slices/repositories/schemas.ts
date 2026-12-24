@@ -10,7 +10,6 @@ import {
 } from '../../core/schemas.js';
 import { ArtifactBranchStatus } from '../artifacts/schemas.js';
 import { IDENTITY_PROVIDERS } from '../identity/constants.js';
-import { CONNECTOR_KINDS } from '../repo-connectors/constants.js';
 import {
   CONNECTION_ACCESS_STATES,
   CONNECTION_STATES,
@@ -27,14 +26,6 @@ const provider = names(...IDENTITY_PROVIDERS);
 /** Request body schema for `POST /api/connections/:id/sync`. */
 export const SyncRequestSchema = strictObject({
   trigger: Type.Optional(names(...SYNC_TRIGGERS)),
-});
-
-/** Schema for a repository withheld from cross-repository reads because its access is unverified. */
-export const WithheldRepositorySchema = strictObject({
-  id,
-  connectionId: id,
-  name: nonempty,
-  provider: names(...CONNECTOR_KINDS),
 });
 
 const connectionFields = {

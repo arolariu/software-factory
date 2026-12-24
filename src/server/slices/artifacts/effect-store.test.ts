@@ -1,7 +1,7 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { ARTIFACT_MANIFEST_PATH } from '../../../shared/slices/artifacts/manifest.js';
-import { ATTACHMENT_MAX_COUNT } from '../../../shared/slices/artifacts/attachments.js';
+import { ATTACHMENT_MAX_COUNT } from '../../../shared/core/constants.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import {
   ARTIFACT_CANDIDATE_REF,

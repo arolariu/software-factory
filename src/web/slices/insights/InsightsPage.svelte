@@ -1,5 +1,5 @@
 <script module lang="ts">
-  import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
+  import type { AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
   import type { InsightsFilter, InsightsMetric } from './model.js';

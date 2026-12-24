@@ -60,6 +60,12 @@ export interface RepositoryAccessPorts {
   recordVerification(id: string, requester: Requester, generation: number): void;
 }
 
+/** Which work items were created in the factory. The artifacts slice keeps that record. */
+export interface FactoryWorkItems {
+  listWorkItemKeysCreatedInFactory(connectionId: string): Set<string>;
+  getWorkItem(connectionId: string, workItemKey: string): { createdInFactory: boolean } | undefined;
+}
+
 /** Optional artifact-branch inspection/provisioning hooks triggered after successful repository Sync. */
 export interface ArtifactBranchSyncHooks {
   hasBranch?(requester: Requester, connectionId: string): boolean;

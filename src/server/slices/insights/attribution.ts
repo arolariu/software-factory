@@ -1,12 +1,12 @@
+import { ANALYTICS_TIME_WINDOW_SPECS, type AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
 import {
   costBucketFor,
   insightsTimeBucketIndex,
   insightsTimeBuckets,
   modelProvider,
-  type AnalyticsTimeRange,
   type InsightsStage,
 } from '../../../shared/slices/insights/analytics.js';
-import { ANALYTICS_TIME_WINDOW_SPECS, COST_BUCKETS, INSIGHTS_STAGES } from '../../../shared/slices/insights/constants.js';
+import { COST_BUCKETS, INSIGHTS_STAGES } from '../../../shared/slices/insights/constants.js';
 import type {
   InsightsDto,
   InsightsRunDto,

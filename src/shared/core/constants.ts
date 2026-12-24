@@ -132,3 +132,6 @@ export const MAX_TELEMETRY_FLUSH_INTERVAL_MS = 60_000;
 
 /** Maximum number of browser telemetry records accepted in a single `/api/telemetry/ingest` request. */
 export const MAX_TELEMETRY_INGEST_RECORDS = 50;
+
+/** Maximum number of attachments permitted inside a single work-item attachment batch. */
+export const ATTACHMENT_MAX_COUNT = 10;

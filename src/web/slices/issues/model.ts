@@ -5,9 +5,9 @@ import type {
   IssueDetailDto,
   IssueRowDto,
 } from '../../../shared/slices/issues/schemas.js';
+import { ATTACHMENT_MAX_COUNT } from '../../../shared/core/constants.js';
 import {
   ATTACHMENT_MAX_BYTES,
-  ATTACHMENT_MAX_COUNT,
   attachmentMimeTypes,
   type AttachmentUploadResponse,
 } from '../../../shared/slices/artifacts/attachments.js';

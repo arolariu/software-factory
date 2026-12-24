@@ -18,7 +18,6 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { domainOperation, markActiveDomainFailure } from '../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
 import { logEvent } from '../../core/telemetry/logger.js';
-import type { MetadataStore } from '../artifacts/module.js';
 import {
   AUTOMATIC_SYNC_REASON,
   DEFAULT_AUTO_SYNC_COOLDOWN_MS,
@@ -31,6 +30,7 @@ import { createCursorCodec } from './cursors.js';
 import { classifyIssueView } from './provider.js';
 import type {
   ArtifactBranchSyncHooks,
+  FactoryWorkItems,
   IssueChanges,
   IssueEdit,
   IssueUpdatesPort,
@@ -54,7 +54,7 @@ export interface RepositoryServiceOptions {
   now?: (() => number) | undefined;
   automaticSync?: RepositoryAutoSyncPolicy | undefined;
   artifactBranchHooks?: ArtifactBranchSyncHooks | undefined;
-  metadata?: Pick<MetadataStore, 'listWorkItemKeysCreatedInFactory' | 'getWorkItem'> | undefined;
+  metadata?: FactoryWorkItems | undefined;
   issueUpdates?: IssueUpdatesPort | undefined;
 }
 

@@ -2,7 +2,7 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { ControlRoomRunDto, RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
-import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
+import type { AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
 import PiecesBar from './components/PiecesBar.svelte';
 import {
   conflictStageLabel, formatCreditsCompact, isRunTerminal, oldestPendingAt, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,

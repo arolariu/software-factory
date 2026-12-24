@@ -1,6 +1,6 @@
 import { readPortal } from '../../shell/http/client.js';
 import type { Read } from '../../shell/http/pending.js';
-import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
+import type { AnalyticsTimeRange } from '../../../shared/core/time-windows.js';
 import type { InsightsDto } from '../../../shared/slices/insights/schemas.js';
 import { INSIGHTS_API_PATH, INSIGHTS_REQUEST_TIMEOUT_MS } from './constants.js';
 

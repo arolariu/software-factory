@@ -1,9 +1,7 @@
 import { marked } from 'marked';
 import type { Requester } from '../../../../shared/core/types.js';
-import {
-  ATTACHMENT_DIRECTORY,
-  ATTACHMENT_MAX_COUNT,
-} from '../../../../shared/slices/artifacts/attachments.js';
+import { ATTACHMENT_MAX_COUNT } from '../../../../shared/core/constants.js';
+import { ATTACHMENT_DIRECTORY } from '../../../../shared/slices/artifacts/attachments.js';
 import { ARTIFACT_BRANCH_PREFIX, assertArtifactPath } from '../../../../shared/slices/artifacts/manifest.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { GIT_SHA_40_PATTERN, MAX_PATH_NORMALIZATION_PASSES } from '../constants.js';
