@@ -5,8 +5,7 @@
   "options": { "typeAware": true, "reportUnusedDisableDirectives": "error" },
   "rules": {
     "typescript/no-floating-promises": "error",
-    // Fastify's error handlers may return the reply, which counts as a promise because it has a `then`.
-    "typescript/no-misused-promises": ["error", { "checksVoidReturn": { "properties": false } }],
+    "typescript/no-misused-promises": "error",
     "typescript/await-thenable": "error",
     "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
     "typescript/no-explicit-any": "error",

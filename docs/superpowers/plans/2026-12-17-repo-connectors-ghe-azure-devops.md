@@ -156,13 +156,13 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 6: Implement genuine desktop-native PKCE without hosted fallback
 
-**Files:** Create identity `entra-native-flow.ts`/`entra-native-flow.test.ts`; modify `src/server/main.ts`/`main.test.ts`, settings `desktop-sidecar.ts`/`desktop-sidecar.test.ts`, composition `management-runtime.ts`/tests, and identity public options. Extend `src-tauri/app/src/tests.rs` only if native external-navigation integration changes.
+**Files:** Create identity `entra-native-flow.ts`/`entra-native-flow.test.ts`; modify `src/server/main.ts`/`main.test.ts`, composition `desktop-sidecar.ts`/`desktop-sidecar.test.ts` and `management-runtime.ts`/tests, and identity public options. Extend `src-tauri/app/src/tests.rs` only if native external-navigation integration changes.
 
 **Interfaces:** Composition supplies `nativeAuthorization: { loopback: true } | null` only from the existing authenticated desktop startup path, not request headers/configuration supplied by the browser. Identity adds `beginNativeEntraAuthorization(requester: Requester, sessionId: string, profileId: string): Promise<{ flowId: string; authorizationUrl: string }>`; completion is observed through Task 4's flow DTO.
 
 - [ ] Add `refuses native flow on hosted runtime`, `rejects callback state replay and wrong intent` and `does not expose tokens to browser`:
   `expect(hostedResult.reasonCode).toBe('NATIVE_AUTH_UNAVAILABLE')`; `expect(redeemCount).toBe(1)`; `expect(browserResponse).not.toHaveProperty('accessToken')`.
-- [ ] Run `npm test -- src/server/slices/identity/entra-native-flow.test.ts src/server/slices/settings/desktop-sidecar.test.ts src/server/main.test.ts src/server/core/composition/management-runtime.test.ts`; expect failure.
+- [ ] Run `npm test -- src/server/slices/identity/entra-native-flow.test.ts src/server/core/composition/desktop-sidecar.test.ts src/server/main.test.ts src/server/core/composition/management-runtime.test.ts`; expect failure.
 - [ ] Use a separate, bounded IPv4 loopback callback listener owned by the native sidecar and the proved native redirect registration; do not weaken the existing desktop-channel guard to admit browser callbacks. Keep state/verifier/nonce and code exchange in identity; bind handoff to the authenticated desktop owner intent. Close listener on completion, cancel or expiry. Keep Microsoft login in the system browser and no PKCE secrets on argv/disk.
 - [ ] Rerun tests, `npm run check` and `npm run desktop:smoke`; verify the approved native flow on supported desktop targets before merge. A browser on another computer cannot complete this as hosted auth.
 - [ ] Commit: `feat: support native Entra PKCE on desktop`.

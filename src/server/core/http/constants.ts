@@ -12,6 +12,15 @@ export const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
 /** Regex extracting {@link SESSION_COOKIE_NAME} from a raw `Cookie` header when `@fastify/cookie` has not parsed `req.cookies`. */
 export const RAW_SESSION_COOKIE_PATTERN = new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([^;]*)`);
 
+/** The largest body that someone who hasn't signed in may send, unless a route allows more. */
+export const STRANGER_BODY_LIMIT = 16 * 1024;
+
+/** The largest body that the owner may send, unless a route sets its own limit. */
+export const OWNER_BODY_LIMIT = 1024 * 1024;
+
+/** How long a request may take to arrive. The largest upload, a plugin of 36 MiB, then needs a line with 0.4 Mbit/s. */
+export const REQUEST_ARRIVAL_LIMIT_MS = 900_000;
+
 /** Standard `256 KiB` Fastify body limit for compact JSON mutation payloads. */
 export const SMALL_JSON_BODY_LIMIT = 256 * 1024;
 

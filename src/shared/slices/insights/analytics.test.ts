@@ -17,15 +17,7 @@ describe('analytics definitions', () => {
     ).toEqual(['openai', 'openai', 'anthropic', 'google', 'xai', 'microsoft', 'other', 'unknown', 'unknown']);
   });
 
-  it('keeps all Overview windows in their existing order', () => {
-    expect(ANALYTICS_TIME_WINDOWS.map(({ id }) => id)).toEqual([
-      '1h', '3h', '6h', '24h', '3d', '7d', '14d', '30d', '3m', '6m', '1y', '3y', '10y',
-    ]);
-    expect(ANALYTICS_TIME_WINDOWS.find(({ id }) => id === '7d')).toMatchObject({
-      label: 'Last 7 days',
-      windowMs: 7 * 86_400_000,
-      days: 7,
-    });
+  it('labels a time window', () => {
     expect(analyticsTimeWindowLabel('7d')).toBe('Last 7 days');
   });
 

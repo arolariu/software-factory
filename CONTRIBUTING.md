@@ -74,7 +74,8 @@ Each slice has a `fence.json`. This is the one of the server's `skills`:
 ```
 
 - `exports` names the files that other slices may use, without `.ts`. So `page-loader.svelte`
-  stands for `page-loader.svelte.ts`. A file with `accessibleTo` is only for the code named there.
+  stands for `page-loader.svelte.ts`. A file with `accessibleTo` is only for the code named there:
+  the code that assembles the app, or a folder with its own fence, such as `server/runs/proofs`.
 - `imports` names the slices of the same tier that this one uses.
 - `tables` names the database tables of this slice. No other code may change them, or read them
   unless `sharedReads` in [the test](src/server/core/architecture-rules.test.ts) still allows it.
@@ -88,6 +89,7 @@ rules are points 6 to 11 of [ADR 0032](docs/adr/0032-vertical-slice-architecture
 
 - An import whose path is put together at run time, `import.meta.glob`, and `@import` in CSS.
 - In SQL, a table after a comma, keywords in small letters, and a query put together from several strings.
+  If a query fills in the whole name of its table, the check goes by the tables that the file names.
 - What a test uses. Tests in a slice may use any other slice and any table.
 
 ## Where types live
@@ -97,7 +99,7 @@ Search for an existing type before adding one. Each type has one definition, in 
 | Kind | Home | Example |
 |---|---|---|
 | Request or response | `src/shared/slices/<slice>/schemas.ts`, or a file beside it for a larger topic. Derived from its schema with `Static` | `RunDetailDto` |
-| Fixed set of values used in several files | One `as const` list with its derived type, in the owning slice's `constants.ts`: under `src/server/slices/` or `src/web/slices/` if only the server or only the portal uses it, otherwise under `src/shared/slices/`. `src/shared/core/constants.ts` if both use it and no slice owns it | `RUN_MERGE_METHODS`, `MergeMethod` |
+| Fixed set of values used in several files | One `as const` list with its derived type, in the owning slice's `constants.ts`: under `src/server/slices/` or `src/web/slices/` if only the server or only the portal uses it, otherwise under `src/shared/slices/`. `src/shared/core/constants.ts`, or a file beside it such as `time-windows.ts`, if both use it and no slice owns it | `RUN_MERGE_METHODS`, `MergeMethod` |
 | Server or portal type used by several files | `types.ts` of its slice; `src/server/core/` if several server slices share it | `JobBranchSyncRecord`, `FileEncoding` |
 | Database row | Private to the store that reads it | `WorkItemRow` |
 | What a module needs from another | The `types.ts` of the module that needs it | `IssueIdentityPort` |

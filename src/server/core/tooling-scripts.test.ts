@@ -15,6 +15,19 @@ const runParallelPath = resolve(repoRoot, 'scripts/run-parallel.mjs');
 const tsLoaderUrl = pathToFileURL(resolve(repoRoot, 'scripts/ts-loader.mjs')).href;
 const runTsEntryPath = resolve(repoRoot, 'scripts/run-ts-entry.mjs');
 
+async function parallelRunner() {
+  const { runParallelTasks } = await import(pathToFileURL(runParallelPath).href) as {
+    runParallelTasks: (tasks: readonly { label: string; command: string }[], options?: {
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+      write?: (text: string) => void;
+      signal?: AbortSignal;
+      spawnFn?: () => unknown;
+    }) => Promise<{ exitCode: number }>;
+  };
+  return runParallelTasks;
+}
+
 async function webServerLauncher() {
   const script = pathToFileURL(resolve(repoRoot, 'scripts/playwright-webserver.mjs')).href;
   return await import(script) as {
@@ -36,12 +49,7 @@ describe('tooling scripts', () => {
   });
 
   it('runs multiple tasks concurrently without interleaving output and exits 0 when all pass', async () => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { cwd?: string; env?: NodeJS.ProcessEnv; write?: (text: string) => void },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const chunks: string[] = [];
     const res = await runParallelTasks(
       [
@@ -59,12 +67,7 @@ describe('tooling scripts', () => {
   });
 
   it('terminates sibling tasks, prints failing output, and returns non-zero when a task fails', async () => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { write?: (text: string) => void },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const chunks: string[] = [];
     const start = Date.now();
     const res = await runParallelTasks(
@@ -236,12 +239,7 @@ describe('tooling scripts', () => {
   });
 
   it('reports non-zero exit code when a child task in run-parallel.mjs closes with code === null from a signal', async () => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { write?: (text: string) => void; spawnFn?: () => unknown },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const fakeSpawn = () => {
       const ee = new EventEmitter();
       setImmediate(() => ee.emit('close', null, 'SIGKILL'));
@@ -257,12 +255,7 @@ describe('tooling scripts', () => {
   });
 
   it('says which tasks run-parallel.mjs stopped after another one failed', async () => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options: { write: (text: string) => void },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const node = JSON.stringify(process.execPath);
     let output = '';
     const { exitCode } = await runParallelTasks([
@@ -275,12 +268,7 @@ describe('tooling scripts', () => {
 
   it('cleans up children and exits non-zero when run-parallel.mjs abort signal or SIGTERM fires', async () => {
     const { existsSync, readFileSync } = await import('node:fs');
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { write?: (text: string) => void; signal?: AbortSignal },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const markerDir = mkdtempSync(join(tmpdir(), 'sf-parallel-sigterm-'));
     tempDirs.push(markerDir);
     const pidFile = join(markerDir, 'child.pid');
