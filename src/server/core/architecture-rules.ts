@@ -224,9 +224,10 @@ function checkImports(sources: ReadonlyMap<string, string>, areas: readonly Area
     const assembler = assemblerOf(file);
     for (const { specifier, typeOnly } of readImports(file, text)) {
       if (!specifier.startsWith('.')) continue;
-      const target = posix.join(posix.dirname(file), specifier).replace(/\.js$/, '.ts');
+      const path = posix.join(posix.dirname(file), specifier);
+      const target = sources.has(path) ? path : `${path.replace(/\.js$/, '')}.ts`;
       const to = areaOf(target);
-      if (isNeverAllowed(file, target, from, report) || !to) continue;
+      if (reportForbidden(file, target, from, report) || !to) continue;
       const module = target.slice(to.folder.length).replace(/\.ts$/, '');
       if (from || assembler) checkFences({ file, from, assembler, to, module }, used, report);
       else checkOutsider(file, typeOnly, to, module, report);
@@ -235,14 +236,18 @@ function checkImports(sources: ReadonlyMap<string, string>, areas: readonly Area
   return used;
 }
 
-/** Reports an import that no fence can allow: of another tier, of code for tests, or of the code that assembles the app. */
-function isNeverAllowed(file: string, target: string, slice: Area | undefined, report: Report): boolean {
-  const from = tierOf(file);
-  const to = tierOf(target);
+/**
+ * Reports an import that no fence can allow, and returns whether it did: an import of another tier, of code for tests,
+ * or of the code that assembles the app.
+ */
+function reportForbidden(file: string, target: string, slice: Area | undefined, report: Report): boolean {
+  const tier = tierOf(file);
+  const targetTier = tierOf(target);
   // Tests may use any tier, except the portal's, because they run in a browser.
-  const anyTier = from === 'web' ? file.endsWith('.e2e.test.ts') : isTest(file);
-  if (from !== to && to !== 'shared' && to in TIER_ADVICE && !anyTier) {
-    report('wrong-tier', file, `${file} uses ${target}. ${TIER_ADVICE[from]}`);
+  const anyTier = tier === 'web' ? file.endsWith('.e2e.test.ts') : isTest(file);
+  if (tier !== targetTier && targetTier !== 'shared' && targetTier in TIER_ADVICE && !anyTier) {
+    const advice = TIER_ADVICE[tier] ?? 'Only shared, server and web belong in src/. Move it into one of them.';
+    report('wrong-tier', file, `${file} uses ${target}. ${advice}`);
   } else if (isTest(target) && !isTest(file)) {
     report('uses-test-code', file, `${file} uses ${target}, which is only for tests. Move what it needs out of there.`);
   } else if (slice && assemblerOf(target) && !isTest(file)) {
@@ -255,9 +260,13 @@ function isNeverAllowed(file: string, target: string, slice: Area | undefined, r
 function checkOutsider(file: string, typeOnly: boolean, to: Area, module: string, report: Report): void {
   const inCore = /^src\/(?:(?:shared|server)\/core|web\/shell)\//.test(file);
   if ((isTest(file) && !inCore) || file.endsWith('.e2e.test.ts')) return;
-  if (file.startsWith('src/web/shell/') && typeOnly && tierOf(to.folder) === 'shared') return;
-  report('no-core-or-shell-to-slices-import', file, `${file} uses ${nameOf(to)}/${module}. ` +
-    `Only the code that assembles the app may use slices from outside. ${isTest(file) ? 'Move this test there or into the slice.' : 'Let it pass in what this file needs.'}`);
+  const mayTakeTypes = file.startsWith('src/web/shell/') && tierOf(to.folder) === 'shared';
+  if (mayTakeTypes && typeOnly) return;
+  const advice = mayTakeTypes
+    ? 'The shell may only take types from a shared slice, with "import type".'
+    : `Only the code that assembles the app may use slices from outside. ${
+      isTest(file) ? 'Move this test there or into the slice.' : 'Let it pass in what this file needs.'}`;
+  report('no-core-or-shell-to-slices-import', file, `${file} uses ${nameOf(to)}/${module}. ${advice}`);
 }
 
 interface SliceUse {
@@ -321,7 +330,9 @@ function checkEntries({ tag, folder, offers, imports }: Area, used: UsedEntries,
     }
   }
   for (const other of imports) {
-    if (!used.areas.get(tag)!.has(other)) report('unused-entry', path, `${path} lists "${other}" in "imports", but doesn't use it. Remove it.`);
+    if (used.areas.get(tag)!.has(other)) continue;
+    const reason = other.split('/')[0] === tag.split('/')[0] ? "doesn't use it" : 'only slices of its own tier belong there';
+    report('unused-entry', path, `${path} lists "${other}" in "imports", but ${reason}. Remove it.`);
   }
 }
 

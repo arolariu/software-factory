@@ -101,6 +101,7 @@ describe('scanArchitectureViolations', () => {
       'src/shared/slices/runs/leak.ts': "import type { limit } from '../../../web/slices/jobs/api.js';\nexport type X = typeof limit;\n",
       'src/shared/slices/runs/leak.test.ts': "import { limit } from '../../../server/slices/jobs/crud.js';\nexport const x = limit;\n",
       'src/server/core/leak.ts': "import { limit } from '../../web/slices/jobs/api.js';\nexport const x = limit;\n",
+      'src/tools/report.ts': "import { limit } from '../server/slices/jobs/crud.js';\nexport const x = limit;\n",
       'src/server/slices/jobs/leak.test.ts': "import { limit } from '../../../web/slices/jobs/api.js';\nexport const x = limit;\n",
     })).toEqual([
       {
@@ -114,6 +115,11 @@ describe('scanArchitectureViolations', () => {
         message: "src/shared/core/leak.ts uses src/server/slices/jobs/crud.ts. Shared code can't use the server or the portal. Move it to the one that needs it.",
       },
       expect.objectContaining({ rule: 'wrong-tier', file: 'src/shared/slices/runs/leak.ts' }),
+      {
+        rule: 'wrong-tier',
+        file: 'src/tools/report.ts',
+        message: 'src/tools/report.ts uses src/server/slices/jobs/crud.ts. Only shared, server and web belong in src/. Move it into one of them.',
+      },
     ]);
   });
 
@@ -133,7 +139,7 @@ describe('scanArchitectureViolations', () => {
       'src/web/shell/http/loads-the-file.ts': "import { type RunDto } from '../../../shared/slices/runs/schemas.js';\nexport type Dto = RunDto;\n",
       'src/web/shell/http/portal-type.ts': "import type RunsPage from '../../slices/runs/RunsPage.svelte';\nexport type P = RunsPage;\n",
       'src/web/shell/http/shared-type.ts': "import type { RunDto } from '../../../shared/slices/runs/schemas.js';\nexport type Dto = RunDto;\n",
-      'src/web/shell/http/http.test.ts': "import '../../../shared/slices/runs/schemas.js';\n",
+      'src/server/core/http/guard.test.ts': "import '../../slices/runs/module.js';\n",
       'src/server/core/composition/portal.ts': "import { createRuns } from '../../slices/runs/module.js';\nexport const p = createRuns;\n",
       'src/web/routes/runs/+page.svelte': '<script lang="ts">\n  import RunsPage from "../../slices/runs/RunsPage.svelte";\n</script>\n<RunsPage />\n',
       'src/web/shell/AppShell.svelte': '<script lang="ts">\n  const page = () => import("../slices/runs/RunsPage.svelte");\n</script>\n',
@@ -145,16 +151,20 @@ describe('scanArchitectureViolations', () => {
         file: 'src/server/core/http/bad-guard.ts',
         message: 'src/server/core/http/bad-guard.ts uses runs/module. Only the code that assembles the app may use slices from outside. Let it pass in what this file needs.',
       },
+      {
+        rule: 'no-core-or-shell-to-slices-import',
+        file: 'src/server/core/http/guard.test.ts',
+        message: 'src/server/core/http/guard.test.ts uses runs/module. Only the code that assembles the app may use slices from outside. Move this test there or into the slice.',
+      },
       expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/shared/core/bad-type.ts' }),
       expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/shared/core/bad.ts' }),
       expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/web/hooks.client.ts' }),
       expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/http/bad-value.ts' }),
       {
         rule: 'no-core-or-shell-to-slices-import',
-        file: 'src/web/shell/http/http.test.ts',
-        message: 'src/web/shell/http/http.test.ts uses runs/schemas. Only the code that assembles the app may use slices from outside. Move this test there or into the slice.',
+        file: 'src/web/shell/http/loads-the-file.ts',
+        message: 'src/web/shell/http/loads-the-file.ts uses runs/schemas. The shell may only take types from a shared slice, with "import type".',
       },
-      expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/http/loads-the-file.ts' }),
       expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/http/portal-type.ts' }),
       expect.objectContaining({ rule: 'no-core-or-shell-to-slices-import', file: 'src/web/shell/layout/BadRail.svelte' }),
     ]);
@@ -168,6 +178,8 @@ describe('scanArchitectureViolations', () => {
       'src/web/routes/Portal.test-helper.svelte': "<script lang=\"ts\">\n  import '../slices/jobs/JobsPage.svelte';\n</script>\n",
       'src/web/slices/jobs/JobsPage.svelte': "<script lang=\"ts\">\n  import '../../routes/+page.svelte';\n</script>\n",
       'src/web/routes/+page.svelte': "<script lang=\"ts\">\n  import Portal from './Portal.test-helper.svelte';\n</script>\n<Portal />\n",
+      'src/web/shell/data.test-helper.ts': '',
+      'src/web/shell/data.ts': "import './data.test-helper';\n",
     })).toEqual([
       {
         rule: 'slice-uses-assembler',
@@ -179,6 +191,7 @@ describe('scanArchitectureViolations', () => {
         file: 'src/web/routes/+page.svelte',
         message: 'src/web/routes/+page.svelte uses src/web/routes/Portal.test-helper.svelte, which is only for tests. Move what it needs out of there.',
       },
+      expect.objectContaining({ rule: 'uses-test-code', file: 'src/web/shell/data.ts' }),
       expect.objectContaining({ rule: 'slice-uses-assembler', file: 'src/web/slices/jobs/JobsPage.svelte' }),
     ]);
   });
@@ -346,7 +359,7 @@ describe('scanArchitectureViolations', () => {
 
     it('reports entries that are no longer needed', () => {
       expect(scan({
-        'src/web/slices/runs/fence.json': '{ "tags": ["web/runs"], "exports": ["Page.svelte", { "modules": "api", "accessibleTo": "web/composition" }], "imports": ["web/jobs"] }',
+        'src/web/slices/runs/fence.json': '{ "tags": ["web/runs"], "exports": ["Page.svelte", { "modules": "api", "accessibleTo": "web/composition" }], "imports": ["web/jobs", "shared/runs"] }',
         'src/web/slices/runs/Page.svelte': '',
         'src/web/slices/runs/api.ts': '',
         'src/web/slices/jobs/api.ts': '',
@@ -360,6 +373,7 @@ describe('scanArchitectureViolations', () => {
         'src/web/slices/runs/fence.json opens "Page.svelte" to other web slices, but none uses it. Remove it, or limit it with "accessibleTo".',
         'src/web/slices/runs/fence.json offers "api" to web/composition, which doesn\'t use it. Remove that.',
         'src/web/slices/runs/fence.json lists "web/jobs" in "imports", but doesn\'t use it. Remove it.',
+        'src/web/slices/runs/fence.json lists "shared/runs" in "imports", but only slices of its own tier belong there. Remove it.',
       ]);
     });
 

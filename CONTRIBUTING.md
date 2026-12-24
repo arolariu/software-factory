@@ -75,7 +75,8 @@ Each slice has a `fence.json`. This is the one of the server's `skills`:
 - `exports` names the files that other slices may use, without `.ts`. So `page-loader.svelte`
   stands for `page-loader.svelte.ts`. A file with `accessibleTo` is only for the code named there.
 - `imports` names the slices of the same tier that this one uses.
-- `tables` names the database tables that only this slice may use.
+- `tables` names the database tables of this slice. No other code may change them, or read them
+  unless `sharedReads` in [the test](src/server/core/architecture-rules.test.ts) still allows it.
 
 [The check](src/server/core/architecture-rules.ts) runs with `npm test`. To run it alone, use
 `npm test -- src/server/core/architecture-rules.test.ts`. A failure says what to change. A new
