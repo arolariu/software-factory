@@ -1887,6 +1887,8 @@ Click a notification late. Sign out: the tray says so and no title is left in it
   - Use `tauri-plugin-autostart` with `.arg(AT_SIGN_IN)` and a LaunchAgent on macOS. With that argument, open no
     window and use `Notifier::new(true)`. Without a tray, open the window minimized instead. A second launch with
     the argument doesn't bring the window forward.
+  - If the settings file couldn't be read at the start, leave the registration alone. "Off" is only the default then, not
+    the owner's choice.
   - Use `keepawake` with `display(false).idle(true).sleep(false)` while `keep_awake` is on and local sessions run.
     Create and drop it on the main thread, because Windows ties the request to the thread that made it.
 
