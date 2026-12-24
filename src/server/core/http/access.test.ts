@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { callerOf, guardRoutes, listRoutes } from './access.js';
 import { createSessionGuards } from './guards.js';
-import { sendProblem } from './problems.js';
+import { problemHandler } from './problems.js';
 
 const guards = createSessionGuards({
   origin: 'https://factory.example',
@@ -16,7 +16,7 @@ afterEach(() => app.close());
 
 it('checks a route that only names its level, and records it', async () => {
   guardRoutes(app, guards);
-  app.get('/stream', { config: { access: 'owner' }, errorHandler: sendProblem }, async (request) => callerOf<'owner'>(request));
+  app.get('/stream', { config: { access: 'owner' }, errorHandler: problemHandler }, async (request) => callerOf<'owner'>(request));
 
   expect(listRoutes(app)).toContainEqual({ method: 'GET', url: '/stream', access: 'owner' });
   expect((await app.inject('/stream')).statusCode).toBe(401);
@@ -28,7 +28,7 @@ it('checks a route that only names its level, and records it', async () => {
 it('checks before the steps that a route brings along', async () => {
   guardRoutes(app, guards);
   const step = vi.fn(async () => {});
-  app.post('/notes', { config: { access: 'owner' }, onRequest: step, preHandler: [step], errorHandler: sendProblem }, () => 'saved');
+  app.post('/notes', { config: { access: 'owner' }, onRequest: step, preHandler: [step], errorHandler: problemHandler }, () => 'saved');
   expect((await app.inject({ method: 'POST', url: '/notes' })).statusCode).toBe(401);
   expect(step).not.toHaveBeenCalled();
 });

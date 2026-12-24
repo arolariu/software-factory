@@ -9,7 +9,7 @@ import type {
 } from '../../../shared/slices/artifacts/schemas.js';
 import type { RepositoryAccess } from '../repositories/types.js';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { ApiFailure, sendProblem } from '../../core/http/problems.js';
+import { ApiFailure, problemHandler } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createFactoryInstanceStore } from '../settings/instance.js';
 import {
@@ -76,7 +76,7 @@ describe('artifacts slice routes and module composition', () => {
   async function buildRoutesApp(artifacts?: ArtifactRoutesPort): Promise<FastifyInstance> {
     app = Fastify({
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-      frameworkErrors: sendProblem,
+      frameworkErrors: problemHandler,
     });
     const guards = createSessionGuards({
       origin,

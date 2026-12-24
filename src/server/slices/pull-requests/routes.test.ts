@@ -2,7 +2,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { sendProblem } from '../../core/http/problems.js';
+import { problemHandler } from '../../core/http/problems.js';
 import { createPullRequestsModule } from './module.js';
 import { registerPullRequestRoutes, type PullRequestRoutesPort } from './routes.js';
 
@@ -42,7 +42,7 @@ describe('pull-requests slice HTTP routes and module composition', () => {
   async function buildRoutesApp(pullRequests?: PullRequestRoutesPort): Promise<FastifyInstance> {
     app = Fastify({
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-      frameworkErrors: sendProblem,
+      frameworkErrors: problemHandler,
     });
     const guards = createSessionGuards({
       origin,

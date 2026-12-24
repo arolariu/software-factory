@@ -19,7 +19,7 @@ import {
   SSE_KEEPALIVE_INTERVAL_MS,
 } from '../http/constants.js';
 import { readSessionId, type AuthenticatedSession, type HttpSessionGuards } from '../http/guards.js';
-import { ApiFailure, sendProblem } from '../http/problems.js';
+import { ApiFailure, problemHandler } from '../http/problems.js';
 import type { SseSessionRegistry } from '../http/sse-registry.js';
 import type { BackendTelemetryConfig } from './config.js';
 import {
@@ -213,14 +213,14 @@ function parseQueryFilter(query: TelemetryQuery): TelemetrySinkFilter {
   };
 }
 
-function telemetryErrorHandler(error: unknown, request: FastifyRequest, reply: FastifyReply) {
+function telemetryErrorHandler(error: unknown, request: FastifyRequest, reply: FastifyReply): void {
   if (
     typeof error === 'object' &&
     error !== null &&
     'statusCode' in error &&
     error.statusCode === 413
   ) {
-    return reply
+    void reply
       .header('Cache-Control', NO_STORE_CACHE_CONTROL)
       .code(413)
       .type(PROBLEM_CONTENT_TYPE)
@@ -231,8 +231,7 @@ function telemetryErrorHandler(error: unknown, request: FastifyRequest, reply: F
         code: 'INVALID_REQUEST',
         requestId: request.id,
       });
-  }
-  return sendProblem(error, request, reply);
+  } else problemHandler(error, request, reply);
 }
 
 /** Registers `/api/telemetry/{config,ingest,recent,stream}` on `app` and tracks SSE streams in `sseRegistry`. */

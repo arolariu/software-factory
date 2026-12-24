@@ -6,7 +6,7 @@ import type { MaybePromise } from '../../../shared/core/types.js';
 import { callerOf, guardRoutes, type RouteAccess, type RouteCaller } from './access.js';
 import { ACCEPTED_HTTP_STATUS, JSON_CONTENT_TYPE, NO_STORE_CACHE_CONTROL, OWNER_BODY_LIMIT } from './constants.js';
 import type { HttpSessionGuards } from './guards.js';
-import { ApiFailure, sendProblem } from './problems.js';
+import { ApiFailure, problemHandler } from './problems.js';
 
 /** HTTP methods that the factory's routes use. */
 type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -153,7 +153,7 @@ export function createRouteRegistrar(app: FastifyInstance, guards?: HttpSessionG
           done();
         },
       }),
-      errorHandler: sendProblem,
+      errorHandler: problemHandler,
       async handler(request, reply) {
         return handler(request, reply, callerOf<A>(request));
       },
