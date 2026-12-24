@@ -54,12 +54,16 @@ export function startDesktopStatus(feed: DesktopFeed = emptyFeed, output: Writab
     if (errors.length > 0 && !failing) logEvent('error', 'DESKTOP_STATUS_FAILED', {}, errors[0]);
     failing = errors.length > 0;
 
-    endings = [...endings, ...ended ?? []].slice(-DESKTOP_ENDINGS_MAX);
-    // Endings have titles, and those stay here once the owner has signed out.
+    endings.push(...ended ?? []);
     if (status?.signedIn === false) endings = [];
 
     if (sent === undefined) writeStatus(status?.line ?? desktopLine(desktopMessage('pipe', 'status', signedOut)));
-    while (!behind && endings.length > 0) write(endings.shift()!);
+    // Endings have titles, so they go out only if this round shows that the owner is signed in. A new ending shows it too,
+    // because the feed has none for anyone else.
+    if (status || ended?.length) {
+      while (!behind && endings.length > 0) write(endings.shift()!);
+    }
+    endings = endings.slice(-DESKTOP_ENDINGS_MAX);
     // Without a new status, the app keeps the one it has.
     if (behind || !status) return;
     const isDue = checks * DESKTOP_STATUS_CHECK_MS >= DESKTOP_STATUS_REPEAT_MS;
@@ -81,7 +85,7 @@ export function startDesktopStatus(feed: DesktopFeed = emptyFeed, output: Writab
     output.off('drain', resume);
   };
   output.on('drain', resume);
-  // A broken pipe means that the app is gone. This stays after `stop`, because a line can still fail then.
+  // A broken pipe means that the app is gone. The sidecar logs that. This stays after `stop`: a line can still fail then.
   output.on('error', stop);
   check();
   return { stop };

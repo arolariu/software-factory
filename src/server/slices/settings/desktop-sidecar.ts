@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { shutdownBackendTelemetry } from '../../core/bootstrap.js';
 import { startDesktopStatus } from '../../core/composition/desktop-status.js';
 import { domainOperation } from '../../core/telemetry/domain.js';
+import { logEvent } from '../../core/telemetry/logger.js';
 import { classifyStartupFailureCode, defaultGitHubClientId, desktopOrigin, startServer } from '../../main.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
 import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
@@ -67,7 +68,9 @@ export async function runDesktopSidecar(
     parentClosed = true;
     shutdown.resolve(clean);
   };
-  // Without a listener, a pipe that breaks would end the process before the server has closed.
+  // Without a listener, a pipe that breaks would end the process before the server has closed. Every write that fails
+  // reports it again, but the log needs it only once.
+  readiness.once('error', (error) => logEvent('error', 'DESKTOP_PIPE_BROKEN', {}, error));
   readiness.on('error', () => {});
   const writeReadiness = (line: string) => new Promise<void>((resolve, reject) => {
     readiness.write(line, (error) => error ? reject(error) : resolve());

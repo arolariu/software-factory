@@ -109,10 +109,13 @@ export interface ManagementRoutes {
     | undefined;
 }
 
-/** What the desktop app tells the owner. It asks every five seconds, so the answers come from the database alone. */
+/** What the server tells the desktop app. It gathers this every five seconds, so all of it comes from the database alone. */
 export interface DesktopFeed {
   status(): DesktopStatus;
-  /** Runs and jobs that ended since the last call, oldest first. The first call after a start or sign-in only takes stock. */
+  /**
+   * Runs and jobs that ended since the last call, oldest first. There are none while nobody is signed in, and the first
+   * call after a start or sign-in only takes stock.
+   */
   ended(): DesktopEnded[];
 }
 

@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { Value } from 'typebox/value';
 import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { desktopLine, desktopMessage } from '../../../shared/core/desktop.js';
@@ -27,6 +28,17 @@ function watchForCrashes() {
   process.on('uncaughtException', crashed);
   onTestFinished(() => { process.off('uncaughtException', crashed); });
   return crashed;
+}
+
+const brokenPipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+/** Collects what the server logs about its pipe from here on. */
+function watchPipeLog() {
+  const exporter = new InMemoryLogRecordExporter();
+  logs.disable();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  onTestFinished(() => logs.disable());
+  return () => exporter.getFinishedLogRecords().filter(({ body }) => body === 'DESKTOP_PIPE_BROKEN')
+    .map(({ attributes }) => attributes['error.code']);
 }
 
 let root: string;
@@ -103,8 +115,9 @@ it.each([
   }
 });
 
-it('outlives a broken output pipe, and ends once the control pipe closes', async () => {
+it('outlives a broken output pipe, logs it once, and ends when the control pipe closes', async () => {
   const crashed = watchForCrashes();
+  const logged = watchPipeLog();
   const control = new PassThrough();
   const broken = Promise.withResolvers<string>();
   let ready: string | undefined;
@@ -116,7 +129,7 @@ it('outlives a broken output pipe, and ends once the control pipe closes', async
         ready = line;
         return done();
       }
-      done(new Error('write EPIPE'));
+      done(brokenPipe());
       broken.resolve(ready);
     },
   });
@@ -128,11 +141,14 @@ it('outlives a broken output pipe, and ends once the control pipe closes', async
       headers: { 'x-factory-desktop-channel': '05'.repeat(32), origin: 'https://factory.localhost' },
     });
     expect(response.status).toBe(200);
+    // `process.stdout` stays open and reports each write that fails.
+    readiness.emit('error', brokenPipe());
   } finally {
     control.end();
     await child;
   }
   expect(crashed).not.toHaveBeenCalled();
+  expect(logged()).toEqual(['EPIPE']);
 });
 
 it('advertises readiness only after private startup and closes when the parent pipe closes', async () => {
@@ -471,17 +487,21 @@ it('omits readiness frames when the parent closes during startup and rejects rea
   // Readiness pipe write failure rejects and closes the server
   {
     const crashed = watchForCrashes();
+    const logged = watchPipeLog();
     const control = new PassThrough();
     const failingReadiness = new Writable({
       write(_chunk, _encoding, callback) {
-        callback(new Error('broken readiness pipe'));
+        callback(brokenPipe());
       },
     });
     const child = expect(runDesktopSidecar(control, failingReadiness, { dataDir, artifactDir }))
-      .rejects.toThrow('broken readiness pipe');
+      .rejects.toThrow('write EPIPE');
     control.write(Buffer.alloc(64, 5));
     await child;
     expect(crashed).not.toHaveBeenCalled();
+    // `process.stdout` would report the next line that fails as well.
+    expect(() => failingReadiness.emit('error', brokenPipe())).not.toThrow();
+    expect(logged()).toEqual(['EPIPE']);
   }
 });
 

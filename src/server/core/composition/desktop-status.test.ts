@@ -160,6 +160,14 @@ it('forgets a change that is undone while the app is behind', async () => {
   expect(sent()).toEqual([statusOf(0)]);
 });
 
+it('sends an app that reads every ending, even more than 100 at once', async () => {
+  startDesktopStatus(feed, output);
+  const all = Array.from({ length: 130 }, (_, index) => endingOf(`r${index}`));
+  endings = [...all];
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sent().slice(1)).toEqual(all);
+});
+
 it('drops the oldest endings once more than 100 wait for the app', async () => {
   openPipe(false);
   startDesktopStatus(feed, output);
@@ -184,6 +192,42 @@ it.each([
   await vi.advanceTimersByTimeAsync(delay);
   await readOn();
   expect(sent().slice(1)).toEqual([signedOut]);
+});
+
+it.each([
+  ['the status', false], ['every read', true],
+])('keeps titles waiting when %s fails, because the owner may have signed out', async (_what, everyReadFails) => {
+  openPipe(false);
+  startDesktopStatus(feed, output);
+  endings = [endingOf('r2')];
+  await vi.advanceTimersByTimeAsync(5_000);
+  signedIn = false;
+  feed.status.mockImplementation(failWith('The database is busy.'));
+  if (everyReadFails) feed.ended.mockImplementation(failWith('The database is busy.'));
+  await readOn();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sent()).toEqual([statusOf(0)]);
+
+  feed.status.mockImplementation(() => signedOut);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sent().slice(1)).toEqual([signedOut]);
+});
+
+it.each([
+  ['the status', () => { feed.status.mockImplementation(() => statusOf(0)); }, []],
+  // The feed has no endings for anyone who is signed out.
+  ['a new ending', () => { endings = [endingOf('r3')]; }, [endingOf('r3')]],
+])('sends the titles that waited once %s shows that the owner is still signed in', async (_what, recover, news) => {
+  openPipe(false);
+  startDesktopStatus(feed, output);
+  endings = [endingOf('r2')];
+  await vi.advanceTimersByTimeAsync(5_000);
+  feed.status.mockImplementation(failWith('The database is busy.'));
+  await readOn();
+  expect(sent()).toEqual([statusOf(0)]);
+  recover();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sent().slice(1)).toEqual([endingOf('r2'), ...news]);
 });
 
 it('sends an empty status when gathering fails, and carries on', async () => {

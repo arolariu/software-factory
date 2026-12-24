@@ -685,11 +685,14 @@ reads. The app never answers there. It stops the server by closing the server's 
 4. [`desktop-status.ts`](../../src/server/core/composition/desktop-status.ts) writes a
    status when it changed, and once a minute if it didn't. While the app is behind, the last
    100 endings wait for it. Once it has caught up, it gets those and the newest status. After
-   a sign-out it gets no titles, not even ones that were waiting.
+   a sign-out it gets no titles, not even ones that were waiting. While the server can't tell
+   whether the owner is signed in, those keep waiting.
 
 Nothing else may write to that output. The server's log goes to a file. The app must keep
-reading: on Windows a full pipe stops the whole server until there's room again. The app
-doesn't use these messages yet. It reads up to `ready` and drops the rest.
+reading: on Windows a full pipe stops the whole server until there's room again. If the pipe
+breaks, the server logs `DESKTOP_PIPE_BROKEN` and sends nothing more, but runs on until its
+input closes. The app doesn't use these messages yet. It reads up to `ready` and drops the
+rest.
 
 **From the app to the portal.**
 
