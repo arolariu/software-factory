@@ -28,11 +28,11 @@ import type { SettingsRoutesOptions } from './types.js';
  */
 export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRoutesOptions): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
+  const beforeSignIn = createRouteRegistrar(app);
   const { setup } = options;
   const secureCookie = options.origin.startsWith('https:');
 
-  registrar.route('GET', '/api/setup/status', {}, (request, reply) => {
+  beforeSignIn.route('GET', '/api/setup/status', { access: 'public' }, (request, reply) => {
     const { state } = setup.status();
     let sid = readSessionId(request);
     if (state === 'unclaimed' && options.nativeSetup) {
@@ -43,7 +43,7 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
       }
       setup.grantNativeClaim(sid!);
     }
-    return registrar.sendJson(reply, 200, SetupStatus, {
+    return beforeSignIn.sendJson(reply, 200, SetupStatus, {
       state,
       pairingAvailable: state === 'unclaimed',
       paired: !!sid && setup.hasClaim(sid),
@@ -51,7 +51,7 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
     });
   });
 
-  registrar.route('POST', '/api/setup/pair', { body: SetupPair }, (request, reply) => {
+  beforeSignIn.route('POST', '/api/setup/pair', { access: 'public', body: SetupPair }, (request, reply) => {
     const session = readSessionId(request);
     const csrf = request.headers[CSRF_HEADER_NAME];
     if (
@@ -76,46 +76,41 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
       resolveRequester: (sid) => identity.resolveRequester(sid),
       verifyCsrf: (sid, token) => identity.verifyCsrf(sid, token),
     });
+  const registrar = createRouteRegistrar(app, guards);
 
   registrar.route(
     'POST',
     '/api/authorization/flows',
-    { body: AuthorizationIntentSchema },
-    async (request, reply) => {
-      const sid = await guards.requireCsrf(request);
+    { access: 'session', body: AuthorizationIntentSchema },
+    async (request, reply, { sessionId }) => {
       if (
         options.nativeSetup &&
         request.body.intent === 'sign_in' &&
         setup.status().state === 'unclaimed'
       ) {
-        setup.grantNativeClaim(sid);
+        setup.grantNativeClaim(sessionId);
       }
-      return registrar.sendJson(reply, 200, FlowStart, await authorization.start(sid, request.body));
+      return registrar.sendJson(reply, 200, FlowStart, await authorization.start(sessionId, request.body));
     },
   );
 
-  registrar.route('GET', '/api/authorization/flows', {}, (request, reply) => {
+  registrar.route('GET', '/api/authorization/flows', { access: 'public' }, (request, reply) => {
     const sid = guards.readSessionId(request);
     return registrar.sendJson(reply, 200, ActiveFlow, {
       flow: sid ? authorization.active(sid) : null,
     });
   });
 
-  registrar.route('GET', '/api/authorization/flows/:id', { params: FlowPath }, (request, reply) =>
-    registrar.sendJson(
-      reply,
-      200,
-      FlowStatus,
-      authorization.status(guards.requireSession(request), request.params.id),
-    ),
+  registrar.route('GET', '/api/authorization/flows/:id', { access: 'session', params: FlowPath }, (request, reply, { sessionId }) =>
+    registrar.sendJson(reply, 200, FlowStatus, authorization.status(sessionId, request.params.id)),
   );
 
   registrar.route(
     'DELETE',
     '/api/authorization/flows/:id',
-    { params: FlowPath },
-    async (request, reply) => {
-      authorization.cancel(await guards.requireCsrf(request), request.params.id);
+    { access: 'session', params: FlowPath },
+    async (request, reply, { sessionId }) => {
+      authorization.cancel(sessionId, request.params.id);
       return reply.code(204).send();
     },
   );
@@ -123,15 +118,14 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
   registrar.route(
     'POST',
     '/api/authorization/flows/:id/complete',
-    { params: FlowPath },
-    async (request, reply) => {
-      const sid = await guards.requireCsrf(request);
-      const completed = authorization.complete(sid, request.params.id);
+    { access: 'session', params: FlowPath },
+    async (request, reply, { sessionId }) => {
+      const completed = authorization.complete(sessionId, request.params.id);
       if (completed.sessionId !== undefined) {
         guards.setSessionCookie(reply, completed.sessionId);
       }
       if (completed.connectionId && (options.syncConnection || options.initializeArtifactBranch)) {
-        const requester = await identity.resolveRequester(completed.sessionId ?? sid);
+        const requester = await identity.resolveRequester(completed.sessionId ?? sessionId);
         if (requester) {
           options.syncConnection?.(requester, completed.connectionId);
           options.initializeArtifactBranch?.(requester, completed.connectionId);
@@ -141,32 +135,23 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
     },
   );
 
-  registrar.route('GET', '/api/settings/instance', {}, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
-    return registrar.sendJson(reply, 200, InstanceSettings, settings.read(requester));
-  });
+  registrar.route('GET', '/api/settings/instance', { access: 'owner' }, (_request, reply, { requester }) =>
+    registrar.sendJson(reply, 200, InstanceSettings, settings.read(requester)),
+  );
 
   registrar.route(
     'PUT',
     '/api/settings/instance',
-    { body: UpdateInstanceSettings },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
-      return registrar.sendJson(
-        reply,
-        200,
-        InstanceSettings,
-        settings.update(requester, request.body),
-      );
-    },
+    { access: 'owner', body: UpdateInstanceSettings },
+    (request, reply, { requester }) =>
+      registrar.sendJson(reply, 200, InstanceSettings, settings.update(requester, request.body)),
   );
 
   registrar.route(
     'DELETE',
     '/api/connections/:id/authorization',
-    { params: ByIdParams },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams },
+    async (request, reply, { requester }) => {
       disconnectRepository(request.params.id, requester);
       return reply.code(204).send();
     },

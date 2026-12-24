@@ -44,22 +44,22 @@ interface IdentityRoutesOptions {
  */
 export function registerIdentityRoutes(app: FastifyInstance, options: IdentityRoutesOptions): void {
   ensureCookiePlugin(app);
-  const registrar = createRouteRegistrar(app);
   const { guards, sseRegistry } = options;
+  const registrar = createRouteRegistrar(app, guards);
 
   function requireIdentity(): IdentityPort {
     if (!options.identity) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
     return options.identity;
   }
 
-  registrar.route('GET', '/api/auth/csrf', {}, async (request, reply) => {
+  registrar.route('GET', '/api/auth/csrf', { access: 'public' }, async (request, reply) => {
     const issueCsrf = options.preSession ?? requireIdentity().csrf;
     const csrf = await issueCsrf(guards.readSessionId(request));
     if (csrf.sessionId !== undefined) guards.setSessionCookie(reply, csrf.sessionId);
     return registrar.sendJson(reply, 200, CsrfResponse, { csrfToken: csrf.csrfToken });
   });
 
-  registrar.route('GET', '/api/auth/github/hosts', {}, async (_request, reply) =>
+  registrar.route('GET', '/api/auth/github/hosts', { access: 'public' }, async (_request, reply) =>
     registrar.sendJson(reply, 200, GitHubHostsResponse, {
       items: await requireIdentity().githubHosts(),
     }),
@@ -68,8 +68,8 @@ export function registerIdentityRoutes(app: FastifyInstance, options: IdentityRo
   registrar.route(
     'POST',
     '/api/auth/:provider/start',
-    { params: ProviderPathParams, body: AuthorizationIntentSchema },
-    async (request, reply) => {
+    { access: 'session', params: ProviderPathParams, body: AuthorizationIntentSchema },
+    async (request, reply, { sessionId }) => {
       const identity = requireIdentity();
       const { provider } = request.params;
       const intent = request.body;
@@ -81,7 +81,6 @@ export function registerIdentityRoutes(app: FastifyInstance, options: IdentityRo
       ) {
         throw new ApiFailure('INVALID_REQUEST');
       }
-      const sessionId = await guards.requireCsrf(request);
       const principal =
         intent.intent === 'sign_in'
           ? await guards.optionalRequester(request)
@@ -104,9 +103,8 @@ export function registerIdentityRoutes(app: FastifyInstance, options: IdentityRo
   registrar.route(
     'GET',
     '/auth/:provider/callback',
-    { params: ProviderPathParams, querystring: CallbackQuery },
-    async (request, reply) => {
-      const sessionId = guards.requireSession(request);
+    { access: 'session', params: ProviderPathParams, querystring: CallbackQuery },
+    async (request, reply, { sessionId }) => {
       const identity = requireIdentity();
       const result = await identity.completeAuthorization(request.params.provider, sessionId, {
         state: request.query.state,
@@ -127,35 +125,26 @@ export function registerIdentityRoutes(app: FastifyInstance, options: IdentityRo
     },
   );
 
-  registrar.route('POST', '/api/auth/logout', { body: EmptySchema }, async (request, reply) => {
-    const { requester, sessionId } = await guards.requireWrite(request);
+  registrar.route('POST', '/api/auth/logout', { access: 'owner', body: EmptySchema }, async (_request, reply, { requester, sessionId }) => {
     await requireIdentity().logout(requester, sessionId);
     sseRegistry.closeForSession(sessionId);
     guards.clearSessionCookie(reply);
     return reply.code(204).send();
   });
 
-  registrar.route('GET', '/api/me', {}, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
-    return registrar.sendJson(reply, 200, MeResponse, await requireIdentity().me(requester));
-  });
+  registrar.route('GET', '/api/me', { access: 'owner' }, async (_request, reply, { requester }) =>
+    registrar.sendJson(reply, 200, MeResponse, await requireIdentity().me(requester)),
+  );
 
-  registrar.route('GET', '/api/copilot/accounts', {}, async (request, reply) => {
-    const { requester } = await guards.requireRead(request);
-    return registrar.sendJson(
-      reply,
-      200,
-      CopilotAccountsResponse,
-      await requireIdentity().copilotAccounts(requester),
-    );
-  });
+  registrar.route('GET', '/api/copilot/accounts', { access: 'owner' }, async (_request, reply, { requester }) =>
+    registrar.sendJson(reply, 200, CopilotAccountsResponse, await requireIdentity().copilotAccounts(requester)),
+  );
 
   registrar.route(
     'PUT',
     '/api/copilot/accounts/default',
-    { body: CopilotDefaultRequest },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', body: CopilotDefaultRequest },
+    async (request, reply, { requester }) => {
       await requireIdentity().setDefaultCopilotAccount(requester, request.body.accountId);
       return reply.code(204).send();
     },
@@ -164,9 +153,8 @@ export function registerIdentityRoutes(app: FastifyInstance, options: IdentityRo
   registrar.route(
     'POST',
     '/api/copilot/accounts/:id/catalog',
-    { params: ByIdParams, body: EmptySchema },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+    { access: 'owner', params: ByIdParams, body: EmptySchema },
+    async (request, reply, { requester }) => {
       const catalog = requireIdentity().copilotCatalog;
       if (!catalog) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return registrar.sendJson(
