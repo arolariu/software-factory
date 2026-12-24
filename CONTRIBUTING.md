@@ -44,10 +44,6 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
   feature internals. Connect slices through narrow ports at the composition
   roots. The [architecture checks](src/server/core/architecture-rules.test.ts)
   enforce import boundaries, file budgets and the ban on `index.ts` barrels.
-- Each slice's `fence.json` names the files that other slices may use, the slices it uses
-  and the tables it owns. A failure says what to change. A new entry in `exports` or
-  `imports` ties two slices together, so say why in the pull request. The rules are points
-  10 and 11 of [ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md).
 - Keep dependency and protocol versions exact. Keep `type-fest` although `src/`
   never imports it: Mermaid's published types need it but do not declare it, and
   `skipLibCheck` is off. Use Bash for automation and
@@ -62,6 +58,35 @@ an issue change can touch [wire schemas](src/shared/slices/issues/),
   Before moving data across a boundary, use the [trust checklist](docs/architecture/threat-model.md#review-checklist-for-pull-requests-that-touch-a-boundary).
 - For UI work, read the [product brief](PRODUCT.md) and [design system](DESIGN.md).
   Keep missing data distinct from zero, and reading distinct from acting.
+
+## Fences between slices
+
+Each slice has a `fence.json`. This is the one of the server's `skills`:
+
+```json
+{
+  "tags": ["server/skills"],
+  "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "imports": ["server/settings"],
+  "tables": ["skill_files", "skill_versions", "skills"]
+}
+```
+
+- `exports` names the files that other slices may use, without `.ts`. So `page-loader.svelte`
+  stands for `page-loader.svelte.ts`. A file with `accessibleTo` is only for the code named there.
+- `imports` names the slices of the same tier that this one uses.
+- `tables` names the database tables that only this slice may use.
+
+[The check](src/server/core/architecture-rules.ts) runs with `npm test`. To run it alone, use
+`npm test -- src/server/core/architecture-rules.test.ts`. A failure says what to change. A new
+entry in `exports` or `imports` ties two slices together, so say why in the pull request. The
+rules are points 6 to 11 of [ADR 0032](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md).
+
+**What the check cannot see:**
+
+- An import whose path is put together at run time, `import.meta.glob`, and `@import` in CSS.
+- In SQL, a table after a comma, keywords in small letters, and a query put together from several strings.
+- What a test uses. Tests in a slice may use any other slice and any table.
 
 ## Where types live
 

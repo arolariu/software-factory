@@ -14,10 +14,11 @@ describe('readImports', () => {
     ["export * from './a.js';", value],
     ["export { a } from './a.js';", value],
     ["const load = () => import('./a.js');", value],
+    ['const load = () => import(`./a.js`);', value],
+    ["import { type A, type B } from './a.js';", value],
+    ["export { type A } from './a.js';", value],
     ["import type { A } from './a.js';", type],
-    ["import { type A, type B } from './a.js';", type],
     ["export type { A } from './a.js';", type],
-    ["export { type A } from './a.js';", type],
     ["let a: import('./a.js').A;", type],
   ])('reads %s in TypeScript and in a Svelte script', (source, expected) => {
     expect(readImports('a.ts', source)).toEqual([expected]);
@@ -54,6 +55,10 @@ describe('readImports', () => {
       { specifier: './row.js', typeOnly: true },
     ]);
   });
+});
+
+it('names the Svelte file that it can\'t parse', () => {
+  expect(() => readImports('src/web/A.svelte', '<p>')).toThrow("src/web/A.svelte can't be parsed: `<p>` was left open");
 });
 
 describe('readStrings', () => {

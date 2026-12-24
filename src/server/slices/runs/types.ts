@@ -589,6 +589,7 @@ export interface LocalGitPort {
   resolve(connectionId: string, requester: Requester): Extract<RunConnection, { provider: 'local_git' }> | undefined;
   verify(connectionId: string, requester: Requester): Promise<LocalGitBinding>;
   requireBinding(connectionId: string, requester: Requester): LocalGitBinding;
+  /** Takes what `verify` or `requireBinding` returned. The connector needs more than the three fields named here. */
   checkpoints(binding: LocalGitBinding): LocalGitCheckpoints;
   runHost(requester: Requester, connectionId: string, run?: RunRecord): Promise<{
     host: GitHubPort & PullRequestHostPort; transport: LocalGitTransport | null;
