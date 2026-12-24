@@ -2,7 +2,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import type SQLite from 'better-sqlite3';
-import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type onRequestAsyncHookHandler } from 'fastify';
 import { BuildSchema, HealthSchema, type BuildDto } from '../../shared/core/schemas.js';
 import { registerManagementRoutes } from './composition/management-routes.js';
 import { createPortalGuards, registerPortalRoutes } from './composition/portal-routes.js';
@@ -28,7 +28,8 @@ export interface BuildAppOptions {
   logger?: boolean | undefined;
   portal?: PortalOptions | undefined;
   management?: ManagementRoutes | undefined;
-  allowRequest?: ((request: FastifyRequest) => boolean) | undefined;
+  /** Runs before every route and can refuse a request that isn't meant for this server. */
+  gate?: onRequestAsyncHookHandler | undefined;
   telemetry?: BackendTelemetry | undefined;
   sseRegistry?: SseSessionRegistry | undefined;
 }
@@ -92,12 +93,7 @@ export async function buildApp(options: BuildAppOptions): Promise<FastifyInstanc
     sseRegistry.closeAll();
     telemetry.sink.closeAllStreams();
   });
-  if (options.allowRequest) {
-    const allowRequest = options.allowRequest;
-    app.addHook('onRequest', async (request, reply) => {
-      if (!allowRequest(request)) return sendProblem(new ApiFailure('NOT_FOUND'), request, reply);
-    });
-  }
+  if (options.gate) app.addHook('onRequest', options.gate);
   app.register(fastifyStatic, {
     root: assetsRoot,
     prefix: '/assets/',

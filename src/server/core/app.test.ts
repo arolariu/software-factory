@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { buildApp } from './app.js';
+import { onlyForHost } from './http/host.js';
 import { contentSecurityPolicy } from './http/security-headers.js';
 import { createSseSessionRegistry } from './http/sse-registry.js';
 import { migrate } from './persistence/migrations.js';
@@ -68,11 +69,10 @@ describe('Fastify foundation', () => {
         build,
         telemetry,
         isDraining: () => { throw new TypeError('healthz-canary'); },
-        allowRequest: (request) => {
+        gate: async (request) => {
           if (request.url === '/api/build' || request.url === '/api/telemetry/config') {
             throw new TypeError('token-canary cookie-canary prompt-canary');
           }
-          return true;
         },
       });
       // Excluded paths (/healthz, /api/telemetry/*) return 500 without emitting telemetry
@@ -126,9 +126,8 @@ describe('Fastify foundation', () => {
         staticRoot: directory,
         build,
         telemetry,
-        allowRequest: (request) => {
+        gate: async (request) => {
           if (request.url === '/api/build') throw thrown;
-          return true;
         },
       });
       const tracer = trace.getTracer('build-app-test');
@@ -294,7 +293,8 @@ describe('Fastify foundation', () => {
     const headers = {
       'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-opener-policy': 'same-origin',
     };
-    const server = await makeApp();
+    app = await buildApp({ db, staticRoot: directory, build, gate: onlyForHost('http://localhost') });
+    const server = app;
     for (const [url, status] of [
       ['/api/build', 200], ['/api/me', 401], ['/api/missing', 404], ['/missing.css', 404], ['/healthz', 503],
       ['/assets/version.json', 200], ['/%zz', 400],
@@ -304,6 +304,10 @@ describe('Fastify foundation', () => {
       expect(reply.headers, url).toMatchObject(headers);
       expect(reply.headers, url).not.toHaveProperty('content-security-policy');
     }
+
+    const redirect = await server.inject({ url: '/runs', headers: { accept: 'text/html', host: '127.0.0.1' } });
+    expect(redirect.statusCode).toBe(307);
+    expect(redirect.headers).toMatchObject(headers);
 
     // The page's script changes with every build, so its policy has to follow without a restart.
     for (const script of ['one()', 'two()']) {

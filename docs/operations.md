@@ -14,13 +14,16 @@ second terminal when issuing a setup code.
 |---|---|
 | `PORT` | TCP port, default `3000`. The default local origin uses this port. |
 | `FACTORY_DATA_DIR` | Local default: `data/` next to `dist/`. An explicit directory must already exist, be private and be writable. |
-| `FACTORY_PUBLIC_ORIGIN` | Exact browser origin, with no path or trailing slash. Use canonical HTTPS behind ingress. |
+| `FACTORY_PUBLIC_ORIGIN` | Exact browser origin, with no path or trailing slash. Use canonical HTTPS behind ingress. The server answers only for this host name. |
 | `FACTORY_GITHUB_CLIENT_ID` | Optional **public** client ID for a device-flow GitHub App. The [default app](https://github.com/apps/arolariu-software-factory) is built in. `FACTORY_GITHUB_PORTAL_CLIENT_ID` is a compatibility fallback. |
 
 The [managed server](../src/server/core/composition/management-runtime.ts) registers GitHub.com.
 `FACTORY_IDENTITY_CONFIG_FILE` has no effect. If it is set, startup logs one
 `LEGACY_IDENTITY_IGNORED` warning without the value; remove the variable. Setup
 cannot claim a database that has users but no owner.
+
+A page visit to `localhost` is sent to `127.0.0.1`. Any other host name gets
+`421 HOST_NOT_ALLOWED`, except for the health check.
 
 Check `GET /healthz` for readiness and `GET /api/build` for build metadata.
 For example, `curl -fsS http://127.0.0.1:3000/healthz` should return an `ok`
@@ -38,7 +41,8 @@ The final image runs as the non-root `node` user. Provide:
   volume, an unmounted path or a memory-backed mount is not supported.
 - A canonical `FACTORY_PUBLIC_ORIGIN` such as `https://factory.example.org`.
   Forward that origin through trusted HTTPS ingress to the private HTTP listener.
-  Preserve the host and allow streaming responses for run activity.
+  Preserve the `Host` header and allow streaming responses for run activity. If the
+  proxy changes it, every request gets `421 HOST_NOT_ALLOWED`.
 - An npm configuration file outside the checkout for the **build only**. Pass
   its path as the `npm_config` build secret, not as an image argument.
 
