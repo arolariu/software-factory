@@ -11,7 +11,7 @@ use std::{
 
 use factory_desktop_protocol::{Ended, ItemKind, Outcome, Status};
 
-use Step::{Crashes, EndsEarly, Fails, FailsWith, Hangs, Panics, Runs, Upgrades};
+use Step::{Crashes, EndsEarly, Fails, FailsWith, Hangs, Panics, Runs, TakesForever, Upgrades};
 
 use super::*;
 
@@ -29,6 +29,8 @@ enum Step {
     Hangs(Arc<Barrier>),
     /// Says that it brings the data up to date, then takes the next step.
     Upgrades,
+    /// Isn't ready before the app exits.
+    TakesForever,
 }
 
 /// Stands in for the server. Each start takes the next step.
@@ -115,6 +117,12 @@ impl Scripted {
         }
         match step {
             Fails => return Err(io::Error::other("invented")),
+            TakesForever => {
+                while !(signals.is_stopping)() {
+                    thread::sleep(Duration::from_millis(10));
+                }
+                return Err(ErrorKind::Interrupted.into());
+            }
             FailsWith(kind, text) => return Err(io::Error::new(kind, text)),
             EndsEarly => {
                 return Err(io::Error::other(EndedBeforeReady {
@@ -673,11 +681,27 @@ fn an_upgrade_is_reported_and_its_failure_waits_for_the_owner() {
     assert_eq!(events.take(3), ["Upgrading", "Ready", "Message"]);
 }
 
+/// An upgrade can take minutes. The app doesn't wait for it, and the server doesn't go on without the app.
+#[test]
+fn quitting_ends_a_start_that_is_under_way() {
+    Recorder::start();
+    let server = Scripted::new([Upgrades, TakesForever]);
+    let (keeper, events) = server.keep(quick());
+    assert_eq!(events.next(), "Upgrading");
+    let began = Instant::now();
+    keeper.stop();
+    assert!(began.elapsed() < STOP_LIMIT / 2);
+    assert!(events.are_over());
+    let lines = Recorder::lines_of(&server);
+    assert_eq!(lines, ["INFO The app exits before the server has started."]);
+}
+
 #[test]
 fn an_incomplete_installation_is_named_before_anything_starts() {
     let root = std::env::temp_dir();
     let mut start = packaged_server(root.join("no-such-stage"), root, None);
     let signals = ServerSignals {
+        is_stopping: &|| false,
         on_upgrade: &mut || panic!("nothing ran"),
         on_message: Box::new(|_| panic!("nothing ran")),
         on_exit: Box::new(|| panic!("nothing ran")),

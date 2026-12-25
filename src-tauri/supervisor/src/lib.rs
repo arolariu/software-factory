@@ -6,14 +6,14 @@ use std::{
     io::{self, BufRead, BufReader, Write},
     mem,
     path::Path,
-    process::{ChildStdin, ChildStdout, Command, ExitStatus, Stdio},
+    process::{ChildStdout, Command, ExitStatus, Stdio},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use factory_desktop_protocol::PipeMessage;
@@ -70,6 +70,14 @@ impl fmt::Display for EndedBeforeReady {
 
 impl std::error::Error for EndedBeforeReady {}
 
+/// How long a start waits for the sidecar's next line.
+#[derive(Clone, Copy)]
+struct Patience<'a> {
+    limit: Duration,
+    /// Nobody needs the sidecar any more.
+    is_cancelled: &'a dyn Fn() -> bool,
+}
+
 fn startup_error(stage: &'static str, error: io::Error) -> io::Error {
     // The sidecar's end is the problem then, and not the vault key or whatever else was next.
     if EndedBeforeReady::in_error(&error).is_some() {
@@ -80,7 +88,6 @@ fn startup_error(stage: &'static str, error: io::Error) -> io::Error {
 
 pub struct Sidecar {
     child: OwnedChild,
-    control: Option<ChildStdin>,
     lock: Option<InstanceLock>,
     token: Zeroizing<[u8; 32]>,
     port: u16,
@@ -95,13 +102,22 @@ impl Sidecar {
         data_dir: &Path,
         github_client_id: Option<&str>,
     ) -> io::Result<Self> {
-        Self::start_with_handlers(stage, data_dir, github_client_id, || {}, |_| {}, || {})
+        Self::start_with_handlers(
+            stage,
+            data_dir,
+            github_client_id,
+            &|| false,
+            || {},
+            |_| {},
+            || {},
+        )
     }
 
     /// Starts the bundled runtime. `on_upgrade` is called if the sidecar has to bring the owner's data up
-    /// to date first. That can take minutes, and this waits for it. `on_message` gets every message, from
-    /// the sidecar's first status on. `on_exit` follows the last one if the sidecar ends without
-    /// [`stop`](Self::stop).
+    /// to date first. That can take minutes, and this waits for it. Once `is_cancelled` says so, the
+    /// sidecar ends as with [`stop`](Self::stop), and this fails. If that cut an upgrade off, the next
+    /// start begins it again. `on_message` gets every message, from the sidecar's first status on.
+    /// `on_exit` follows the last one if the sidecar ends without [`stop`](Self::stop).
     ///
     /// The last two run on the thread that reads the sidecar's output, so they may only hand on what
     /// they get. They must not wait for anything: not for the window or the owner, and not for a lock
@@ -111,6 +127,7 @@ impl Sidecar {
         stage: &Path,
         data_dir: &Path,
         github_client_id: Option<&str>,
+        is_cancelled: &dyn Fn() -> bool,
         on_upgrade: impl FnMut(),
         on_message: impl FnMut(PipeMessage) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
@@ -127,7 +144,6 @@ impl Sidecar {
 
         let Ready {
             child,
-            input,
             output,
             port,
             status,
@@ -136,11 +152,13 @@ impl Sidecar {
             token.as_slice(),
             |check| factory_desktop_vault_key::load_or_initialize(&data_dir, check),
             on_upgrade,
-            START_TIMEOUT,
+            Patience {
+                limit: START_TIMEOUT,
+                is_cancelled,
+            },
         )?;
         let started = Self {
             child,
-            control: Some(input),
             lock: Some(lock),
             token,
             port,
@@ -166,7 +184,6 @@ impl Sidecar {
 
     pub fn stop(&mut self) -> io::Result<ExitStatus> {
         self.stopping.store(true, Ordering::Release);
-        self.control.take();
         let status = self.child.stop_tree(STOP_TIMEOUT)?;
         self.lock.take();
         Ok(status)
@@ -176,7 +193,6 @@ impl Sidecar {
 /// A process that's ready, with its first status.
 struct Ready {
     child: OwnedChild,
-    input: ChildStdin,
     output: BufReader<ChildStdout>,
     port: u16,
     status: PipeMessage,
@@ -184,73 +200,80 @@ struct Ready {
 
 /// Starts the process and takes it through its start-up lines, until it has a port and has sent its
 /// first status. `load_key` can have the vault key checked first, and then the same process carries on.
-/// Unless it upgrades, the process may take up to `limit` for each line.
+/// Unless it upgrades, the process may take up to the limit for each line.
 fn start_process(
     command: impl Fn(bool) -> Command,
     token: &[u8],
     load_key: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<VaultKey>,
     mut on_upgrade: impl FnMut(),
-    limit: Duration,
+    patience: Patience<'_>,
 ) -> io::Result<Ready> {
     let launch = |preflight: bool| -> io::Result<_> {
         let mut child = OwnedChild::spawn(command(preflight))
             .map_err(|error| startup_error("sidecar launch", error))?;
-        let mut input = child
-            .take_stdin()
-            .ok_or_else(|| io::Error::other("Desktop control pipe is unavailable."))?;
         let output = child
             .take_stdout()
             .ok_or_else(|| io::Error::other("Desktop readiness pipe is unavailable."))?;
-        or_its_end(input.write_all(token), &mut child)
-            .map_err(|error| startup_error("startup frame", error))?;
+        tell(&mut child, token)?;
         // Every line goes through this one. A second reader would miss what this one has read ahead.
-        Ok((child, input, BufReader::new(output)))
+        Ok((child, BufReader::new(output)))
     };
     let mut next_line = |output| {
-        let (line, output) = wait_for_frame(output, limit, |pipe| read_startup_line(pipe))?;
+        let (line, output) = wait_for_frame(output, patience, |pipe| read_startup_line(pipe))?;
         if line != StartupLine::Upgrading {
             return Ok((line, output));
         }
         on_upgrade();
         // This takes as long as it takes. Cut off, it would begin again with the next start, and never
         // get any further.
-        wait_for_frame(output, Duration::MAX, |pipe| read_startup_line(pipe))
+        let patience = Patience {
+            limit: Duration::MAX,
+            ..patience
+        };
+        wait_for_frame(output, patience, |pipe| read_startup_line(pipe))
     };
 
     // Keep the same sidecar and its database lock through key publication.
     let mut checked = None;
     let key = load_key(&mut || {
-        let (mut child, input, output) = launch(true)?;
+        let (mut child, output) = launch(true)?;
         let asked = next_line(output).and_then(|(line, output)| match line {
             StartupLine::Key => Ok(output),
             _ => Err(invalid_readiness_error()),
         });
         let output = or_its_end(asked, &mut child)?;
-        checked = Some((child, input, output));
+        checked = Some((child, output));
         Ok(())
     })
     .map_err(|error| startup_error("vault key", error))?;
-    let (mut child, mut input, output) = match checked {
+    let (mut child, output) = match checked {
         Some(process) => process,
         None => launch(false)?,
     };
-    let written = input.write_all(key.as_slice()).and_then(|()| input.flush());
-    or_its_end(written, &mut child).map_err(|error| startup_error("startup frame", error))?;
+    tell(&mut child, key.as_slice())?;
     drop(key);
 
     let ready = next_line(output).and_then(|(line, output)| match line {
-        StartupLine::Ready(port) => Ok((port, wait_for_status(output, limit)?)),
+        StartupLine::Ready(port) => Ok((port, wait_for_status(output, patience)?)),
         _ => Err(invalid_readiness_error()),
     });
     let (port, (status, output)) =
         or_its_end(ready, &mut child).map_err(|error| startup_error("readiness", error))?;
     Ok(Ready {
         child,
-        input,
         output,
         port,
         status,
     })
+}
+
+/// Sends the sidecar a part of its startup frame.
+fn tell(child: &mut OwnedChild, part: &[u8]) -> io::Result<()> {
+    let input = child
+        .stdin()
+        .ok_or_else(|| io::Error::other("Desktop control pipe is unavailable."))?;
+    let written = input.write_all(part).and_then(|()| input.flush());
+    or_its_end(written, child).map_err(|error| startup_error("startup frame", error))
 }
 
 /// A step also fails because the sidecar has ended, or is about to. Then this says how it ended, and
@@ -261,6 +284,11 @@ fn or_its_end<T>(step: io::Result<T>, child: &mut OwnedChild) -> io::Result<T> {
             io::ErrorKind::BrokenPipe | io::ErrorKind::UnexpectedEof => None,
             // It said what's wrong. It still writes its own record of that, and then it ends.
             io::ErrorKind::Other => Some(error.to_string()),
+            // Killed at once, it could leave something half done.
+            io::ErrorKind::Interrupted => {
+                let _ = child.stop_tree(STOP_TIMEOUT);
+                return error;
+            }
             _ => return error,
         };
         child.stop_tree(STOP_TIMEOUT).map_or(error, |status| {
@@ -302,9 +330,9 @@ fn sidecar_command(
 /// that comes with this app.
 fn wait_for_status<R: BufRead + Send + 'static>(
     output: R,
-    limit: Duration,
+    patience: Patience<'_>,
 ) -> io::Result<(PipeMessage, R)> {
-    wait_for_frame(output, limit, |pipe| read_first_status(pipe)).map_err(|error| {
+    wait_for_frame(output, patience, |pipe| read_first_status(pipe)).map_err(|error| {
         match error.kind() {
             io::ErrorKind::TimedOut => no_status_error("no whole line came"),
             _ => error,
@@ -314,9 +342,11 @@ fn wait_for_status<R: BufRead + Send + 'static>(
 
 fn wait_for_frame<R: Send + 'static, T: Send + 'static>(
     mut output: R,
-    limit: Duration,
+    patience: Patience<'_>,
     read: impl FnOnce(&mut R) -> io::Result<T> + Send + 'static,
 ) -> io::Result<(T, R)> {
+    /// How often this looks whether anybody still needs the sidecar.
+    const LOOK: Duration = Duration::from_millis(100);
     let (send, receive) = mpsc::sync_channel(1);
     thread::Builder::new()
         .name("factory-desktop-ready".into())
@@ -324,15 +354,30 @@ fn wait_for_frame<R: Send + 'static, T: Send + 'static>(
             let result = read(&mut output);
             let _ = send.send((result, output));
         })?;
-    match receive.recv_timeout(limit) {
-        Ok((frame, output)) => Ok((frame?, output)),
-        Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "Desktop readiness was not received.",
-        )),
-        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other(
-            "Desktop readiness pipe closed unexpectedly.",
-        )),
+    let began = Instant::now();
+    loop {
+        let left = patience.limit.saturating_sub(began.elapsed());
+        match receive.recv_timeout(left.min(LOOK)) {
+            Ok((frame, output)) => return Ok((frame?, output)),
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
+                return Err(io::Error::other(
+                    "Desktop readiness pipe closed unexpectedly.",
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if (patience.is_cancelled)() => {
+                return Err(io::Error::new(
+                    io::ErrorKind::Interrupted,
+                    "Nobody needs the desktop sidecar any more.",
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) if left <= LOOK => {
+                return Err(io::Error::new(
+                    io::ErrorKind::TimedOut,
+                    "Desktop readiness was not received.",
+                ));
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
     }
 }
 

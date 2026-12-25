@@ -13,7 +13,7 @@ use factory_desktop_protocol::PipeMessage;
 use factory_desktop_vault_key::VaultKey;
 
 use super::{
-    EndedBeforeReady, Ready, START_TIMEOUT, Sidecar, describe, environment_is_allowed,
+    EndedBeforeReady, Patience, Ready, START_TIMEOUT, Sidecar, describe, environment_is_allowed,
     output::tests::{ENDED, STATUS, messages_in, status_with},
     platform::{InstanceLock, OwnedChild, RuntimePaths},
     readiness::{StartupLine, read_startup_line},
@@ -376,9 +376,12 @@ const TOKEN: &[u8; 32] = b"0123456789012345678901234567890\n";
 enum Then {
     /// After an error it takes a moment, like the real one, which still has its own record to write.
     Ends,
-    /// It waits for its input to close, and ends then.
+    /// It waits for its input to close. Then it leaves a file and ends.
     Stays,
 }
+
+/// What the stand-in leaves if it could finish its work.
+const FINISHED: &str = "finished";
 
 /// Stands in for the server. It reads its token and says this. An upgrade takes it five seconds. It ends
 /// with exit code 3.
@@ -391,6 +394,7 @@ fn fake_server(root: &Path, says: &str, then: Then) -> Command {
     let (lines, last_lines) = (root.join("lines"), root.join("last-lines"));
     fs::write(&lines, at_once).unwrap();
     fs::write(&last_lines, later).unwrap();
+    let finished = root.join(FINISHED);
     let is_error = says.starts_with("error");
     let mut command;
     if cfg!(windows) {
@@ -402,21 +406,23 @@ fn fake_server(root: &Path, says: &str, then: Then) -> Command {
             command.arg(last_lines);
         }
         if then == Then::Stays {
-            command.args(["&findstr", "x", ">nul"]);
+            command.args(["&findstr", "x", ">nul", "&type", "nul", ">"]);
+            command.arg(finished);
         } else if is_error {
             command.args(["&ping", "-n", "2", "127.0.0.1", ">nul"]);
         }
         command.args(["&exit", "3"]);
     } else {
         let wait = match then {
-            Then::Stays => "cat >/dev/null",
+            Then::Stays => r#"cat >/dev/null; : >"$2""#,
             Then::Ends if is_error => "sleep 1",
             Then::Ends => ":",
         };
         let upgrade = r#"if [ -s "$1" ]; then sleep 5; cat "$1"; fi"#;
         let script = format!(r#"read -r token; cat "$0"; {upgrade}; {wait}; exit 3"#);
         command = Command::new("sh");
-        command.arg("-c").arg(script).args([lines, last_lines]);
+        command.arg("-c").arg(script);
+        command.args([lines, last_lines, finished]);
     }
     command
         .stdin(Stdio::piped())
@@ -428,19 +434,15 @@ fn fake_server(root: &Path, says: &str, then: Then) -> Command {
 /// Starts it, with the vault-key check or without.
 fn start(root: &Path, says: &str, then: Then, checks_key: bool, token: &[u8]) -> io::Result<Ready> {
     let no_upgrade = || panic!("there's nothing to upgrade");
-    start_within(
-        START_TIMEOUT,
-        root,
-        says,
-        then,
-        checks_key,
-        token,
-        no_upgrade,
-    )
+    let patience = Patience {
+        limit: START_TIMEOUT,
+        is_cancelled: &|| false,
+    };
+    start_within(patience, root, says, then, checks_key, token, no_upgrade)
 }
 
 fn start_within(
-    limit: Duration,
+    patience: Patience<'_>,
     root: &Path,
     says: &str,
     then: Then,
@@ -460,7 +462,7 @@ fn start_within(
         }
         Ok(VaultKey::new([2; 32]))
     };
-    start_process(command, token, load_key, on_upgrade, limit)
+    start_process(command, token, load_key, on_upgrade, patience)
 }
 
 /// What went wrong with a start.
@@ -479,7 +481,6 @@ fn a_start_keeps_whatever_arrives_with_the_line_before() {
         let says = format!("{key}ready 4321\n{STATUS}\n{ENDED}\n");
         let Ready {
             mut child,
-            input,
             output,
             port,
             status,
@@ -487,10 +488,36 @@ fn a_start_keeps_whatever_arrives_with_the_line_before() {
         assert_eq!(port, 4321);
         assert!(matches!(status, PipeMessage::Status(_)));
 
-        drop(input);
-        assert!(matches!(messages_in(output)[..], [PipeMessage::Ended(_)]));
         let end = child.stop_tree(Duration::from_secs(5)).unwrap();
         assert_eq!(end.code(), Some(3));
+        assert!(matches!(messages_in(output)[..], [PipeMessage::Ended(_)]));
+    }
+}
+
+/// The owner quits. A server that went on would keep the data folder locked, and an upgrade can take long.
+/// One that's killed at once could leave something half done.
+#[test]
+fn a_start_that_nobody_needs_any_more_ends_the_server() {
+    for says in ["", "upgrading\n"] {
+        let root = tempfile::tempdir().unwrap();
+        let began = Instant::now();
+        let patience = Patience {
+            limit: START_TIMEOUT,
+            is_cancelled: &|| began.elapsed() > Duration::from_secs(1),
+        };
+        let started = start_within(
+            patience,
+            root.path(),
+            says,
+            Then::Stays,
+            false,
+            TOKEN,
+            || {},
+        );
+        let error = started.err().unwrap();
+        assert!(error.to_string().contains("Nobody needs"), "{error}");
+        assert!(root.path().join(FINISHED).exists(), "{says:?}");
+        assert!(began.elapsed() < Duration::from_secs(20));
     }
 }
 
@@ -500,13 +527,17 @@ fn an_upgrade_may_take_longer_than_a_start() {
     let limit = Duration::from_secs(4);
     let upgrades = [(false, "ready 4321"), (true, "key\nready 4321")].map(|(checks_key, says)| {
         thread::spawn(move || {
+            let patience = Patience {
+                limit,
+                is_cancelled: &|| false,
+            };
             let root = tempfile::tempdir().unwrap();
             let says = format!("upgrading\n{says}\n{STATUS}\n");
             let mut count = 0;
             let on_upgrade = || count += 1;
             let began = Instant::now();
             let ready = start_within(
-                limit,
+                patience,
                 root.path(),
                 &says,
                 Then::Stays,
@@ -772,6 +803,7 @@ fn packaged_sidecar_starts_and_stops() {
         &stage,
         data.path(),
         None,
+        &|| false,
         || panic!("a new data folder needs no upgrade"),
         move |message| {
             let _ = report.send(message);

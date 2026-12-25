@@ -87,6 +87,8 @@ pub trait RunningServer: Send {
 
 /// What a server tells its keeper.
 pub struct ServerSignals<'a> {
+    /// Whether the app is exiting. A start gives up then, and ends the server.
+    pub is_stopping: &'a dyn Fn() -> bool,
     /// The server brings the owner's data up to date before it's ready.
     pub on_upgrade: &'a mut dyn FnMut(),
     /// The server said something. The thread that reads its output calls this, and doesn't read on
@@ -106,6 +108,7 @@ pub fn packaged_server(stage: PathBuf, data: PathBuf, client_id: Option<String>)
             &stage,
             &data,
             client_id.as_deref(),
+            signals.is_stopping,
             signals.on_upgrade,
             signals.on_message,
             signals.on_exit,
@@ -360,6 +363,7 @@ fn run_once(
     };
     let began = Instant::now();
     let signals = ServerSignals {
+        is_stopping: &|| shared.is_stopping(),
         on_upgrade: &mut || report(ServerEvent::Upgrading),
         on_message: Box::new(on_message),
         on_exit: Box::new(on_exit),
@@ -373,6 +377,10 @@ fn run_once(
     let took = ready - began;
     let mut server = match started {
         Ok(server) => server,
+        Err(_) if shared.is_stopping() => {
+            log::info!("The app exits before the server has started.");
+            return None;
+        }
         Err(error) => {
             let issue = StartupIssue::from_error(&error);
             let why = EndedBeforeReady::in_error(&error).map_or_else(
@@ -380,7 +388,7 @@ fn run_once(
                 |end| end.status.to_string(),
             );
             log::warn!("The server failed to start after {took:.1?}: {issue:?} ({why}).");
-            return (!shared.is_stopping()).then_some(issue);
+            return Some(issue);
         }
     };
     if !shared.is_stopping() {

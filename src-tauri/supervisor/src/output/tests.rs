@@ -4,6 +4,7 @@ use factory_desktop_protocol::{Ended, PortalPath, Status, WaitingItem};
 
 use super::*;
 use crate::{
+    Patience,
     readiness::{StartupLine, read_first_status, read_startup_line},
     wait_for_status,
 };
@@ -69,9 +70,11 @@ fn a_server_that_sends_no_whole_line_after_ready_is_not_this_apps() {
         let (silence, _open) = io::pipe().unwrap();
         let output = BufReader::new(io::Cursor::new(sent.to_owned()).chain(silence));
         let lines = logged_by(|| {
-            let error = wait_for_status(output, Duration::from_millis(1))
-                .err()
-                .unwrap();
+            let patience = Patience {
+                limit: Duration::from_millis(1),
+                is_cancelled: &|| false,
+            };
+            let error = wait_for_status(output, patience).err().unwrap();
             assert_eq!(error.kind(), io::ErrorKind::InvalidData);
             assert!(error.to_string().contains("Invalid desktop readiness"));
         });
