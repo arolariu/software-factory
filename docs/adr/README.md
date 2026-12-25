@@ -21,8 +21,8 @@ new record from the [template](template.md).
 | [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a static Svelte portal from the factory's own origin | 0036 for routing, proposed 0032 for the folder layout. The owner's [profile picture](../architecture/threat-model.md#the-portals-headers) is the one thing the page loads from elsewhere | [Browser to server](../architecture/README.md#from-the-browser-to-the-server) |
 | [0003](0003-backend-one-node-process-fastify-modular-monolith.md) | Run one Node process with Fastify modules | Proposed 0032 for the folder layout | [Server components](../architecture/diagrams/c3a-factory-server-components.md) |
 | [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Store data in embedded SQLite and credentials in a separate vault | 0038 for the schema and settings, proposed 0014, 0021, 0029, 0030 and 0035 | [Data model](../architecture/data-model.md) |
-| [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner per factory, and preconditions instead of feature flags | 0026, 0037 | [Claim, connect and sync](../architecture/README.md#claim-connect-and-sync) and [bounded snapshot reads](../architecture/diagrams/s2-connect-a-repository-and-sync.md) |
-| [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | The owner can merge a reviewed head in the portal | Proposed 0034 | [Owner commands](../architecture/run-engine.md#owner-commands) and [time-limited PR evidence](../architecture/diagrams/s10-needs-you.md) |
+| [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner per factory, and preconditions instead of feature flags | 0026, 0037, proposed 0041 | [Claim, connect and sync](../architecture/README.md#claim-connect-and-sync) and [bounded snapshot reads](../architecture/diagrams/s2-connect-a-repository-and-sync.md) |
+| [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | The owner can merge a reviewed head in the portal | Proposed 0034 and 0041 | [Owner commands](../architecture/run-engine.md#owner-commands) and [time-limited PR evidence](../architecture/diagrams/s10-needs-you.md) |
 | [0036](0036-serve-a-static-sveltekit-portal-from-fastify.md) | Build the portal with static SvelteKit, still served by Fastify | None | [Portal sitemap](../architecture/diagrams/x1-portal-sitemap.md) |
 | [0037](0037-two-execution-runtimes.md) | Two runtimes, GitHub-managed and factory-managed, behind one contract | None | [Runtime matrix](../architecture/runtime-capability-matrix.md) and [skill history outside execution](../architecture/diagrams/m5-customization-versions.md) |
 | [0038](0038-one-schema-and-upgrades-from-v56.md) | Create new databases from one schema, and upgrade existing ones from v56 | None | [Database guide](../architecture/database.md) |
@@ -53,6 +53,7 @@ new record from the [template](template.md).
 | [0034](0034-classic-git-local-repositories.md) | Run against a Git repository on the factory host | Built. See the [owner guide](../operations.md#classic-git) |
 | [0035](0035-work-item-brainstorms-use-a-private-message-board.md) | Brainstorm a work item with several agents on a private board | Built. See the [owner guide](../operations.md#brainstorm-a-work-item) |
 | [0040](0040-stored-json-is-checked-before-it-gets-a-type.md) | Check stored JSON before it gets a type, and stop only the work that needs a bad row | Not built: the baseline still lists 34 unchecked reads. See [Contributing](../../CONTRIBUTING.md#where-types-live) |
+| [0041](0041-standalone-pull-requests.md) | Review and merge standalone pull requests without a run | [Portal commands](../operations.md#standalone-pull-requests) |
 
 ## Retired
 

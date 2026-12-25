@@ -497,6 +497,25 @@ Finish pending uploads and keep screenshot drafts in the regular composer.
 Do not submit secrets.
 Protect the [local board and backups](architecture/data-model.md#work-item-brainstorming).
 
+## Standalone pull requests
+
+In **Pull requests**, choose **New pull request**, the repository and a source
+branch. The target is the connected Classic Git target or GitHub.com default.
+Run branches and the tracker are not standalone sources. Creating a PR does
+not start Copilot. GitHub needs permission to write pull requests and, for
+merging, contents. Branch protections still apply.
+
+Expand a row and choose **Review changes** to read the committed diff, edit
+the title and description, mark a draft ready, or close and reopen the PR.
+For a run's PR, use its run review instead. A close keeps the record.
+
+**Merge pull request** shows the exact commits. Only **Confirm merge** sends the
+command. Classic Git makes a two-parent commit and keeps the source branch.
+Switch all worktrees off the target first. GitHub rechecks the source SHA at
+merge, but its target can move after the last read. Refresh if either tip
+changes. If the reply is lost, recheck the same request instead of creating
+another PR. Inspect the provider if the result cannot be proven.
+
 ## Classic Git
 
 Use Classic Git for a trusted repository on the **factory host**. You still sign

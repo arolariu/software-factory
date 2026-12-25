@@ -42,7 +42,8 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Bounded discovery** | **Proposed:** a read of work items that says whether its result is complete or partial. A missing item is not proof that it is gone. |
 | **Connection** | The binding between an instance, a repository and authorized access. Its generation distinguishes reconnects. |
 | **Classic Git** | A Git repository on the **factory** host. Its **artifact branch** holds the issue tracker and run history without a hosting service. |
-| **Local pull request** | A review record comparing a **run** branch with a target branch in a **Classic Git** repository. |
+| **Local pull request** | A numbered review record on the **Classic Git** tracker branch. Its source is a run branch or a branch chosen by the owner. |
+| **Standalone pull request** | A pull request between branches of one repository, managed without a run. Closing it preserves the record and the source branch. |
 | **Tracker adoption** | The **owner** accepts an existing **Classic Git** tracker as data for this installation. Adoption does not authorize a **mirrored run** to resume. |
 | **Sync** | Refreshing local snapshots of repository data. An unavailable source, a source still syncing and an empty current result are different. |
 | **Work item** | A unit of work on a platform, such as a GitHub issue. |
