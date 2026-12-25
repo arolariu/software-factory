@@ -28,6 +28,8 @@ it.each([
   ['extra: {<<: {a: b}}', 'FRONTMATTER_UNSUPPORTED'],
   ['extra: "\\uD800"', 'FRONTMATTER_UNSUPPORTED'],
   ['extra: 1\nextra: 2', 'FRONTMATTER_UNSUPPORTED'],
+  ['extra: [{nested: a, "nested": b}]', 'FRONTMATTER_UNSUPPORTED'],
+  ['metadata: {team: a, "te\\x61m": b}', 'METADATA_INVALID'],
   ['metadata: {team: a, team: b}', 'METADATA_INVALID'],
   ['metadata: {team: {nested: a}}', 'METADATA_INVALID'],
   ['? [invalid, key]\n: text', 'FRONTMATTER_UNSUPPORTED'],
