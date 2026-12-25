@@ -30,6 +30,10 @@ npm test
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
 To run the portal, build first with `npm run build`, then use `npm start`.
 It serves the compiled application, not a watcher. Rebuild after changes.
+In Copilot, [`/launch-web-app`](.github/skills/launch-web-app/SKILL.md) and
+[`/launch-desktop-app`](.github/skills/launch-desktop-app/SKILL.md) build and start the apps for you.
+They ask before they stop an older copy, and they record telemetry at full detail.
+[`/investigate-factory-telemetry`](.github/skills/investigate-factory-telemetry/SKILL.md) finds the cause of a problem in it.
 [First-time setup](README.md#quick-start) is only needed to use the portal interactively.
 
 ## Find the right code
