@@ -28,6 +28,8 @@ flowchart TB
   Owner -->|In the app: zoom, quitting, saved view state| Native
   Native -->|In the app: events, such as a page to open| Owner
   Native -->|Page requests with a channel token, vault key at the start| HTTP
+  Native -->|On macOS and Linux: one fixed question| OwnerShell["Owner's shell"]
+  OwnerShell -->|Folders of the owner's tools| Native
 ```
 
 The [Classic Git connector](../../adr/0034-classic-git-local-repositories.md)
@@ -55,7 +57,8 @@ the server, which approves each action first, and the app gives the page only th
 ([B12.4](../threat-model.md#threats-per-boundary)). In the app every request of the page goes
 through it, and it adds a token that only it and the server know. Three things go straight to the app,
 because they have to work without a server: the size of the page, quitting, and a copy of the
-view state that the portal saves.
+view state that the portal saves. On macOS and Linux the app runs the owner's shell once, only to
+learn where tools such as `npm` are ([B12.7](../threat-model.md#threats-per-boundary)).
 
 This shows current paths, not every proposed boundary in the [threat model](../threat-model.md).
 See [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)

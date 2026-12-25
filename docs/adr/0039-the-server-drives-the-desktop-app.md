@@ -30,6 +30,7 @@ desktop, the owner stays signed in until they sign out.
 >   Classic Git also opens only after the server has checked who's asking. Zoom, quitting and
 >   the copy of the portal's saved view state skip the server.
 > - The owner stays signed in until sign-out, also when the app or the computer restarts.
+> - On macOS and Linux the app asks the owner's shell where their tools are.
 
 ## Context
 
@@ -95,6 +96,11 @@ desktop, the owner stays signed in until they sign out.
 8. In a browser, the portal MUST look and work as if there were no desktop app.
    `/api/desktop/*` MUST exist only in the app, and only `src/web/shell/desktop.ts` in the
    portal MAY look for it.
+9. On macOS and Linux the app MAY run the owner's shell. An app that wasn't started from a
+   terminal isn't told where all of the owner's tools are, and local runs need them. The shell
+   MUST get one fixed command and no secret of the app. The app MUST take nothing from it but
+   a list of folders, which the server gets as its `PATH`. After 10 seconds at most, the app
+   MUST end the shell and everything that it started.
 
 ## Considered options
 
@@ -121,6 +127,8 @@ desktop, the owner stays signed in until they sign out.
   local storage are older than the contract and keep their own formats.
 - **Cost:** whoever can use the owner's account on the computer is signed in to the factory
   too. They could already open its files.
+- **Cost:** on macOS and Linux, the owner's start-up files run once more when the app starts,
+  and whatever they do takes that much longer.
 - **Follow-ups:** tests can't see a tray or a notification. Before a release, somebody has to
   [try the app by hand](../operations.md#try-the-app-by-hand) on each system.
 

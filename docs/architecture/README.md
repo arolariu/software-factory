@@ -665,7 +665,7 @@ values, and upgrades idle branches that still use them.
 |---|---|
 | `npm start` | Compiled Node server on loopback. Development only. Defaults to `data/` beside `dist/`. |
 | [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default. |
-| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Once the sidecar is ready, the window goes to the portal, and the sidecar [tells the app](#desktop-messages) what's waiting for the owner. If the sidecar stops, the supervisor starts another. If the process that shows the page ends, the window loads the page again. |
+| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Before an upgrade of the data, the sidecar says so, and the supervisor waits until it's done. Once the sidecar is ready, the window goes to the portal, and the sidecar [tells the app](#desktop-messages) what's waiting for the owner. If the sidecar stops, the supervisor starts another. If the process that shows the page ends, the window loads the page again. |
 
 ### Desktop messages
 

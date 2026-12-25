@@ -1,8 +1,9 @@
 # Operating Software Factory
 
 Run one factory process per data directory. The browser can be closed, but the
-server must be running to advance runs and scheduled jobs. Never share a live
-SQLite directory between installations.
+server must be running to advance runs and scheduled jobs. If it wasn't when a job
+was due, or the computer slept, the job still runs up to ten minutes later. After
+that it waits for its next time. Never share a live SQLite directory between installations.
 
 ## Local server
 
@@ -100,32 +101,36 @@ itself: each request also needs two secrets that are new at each start of the ap
 never saved. Signing out ends the session, so the saved cookie and any copy of it stop
 working. If you don't open the app for 400 days, you have to sign in again.
 
-The window opens at once and shows that the app is starting. If the app can't start,
-for example because the keychain is locked, the window says why. Fix that and choose
-**Try again**. You don't need to restart the app, unless the window asks for it.
+The window opens at once and shows that the app is starting. After an update it can say
+**Updating your data** first. With a large database that takes a few minutes. If you quit
+the app meanwhile, it begins again the next time. If the app can't start, for example
+because the keychain is locked, the window says why. Fix that and choose **Try again**. You
+don't need to restart the app, unless the window asks for it.
 
 The tray icon lists what needs you. Choose an item to open it. On Windows and Linux a dot
 on the icon means that something waits, amber for a decision and gray for anything else, and
 the number of items is in its tooltip. On macOS the number is beside the icon. The window's
 title shows the same number, and so does the app's icon in the Dock or in the taskbar of
-Windows. GNOME shows tray icons only with its
+Windows, which says `9+` from ten on. GNOME shows tray icons only with its
 [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
 The app works without one too.
 
 A notification tells you when something new needs you, or when a run or job fails. A click
 on it opens the item. Nothing comes while you're looking at the app's window. If several
 things need you at once, you get one notification. The first time, macOS only asks whether you
-allow them. It shows the ones after that.
+allow them. It shows the ones after that. One that comes right after you close the window goes
+to macOS's notification center only, until you use another app.
 
 **Settings** has a **Desktop** tab in the app. There you choose which notifications come. The
 one for a run or job that finishes is off at first. You can also let the app start when you
 sign in to your computer. It then waits in the tray without opening its window. On macOS, move
-the app to your Applications folder first. If you turn
-that off in the startup settings of Windows or of your Linux desktop, or remove the app
-there, it goes by that from its next start. While a
+the app to your Applications folder first. If you turn that off in the startup settings of
+Windows or of your Linux desktop, or remove the app there, it goes by that from its next start.
+macOS doesn't tell the app, so there the tab still says that it's on. While a
 session runs on this computer, the app keeps it awake, unless you turn that off. The screen
-can still turn off, and closing the lid still sends it to sleep. The tab shows the app's
-version too, and opens the data folder and the logs.
+can still turn off, and closing the lid still sends it to sleep. On battery, many laptops with
+Windows stay awake only [five minutes longer](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-powersetrequest#remarks)
+than usual. The tab shows the app's version too, and opens the data folder and the logs.
 
 The page of a factory-managed run has a **Show workspace in Explorer** button in the app,
 which opens the folder where the run's agents work. On macOS it says Finder, and on Linux
@@ -148,6 +153,10 @@ shell once, with your shell's start-up files, and takes the `PATH` from there. I
 more than 10 seconds, the app does without, and says so in its log. The server's next start asks
 again. A run has an empty home folder, so it can't use a tool that needs its files in yours.
 One of those is the `cargo` that `rustup` installs.
+
+Behind a proxy, set `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` for your session, and
+`NODE_USE_SYSTEM_CA=1` too if the proxy replaces certificates with its own. The server uses
+them, but runs on this computer don't use a proxy yet.
 
 A link to another website opens in your browser, if it's `https` and leads to a full domain
 name on the usual port. The app ignores any other link, such as one to a device in your network.
@@ -187,8 +196,8 @@ output directory, use `npm run desktop:package -- <target> <output>`.
 Staging the Node sidecar alone (`bash scripts/package-desktop-sidecar.sh --stage`)
 does not require Rust. The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
-Treat the [packager's](../scripts/package-desktop-sidecar.sh) unsigned development
-artifacts as test builds.
+What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
+treat it as a test build.
 
 The app ships its server as [a bundle](../scripts/bundle-desktop-server.mjs) of a
 few files, because loading thousands of small ones made it slow to start.
@@ -207,6 +216,31 @@ app and never opens that app's data. Its data folder starts empty, so set it up
 like a new installation. Nothing else you build does this: packages and binaries
 from a plain `cargo run` use the installed app's data.
 
+### Install, update or remove the app
+
+A package names no publisher, so your system warns about one that you downloaded:
+
+- **Windows.** If SmartScreen stops the installer, choose **More info**, then **Run anyway**.
+  With Smart App Control turned on, Windows doesn't run it.
+- **macOS.** Move the app from the disk image to **Applications** and open it. macOS says that it
+  couldn't check the app. Choose **Done**, then **Open Anyway** in **System Settings → Privacy &
+  Security**.
+- **Linux.** Make the AppImage executable. The app needs GNOME Keyring or KWallet for its key. If
+  you have no keyring yet, your desktop asks for a password for a new one.
+
+Before you **update**, choose **Quit** in the tray. While the older version runs, a newer
+AppImage only brings the older one's window forward, and the Windows installer offers to end the
+app without asking about unsaved text. Then install the newer version over the older one, or
+replace the AppImage. The first start of the newer version
+[upgrades your data](#upgrade-or-roll-back). macOS also asks for the password of your keychain,
+because it can't tell that this is the same app. Choose **Always Allow**, or it asks at each start.
+
+To **remove** the app, turn off starting at sign-in in **Settings → Desktop** and quit. Then
+uninstall it on Windows, which asks whether to delete your data too, or delete the app or the
+AppImage. On macOS and Linux your [data](#where-the-app-keeps-its-data) stays, and so does the
+key: `dev.arolariu.softwarefactory.desktop-vault` in the keychain or keyring. Delete both if you
+don't need them any more. Without the key, nobody can read the credentials in the data folder.
+
 ### Where the app keeps its data
 
 | Native host | Data folder of the installed app | Cookie that keeps you signed in |
@@ -224,7 +258,10 @@ through this list on each system, with an installed package and test data.
   within two seconds. `desktop.log` has both times. Start the app again: its window comes
   forward, also when it's minimized or another one covers it. Move the window and restart: it's
   in the same place, except on Wayland. Restart twice more: it still has the same size.
+  Maximize it, close it and open it from the tray, then quit and start: it's maximized each time.
   Leave it on a second screen, unplug that and start: you can still reach it.
+- **A downloaded package.** Get the package with a browser and [install](#install-update-or-remove-the-app)
+  it on a computer that never had it. Do the same with a newer version over an older one that has data.
 - **A start that fails.** Take away write access to the data folder. The start screen says
   what's wrong, and **Try again** works once that's fixed.
 - **A server that stops.** End its `node` process. The page says at once that the factory is
@@ -622,8 +659,8 @@ Listing a server's tools does not authorize any session to invoke them.
 
 ### Upgrade or roll back
 
-1. Stop the factory. Back up `factory.sqlite` and `credentials.sqlite`
-   together, including any WAL files. Escrow the matching vault key
+1. Stop the factory. On the desktop, choose **Quit** in the tray. Back up `factory.sqlite` and
+   `credentials.sqlite` together, including any WAL files. Escrow the matching vault key
    separately. See [files and backups](architecture/data-model.md#files-and-backups)
    for desktop keys and other data to retain.
 2. Upgrade the installations that share an artifact branch together.
@@ -632,7 +669,7 @@ Listing a server's tools does not authorize any session to invoke them.
 4. Start the new version. If the schema is older, startup first copies both
    databases to `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`. The vault
    key is not in that folder. Startup then upgrades old data without asking.
-   This is safe to repeat.
+   This is safe to repeat. The desktop app waits for it, however long it takes.
 
 | Old data | After the upgrade to schema v58 |
 |---|---|
@@ -652,6 +689,9 @@ and start a new one to replan.
 has upgraded the branch, and stops writing to it. Upgrade that installation,
 then choose **Recheck** in **Settings → Connections**. Do not acknowledge the
 drift from the older version: its next write could put the old format back.
+
+**`DATABASE_TOO_NEW`** means that a newer version has used the database. Nothing was changed.
+Start that version, or roll back as described below.
 
 **`UPGRADE_TOO_OLD`** means that the database is older than v56. Nothing was changed.
 Start a build of commit `a87f8565f`, the last one with v56, once. Stop it, then start this version. If there

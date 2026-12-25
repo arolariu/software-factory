@@ -233,7 +233,8 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 `desktop-storage.json` holds portal storage; `desktop-instance.lock` and
 `desktop-vault-key.lock` coordinate processes. The window's size and place are in
 `.window-state.json`, in the app's configuration folder. On macOS that's the data
-directory too. On Windows and Linux the window's web view keeps its own files in the
+directory too. On Linux [the app keeps the size itself](../../src-tauri/app/src/place.rs), as
+`windowSize` in `desktop-settings.json`. On Windows and Linux the window's web view keeps its own files in the
 data directory, among them the
 [cookie that keeps the owner signed in](../operations.md#desktop).
 
@@ -251,7 +252,8 @@ from **v56**, are upgraded by migrations. An older database is refused with
 
 [Startup](../../src/server/main.ts) backs up an older database before workers start. Each
 migration runs in its own immediate transaction, including `foreign_key_check`.
-`user_version` tracks progress. A newer database is refused, and readiness requires every
+`user_version` tracks progress. A newer database is refused with
+[`DATABASE_TOO_NEW`](../operations.md#upgrade-or-roll-back), and readiness requires every
 table, index, trigger and view of the schema.
 
 To [change the schema](database.md#change-the-schema), edit the slice's schema file and add a

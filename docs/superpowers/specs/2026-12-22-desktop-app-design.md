@@ -113,7 +113,8 @@ files (its protocol returns whole responses, so it can't stream live updates).
 
 ### Starting
 
-The window opens at once with a start screen, then shows the portal. If the
+The window opens at once with a start screen, then shows the portal. If the data
+needs an upgrade first, the screen says so, and the app waits for that. If the
 server can't start, the same screen says why, using the
 [existing messages](../../../src-tauri/app/src/main.rs), and offers **Try again**,
 **Show logs** and **Quit**. A plain system dialog remains only for the case where
@@ -122,8 +123,9 @@ the web view itself can't open.
 **Start when I sign in to my computer** is off until you turn it on. It starts
 the app in the tray without a window. The app registers itself again on each
 start while this is on, because its location can change (an AppImage can move).
-If the owner turns it off in the settings of the system, it's off here too from
-the app's next start.
+If the owner turns it off in the settings of Windows or of a Linux desktop, it's off
+here too from the app's next start. macOS doesn't tell the app, so there the tab still
+says that it's on.
 
 ### Opening it again
 
@@ -213,7 +215,8 @@ Quit
   and problem code tell these apart, so this needs no migration.
 - The taskbar or Dock badge and the window title show the number of waiting items:
   `(2) Runs · Software Factory`. The app writes the title's count itself and drops
-  the portal's own prefix, so the numbers always match.
+  the portal's own prefix, so the numbers always match. The badge on Windows has room
+  for one digit, so it says `9+` from ten on.
 - On Windows a hidden window has no taskbar button, so no badge. The tray icon
   therefore gets a dot whenever something waits. The count is in its tooltip on
   Windows and Linux, and beside it on macOS.
@@ -237,6 +240,7 @@ Quit
 
 - The second line is the item's title and repository.
 - Nothing is sent while the window is in front.
+- Runs and jobs that end together are announced one by one.
 - There is no **Approve** button. Approving happens with the evidence on screen.
 - The first update after a start is silent, because those items aren't new. The
   exception is a start at login: if things are waiting, you get one summary.
@@ -484,8 +488,8 @@ returns `done`.
 | `command` | `name`: `back`, `forward`, `reload` or `find` | The macOS menu was used. Its shortcuts never reach the page. |
 
 The app sends these as browser events. Any that arrive before the portal is
-listening wait for it. Opening a page uses the portal's own navigation, so its checks
-for unsaved work apply.
+listening wait for it, except a `command`, which is about the page that's there. Opening
+a page uses the portal's own navigation, so its checks for unsaved work apply.
 
 Before quitting, the app asks the page whether it holds unsaved work. The page answers
 with `drafts`, whose `unsaved` is true or false. If no answer comes within a second,
@@ -578,7 +582,9 @@ second, and the server ready within 2 seconds.
   [operations](../../operations.md#desktop).
 
 Don't rebuild the installed-app test and evidence scripts that were removed in
-December. Keep the separate 95% coverage gates.
+December. The workflow only starts each finished package once and waits for one line in
+its log. On macOS the window stayed empty, and nothing else could have noticed that. Keep
+the separate 95% coverage gates.
 
 **Prove these two early, because the design leans on them:**
 
