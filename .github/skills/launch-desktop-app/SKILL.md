@@ -49,6 +49,7 @@ bash scripts/dev-instance.sh start desktop        # does not return: run it deta
 ```
 
 - The last command builds the app, opens it and stays until it closes. Run it with your tool's option for a detached process, so that the app outlives this session.
+- If it says that a process may run a web server from this checkout, and `status web` doesn't list that process, don't stop it. Name it to the developer, who can end it.
 - The first build takes about five minutes, later ones less. Say so, and wait for `Running:` in `status desktop`.
 - It needs `rustup` with the toolchain that `scripts/package-desktop-sidecar.sh` names. Don't use a plain `cargo run`: that opens the installed app's data.
 - `ERR_INVALID_AUTH` comes from the developer's own `~/.npmrc`. Leave that file alone. Set `NPM_CONFIG_USERCONFIG` to a temporary file that holds only the `registry=` line, and say that you did.

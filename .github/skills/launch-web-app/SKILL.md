@@ -49,6 +49,7 @@ bash scripts/dev-instance.sh start web        # builds, then serves and does not
 
 - The last command builds this checkout and then is the server itself. Run it with your tool's option for a detached process, so that it outlives this session.
 - Install packages with `npm ci --ignore-scripts --strict-peer-deps` if the build lacks a package.
+- If it says that a process may run a web server from this checkout, and `status web` doesn't list that process, don't stop it. Name it to the developer, who can end it.
 - If the build fails, the command ends and says so. Report it. Do not start an older build in its place.
 
 ## 4. Confirm

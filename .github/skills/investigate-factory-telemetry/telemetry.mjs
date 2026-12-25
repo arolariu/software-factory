@@ -181,6 +181,9 @@ async function showTrace(id) {
   show('', 0);
 }
 
+/** A run that another device mirrored can have any text as its code, so this shows only what looks like one. */
+const safeCode = (code) => (code === null ? '' : /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : '(not a code)');
+
 async function open() {
   const { default: SQLite } = await import('better-sqlite3');
   const file = join(data, 'factory.sqlite');
@@ -197,7 +200,7 @@ async function state() {
     const latest = ['updated_at', 'last_synced_at', 'last_schedule_error_at', 'created_at'].find((name) => names.includes(name));
     for (const col of names.filter((name) => /(?:problem|error|attention|reason)_code$|^problem$/.test(name))) {
       const rows = db.prepare(`SELECT "${col}" AS code, count(*) AS count, ${latest ? `max("${latest}")` : 'NULL'} AS at FROM "${tbl}" WHERE "${col}" IS NOT NULL GROUP BY 1 ORDER BY 2 DESC`).all();
-      rows.forEach(({ code, count, at }) => console.log(`  ${count}  ${at === null ? '-' : clock(at)}  ${tbl}.${col}  ${code}`));
+      rows.forEach(({ code, count, at }) => console.log(`  ${count}  ${at === null ? '-' : clock(at)}  ${tbl}.${col}  ${safeCode(code)}`));
     }
   }
   console.log('Unfinished runs and those that changed last:');
@@ -210,9 +213,9 @@ async function run(id) {
   const db = await open();
   const row = db.prepare('SELECT state, work_mode AS mode, attention_code AS code, attention_note IS NOT NULL AS note, created_at AS begun, updated_at AS changed FROM runs WHERE id = ?').get(id);
   if (!row) fail(`No run ${id}.`);
-  console.log(`${row.state} ${row.code ?? ''}${row.note ? ' (with a note)' : ''}, ${row.mode}, started ${clock(row.begun)}, changed ${clock(row.changed)}`);
+  console.log(`${row.state} ${safeCode(row.code)}${row.note ? ' (with a note)' : ''}, ${row.mode}, started ${clock(row.begun)}, changed ${clock(row.changed)}`);
   db.prepare('SELECT kind, state, problem_code AS code, attempts, updated_at AS at FROM run_effects WHERE run_id = ? ORDER BY rowid').all(id)
-    .forEach((write) => console.log(`write  ${clock(write.at)}  ${write.kind} ${write.state} ${write.code ?? ''} attempts=${write.attempts}`));
+    .forEach((write) => console.log(`write  ${clock(write.at)}  ${write.kind} ${write.state} ${safeCode(write.code)} attempts=${write.attempts}`));
   const levels = ['', 'error', 'warn', 'info', 'debug', 'trace'];
   for (const event of db.prepare("SELECT seq, level, category, sdk_type AS type, status, payload_json ->> '$.toolName' AS tool, occurred_at AS at FROM run_activity_events WHERE run_id = ? ORDER BY seq").iterate(id)) {
     console.log(`${event.seq}  ${clock(event.at)}  ${levels[event.level]}  ${event.category}  ${event.type} ${event.status} ${event.tool ?? ''}`);

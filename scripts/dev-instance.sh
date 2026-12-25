@@ -20,6 +20,7 @@ esac
 # Prints the one real path of a folder, with forward slashes.
 real_path() {
   local path
+  [[ $1 != - ]] || return 1 # To cd, that is the folder before.
   path=$(cd -- "$1" 2>/dev/null && pwd -P) || return 1
   if [[ $platform == windows ]]; then cygpath -m "$path"; else printf '%s\n' "$path"; fi
 }
@@ -41,7 +42,8 @@ link_of() {
 }
 
 # Prints "pid<TAB>started<TAB>program<TAB>folder<TAB>command" for each process that could be ours, with forward slashes. The
-# folder is where it runs. Windows doesn't tell that, but the server's database library is always in its checkout.
+# folder is where it runs. Windows doesn't tell that, but the server's database library is always in its checkout. A "?" stands
+# for what this user may not see, and "-" for a process without that library.
 processes() {
   local all pid started command program folder
   if [[ $platform == windows ]]; then
@@ -56,7 +58,7 @@ processes() {
           try {
             $library = (Get-Process -Id $_.ProcessId).Modules.FileName -match "[/\\]node_modules[/\\]better-sqlite3[/\\]" | Select-Object -First 1
             if ($library) { $folder = $library -replace "[/\\]node_modules[/\\]better-sqlite3[/\\].*", "" }
-          } catch { }
+          } catch { $folder = "?" }
         }
         "{0}`t{1:yyyy-MM-dd HH:mm}`t{2}`t{3}`t{4}" -f $_.ProcessId, $_.CreationDate, $_.ExecutablePath, $folder, $command
       }' | tr -d '\r' | tr '\\' '/'
@@ -69,9 +71,10 @@ processes() {
   [[ -n $all ]] || return 1
   while IFS=$'\t' read -r pid started command; do
     [[ $command == *dist/server/main.js* || $command == *software-factory* ]] || continue
-    # A process that ended since, or that belongs to another user, is not ours to stop.
-    program=$(link_of exe "$pid" 2>/dev/null) && folder=$(link_of cwd "$pid" 2>/dev/null) || continue
-    printf '%s\t%s\t%s\t%s\t%s\n' "$pid" "$started" "${program% (deleted)}" "${folder:--}" "$command"
+    program=$(link_of exe "$pid" 2>/dev/null) || program='?'
+    folder=$(link_of cwd "$pid" 2>/dev/null) || folder='?'
+    program=${program% (deleted)}
+    printf '%s\t%s\t%s\t%s\t%s\n' "$pid" "$started" "${program:-?}" "${folder:-?}" "$command"
   done <<< "$all"
 }
 
@@ -136,6 +139,34 @@ runs_here() {
   local found
   found=$(instances "$1") || exit 1
   grep -qixF -e "$repo" < <(cut -f 3 <<< "$found")
+}
+
+# Prints the first process that serves the files of this checkout, or that may do so. Unlike the list of what can be stopped,
+# this takes a server with any options, and one that this user can't look into.
+server_here() {
+  local all pid started program folder command path
+  all=$(processes) || fail 'Could not list the running processes.'
+  while IFS=$'\t' read -r pid started program folder command; do
+    [[ $program == '?' || $program =~ /node(js)?(\.exe)?$ ]] || continue
+    # A container has its own files.
+    [[ $command =~ (^|[\ \"/])dist/server/main\.js\"?(\ |$) && $command != *' --container' ]] || continue
+    path=${command%%dist/server/main.js*}
+    if [[ $platform != windows && $path =~ [\ \"=]/[^\"]*$ ]]; then
+      # An option can hold a path too, so try each place where one can begin.
+      folder=-
+      while [[ $path == *[\ \"=]/* ]]; do
+        path=/${path#*[ \"=]/}
+        if [[ -f $path/dist/server/main.js ]]; then folder=$path; break; fi
+      done
+    elif [[ $platform != windows && $folder != '?' ]]; then
+      folder=$folder/${path##*[ \"]}
+    fi
+    [[ $folder == '?' ]] || folder=$(real_path "$folder") || continue
+    if [[ $folder == '?' ]] || grep -qixF -e "$repo" <<< "$folder"; then
+      printf '%s' "$pid"
+      return
+    fi
+  done <<< "$all"
 }
 
 # Tells whether a process is a start of this script. Its number can belong to another process by now.
@@ -263,14 +294,13 @@ take_lock() {
   mkdir -p "$repo/$own"
   # Only one start at a time may look at the lock and replace an old one.
   mkdir "$lock.guard" 2>/dev/null || fail "$busy"
-  if [[ -d $lock ]] && is_building; then
-    rmdir "$lock.guard"
-    fail "$busy"
-  fi
+  trap 'rmdir "$lock.guard"' EXIT
+  if [[ -d $lock ]] && is_building; then fail "$busy"; fi
   rm -rf -- "$lock"
   mkdir "$lock"
   printf '%s\n%s\n' "$$" "$1" > "$lock/start"
   rmdir "$lock.guard"
+  trap clean_up EXIT
 }
 
 # Removes only what this start made: another one can have taken over.
@@ -329,19 +359,21 @@ serve() {
 }
 
 start() {
-  local listening running
+  local listening running server
   keeper='' last=''
   cd "$repo"
   if [[ $1 == web ]]; then
     listening=$(listeners) || exit 1
     if grep -q "	$port$" <<< "$listening"; then fail "Port $port is in use."; fi
-  else
+  fi
+  take_lock "$1"
+  if [[ $1 == desktop ]]; then
     running=$(instances desktop) || exit 1
     [[ -z $running ]] || fail 'A development copy of the desktop app is running.'
   fi
-  take_lock "$1"
-  trap clean_up EXIT
-  if runs_here web; then fail 'A web server runs from this checkout. This build would replace its files.'; fi
+  server=$(server_here) || exit 1
+  [[ -z $server ]] ||
+    fail "Process $server runs a web server from this checkout, or may do so. This build would replace its files."
   full_telemetry
   if [[ $1 == web ]]; then
     npm run build || fail 'The build failed.'
