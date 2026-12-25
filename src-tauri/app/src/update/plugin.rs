@@ -1,5 +1,5 @@
-//! The updates that the app takes: the Tauri updater plugin finds, downloads and installs them, and
-//! this computer says where the app is.
+//! The updates that the app takes: the app reads the update file, the Tauri updater plugin picks the
+//! package from it, downloads and installs it, and this computer says where the app is.
 
 use std::{
     cell::Cell,
@@ -12,8 +12,11 @@ use std::{
     time::Duration,
 };
 
+use reqwest::{Client, StatusCode, header::ACCEPT};
+use serde_json::Value;
 use tauri::{AppHandle, Manager as _, Runtime, async_runtime::block_on};
-use tauri_plugin_updater::{Error, Update, UpdaterExt as _};
+use tauri_plugin_updater::{Config, Error, Update, UpdaterExt as _};
+use url::Url;
 
 use super::{Candidate, Failure, Machine, Source, has_room};
 
@@ -22,6 +25,11 @@ const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 /// More than twice the largest package so far, the AppImage at about 214 MiB. The updater keeps the
 /// package in memory until it has checked the signature, so a download stops at this length.
 const PACKAGE_LIMIT: u64 = 512 * 1024 * 1024;
+/// The longest update file that the app reads, as the server does. One names a version, its notes
+/// and a package for each system, in a few KiB.
+const MANIFEST_LIMIT: usize = 256 * 1024;
+/// What the updater calls itself when it asks, so that the app's request says no more.
+const USER_AGENT: &str = "tauri-plugin-updater/2.14.1";
 /// Builds that run from the source use this ending of the identifier.
 const DEVELOPMENT_ENDING: &str = ".dev";
 
@@ -41,6 +49,15 @@ impl<R: Runtime> PluginSource<R> {
             limit: PACKAGE_LIMIT,
         }
     }
+
+    /// Where the updater looks, from its own configuration.
+    fn endpoints(&self) -> Vec<Url> {
+        let configuration = self.app.config().plugins.0.get("updater").cloned();
+        configuration
+            .and_then(|configuration| serde_json::from_value::<Config>(configuration).ok())
+            .map(|configuration| configuration.endpoints)
+            .unwrap_or_default()
+    }
 }
 
 impl<R: Runtime> Source for PluginSource<R> {
@@ -48,13 +65,16 @@ impl<R: Runtime> Source for PluginSource<R> {
         let updater = self
             .app
             .updater_builder()
-            .timeout(CHECK_TIMEOUT)
             .build()
             .map_err(|error| failure_of(&error, Failure::Download))?;
-        let found =
-            block_on(updater.check()).map_err(|error| failure_of(&error, Failure::Download))?;
+        // The updater would read the update file whole, however long it is, so the app reads it.
+        let Some(manifest) = block_on(read_manifest(&self.endpoints()))? else {
+            return Ok(None);
+        };
+        let found = updater
+            .restore_update(manifest)
+            .map_err(|error| failure_of(&error, Failure::Download))?;
         Ok(found.map(|mut update| {
-            // The check has a short limit, and the download of a package doesn't.
             update.timeout = Some(DOWNLOAD_TIMEOUT);
             let candidate = PluginCandidate {
                 update,
@@ -136,6 +156,61 @@ impl Candidate for PluginCandidate {
             .install(package)
             .map_err(|error| failure_of(&error, Failure::Install))
     }
+}
+
+/// The update file of the first endpoint that has one, or none if it says that there's no update.
+async fn read_manifest(endpoints: &[Url]) -> Result<Option<Value>, Failure> {
+    // The updater does the same when it's the first to ask.
+    #[allow(
+        deprecated,
+        reason = "It's the provider that the updater installs, and the build has no other."
+    )]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let client = Client::builder()
+        .user_agent(USER_AGENT)
+        .timeout(CHECK_TIMEOUT)
+        .build()
+        .map_err(|_| Failure::Download)?;
+    for endpoint in endpoints {
+        match read_manifest_at(&client, endpoint).await {
+            Ok(manifest) => return Ok(manifest),
+            Err(problem) => log::warn!("The update file {problem}."),
+        }
+    }
+    Err(Failure::Download)
+}
+
+/// Reads no more than [`MANIFEST_LIMIT`], whatever the header says.
+async fn read_manifest_at(client: &Client, endpoint: &Url) -> Result<Option<Value>, &'static str> {
+    const UNREADABLE: &str = "couldn't be read";
+    const TOO_LONG: &str = "is longer than any release needs, so it was dropped";
+    let mut response = client
+        .get(endpoint.clone())
+        .header(ACCEPT, "application/json")
+        .send()
+        .await
+        .map_err(|_| UNREADABLE)?;
+    match response.status() {
+        StatusCode::NO_CONTENT => return Ok(None),
+        status if !status.is_success() => return Err("isn't there"),
+        _ => {}
+    }
+    if response
+        .content_length()
+        .is_some_and(|length| length > MANIFEST_LIMIT as u64)
+    {
+        return Err(TOO_LONG);
+    }
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| UNREADABLE)? {
+        if body.len() + chunk.len() > MANIFEST_LIMIT {
+            return Err(TOO_LONG);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(|_| "isn't JSON")
 }
 
 /// The whole percent of `total` that came, and never more than all of it.

@@ -55,14 +55,16 @@ fn serve_saying_length(
     });
 }
 
-/// What the release's update file says: this version, for the three systems that the app runs on.
-fn manifest(version: &str, port: u16) -> Vec<u8> {
+/// What the release's update file says: this version, with notes this long, for the three systems
+/// that the app runs on.
+fn manifest(version: &str, port: u16, notes: usize) -> Vec<u8> {
     let platform = json!({
         "url": format!("http://127.0.0.1:{port}/package"),
         "signature": NOT_A_SIGNATURE,
     });
     json!({
         "version": version,
+        "notes": "n".repeat(notes),
         "platforms": {
             "linux-x86_64": platform,
             "windows-x86_64": platform,
@@ -75,18 +77,19 @@ fn manifest(version: &str, port: u16) -> Vec<u8> {
 
 /// A release on this computer, and an app that looks for it with its own updater configuration.
 fn app_looking_at(version: &str, file: &'static str) -> (App<MockRuntime>, PathBuf) {
-    app_serving(version, file, true)
+    app_serving(version, file, true, 0)
 }
 
 fn app_serving(
     version: &str,
     file: &'static str,
     says_length: bool,
+    notes: usize,
 ) -> (App<MockRuntime>, PathBuf) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let files = vec![
-        (file, manifest(version, port)),
+        (file, manifest(version, port, notes)),
         ("/package", vec![7; PACKAGE_BYTES]),
     ];
     serve_saying_length(listener, files, says_length);
@@ -154,7 +157,7 @@ fn a_download_with_the_wrong_signature_is_refused_after_the_whole_package_came()
 fn a_package_longer_than_any_release_is_dropped_as_it_comes() {
     // With the length in the header, and without it, when only the body tells.
     for says_length in [true, false] {
-        let (app, folder) = app_serving("99.0.0", "/latest.json", says_length);
+        let (app, folder) = app_serving("99.0.0", "/latest.json", says_length, 0);
         let source = PluginSource {
             limit: PACKAGE_BYTES as u64 - 1,
             ..source_of(&app, &folder)
@@ -174,6 +177,23 @@ fn a_package_longer_than_any_release_is_dropped_as_it_comes() {
         let mut found = source.find().unwrap().unwrap();
         assert_eq!(found.download(&mut |_| {}), Err(Failure::Signature));
         fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+/// The updater would read an update file of any length into memory, so the app reads it itself, and
+/// no more of it than a release needs.
+#[test]
+fn an_update_file_longer_than_any_release_needs_is_not_read() {
+    for says_length in [true, false] {
+        for (notes, expected) in [
+            (MANIFEST_LIMIT - 1024, Ok(true)),
+            (MANIFEST_LIMIT, Err(Failure::Download)),
+        ] {
+            let (app, folder) = app_serving("99.0.0", "/latest.json", says_length, notes);
+            let found = source_of(&app, &folder).find().map(|found| found.is_some());
+            assert_eq!(found, expected, "{says_length} {notes}");
+            fs::remove_dir_all(folder).unwrap();
+        }
     }
 }
 
