@@ -71,11 +71,14 @@ it('keeps one version in every file that names it', () => {
 it('sets every version at once and refuses a bad one', () => {
   const base = copyOfVersionedFiles();
   const before = new Map(versioned.map(({ file }) => [file, lines(read(base, file))]));
+  // A version that the checkout can't have yet, so that every file changes, also at a release.
+  const current = versionsIn(root, 'package.json')[0]!;
+  const next = `${Number(current.split('.')[0]) + 1}.0.0`;
 
-  const done = run('0.4.0', base);
+  const done = run(next, base);
   expect(done.status, done.stderr).toBe(0);
   for (const { file, lines: expected } of versioned) {
-    expect(versionsIn(base, file).every((version) => version === '0.4.0'), file).toBe(true);
+    expect(versionsIn(base, file).every((version) => version === next), file).toBe(true);
     const after = lines(read(base, file));
     const old = before.get(file)!;
     expect(after.length, file).toBe(old.length);
