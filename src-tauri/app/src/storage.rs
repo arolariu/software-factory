@@ -62,8 +62,7 @@ impl DesktopStorage {
     /// mirrors subsequent mutations back to `DesktopStorage`.
     ///
     /// It also runs in any other page that gets into the window, and empties the window, so that the app
-    /// brings the portal back. The runtime doesn't ask the app about an address that it can't read. The
-    /// page can't go to the portal itself, because the proof doesn't go along from another site.
+    /// brings the portal back. The runtime doesn't ask the app about an address that it can't read.
     pub fn init_script(&self, origin: &str, launch_nonce: &str) -> io::Result<String> {
         let snapshot = self.snapshot_json()?;
         let origin_json = serde_json::to_string(origin)

@@ -134,6 +134,10 @@ impl Quitting {
         self.has_begun.load(Ordering::Relaxed)
     }
 
+    pub fn ends(&self) -> bool {
+        self.ends.load(Ordering::Relaxed)
+    }
+
     /// Starts the app once more, if the owner asked for that too late for this one. Only call it once
     /// the app has ended, because two copies can't run.
     pub fn finish(&self, env: &Env) {
@@ -151,8 +155,7 @@ impl Quitting {
 /// The owner started the app while it runs.
 pub fn launched_again<R: Runtime>(app: &AppHandle<R>) {
     let quitting = app.state::<Arc<Quitting>>();
-    let ends = quitting.ends.load(Ordering::Relaxed);
-    if ends || app.state::<Arc<DesktopAdapter>>().is_stopped() {
+    if quitting.ends() || app.state::<Arc<DesktopAdapter>>().is_stopped() {
         quitting.starts_again.store(true, Ordering::Relaxed);
     } else {
         window::show(app, None);

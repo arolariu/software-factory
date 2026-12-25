@@ -82,7 +82,7 @@
       {@render choice('startAtLogin', 'Start when I sign in to my computer',
         platform === 'macos' ? 'The app has to be in the Applications folder.' : undefined)}
       {@render choice('keepAwake', 'Keep the computer awake while a local session runs',
-        'The screen can still turn off, and closing the lid still sleeps.')}
+        `The screen can still turn off, and closing the lid still sleeps.${platform === 'windows' ? ' On battery, Windows may go to sleep too.' : ''}`)}
     </div>
     <div class="band" role="group" aria-labelledby="desktop-about">
       <h2 id="desktop-about">About</h2>

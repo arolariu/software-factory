@@ -93,6 +93,16 @@ it('says on macOS where the app has to be before it can start at sign-in', async
     .toHaveAccessibleDescription('The app has to be in the Applications folder.');
 });
 
+it.each([
+  ['windows', ' On battery, Windows may go to sleep too.'],
+  ['linux', ''],
+] as const)('says when the computer sleeps all the same on %s', async (platform, more) => {
+  fakeDesktop(platform);
+  show();
+  await expect.element(choice('Keep the computer awake while a local session runs'))
+    .toHaveAccessibleDescription(`The screen can still turn off, and closing the lid still sleeps.${more}`);
+});
+
 it('sends only the setting that changed', async () => {
   fakeDesktop('windows');
   show();

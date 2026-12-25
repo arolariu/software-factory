@@ -424,12 +424,15 @@ fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
         RunEvent::ExitRequested {
             code: None, api, ..
         } if !app.state::<Arc<DesktopAdapter>>().is_stopped() => api.prevent_exit(),
-        // A click on the app in the Dock, or another start.
+        // A click on the app in the Dock, or another start. The window can still be there while the app
+        // ends, because it leaves full screen first.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
-            has_visible_windows: false,
+            has_visible_windows,
             ..
-        } => quit::launched_again(app),
+        } if !has_visible_windows || app.state::<Arc<Quitting>>().ends() => {
+            quit::launched_again(app);
+        }
         RunEvent::Exit | RunEvent::ExitRequested { .. } => stop(app),
         _ => {}
     }

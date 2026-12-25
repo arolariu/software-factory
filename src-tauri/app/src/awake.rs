@@ -53,8 +53,11 @@ fn hold() -> Option<Box<dyn Any>> {
     static HAS_FAILED: AtomicBool = AtomicBool::new(false);
 
     #[cfg(target_os = "linux")]
-    if let Ok(asked) = desktop::session().and_then(desktop::ask) {
-        return Some(Box::new(asked));
+    match desktop::session().and_then(desktop::ask) {
+        Ok(asked) => return Some(Box::new(asked)),
+        // The desktop is busy. The next status asks it again.
+        Err(error) if desktop::is_late(&error) => return None,
+        Err(_) => {}
     }
     let held = keepawake::Builder::default()
         .idle(true)
@@ -78,7 +81,7 @@ fn hold() -> Option<Box<dyn Any>> {
 /// at systemd's list of requests. KDE takes one on it for a wish to keep the screen on.
 #[cfg(target_os = "linux")]
 mod desktop {
-    use std::time::Duration;
+    use std::{io::ErrorKind, time::Duration};
 
     use zbus::blocking::{Connection, connection::Builder};
 
@@ -109,7 +112,10 @@ mod desktop {
                 "Inhibit",
                 &(ID, NO_WINDOW, REASON, NOT_SUSPEND),
             )
-            .or_else(|_| {
+            .or_else(|error| {
+                if is_late(&error) {
+                    return Err(error);
+                }
                 connection.call_method(
                     Some(OTHERS),
                     "/org/freedesktop/PowerManagement/Inhibit",
@@ -119,6 +125,11 @@ mod desktop {
                 )
             })?;
         Ok(connection)
+    }
+
+    /// Whether there was no answer in time.
+    pub fn is_late(error: &zbus::Error) -> bool {
+        matches!(error, zbus::Error::InputOutput(error) if error.kind() == ErrorKind::TimedOut)
     }
 }
 
@@ -160,7 +171,7 @@ mod tests {
             time::Duration,
         };
 
-        use zbus::blocking::{connection::Builder, fdo::DBusProxy};
+        use zbus::blocking::{Connection, connection::Builder, fdo::DBusProxy};
 
         /// They answer like the services of these desktops, and pass on what they were asked.
         struct Gnome(Sender<String>);
@@ -212,20 +223,30 @@ mod tests {
         assert_eq!(heard(), "Software Factory, A session is running");
 
         // Both services drop a request once the connection that made it is gone.
-        let id = held.unique_name().unwrap().to_owned();
-        let bus_knows_it = || {
+        let end = |connection: Connection| {
+            let id = connection.unique_name().unwrap().to_owned();
             let bus = connect();
             let names = DBusProxy::new(&bus).unwrap();
-            names.name_has_owner(id.clone().into()).unwrap()
+            let bus_knows_it = || names.name_has_owner(id.clone().into()).unwrap();
+            assert!(bus_knows_it());
+            drop(connection);
+            while bus_knows_it() {
+                thread::sleep(Duration::from_millis(10));
+            }
         };
-        assert!(bus_knows_it());
-        drop(held);
-        while bus_knows_it() {
-            thread::sleep(Duration::from_millis(10));
-        }
+        end(held);
+
+        // GNOME is too busy to answer. It's no use to ask another one then.
+        let gnome = "org.gnome.SessionManager";
+        let busy = join().name(gnome).unwrap().build().unwrap();
+        let hasty = join().method_timeout(Duration::from_millis(200));
+        let error = desktop::ask(hasty.build().unwrap()).unwrap_err();
+        assert!(desktop::is_late(&error), "{error}");
+        assert!(asked.try_recv().is_err());
+        end(busy);
 
         let _gnome = join()
-            .name("org.gnome.SessionManager")
+            .name(gnome)
             .unwrap()
             .serve_at("/org/gnome/SessionManager", Gnome(sender))
             .unwrap()

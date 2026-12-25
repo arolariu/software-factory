@@ -106,6 +106,10 @@ fn node_environment_does_not_inherit_unrelated_credentials() {
         "APPDATA",
         "DBUS_SESSION_BUS_ADDRESS",
         "FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS",
+        "HTTPS_PROXY",
+        // Node uses the proxy only if this says so.
+        "NODE_USE_ENV_PROXY",
+        "NODE_USE_SYSTEM_CA",
         "NODE_ENV",
         "OTEL_SDK_DISABLED",
         "OTEL_SERVICE_NAME",

@@ -406,6 +406,8 @@ pub(crate) fn environment_is_allowed(name: &OsStr) -> bool {
             | "SSL_CERT_FILE"
             | "SSL_CERT_DIR"
             | "NODE_EXTRA_CA_CERTS"
+            | "NODE_USE_ENV_PROXY"
+            | "NODE_USE_SYSTEM_CA"
             | "NODE_ENV"
             | "OTEL_SDK_DISABLED"
             | "OTEL_SERVICE_NAME"

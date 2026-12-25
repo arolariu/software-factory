@@ -514,7 +514,8 @@ fn present<R: Runtime>(window: &WebviewWindow<R>) {
                         && other.transient_for().as_ref() == Some(window.upcast_ref())
                 })
             });
-            if !window.is_active() && !has_question {
+            // The owner may have closed it since.
+            if window.is_visible() && !window.is_active() && !has_question {
                 window.hide();
                 window.show();
             }
