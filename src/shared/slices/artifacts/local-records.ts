@@ -38,6 +38,14 @@ export const LocalPull = strictObject({
   reviewedHead: nullable(sha), reviewedBase: nullable(sha), mergedSha: nullable(sha),
 });
 export type LocalPull = Static<typeof LocalPull>;
+export const StandalonePull = strictObject({
+  schemaVersion: Type.Literal(2), kind: Type.Literal('standalone'), key, revision: counter, title, body,
+  headRef: Type.String({ minLength: 1 }), baseRef: Type.String({ minLength: 1 }),
+  headSha: sha, baseSha: sha, draft: Type.Boolean(), state: names('open', 'merged', 'closed'),
+  reviewedHead: nullable(sha), reviewedBase: nullable(sha), mergedSha: nullable(sha),
+});
+export type StandalonePull = Static<typeof StandalonePull>;
+export const TrackerPull = Type.Union([LocalPull, StandalonePull]);
 
 const snapshot = RunBranchSnapshot.properties;
 const commonHistory = { schemaVersion: Type.Literal(1), runId: snapshot.runId, headSha: sha };

@@ -1,5 +1,5 @@
 import Value from 'typebox/value';
-import { LocalComment, LocalIssue, LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
+import { LocalComment, LocalIssue, type LocalPull, TrackerPull } from '../../../../shared/slices/artifacts/local-records.js';
 import type {
   CreateIssueDto,
   IssueCommentDto,
@@ -58,7 +58,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
   }
 
   async function pulls(head: string) {
-    const records = await listRecords(binding, head, 'pull-requests/', LocalPull);
+    const records = await listRecords(binding, head, 'pull-requests/', TrackerPull);
     return records.sort((a, b) => Number(b.key) - Number(a.key));
   }
 
@@ -141,18 +141,19 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
       const head = await tracker.currentHead();
       const [items, requests] = await Promise.all([listRecords(binding, head, 'work-items/', LocalIssue), pulls(head)]);
       return items.sort((a, b) => Number(b.key) - Number(a.key))
-        .map((item) => row(item, requests.find((pull) => pull.issueKey === item.key)));
+        .map((item) => row(item, requests.find((pull): pull is LocalPull => pull.schemaVersion === 1 && pull.issueKey === item.key)));
     },
     async pullRequests(): Promise<PullRequestRowDto[]> {
       return (await pulls(await tracker.currentHead())).map((pr) => ({
-        key: pr.key, title: pr.title, url: `/runs/${pr.runId}`, sourceBranch: pr.headRef, targetBranch: pr.baseRef,
+        key: pr.key, title: pr.title, sourceBranch: pr.headRef, targetBranch: pr.baseRef,
+        url: pr.schemaVersion === 1 ? `/runs/${pr.runId}` : `/pull-requests?repo=${repoId}&pull=${pr.key}`,
         state: pr.state === 'open' ? 'active' : pr.state, draft: pr.draft, author: null, origin: 'factory', session: null,
       }));
     },
     async issue(key: string, limit: number, cursor: string | null): Promise<IssueDetailDto> {
       const head = await tracker.currentHead();
       const item = await read(head, key);
-      const pull = (await pulls(head)).find((pr) => pr.issueKey === key);
+      const pull = (await pulls(head)).find((pr): pr is LocalPull => pr.schemaVersion === 1 && pr.issueKey === key);
       let next = cursor === null ? item.nextComment - 1 : Number(cursor);
       if (cursor !== null && (!Number.isSafeInteger(next) || next < 1 || next >= item.nextComment)) {
         throw new ApiFailure('INVALID_REQUEST');
