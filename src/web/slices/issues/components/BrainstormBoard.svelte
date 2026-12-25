@@ -4,6 +4,7 @@
     BrainstormCommandDto, BrainstormDetailDto, BrainstormPost, BrainstormRecoveryDto,
   } from '../../../../shared/slices/issues/brainstorm.js';
   import { BRAINSTORM_CORRECTIONS } from '../../../../shared/slices/issues/constants.js';
+  import { useShell } from '../../../shell/context.js';
   import { icons } from '../../../shell/ui/icons.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { submitKey, tabKeys } from '../../../shell/ui/keys.js';
@@ -27,6 +28,8 @@
   };
   let tab = $state(0);
   let text = $state('');
+  const shell = useShell();
+  $effect(() => shell.guardLeave?.(() => !!text.trim()));
   let pendingGuidance: Extract<BrainstormCommandDto, { text: string }> | undefined;
   let seen = $state(0);
   let refining = $state(false);

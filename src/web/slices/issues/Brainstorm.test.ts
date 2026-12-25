@@ -301,6 +301,37 @@ it('attributes the initial idea to the owner and submits keyboard guidance witho
   expect(writes[1]?.input).toMatchObject({ action: 'refine', text: 'Keep the sort order' });
 });
 
+it('asks before an unsent message to the agents is lost', async () => {
+  const { writes } = await open();
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  const field = page.getByLabelText('Message the agents');
+  await field.fill('Include every match');
+  await backToIssues();
+  const question = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  await expect.element(question).toBeVisible();
+  await button('Keep editing').click();
+  await expect.element(field).toHaveValue('Include every match');
+  await button('Post message').click();
+  await expect.element(field).toHaveValue('');
+  expect(writes).toHaveLength(1);
+  await backToIssues();
+  await expect.element(button('Generate with AI')).toBeVisible();
+});
+
+it('asks before an idea for a new discussion is lost, but not once the discussion starts', async () => {
+  await open();
+  await button('Brainstorm with AI').click();
+  const idea = page.getByLabelText('What are you exploring?');
+  await idea.fill('Export orders');
+  await backToIssues();
+  await expect.element(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toBeVisible();
+  await button('Keep editing').click();
+  await expect.element(idea).toHaveValue('Export orders');
+  await button('Start brainstorming').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+});
+
 it('moves committed posts into the disk without replaying a historical selection as new activity', async () => {
   const { control, detail, change, writes } = await open();
   const roster = [1, 2, 3].map(peer => ({ ...detail().roster[0], peer }));
