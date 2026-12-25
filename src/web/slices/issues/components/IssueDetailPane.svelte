@@ -226,6 +226,7 @@
         <p role="status">This issue is closed. Copy your unsent comment before leaving.</p>
         <textarea aria-label="Add a comment" readonly value={comment}></textarea>
         <CopyButton text={comment} label="Copy unsent comment" />
+        <button type="button" onclick={() => { comment = ''; pending = undefined; }}>Discard unsent comment</button>
       {/if}
     {/if}
   </section>

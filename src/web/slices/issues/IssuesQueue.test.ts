@@ -366,6 +366,8 @@ it('opens a linked Classic Git issue, restricts previews to its tracker and pres
     expect(posted).toEqual(['3', '4']);
     await expect.element(page.getByLabelText('Add a comment')).toHaveValue('New evidence');
     await expect.element(page.getByRole('button', { name: 'Post comment' })).not.toBeInTheDocument();
+    await page.getByRole('button', { name: 'Discard unsent comment' }).click();
+    await expect.element(page.getByRole('button', { name: 'Reopen issue' })).toBeEnabled();
   } finally { history.replaceState(null, '', previous); }
 });
 
