@@ -11,7 +11,8 @@ Croner applies to **existing and new jobs**. Before upgrading, review and pause
 affected jobs. With both day fields restricted, either now matches: `0 9 1 * 1`
 runs on the first and every Monday (63 dates in 2026, previously one). To
 require both, save `0 9 1 * +MON` after upgrading. A fixed time in a spring
-gap moves to the first valid minute and runs only once in a repeated hour.
+gap moves to the first valid minute on that local date. If the gap ends at
+midnight, the occurrence is skipped. Fixed times run only once in a repeated hour.
 Intervals skip missing minutes and can run twice at different UTC offsets.
 Numeric steps such as `15/20` keep their old meaning without rewriting files.
 
