@@ -180,9 +180,19 @@ Apart from `tables`, the files keep the good-fences format, so switching later s
   would then be the one exception. [ADR 0040](0040-stored-json-is-checked-before-it-gets-a-type.md) proposes this and the
   rules for what happens to unreadable stored data. Until that is built, nobody adds an entry to the
   baseline, and a fixed read must be removed from it, because the test requires an exact match.
+- 2026-12-25: Every function has at most 60 own lines and a complexity of at most 15. This adds to
+  points 14 and 15. Own lines are all lines of a function, minus those of functions inside it that span
+  several lines. Complexity is 1, plus 1 for each `if`, loop, `catch`, `case`, `?:`, `&&`, `||` and `??`;
+  functions inside count on their own. [`function-rules.ts`](../../src/server/core/function-rules.ts)
+  checks the TypeScript files and Svelte scripts under `src/` on every `npm test` run, without tests,
+  test helpers and `.d.ts` files. The 350 functions above the limit when the check came are listed by
+  file and name, without their numbers, until they are split. The list only gets shorter. The linter's
+  `max-lines-per-function` was not used, because it counts the functions inside too and would also
+  report 190 functions that are only long because they wrap others. The limit of 1,000 lines per file
+  stays. [Contributing](../../CONTRIBUTING.md#keep-functions-small) explains the details and limits.
 
 ## References
 
-- [Architecture rules](../../src/server/core/architecture-rules.ts) · [Enforcement tests](../../src/server/core/architecture-rules.test.ts) · [Type rules](../../src/server/core/type-rules.ts)
+- [Architecture rules](../../src/server/core/architecture-rules.ts) · [Enforcement tests](../../src/server/core/architecture-rules.test.ts) · [Type rules](../../src/server/core/type-rules.ts) · [Function rules](../../src/server/core/function-rules.ts)
 - [Architecture overview](../architecture/README.md) · [Data model](../architecture/data-model.md) · [C3a server components](../architecture/diagrams/c3a-factory-server-components.md) · [X1 portal sitemap](../architecture/diagrams/x1-portal-sitemap.md)
 - Amended records: [ADR 0002](0002-frontend-svelte-static-app-on-the-factory-origin.md), [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md), [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md)
