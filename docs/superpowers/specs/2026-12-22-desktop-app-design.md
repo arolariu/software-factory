@@ -512,7 +512,7 @@ support on Linux.
 | Show in Explorer, browser links | `tauri-plugin-opener` |
 | Log file | `tauri-plugin-log` |
 | Tray, badge, menus, zoom | Tauri itself |
-| Staying awake | The `keepawake` crate; Tauri has no plugin for this |
+| Staying awake | The `keepawake` crate; Tauri has no plugin for this. On Linux the app asks the desktop first, because GNOME and KDE don't go by the list that `keepawake` uses |
 
 The start screen is the only page allowed to call Tauri commands. It has three,
 retry, show logs and quit, and none takes an argument. It ships with the app and

@@ -257,7 +257,9 @@ through this list on each system, with an installed package and test data.
 - **Moving around.** Try every key in the table above, the side buttons of the mouse and a
   touchpad. Zoom, and restart. On macOS, choose every item of the menu.
 - **Linux.** Use GNOME with and without its AppIndicator extension, and KDE, both in a Wayland
-  session. Leave the AppImage open for five minutes. On a system that's newer than Ubuntu 22.04,
+  session, and one of them with an NVIDIA card. Start a long session and leave the computer alone
+  for 20 minutes: the screen may turn off, but the session goes on. On a system that's newer than
+  Ubuntu 22.04,
   open a link and the data folder: the AppImage must not give its own libraries to those programs.
 
 ## Repository Sync
