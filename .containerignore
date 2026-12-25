@@ -16,6 +16,9 @@ scripts/**
 !scripts/bundle-desktop-server.mjs
 !scripts/desktop-targets.json
 !scripts/healthcheck.sh
+!scripts/licenses/
+scripts/licenses/**
+!scripts/licenses/*.txt
 !scripts/package-desktop-sidecar.sh
 !scripts/playwright-webserver.mjs
 !scripts/prove-team-runs.sh

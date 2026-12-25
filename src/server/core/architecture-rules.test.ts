@@ -677,6 +677,8 @@ describe('scanArchitectureViolations', () => {
       '.oxlintrc.json',
       'scripts/bundle-desktop-server.mjs',
       'scripts/desktop-targets.json',
+      'scripts/licenses/MIT.txt',
+      'scripts/licenses/webview2-com-sys.txt',
       'scripts/package-desktop-sidecar.sh',
       'scripts/rust-licenses.mjs',
       'src/server/main.ts',
