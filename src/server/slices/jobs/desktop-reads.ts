@@ -26,7 +26,7 @@ export function createJobDesktopReads(db: SQLite.Database, now: () => number): J
     `SELECT j.connection_id AS connectionId, j.job_id AS jobId, j.name, r.run_key AS runKey,
         CASE r.outcome WHEN 'failed' THEN 'failed' ELSE 'finished' END AS outcome, r.finished_at AS endedAt
       FROM job_records j CROSS JOIN job_runs r ON r.connection_id = j.connection_id AND r.job_id = j.job_id
-      WHERE j.user_id = ? AND j.status <> 'deleted' AND r.finished_at >= ? AND ${claimedHere}
+      WHERE j.user_id = ? AND j.status <> 'deleted' AND r.finished_at >= ?
         AND (r.outcome = 'failed' OR (r.outcome = 'succeeded' AND r.drafts_json = '[]'))
       ORDER BY r.finished_at, r.run_number`,
   );

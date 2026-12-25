@@ -227,6 +227,19 @@ it('reports a job once, even if a sync drops its run and another brings it back'
   expect(feed.ended()).toEqual([]);
 });
 
+it('reports only the newest success and failure of each job when a sync brings many of its runs', () => {
+  feed.ended();
+  // Another computer did these while this one was asleep.
+  time = at('15:00:00');
+  const runAt = (hour: number, patch: Partial<EndedJobRun> = {}) =>
+    jobRunOf({ runKey: `at-${hour}`, endedAt: at(`${hour}:01:00`), ...patch });
+  jobRuns = [
+    runAt(12, { outcome: 'failed' }), runAt(12, { jobId: 'weekly' }), runAt(13), runAt(14, { outcome: 'failed' }), runAt(15),
+  ].toSorted((a, b) => a.endedAt < b.endedAt ? -1 : 1);
+  expect(endedIds()).toEqual(['job:c1:weekly:at-12', 'job:c1:daily:at-14', 'job:c1:daily:at-15']);
+  expect(feed.ended()).toEqual([]);
+});
+
 it.each([
   ['ended', []], ['status', signedOut],
 ] as const)('never brings up what ended while the owner was signed out, if %s() notices that', (read, answer) => {

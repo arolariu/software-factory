@@ -82,7 +82,7 @@ it('counts the drafts that each job has left to publish, over all its runs', () 
   ]);
 });
 
-it('reports the runs of this computer that ended since a moment, oldest first', () => {
+it('reports the runs that ended since a moment, oldest first, whichever computer they ran on', () => {
   const { store, reads, addJob, addRun, addTheirs } = fixture();
   const claimedByInstanceId = store.instanceId();
   addJob('daily', { name: 'Daily groomer' });
@@ -91,7 +91,7 @@ it('reports the runs of this computer that ended since a moment, oldest first', 
   addRun('daily', 3, { claimedByInstanceId, finishedAt: at('08:00') });
   addRun('daily', 4, { claimedByInstanceId, finishedAt: null, outcome: 'running' });
   addRun('daily', 5, { claimedByInstanceId, finishedAt: at('08:10'), outcome: 'needs_decision', drafts: [draft('pending')] });
-  addRun('daily', 6, { finishedAt: at('08:20') });
+  addRun('daily', 6, { claimedByInstanceId: 'inst-ffffffff', finishedAt: at('08:20'), outcome: 'failed' });
   addJob('deleted', { status: 'deleted', deletedAt: at('10:00') });
   addRun('deleted', 1, { claimedByInstanceId, finishedAt: at('08:20') });
   addTheirs({ claimedByInstanceId, finishedAt: at('08:20') });
@@ -99,6 +99,7 @@ it('reports the runs of this computer that ended since a moment, oldest first', 
   const job = { connectionId: 'c1', jobId: 'daily', name: 'Daily groomer' };
   const ended = [
     { ...job, runKey: 'run-3', outcome: 'finished', endedAt: at('08:00') },
+    { ...job, runKey: 'run-6', outcome: 'failed', endedAt: at('08:20') },
     { ...job, runKey: 'run-2', outcome: 'failed', endedAt: at('08:30') },
   ];
   expect(reads.endedSince(owner, at('08:00'))).toEqual(ended);

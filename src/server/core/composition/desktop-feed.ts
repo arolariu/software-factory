@@ -174,6 +174,10 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
       };
       // The first call compares this with itself and finds nothing new.
       const before = seen ?? current;
+      // A sync can bring a whole day of another computer. For each job, its newest success and failure say enough.
+      const newJobRuns = new Map(
+        jobRuns.filter((run) => !before.jobRuns.has(jobRunId(run))).map((run) => [`${run.outcome}:${jobKey(run)}`, run]),
+      );
       const nameOf = repositoryNames(owner);
       const endings = sendable(DesktopEnded, [
         ...[...before.runs, ...added].filter((runId) => !current.runs.has(runId)).flatMap((runId) => runs?.ended(runId) ?? [])
@@ -185,7 +189,7 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
               place: `${nameOf(connectionId)} #${workItemKey}`, href: runPath(runId),
             },
           })),
-        ...allowed(owner, jobRuns.filter((run) => !before.jobRuns.has(jobRunId(run)))).map((run): Dated<DesktopEnded> => ({
+        ...allowed(owner, [...newJobRuns.values()]).map((run): Dated<DesktopEnded> => ({
           at: run.endedAt,
           item: {
             id: jobRunId(run), kind: 'job', outcome: run.outcome,

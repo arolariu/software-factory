@@ -513,7 +513,7 @@ export interface EndedJobRun {
  */
 export interface JobDesktopReads {
   waiting(requester: Requester): WaitingJob[];
-  /** Runs this computer claimed that ended at or after `iso`, oldest first. */
+  /** Runs that ended at or after `iso`, oldest first. Another computer can have done them. */
   endedSince(requester: Requester, iso: string): EndedJobRun[];
   localSessions(): number;
 }
