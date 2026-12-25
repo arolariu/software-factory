@@ -1,6 +1,8 @@
 # Update mechanism
 
-**Status:** Draft, waiting for the owner's approval. 2026-12-25. Nothing here is built.
+**Status:** Approved by the owner on 2026-12-25, and built. [ADR 0040](../../adr/0040-releases-and-updates-from-github.md)
+records the decision and is still proposed. Where this design and the code differ, the code and
+the [operations guide](../../operations.md#updates-and-releases) describe what ships.
 
 An installation that runs an old version learns that a new one exists. On the desktop app
 and on a web checkout, the owner can update from the product. A container only shows the

@@ -54,6 +54,7 @@ references above.
 | Code structure | [Type consolidation: checking stored JSON](superpowers/specs/2026-12-22-type-consolidation-design.md) · [SQLite data layer](superpowers/specs/2026-12-24-sqlite-data-layer-design.md) |
 | Owner libraries | [Plugins portal](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-13-plugins-portal-and-store-design.md) · [Library and execution boundaries](superpowers/specs/2026-12-21-two-runtime-execution-design.md) |
 | Desktop | [Standalone desktop app](superpowers/specs/2026-12-22-desktop-app-design.md) · [ADR 0039](adr/0039-the-server-drives-the-desktop-app.md) |
+| Releases and updates | [Update the app](operations.md#update-the-app) · [Release a version](operations.md#release-a-version) · [Design](superpowers/specs/2026-12-25-update-mechanism-design.md) · [ADR 0040](adr/0040-releases-and-updates-from-github.md) · [Desktop update](architecture/diagrams/s16-update-the-desktop-app.md) |
 
 - [Consolidated grants](superpowers/specs/2026-11-29-identity-and-tokens-design.md),
   [Azure DevOps connectors](superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md),

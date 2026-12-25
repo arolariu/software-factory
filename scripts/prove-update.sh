@@ -24,8 +24,9 @@ usage() {
 expect_in_order() {
   local log=$1 missing
   shift
-  missing=$(awk -v wanted="$(printf '%s\n' "$@")" '
-    BEGIN { count = split(wanted, want, "\n"); at = 1 }
+  # The lines go through the environment: macOS's awk refuses a newline in an `-v` value.
+  missing=$(WANTED=$(printf '%s\n' "$@") awk '
+    BEGIN { count = split(ENVIRON["WANTED"], want, "\n"); at = 1 }
     at <= count && index($0, want[at]) > 0 { at++ }
     END { if (at <= count) print want[at] }
   ' "$log")

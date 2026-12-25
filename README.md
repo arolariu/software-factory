@@ -95,6 +95,15 @@ In **Settings → Connections**, choose how to connect:
 For a hosted installation or the desktop application, follow the
 [operations guide](docs/operations.md) instead of exposing the development server.
 
+## Update
+
+When a newer [release](https://github.com/arolariu/software-factory/releases) exists, the
+portal shows a banner. The desktop app installs it with **Download & install**. A checkout
+shows one command, `bash scripts/update.sh vX.Y.Z`, to run with the server stopped. A container
+shows only the notice. See [Update the app](docs/operations.md#update-the-app). Installations
+from before the first release with this check have no banner, so install that release by hand
+once. Releases are made as described in [Release a version](docs/operations.md#release-a-version).
+
 ## Check Copilot access
 
 In **Settings → Connections**, select **Link GitHub Copilot** and approve the

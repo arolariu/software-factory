@@ -199,7 +199,10 @@ describe('release-assets.sh stage', () => {
   });
 });
 
-describe('package-desktop-sidecar.sh with FACTORY_SIGN_UPDATE', () => {
+// The packager asks Git for the checkout it is in, and the image build's source has no `.git`.
+const inCheckout = existsSync(join(root, '.git'));
+
+describe.skipIf(!inCheckout)('package-desktop-sidecar.sh with FACTORY_SIGN_UPDATE', () => {
   // A target this host can't build, so that a script that gets past its checks stops at the host check, not in a build.
   const foreign = process.platform === 'linux' ? 'x86_64-pc-windows-msvc' : 'x86_64-unknown-linux-gnu';
   const unset = { TAURI_SIGNING_PRIVATE_KEY: undefined };
@@ -218,7 +221,7 @@ describe('package-desktop-sidecar.sh with FACTORY_SIGN_UPDATE', () => {
   });
 });
 
-describe('package-desktop-sidecar.sh with FACTORY_UPDATE_PROOF', () => {
+describe.skipIf(!inCheckout)('package-desktop-sidecar.sh with FACTORY_UPDATE_PROOF', () => {
   const foreign = process.platform === 'linux' ? 'x86_64-pc-windows-msvc' : 'x86_64-unknown-linux-gnu';
 
   it('refuses to make a release package that has the proof in it', () => {

@@ -87,6 +87,15 @@ shared schema does not by itself make a capability available.
   lists work areas, not draft contents or queue bookmarks. **Stay** keeps the
   update notice. Only the accepted reload skips a second browser prompt;
   normal navigation and closing the tab still protect unsaved work.
+- The [update banner](../../src/web/slices/updates/UpdateBanner.svelte) is a second notice beside
+  the build one, for a newer release ([ADR 0040](../adr/0040-releases-and-updates-from-github.md)).
+  It reads `GET /api/updates` when the shell loads, and again every hour, and **Check for
+  updates** in the command palette posts `/api/updates/check`. **Later** saves the version in
+  `factory.updateDismissed`, so the banner returns only for a newer one. What its button does
+  depends on the installation: in the desktop app **Download & install** asks the server and
+  follows the app's progress, on a web checkout **Show command** reveals
+  `bash scripts/update.sh vX.Y.Z`, and a container has only the link. The page doesn't know
+  more than what the server tells it; it never reads GitHub.
 - The shell owns [confirmation and notifications](../../src/web/shell/feedback/),
   [tooltips, copy controls and view recovery](../../src/web/shell/ui/).
   Confirmations describe the short consequence separately from longer details.
@@ -159,7 +168,7 @@ shared schema does not by itself make a capability available.
   The [navigation fallback](../../src/server/core/http/navigation.ts) never
   captures `/api`, `/auth`, `/assets` or `/healthz` errors.
   `/healthz` checks schema readiness and drain state;
-  `/api/build` identifies the artifact. The portal compares revisions against
+  `/api/build` identifies the artifact and the version it runs. The portal compares revisions against
   the first known build for the loaded document, even after a session refresh.
 - The [TypeScript build](../../tsconfig.build.json) starts from the server,
   desktop sidecar and development CLIs. Test fixtures and the architecture
@@ -640,6 +649,7 @@ Each type has one definition and one home, enforced by
 | [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration, background worker lifecycle, the desktop entry point and [what the desktop app is told](#desktop-messages) |
 | [server/core/http](../../src/server/core/http/) | Every route names its [access level](../../src/server/core/http/access.ts) (`public`, `session` or `owner`), or the server doesn't start. It checks the level before it reads the body, and again before a change. One [route builder](../../src/server/core/http/route-builder.ts) validates the input and the reply. The server answers only for its own [host name](../../src/server/core/http/host.ts), and a [page policy](../../src/server/core/http/security-headers.ts) limits what the portal may load |
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization and instance identity |
+| [updates](../../src/server/slices/updates/) | The check for a newer release: reads `latest.json` about once a day, keeps the answer in memory and tells the owner whether to update and how. It has no table. The portal's [banner](../../src/web/slices/updates/) and [contract](../../src/shared/slices/updates/) belong to it. [Releases and updates](../operations.md#updates-and-releases) describes the [workflow](../../.github/workflows/release.yml) and the scripts that make a release ([ADR 0040](../adr/0040-releases-and-updates-from-github.md)) |
 | [identity](../../src/server/slices/identity/) | Sessions, grants, credential vault and Copilot catalog |
 | [repo-connectors](../../src/server/slices/repo-connectors/) | Hosted profile metadata, Classic Git host selection, local bindings, tracker and conditional Git writes |
 | [repositories](../../src/server/slices/repositories/), [issues](../../src/server/slices/issues/), [pull-requests](../../src/server/slices/pull-requests/) and [artifacts](../../src/server/slices/artifacts/) | Provider reads, Sync, issue drafting/editing, documentation selection, attachments and artifact-branch metadata sync |
@@ -665,7 +675,7 @@ values, and upgrades idle branches that still use them.
 |---|---|
 | `npm start` | Compiled Node server on loopback. Development only. Defaults to `data/` beside `dist/`. |
 | [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default. |
-| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Before an upgrade of the data, the sidecar says so, and the supervisor waits until it's done. Once the sidecar is ready, the window goes to the portal, and the sidecar [tells the app](#desktop-messages) what's waiting for the owner. If the sidecar stops, the supervisor starts another. If the process that shows the page ends, the window loads the page again. |
+| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Before an upgrade of the data, the sidecar says so, and the supervisor waits until it's done. Once the sidecar is ready, the window goes to the portal, and the sidecar [tells the app](#desktop-messages) what's waiting for the owner. If the sidecar stops, the supervisor starts another. If the process that shows the page ends, the window loads the page again. When the owner agrees, the app [installs an update](#desktop-messages) from the release, after checking its signature. |
 
 ### Desktop messages
 
@@ -742,9 +752,22 @@ or `saveFailed`. With the ID it can ask to see the file in its folder.
    app's [proxy](../../src-tauri/app/src/proxy.rs) keeps such an answer to itself. It takes
    one only from these routes.
 3. [`actions.rs`](../../src-tauri/app/src/actions.rs) does what the action says: it reads or
-   changes the app's settings, or shows a folder in the file manager. It never opens a file,
-   because that would run it. The page gets a `settings` or `done` message, or an error that
-   looks like the server's own ([B12.4](threat-model.md#threats-per-boundary)).
+   changes the app's settings, shows a folder in the file manager, or reads or starts an update.
+   It never opens a file, because that would run it. The page gets a `settings`, `update` or
+   `done` message, or an error that looks like the server's own
+   ([B12.4](threat-model.md#threats-per-boundary)).
+
+**Updates** are two of these actions, `update.read` and `update.start`. The server
+([`desktop-routes.ts`](../../src/server/slices/settings/desktop-routes.ts)) approves a start only
+for the version that [the check](../../src/server/slices/updates/module.ts) offers.
+[`update.rs`](../../src-tauri/app/src/update.rs) keeps where the app is: `idle`, `downloading`
+with a percent, `asking`, `installing` or `failed` with a reason. A second start while one is under way does
+nothing. The app uses Tauri's updater only from Rust, in
+[`update/plugin.rs`](../../src-tauri/app/src/update/plugin.rs), so no permission file names it
+([B13.3](threat-model.md#threats-per-boundary)). While the update is under way, the banner asks
+again every second. When the app has stopped the server to install, it keeps the last answer
+until the server is back.
+[S16](diagrams/s16-update-the-desktop-app.md) shows the whole path.
 
 **From the portal to its window.** Zoom and quitting have to work before sign-in and while the
 server is down. So the page sends `zoom` or `quit` to `/__factory_desktop_window`, and the
