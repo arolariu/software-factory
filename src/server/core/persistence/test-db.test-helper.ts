@@ -45,12 +45,20 @@ export function openMigratedFileTestDb(path: string, instance?: DbInstance): SQL
   return openDatabase(path, instance);
 }
 
+let v56Snapshot: Buffer | undefined;
+
 /** Opens the frozen v56 database with rows in every table, in memory or as a new file at `path`. */
 export function openV56TestDb(path?: string): SQLite.Database {
+  if (path === undefined && v56Snapshot) {
+    const copy = new SQLite(v56Snapshot);
+    copy.pragma('foreign_keys = ON');
+    return copy;
+  }
   const db = path === undefined ? new SQLite(':memory:') : openDatabase(path);
   db.pragma('foreign_keys = OFF');
   db.exec(readFileSync(new URL('./fixtures/v56.sql', import.meta.url), 'utf8'));
   db.pragma('foreign_keys = ON');
+  if (path === undefined) v56Snapshot = db.serialize();
   return db;
 }
 

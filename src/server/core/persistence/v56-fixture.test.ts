@@ -1,6 +1,19 @@
 import { expect, it } from 'vitest';
 import { openV56TestDb } from './test-db.test-helper.js';
 
+it('keeps fixture writes and connection settings isolated between migration cases', () => {
+  const first = openV56TestDb();
+  first.pragma('foreign_keys = OFF');
+  first.exec('DELETE FROM users; PRAGMA user_version = 57');
+  first.close();
+  const next = openV56TestDb();
+  try {
+    expect(next.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(next.pragma('user_version', { simple: true })).toBe(56);
+    expect(next.prepare('SELECT 1 FROM users').get()).toBeDefined();
+  } finally { next.close(); }
+});
+
 it('has a row in every table and no broken reference', () => {
   const db = openV56TestDb();
   const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*' ORDER BY name").pluck().all();
