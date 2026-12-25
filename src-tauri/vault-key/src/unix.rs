@@ -1,6 +1,9 @@
 use std::{io, os::unix::ffi::OsStrExt};
 
-use keyring::{Entry, Error as KeyringError};
+#[cfg(target_os = "macos")]
+pub(crate) use keyring::{Entry, Error as KeyringError};
+#[cfg(target_os = "linux")]
+pub(crate) use keyring_core::{Entry, Error as KeyringError};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -22,8 +25,21 @@ fn account(identity: &KeyIdentity) -> String {
     account
 }
 
+#[cfg(target_os = "macos")]
 fn entry(identity: &KeyIdentity) -> io::Result<Entry> {
     Entry::new(SERVICE, &account(identity)).map_err(|_| unavailable_store_error())
+}
+
+/// Connects to the keyring again each time. The `keyring` crate does that once for the whole process,
+/// and if there was no keyring yet, none that comes later would ever be found.
+#[cfg(target_os = "linux")]
+fn entry(identity: &KeyIdentity) -> io::Result<Entry> {
+    use keyring_core::api::CredentialStoreApi as _;
+    use zbus_secret_service_keyring_store::Store;
+
+    Store::new()
+        .and_then(|store| store.build(SERVICE, &account(identity), None))
+        .map_err(|_| unavailable_store_error())
 }
 
 #[cfg(test)]

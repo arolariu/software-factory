@@ -293,8 +293,11 @@ mod tests {
             request_quit(app.handle());
             let question = next_question(&app);
             assert_eq!(question.over_window, is_in_front);
-            // One question is enough.
-            request_quit(app.handle());
+            // One question is enough. If it's over the window, that comes forward, which a mock
+            // window can't do on Linux.
+            if !is_in_front {
+                request_quit(app.handle());
+            }
             question.answer("Keep running");
             assert!(asked(&app).is_empty());
         }

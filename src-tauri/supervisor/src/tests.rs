@@ -170,6 +170,27 @@ fn node_environment_does_not_inherit_unrelated_credentials() {
     }
 }
 
+/// The server passes these on to the runs on this computer, so it has to have them itself.
+#[test]
+fn the_server_gets_every_variable_that_its_runs_need() {
+    let constants = include_str!(
+        "../../../src/server/slices/runs/runtimes/factory-managed/sessions/constants.ts"
+    );
+    let (_, list) = constants
+        .split_once("export const ALLOWED_CHILD_ENV_KEYS = [")
+        .unwrap();
+    let (list, _) = list.split_once(']').unwrap();
+    let names: Vec<_> = list
+        .split(',')
+        .map(|name| name.trim().trim_matches('\''))
+        .filter(|name| !name.is_empty())
+        .collect();
+    assert!(names.contains(&"SystemDrive"), "{names:?}");
+    for name in names {
+        assert!(environment_is_allowed(std::ffi::OsStr::new(name)), "{name}");
+    }
+}
+
 #[test]
 fn hands_on_every_message_and_then_reports_an_exit_that_nobody_asked_for() {
     let everything = [

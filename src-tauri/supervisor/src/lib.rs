@@ -28,6 +28,9 @@ use readiness::{no_status_error, read_first_status, read_key_request, read_ready
 mod output;
 mod platform;
 mod readiness;
+// Linux builds it only in its tests, so that a mistake shows before anyone gets to a Mac.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+mod shell_path;
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
@@ -250,6 +253,10 @@ fn sidecar_command(
             command.env(name, value);
         }
     }
+    #[cfg(target_os = "macos")]
+    if let Some(path) = shell_path::of_the_owner() {
+        command.env("PATH", path);
+    }
     command.arg(runtime.sidecar());
     if preflight {
         command.arg("--vault-key-preflight");
@@ -338,6 +345,11 @@ pub(crate) fn environment_is_allowed(name: &OsStr) -> bool {
             | "APPDATA"
             | "LOCALAPPDATA"
             | "PROGRAMDATA"
+            | "PROGRAMFILES"
+            | "PROGRAMFILES(X86)"
+            | "COMMONPROGRAMFILES"
+            | "SYSTEMDRIVE"
+            | "OS"
             | "XDG_CACHE_HOME"
             | "XDG_CONFIG_HOME"
             | "XDG_DATA_HOME"

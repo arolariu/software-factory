@@ -1170,10 +1170,12 @@ version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "keyring",
+ "keyring-core",
  "libc",
  "sha2",
  "tempfile",
  "windows-sys 0.61.2",
+ "zbus-secret-service-keyring-store",
  "zeroize",
 ]
 
