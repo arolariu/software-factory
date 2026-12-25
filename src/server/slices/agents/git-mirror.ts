@@ -72,16 +72,26 @@ export function createAgentGitMirror(repoDir: string, branch = AGENT_GIT_BRANCH)
   const root = resolve(repoDir);
   let initialized = false;
 
+  /** Also mends what a server left behind that was cut off. Otherwise the factory could never start again. */
   function ensureRepo(): void {
     if (initialized) return;
     mkdirSync(root, { recursive: true });
-    if (!existsSync(join(root, '.git'))) {
-      runGit(root, ['init', '-b', branch]);
-    } else {
-      const current = runGit(root, ['symbolic-ref', '--short', 'HEAD']);
-      if (current !== branch) runGit(root, ['checkout', '-B', branch]);
-    }
+    const gitDir = join(root, '.git');
+    // Only one server at a time works with this data folder, so nobody holds these.
+    for (const lock of ['index', 'HEAD', 'config', `refs/heads/${branch}`]) rmSync(join(gitDir, `${lock}.lock`), { force: true });
+    // Git makes this folder last. Another `init` finishes what's there.
+    if (!existsSync(join(gitDir, 'objects', 'info'))) runGit(root, ['init', '-b', branch]);
+    const current = runGit(root, ['symbolic-ref', '--short', 'HEAD']);
+    if (current !== branch) runGit(root, ['checkout', '-B', branch]);
     initialized = true;
+  }
+
+  /** Writes a file, unless it's like that already. */
+  function put(relativePath: string, content: string): void {
+    const target = join(root, ...relativePath.split('/'));
+    if (existsSync(target) && readFileSync(target, 'utf8') === content) return;
+    mkdirSync(dirname(target), { recursive: true });
+    writeFileSync(target, content, 'utf8');
   }
 
   function headSha(): string {
@@ -92,6 +102,7 @@ export function createAgentGitMirror(repoDir: string, branch = AGENT_GIT_BRANCH)
     return message.replace(/[\r\n]+/g, ' ').slice(0, MAX_AGENT_GIT_COMMIT_MESSAGE_LENGTH);
   }
 
+  /** Commits what isn't committed yet, which can be a file that was written before. */
   function commitPaths(paths: readonly string[], message: string): string {
     runGit(root, ['add', '--', ...paths]);
     const staged = runGit(root, ['diff', '--cached', '--name-only', '--', ...paths]);
@@ -106,27 +117,14 @@ export function createAgentGitMirror(repoDir: string, branch = AGENT_GIT_BRANCH)
     writeFile(relativePath: string, content: string, message: string): AgentGitCommit {
       assertSafePath(relativePath);
       ensureRepo();
-      const target = join(root, ...relativePath.split('/'));
-      if (existsSync(target) && readFileSync(target, 'utf8') === content) {
-        return { branch, path: relativePath, commitSha: headSha() };
-      }
-      mkdirSync(dirname(target), { recursive: true });
-      writeFileSync(target, content, 'utf8');
+      put(relativePath, content);
       return { branch, path: relativePath, commitSha: commitPaths([relativePath], message) };
     },
     writeBatch(files: readonly { path: string; content: string }[], message: string): string {
+      for (const { path } of files) assertSafePath(path);
       ensureRepo();
-      const changed: string[] = [];
-      for (const file of files) {
-        assertSafePath(file.path);
-        const target = join(root, ...file.path.split('/'));
-        if (existsSync(target) && readFileSync(target, 'utf8') === file.content) continue;
-        mkdirSync(dirname(target), { recursive: true });
-        writeFileSync(target, file.content, 'utf8');
-        changed.push(file.path);
-      }
-      if (changed.length === 0) return headSha();
-      return commitPaths(changed, message);
+      for (const { path, content } of files) put(path, content);
+      return commitPaths(files.map(({ path }) => path), message);
     },
     deleteFile(relativePath: string, message: string): string | null {
       assertSafePath(relativePath);
