@@ -114,13 +114,14 @@ it("covers only the owner's unfinished runs, including one mirrored from another
     .toEqual({ [planned]: 'Plan approval', [busy]: null, [mirrored]: 'Plan approval' });
 });
 
-it("lists the owner's runs that began since a time, also if they're over", () => {
+it("lists the owner's runs that came after the others, whenever they began and also if they're over", () => {
   const { clock, reads, create, endedRun } = fixture();
-  clock.now = 2_000;
+  const known = reads.known();
+  clock.now = 500;
   const [failed, going] = [endedRun('failed'), create()];
   create({ requesterId: 'bob', connectionId: 'bob-conn', identityId: 'bob-identity' });
-  expect(reads.begunSince(alice, 2_000).toSorted()).toEqual([failed, going].toSorted());
-  expect(reads.begunSince(alice, 2_001)).toEqual([]);
+  expect(reads.addedSince(alice, known)).toEqual([failed, going]);
+  expect(reads.addedSince(alice, reads.known())).toEqual([]);
 });
 
 it.each([['completed', 'finished'], ['failed', 'failed'], ['stopped', null], ['rejected', null]] as const)(

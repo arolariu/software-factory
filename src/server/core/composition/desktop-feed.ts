@@ -70,10 +70,10 @@ function sendable<T extends { id: string; label: string; title: string; place: s
 export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
   const { runs, jobs, discussions, now = Date.now } = deps;
   const newestRuns = new Map<string, number>();
-  // Job runs that ended before this are old news.
+  // What ended before this is old news.
   let since = now();
-  // What the last call saw, and when: the active runs, those that had just begun, and the job runs that were over.
-  let seen: { at: number; runs: ReadonlySet<string>; begun: ReadonlySet<string>; jobRuns: ReadonlyMap<string, number> } | null = null;
+  // What the last call saw: how many runs there were, the active ones, and the job runs that were over.
+  let seen: { known: number; runs: ReadonlySet<string>; jobRuns: ReadonlyMap<string, number> } | null = null;
 
   /** Whoever is signed in. If that's nobody, what ends until the next sign-in is old news too. */
   function signedInOwner(): Requester | null {
@@ -162,11 +162,11 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
       // go through ever more of them.
       since = Math.max(Math.min(since, at), at - DESKTOP_ENDINGS_LOOKBACK_MS);
       const jobRuns = jobs.endedSince(owner, new Date(since).toISOString());
-      // A run that began since the last call can be over already.
-      const begun = (seen && runs?.begunSince(owner, Math.min(seen.at, at))) ?? [];
+      // A run that came since the last call can be over already. A sync can also bring one from another computer long
+      // after it ended.
+      const added = (seen && runs?.addedSince(owner, seen.known)) ?? [];
       const current = {
-        at,
-        begun: new Set(begun),
+        known: runs?.known() ?? 0,
         runs: new Set(runs?.active(owner).map(({ runId }) => runId)),
         // Keeps the earlier ones, because a sync can drop a job run and another can bring it back.
         jobRuns: new Map([...seen?.jobRuns ?? [], ...jobRuns.map((run) => [jobRunId(run), Date.parse(run.endedAt)] as const)]
@@ -174,12 +174,10 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
       };
       // The first call compares this with itself and finds nothing new.
       const before = seen ?? current;
-      // If the clock was set back, these began at any time, and the app may know how they ended.
-      const justBegun = at < before.at ? [] : begun.filter((runId) => !before.begun.has(runId));
-      const known = new Set([...before.runs, ...justBegun]);
       const nameOf = repositoryNames(owner);
       const endings = sendable(DesktopEnded, [
-        ...[...known].filter((runId) => !current.runs.has(runId)).flatMap((runId) => runs?.ended(runId) ?? [])
+        ...[...before.runs, ...added].filter((runId) => !current.runs.has(runId)).flatMap((runId) => runs?.ended(runId) ?? [])
+          .filter(({ runId, endedAt }) => before.runs.has(runId) || Date.parse(endedAt) >= since)
           .map(({ runId, connectionId, workItemKey, title, outcome, endedAt }): Dated<DesktopEnded> => ({
             at: endedAt,
             item: {

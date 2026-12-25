@@ -41,8 +41,8 @@ let signedIn: boolean;
 let time: string;
 let active: Map<string, ActiveRun>;
 let over: Map<string, EndedRun>;
-/** Runs with the time they began. */
-let begun: Map<string, string>;
+/** The IDs of all runs, in the order they came into the table. */
+let runs: string[];
 let jobs: WaitingJob[];
 let jobRuns: EndedJobRun[];
 let discussions: WaitingDiscussion[];
@@ -57,7 +57,7 @@ function open(patch: Partial<FeedDeps> = {}) {
     access: () => 'valid',
     runs: {
       active: () => [...active.values()], ended: (runId) => over.get(runId) ?? null, localSessions: () => 1,
-      begunSince: (_owner, since) => [...begun].filter(([, began]) => Date.parse(began) >= since).map(([runId]) => runId),
+      known: () => runs.length, addedSince: (_owner, known) => runs.slice(known),
     },
     jobs: {
       waiting: () => jobs, endedSince: (_owner, iso) => jobRuns.filter(({ endedAt }) => endedAt >= iso), localSessions: () => 1,
@@ -84,7 +84,7 @@ beforeEach(() => {
     ['r2', { ...runOf('r2', '198', 'Add CSV export'), pending: null }],
   ]);
   over = new Map([['r2', { ...runOf('r2', '198', 'Add CSV export'), outcome: 'failed', endedAt: at('12:00:03') }]]);
-  begun = new Map();
+  runs = ['r1', 'r2'];
   jobs = [jobOf()];
   jobRuns = [];
   discussions = [discussionOf()];
@@ -161,7 +161,7 @@ it('knows who is signed in even if it cannot count sessions', () => {
 
 it('adds up the local sessions of all three, and does without runs', () => {
   const patch: Partial<FeedDeps> = {
-    runs: { active: () => [], begunSince: () => [], ended: () => null, localSessions: () => 1 },
+    runs: { active: () => [], known: () => 0, addedSince: () => [], ended: () => null, localSessions: () => 1 },
     jobs: { waiting: () => [], endedSince: () => [], localSessions: () => 2 },
     discussions: { waiting: () => [], localSessions: () => 4 },
   };
@@ -251,18 +251,29 @@ it.each([
 
 it('reports a run that begins and fails between two calls, and only once', () => {
   feed.ended();
-  begun.set('r3', at('12:00:01'));
+  runs.push('r3');
   over.set('r3', { ...runOf('r3', '221', 'Rename the settings'), outcome: 'failed', endedAt: at('12:00:03') });
   time = at('12:00:05');
   expect(endedIds()).toEqual(['run:r3']);
-  // This one begins in the same millisecond as the call, and ends later.
-  begun.set('r4', time);
+  // This one ends later.
+  runs.push('r4');
   active.set('r4', { ...runOf('r4', '222', 'Sort the list'), pending: null });
   expect(feed.ended()).toEqual([]);
   time = at('12:00:10');
   active.delete('r4');
   over.set('r4', { ...runOf('r4', '222', 'Sort the list'), outcome: 'finished', endedAt: at('12:00:09') });
   expect(endedIds()).toEqual(['run:r4']);
+  expect(feed.ended()).toEqual([]);
+});
+
+it('reports a run of another computer that comes once it is over, unless that is old news', () => {
+  feed.ended();
+  // There was no network for three hours.
+  time = at('15:00:00');
+  runs.push('r3', 'r4');
+  over.set('r3', { ...runOf('r3', '221', 'Rename the settings'), outcome: 'failed', endedAt: at('14:10:00') });
+  over.set('r4', { ...runOf('r4', '222', 'Sort the list'), outcome: 'failed', endedAt: at('09:30:00') });
+  expect(endedIds()).toEqual(['run:r3']);
   expect(feed.ended()).toEqual([]);
 });
 
@@ -281,7 +292,7 @@ it('looks back a week for jobs that ended, however long the app runs', () => {
 
 it('reports no run twice when the clock is set back, but still those that come', () => {
   const fail = (runId: string, minute: string) => {
-    begun.set(runId, at(`${minute}:01`));
+    runs.push(runId);
     over.set(runId, { ...runOf(runId, '221', 'Rename the settings'), outcome: 'failed', endedAt: at(`${minute}:03`) });
   };
   feed.ended();
@@ -329,10 +340,10 @@ it('reports an ending with the next call if a read fails', () => {
 
 it("reads nothing when it's created, and no repositories until something needs a name", () => {
   const unused = () => { throw new Error('Nothing asked for this.'); };
-  const quiet = { active: () => [], begunSince: () => [], ended: () => null, localSessions: () => 0 };
+  const quiet = { active: () => [], known: () => 0, addedSince: () => [], ended: () => null, localSessions: () => 0 };
   expect(() => createDesktopFeed({
     owner: unused, signedIn: unused, repositories: unused, access: unused,
-    runs: { active: unused, begunSince: unused, ended: unused, localSessions: unused },
+    runs: { active: unused, known: unused, addedSince: unused, ended: unused, localSessions: unused },
     jobs: { waiting: unused, endedSince: unused, localSessions: unused }, discussions: { waiting: unused, localSessions: unused },
   })).not.toThrow();
   jobs = [];
