@@ -29,7 +29,7 @@ pub struct Settings {
     pub zoom_percent: u16,
     /// The owner knows that the app keeps running when its window closes.
     pub close_notice_shown: bool,
-    /// The width and height that the next window starts with. Only Linux needs this, see `size.rs`.
+    /// The width and height that the next window starts with. Only Linux needs this, see `place.rs`.
     pub window_size: Option<(u32, u32)>,
 }
 

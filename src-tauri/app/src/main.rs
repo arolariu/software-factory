@@ -28,6 +28,9 @@ mod notify;
 #[cfg(windows)]
 mod notify_windows;
 mod page;
+// GTK has no windows for the tests.
+#[cfg(all(target_os = "linux", not(test)))]
+mod place;
 mod proxy;
 mod questions;
 mod quit;
@@ -35,9 +38,6 @@ mod reach;
 mod saved;
 mod server;
 mod settings;
-// GTK has no windows for the tests.
-#[cfg(all(target_os = "linux", not(test)))]
-mod size;
 mod start_screen;
 mod status;
 mod stopped;
@@ -135,7 +135,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
             Ok(())
         });
     #[cfg(all(target_os = "linux", not(test)))]
-    let builder = builder.manage(Arc::new(size::LastSize::default()));
+    let builder = builder.manage(Arc::new(place::Place::default()));
     #[cfg(not(windows))]
     let builder = builder.plugin(notify::plugin());
     // At sign-in the owner may be at work elsewhere already.
@@ -418,7 +418,7 @@ fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
         RunEvent::WindowEvent {
             event: WindowEvent::Resized(_),
             ..
-        } => size::follow(app),
+        } => place::follow(app),
         RunEvent::WindowEvent { event, .. } => follow_focus(app, &event),
         // The last window is gone. The app lives on in the tray.
         RunEvent::ExitRequested {
@@ -433,7 +433,12 @@ fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
         } if !has_visible_windows || app.state::<Arc<Quitting>>().ends() => {
             quit::launched_again(app);
         }
-        RunEvent::Exit | RunEvent::ExitRequested { .. } => stop(app),
+        RunEvent::ExitRequested { .. } => stop(app),
+        RunEvent::Exit => {
+            stop(app);
+            #[cfg(all(target_os = "linux", not(test)))]
+            place::correct(app);
+        }
         _ => {}
     }
 }
@@ -441,7 +446,7 @@ fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
 /// Stops the server, and what connects the window to it. Waits for that, up to 10 seconds.
 fn stop<R: Runtime>(app: &AppHandle<R>) {
     #[cfg(all(target_os = "linux", not(test)))]
-    size::keep(app);
+    place::keep(app);
     app.state::<Arc<DesktopAdapter>>().stop();
     if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
         server.stop();

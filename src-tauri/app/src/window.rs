@@ -10,7 +10,7 @@ use std::{
 use cookie::Cookie;
 use factory_desktop_protocol::{PageEvent, PortalPath, ZoomStep};
 use tauri::{
-    AppHandle, Manager as _, Runtime, WebviewUrl, WebviewWindow, WindowEvent,
+    AppHandle, LogicalSize, Manager as _, Runtime, WebviewUrl, WebviewWindow, WindowEvent,
     plugin::TauriPlugin,
     webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder},
     window::Color,
@@ -43,17 +43,11 @@ pub const APP_NAME: &str = "Software Factory";
 pub const CANVAS: Color = Color(0xf7, 0xf8, 0xfd, 0xff);
 
 /// What the next window has from this one. Not `VISIBLE`: the plugin would show the window before it's
-/// ready. On Linux the app keeps the size itself, see `size.rs`.
-const KEPT: StateFlags = {
-    let kept = StateFlags::POSITION
-        .union(StateFlags::MAXIMIZED)
-        .union(StateFlags::FULLSCREEN);
-    if cfg!(target_os = "linux") {
-        kept
-    } else {
-        kept.union(StateFlags::SIZE)
-    }
-};
+/// ready.
+const KEPT: StateFlags = StateFlags::SIZE
+    .union(StateFlags::POSITION)
+    .union(StateFlags::MAXIMIZED)
+    .union(StateFlags::FULLSCREEN);
 
 /// Remembers the window's size and place.
 pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
@@ -100,8 +94,6 @@ pub fn put_away<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
-    #[cfg(all(target_os = "linux", not(test)))]
-    crate::size::keep(app);
     let on_close = on_close(tray::is_available(app));
     // Not every system says that a window lost the focus when it goes away.
     app.state::<Arc<PageEvents>>().set_in_front(false);
@@ -126,6 +118,9 @@ pub fn put_away<R: Runtime>(app: &AppHandle<R>) {
 pub fn hide<R: Runtime>(window: &WebviewWindow<R>) {
     #[cfg(target_os = "macos")]
     leave_full_screen(window);
+    #[cfg(all(target_os = "linux", not(test)))]
+    crate::place::hide(window);
+    #[cfg(any(not(target_os = "linux"), test))]
     let _ = window.hide();
 }
 
@@ -248,12 +243,9 @@ fn build<R: Runtime>(
     let has_portal = origin.is_some();
     let handle = app.clone();
     let start = Arc::clone(&app.state::<Arc<StartScreen>>());
-    let settings = app.try_state::<Arc<SettingsStore>>();
-    let size = settings.and_then(|settings| settings.get().window_size);
-    let (width, height) = size.unwrap_or((1280, 840));
     let window = WebviewWindowBuilder::new(app, MAIN, page)
         .title(APP_NAME)
-        .inner_size(width.into(), height.into())
+        .inner_size(1280.0, 840.0)
         .min_inner_size(960.0, 640.0)
         .background_color(CANVAS)
         // Not before it's in its place.
@@ -306,6 +298,11 @@ fn build<R: Runtime>(
     let window = window.build()?;
     #[cfg(not(target_os = "macos"))]
     crash::watch(&window);
+    // The plugin has set a size too, but on Linux that's a larger one, see `place.rs`.
+    let settings = app.try_state::<Arc<SettingsStore>>();
+    if let Some((width, height)) = settings.and_then(|settings| settings.get().window_size) {
+        let _ = window.set_size(LogicalSize::new(width, height));
+    }
     Ok(window)
 }
 
@@ -392,7 +389,7 @@ pub fn close_to_reopen<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
         return Ok(());
     };
     #[cfg(all(target_os = "linux", not(test)))]
-    crate::size::keep(app);
+    crate::place::keep(app);
     let (closed, is_closed) = mpsc::channel();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
@@ -492,6 +489,9 @@ fn present<R: Runtime>(window: &WebviewWindow<R>) {
             return;
         };
         let was_hidden = !window.is_visible();
+        if was_hidden {
+            crate::place::restore(&target);
+        }
         // GTK ignores the time for a window that's still hidden.
         window.show();
         let on_x11 = window
