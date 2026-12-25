@@ -242,6 +242,11 @@ GitHub, an unavailable branch or provider does not hold those writes; recorded d
 A disputed run puts an [ownership hold](diagrams/s13-artifact-sync.md) on branch writes that neither a restart nor
 an unrelated signed commit releases.
 
+Settings links to Jobs for [drift review](diagrams/s13-artifact-sync.md).
+Line comparisons stop above 2,000 lines per side or 256 grouped edits.
+An unavailable or incomplete comparison requires review of the exact revisions
+on GitHub before the portal enables acknowledgement.
+
 Classic Git keeps full issues and discussion in Git. Its
 [checkpoints](../../src/server/slices/runs/local-checkpoint.ts) reference immutable plan, decision and verdict
 records, and [recovery](../../src/server/slices/runs/local-recovery.ts) verifies commits and prior writes before the

@@ -1004,7 +1004,9 @@ describe('artifact-github', () => {
     f.setEtag('W/"etag-after-ext"');
     expect((await f.service.inspectBranch(alice, 'conn-1')).reasonCode).toBe('EXTERNAL_COMMITS_DETECTED');
 
-    const acked = await f.service.acknowledgeDrift(alice, 'conn-1');
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1', uploaded.effect.commitSha!))
+      .rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+    const acked = await f.service.acknowledgeDrift(alice, 'conn-1', extHead);
     expect(acked).toMatchObject({
       state: 'ready',
       reasonCode: null,
@@ -5830,6 +5832,7 @@ describe('artifact-github', () => {
       const adoptDiff = await adoptBad.service.getDriftDiff(alice, 'conn-1');
       expect(Value.Check(ArtifactBranchDriftResponse, adoptDiff)).toBe(true);
       expect(adoptDiff.baseSha).toBeNull();
+      expect(adoptDiff.reviewUrl).toBe(`https://github.com/org/repo/tree/${adoptDiff.headSha}/jobs`);
       expect(adoptDiff.valid).toBe(false);
       expect(adoptDiff.files).toHaveLength(1);
       expect(adoptDiff.files[0]).toMatchObject({
@@ -5860,7 +5863,7 @@ describe('artifact-github', () => {
       // Unverified commit modifies job.yaml validly AND adds a malformed second job
       const badHead = drift.pushCommit(branchName, {
         'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage', { description: 'Edited externally' }),
-        'jobs/bad-job/job.yaml': 'schemaVersion: 999\nkind: software-factory-job\n',
+        'jobs/bad-job/job.yaml': 'schemaVersion: 999\n'.padEnd(65_536, 'x'),
       }, { verified: false, authorId: 9999 });
       expect(await drift.service.inspectBranch(alice, 'conn-1')).toMatchObject({
         state: 'drifted',
@@ -5873,6 +5876,7 @@ describe('artifact-github', () => {
       expect(Value.Check(ArtifactBranchDriftResponse, diff)).toBe(true);
       expect(diff.baseSha).toBe(v1Commit);
       expect(diff.headSha).toBe(badHead);
+      expect(diff.reviewUrl).toBe(`https://github.com/org/repo/compare/${v1Commit}..${badHead}`);
       expect(diff.valid).toBe(false);
       expect(diff.files).toHaveLength(2);
       const editedFile = diff.files.find((x) => x.path === 'jobs/ci-triage/job.yaml')!;
@@ -5883,6 +5887,7 @@ describe('artifact-github', () => {
       expect(editedFile.patch).toContain('+description: Edited externally');
       const badFile = diff.files.find((x) => x.path === 'jobs/bad-job/job.yaml')!;
       expect(badFile.status).toBe('added');
+      expect(badFile.patch).toBeNull();
       expect(badFile.valid).toBe(false);
       expect(badFile.validationError).toBeTruthy();
 
@@ -6157,11 +6162,28 @@ describe('artifact-github', () => {
       expect(mixedDiff.files.find((x) => x.path === 'jobs/ci-triage/job.yaml')).toMatchObject({ status: 'removed', valid: true });
       expect(mixedDiff.files.find((x) => x.path === 'jobs/bin-job/job.yaml')).toMatchObject({ status: 'added', valid: false, patch: null });
 
+      for (const status of ['behind', 'diverged']) {
+        diffFix.hooks.onCompare = () => Response.json({ status, files: [] });
+        const reset = await diffFix.service.getDriftDiff(alice, 'conn-1');
+        expect(reset).toMatchObject({ truncated: true, files: [{ path: 'jobs/bin-job/job.yaml' }] });
+      }
+
       // Compare 404 fallback walks jobs/ at observedHeadSha
       diffFix.hooks.onCompare = () => Response.json({ message: 'Not Found' }, { status: 404 });
       const fallbackDiff = await diffFix.service.getDriftDiff(alice, 'conn-1');
+      expect(fallbackDiff).toMatchObject({ truncated: true, hasMore: false, omittedCount: 0 });
       expect(fallbackDiff.files).toHaveLength(1);
       expect(fallbackDiff.files[0]!.path).toBe('jobs/bin-job/job.yaml');
+      expect(fallbackDiff.reviewUrl).toContain(`/compare/${c1}..${mixedDiff.headSha}`);
+      for (const status of [404, 422]) {
+        diffFix.hooks.onGetRepoCommit = (sha) => sha === c1 ? new Response(null, { status }) : undefined;
+        const unavailable = await diffFix.service.getDriftDiff(alice, 'conn-1');
+        expect(unavailable).toMatchObject({ headOnly: true, truncated: true, files: [{ path: 'jobs/bin-job/job.yaml' }] });
+        expect(unavailable).not.toHaveProperty('reviewUrl');
+      }
+      diffFix.hooks.onGetRepoCommit = () => new Response(null, { status: 503 });
+      await expect(diffFix.service.getDriftDiff(alice, 'conn-1')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+      diffFix.hooks.onGetRepoCommit = undefined;
       diffFix.hooks.onCompare = undefined;
 
       // Deleted branch (observedHeadSha === null)
@@ -7108,7 +7130,10 @@ describe('artifact-github', () => {
           status: 'added',
         })),
       });
+      const truncPage1 = await f.service.getDriftDiff(alice, 'conn-1', { offset: 0, limit: 50 });
+      expect(truncPage1).toMatchObject({ hasMore: true, headOnly: true });
       const truncPage2 = await f.service.getDriftDiff(alice, 'conn-1', { offset: 50, limit: 50 });
+      expect(truncPage2.headOnly).toBe(true);
       expect(Value.Check(ArtifactBranchDriftResponse, truncPage2)).toBe(true);
       expect(truncPage2.files).toHaveLength(4);
       expect(truncPage2.totalFiles).toBe(54);

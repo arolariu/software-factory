@@ -349,12 +349,12 @@
   }
   function handleAcknowledgeDrift(review: DriftReviewState) {
     return runAction(`Could not acknowledge drift for ${review.repoName}.`, async () => {
-      const synced = await runAcknowledgeDriftAction(review.connectionId);
-      driftReview = null; applySnapshot(synced);
+      driftReview = null;
+      if (!review.drift.headSha) throw new Error('Recheck the branch and review drift again.');
+      applySnapshot(await runAcknowledgeDriftAction(review.connectionId, review.drift.headSha));
       statusNotice = `Acknowledged artifact branch drift for ${review.repoName}.`;
     });
   }
-
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || busy) return;
     if (event.target instanceof Element && event.target.closest('dialog[open]')) return;

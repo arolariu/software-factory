@@ -1459,7 +1459,8 @@ it('serves artifact branch read/initialize/recheck/acknowledge-drift routes and 
     expect(ok.statusCode).toBe(200);
     expect(ok.headers['cache-control']).toBe('no-store');
     expect(ok.json()).toEqual(branchStatus);
-    expect(fn).toHaveBeenCalledExactlyOnceWith(requester, 'c');
+    if (suffix === 'acknowledge-drift') expect(fn).toHaveBeenCalledExactlyOnceWith(requester, 'c', undefined);
+    else expect(fn).toHaveBeenCalledExactlyOnceWith(requester, 'c');
   }
 
   // OAuth callback triggers async initializeArtifactBranch when connectionId is returned.

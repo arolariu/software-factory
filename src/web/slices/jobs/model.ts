@@ -288,9 +288,15 @@ export function hasUnloadedDriftFiles(drift: ArtifactBranchDriftResponse): boole
   return drift.hasMore || (drift.truncated && drift.omittedCount > 0);
 }
 
-/** Returns `true` when all changed files in `drift` are loaded and schema-valid. */
-export function canAcknowledgeDrift(drift: ArtifactBranchDriftResponse): boolean {
-  return drift.valid && !hasUnloadedDriftFiles(drift);
+/** A truncated provider comparison can omit deletions even after the last page. */
+export function needsExternalReview(drift: ArtifactBranchDriftResponse): boolean {
+  return (drift.truncated && !drift.hasMore) || drift.files.some((file) => file.patch === null);
+}
+
+export function canAcknowledgeDrift(drift: ArtifactBranchDriftResponse, reviewedExternally = false): boolean {
+  return !!drift.headSha && drift.valid && !hasUnloadedDriftFiles(drift)
+    && drift.files.every((file) => file.valid)
+    && (!needsExternalReview(drift) || (!!drift.reviewUrl && reviewedExternally));
 }
 
 /** Counts unresolved (`pending` or `publishing`) drafts on a single execution. */
