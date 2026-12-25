@@ -237,7 +237,9 @@ Each installation keeps its own SQLite files. They share an
 [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts) coalesces writes, checks remote
 changes and hydrates run snapshots ([S13](diagrams/s13-artifact-sync.md)). A mirrored run is read-only.
 **Take over on this device** verifies ownership and advances the ownership epoch with a conditional write
-([S14](diagrams/s14-run-takeover.md)). The previous installation checks ownership before further writes. On
+([S14](diagrams/s14-run-takeover.md)). If the run changed since the owner's preview, the
+[command](../../src/server/slices/runs/commands/merge-and-takeover.ts) answers `RUN_STATE_CHANGED` and logs
+`RUN_TAKEOVER_REFUSED` with the run and what changed. The previous installation checks ownership before further writes. On
 GitHub, an unavailable branch or provider does not hold those writes; recorded drift or an unverified change does.
 A disputed run puts an [ownership hold](diagrams/s13-artifact-sync.md) on branch writes that neither a restart nor
 an unrelated signed commit releases.

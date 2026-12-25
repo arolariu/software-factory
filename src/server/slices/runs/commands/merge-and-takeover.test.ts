@@ -6,6 +6,7 @@ import type { LocalCheckpoint } from '../../../../shared/slices/artifacts/local-
 import type { TakeoverRunDto } from '../../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import * as logger from '../../../core/telemetry/logger.js';
 import { encodeCheckpoint } from '../local-checkpoint.js';
 import { localReviewFixture } from '../local-checkpoint.test-helper.js';
 import { createRunStore, type RunStore } from '../store/store.js';
@@ -227,33 +228,42 @@ it('takes over a Classic Git run with a checkpoint and the proof the owner confi
   expect(store.run('run-1')).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
 });
 
-it('refuses a Classic Git run that moved since the owner saw it', async () => {
+it('refuses a Classic Git run that moved since the owner saw it, and logs which part moved', async () => {
   const { remote, claim, fields } = classicGit();
-  const moved = [{ artifactHead: sha('1') }, { targetSha: sha('2') }, { runSha: sha('3') }, { runSha: null }];
-  for (const change of moved) {
+  const moved = [
+    [{ artifactHead: sha('1') }, 'ARTIFACT_BRANCH_MOVED'], [{ targetSha: sha('2') }, 'TARGET_BRANCH_MOVED'],
+    [{ runSha: sha('3') }, 'RUN_BRANCH_MOVED'], [{ runSha: null }, 'RUN_BRANCH_MOVED'],
+  ] as const;
+  for (const [change, reason] of moved) {
     const { calls, commits, state, commands } = world({ port: 'local' });
     state.remote = remote;
+    const log = vi.spyOn(logger, 'logEvent');
     await expect(commands.takeover(alice, 'run-1', resume({ ...fields, local: { ...claim, ...change } })))
       .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(log.mock.calls).toEqual([['warn', 'RUN_TAKEOVER_REFUSED', { 'run.id': 'run-1', 'reason.code': reason }]]);
     expect(calls).toEqual(['validate', 'read', 'hydrate']);
     expect(commits).toEqual([]);
+    vi.restoreAllMocks();
   }
 });
 
-it('refuses a run that changed since the owner saw it', async () => {
+it('refuses a run that changed since the owner saw it, and logs what changed', async () => {
   const { status, ownership } = snapshot('run-1');
   const changes = [
-    { snapshot: snapshot('run-1', { status: { ...status, state: 'completed' } }) },
-    { snapshot: snapshot('run-1', { ownership: { ...ownership, epoch: 2 } }) },
-    { snapshot: snapshot('run-1', { ownership: { ...ownership, deviceId: 'device-local' } }) },
-    { blobSha: sha('f') },
-  ];
-  for (const change of changes) {
+    [{ snapshot: snapshot('run-1', { status: { ...status, state: 'completed' } }) }, 'RUN_FINISHED'],
+    [{ snapshot: snapshot('run-1', { ownership: { ...ownership, epoch: 2 } }) }, 'EPOCH_CHANGED'],
+    [{ snapshot: snapshot('run-1', { ownership: { ...ownership, deviceId: 'device-local' } }) }, 'ALREADY_OWNED_HERE'],
+    [{ blobSha: sha('f') }, 'SNAPSHOT_CHANGED'],
+  ] as const;
+  for (const [change, reason] of changes) {
     const { store, calls, state, commands } = world();
     state.remote = { snapshot: snapshot('run-1'), blobSha: sha('b'), headSha: sha('d'), ...change };
+    const log = vi.spyOn(logger, 'logEvent');
     await expect(commands.takeover(alice, 'run-1', resume())).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(log.mock.calls).toEqual([['warn', 'RUN_TAKEOVER_REFUSED', { 'run.id': 'run-1', 'reason.code': reason }]]);
     expect(calls).toEqual(['validate', 'read', 'hydrate']);
     expect(store.run('run-1')).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 1 });
+    vi.restoreAllMocks();
   }
 });
 
