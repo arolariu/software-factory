@@ -7,7 +7,7 @@
   import CopyButton from '../../shell/ui/CopyButton.svelte';
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import { checkUpdateNow, readUpdate } from './api.js';
-  import { UPDATE_POLL_MS, UPDATE_REFRESH_MS, UPDATE_REQUEST_MS, UPDATE_TELEMETRY_COMPONENT } from './constants.js';
+  import { UPDATE_FIRST_CHECK_RETRY_MS, UPDATE_POLL_MS, UPDATE_REFRESH_MS, UPDATE_REQUEST_MS, UPDATE_TELEMETRY_COMPONENT } from './constants.js';
   import { dismiss, forgetDismissed, readDismissed, reasonText, shouldShow } from './model.js';
 
   /** `desktop` is true in the desktop app, which can install the update itself. */
@@ -24,6 +24,7 @@
   let showCommand = $state(false);
   let starting = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let firstCheck: ReturnType<typeof setTimeout> | undefined;
 
   const shown = $derived(update !== null && shouldShow(update, dismissed));
   const byApp = $derived(desktop && update?.kind === 'desktop');
@@ -107,7 +108,10 @@
   });
 
   onMount(() => {
-    void load();
+    void load().then(() => {
+      // The server has not made its first check yet, and the window of the desktop app opens before it does.
+      if (update?.checkedAt === null && !lifetime.signal.aborted) firstCheck = setTimeout(() => void load(), UPDATE_FIRST_CHECK_RETRY_MS);
+    });
     const refresh = setInterval(() => void load(), UPDATE_REFRESH_MS);
     return () => clearInterval(refresh);
   });
@@ -115,6 +119,7 @@
   onDestroy(() => {
     lifetime.abort();
     clearTimeout(timer);
+    clearTimeout(firstCheck);
   });
 </script>
 

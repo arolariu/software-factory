@@ -346,7 +346,9 @@ comes back even after **Later**. An open page asks the server again every hour.
   after the update. Choose **Always Allow**.
   - If something fails before the installer starts, the old version keeps running. The banner says
     why, with **Try again** and **Download from the release page**: the download failed, the
-    signature didn't match, there is no room next to the app, or the offer changed.
+    signature didn't match, there is no room next to the app, or the offer changed. If the installer
+    can't start, the server is already stopped, so the app starts again as the old version and the
+    banner there says that the update couldn't be installed.
   - Some copies can't update themselves, and the banner offers no button: a development build
     (`npm run desktop:dev`), or an AppImage in a folder that you can't write to. The banner says so,
     and **What's new** has the package.

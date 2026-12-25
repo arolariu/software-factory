@@ -16,6 +16,16 @@ use crate::quit;
 pub mod plugin;
 pub mod proof;
 
+/// The app starts itself with this argument after an update that didn't install, and the old one runs
+/// again. Whoever starts the app by hand has no reason to give it.
+pub const AFTER_FAILED_INSTALL: &str = "--after-failed-install";
+
+pub fn follows_failed_install(arguments: impl IntoIterator<Item = String>) -> bool {
+    arguments
+        .into_iter()
+        .any(|argument| argument == AFTER_FAILED_INSTALL)
+}
+
 /// The package is downloaded, unpacked and installed while the old copy stays, so it needs this many
 /// times its own size.
 const ROOM_FACTOR: u64 = 3;
@@ -112,6 +122,15 @@ impl Updates {
         }
     }
 
+    /// The app that starts again after an update that didn't install. It says so, because the owner
+    /// would otherwise see the update offered again with no word about what happened.
+    pub fn after_failed_install(self) -> Self {
+        Self {
+            phase: Mutex::new(Phase::Failed(UpdateReason::Install)),
+            ..self
+        }
+    }
+
     /// Where the update is. It never waits for the network, and the disk is asked only when nothing
     /// is under way.
     pub fn view(&self) -> UpdateView {
@@ -186,17 +205,22 @@ impl Updates {
     }
 
     /// Replaces the app. By now the server has stopped and the window is gone. If this works, the app
-    /// starts again as the new version. If not, it starts again as it was.
-    fn install(&self) {
+    /// starts again as the new version. If not, it starts again as it was, and says why. Returns
+    /// whether the update is installed.
+    fn install(&self) -> bool {
         let taken = mem::replace(&mut *self.lock(), Phase::Installing);
         let Phase::Asking(mut candidate) = taken else {
             *self.lock() = taken;
-            return;
+            return false;
         };
         log::info!("The update to {} is installing.", candidate.version());
-        if let Err(failure) = candidate.install() {
-            log::warn!("The update didn't install: {failure:?}.");
-            *self.lock() = Phase::Failed(failure.into());
+        match candidate.install() {
+            Ok(()) => true,
+            Err(failure) => {
+                log::warn!("The update didn't install: {failure:?}.");
+                *self.lock() = Phase::Failed(failure.into());
+                false
+            }
         }
     }
 

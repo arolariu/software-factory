@@ -7,8 +7,11 @@ import { UPDATE_DISMISSED_KEY, UPDATE_REFRESH_MS } from './constants.js';
 import UpdateBanner from './UpdateBanner.svelte';
 import '../../portal.css';
 
-// The page asks the app every second. The tests don't wait that long.
-vi.mock('./constants.js', async (importOriginal) => ({ ...await importOriginal<typeof import('./constants.js')>(), UPDATE_POLL_MS: 20 }));
+// The page asks the app every second, and a page that came before the server's first check asks again after
+// about a minute. The tests don't wait that long.
+vi.mock('./constants.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('./constants.js')>(), UPDATE_POLL_MS: 20, UPDATE_FIRST_CHECK_RETRY_MS: 250,
+}));
 
 const release = 'https://github.com/arolariu/software-factory/releases/tag/v0.4.0';
 const web: UpdateDto = {
@@ -143,6 +146,32 @@ it('shows a release that was put off when the owner asks for a check', async () 
   expect(sent).toEqual([['POST', '/api/updates/check', undefined]]);
   await expect.element(page.getByText(headline)).toBeVisible();
   expect(localStorage.getItem(UPDATE_DISMISSED_KEY)).toBeNull();
+});
+
+it('asks once more when the server has not made its first check yet, so a new window sees a release without waiting an hour', async () => {
+  update = { ...web, latest: null, available: false, releaseUrl: null, command: null, checkedAt: null };
+  show();
+  await answered(1);
+  await expect.element(page.getByText(headline)).not.toBeInTheDocument();
+
+  update = web;
+  await expect.element(page.getByText(headline)).toBeVisible();
+  expect(asked()).toBe(2);
+});
+
+it('asks once more at most, and not at all after the server has checked', async () => {
+  update = { ...web, latest: null, available: false, releaseUrl: null, command: null, checkedAt: null };
+  show();
+  await answered(2);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(asked()).toBe(2);
+  await unmount(app!);
+
+  update = { ...web, available: false, releaseUrl: null, command: null };
+  show();
+  await answered(3);
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  expect(asked()).toBe(3);
 });
 
 it('asks again now and then while the page stays open, and stops with the banner', async () => {

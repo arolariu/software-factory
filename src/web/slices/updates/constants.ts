@@ -10,5 +10,8 @@ export const UPDATE_POLL_MS = 1_000;
 /** How often a page that stays open asks the server again. The server itself checks about every day. */
 export const UPDATE_REFRESH_MS = 3_600_000;
 
+/** How long a page that found no check yet waits to ask once more: the server's first check starts 30 seconds after it does, and can take 10. */
+export const UPDATE_FIRST_CHECK_RETRY_MS = 45_000;
+
 /** How long one request about the update can take. */
 export const UPDATE_REQUEST_MS = 30_000;

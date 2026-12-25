@@ -172,10 +172,17 @@ fn context<R: Runtime>() -> Context<R> {
 fn set_up(app: &AppHandle, launched: Instant, at_sign_in: bool) {
     #[cfg(not(windows))]
     notify::follow_clicks(app);
-    app.manage(Arc::new(Updates::new(
-        Box::new(PluginSource::new(app.clone(), SystemMachine::of(app))),
-        Box::new(SystemMachine::of(app)),
-    )));
+    app.manage(Arc::new({
+        let updates = Updates::new(
+            Box::new(PluginSource::new(app.clone(), SystemMachine::of(app))),
+            Box::new(SystemMachine::of(app)),
+        );
+        if update::follows_failed_install(std::env::args()) {
+            updates.after_failed_install()
+        } else {
+            updates
+        }
+    }));
     if at_sign_in {
         // First, so that it can say why there's no tray.
         logging::open_log(app);

@@ -538,6 +538,44 @@ fn an_install_that_fails_says_so() {
     rig.start(OFFERED);
     wait_until(|| rig.updates.view() == failed(UpdateReason::Install));
     assert_eq!(rig.installs(), 1);
+    // The app starts again as it was, and the page there would show the update with no word about it
+    // if the new app didn't hear.
+    let quitting = rig.app.state::<Arc<Quitting>>();
+    wait_until(|| !quitting.restart_arguments().is_empty());
+    assert_eq!(quitting.restart_arguments(), [AFTER_FAILED_INSTALL]);
+}
+
+#[test]
+fn an_app_that_starts_after_a_failed_install_says_so_and_can_try_again() {
+    let arguments = |extra: &[&str]| {
+        ["software-factory"]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    assert!(!follows_failed_install(arguments(&[])));
+    assert!(!follows_failed_install(arguments(&["--at-sign-in"])));
+    assert!(follows_failed_install(arguments(&[AFTER_FAILED_INSTALL])));
+
+    let (app, data) = mock_app("update-after-failed-install");
+    let calls = Arc::new(Calls::default());
+    let source = FakeSource {
+        found: Ok(None),
+        calls: Arc::clone(&calls),
+        ..source()
+    };
+    let updates =
+        Arc::new(Updates::new(Box::new(source), Box::new(machine())).after_failed_install());
+    assert_eq!(updates.view(), failed(UpdateReason::Install));
+    // The owner can ask again, as after any other failure.
+    assert_eq!(
+        updates.start(app.handle(), OFFERED),
+        view(UpdateState::Downloading, 0, None)
+    );
+    wait_until(|| updates.view() == failed(UpdateReason::Offered));
+    assert_eq!(calls.finds.load(Ordering::SeqCst), 1);
+    fs::remove_dir_all(data).unwrap();
 }
 
 #[cfg(not(feature = "update-proof"))]
