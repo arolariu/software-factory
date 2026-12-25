@@ -182,7 +182,7 @@ export function createArtifactDriftInspector(deps: {
 
         const cmp = baseSha === null ? null : await api.compare(baseSha, headSha);
         // A head-only listing cannot account for files removed since a known base.
-        const compareTruncated = cmp === null ? baseSha !== null : cmp.files.length >= MAX_FAST_FORWARD_FILES;
+        const compareTruncated = baseSha !== null && (cmp?.status !== 'ahead' || cmp.files.length >= MAX_FAST_FORWARD_FILES);
         let totalFiles = 0;
         let overallValid = headJobs.valid;
 

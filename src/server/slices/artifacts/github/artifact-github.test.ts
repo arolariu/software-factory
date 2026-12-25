@@ -6162,6 +6162,12 @@ describe('artifact-github', () => {
       expect(mixedDiff.files.find((x) => x.path === 'jobs/ci-triage/job.yaml')).toMatchObject({ status: 'removed', valid: true });
       expect(mixedDiff.files.find((x) => x.path === 'jobs/bin-job/job.yaml')).toMatchObject({ status: 'added', valid: false, patch: null });
 
+      for (const status of ['behind', 'diverged']) {
+        diffFix.hooks.onCompare = () => Response.json({ status, files: [] });
+        const reset = await diffFix.service.getDriftDiff(alice, 'conn-1');
+        expect(reset).toMatchObject({ truncated: true, files: [{ path: 'jobs/bin-job/job.yaml' }] });
+      }
+
       // Compare 404 fallback walks jobs/ at observedHeadSha
       diffFix.hooks.onCompare = () => Response.json({ message: 'Not Found' }, { status: 404 });
       const fallbackDiff = await diffFix.service.getDriftDiff(alice, 'conn-1');
