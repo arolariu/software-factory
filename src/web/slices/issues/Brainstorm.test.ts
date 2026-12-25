@@ -933,6 +933,29 @@ it('starts over with the idea of an unconfirmed start after leaving the page', a
   await expect.element(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toBeVisible();
 });
 
+it.each([
+  ['the edited idea', '', 'Export orders as CSV'],
+  ['the draft that was changed since', 'Import orders', 'Import orders'],
+])('starts over with %s of an unconfirmed start', async (_what, changed, expected) => {
+  const { control } = await open();
+  control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'
+    ? Promise.reject(new TypeError('Response lost')) : undefined;
+  const prompt = page.getByLabelText(/^Idea or enhancement prompt/);
+  const idea = page.getByLabelText('What are you exploring?');
+  await prompt.fill('Export orders');
+  await button('Brainstorm with AI').click();
+  await expect.element(idea).toHaveValue('Export orders');
+  await idea.fill('Export orders as CSV');
+  await button('Start brainstorming').click();
+  await expect.element(button('Retry start')).toBeEnabled();
+  await button('Cancel').click();
+  if (changed) await prompt.fill(changed);
+  await button('Brainstorm with AI').click();
+  await button('Start over').click();
+  await button('Abandon request').click();
+  await expect.element(idea).toHaveValue(expected);
+});
+
 it('requires confirmation to abandon an uncertain start before using a newer composer draft', async () => {
   const { control, writes } = await open();
   control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'

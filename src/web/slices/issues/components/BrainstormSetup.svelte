@@ -143,8 +143,9 @@
   }
 
   onMount(() => {
-    // Without a draft, Start over begins with what the unconfirmed request has.
-    idea = seed.prompt || pending?.seed.prompt || '';
+    // The unconfirmed request has the newest idea, unless the draft was changed since.
+    const sent = pending?.seed.prompt;
+    idea = (starts.isFrom(origin) && sent) || seed.prompt || sent || '';
     isSent = !!pending;
     if (!pending) void load();
     return () => { controller.abort(); };
