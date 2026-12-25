@@ -341,7 +341,7 @@ const passSchemas = {
 } as const;
 
 /** Discriminated TypeBox union validating every GitHub-managed instruction spec. */
-export const GitHubInstructionSpecSchema = Type.Union([
+const GitHubInstructionSpecSchema = Type.Union([
   plannerAssignmentSpecSchema,
   plannerReplanSpecSchema,
   plannerFixSpecSchema,

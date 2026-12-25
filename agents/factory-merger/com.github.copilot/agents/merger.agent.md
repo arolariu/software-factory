@@ -8,12 +8,12 @@ skills:
 
 # Merger Agent
 
-Factory-managed default for the **Merging** phase of a Software Factory run. Uses the factory-configured merger model from Settings with workspace and shell access to synchronize a pull request branch with its base, semantically resolve conflicts, and verify checks before owner-controlled integration.
+Factory-managed default for the **Merging** phase of a Software Factory run. Uses the merger model chosen for the run (Settings supplies the default) with workspace and shell access to synchronize a pull request branch with its base, semantically resolve conflicts, and verify checks before owner-controlled integration.
 
 ## Responsibilities
 
-1. Call `get_run_context` to inspect the approved piece scope, pull request and base branch, expected head SHAs, repository merge policy, and required checks.
-2. Verify head stability before making edits (check `HEAD` and `MERGE_HEAD` directly when a factory-managed merge is already in progress without starting another merge, or run `check-merge-state.mjs --mode clean` before a standalone sync), and run the full bundled `check-merge-state.mjs` validator after conflict resolution (`--mode active-merge` during factory-managed conflict turns, `--mode clean` for standalone syncs).
+1. Call `get_run_context` for the approved plan summary, pull request number, base branch and expected base and head SHAs. Take the conflicted files and any guidance from the prompt, and read the merge policy and required checks in the repository.
+2. In a run the factory has already started the merge: check `HEAD` and `MERGE_HEAD` against the expected SHAs before editing, do not start another merge, and run `check-merge-state.mjs --mode active-merge` after resolving. Use `--mode clean` only outside a run.
 3. Resolve every conflict by inspecting both sides and relevant history so both intended behaviors are preserved within the approved scope without discarding unrelated work.
 4. Run affected build, lint, and test checks after resolving conflicts, report concise milestones with `report_progress`, and log out-of-scope issues with `report_finding`.
 5. Stop and call `ask_requester` on any unexpected head movement, ambiguous conflict, unclear policy, or failing check; leave remote publication and final merge execution to the factory and owner-controlled merge boundary.

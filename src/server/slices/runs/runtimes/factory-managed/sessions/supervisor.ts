@@ -14,13 +14,9 @@ import {
   DEFAULT_RETRY_BACKOFF_MS,
   METRICS_TIMEOUT_MS,
 } from './constants.js';
-import { fitConsolePayload, sanitizeConsoleExtra } from './event-bridge.js';
 import { appendStatusHistory, executeSupervisedTurn } from './turn-runner.js';
 import type {
   LocalClientFactory,
-  LocalSdkClient,
-  LocalSdkSession,
-  LocalSdkSessionConfig,
   LocalSessionSupervisor,
   LocalSessionSupervisorOptions,
   LocalTurnLaunch,
@@ -29,23 +25,10 @@ import type {
 } from './types.js';
 
 export {
-  createDefaultLocalClient,
-  DEFAULT_LOCAL_STALL_TIMEOUT_MS,
-  DEFAULT_LOCAL_TURN_TIMEOUT_MS,
   DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
-  DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS,
-  DEFAULT_MAX_CONSECUTIVE_TOOL_FAILURES,
-  DEFAULT_MAX_TRANSIENT_RETRIES,
-  DEFAULT_RETRY_BACKOFF_MS,
-  fitConsolePayload,
-  sanitizeConsoleExtra,
   type LocalClientFactory,
-  type LocalSdkClient,
-  type LocalSdkSession,
-  type LocalSdkSessionConfig,
   type LocalSessionSupervisor,
   type LocalSessionSupervisorOptions,
-  type LocalTurnLaunch,
 };
 
 /**

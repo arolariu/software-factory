@@ -33,7 +33,7 @@ observable without handing credentials to the browser or duplicating a write.
    MUST NOT require a publicly reachable webhook receiver.
 7. **Notify after commit.** A live update MUST NOT publish an uncommitted change.
    [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)
-   proposes broader delivery than the current per-run activity stream.
+   proposes one stream instead of today's separate ones for run activity, brainstorms and telemetry.
 8. **Effects.** The engine MUST reserve a write, perform it outside the database
    transaction and confirm it from evidence. Unknown outcomes require reconciliation
    ([ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)).

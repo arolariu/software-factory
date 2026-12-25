@@ -61,7 +61,7 @@ export const BrainstormNotice = strictObject({
   state: Type.Enum(['discussing', 'paused', 'ready', 'archived', 'publishing', 'uncertain', 'published']),
 });
 export type BrainstormNoticeDto = Static<typeof BrainstormNotice>;
-export const BrainstormSummary = strictObject({
+const BrainstormSummary = strictObject({
   ...BrainstormNotice.properties, title: nonblank(ISSUE_TITLE_MAX_LENGTH), updatedAt: at,
   displayName: Type.Optional(nonblank(ISSUE_TITLE_MAX_LENGTH)),
 });
@@ -92,7 +92,7 @@ export const BrainstormRecovery = strictObject({
   context: Type.Enum(['unchanged', 'changed', 'unknown']), normal: positive, maximum: positive,
 });
 export type BrainstormRecoveryDto = Static<typeof BrainstormRecovery>;
-export const BrainstormRound = strictObject({
+const BrainstormRound = strictObject({
   round: positive, basis, current: candidate, guidanceSequence: positive,
   votes: Type.Array(vote, { maxItems: BRAINSTORM_MAX_AGENTS }),
 });

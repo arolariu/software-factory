@@ -129,8 +129,6 @@
           {@render option(connection)}
           {#if connection.state === 'needs_auth'}
             <a class="state" href="/settings" aria-label={`Reconnect ${repositoryLabel(connection)}`}>Reconnect</a>
-          {:else if connection.state === 'removing'}
-            <span class="state removing">Removing</span>
           {:else if connection.access === 'unchecked'}
             {@const busy = checking.has(connection.id)}
             <button class="check-access" type="button" disabled={busy}
@@ -193,7 +191,6 @@
   .provider { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .state { display: inline-flex; flex: none; align-items: center; min-block-size: var(--target); padding-inline-end: var(--space-3); }
   .check-access { flex: none; min-block-size: var(--target); margin-inline-end: var(--space-2); padding: 0 var(--space-3); font-size: var(--text-label); }
-  .removing { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; }
   .foot { margin-block-start: var(--space-2); padding-block-start: var(--space-2); border-block-start: 1px solid var(--line); }
   .connect { display: flex; align-items: center; gap: var(--space-3); min-block-size: var(--control); padding-inline: var(--space-3); border-radius: var(--radius); color: var(--ink); text-decoration: none; transition: background-color var(--motion); }
   .connect:hover { background: var(--selection); }

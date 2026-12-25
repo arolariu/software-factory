@@ -610,7 +610,6 @@ describe('scanArchitectureViolations', () => {
       'docs/*.md',
       'docs/adr/**/*.md',
       'docs/architecture/**/*.md',
-      'docs/superpowers/{plans,specs}/*.md',
       '.impeccable/design-full.md',
       '.impeccable/surfaces/*.md',
       'agents/**/*.md',
@@ -619,22 +618,23 @@ describe('scanArchitectureViolations', () => {
       .filter((file) => trackedFiles === null || trackedFiles.has(file)),
   ];
 
+  /** The Markdown, source and agent files that a document links to with a relative path. */
+  const linkedFiles = (file: string): string[] => {
+    const path = resolve(repoRoot, file);
+    const linked: string[] = [];
+    walkTokens(marked.lexer(readFileSync(path, 'utf8')), (token) => {
+      if (token.type !== 'link' && token.type !== 'image') return;
+      const [href] = token.href.split('#');
+      if (!href || /^(?:[a-z]+:|\/\/)/i.test(href)) return;
+      const local = relative(repoRoot, resolve(dirname(path), decodeURIComponent(href))).replaceAll('\\', '/');
+      if (local.endsWith('.md') || /^(?:src|agents)(?:\/|$)/.test(local)) linked.push(local);
+    });
+    return linked;
+  };
+
   it('resolves links between documents and to source files in the build context', () => {
-    const brokenLinks: string[] = [];
-    for (const file of documents) {
-      const path = resolve(repoRoot, file);
-      const tokens = marked.lexer(readFileSync(path, 'utf8'));
-      walkTokens(tokens, (token) => {
-        if (token.type !== 'link' && token.type !== 'image') return;
-        const [href] = token.href.split('#');
-        if (!href || /^(?:[a-z]+:|\/\/)/i.test(href)) return;
-        const target = resolve(dirname(path), decodeURIComponent(href));
-        const local = relative(repoRoot, target).replaceAll('\\', '/');
-        if ((local.endsWith('.md') || /^(?:src|agents)(?:\/|$)/.test(local)) && !existsSync(target)) {
-          brokenLinks.push(`${file} -> ${local}`);
-        }
-      });
-    }
+    const brokenLinks = documents.flatMap((file) =>
+      linkedFiles(file).filter((local) => !existsSync(resolve(repoRoot, local))).map((local) => `${file} -> ${local}`));
     expect(brokenLinks).toEqual([]);
   });
 
@@ -684,6 +684,7 @@ describe('scanArchitectureViolations', () => {
       'src/server/main.ts',
       'src/web/routes/runs/[runId=opaque]/+page.ts',
       ...documents,
+      ...documents.flatMap(linkedFiles),
     ];
     expect(needed.filter((path) => !reachesTheImage(path))).toEqual([]);
 

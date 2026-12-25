@@ -45,6 +45,8 @@ are vault values, never application columns. Superseded and terminal vault refer
 remain tracked until deletion succeeds; reconstruction retries cleanup. Poll reservations,
 expiry and terminal receipt retention are bounded. The table deliberately has no
 cascading session foreign key that could orphan its vault references on logout.
+No route or page creates profiles, connector bindings or linked authorizations yet
+([ADR 0033](../adr/0033-enterprise-repository-connectors.md)).
 
 Classic Git keeps the host path and filesystem identity in the installation.
 There is no repository token. A prepared operation records the intended Git
@@ -79,7 +81,7 @@ reserved through preflight. GitHub marks it in flight immediately before the
 create request; Classic Git does so in the transaction preparing the tracker
 operation. A proven refusal permits a new approval, not an automatic retry.
 
-On [recovery](diagrams/m3-draft-states.md) an interrupted discussion pauses.
+On [recovery](diagrams/m3-brainstorm-states.md) an interrupted discussion pauses.
 In-flight steps retain a usage gap. An explicit retry validates the reviewed
 plan against the current sequence, context and attempt. Changed or unverifiable context
 requires fresh verdicts. A round saved before checkpoints has an empty context
@@ -100,7 +102,7 @@ expire. Protect backups separately: pruning the database does not edit them.
   excluding `stopping` and terminal states. Mirrored rows can coexist. Only one plan
   revision per run can have decision `approve`.
 - `run_plan_revisions` and `run_review_rounds` hold plans and verdicts in the
-  [v2 formats](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents).
+  [v2 formats](run-engine.md#plan-and-review-documents).
   Startup [rewrites older ones](../../src/server/slices/runs/legacy-upgrade.ts)
   in one transaction per run. If a run fails, it stays unchanged, the log records
   `RUN_UPGRADE_FAILED` with its ID, and the next start tries again. Incomplete
@@ -132,9 +134,9 @@ It has **repository visibility**, not vault privacy. It can contain:
 
 | Namespace | Content |
 |---|---|
-| `attachments/` | Validated issue screenshots and run evidence. References are pinned to the uploaded content. Unused uploads can remain in Git. |
+| `attachments/` | Validated issue screenshots. References are pinned to the uploaded content. Unused uploads can remain in Git. |
 | `work-items/<key>.json` and `runs/<run-id>.json` | Work-item provenance (64 KiB) and [run snapshots](../../src/server/slices/runs/snapshot-codec.ts) (512 KiB), including instructions, feedback and retry guidance. |
-| `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. |
+| `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. `jobs/<run-id>/visual-evidence/` holds screenshots from factory-managed issue runs. |
 | `workers/` | Reserved by both manifest versions. [Owner-verified sync](diagrams/s13-artifact-sync.md) can pass historical additions without reading or publishing their contents. |
 
 The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the
@@ -146,13 +148,17 @@ manifest and schemas up to date. An idle branch in an older format
 [Upgrade installations that share a branch together](../operations.md#upgrade-or-roll-back):
 older builds report the newer schema as drift.
 
-For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
+For [Classic Git](../operations.md#classic-git), the manifest holds a repository UUID and an owner
+marker, a hash of that UUID and the owner's immutable GitHub identity. A rename keeps the tracker,
+and another account cannot inherit it. The marker detects a mismatch; it does not prove who wrote
+a record. A distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
 stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
 and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
 `history/<run-id>/{plans,decisions,reviews}/` records and their digests. The
 writer publishes a new checkpoint and its new records in one commit. Coalescing
-outbox rows does not coalesce decisions or review attempts. The code, plan
-documents and reviews live on the run branch, not in the tracker tree.
+outbox rows does not coalesce decisions or review attempts. The code and the
+Markdown plan and review documents live on the run branch. The tracker keeps
+structured copies of plans, decisions and verdicts.
 The commit adding a run pins its starting issue revision. Older pull-request
 bodies in the same history can prove a superseded screenshot publication.
 After an interrupted acknowledgement, a later checkpoint can build on the
@@ -166,11 +172,16 @@ when copying a tracker.
 The [GitHub adapter](../../src/server/slices/artifacts/github/service.ts) serializes
 writes against the expected branch head. [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts)
 checks changes from other instances and drains an [outbox](../../src/server/slices/artifacts/metadata-sync/outbox-worker.ts)
-that coalesces local metadata updates. On a changed head, verify provenance and
-contents before accepting a fast-forward and reconsidering pending writes. A
-verified owner fast-forward can advance local state. Unexpected changes can
-put the branch in drift: inspect the diff before acknowledging it. Do not
-force-push or use the branch as a database backup.
+that coalesces local metadata updates. On a changed head it checks the contents and
+the linear history before it accepts a fast-forward and reconsiders pending writes.
+A change under `jobs/` also needs the owner's verified signature on **every** new commit.
+Known gap: a new installation does not recognize screenshots under
+`jobs/<run-id>/visual-evidence/` and reports `FOREIGN_BRANCH_CONTENT`, even if the owner signed them.
+A change to only the manifest, attachments, work items or run snapshots does
+[not need one](../../src/server/slices/artifacts/github/provenance.ts), so anyone who can push
+to the branch can add a valid record. A claim on a run that this installation owns always needs
+the owner's signature. Anything else puts the branch in drift: inspect the diff before
+acknowledging it. Do not force-push or use the branch as a database backup.
 
 For [job creation](diagrams/s15-job-claims.md), a failed verification read
 can return a provider error such as HTTP 429 with `X-Effect-State: uncertain`.
@@ -198,9 +209,12 @@ describe the formats; a repository cannot override the [local schemas](../../src
 or [size limits](../../src/shared/slices/artifacts/constants.ts).
 
 A mirrored run is read-only. [Takeover](diagrams/s14-run-takeover.md) binds
-the request to an ownership epoch and, for resume, the reviewed snapshot blob.
+the request to an ownership epoch and the reviewed snapshot blob. The blob is optional only when
+an API call stops a GitHub run.
 `run_takeover_intents` preserves the pending handoff across a lost response.
-The old installation checks ownership before further external writes.
+The old installation checks ownership before further external writes. On GitHub, the
+write goes ahead with a warning if the provider is unavailable, and without a check if the
+branch is not ready; recorded drift or an unverified change holds it. Classic Git holds the write in both cases.
 Jobs Sync can advance `last_factory_commit_sha` without reading runs or work
 items. Before serializing any queued update, the outbox hydrates that head if it
 differs from `last_hydrated_commit_sha`. Otherwise a stale local record would
@@ -223,7 +237,7 @@ transaction. A verified takeover cancels the previous owner's update.
 | `management-vault.key` | Local and hosted vault key. Escrow separately. A database backup alone cannot decrypt credentials. |
 | `backups/pre-migration-v<from>-to-v<to>-<timestamp>/` | Automatic SQLite backups before upgrading an existing schema. Includes the vault if present, never the key. No built-in three-backup rotation. |
 | `.factory-instance.sqlite` | Instance lock, not application data. |
-| `workspaces/<run-id>/` | Local Git workspace. Subject to cleanup, with a 24-hour retention window on designated failures. Not a source for restoring run state. |
+| `workspaces/<run-id>/` | Local Git workspace. Deleted when the run ends, or 24 hours after it needs attention. Not a source for restoring run state. |
 | `agents-git/` | [Local agent Git history](../../src/server/slices/agents/git-mirror.ts). Protect it as repository content. |
 | `telemetry/otel.ndjson` | Rolling diagnostic output. Treat it as private even after sanitization. |
 | `telemetry/desktop.log` | The desktop app's own log. It says when and why the server stopped and, up to a limit, when a run or job ended. It holds no titles or tokens. |
@@ -250,8 +264,9 @@ New databases are created from the [schema files](database.md#how-it-fits-togeth
 from **v56**, are upgraded by migrations. An older database is refused with
 [`UPGRADE_TOO_OLD`](../operations.md#upgrade-or-roll-back) before anything changes.
 
-[Startup](../../src/server/main.ts) backs up an older database before workers start. Each
-migration runs in its own immediate transaction, including `foreign_key_check`.
+[Startup](../../src/server/main.ts) backs up an older database before workers start. All pending
+migrations run in one immediate transaction, and each step ends with `foreign_key_check`, so a
+failed upgrade changes nothing and the previous version still opens the database.
 `user_version` tracks progress. A newer database is refused with
 [`DATABASE_TOO_NEW`](../operations.md#upgrade-or-roll-back), and readiness requires every
 table, index, trigger and view of the schema.

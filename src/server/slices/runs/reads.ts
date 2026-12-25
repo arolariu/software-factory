@@ -207,14 +207,14 @@ const allowedActivityLevels = new Set<string>(RUN_ACTIVITY_LEVELS);
 const allowedActivityCategories = new Set<string>(RUN_ACTIVITY_CATEGORIES);
 
 /** Validates and normalizes the `minLevel` activity query parameter (defaulting to `'info'`). */
-export function parseActivityMinLevel(raw: string | undefined): ActivityLevelName {
+function parseActivityMinLevel(raw: string | undefined): ActivityLevelName {
   if (raw === undefined) return 'info';
   if (!allowedActivityLevels.has(raw)) throw new ApiFailure('INVALID_REQUEST');
   return raw as ActivityLevelName;
 }
 
 /** Validates and deduplicates comma-separated `categories` activity query parameters. */
-export function parseActivityCategories(raw: string | undefined): ActivityCategory[] | undefined {
+function parseActivityCategories(raw: string | undefined): ActivityCategory[] | undefined {
   if (raw === undefined) return undefined;
   const parts = raw.split(',');
   const result: ActivityCategory[] = [];
@@ -230,7 +230,7 @@ export function parseActivityCategories(raw: string | undefined): ActivityCatego
 }
 
 /** Maps a persisted {@link ActivityEventRecord} to its wire `runActivityEvent` DTO. */
-export function toActivityEventDto(event: ActivityEventRecord): RunActivityEventDto {
+function toActivityEventDto(event: ActivityEventRecord): RunActivityEventDto {
   return {
     seq: event.seq,
     eventId: event.eventId,

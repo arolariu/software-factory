@@ -64,11 +64,11 @@ export const isRunPlannerWaiting = ({ state, attentionCode }: RunRecord): boolea
   state === 'needs_attention' && attentionCode === 'PLANNER_WAITING';
 
 /** Returns `true` when `run` is held on `RUNS_DISABLED`. */
-export const isRunDisabled = ({ state, attentionCode }: RunRecord): boolean =>
+const isRunDisabled = ({ state, attentionCode }: RunRecord): boolean =>
   state === 'needs_attention' && attentionCode === 'RUNS_DISABLED';
 
 /** Returns `true` when `run` is in `needs_recovery` while planning. */
-export const isRunPlannerHeld = ({ state, resumeState }: RunRecord): boolean =>
+const isRunPlannerHeld = ({ state, resumeState }: RunRecord): boolean =>
   state === 'needs_recovery' && resumeState === 'planning';
 
 /** Computes the next poll cadence (`parked` vs `active`) for `run`. */

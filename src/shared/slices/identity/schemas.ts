@@ -94,7 +94,7 @@ export const AuthorizationStartedResponse = strictObject({
 });
 
 /** Wire schema for a linked GitHub Copilot account item. */
-export const CopilotAccountSchema = strictObject({
+const CopilotAccountSchema = strictObject({
   id,
   host: nonempty,
   accountLabel: nonempty,
@@ -165,20 +165,6 @@ export const CopilotCatalogResponse = strictObject({
 export const CopilotDefaultRequest = strictObject({
   accountId: nullable(id),
 });
-
-/** Map of all `identity` slice TypeBox wire schemas. */
-export const IdentitySchemas = {
-  providerPath: ProviderPathParams,
-  callbackQuery: CallbackQuery,
-  csrf: CsrfResponse,
-  me: MeResponse,
-  hosts: GitHubHostsResponse,
-  authorizationIntent: AuthorizationIntentSchema,
-  authorizationStarted: AuthorizationStartedResponse,
-  copilotAccounts: CopilotAccountsResponse,
-  copilotCatalog: CopilotCatalogResponse,
-  copilotDefault: CopilotDefaultRequest,
-} as const;
 
 /** URL path segment type for supported authorization providers (`'github' | 'azure-devops'`). */
 export type AuthorizationProvider = Static<typeof ProviderPathParams>['provider'];

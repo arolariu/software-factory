@@ -16,8 +16,8 @@
   "bundle": {
     "active": true,
     "publisher": "arolariu",
-    "shortDescription": "A portal for one owner to coordinate Copilot work.",
-    "longDescription": "Software Factory coordinates repository work through a local Factory server and Copilot runtimes.",
+    "shortDescription": "Turn issues into reviewed pull requests with GitHub Copilot.",
+    "longDescription": "A portal you host yourself, for one owner. Choose where Copilot works, approve each plan and decide whether to merge.",
     "category": "DeveloperTool",
     "icon": [
       "icons/32x32.png",

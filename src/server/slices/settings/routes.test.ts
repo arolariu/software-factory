@@ -12,8 +12,10 @@ import { createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import { createIdentity, createIdentitySessionPort } from '../identity/module.js';
 import { createOAuthTransport } from '../identity/oauth.js';
-import { createSettingsModule } from './module.js';
+import { createAuthorizationService } from './authorization.js';
+import { createOwnerAssertion } from './owner.js';
 import { registerSettingsRoutes } from './routes.js';
+import { createManagementSettings } from './settings.js';
 import { createSetupStore } from './setup.js';
 
 const ORIGIN = 'https://factory.example';
@@ -61,18 +63,22 @@ async function createSettingsHarness(options: {
       })
     : undefined;
   const device = createGitHubDeviceFlow(fetcher);
-  const module = createSettingsModule({
+  const setup = createSetupStore(db);
+  const settings = githubClientId
+    ? createManagementSettings(db, githubClientId, true, {
+        onVisualEvidenceDisabled: options.onVisualEvidenceDisabled,
+      })
+    : undefined;
+  const authorization = settings && createAuthorizationService({
     db,
-    ...(githubClientId !== undefined && {
-      githubClientId,
-      copilotEnabled: true,
-      vault,
-      registry,
-      identity: identity!,
-      device,
-      transport,
-      onVisualEvidenceDisabled: options.onVisualEvidenceDisabled,
-    }),
+    vault,
+    setup,
+    registry,
+    identity: identity!,
+    device,
+    transport,
+    repositoryAllowed: settings.repositoryAllowed,
+    copilotEnabled: true,
   });
 
   const app = Fastify({
@@ -84,9 +90,9 @@ async function createSettingsHarness(options: {
   registerSettingsRoutes(app, {
     origin: ORIGIN,
     cookieMaxAge: options.cookieMaxAge,
-    setup: module.setup,
-    authorization: module.authorization,
-    settings: module.settings,
+    setup,
+    authorization,
+    settings,
     identity,
     guards: createSessionGuards({
       origin: ORIGIN,
@@ -109,12 +115,12 @@ async function createSettingsHarness(options: {
     rmSync(root, { recursive: true, force: true });
   });
 
-  return { app, db, vault, registry, identity, module };
+  return { app, db, vault, registry, identity, setup, authorization };
 }
 
 describe('registerSettingsRoutes', () => {
   it('mounts only /api/setup/status and /api/setup/pair when unconfigured and enforces CSRF on pairing', async () => {
-    const { app, module } = await createSettingsHarness({ configured: false });
+    const { app, setup } = await createSettingsHarness({ configured: false });
 
     const status = await app.inject('/api/setup/status');
     expect(status.statusCode).toBe(200);
@@ -129,9 +135,9 @@ describe('registerSettingsRoutes', () => {
     expect((await app.inject('/api/authorization/flows')).statusCode).toBe(404);
     expect((await app.inject('/api/settings/instance')).statusCode).toBe(404);
 
-    const pre = module.setup.preSession();
+    const pre = setup.preSession();
     const cookie = `factory_session=${pre.sessionId}`;
-    const { code } = module.setup.issueCode();
+    const { code } = setup.issueCode();
 
     expect(
       (
@@ -233,7 +239,7 @@ describe('registerSettingsRoutes', () => {
       )
       .mockResolvedValueOnce(Response.json({ repositories: [{ id: 99 }] }));
 
-    const { app, db, identity, module } = await createSettingsHarness({
+    const { app, authorization, db, identity } = await createSettingsHarness({
       nativeSetup: true,
       cookieMaxAge: 34_560_000,
       fetcher: wire,
@@ -276,7 +282,7 @@ describe('registerSettingsRoutes', () => {
     });
 
     db.prepare('UPDATE management_flows SET next_poll=0 WHERE id=?').run(loginFlowId);
-    await module.authorization!.pollNext();
+    await authorization!.pollNext();
     expect((await app.inject({ url: `/api/authorization/flows/${loginFlowId}`, headers: { cookie: preCookie } })).json()).toEqual({
       state: 'ready',
     });
@@ -291,8 +297,8 @@ describe('registerSettingsRoutes', () => {
     const ownerCookie = String(completeLogin.headers['set-cookie']).split(';')[0]!;
     const ownerSid = ownerCookie.split('=')[1]!;
     const ownerRequester = identity!.resolveRequester(ownerSid)!;
-    expect(() => module.assertOwner(ownerRequester)).not.toThrow();
-    expect(() => module.assertOwner({ id: 'intruder' })).toThrow('ACCESS_DENIED');
+    expect(() => createOwnerAssertion(db)(ownerRequester)).not.toThrow();
+    expect(() => createOwnerAssertion(db)({ id: 'intruder' })).toThrow('ACCESS_DENIED');
     const ownerCsrf = identity!.csrf(ownerSid).csrfToken;
     const ownerHeaders = { cookie: ownerCookie, origin: ORIGIN, 'x-csrf-token': ownerCsrf };
 
@@ -337,7 +343,7 @@ describe('registerSettingsRoutes', () => {
     });
     const repoFlowId = startRepo.json().flowId as string;
     db.prepare('UPDATE management_flows SET next_poll=0 WHERE id=?').run(repoFlowId);
-    await module.authorization!.pollNext();
+    await authorization!.pollNext();
 
     const completeRepo = await app.inject({
       method: 'POST',

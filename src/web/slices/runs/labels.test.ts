@@ -11,7 +11,7 @@ it('maps every reason code', () => {
     PERMISSIONS_MISSING: 'The GitHub App needs more permissions on this repository.',
     WRITE_ACCESS_REQUIRED: 'You need write access to this repository.',
     COPILOT_NOT_ASSIGNABLE: "Copilot can't be assigned issues in this repository.",
-    COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
+    COPILOT_ACCOUNT_REQUIRED: 'Link a Copilot account in Settings and use it as default.',
     COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
     CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
     MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",

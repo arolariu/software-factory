@@ -43,7 +43,7 @@ export const CLEARED_ATTENTION = { attentionCode: null, attentionNote: null } as
 export const WORKSPACE_DIVERGED_NOTE =
   'The run branch diverged from the local workspace; reconcile or retry.';
 /** Note recorded when a local conflict-resolution turn is interrupted by restart. */
-export const INTERRUPTED_RESOLVER_NOTE =
+const INTERRUPTED_RESOLVER_NOTE =
   'The local conflict resolution session was interrupted before completion.';
 /** Note recorded when a local visual-evidence turn is interrupted by restart. */
 export const INTERRUPTED_VISUAL_NOTE =
@@ -51,7 +51,7 @@ export const INTERRUPTED_VISUAL_NOTE =
 /** Note recorded when the expected `run_workspaces` row is absent. */
 export const MISSING_WORKSPACE_NOTE = 'The run workspace record is missing.';
 /** Note recorded when conflict-stage check validation exceeds its deadline. */
-export const VALIDATION_TIMEOUT_NOTE =
+const VALIDATION_TIMEOUT_NOTE =
   'Automatic conflict resolution timed out before validation completed.';
 
 /** Returns `{ signal }` when `signal` is defined, or `{}` otherwise. */

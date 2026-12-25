@@ -7,21 +7,7 @@ import {
 import { createJobsProjectionQueries } from './jobs-queries.js';
 
 export { jobDraftPublishFingerprint };
-export type {
-  BeginDraftPublishInput,
-  BeginGitHubLaunchInput,
-  HydratedJobRecord,
-  HydratedJobRun,
-  HydratedJobVersion,
-  JobBranchSyncRecord,
-  JobConnectionProjectionSnapshot,
-  JobStore,
-  JobTrigger,
-  PruneMissingPathsResult,
-  RecoverInterruptedJobsResult,
-  StartedDraftPublish,
-  StartedJobEffect,
-} from '../types.js';
+export type { JobStore } from '../types.js';
 
 /**
  * Creates the composed SQLite `JobStore` uniting projection queries (`job_instance_meta`,

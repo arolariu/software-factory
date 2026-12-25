@@ -4,15 +4,6 @@ export const AUTHORIZATION_PROVIDERS = ['github', 'azure-devops'] as const;
 /** Normalized wire and storage provider identifiers for linked user/repository accounts. */
 export const IDENTITY_PROVIDERS = ['github', 'azure_devops'] as const;
 
-/** Purpose-specific authorization intent discriminants accepted by `/api/auth/:provider/start` and `/api/authorization/flows`. */
-export const AUTHORIZATION_INTENT_KINDS = [
-  'sign_in',
-  'connect',
-  'reconnect',
-  'link_copilot',
-  'reconnect_copilot',
-] as const;
-
 /** Connection lifecycle states reported for linked GitHub Copilot accounts. */
 export const COPILOT_ACCOUNT_STATES = ['connected', 'needs_auth'] as const;
 

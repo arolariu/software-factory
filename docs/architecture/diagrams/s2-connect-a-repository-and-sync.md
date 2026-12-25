@@ -22,15 +22,17 @@ sequenceDiagram
     Factory->>Repo: Create orphan tracker or validate existing records
     Factory->>Factory: Bind UUID and directory, import runs as mirrors
   else GitHub.com
-    Owner->>Portal: Connect repository
-    Portal->>Factory: Select repository under grant
+    Owner->>Portal: Enter the repository URL
+    Portal->>Factory: Start a device flow for that repository
+    Owner->>Repo: Approve the device code on GitHub.com
     Factory->>Repo: Verify identity and access
-    Factory->>Factory: Record connection
-    opt Artifact storage available
-      Factory->>Repo: Inspect or initialize owner artifact branch
-    end
+    Portal->>Factory: Complete the approved flow
+    Factory->>Factory: Record the grant and connection
   end
   Factory->>Queue: Schedule Sync
+  opt Writable GitHub.com repository
+    Factory->>Repo: Inspect or initialize the owner artifact branch in the background
+  end
   loop Per source
     Queue->>Repo: Read issues or pull requests
     alt Read succeeds
@@ -80,8 +82,9 @@ owner's choice does not wait for this dialog.
 The portal reads up to four repository snapshot chains per tab, including Load more.
 An unavailable source can trigger a bounded recovery through the existing queue.
 That is not a synchronous provider fetch inside the read. Manual and automatic
-Sync share the same connection-generation guard. Tracker initialization is a
-separate write. For [Classic Git](../../operations.md#classic-git), Sync also
+Sync share the same connection-generation guard. Creating the artifact branch or
+tracker is a separate write; a manual Sync also does it while the connection has no
+record of the branch. For [Classic Git](../../operations.md#classic-git), Sync also
 checks ready runs and can record a verified manual merge. It never merges a target.
 
 [Sync implementation](../../../src/server/slices/repositories/sync.ts) ·

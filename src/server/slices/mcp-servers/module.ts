@@ -12,46 +12,11 @@ import {
 import { listRemoteTools } from './listing.js';
 import { createMcpServerStore, type McpServerStore, type McpVaultPort } from './store.js';
 
-export {
-  headerValuePattern,
-  isStorableText,
-  parseImport,
-  secretNamePattern,
-  secretReferences,
-  ServerInvalid,
-  serverNamePattern,
-  serverTarget,
-  timeoutBounds,
-  toolNamePattern,
-  validateServerDefinition,
-  type ImportedServer,
-  type LocalSettings,
-  type RemoteSettings,
-  type ServerDefinition,
-  type Transport,
-} from './format.js';
-export {
-  ListingFailure,
-  listRemoteTools,
-  supportedProtocolVersions,
-  type HttpReply,
-  type HttpTransport,
-  type ListingReason,
-} from './listing.js';
-export {
-  createMcpServerStore,
-  type McpServerStore,
-  type McpVaultPort,
-} from './store.js';
-export {
-  canonicalJson,
-  diffTools,
-  toToolDefinition,
-  type ListedToolInput,
-} from './tool-definitions.js';
+export { parseImport, ServerInvalid, type ImportedServer } from './format.js';
+export { type McpServerStore } from './store.js';
 
 /** Maps a remote MCP {@link ListingReason} onto its safe RFC 9457 {@link ApiFailure} problem (`503` retryable vs `502` provider error). */
-export function listingProblem(reason: ListingReason): ApiFailure {
+function listingProblem(reason: ListingReason): ApiFailure {
   const code =
     reason === 'TIMEOUT' || reason === 'NETWORK_ERROR' ? 'TEMPORARILY_UNAVAILABLE' : 'PROVIDER_ERROR';
   return new ApiFailure(code, undefined, [{ field: 'listing', code: reason }]);

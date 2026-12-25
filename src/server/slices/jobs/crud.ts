@@ -73,7 +73,7 @@ export function slugifyJobName(name: string): string {
 }
 
 /** Projects a hydrated SQLite `job_versions` row into a wire {@link JobInstructionVersionDto}. */
-export function toJobVersionDto(version: HydratedJobVersion): JobInstructionVersionDto {
+function toJobVersionDto(version: HydratedJobVersion): JobInstructionVersionDto {
   return {
     version: version.version,
     savedAt: version.savedAt,

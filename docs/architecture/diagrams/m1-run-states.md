@@ -10,7 +10,8 @@ stateDiagram-v2
     planning --> awaiting_approval : valid plan
     awaiting_approval --> planning : request changes
     awaiting_approval --> working : approve revision
-    working --> resolving_conflicts : pieces ready
+    working --> ready_for_review : pieces ready, no conflicts
+    working --> resolving_conflicts : conflicts or mergeability unknown
     resolving_conflicts --> ready_for_review : validated head
     ready_for_review --> resolving_conflicts : revalidate
   }
@@ -29,8 +30,11 @@ stateDiagram-v2
 
 `active` groups phases; it is **not** a stored state. A return to that group
 resumes the affected phase, not necessarily planning. Stop is also available from
-eligible holds. The diagram omits compatibility states `filing` and `waiting_for_merge`.
+eligible holds. A merge on the platform can complete a run from any live state
+except `stopping`, but only when the engine reads the pull request. It skips most runs
+that need attention or recovery until the owner rechecks or retries. If required visual
+evidence is missing, the run is held instead. The diagram omits compatibility states `filing` and `waiting_for_merge`.
 `queued` can describe a task or turn, not a new run.
 
-[Run types](../../../src/server/slices/runs/types.ts) · [Engine design](../../superpowers/specs/2026-11-29-run-engine-design.md) ·
+[Run types](../../../src/server/slices/runs/types.ts) · [Run engine](../run-engine.md) ·
 [Owner actions](s10-needs-you.md) · [Merge decision](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md)
