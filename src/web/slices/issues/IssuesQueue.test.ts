@@ -62,6 +62,32 @@ it('reveals author-only matches and undoes an issue filter reset only in its ori
   await expect.element(search).toHaveValue('');
 });
 
+it.each(['open', 'closed'] as const)('confirms a GitHub issue transition from %s against the displayed revision', async state => {
+  const item = { ...sampleIssue, state, revision: 'reviewed' };
+  const action = state === 'open' ? 'Close' : 'Reopen';
+  const writes: unknown[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [item], nextCursor: null });
+    if (url.endsWith(`/issues/42/${action.toLowerCase()}`)) {
+      writes.push(JSON.parse(String(init?.body)));
+      return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+    }
+    if (url.endsWith('/issues/42')) return Response.json({ issue: item, description: { format: 'text', content: '' },
+      comments: { items: [], nextCursor: null } });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  if (state === 'closed') await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await page.getByRole('button', { name: item.title }).click();
+  await page.getByRole('button', { name: `${action} issue`, exact: true }).click();
+  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: `Confirm ${action.toLowerCase()}` }).click();
+  await expect.element(page.getByText(/issue changed/i)).toBeVisible();
+  expect(writes).toEqual([{ expectedRevision: 'reviewed', confirmed: true, requestId: expect.any(String) }]);
+});
+
 it('adds the first label to a Classic Git issue with no existing choices', async () => {
   const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
   const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '1', author: null };
@@ -1315,7 +1341,7 @@ it('aggregates issues across repositories, expands details in place, creates wor
   await expect.element(page.getByText(/Could not create the work item/)).toBeVisible();
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await vi.waitFor(() => expect(createdPayloads).toEqual([
-    { title: 'New feature request', body: 'Details here', labels: ['enhancement', 'ui'] },
+    { title: 'New feature request', body: 'Details here', labels: ['enhancement', 'ui'], requestId: expect.any(String) },
   ]));
   await expect.element(page.getByText(/Created work item #99/)).toBeVisible();
   await page.getByRole('button', { name: 'New work item' }).click();
@@ -1512,7 +1538,7 @@ it('publishes a frontend work item without requiring Before and after fields in 
 
   await expect.element(page.getByText('Add a settings panel')).toBeVisible();
   expect(sentPayload).toEqual({
-    title: 'Add a settings panel', body: '## Summary\nAdd a panel.', labels: ['ui'],
+    title: 'Add a settings panel', body: '## Summary\nAdd a panel.', labels: ['ui'], requestId: expect.any(String),
   });
 });
 

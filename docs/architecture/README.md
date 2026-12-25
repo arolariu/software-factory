@@ -144,6 +144,13 @@ branch **before** the issue exists. Pasted and dropped files wait in a
 single-field suggestion, but never saves on its own. [S4](diagrams/s4-draft-and-publish-a-work-item.md)
 shows the sequence, including suggestion review, save conflicts and request-ID reuse.
 
+The composer reuses the same request ID for an unchanged draft. Classic Git records the issue
+on the artifact branch. GitHub receives an opaque HTML comment tied to an Issues receipt.
+After a lost reply, resubmitting the same draft checks for a single issue by the expected author
+with that marker; an incomplete search cannot confirm it. A recovered GitHub creation never
+starts a run. Closing or reopening requires confirmation and the displayed revision. GitHub
+checks the revision immediately before PATCH, not atomically with it.
+
 Creating an issue and starting a run are separate operations. A failed start does not undo the issue,
 and no start path publishes it again.
 

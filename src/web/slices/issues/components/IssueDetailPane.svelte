@@ -56,7 +56,7 @@
   const issue = $derived(entry.item);
   const local = $derived(entry.connection.provider === 'local_git');
   let comment = $state('');
-  let closing = $state(false);
+  let confirming = $state<{ revision: string; state: string }>();
   let busy = $state(false);
   let problem = $state('');
   let conflicted = $state(false);
@@ -71,7 +71,8 @@
     await tick();
     if (detailError || panel.signal.aborted) return;
     visible = RECENT_COMMENTS_DISPLAY_LIMIT;
-    conflicted = closing = false;
+    conflicted = false;
+    confirming = undefined;
     pending = undefined;
     problem = '';
   }
@@ -85,9 +86,15 @@
     if (!pageFailed) visible += RECENT_COMMENTS_DISPLAY_LIMIT;
   }
 
+  function canSubmit(body: string | null, revision: string, state: string) {
+    if (busy || detailLoading || conflicted) return false;
+    if (body !== null) return local && state === 'open' && !!body;
+    return confirming?.revision === revision && confirming.state === state;
+  }
+
   async function change(body: string | null) {
     const revision = detail?.issue.revision;
-    if (!local || !detail || !revision || detail.issue.state !== 'open' || busy || detailLoading || conflicted || body === '') return;
+    if (!detail || !revision || !canSubmit(body, revision, detail.issue.state)) return;
     if (pending?.revision !== revision || pending.body !== body) pending = { revision, body, id: crypto.randomUUID() };
     busy = true;
     problem = '';
@@ -97,13 +104,14 @@
       if (signal.aborted) return;
       pending = undefined;
       comment = '';
-      closing = false;
+      confirming = undefined;
       onLocalChange(entry, updated, revision);
     } catch (error) {
       conflicted = problemCode(error) === 'ISSUE_CHANGED';
       problem = conflicted
         ? 'The issue changed. Refresh the discussion before submitting again.'
-        : 'The update was not confirmed. Check the local tracker before retrying.';
+        : local ? 'The update was not confirmed. Check the local tracker before retrying.'
+          : 'The update was not confirmed. Check GitHub before retrying.';
     } finally { busy = false; }
   }
 </script>
@@ -195,17 +203,21 @@
       {:else}
         <p class="muted">No recent comments.</p>
       {/if}
-      {#if local && detail.issue.state === 'open' && detail.issue.revision}
+      {#if (local || entry.connection.provider === 'github') && detail.issue.revision && !(detail.issue.state === 'closed' && comment)}
+        {@const action = detail.issue.state === 'closed' ? 'Reopen' : 'Close'}
+        {@const reviewed = { revision: detail.issue.revision, state: detail.issue.state }}
         <div class="local-actions">
-          {#if closing}
-            <span>Close issue #{issue.key}? This keeps its comments and run history.</span>
-            <button type="button" class="danger" disabled={busy} onclick={() => void change(null)}>Confirm close</button>
-            <button type="button" disabled={busy} onclick={() => { closing = false; }}>Cancel</button>
+          {#if confirming?.revision === reviewed.revision && confirming.state === reviewed.state}
+            <span>{action} issue #{issue.key}? This keeps its comments and run history.</span>
+            <button type="button" class="danger" disabled={busy || conflicted || detailLoading} onclick={() => void change(null)}>Confirm {action.toLowerCase()}</button>
+            <button type="button" disabled={busy} onclick={() => { confirming = undefined; }}>Cancel</button>
           {:else}
+            {#if local && detail.issue.state === 'open'}
             <label for={`${uid}-discussion`}>Add a comment</label>
             <textarea id={`${uid}-discussion`} bind:value={comment} rows="2" maxlength={ISSUE_BODY_MAX_LENGTH} disabled={busy}></textarea>
             <button type="button" disabled={busy || conflicted || detailLoading || !comment.trim()} onclick={() => void change(comment.trim())}>Post comment</button>
-            <button type="button" class="danger-action" disabled={busy || conflicted || detailLoading || !!comment.trim()} onclick={() => { closing = true; }}>Close issue</button>
+            {/if}
+            <button type="button" class="danger-action" disabled={busy || conflicted || detailLoading || !!comment.trim()} onclick={() => { confirming = reviewed; }}>{action} issue</button>
           {/if}
           {#if problem}<p role="alert">{problem}</p>{/if}
           {#if conflicted}<button type="button" disabled={detailLoading} onclick={refresh}>Refresh discussion</button>{/if}

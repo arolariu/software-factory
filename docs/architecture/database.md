@@ -104,7 +104,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 
 | Table | What it holds | Kept until |
 |---|---|---|
-| `repository_issue_updates` | Edits to issues, recorded before they are sent | Kept |
+| `repository_issue_updates` | GitHub composer creates (`work_item_key = 'create'`), edits, closes and reopens, recorded before dispatch | Kept |
 | `issue_brainstorms`, `issue_brainstorm_peers` | A private discussion: its state, its idea, and its peers with the credits they used | Kept. The private text goes 30 days after publication. |
 | `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_missing_context` | What was said, checkpoints of each round, drafts with their votes, and which parts of the repository could not be read | 30 days after publication |
 | `issue_brainstorm_requests` | Commands already carried out, so that a repeated one does nothing | Kept |

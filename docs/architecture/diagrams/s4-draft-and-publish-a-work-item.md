@@ -111,7 +111,7 @@ sequenceDiagram
       end
     end
   else Minimize draft
-    Portal->>Portal: Cancel suggestions and keep the draft with any pending Classic Git creation ID
+    Portal->>Portal: Cancel suggestions and keep the draft with its pending creation ID
   else Discard draft
     opt Draft has text, labels or uploads
       Portal->>Owner: Keep editing or discard this draft?
@@ -122,11 +122,20 @@ sequenceDiagram
     end
   else Create issue or save changes
     Owner->>Portal: Publish or save
-    opt Classic Git issue creation
+    opt GitHub or Classic Git issue creation
       Portal->>Portal: Reuse the pending request ID only for matching submissions
     end
     Portal->>Factory: Submit fields
-    Factory->>Repo: Create or update issue
+    alt Unconfirmed GitHub submission with the same ID and fields
+      Factory->>Repo: Look for one issue by the owner with the receipt marker
+      Factory-->>Portal: Recovered or uncertain, no new issue or run
+    else New submission or edit
+      Factory->>Repo: Create or update issue
+    end
+    opt Owner confirms close or reopen
+      Portal->>Factory: Submit reviewed revision and request ID
+      Factory->>Repo: Check state and revision, then change state without deleting history
+    end
     Repo-->>Factory: Result
     Factory-->>Portal: Issue details or problem
     opt Created issue with a requested run
@@ -182,7 +191,7 @@ intact. A confirmed discard clears only the reviewed connection's draft and
 reports uncertain screenshot cleanup; removing Markdown alone never requests cleanup.
 Switching or discarding a draft also clears its custom launch instructions.
 For a new launch, repository options cannot replace an absent issue offer, even
-for a custom run. Two Classic Git submissions match when their trimmed title and body,
+for a custom run. Two composer submissions match when their trimmed title and body,
 labels, attachment batch and referenced receipt IDs are the same. A different submission,
 successful publication, discarding the draft or losing access retires the request ID.
 A brainstorm receipt does not settle a separate pending Classic Git submission.

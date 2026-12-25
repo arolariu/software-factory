@@ -367,7 +367,7 @@
     try {
       await runTracedIssueCreate({
         connectionId: conn.id, title, body: composer.body, labels: composer.labels,
-        ...(local && { localCreateRequestId }),
+        localCreateRequestId,
         ...(referencedReceipts.length > 0 && {
           attachmentBatchId: composer.batch,
           attachmentReceiptIds: referencedReceipts.map((r) => r.id),
@@ -379,13 +379,15 @@
           if (rescue) shell.pulse?.reportAuthWriteBlocked(`${title}\n\n${composer.body}`);
           composer.createError = local
             ? 'Could not confirm the local issue. Check the tracker branch, then retry this draft.'
+            : ['ISSUE_UPDATE_UNCERTAIN', 'ISSUE_UPDATE_PENDING'].includes(problemCode(error) ?? '')
+              ? 'Creation is unconfirmed. Submit the unchanged draft to recheck GitHub without publishing again. Editing it starts a new request.'
             : rescue ? 'Creation was not confirmed. Check the repository before publishing again.'
               : 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
         },
         onCreated: async (created, ctx) => {
           if (signedOut || lifetime.aborted) return;
           await onIssueCreated(
-            { connection: conn, issue: created.issue, description: created.description, requestId, launch },
+            { connection: conn, ...created, requestId: created.recovered ? null : requestId, launch },
             ctx,
           );
         },
