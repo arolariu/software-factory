@@ -198,14 +198,16 @@ impl NativeProxy {
         &self.origin
     }
 
-    /// Says nothing about `Secure`. For macOS, any value there makes the cookie a secure one, also
-    /// `false`. Then it never goes out, because the portal has no TLS.
+    /// macOS sends it only like this. For macOS, any word on `Secure` makes a cookie a secure one, also
+    /// `false`, and the portal has no TLS. And if the app opens the portal, macOS 26 leaves out strict
+    /// cookies. With `Lax`, another page can only open the portal with it, and never read or send
+    /// anything there.
     pub fn proof_cookie(&self) -> cookie::Cookie<'static> {
         cookie::Cookie::build((PROOF_COOKIE, self.proof.as_str()))
             .domain("127.0.0.1")
             .path("/")
             .http_only(true)
-            .same_site(cookie::SameSite::Strict)
+            .same_site(cookie::SameSite::Lax)
             .build()
             .into_owned()
     }

@@ -162,6 +162,18 @@ fn removes_only_the_native_proof_cookie() {
     assert_eq!(retained.as_deref(), Some("session=abc; preference=dark"));
 }
 
+/// The app sends the window to the portal, and macOS 26 leaves out strict cookies then. Before that,
+/// macOS took a cookie for a secure one if it said anything about that, and the portal has no TLS.
+#[tokio::test]
+async fn the_window_sends_the_proof_to_the_first_page() {
+    let mut proxy = start_proxy(Arc::default()).await;
+    let proof = proxy.proof_cookie();
+    assert_eq!(proof.same_site(), Some(cookie::SameSite::Lax));
+    assert_eq!(proof.secure(), None);
+    assert_eq!(proof.http_only(), Some(true));
+    proxy.stop().await;
+}
+
 #[test]
 fn rejects_duplicate_or_wrong_proofs() {
     let mut headers = HeaderMap::new();
