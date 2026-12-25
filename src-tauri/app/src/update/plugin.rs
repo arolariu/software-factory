@@ -12,11 +12,15 @@ use std::{
     time::Duration,
 };
 
-use reqwest::{Client, StatusCode, header::ACCEPT};
+use reqwest::{
+    Client, StatusCode,
+    header::ACCEPT,
+    redirect::{Attempt, Policy},
+};
 use serde_json::Value;
 use tauri::{AppHandle, Manager as _, Runtime, async_runtime::block_on};
 use tauri_plugin_updater::{Config, Error, Update, UpdaterExt as _};
-use url::Url;
+use url::{Host, Url};
 
 use super::{Candidate, Failure, Machine, Source, has_room};
 
@@ -30,6 +34,8 @@ const PACKAGE_LIMIT: u64 = 512 * 1024 * 1024;
 const MANIFEST_LIMIT: usize = 256 * 1024;
 /// What the updater calls itself when it asks, so that the app's request says no more.
 const USER_AGENT: &str = "tauri-plugin-updater/2.14.1";
+/// As many redirects as a request follows by default.
+const REDIRECT_LIMIT: usize = 10;
 /// Builds that run from the source use this ending of the identifier.
 const DEVELOPMENT_ENDING: &str = ".dev";
 
@@ -65,6 +71,7 @@ impl<R: Runtime> Source for PluginSource<R> {
         let updater = self
             .app
             .updater_builder()
+            .configure_client(|client| client.redirect(redirect_policy()))
             .build()
             .map_err(|error| failure_of(&error, Failure::Download))?;
         // The updater would read the update file whole, however long it is, so the app reads it.
@@ -177,6 +184,7 @@ async fn read_manifest(endpoints: &[Url]) -> Result<Option<(Value, Url)>, Failur
     let client = Client::builder()
         .user_agent(USER_AGENT)
         .timeout(CHECK_TIMEOUT)
+        .redirect(redirect_policy())
         .build()
         .map_err(|_| Failure::Download)?;
     for endpoint in endpoints {
@@ -230,6 +238,29 @@ fn is_beside(package: &Url, endpoint: &Url) -> bool {
         |at| format!("{}/releases/download/", &path[..at]),
     );
     package.origin() == endpoint.origin() && package.path().starts_with(&releases)
+}
+
+/// GitHub sends a download on to where it keeps its files, and the app follows it there. It doesn't
+/// follow one off https, to this computer or to an address by number, which GitHub never names.
+fn redirect_policy() -> Policy {
+    Policy::custom(|attempt: Attempt| {
+        if attempt.previous().len() > REDIRECT_LIMIT {
+            attempt.error("too many redirects")
+        } else if is_public_https(attempt.url()) {
+            attempt.follow()
+        } else {
+            log::warn!("A download was sent off the public https web, so the app didn't follow.");
+            attempt.error("a redirect off the public https web")
+        }
+    })
+}
+
+fn is_public_https(url: &Url) -> bool {
+    let Some(Host::Domain(name)) = url.host() else {
+        return false;
+    };
+    let name = name.trim_end_matches('.');
+    url.scheme() == "https" && name != "localhost" && !name.ends_with(".localhost")
 }
 
 /// The whole percent of `total` that came, and never more than all of it.

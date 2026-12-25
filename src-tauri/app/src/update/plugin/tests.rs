@@ -32,6 +32,12 @@ fn serve_saying_length(
     files: Vec<(&'static str, Vec<u8>)>,
     says_length: bool,
 ) {
+    answer(listener, move |path| response(&files, path, says_length));
+}
+
+/// Answers each request with what `answer` gives for its path, from another thread, for as long as
+/// the test binary runs.
+fn answer(listener: TcpListener, answer: impl Fn(&str) -> Vec<u8> + Send + 'static) {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -39,21 +45,35 @@ fn serve_saying_length(
             let read = stream.read(&mut request).unwrap_or(0);
             let request = String::from_utf8_lossy(&request[..read]);
             let path = request.split_whitespace().nth(1).unwrap_or("/");
-            let found = files.iter().find(|(name, _)| path.starts_with(name));
-            let (status, body) = match found {
-                Some((_, body)) => ("200 OK", body.as_slice()),
-                None => ("404 Not Found", &b""[..]),
-            };
-            let length = if says_length {
-                format!("Content-Length: {}\r\n", body.len())
-            } else {
-                String::new()
-            };
-            let head = format!("HTTP/1.1 {status}\r\n{length}Connection: close\r\n\r\n");
-            let _ = stream.write_all(head.as_bytes());
-            let _ = stream.write_all(body);
+            let _ = stream.write_all(&answer(path));
         }
     });
+}
+
+/// The file at `path`, or that there's none.
+fn response(files: &[(&'static str, Vec<u8>)], path: &str, says_length: bool) -> Vec<u8> {
+    let found = files.iter().find(|(name, _)| path.starts_with(name));
+    let (status, body) = match found {
+        Some((_, body)) => ("200 OK", body.as_slice()),
+        None => ("404 Not Found", &b""[..]),
+    };
+    let length = if says_length {
+        format!("Content-Length: {}\r\n", body.len())
+    } else {
+        String::new()
+    };
+    let mut response =
+        format!("HTTP/1.1 {status}\r\n{length}Connection: close\r\n\r\n").into_bytes();
+    response.extend_from_slice(body);
+    response
+}
+
+/// That the file is at `location`.
+fn redirect_to(location: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    )
+    .into_bytes()
 }
 
 /// What the release's update file says: this version, with notes this long, for the three systems
@@ -290,6 +310,69 @@ fn a_package_of_a_release_comes_from_the_releases_of_the_same_repository() {
         &package("http://127.0.0.1:18766/app.tar.gz"),
         &proof
     ));
+}
+
+/// GitHub sends a download on to where it keeps its files. Whatever sends the app on, the app doesn't
+/// follow it to a service on this computer or its network, nor off https.
+#[test]
+fn a_redirect_off_the_public_https_web_is_not_followed() {
+    let first = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = first.local_addr().unwrap().port();
+    let elsewhere = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let other = format!(
+        "http://127.0.0.1:{}",
+        elsewhere.local_addr().unwrap().port()
+    );
+    // Elsewhere has a newer release, so an app that followed would find it, and its package.
+    serve(
+        elsewhere,
+        vec![
+            ("/latest.json", manifest("99.0.0", port, 0)),
+            ("/package", vec![7; PACKAGE_BYTES]),
+        ],
+    );
+    let files = vec![("/sends-on.json", manifest("99.0.0", port, 0))];
+    answer(first, move |path| {
+        if path.starts_with("/sends-on.json") {
+            response(&files, path, true)
+        } else {
+            redirect_to(&format!("{other}{path}"))
+        }
+    });
+
+    let (app, folder) = app_with_endpoint(&format!("http://127.0.0.1:{port}/latest.json"));
+    assert_eq!(
+        source_of(&app, &folder).find().err(),
+        Some(Failure::Download)
+    );
+    fs::remove_dir_all(folder).unwrap();
+
+    let (app, folder) = app_with_endpoint(&format!("http://127.0.0.1:{port}/sends-on.json"));
+    let mut found = source_of(&app, &folder).find().unwrap().unwrap();
+    assert_eq!(found.download(&mut |_| {}), Err(Failure::Download));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_redirect_to_where_github_keeps_its_files_is_followed() {
+    for (address, followed) in [
+        (
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2",
+            true,
+        ),
+        ("https://objects.githubusercontent.com/x", true),
+        ("http://objects.githubusercontent.com/x", false),
+        ("https://localhost/x", false),
+        ("https://localhost./x", false),
+        ("https://updates.localhost/x", false),
+        ("https://127.0.0.1/x", false),
+        ("https://0x7f000001/x", false),
+        ("https://192.168.1.10/x", false),
+        ("https://[::1]/x", false),
+    ] {
+        let url = Url::parse(address).unwrap();
+        assert_eq!(is_public_https(&url), followed, "{address}");
+    }
 }
 
 #[test]
