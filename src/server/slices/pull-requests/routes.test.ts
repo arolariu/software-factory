@@ -55,14 +55,75 @@ describe('pull-requests slice HTTP routes and module composition', () => {
     return app;
   }
 
-  it('binds GitHub writes to the reviewed same-repo commits and reconciles a lost create', async () => {
+  function connectedDb() {
     const db = openMigratedTestDb();
-    try {
-      db.exec(`INSERT INTO users VALUES ('user-one');
+    db.exec(`INSERT INTO users VALUES ('user-one');
         INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i','user-one','github','github.com','7');
         INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
           VALUES ('r','github','github.com','org','9','https://github.com/org/api');
         INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c','r','user-one','i',0);`);
+    return db;
+  }
+
+  it('verifies the create destination and confirms a lost edit only from matching provider content', async () => {
+    const db = connectedDb();
+    try {
+      const head = 'a'.repeat(40), base = 'b'.repeat(40);
+      const pr = { number: 8, state: 'open', merged: false, draft: false, title: 'Topic', body: null as string | null,
+        head: { ref: 'topic', sha: head, repo: { id: 9 } }, base: { ref: 'main', sha: base, repo: { id: 9 } },
+        changed_files: 0, updated_at: '2026-12-25T00:00:00Z' };
+      const writes: string[] = [];
+      let branch = 'topic', target = 'main', repo = 9;
+      let more = true;
+      const fetcher: typeof fetch = async (url, init) => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/repos/org/api') return Response.json({ id: repo, default_branch: target });
+        if (path.endsWith('/branches/topic')) return Response.json({ name: branch });
+        if (path.endsWith('/files')) return Response.json([]);
+        if (init?.method === 'GET') {
+          if (path.endsWith('/pulls/8')) return Response.json(pr);
+          return Response.json([], more ? { headers: { link: '<https://api.github.com/repos/org/api/pulls?page=2>; rel="next"' } } : {});
+        }
+        writes.push(init!.method!);
+        if (init?.method === 'POST') pr.body = JSON.parse(String(init.body)).body;
+        return Response.json(pr);
+      };
+      const module = createPullRequestsModule({ db, readPullRequests: () => sampleSnapshot,
+        resolve: async () => ({ owner: 'org', name: 'api', repositoryId: '9', generation: 2, subject: '7',
+          token: 'synthetic', fetcher, controlled: () => false, verify: () => undefined }) });
+      const manage = () => module.routesPort.manage!(requester, 'c');
+      const pulls = await manage();
+      const create = { action: 'create', generation: 2, requestId: 'new', title: 'Topic', body: '',
+        draft: false, source: 'topic', target: 'main' } as const;
+      await expect(pulls.write(create)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+      more = false;
+      branch = 'renamed';
+      await expect(pulls.write(create)).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+      branch = 'topic';
+      target = 'release';
+      await expect(pulls.write(create)).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+      target = 'main';
+      expect(writes).toEqual([]);
+      await expect(pulls.write(create)).resolves.toEqual({ key: '8' });
+      const { revision } = await pulls.detail('8');
+      const pins = { generation: 2, requestId: 'change', key: '8', revision, head, base };
+      await expect(pulls.write({ ...pins, action: 'ready', confirmed: true })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+      pr.body = null;
+      const edit = { ...pins, revision: (await pulls.detail('8')).revision, action: 'edit', title: 'New', body: '' } as const;
+      await expect(pulls.write(edit)).rejects.toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
+      const check = async () => (await manage()).recheck!({ generation: 2, requestId: 'change' });
+      await expect(check()).rejects.toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
+      pr.title = 'New';
+      await expect(check()).resolves.toEqual({ key: '8' });
+      expect(writes).toEqual(['POST', 'PATCH']);
+      repo = 10;
+      await expect(manage()).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+    } finally { db.close(); }
+  });
+
+  it('binds GitHub writes to the reviewed same-repo commits and reconciles a lost create', async () => {
+    const db = connectedDb();
+    try {
       const head = 'a'.repeat(40), base = 'b'.repeat(40);
       const pr = { number: 3, node_id: 'node', state: 'open', merged: false, draft: true, title: 'Change', body: '',
         user: { id: 7 }, changed_files: 1, updated_at: '2026-12-25T00:00:00Z',
@@ -154,6 +215,7 @@ describe('pull-requests slice HTTP routes and module composition', () => {
       let inflight: unknown;
       duringLookup = async () => {
         duringLookup = undefined;
+        expect((await send(input)).json()).toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
         inflight = (await recheck('a')).json();
       };
       expect((await send(input)).statusCode).toBe(409);
@@ -163,6 +225,9 @@ describe('pull-requests slice HTTP routes and module composition', () => {
       missingMarker = true;
       expect((await recheck('a')).json()).toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
       missingMarker = false;
+      pr.head.ref = 'other';
+      expect((await recheck('a')).json()).toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
+      pr.head.ref = 'topic';
       expect((await recheck('a')).json()).toEqual({ key: '3' });
       expect((await send({ ...input, title: 'Different' })).json()).toMatchObject({ code: 'REQUEST_ID_REUSED' });
       expect((await send({ ...input, requestId: 'duplicate' })).json()).toMatchObject({ code: 'ACTION_UNAVAILABLE' });
@@ -236,6 +301,7 @@ describe('pull-requests slice HTTP routes and module composition', () => {
         head, base, revision: (await read('3')).revision };
       loseMerge = true;
       expect((await send(lost)).json()).toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
+      expect((await recheck('lost')).json()).toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
       expect((await send({ ...lost, requestId: 'different' })).json()).toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
       expect(writes).toHaveLength(10);
       pr.merged = true;
@@ -257,6 +323,8 @@ describe('pull-requests slice HTTP routes and module composition', () => {
     const readPullRequests = vi.fn<PullRequestRoutesPort['pullRequests']>(() => sampleSnapshot);
     const module = createPullRequestsModule({ readPullRequests });
     const server = await buildRoutesApp(module.routesPort);
+    const branches = await server.inject({ url: '/api/connections/conn-1/pull-requests/branches', headers: authHeaders });
+    expect(branches.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
 
     expect(
       (await server.inject({ url: '/api/connections/conn-1/pull-requests?state=active' }))
