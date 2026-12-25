@@ -115,8 +115,8 @@ things need you at once, you get one notification.
 **Settings** has a **Desktop** tab in the app. There you choose which notifications come. The
 one for a run or job that finishes is off at first. You can also let the app start when you
 sign in to your computer. It then waits in the tray without opening its window. If you turn
-that off in the startup settings of Windows or of your Linux desktop, the app goes by it
-from its next start. While a
+that off in the startup settings of Windows or of your Linux desktop, or remove the app
+there, it goes by that from its next start. While a
 session runs on this computer, the app keeps it awake, unless you turn that off. The screen
 can still turn off, and closing the lid still sends it to sleep. The tab shows the app's
 version too, and opens the data folder and the logs.
@@ -135,6 +135,14 @@ time within five minutes, the app asks whether to try again, show the logs or qu
 Closing that question tries again, so text you haven't saved stays on the page. If you
 aren't looking at the window, a notification says that the app has stopped working, and the
 question comes once you do.
+
+Runs on this computer use the tools you have, such as `npm` and `cargo`. On macOS, an app
+that you start from Finder or the Dock isn't told where they are. So it runs your shell once,
+with your shell's start-up files, and takes the `PATH` from there. If the shell needs more
+than 10 seconds, the app does without, and says so in its log. The server's next start asks again.
+
+A link to another website opens in your browser, if it's `https` and leads to a full domain
+name on the usual port. The app ignores any other link, such as one to a device in your network.
 
 The top bar has **Back**, **Forward** and **Reload** in the app. If you have drafts,
 **Reload** shows them first. The command palette has the same commands and the ones below,
@@ -209,9 +217,15 @@ through this list on each system, with an installed package and test data.
   Leave it on a second screen, unplug that and start: you can still reach it.
 - **A start that fails.** Take away write access to the data folder. The start screen says
   what's wrong, and **Try again** works once that's fixed.
-- **A server that stops.** End its `node` process. The page says that the factory is
-  restarting, and text in a composer stays. Do it four times within five minutes, and try all
-  three buttons of the question.
+- **A server that stops.** End its `node` process. The page says at once that the factory is
+  restarting, until it's back, and text in a composer stays. Do it four times within five
+  minutes, and try all three buttons of the question.
+- **A page that crashes.** Maximize the window, then end the process that shows the page: on
+  Windows the app's `msedgewebview2.exe` with `--type=renderer` in its command line, on Linux
+  `WebKitWebProcess`, on macOS `com.apple.WebKit.WebContent`. The portal comes back by itself. On
+  Windows, end all of the app's `msedgewebview2.exe` too: a new window comes, as large as before.
+- **Sleep.** Put the computer to sleep during a session and wake it an hour later. The page
+  shows the present state, and nothing asks whether to try again.
 - **What's waiting.** Let a run wait for you while another window is in front. The
   notification, the tray, the badge and the title show the same number, and each opens the
   right page. Click a notification late, in the system's list. Sign out: the tray shows no
@@ -220,12 +234,15 @@ through this list on each system, with an installed package and test data.
   the Dock and by starting the app: the text is there. Quit during a local session, with a
   draft, and with neither. No `node` process stays behind. Shut down during a session: the
   run can be retried. After the server has stopped four times, choose **Quit** with a draft
-  open and then **Keep running**: the question about the server comes back.
+  open and then **Keep running**: the question about the server comes back. Choose **Quit** in
+  the tray while another app covers the window: the window comes forward with the question.
 - **Closing and quitting on macOS.** Close the window in full screen: no black screen stays
   behind. Choose **Quit** in the Dock's menu with a draft open: the app asks first. Sign out
   of the computer: the app doesn't get in the way.
 - **Settings.** Change everything in **Desktop** and restart. With starting at sign-in on, sign
-  in to the computer: only the tray appears.
+  in to the computer: only the tray appears. Turn it off in the settings of Windows, GNOME or
+  KDE and start the app: it's off in **Desktop** too.
+- **Tools on macOS.** Start the app from Finder. A run on this computer finds your `npm`.
 - **Files.** Show a workspace, the data folder and the logs. Export a report from **Insights**
   twice, and show the second file. On Windows, save an image from the page's menu to another
   folder. Drop a file on **Plugins**, and one beside the drop zone: that one does nothing.

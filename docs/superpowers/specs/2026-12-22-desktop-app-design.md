@@ -2,7 +2,7 @@
 
 **Status:** Approved by the owner, 2026-12-23, and built. The owner asked for one
 addition, the [message contract](#the-message-contract). Planning then added two
-messages to it, `command` and `drafts`, and building it added the folder to `saved`. The
+messages to it, `command` and `drafts`. Building it added `server` and the folder in `saved`. The
 [finished plan](https://github.com/arolariu/software-factory/blob/4f70d07098bade1a1ca8c89773c8f3453885771c/docs/superpowers/plans/2026-12-23-desktop-app.md)
 is in the history.
 
@@ -122,6 +122,8 @@ the web view itself can't open.
 **Start when I sign in to my computer** is off until you turn it on. It starts
 the app in the tray without a window. The app registers itself again on each
 start while this is on, because its location can change (an AppImage can move).
+If the owner turns it off in the settings of the system, it's off here too from
+the app's next start.
 
 ### Opening it again
 
@@ -155,7 +157,7 @@ down the computer never asks; the app stops the server cleanly.
 
 The app restarts it after 1, 5 and then 15 seconds. The window stays open, and
 the portal shows its existing "restarting or unavailable" notice until the server
-is back. After three failures within five minutes the app stops trying and shows a
+is back. The app tells it when to look. After three failures within five minutes the app stops trying and shows a
 dialog over the page with **Try again**, **Show logs** and **Quit**. The page
 stays put, so unsaved text isn't lost. If you reload in the meantime, a small page says
 the app is starting again and brings the portal back by itself. If the owner isn't looking at the
@@ -173,9 +175,10 @@ process that shows the page ends, the window loads the page again.
   WebKitGTK gives pages no dropped files ([WebKit bug 323277](https://bugs.webkit.org/show_bug.cgi?id=323277)).
   Choosing the file with the button works there.
 - On macOS the menu bar has the app, Edit, View, Go, Window and Help menus. On
-  Windows and Linux the command palette has their pages and the commands below. Two
-  are only on macOS: full screen, and the link to GitHub. On Windows, find has only its
-  key, because nothing else opens WebView2's find box.
+  Windows and Linux the command palette has their pages and the commands below. That's
+  less than the approved design asked for: full screen and the link to GitHub are only on
+  macOS, where every app's menu has the like. On Windows, find has only its key. That
+  opens WebView2's own find box, which a page can't.
 
 | Action | Windows and Linux | macOS |
 |---|---|---|
@@ -314,7 +317,7 @@ all of them:
 | Approved actions | Server (TypeScript) | App (Rust) | `settings.read`, `settings.write`, `reveal` |
 | Window requests | Page (TypeScript) | App (Rust) | `zoom`, `quit` |
 | Results | App (Rust) | Page (TypeScript) | `settings`, `zoomed`, `done` |
-| Page events | App (Rust) | Page (TypeScript) | `host`, `open`, `saved`, `saveFailed`, `command` |
+| Page events | App (Rust) | Page (TypeScript) | `host`, `open`, `saved`, `saveFailed`, `server`, `command` |
 | Answers | Page (TypeScript) | App (Rust) | `drafts` |
 
 Every message has the same outer shape, so the outside and the contents can grow
@@ -476,6 +479,7 @@ returns `done`.
 | `open` | `href` | A tray item or notification was chosen, or a link asked for a new tab |
 | `saved` | `id`, `name` and `folder` | A file finished saving |
 | `saveFailed` | `name` | A file couldn't be saved |
+| `server` | None | The server stopped, or it's back |
 | `command` | `name`: `back`, `forward`, `reload` or `find` | The macOS menu was used. Its shortcuts never reach the page. |
 
 The app sends these as browser events. Any that arrive before the portal is

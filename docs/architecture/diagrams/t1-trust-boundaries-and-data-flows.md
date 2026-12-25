@@ -27,6 +27,7 @@ flowchart TB
   HTTP -->|Approved actions: settings and folders| Native
   Owner -->|In the app: zoom, quitting, saved view state| Native
   Native -->|In the app: events, such as a page to open| Owner
+  Native -->|Page requests with a channel token, vault key at the start| HTTP
 ```
 
 The [Classic Git connector](../../adr/0034-classic-git-local-repositories.md)
@@ -51,7 +52,8 @@ The desktop app starts the server and reads its output pipe. On it the server sa
 have written. It cleans and shortens them first, and never logs them
 ([B12.3](../threat-model.md#threats-per-boundary)). The page has no native commands. It asks
 the server, which approves each action first, and the app gives the page only the result
-([B12.4](../threat-model.md#threats-per-boundary)). Three things go straight to the app,
+([B12.4](../threat-model.md#threats-per-boundary)). In the app every request of the page goes
+through it, and it adds a token that only it and the server know. Three things go straight to the app,
 because they have to work without a server: the size of the page, quitting, and a copy of the
 view state that the portal saves.
 

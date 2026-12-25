@@ -160,7 +160,7 @@ if the [page policy](src/server/core/http/security-headers.ts) blocks something 
 | Portal components in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
 | Coverage | `npm run coverage` for both suites, or `npm run coverage:server` and `npm run coverage:web` for one |
 | End-to-end flows | `npm run build` then `npm run test:browser` |
-| Rust code in `src-tauri/` | `cargo +1.95.0 fmt --manifest-path src-tauri/Cargo.toml --all`, then `clippy` and `test` with `--locked --manifest-path src-tauri/Cargo.toml --all-targets`. Pull requests don't run them. Start the [Desktop workflow](.github/workflows/desktop-ci.yml) on your branch for the other systems |
+| Rust code in `src-tauri/` | `cargo +1.95.0 fmt --manifest-path src-tauri/Cargo.toml --all`, then `clippy` and `test` with `--locked --manifest-path src-tauri/Cargo.toml --all-targets`, and `-- -D warnings` after that for `clippy`. Pull requests don't run them. Start the [Desktop workflow](.github/workflows/desktop-ci.yml) on your branch for the other systems |
 | Desktop or container | [Native build and smoke checks](docs/operations.md#desktop) · [Image smoke checks](docs/operations.md#linux-container) |
 
 The [server/shared](vitest.config.ts) and [portal](vitest.ui.config.ts) suites

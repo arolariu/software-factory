@@ -15,6 +15,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Portal** | The Svelte application the owner uses in a browser or desktop window. |
 | **Desktop app** | Software Factory installed as an app on Windows, macOS or Linux. It runs the server on the owner's computer and shows the **portal** in its own window ([ADR 0039](docs/adr/0039-the-server-drives-the-desktop-app.md)). |
 | **Start screen** | What the **desktop app**'s window shows while the server starts. If the app can't start, it says why and lets the owner try again, look in the logs or quit. Not part of the **portal**. |
+| **Proof cookie** | A random cookie that the **desktop app** puts into its own window, new at each start and never saved. Without it, the app answers no request, so no other program on the computer can use the **portal** through it. |
 | **Device identity** | An instance ID and device label that distinguish installations owned by the same person. |
 | **Portal session** | An authenticated browser session. Not a Copilot session or a GitHub grant. |
 | **Access level** | Who may call a route of the server: anyone (`public`), a browser with a session cookie (`session`) or the signed-in **owner** (`owner`). |

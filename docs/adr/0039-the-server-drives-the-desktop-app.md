@@ -21,13 +21,14 @@ desktop, the owner stays signed in until they sign out.
 >   only page that can call the app.
 > - The server tells the app what's waiting for the owner (`status`) and what has just ended
 >   (`ended`). The tray, the badge, the window's title and notifications show that.
-> - The app tells the page which system it runs on (`host`), which page to open (`open`) and
->   what became of a file (`saved`, `saveFailed`). On macOS it also passes on what the owner
->   chose in the menu (`command`). Before quitting, it asks whether something is unsaved.
+> - The app tells the page which system it runs on (`host`), which page to open (`open`),
+>   what became of a file (`saved`, `saveFailed`), and that the server stopped or is back
+>   (`server`). On macOS it also passes on what the owner chose in the menu (`command`).
+>   Before quitting, it asks whether something is unsaved.
 > - The server approves each action under `/api/desktop/`. They change the app's settings,
 >   and show a run's folder, a saved file, the app's data or its logs. The folder picker for
->   Classic Git also opens only after the server has checked who's asking. Zoom and quitting
->   skip the server.
+>   Classic Git also opens only after the server has checked who's asking. Zoom, quitting and
+>   the copy of the portal's saved view state skip the server.
 > - The owner stays signed in until sign-out, also when the app or the computer restarts.
 
 ## Context
@@ -74,8 +75,9 @@ desktop, the owner stays signed in until they sign out.
    the script nothing new, because an event only asks the portal for something the page can
    do by itself. The page's answer about unsaved work MAY add a warning before quitting and
    MUST NOT prevent it. A link MUST open in the window only if it stays on the portal's
-   address. Other `https` links go to the system's browser, and everything else, such as a
-   file, MUST be refused.
+   address. Other `https` links go to the system's browser if they lead to a full domain
+   name on the usual port. Everything else MUST be refused, such as a file or a device in
+   the owner's network.
 5. New messages between TypeScript and Rust MUST belong to one versioned contract. TypeBox
    schemas in [`src/shared/core/desktop.ts`](../../src/shared/core/desktop.ts) define it,
    one Rust crate mirrors it, and the tests of both MUST read the same samples. Senders MUST

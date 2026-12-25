@@ -240,8 +240,8 @@ data directory, among them the
 `desktop-settings.json` holds the app's own settings, such as its notifications and
 the zoom, and has a version of its own. The app keeps fields it doesn't know. If it
 can't read the file or use what's in it, it works with the defaults, and the log says
-why. The next change keeps content it can't use beside the new file, as
-`desktop-settings.old.json`.
+why. Only starting at sign-in stays as the system has it. The owner's next change keeps
+content it can't use beside the new file, as `desktop-settings.old.json`.
 
 ## Migrations
 
