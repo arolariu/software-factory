@@ -411,7 +411,7 @@ Nothing publishes it but you.
    [`tauri.conf.json`](../src-tauri/app/tauri.conf.json). Its private key and password sign each
    package, and nothing else can. Keep one copy offline, in a password manager or on a disk, never
    in the repository. If you lose it, installed apps can never update, and each owner must install
-   a release by hand. [ADR 0041](adr/0041-releases-and-updates-from-github.md) has the reasons.
+   a release by hand. [ADR 0042](adr/0042-releases-and-updates-from-github.md) has the reasons.
 2. **The `release` environment.** In **Settings → Environments**, create `release`. Add yourself
    as a required reviewer, and leave **Prevent self-review** off, because you are the only one
    who can approve your own release. Restrict its deployments to tags that match `v*`.

@@ -139,7 +139,7 @@ permissions, limits and model selection.
 
 | Term | Meaning |
 |---|---|
-| **Release** | A version of the product, published as a GitHub release of this repository for a tag `vX.Y.Z`. It holds a package for each desktop system, the signatures, checksums and the **update file** ([ADR 0041](docs/adr/0041-releases-and-updates-from-github.md)). |
+| **Release** | A version of the product, published as a GitHub release of this repository for a tag `vX.Y.Z`. It holds a package for each desktop system, the signatures, checksums and the **update file** ([ADR 0042](docs/adr/0042-releases-and-updates-from-github.md)). |
 | **Release draft** | The release that the workflow makes and stops at. No installation can see it. The owner edits its notes, tries its packages and publishes it. |
 | **Update file** | `latest.json` of the newest release. It lists the version and each system's signed package. The server reads it to tell the owner, and the **desktop app**'s updater reads it to install. It's untrusted: a package counts only if its signature matches the **updater key**. |
 | **Update banner** | The notice in the **portal** that a newer **release** exists. **Later** puts it off until a newer version appears. Its action depends on the installation: **Download & install** on the desktop, a command on a web checkout, nothing in a container. |

@@ -63,7 +63,7 @@ The [navigation fallback](../../src/server/core/http/navigation.ts) never captur
 `/api/build` identifies the build and the version it runs, so an open tab can offer **Reload when ready** after an update.
 
 **Update banner.** The [update banner](../../src/web/slices/updates/UpdateBanner.svelte) is a second notice
-beside the build one, for a newer release ([ADR 0041](../adr/0041-releases-and-updates-from-github.md)).
+beside the build one, for a newer release ([ADR 0042](../adr/0042-releases-and-updates-from-github.md)).
 It reads `GET /api/updates` when the shell loads, once more after 45 seconds if the server hasn't made
 its first check yet, and then every hour. **Check for updates** in the command palette posts
 `/api/updates/check`. **Later** saves the version in `factory.updateDismissed`, so the banner returns only
@@ -350,7 +350,7 @@ Each function has at most 60 own lines and a complexity of at most 15, enforced 
 | [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [jobs](../../src/server/slices/jobs/) | Job definitions, scheduler, slot claims and the two job runtimes |
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/) and [mcp-servers](../../src/server/slices/mcp-servers/) | Versioned libraries and guarded tool listing, not execution permissions |
-| [updates](../../src/server/slices/updates/) | The check for a newer release: reads `latest.json` about once a day, keeps the answer in memory and tells the owner whether to update and how. It has no table. The portal's [banner](../../src/web/slices/updates/) and [contract](../../src/shared/slices/updates/) belong to it. [Releases and updates](../operations.md#updates-and-releases) describes the [workflow](../../.github/workflows/release.yml) and the scripts that make a release ([ADR 0041](../adr/0041-releases-and-updates-from-github.md)) |
+| [updates](../../src/server/slices/updates/) | The check for a newer release: reads `latest.json` about once a day, keeps the answer in memory and tells the owner whether to update and how. It has no table. The portal's [banner](../../src/web/slices/updates/) and [contract](../../src/shared/slices/updates/) belong to it. [Releases and updates](../operations.md#updates-and-releases) describes the [workflow](../../.github/workflows/release.yml) and the scripts that make a release ([ADR 0042](../adr/0042-releases-and-updates-from-github.md)) |
 | [server/core/persistence](../../src/server/core/persistence/) | Database schema, migrations, upkeep and instance lock ([database guide](database.md)) |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry, sanitization, NDJSON output and optional OTLP export |
 
