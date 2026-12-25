@@ -74,7 +74,7 @@ export function prepareIssueCandidate(
 }
 
 /** Creates an in-memory per-key promise mutex serializing concurrent attachment-batch publications. */
-export function createBatchPublishLock(): <T>(
+function createBatchPublishLock(): <T>(
   key: string,
   operation: () => Promise<T>,
 ) => Promise<T> {

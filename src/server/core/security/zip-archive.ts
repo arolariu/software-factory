@@ -54,7 +54,7 @@ export class ZipArchiveError extends Error {
 }
 
 /** Default decompression and path-safety limits applied by {@link readZipArchive}. */
-export const DEFAULT_ZIP_LIMITS: ZipLimits = {
+const DEFAULT_ZIP_LIMITS: ZipLimits = {
   maxArchiveBytes: DEFAULT_ZIP_ARCHIVE_BYTES,
   maxFiles: DEFAULT_ZIP_MAX_FILES,
   maxFileBytes: DEFAULT_ZIP_MAX_FILE_BYTES,

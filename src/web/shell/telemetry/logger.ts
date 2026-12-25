@@ -4,8 +4,6 @@ import {
   sanitizeBrowserAttrs,
 } from './bootstrap/bootstrap.js';
 
-export { normalizeBrowserError } from './bootstrap/bootstrap.js';
-
 /**
  * Records a sanitized structured UI log event correlated with the active browser trace context when telemetry is enabled.
  */

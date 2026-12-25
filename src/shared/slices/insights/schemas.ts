@@ -34,7 +34,7 @@ const insightsStage = names(...INSIGHTS_STAGES);
 const insightsCostBucket = names(...COST_BUCKET_IDS);
 
 /** Aggregate cost and session metrics rollup schema shared across Insights dimensions. */
-export const InsightsAggregateSchema = object({
+const InsightsAggregateSchema = object({
   runs: count,
   measuredRuns: count,
   sessions: count,
@@ -171,7 +171,7 @@ const contribution = {
 };
 
 /** Single run row schema returned inside `GET /api/insights/runs`. */
-export const InsightsRunSchema = object({
+const InsightsRunSchema = object({
   selection: object({
     ...contribution,
     byModelStage: Type.Array(
@@ -295,11 +295,3 @@ export type InsightsRunsQueryDto = Static<typeof InsightsRunsQuery>;
 /** Paginated response schema for `GET /api/insights/runs`. */
 export const InsightsRunsResponse = page(InsightsRunSchema);
 export type InsightsRunsDto = Static<typeof InsightsRunsResponse>;
-
-/** Grouped TypeBox schema registry for the `insights` vertical slice. */
-export const InsightsSchemas = {
-  insightsQuery: InsightsQuery,
-  insights: InsightsResponse,
-  insightsRunsQuery: InsightsRunsQuery,
-  insightsRuns: InsightsRunsResponse,
-} as const;

@@ -1,14 +1,10 @@
 import { context } from '@opentelemetry/api';
-import type {
-  ArtifactBranchDriftResponse,
-  ArtifactBranchStatus,
-} from '../../../shared/slices/artifacts/schemas.js';
+import type { ArtifactBranchDriftResponse } from '../../../shared/slices/artifacts/schemas.js';
 import type { JobRuntime, OutputPolicy, ReasoningEffort } from '../../../shared/slices/jobs/constants.js';
 import {
   describeCron,
   nextScheduledInstants,
   nextScheduledRuns,
-  parseCron,
   validateTimezone,
 } from '../../../shared/slices/jobs/cron.js';
 import type {
@@ -37,18 +33,9 @@ import {
   type JobTemplate,
 } from './constants.js';
 
-export {
-  describeCron,
-  nextScheduledInstants,
-  nextScheduledRuns,
-  parseCron,
-  validateTimezone,
-  type JobTemplate,
-};
+export { describeCron, nextScheduledInstants, nextScheduledRuns, validateTimezone, type JobTemplate };
 
 type AttentionFamily = 'decision' | 'working' | 'ready' | 'waiting' | 'failed';
-
-export type { ArtifactBranchStatus };
 
 /** Active rail mode in `JobsRailPane.svelte`. */
 export type RailMode = 'jobs' | 'templates';
@@ -312,21 +299,6 @@ export function runPendingDraftCount(run: JobExecutionDto): number {
   return run.drafts.filter((draft) => draft.status === 'pending' || draft.status === 'publishing').length;
 }
 
-/** Returns executions older than the latest `visibleCount` tiles that still have pending decisions. */
-export function olderPendingRunsFor(executions: readonly JobExecutionDto[], visibleCount = 10): JobExecutionDto[] {
-  if (executions.length <= visibleCount) return [];
-  return executions
-    .slice(0, -visibleCount)
-    .filter((run) => run.outcome === 'needs_decision' || runPendingDraftCount(run) > 0);
-}
-
-/** Formats a summary badge label for an older execution awaiting draft review. */
-export function olderPendingRunLabel(run: JobExecutionDto): string {
-  const count = runPendingDraftCount(run);
-  if (count === 0) return `Older run #${run.number} · needs decision`;
-  return `Older run #${run.number} · ${count} ${count === 1 ? 'draft' : 'drafts'}`;
-}
-
 /** Maps a repository's artifact-branch status to a `StatusChip` tone family. */
 export function repoBranchTone(repo: JobRepositoryStatusDto): AttentionFamily {
   if (repo.provider !== 'github' || !repo.artifactBranch) return 'waiting';
@@ -480,11 +452,6 @@ export function healthMetaText(job: JobDto, nextFire: string | undefined): strin
   return `${lead}${rate !== null ? ` · ${rate}% passed` : ''}${avg !== null ? ` · Avg ${avg} cr/run` : ''}`;
 }
 
-/** Formats the summary heading for a job execution. */
-export function runSummaryHeading(run: JobExecutionDto): string {
-  return `Run #${run.number} (${formatShortDate(run.startedAt)} · ${formatDuration(run.durationSec)} · ${formatRunCredits(run)} · v${run.version}):`;
-}
-
 /** Formats the accessible label for an execution tile or ledger button. */
 export function runAriaLabel(run: JobExecutionDto): string {
   return `Execution #${run.number}, ${run.outcome.replace('_', ' ')}, ${formatRunCredits(run)}`;
@@ -564,7 +531,7 @@ export function jobInstructionDraftKey(baseKey: string, version: number | null):
 }
 
 /** Reads a parked {@link ContractDraft} from a connection draft store. */
-export function readSavedContractDraft(baseKey: string, store: JobDraftStore): ContractDraft | undefined {
+function readSavedContractDraft(baseKey: string, store: JobDraftStore): ContractDraft | undefined {
   return store.read(`job-contract:${baseKey}`, (item): item is ContractDraft => item instanceof ContractDraft);
 }
 

@@ -1,11 +1,16 @@
 import { expect, it } from 'vitest';
-import type { VerdictDocumentProblem } from './verdict-v2.js';
+import { verdictProblemNote, type VerdictDocumentProblem } from './verdict-v2.js';
 import { reviewPath } from '../runtimes/github-managed/documents.js';
+import { fenceUntrusted } from '../../../core/security/text-neutralizer.js';
+import { planProblemNote, type PlanDocumentProblem } from './plan-v2.js';
 import {
-  decisionComment, fenceUntrusted, followUp, implementerInstructions, marker, pieceIssueBody,
-  planProblemNote, verdictProblemNote, type PieceBrief,
+  decisionComment,
+  followUp,
+  implementerInstructions,
+  marker,
+  pieceIssueBody,
+  type PieceBrief,
 } from './shared-instructions.js';
-import type { PlanDocumentProblem } from './plan-v2.js';
 import type { Finding } from '../types.js';
 
 const piece: PieceBrief = {

@@ -51,7 +51,7 @@ sequenceDiagram
       Store->>DB: Advance recorded head
       Store-->>Outbox: Acknowledge batch
     else Head changed
-      Store->>Repo: Read changes and verify provenance and contents
+      Store->>Repo: Read changes and check contents, history and required signatures
       Store->>Store: Validate metadata records and any committed schemas
       opt Known previous run schema
         Store->>Store: Match the entire JSON value and apply the current record validator
@@ -59,7 +59,7 @@ sequenceDiagram
       opt Historical workers metadata
         Store->>Store: Allow owner-verified additions only, never import or publish
       end
-      alt Verified fast-forward
+      alt Fast-forward accepted
         Store->>DB: Apply remote changes only to matching run identities and runtimes
         Store-->>Outbox: Re-evaluate pending local updates
       else Drift

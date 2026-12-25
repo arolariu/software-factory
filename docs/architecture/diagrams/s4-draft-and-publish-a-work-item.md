@@ -25,7 +25,9 @@ sequenceDiagram
   end
   opt Generate or enhance
     Portal->>Factory: Request issue or field suggestion
-    Factory->>Repo: Read bounded committed documentation
+    opt Whole draft
+      Factory->>Repo: Read labels and bounded committed documentation
+    end
     Factory->>SDK: Send fenced context
     SDK-->>Factory: Structured suggestion
     Factory-->>Portal: Validated result or explicit problem
@@ -179,23 +181,17 @@ An empty draft closes without a prompt. Cancelling discard leaves the composer
 intact. A confirmed discard clears only the reviewed connection's draft and
 reports uncertain screenshot cleanup; removing Markdown alone never requests cleanup.
 Switching or discarding a draft also clears its custom launch instructions.
-An explicit retry of an unconfirmed run start keeps the original launch inputs
-and request ID without publishing the issue again. For a new launch, repository
-options cannot replace an absent issue offer, even for a custom run.
-If Classic Git creation is uncertain, the connection's in-memory draft keeps the
-submitted fields and request ID. An explicit retry compares the trimmed title and
-body, labels and any attachment batch and referenced receipt IDs sent to the factory.
-Matching submissions reuse the ID even after edits or navigation. A different submission,
-successful publication, discarding the draft or losing access retires that ID.
+For a new launch, repository options cannot replace an absent issue offer, even
+for a custom run. Two Classic Git submissions match when their trimmed title and body,
+labels, attachment batch and referenced receipt IDs are the same. A different submission,
+successful publication, discarding the draft or losing access retires the request ID.
 A brainstorm receipt does not settle a separate pending Classic Git submission.
-The server reads documentation without cloning the repository. [Classic Git](../../operations.md#classic-git)
-stores complete issues and comments on the artifact branch. A failed suggestion
-does not replace the current editor contents. A run start is separate from publishing.
-[M3](m3-draft-states.md) covers pausing, archiving, continuing one round and
+[Classic Git](../../operations.md#classic-git) stores complete issues and comments on
+the artifact branch. A failed suggestion does not replace the current editor contents.
+[M3](m3-brainstorm-states.md) covers pausing, archiving, continuing one round and
 rechecking an uncertain creation. Leaving the workspace only detaches the view.
 
-[Composer](../../../src/web/slices/issues/components/IssueComposerPanel.svelte) · [Issue routes](../../../src/server/slices/issues/routes.ts) ·
-[Current composer](../../../src/web/slices/issues/IssuesPage.svelte) · [Composer component](../../../src/web/slices/issues/components/IssueComposerPanel.svelte) ·
-[HTTP routes](../../../src/server/core/composition/portal-routes.ts) · [Issue routes](../../../src/server/slices/issues/routes.ts) ·
+[Issues page](../../../src/web/slices/issues/IssuesPage.svelte) · [Composer](../../../src/web/slices/issues/components/IssueComposerPanel.svelte) ·
+[Issue routes](../../../src/server/slices/issues/routes.ts) · [HTTP routes](../../../src/server/core/composition/portal-routes.ts) ·
 [ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) ·
 [Proposed ADR 0035](../../adr/0035-work-item-brainstorms-use-a-private-message-board.md)

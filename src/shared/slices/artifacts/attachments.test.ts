@@ -2,11 +2,19 @@ import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
 import { ATTACHMENT_MAX_COUNT } from '../../core/constants.js';
 import {
-  ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES,
-  ATTACHMENT_MAX_DISPLAY_NAME, AttachmentUploadRequest, AttachmentUploadResponse, AttachmentValidationError,
-  createAttachmentPath, detectAttachmentMimeTypePreflight, preflightAttachmentImage,
-  sanitizeAttachmentDisplayName, validateAttachmentCount, type AttachmentMimeType,
+  ATTACHMENT_DIRECTORY,
+  ATTACHMENT_MAX_BYTES,
+  AttachmentUploadRequest,
+  AttachmentUploadResponse,
+  AttachmentValidationError,
+  createAttachmentPath,
+  detectAttachmentMimeTypePreflight,
+  preflightAttachmentImage,
+  sanitizeAttachmentDisplayName,
+  validateAttachmentCount,
+  type AttachmentMimeType,
 } from './attachments.js';
+import { ATTACHMENT_MAX_DISPLAY_NAME } from './constants.js';
 
 const uint32 = (value: number) => [
   (value >>> 24) & 255, (value >>> 16) & 255, (value >>> 8) & 255, value & 255,

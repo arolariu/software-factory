@@ -1,5 +1,5 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { AuthorizationIntent, CopilotAccountsDto, CopilotCatalogDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
+import type { AuthorizationIntent, CopilotCatalogDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import {
   DEFAULT_FACTORY_MANAGED_CONCURRENT,
@@ -71,7 +71,7 @@ export async function readSettings(session: SessionReads, signal: AbortSignal): 
  * Performs a traced JSON GET/request against `url`, throwing on non-2xx responses
  * and returning `undefined` on `204 No Content`.
  */
-export async function readSettingsJson<T>(
+async function readSettingsJson<T>(
   url: string,
   signal: AbortSignal,
   init?: RequestInit,
@@ -90,7 +90,7 @@ async function csrfHeaders(signal: AbortSignal, traceContext: Context) {
 /**
  * Fetches `/api/auth/csrf` and performs a CSRF-authenticated JSON mutation against `path`.
  */
-export async function mutateSettingsJson<T>(
+async function mutateSettingsJson<T>(
   path: string,
   method: string,
   signal: AbortSignal,
@@ -119,11 +119,11 @@ export const fetchSetupStatus = (signal: AbortSignal, traceContext?: Context) =>
   readSettingsJson<SetupStatus>('/api/setup/status', signal, undefined, traceContext);
 
 /** Submits a single-use pairing code to `POST /api/setup/pair`. */
-export const submitSetupPairCode = (code: string, signal: AbortSignal, traceContext?: Context) =>
+const submitSetupPairCode = (code: string, signal: AbortSignal, traceContext?: Context) =>
   mutateSettingsJson<void>('/api/setup/pair', 'POST', signal, { code }, traceContext);
 
 /** Reads any active GitHub device flow for the current session (`GET /api/authorization/flows`). */
-export const fetchActiveDeviceFlow = (signal: AbortSignal, traceContext?: Context) =>
+const fetchActiveDeviceFlow = (signal: AbortSignal, traceContext?: Context) =>
   readSettingsJson<{ flow: DeviceApprovalFlow | null }>(
     '/api/authorization/flows',
     signal,
@@ -132,7 +132,7 @@ export const fetchActiveDeviceFlow = (signal: AbortSignal, traceContext?: Contex
   );
 
 /** Starts a new GitHub device authorization flow (`POST /api/authorization/flows`). */
-export const startDeviceAuthorizationFlow = (
+const startDeviceAuthorizationFlow = (
   intent: AuthorizationIntent,
   signal: AbortSignal,
   traceContext?: Context,
@@ -146,7 +146,7 @@ export const startDeviceAuthorizationFlow = (
   );
 
 /** Reads the status of a GitHub device authorization flow (`GET /api/authorization/flows/:id`). */
-export const fetchDeviceFlowStatus = (
+const fetchDeviceFlowStatus = (
   flowId: string,
   signal: AbortSignal,
   traceContext?: Context,
@@ -159,7 +159,7 @@ export const fetchDeviceFlowStatus = (
   );
 
 /** Completes a `ready` GitHub device authorization flow (`POST /api/authorization/flows/:id/complete`). */
-export const completeDeviceAuthorizationFlow = (
+const completeDeviceAuthorizationFlow = (
   flowId: string,
   signal: AbortSignal,
   traceContext?: Context,
@@ -173,7 +173,7 @@ export const completeDeviceAuthorizationFlow = (
   );
 
 /** Cancels an active GitHub device authorization flow (`DELETE /api/authorization/flows/:id`). */
-export const cancelDeviceAuthorizationFlow = (
+const cancelDeviceAuthorizationFlow = (
   flowId: string,
   signal: AbortSignal,
   traceContext?: Context,
@@ -187,11 +187,11 @@ export const cancelDeviceAuthorizationFlow = (
   );
 
 /** Reads `GET /api/settings/instance`. */
-export const fetchInstanceSettings = (signal: AbortSignal, traceContext?: Context) =>
+const fetchInstanceSettings = (signal: AbortSignal, traceContext?: Context) =>
   readPortal<InstanceSettings>('/api/settings/instance', signal, undefined, traceContext);
 
 /** Updates `PUT /api/settings/instance`. */
-export const saveInstanceSettings = (
+const saveInstanceSettings = (
   payload: UpdateInstanceSettings,
   signal: AbortSignal,
   traceContext?: Context,
@@ -209,7 +209,7 @@ export const fetchConnections = (signal: AbortSignal, traceContext?: Context) =>
   readSettingsJson<ConnectionsDto>('/api/connections', signal, undefined, traceContext);
 
 /** Revokes authorization only if the review still holds after obtaining CSRF. */
-export async function revokeConnectionAuthorization(
+async function revokeConnectionAuthorization(
   connectionId: string,
   signal: AbortSignal,
   isCurrent: () => boolean,
@@ -227,7 +227,7 @@ export async function revokeConnectionAuthorization(
 }
 
 /** Triggers an artifact-branch lifecycle action (`POST /api/connections/:id/artifacts/branch/:action`). */
-export const triggerArtifactBranchAction = (
+const triggerArtifactBranchAction = (
   connectionId: string,
   action: ArtifactBranchAction,
   signal: AbortSignal,
@@ -241,17 +241,8 @@ export const triggerArtifactBranchAction = (
     traceContext,
   );
 
-/** Reads linked Copilot accounts (`GET /api/copilot/accounts`). */
-export const fetchCopilotAccounts = (signal: AbortSignal, traceContext?: Context) =>
-  readSettingsJson<CopilotAccountsDto>(
-    '/api/copilot/accounts',
-    signal,
-    undefined,
-    traceContext,
-  );
-
 /** Updates the default Copilot account (`PUT /api/copilot/accounts/default`). */
-export const saveDefaultCopilotAccount = (
+const saveDefaultCopilotAccount = (
   accountId: string | null,
   signal: AbortSignal,
   traceContext?: Context,
@@ -265,7 +256,7 @@ export const saveDefaultCopilotAccount = (
   );
 
 /** Inspects models and quota for a Copilot account (`POST /api/copilot/accounts/:id/catalog`). */
-export const inspectCopilotAccountCatalog = (
+const inspectCopilotAccountCatalog = (
   accountId: string,
   signal: AbortSignal,
   traceContext?: Context,
@@ -282,7 +273,7 @@ export const inspectCopilotAccountCatalog = (
  * Reads `GET /api/copilot/run-defaults`, returning `'unsupported'` when `409` indicates
  * team runs are unavailable on this instance.
  */
-export async function fetchRunDefaults(
+async function fetchRunDefaults(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<RunDefaultsDto | 'unsupported'> {
@@ -297,7 +288,7 @@ export async function fetchRunDefaults(
 }
 
 /** Saves `PUT /api/copilot/run-defaults`. */
-export const saveRunDefaultsRequest = (
+const saveRunDefaultsRequest = (
   payload: {
     workMode: string | null;
     plannerModel: string | null;

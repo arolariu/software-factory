@@ -6,7 +6,7 @@ description: Captures matched before and after UI screenshots for frontend piece
 
 ## When to use
 
-- The assigned piece sets `visualEvidenceRequired: true` or modifies user-facing UI, layout, styling, or accessibility.
+- The prompt asks for before and after screenshots, because the piece sets `visualEvidenceRequired: true` or your change touches UI. If it has no screenshot rule, visual evidence is off: capture nothing.
 - A reviewer requested updated before and after screenshots for a frontend piece.
 
 ## Steps
@@ -26,7 +26,7 @@ description: Captures matched before and after UI screenshots for frontend piece
 
 ## Tools
 
-- `get_run_context`: returns the piece scope and whether visual evidence is required.
+- `get_run_context`: returns the run and, while you implement, the piece scope. The prompt says whether screenshots are required.
 - `report_progress`: records screenshot capture and staging milestones.
 - `ask_requester`: escalates when the UI environment cannot be rendered or captured.
 - `report_finding`: reports unrelated visual or accessibility defects outside the piece.

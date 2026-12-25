@@ -8,7 +8,7 @@ import { getRecordedErrorInfo, recordSafeFailure, recordSafeSpanException } from
 import { logEvent } from './logger.js';
 import { sanitizeAttributes } from './sanitize.js';
 
-export { DOMAIN_OPERATIONS, DOMAIN_TELEMETRY_SCOPE };
+export { DOMAIN_TELEMETRY_SCOPE };
 
 /** Bounded domain operation name recorded on spans and `factory.domain.*` metrics. */
 type DomainOperation = (typeof DOMAIN_OPERATIONS)[number];
@@ -57,7 +57,7 @@ export function withGitHubJobExecuteSpan<T>(
 }
 
 /** Sanitizes `attributes` for domain spans (`forMetric: false`) or domain metrics (`forMetric: true`). */
-export function domainAttributes(
+function domainAttributes(
   attributes: Attributes,
   options?: { forMetric?: boolean },
 ): Attributes {

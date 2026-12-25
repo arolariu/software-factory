@@ -15,7 +15,6 @@ import {
   IssueDetailQuery,
   IssueDetailResponse,
   IssueQuery,
-  IssueSchemas,
   IssuesSnapshotResponse,
   IssueUpdatedResponse,
   UpdateIssueRequest,
@@ -200,6 +199,5 @@ describe('issues slice TypeBox schemas', () => {
     expect(Value.Check(DraftedIssueFieldResponse, { field: 'labels', value: ['ui'] })).toBe(true);
     expect(Value.Check(DraftedIssueFieldResponse, { field: 'assignees', value: ['u1'] })).toBe(true);
     expect(Value.Check(DraftedIssueFieldResponse, { field: 'title', value: '' })).toBe(false);
-    expect(IssueSchemas.issues).toBe(IssuesSnapshotResponse);
   });
 });

@@ -15,7 +15,7 @@ import {
   createRepositoryService, defaultRepositoryAutoSyncPolicy, parseRepositoryAutoSyncPolicy,
   type RepositoryAutoSyncPolicy,
 } from './sync.js';
-import type { RepositoryAccess, RepositoryProvider } from './provider.js';
+import type { RepositoryAccess, RepositoryProvider } from './types.js';
 
 const requester = { id: 'user' };
 const row = (key: string) => ({
@@ -971,7 +971,7 @@ it('persists explicit artifact-branch provisioning intent across restart recover
 });
 
 it('annotates synced issues with createdInFactory from work_item_metadata', async () => {
-  const { createMetadataStore } = await import('../artifacts/module.js');
+  const { createMetadataStore } = await import('../artifacts/metadata-store.js');
   const metadata = createMetadataStore(db, () => clock);
   metadata.upsertWorkItem({
     connectionId: 'conn',

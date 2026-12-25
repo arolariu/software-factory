@@ -7,7 +7,7 @@ export const SHA256_ALGORITHM = 'sha256';
  * Non-routable, private, loopback, link-local, CGNAT, documentation, benchmarking, multicast,
  * and reserved IPv4 CIDR ranges `[network, prefixLength]` blocked by the SSRF network guard.
  */
-export const BLOCKED_IPV4_SUBNETS: readonly (readonly [string, number])[] = [
+const BLOCKED_IPV4_SUBNETS: readonly (readonly [string, number])[] = [
   ['0.0.0.0', 8],
   ['10.0.0.0', 8],
   ['100.64.0.0', 10],
@@ -28,7 +28,7 @@ export const BLOCKED_IPV4_SUBNETS: readonly (readonly [string, number])[] = [
  * Non-routable, loopback, IPv4-compatible/translated, NAT64, discard, Teredo, documentation,
  * 6to4, unique-local, link-local, site-local, and multicast IPv6 CIDR ranges blocked by the SSRF guard.
  */
-export const BLOCKED_IPV6_SUBNETS: readonly (readonly [string, number])[] = [
+const BLOCKED_IPV6_SUBNETS: readonly (readonly [string, number])[] = [
   ['::', 128],
   ['::1', 128],
   ['::', 96],

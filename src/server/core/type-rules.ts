@@ -556,7 +556,7 @@ function isTreatedAsUnknown(checker: ts.TypeChecker, parsed: ts.Expression): boo
 }
 
 /** Names the nearest named function around `node`, or `module` for top-level code. */
-function enclosingFunction(node: ts.Node): string {
+export function enclosingFunction(node: ts.Node): string {
   for (let current = node; !ts.isSourceFile(current); current = current.parent) {
     if (ts.isConstructorDeclaration(current)) return 'constructor';
     if (!ts.isFunctionLike(current)) continue;

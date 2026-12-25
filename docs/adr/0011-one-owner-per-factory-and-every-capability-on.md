@@ -62,8 +62,17 @@ A Software Factory instance belongs to one person, its owner: the GitHub account
 - 2026-12-21: [ADR 0037](0037-two-execution-runtimes.md) retires the
   examples about pairing compute in rules 1, 6 and 7. The one-owner,
   availability and explicit consent requirements are unchanged.
+- 2026-12-24, matching the code:
+  - Rules 4 and 8 have exceptions. **Team runs** can be `off` or `factory_managed` only. **Disable
+    repository authorization** stops the owner from connecting or reconnecting GitHub repositories;
+    connected ones keep working. `FACTORY_REPOSITORY_AUTO_SYNC=0` turns off the server's own
+    recovery, but the Issues page still retries a failed read. Visual evidence checks are off by default.
+  - `POST /api/auth/:provider/start` always answers `CAPABILITY_UNAVAILABLE`, so
+    `GET /auth/:provider/callback` never has a sign-in to finish.
+  - The removals listed under Consequences are done, apart from the **Team runs** setting and the two
+    sign-in routes above. The items about paired hosts no longer apply. ADR 0009 is retired, and ADRs 0022 and 0023 are proposals.
 
 ## References
 
-- [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
+- [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) · [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0037](0037-two-execution-runtimes.md)
 - [Glossary](../../GLOSSARY.md): owner, operator, precondition

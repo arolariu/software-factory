@@ -46,7 +46,7 @@ const PLAN_HEADING_LABELS = {
   pieces: '## Pieces',
 };
 
-// Matches adrRequiredHeadingGroups in src/server/instructions/plan-v2.ts 1:1.
+// Matches adrRequiredHeadingGroups in src/server/slices/runs/instructions/plan-v2.ts 1:1.
 const ADR_REQUIRED_HEADING_GROUPS = [
   ['context'],
   ['decision'],
@@ -82,7 +82,7 @@ const PIECE_KEYS = new Set([
   'visualEvidenceRequired',
 ]);
 
-// CommonMark scanner matching src/server/instructions/primitives.ts.
+// CommonMark scanner matching src/server/slices/runs/instructions/primitives.ts.
 const markdownFenceOpen = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const markdownFenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const markdownHeadingPrefix = /^ {0,3}(#{1,6})[ \t]+/;

@@ -1,9 +1,9 @@
 import type { Context } from '@opentelemetry/api';
 import type { SkillFile, SkillPage } from '../../../shared/slices/skills/schemas.js';
 import { PortalReadError, readStore, sendStore } from '../../shell/http/client.js';
+import { bytesToBase64 } from '../../shell/ui/base64.js';
 import { isDirectory } from '../../shell/ui/file-drop.js';
 import {
-  BASE64_ENCODE_CHUNK_BYTES,
   MAX_GENERATED_SKILL_MD_CHARS,
   SKILL_BUDGET_LIMITS,
   SKILL_PICKER_CLUTTER_NAMES,
@@ -132,19 +132,11 @@ function textOf(bytes: Uint8Array): string | undefined {
   }
 }
 
-function base64Of(bytes: Uint8Array): string {
-  let binary = '';
-  for (let start = 0; start < bytes.length; start += BASE64_ENCODE_CHUNK_BYTES) {
-    binary += String.fromCharCode(...bytes.subarray(start, start + BASE64_ENCODE_CHUNK_BYTES));
-  }
-  return btoa(binary);
-}
-
 /** Converts selected byte buffers into UTF-8 `text` or `base64` wire `SkillFile` entries. */
 export function toSkillFiles(selection: readonly SelectedFile[]): SkillFile[] {
   return selection.map(({ path, bytes }) => {
     const text = textOf(bytes);
-    return text === undefined ? { path, base64: base64Of(bytes) } : { path, text };
+    return text === undefined ? { path, base64: bytesToBase64(bytes) } : { path, text };
   });
 }
 

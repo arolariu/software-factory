@@ -313,17 +313,17 @@
   .body { display: grid; gap: var(--space-3); padding: var(--space-4) var(--space-5); overflow-y: auto; max-block-size: calc(100vh - 180px); }
   .banner { padding: var(--space-2) var(--space-3); border-radius: var(--radius); border: 1px solid var(--line); font-size: var(--text-label); }
   .banner.warn { background: var(--slate-fill); border-color: var(--slate-mark); }
-  .banner.danger { background: color-mix(in srgb, var(--danger, #b91c1c) 12%, var(--surface)); border-color: color-mix(in srgb, var(--danger, #b91c1c) 45%, var(--line)); }
-  .banner.info { background: var(--surface-subtle, var(--surface)); }
+  .banner.danger { background: color-mix(in srgb, var(--danger) 12%, var(--surface)); border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+  .banner.info { background: var(--quiet); }
   .summary-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2) var(--space-4); margin: 0; }
   .summary-grid .models-row { grid-column: 1 / -1; }
   dt { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
-  dd { margin: 2px 0 0; font-size: var(--text-meta); }
+  dd { margin: 2px 0 0; font-size: var(--text-body); }
   .guidance-box { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
   .guidance-entry { display: grid; gap: 4px; }
   .entry-label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
-  pre { margin: 0; padding: var(--space-2); border-radius: var(--radius); background: var(--surface-subtle, rgba(0, 0, 0, 0.04)); white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: var(--text-meta); }
-  .checkbox-row { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-meta); color: var(--ink); font-weight: 500; cursor: pointer; }
+  pre { margin: 0; padding: var(--space-2); border-radius: var(--radius); background: var(--quiet); white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: var(--text-body); }
+  .checkbox-row { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-body); color: var(--ink); font-weight: 500; cursor: pointer; }
   .field { display: grid; gap: var(--space-1); }
   .field label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
 </style>

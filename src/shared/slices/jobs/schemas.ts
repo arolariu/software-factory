@@ -16,11 +16,6 @@ import {
   artifactBranchStates,
 } from '../artifacts/manifest.js';
 import {
-  ArtifactBranchDriftFileDto,
-  ArtifactBranchDriftQuery,
-  ArtifactBranchDriftResponse,
-} from '../artifacts/schemas.js';
-import {
   JOB_INSTRUCTIONS_MAX_BYTES,
   JOB_MAX_DRAFTS_PER_RUN,
   JobContractSchema,
@@ -248,27 +243,3 @@ export const ResolveJobDraftRequest = strictObject({
   requestId: id,
 });
 export type ResolveJobDraftRequest = Static<typeof ResolveJobDraftRequest>;
-
-/** Grouped TypeBox schema registry for the `jobs` vertical slice. */
-export const JobSchemas = {
-  job: JobDto,
-  jobExecution: JobExecutionDto,
-  jobRepositoryStatus: JobRepositoryStatusDto,
-  jobsList: JobsListResponse,
-  jobsSyncRequest: JobsSyncRequest,
-  jobsSyncResponse: JobsSyncResponse,
-  createJob: CreateJobRequest,
-  updateJobContract: UpdateJobContractRequest,
-  saveJobVersion: SaveJobVersionRequest,
-  setJobStatus: SetJobStatusRequest,
-  deleteJob: DeleteJobRequest,
-  deleteJobResponse: DeleteJobResponse,
-  triggerJobRun: TriggerJobRunRequest,
-  resolveJobDraft: ResolveJobDraftRequest,
-} as const;
-
-export {
-  ArtifactBranchDriftFileDto,
-  ArtifactBranchDriftQuery,
-  ArtifactBranchDriftResponse,
-};

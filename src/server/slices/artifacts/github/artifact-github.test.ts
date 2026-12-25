@@ -32,13 +32,11 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createJobsModule } from '../../jobs/module.js';
 import { createArtifactBranchStore } from '../branch-store.js';
-import { ARTIFACT_CANDIDATE_REF, createArtifactEffectStore } from '../effect-store.js';
+import { ARTIFACT_CANDIDATE_REF } from '../constants.js';
+import { isOwnerVerifiedCommit } from './provenance.js';
+import { createArtifactEffectStore } from '../effect-store.js';
 import { compilePublishedSchema } from './manifest-ops.js';
-import {
-  ArtifactStaleHeadError,
-  createArtifactGitHubService,
-  isOwnerVerifiedCommit,
-} from './service.js';
+import { ArtifactStaleHeadError, createArtifactGitHubService } from './service.js';
 
 vi.mock('node:timers/promises', async (importOriginal) => ({
   ...await importOriginal<typeof import('node:timers/promises')>(),

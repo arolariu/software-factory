@@ -20,7 +20,8 @@ import {
 } from './context.js';
 import { toPullRequestHostPort } from './host-port.js';
 import * as localInstructions from './instructions/builders.js';
-import type { LocalSessionSupervisor, LocalTurnLaunch } from './sessions/supervisor.js';
+import type { LocalTurnLaunch } from './sessions/types.js';
+import type { LocalSessionSupervisor } from './sessions/supervisor.js';
 import { factoryPlanning } from './planning.js';
 import { runBranchName, type GitWorkspacePort, type WorkspaceValidation } from './workspace/workspace.js';
 

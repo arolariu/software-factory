@@ -32,17 +32,17 @@ export function asString(value: unknown): string | undefined {
 }
 
 /** Returns `value` when it is a finite number, otherwise `undefined`. */
-export function asNumber(value: unknown): number | undefined {
+function asNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 }
 
 /** Returns `value` when it is a boolean, otherwise `undefined`. */
-export function asBoolean(value: unknown): boolean | undefined {
+function asBoolean(value: unknown): boolean | undefined {
   return typeof value === 'boolean' ? value : undefined;
 }
 
 /** Extracts string items from an array, returning `undefined` when empty or non-array. */
-export function asStringArray(value: unknown): string[] | undefined {
+function asStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const filtered = value.filter((item): item is string => typeof item === 'string');
   return filtered.length > 0 ? filtered : undefined;
@@ -61,7 +61,7 @@ export function parseTimestamp(raw: string | undefined, fallbackMs: number): num
 }
 
 /** Redacts secrets and truncates `text` to `maxChars`. */
-export function redactBounded(
+function redactBounded(
   text: string,
   maxChars: number,
   secrets: readonly string[] | undefined,
@@ -133,7 +133,7 @@ function extractErrorMessage(value: unknown): string | undefined {
 }
 
 /** Formats a default human-readable event title with an optional middle-dot suffix. */
-export function formatDefaultTitle(sdkType: string, suffix?: string): string {
+function formatDefaultTitle(sdkType: string, suffix?: string): string {
   const cleanSuffix = suffix?.trim();
   return cleanSuffix ? `${sdkType} · ${cleanSuffix}` : sdkType;
 }

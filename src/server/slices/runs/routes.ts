@@ -73,8 +73,6 @@ import {
   RUNS_OVERVIEW_ROUTE_PATH,
 } from './constants.js';
 
-export type { RunActivityStreamHandle };
-
 /** Domain port backing the `runs` vertical slice HTTP endpoints (`/api/runs*`, `/api/connections/:id/{runs,run-options}`, `/api/copilot/run-defaults`). */
 export interface RunRoutesPort {
   options(requester: Requester, connectionId: string, query: RunOptionsQueryDto): MaybePromise<RunOptionsDto>;

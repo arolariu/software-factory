@@ -58,7 +58,7 @@ export const LinkedAuthorizationInputSchema = strictObject({
   connectionId: Type.Optional(id),
 });
 
-export const LinkedFlowSchema = Type.Union([
+const LinkedFlowSchema = Type.Union([
   strictObject({
     state: Type.Literal('pending'), flowId: id, verificationUrl: urlSchema,
     userCode: Type.String({ pattern: '^[A-Z0-9-]{4,32}$' }),
