@@ -329,6 +329,10 @@ describe('verifyLocalRecovery', () => {
     const { archive, host } = planFixture();
     expect((await verifyLocalRecovery(host, archive)).local).toMatchObject({ planRevision: 1, runSha: 'c'.repeat(40) });
 
+    rewriteHistory(archive, (records) => [...records, { schemaVersion: 1, kind: 'decision', runId: archive.snapshot.runId,
+      revision: 1, headSha: records[0]!.headSha, decision: 'request_changes', feedback: null, decidedAt: 1 }]);
+    await expectRefused(host, archive, 'NO_PLAN_AWAITS_DECISION');
+
     const empty = prePlanFixture();
     empty.archive.snapshot.status.state = 'awaiting_approval';
     await expectRefused(empty.host, empty.archive, 'NO_PLAN_AWAITS_DECISION');
