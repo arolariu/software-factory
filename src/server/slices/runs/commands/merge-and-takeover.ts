@@ -437,13 +437,11 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
     }
   }
 
-  /** Checks that the account can run the work, and that no run this device owns works on the same issue. Returns its generation. */
-  async function connectionFor(port: RunTakeoverPort, requester: Requester, run: RunRecord, choice: TakeoverChoice) {
-    const { connectionGeneration } = await port.validateAccount(requester, run, choice.copilotAccountId, choice.intent);
+  /** Refuses to resume a run while a run that this device owns works on the same issue. */
+  function refuseIfIssueActive(run: RunRecord, choice: TakeoverChoice): void {
     if (choice.intent === 'resume' && store.collidingActiveRun(run.repoId, run.workItemKey, run.id)?.syncMode === 'owned') {
       throw new ApiFailure('RUN_ALREADY_ACTIVE');
     }
-    return connectionGeneration;
   }
 
   /**
@@ -655,7 +653,9 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
       if (!port || !deps.instance) throw new ApiFailure('TAKEOVER_UNAVAILABLE');
       const problem = requestProblem(initial, local !== undefined, input, choice);
       if (problem) throw new ApiFailure(problem);
-      const connectionGeneration = await connectionFor(port, requester, initial, choice);
+      // The active-run check, the intent and the start of the read run in the turn in which the account check answers.
+      const { connectionGeneration } = await port.validateAccount(requester, initial, choice.copilotAccountId, choice.intent);
+      refuseIfIssueActive(initial, choice);
       const earlier = store.getTakeoverIntent(runId);
       const remote = await readTakeoverSnapshot(port, requester, initial);
       if (replayed()) return;

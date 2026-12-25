@@ -450,6 +450,23 @@ it('finishes an earlier takeover for a request that asks for the same, and refus
   }
 });
 
+it('reads an earlier takeover in the same turn as the account check answers', async () => {
+  const { db, store, calls, commits, state, commands } = interrupted();
+  let release!: () => void;
+  state.held.validate = new Promise<void>((resolve) => { release = resolve; });
+  const taking = commands.takeover(alice, 'run-1', resume({ requestId: 'req-2' }));
+  expect(calls).toEqual(['validate']);
+  release();
+  // The account check answers in the second turn after the release. Another request settles the earlier takeover then.
+  await Promise.resolve();
+  await Promise.resolve();
+  store.deleteTakeoverIntent('run-1');
+  await taking;
+  expect(receipts(db)).toEqual(['req-1', 'req-2']);
+  expect(commits).toEqual([]);
+  expect(store.run('run-1')).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
+});
+
 it('keeps the intent when the commit fails for a reason other than a moved run', async () => {
   const { store, calls, state, commands } = world();
   state.onCommit = () => { throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED'); };
