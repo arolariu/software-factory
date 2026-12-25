@@ -22,7 +22,6 @@ interface Receipt extends PullEvidence {
 
 export function pullReceipts(db: SQLite.Database) {
   const active = new Set<string>();
-  const inFlight = new Set<string>();
   const find = db.prepare<[string, string], Receipt>(`SELECT fingerprint,state,marker,pull_key,scope,action,subject,head,base,edit_hash FROM pull_request_writes
     WHERE owner_id=? AND request_id=?`);
   const reserve = db.prepare(`INSERT INTO pull_request_writes(owner_id,request_id,connection_id,fingerprint,marker,
@@ -36,7 +35,6 @@ export function pullReceipts(db: SQLite.Database) {
     const scope = sha256Hex(JSON.stringify([id, repositoryId, target, input.generation]));
     const prior = find.get(owner, request);
     if (prior && prior.scope !== scope) throw new ApiFailure('REQUEST_ID_REUSED');
-    if (inFlight.has(request)) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
     if (!('action' in input) && (!prior || prior.state === 'failed')) throw new ApiFailure('PULL_NOT_SENT');
     const subject = 'action' in input ? (input.action === 'create' ? `source:${input.source}` : input.key) : prior!.subject;
     const lock = JSON.stringify([repositoryId, subject]);
@@ -50,9 +48,8 @@ export function pullReceipts(db: SQLite.Database) {
       acquire() {
         if (active.has(lock)) throw new ApiFailure('ACTION_UNAVAILABLE');
         active.add(lock);
-        inFlight.add(request);
       },
-      release() { active.delete(lock); inFlight.delete(request); },
+      release() { active.delete(lock); },
       dispatch(editHash: string | null) {
         if (!('action' in input)) throw new ApiFailure('ACTION_UNAVAILABLE');
         const result = reserve.run(owner, request, id, fingerprint, marker, scope, input.action, subject,

@@ -1,4 +1,5 @@
 import Type, { type Static } from 'typebox';
+import Value from 'typebox/value';
 import type { PullCommandDto, PullRecheckDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createGitHubRest, payload } from '../../core/provider/github-rest.js';
@@ -20,6 +21,10 @@ export interface HostedAccess {
 }
 
 const text = Type.String({ minLength: 1 });
+const graphqlRefusal = Type.Object({
+  data: Type.Null(),
+  errors: Type.Array(Type.Object({ type: Type.Enum(['RATE_LIMITED', 'NOT_FOUND', 'FORBIDDEN']) }), { minItems: 1 }),
+});
 const identity = Type.Object({ id: Type.Integer({ minimum: 1 }) });
 const ref = Type.Object({ ref: text, sha: Type.String({ pattern: '^[a-f0-9]{40}$' }), repo: identity });
 const pull = Type.Object({
@@ -78,16 +83,24 @@ export async function githubPulls(access: HostedAccess, receipts: ReturnType<typ
   const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
   let beforeWrite: (() => Promise<void>) | undefined;
   let refused = false;
-  const rest = createGitHubRest({ token: access.token, fetcher: async (url, init) => {
-    access.verify();
-    if (init?.method !== 'GET') {
+  const rest = createGitHubRest({
+    token: access.token,
+    async beforeWrite() {
       if (!beforeWrite) throw new ApiFailure('ACTION_UNAVAILABLE');
       await beforeWrite();
-    }
-    const response = await access.fetcher(url, init);
-    if (init?.method !== 'GET') refused = [401, 403, 404, 405, 409, 410, 422, 429].includes(response.status);
-    return response;
-  } });
+    },
+    async fetcher(url, init) {
+      access.verify();
+      const response = await access.fetcher(url, init);
+      if (init?.method !== 'GET') {
+        refused = [401, 403, 404, 405, 409, 410, 422, 429].includes(response.status);
+        if (response.ok && typeof url === 'string' && url.endsWith('/graphql')) {
+          refused = Value.Check(graphqlRefusal, await response.clone().json());
+        }
+      }
+      return response;
+    },
+  });
   const github = createGitHubPort({ rest, owner, name, repoId: repositoryId });
   const repo = await github.repository();
   if (repo.id !== repositoryId) throw new ApiFailure('ACCESS_UNVERIFIED');
