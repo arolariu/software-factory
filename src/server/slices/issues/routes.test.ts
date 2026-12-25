@@ -663,6 +663,8 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
       const recovered = await module.createIssue(requester, 'c1', { ...attempt, requestId: 'after-reload' });
       expect(recovered).toMatchObject({ issue: { key: '78' }, recovered: true });
+      expect(await module.createIssue(requester, 'c1', { ...attempt, requestId: 'after-reload' }))
+        .toMatchObject({ issue: { key: '78' }, recovered: true });
       expect((await module.createIssue(requester, 'c1', attempt)).description.content).toBe('Authoritative');
       connection.generation++;
       await expect(module.createIssue(requester, 'c1', attempt)).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });

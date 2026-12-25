@@ -41,9 +41,12 @@ export function createIssueUpdates(
   db: SQLite.Database,
   now: () => number = Date.now,
 ): IssueUpdatesPort {
-  const find = db.prepare<[string, string], UpdateRow>(
-    'SELECT * FROM repository_issue_updates WHERE requester_id=? AND request_id=?',
-  );
+  const lookup = db.prepare<{ owner: string; request: string }, UpdateRow>(`SELECT * FROM repository_issue_updates
+    WHERE requester_id=@owner AND request_id=@request
+    UNION ALL SELECT * FROM repository_issue_updates WHERE requester_id=@owner AND id=(
+      SELECT receipt_id FROM issue_creation_aliases WHERE requester_id=@owner AND request_id=@request)`);
+  const find = (owner: string, request: string) => lookup.get({ owner, request });
+  const alias = db.prepare('INSERT INTO issue_creation_aliases(requester_id, request_id, receipt_id) VALUES (?,?,?)');
   const insert = db.prepare(`INSERT INTO repository_issue_updates
     (id,requester_id,connection_id,work_item_key,request_id,request_hash,connection_generation,state,
       created_at,updated_at)
@@ -90,13 +93,20 @@ export function createIssueUpdates(
           fingerprint: string;
         },
       ): StartedIssueUpdate => {
-        const existing = find.get(requester.id, input.requestId);
+        const existing = find(requester.id, input.requestId);
         if (existing) {
           checked(existing, input.fingerprint);
           if (existing.state === 'failed' && existing.work_item_key.startsWith('create:') && retry.run(now(), existing.id).changes) {
             return { state: 'perform', id: existing.id };
           }
           return result(existing);
+        }
+        if (input.workItemKey.startsWith('create:')) {
+          const original = pending.get(requester.id, input.connectionId, input.workItemKey, input.fingerprint);
+          if (original) {
+            alias.run(requester.id, input.requestId, original.id);
+            return result(original);
+          }
         }
         const at = now();
         const id = randomUUID();
@@ -111,7 +121,7 @@ export function createIssueUpdates(
           at,
           at,
         );
-        const started = find.get(requester.id, input.requestId) as UpdateRow;
+        const started = find(requester.id, input.requestId)!;
         checked(started, input.fingerprint);
         return started.id === id ? { state: 'perform', id } : result(started);
       },
@@ -121,7 +131,7 @@ export function createIssueUpdates(
       requestId: string,
       fingerprint: string,
     ) {
-      const row = find.get(requester.id, requestId);
+      const row = find(requester.id, requestId);
       if (!row) return undefined;
       checked(row, fingerprint);
       const current = result(row);

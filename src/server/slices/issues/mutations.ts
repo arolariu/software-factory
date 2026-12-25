@@ -485,15 +485,12 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
     return { generation, repositoryId, subject, ownerId: requester.id, connectionId, provider: connection.provider };
   }
 
-  function reservation(requester: Requester, connectionId: string, submitted: string, fields: CreateIssueDto) {
+  function reservation(requester: Requester, connectionId: string, requestId: string, fields: CreateIssueDto) {
     const { updates } = deps;
     if (!updates) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     const binding = composerBinding(requester, connectionId);
     const fingerprint = issueUpdateFingerprint({ binding, fields });
     const workItemKey = `create:${fields.attachmentBatchId ?? ''}`;
-    const prior = updates.existing(requester, submitted, fingerprint);
-    const pending = updates.pendingCreation(requester, connectionId, workItemKey, fingerprint);
-    const requestId = prior?.state === 'confirmed' ? submitted : pending ?? submitted;
     const receipt = updates.begin(requester, {
       connectionId, connectionGeneration: binding.generation, workItemKey, requestId, fingerprint,
     });
