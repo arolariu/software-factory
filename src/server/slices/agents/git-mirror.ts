@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { AGENT_GIT_BRANCH } from '../../../shared/slices/agents/constants.js';
@@ -25,6 +25,9 @@ export interface AgentGitMirror {
   deleteFile(relativePath: string, message: string): string | null;
 }
 
+/** Thrown if Git can't run at all. The factory keeps its agents in a repository, so it can't start without. */
+export class GitUnavailableError extends Error {}
+
 function gitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     GIT_TERMINAL_PROMPT: '0',
@@ -43,13 +46,19 @@ function gitEnv(): NodeJS.ProcessEnv {
 }
 
 function runGit(cwd: string, args: readonly string[]): string {
-  return execFileSync('git', ['-c', `core.hooksPath=${AGENT_GIT_NULL_HOOKS_PATH}`, ...args], {
-    cwd,
-    env: gitEnv(),
-    encoding: 'utf8',
-    timeout: AGENT_GIT_EXEC_TIMEOUT_MS,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  }).trim();
+  const options = { env: gitEnv(), timeout: AGENT_GIT_EXEC_TIMEOUT_MS };
+  try {
+    return execFileSync('git', ['-c', `core.hooksPath=${AGENT_GIT_NULL_HOOKS_PATH}`, ...args], {
+      ...options,
+      cwd,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    }).trim();
+  } catch (error) {
+    // Without its developer tools, macOS has a `git` that only offers to install them.
+    if (spawnSync('git', ['--version'], { ...options, stdio: 'ignore' }).status === 0) throw error;
+    throw new GitUnavailableError('Git is not available on the factory host.', { cause: error });
+  }
 }
 
 function assertSafePath(relativePath: string): void {

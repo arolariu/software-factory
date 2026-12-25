@@ -103,8 +103,9 @@ export function openManagementRuntime(
       throw new ManagementVaultError(NATIVE_VAULT_KEY_ERROR_MESSAGE);
     }
   })();
+  let opened: ReturnType<typeof openApplicationVault> | undefined;
   try {
-    const vault = (() => {
+    const vault = opened = (() => {
       try {
         return openApplicationVault(db, vaultPath, key);
       } catch (error) {
@@ -257,6 +258,9 @@ export function openManagementRuntime(
         }
       },
     };
+  } catch (error) {
+    opened?.close();
+    throw error;
   } finally {
     key.fill(0);
   }

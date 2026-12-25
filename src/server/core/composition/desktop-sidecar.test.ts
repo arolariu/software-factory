@@ -293,6 +293,17 @@ it.each([20, 65])('rejects a %s-byte startup frame without touching Factory data
   expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
 });
 
+it('tells the app if Git is missing', async () => {
+  vi.stubEnv('PATH', dataDir);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const failed = expect(runDesktopSidecar(control, readiness, { dataDir, artifactDir })).rejects.toThrow('Git');
+  control.write(Buffer.alloc(64, 5));
+  await failed;
+  expect(String(readiness.read())).toBe('error git\n');
+});
+
 it('refuses native key publication for a restored application database alone, also when cleanup is retried', async () => {
   const path = join(dataDir, 'factory.sqlite');
   const db = openMigratedFileTestDb(path);

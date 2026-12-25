@@ -21,6 +21,7 @@ export {
 } from './generation.js';
 export {
   createAgentGitMirror,
+  GitUnavailableError,
   type AgentGitMirror,
 } from './git-mirror.js';
 export {

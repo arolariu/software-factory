@@ -551,6 +551,10 @@ fn startup_errors_select_actionable_sanitized_messages() {
             "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.",
         ),
         (
+            io::Error::other("Desktop readiness failed: Git is not available."),
+            "Software Factory needs Git and can't find it on this computer. Install Git 2.38 or later from git-scm.com. Then quit the app and start it again.",
+        ),
+        (
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 "Desktop readiness failed: Invalid desktop readiness frame.",

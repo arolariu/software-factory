@@ -32,6 +32,7 @@ fn read_startup_line(output: impl BufRead) -> io::Result<Vec<u8>> {
         b"error too-old\n" => Some("Database too old to upgrade."),
         b"error upgrade\n" => Some("Database upgrade blocked."),
         b"error cleanup\n" => Some("Credential cleanup failed."),
+        b"error git\n" => Some("Git is not available."),
         b"error startup\n" => Some(
             "The Factory sidecar could not start. Check the data directory and runtime configuration.",
         ),

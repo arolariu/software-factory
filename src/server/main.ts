@@ -49,6 +49,7 @@ import {
   OwnerAppError,
   rebindManagedOwner,
 } from './slices/settings/module.js';
+import { GitUnavailableError } from './slices/agents/module.js';
 import { parseRepositoryAutoSyncPolicy } from './slices/repositories/module.js';
 import { registerLocalRepository } from './slices/repo-connectors/module.js';
 import { onlyForHost } from './core/http/host.js';
@@ -117,6 +118,7 @@ export function classifyStartupFailureCode(error: unknown): string | undefined {
   if (error instanceof OwnerAppError) return 'OWNER_APP_INVALID';
   if (error instanceof CredentialRestoreError || error instanceof ManagementVaultError) return 'VAULT_ERROR';
   if (error instanceof DataDirectoryUnavailableError) return 'DATA_DIRECTORY_UNAVAILABLE';
+  if (error instanceof GitUnavailableError) return 'GIT_UNAVAILABLE';
   if (error instanceof Error && Object.hasOwn(startupFailureCodes, error.message)) {
     return startupFailureCodes[error.message];
   }

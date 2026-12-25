@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { TelemetryRecordSchema } from '../shared/core/telemetry-schemas.js';
 import { classifyStartupFailureCode, DataDirectoryUnavailableError, runCli, startServer, StartupAssetsError } from './main.js';
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
+import { GitUnavailableError } from './slices/agents/module.js';
 import { ManagementVaultError, OwnerAppError } from './slices/settings/types.js';
 import { openDatabase } from './core/persistence/open.js';
 import { prepareUpgradeFailure } from './core/persistence/test-db.test-helper.js';
@@ -132,6 +133,7 @@ it('assigns distinct bounded startup failure codes and writes stderr even when O
   expect(classifyStartupFailureCode(new OwnerAppError('bad app'))).toBe('OWNER_APP_INVALID');
   expect(classifyStartupFailureCode(new ManagementVaultError('vault failed'))).toBe('VAULT_ERROR');
   expect(classifyStartupFailureCode(new DataDirectoryUnavailableError('missing dir'))).toBe('DATA_DIRECTORY_UNAVAILABLE');
+  expect(classifyStartupFailureCode(new GitUnavailableError('no git'))).toBe('GIT_UNAVAILABLE');
   expect(classifyStartupFailureCode(new Error('Factory data path must be a directory.'))).toBe('INVALID_DATA_DIRECTORY');
   expect(classifyStartupFailureCode(new Error('The container requires a private, writable mount at /data on ext4, XFS, Btrfs, or ZFS.')))
     .toBe('INVALID_CONTAINER_DATA_MOUNT');

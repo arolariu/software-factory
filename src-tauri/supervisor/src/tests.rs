@@ -49,6 +49,7 @@ fn reads_only_exact_allowlisted_readiness() {
         (b"error too-old\n".as_slice(), "Database too old to upgrade"),
         (b"error upgrade\n".as_slice(), "Database upgrade blocked"),
         (b"error cleanup\n".as_slice(), "Credential cleanup failed"),
+        (b"error git\n".as_slice(), "Git is not available"),
         (
             b"error startup\n".as_slice(),
             "Factory sidecar could not start",

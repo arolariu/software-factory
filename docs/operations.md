@@ -79,6 +79,8 @@ The Tauri shell supervises the Node server and a native proxy. First launch
 uses the desktop setup channel instead of a terminal code. Use the application
 window, not a browser pointed at the sidecar port.
 
+The app needs [Git](https://git-scm.com) 2.38 or later on your computer.
+
 Only one copy of the app runs. Starting it again brings its window forward. The
 app remembers the window's size and place.
 
@@ -99,7 +101,7 @@ working. If you don't open the app for 400 days, you have to sign in again.
 
 The window opens at once and shows that the app is starting. If the app can't start,
 for example because the keychain is locked, the window says why. Fix that and choose
-**Try again**. You don't need to restart the app.
+**Try again**. You don't need to restart the app, unless the window asks for it.
 
 The tray icon lists what needs you. Choose an item to open it. On Windows and Linux a dot
 on the icon means that something waits, amber for a decision and gray for anything else, and

@@ -11,6 +11,7 @@ pub enum StartupIssue {
     UpgradeTooOld,
     UpgradeBlocked,
     CredentialCleanup,
+    Git,
     Runtime,
     RuntimeExited,
     /// The window couldn't be sent to the portal.
@@ -50,6 +51,9 @@ impl StartupIssue {
             }
             if text.contains("Credential cleanup failed") {
                 return Self::CredentialCleanup;
+            }
+            if text.contains("Git is not available") {
+                return Self::Git;
             }
             if text.contains("Desktop vault key")
                 || text.contains("credential vault")
@@ -94,6 +98,10 @@ impl StartupIssue {
             }
             Self::CredentialCleanup => {
                 "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
+            }
+            // On Windows, only a new process sees the folders that an installer adds to PATH.
+            Self::Git => {
+                "Software Factory needs Git and can't find it on this computer. Install Git 2.38 or later from git-scm.com. Then quit the app and start it again."
             }
             Self::Runtime => {
                 "The Software Factory installation is incomplete. Repair or reinstall the application, then try again."

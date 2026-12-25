@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { AGENT_GIT_BRANCH } from '../../../shared/slices/agents/constants.js';
-import { createAgentGitMirror } from './git-mirror.js';
+import { createAgentGitMirror, GitUnavailableError } from './git-mirror.js';
 
 describe('agent-git', () => {
   it('commits agent definitions on the software-factory/agents branch and deletes cleanly', () => {
@@ -46,6 +46,23 @@ describe('agent-git', () => {
         { path: 'agents/ui-helper.agent.md', content: '---\nname: ui-helper\n---\n' },
       ], 'No-op batch')).toBe(batchSha);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('says so if Git is missing, and only then', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-agent-git-none-'));
+    const write = () => createAgentGitMirror(dir).writeFile('agents/helper.agent.md', 'x', 'Add helper');
+    try {
+      vi.stubEnv('PATH', dir);
+      expect(write).toThrow(GitUnavailableError);
+      vi.unstubAllEnvs();
+      // Git works, but this isn't its folder.
+      mkdirSync(join(dir, '.git'));
+      expect(write).toThrow();
+      expect(write).not.toThrow(GitUnavailableError);
+    } finally {
+      vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });
     }
   });

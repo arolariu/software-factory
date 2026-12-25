@@ -46,6 +46,7 @@ function startupCode(error: unknown) {
     case 'UPGRADE_TOO_OLD': return 'too-old';
     case 'UPGRADE_BLOCKED': return 'upgrade';
     case 'CREDENTIAL_CLEANUP_FAILED': return 'cleanup';
+    case 'GIT_UNAVAILABLE': return 'git';
     default: return 'startup';
   }
 }
@@ -61,7 +62,7 @@ export function terminateOwnedProcessGroup(
 ): void {
   if (platform === 'win32' || pid <= 1) return;
   try {
-    // Only signals processes in our own process group created by setpgid(0, 0).
+    // Only signals processes in our own process group, which the supervisor made with setsid().
     kill(-pid, 'SIGTERM');
   } catch {
     // Ignore ESRCH when not running as a process-group leader or no members remain.
