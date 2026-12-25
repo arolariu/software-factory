@@ -77,6 +77,15 @@ pub(crate) fn started_app(name: &str) -> (App<MockRuntime>, PathBuf) {
     (app, data)
 }
 
+/// Stops what a test has started. On macOS that can be no server at all: there Tauri looks for the app's
+/// files in a folder that the tests don't have.
+fn stop(app: &App<MockRuntime>) {
+    app.state::<Arc<DesktopAdapter>>().stop();
+    if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
+        server.stop();
+    }
+}
+
 pub(crate) fn wait_until(reached: impl Fn() -> bool) {
     let began = Instant::now();
     while !reached() {
@@ -667,8 +676,7 @@ fn the_very_first_start_has_no_problem_with_the_settings() {
     std::fs::remove_dir(&data).unwrap();
     crate::start(app.handle(), false).unwrap();
     assert_eq!(app.state::<Arc<SettingsStore>>().problem(), None);
-    app.state::<Arc<DesktopAdapter>>().stop();
-    app.state::<Arc<ServerKeeper>>().stop();
+    stop(&app);
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -706,10 +714,7 @@ fn settings_that_could_not_be_read_get_another_chance() {
         }
         assert!(!settings.get().keep_awake, "{chance}");
         assert_eq!(settings.problem(), None, "{chance}");
-        adapter.stop();
-        if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
-            server.stop();
-        }
+        stop(&app);
         std::fs::remove_dir_all(data).unwrap();
     }
 }
@@ -728,8 +733,7 @@ fn trying_again_keeps_a_window_that_knows_the_portal() {
     wait_until(|| start.page_finished() == says(StartupIssue::Runtime));
     let window = app.get_webview_window(MAIN).unwrap();
     assert_eq!(window.url().unwrap(), mark);
-    app.state::<Arc<DesktopAdapter>>().stop();
-    app.state::<Arc<ServerKeeper>>().stop();
+    stop(&app);
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -871,8 +875,7 @@ fn the_tray_goes_by_what_the_server_does_and_says() {
         assert_ne!(heading(), "Needs you");
         wait_until(|| heading() == "Stopped working");
     }
-    app.state::<Arc<DesktopAdapter>>().stop();
-    app.state::<Arc<ServerKeeper>>().stop();
+    stop(&app);
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -1013,8 +1016,7 @@ fn at_sign_in_the_app_opens_its_window_only_if_there_is_no_tray() {
     log::set_max_level(log::LevelFilter::Info);
     assert!(crate::start(app.handle(), true).unwrap().is_some());
     assert_eq!(app.webview_windows().len(), 1);
-    app.state::<Arc<DesktopAdapter>>().stop();
-    app.state::<Arc<ServerKeeper>>().stop();
+    stop(&app);
     std::fs::remove_dir_all(data).unwrap();
 }
 #[test]

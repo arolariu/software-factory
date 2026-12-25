@@ -314,8 +314,7 @@ async fn a_page_that_loses_its_server_comes_back_as_it_does_without_one() {
     let proxy = start_proxy(FakeNative::none()).await;
     let without_a_server = load(&proxy, "/runs/3f?tab=plan").await;
     let (crashing, mut seen) = fake_server(|_| CRASHES).await;
-    let silent = silent_port();
-    for port in [crashing, silent.local_addr().unwrap().port()] {
+    for port in [crashing, silent_port()] {
         proxy.attach(port, Zeroizing::new("ab".repeat(32)));
         let page = load(&proxy, "/runs/3f?tab=plan").await;
         assert_eq!(undated(&page), undated(&without_a_server));
@@ -327,8 +326,7 @@ async fn a_page_that_loses_its_server_comes_back_as_it_does_without_one() {
 async fn other_requests_that_lose_their_server_get_an_error_the_portal_can_read() {
     let proxy = start_proxy(FakeNative::none()).await;
     let (crashing, _) = fake_server(|_| CRASHES).await;
-    let silent = silent_port();
-    for port in [crashing, silent.local_addr().unwrap().port()] {
+    for port in [crashing, silent_port()] {
         proxy.attach(port, Zeroizing::new("ab".repeat(32)));
         assert_unavailable(&get(&proxy, "/api/me").await, 502);
     }
@@ -522,11 +520,16 @@ async fn a_window_request_that_fails_gets_an_error_like_the_servers_own() {
     assert_problem(&answer, 500, "Internal server error", "INTERNAL_ERROR");
 }
 
-/// A port that nobody listens on. No other test gets it as long as this socket has it.
-fn silent_port() -> TcpSocket {
+/// A port that nobody listens on. The socket stays open, so that no other test gets it.
+fn silent_port() -> u16 {
     let socket = TcpSocket::new_v4().unwrap();
     socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    socket
+    let port = socket.local_addr().unwrap().port();
+    // macOS refuses nothing on a port that is only taken, and a caller would wait for over a minute.
+    if cfg!(not(target_os = "macos")) {
+        std::mem::forget(socket);
+    }
+    port
 }
 
 #[tokio::test]

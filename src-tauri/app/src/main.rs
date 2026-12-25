@@ -247,12 +247,14 @@ fn open_portal<R: Runtime>(app: &AppHandle<R>) -> Result<(), StartupIssue> {
 }
 
 fn start_server<R: Runtime>(app: &AppHandle<R>, at_sign_in: bool) -> Result<(), StartupIssue> {
+    // On macOS this fails if the folder isn't there.
+    let resources = app.path().resource_dir();
+    let resources = resources.map_err(|_| StartupIssue::Runtime)?;
     let spawn = || -> Result<_, Box<dyn Error>> {
-        let stage = app.path().resource_dir()?.join("runtime");
         let data = app.path().app_local_data_dir()?;
         let client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
         Ok(ServerKeeper::spawn(
-            server::packaged_server(stage, data, client_id),
+            server::packaged_server(resources.join("runtime"), data, client_id),
             RestartPolicy::default(),
             follow_server(app.clone(), Notifier::new(at_sign_in), notify::show_notice),
         )?)
