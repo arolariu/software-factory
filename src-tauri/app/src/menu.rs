@@ -11,7 +11,7 @@ use tauri::{
     },
 };
 
-use crate::{external, quit, start_screen::StartScreen, window};
+use crate::{external, page::PageEvents, quit, start_screen::StartScreen, window};
 
 const GITHUB: &str = "https://github.com/arolariu/software-factory";
 /// The portal's pages in the **Go** menu.
@@ -59,8 +59,9 @@ fn perform<R: Runtime>(app: &AppHandle<R>, action: MenuAction) {
     match action {
         MenuAction::Page(PageEvent::Open { href }) => window::show(app, Some(href)),
         MenuAction::Page(event) => {
-            // Without the portal it would wait, and reload the page out of nowhere later.
-            if app.state::<Arc<StartScreen>>().has_portal() {
+            let has_portal = app.state::<Arc<StartScreen>>().has_portal();
+            // It would wait for the portal otherwise, and reload the page out of nowhere later.
+            if has_portal && app.state::<Arc<PageEvents>>().is_ready() {
                 window::send(app, &event);
             }
         }

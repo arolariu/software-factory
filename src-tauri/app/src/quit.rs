@@ -123,6 +123,8 @@ pub struct Quitting {
     has_begun: AtomicBool,
     /// The question is open, over the window.
     asks_over_window: AtomicBool,
+    /// Nothing holds the app back any more.
+    ends: AtomicBool,
     /// The owner started the app again while it was stopping.
     starts_again: AtomicBool,
 }
@@ -148,8 +150,9 @@ impl Quitting {
 
 /// The owner started the app while it runs.
 pub fn launched_again<R: Runtime>(app: &AppHandle<R>) {
-    if app.state::<Arc<DesktopAdapter>>().is_stopped() {
-        let quitting = app.state::<Arc<Quitting>>();
+    let quitting = app.state::<Arc<Quitting>>();
+    let ends = quitting.ends.load(Ordering::Relaxed);
+    if ends || app.state::<Arc<DesktopAdapter>>().is_stopped() {
         quitting.starts_again.store(true, Ordering::Relaxed);
     } else {
         window::show(app, None);
@@ -210,6 +213,8 @@ fn unsaved<R: Runtime>(app: &AppHandle<R>) -> Unsaved {
 
 /// Ends the app. The window goes first, because the server can take a few seconds.
 fn quit<R: Runtime>(app: &AppHandle<R>) {
+    let quitting = app.state::<Arc<Quitting>>();
+    quitting.ends.store(true, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window(MAIN) {
         window::hide(&window);
     }
@@ -340,12 +345,19 @@ mod tests {
 
     #[test]
     fn a_launch_while_the_app_is_stopping_starts_it_again() {
-        let (app, data) = mock_app("launched-again");
-        let quitting = app.state::<Arc<Quitting>>();
-        app.state::<Arc<DesktopAdapter>>().stop();
-        launched_again(app.handle());
-        assert!(quitting.starts_again.load(Ordering::Relaxed));
-        assert!(app.webview_windows().is_empty());
-        std::fs::remove_dir_all(data).unwrap();
+        // The window goes first, and that can take a moment.
+        for window_is_going in [true, false] {
+            let (app, data) = mock_app("launched-again");
+            let quitting = app.state::<Arc<Quitting>>();
+            if window_is_going {
+                quitting.ends.store(true, Ordering::Relaxed);
+            } else {
+                app.state::<Arc<DesktopAdapter>>().stop();
+            }
+            launched_again(app.handle());
+            assert!(quitting.starts_again.load(Ordering::Relaxed));
+            assert!(app.webview_windows().is_empty());
+            std::fs::remove_dir_all(data).unwrap();
+        }
     }
 }

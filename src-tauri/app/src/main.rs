@@ -359,6 +359,7 @@ fn follow_server<R: Runtime>(
             ServerEvent::GaveUp(issue) => {
                 adapter.detach();
                 stopped(&app, issue);
+                tell_page(&app);
             }
         }
     }

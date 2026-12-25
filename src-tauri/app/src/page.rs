@@ -46,6 +46,8 @@ pub struct PageEvents {
 #[derive(Default)]
 struct State {
     ready: bool,
+    /// Counts the pages.
+    number: u64,
     waiting: Vec<String>,
 }
 
@@ -60,13 +62,23 @@ impl PageEvents {
         self.is_in_front.store(is_in_front, Ordering::Relaxed);
     }
 
-    /// Another page is loading, or this one is gone. It can't take events yet.
-    pub fn page_started(&self) {
-        self.state().ready = false;
+    /// Another page is loading, or this one is gone. It can't take events yet. Returns its number.
+    pub fn page_started(&self) -> u64 {
+        let mut state = self.state();
+        state.ready = false;
+        state.number += 1;
+        state.number
     }
 
+    #[cfg(any(target_os = "macos", all(test, windows)))]
     pub fn is_ready(&self) -> bool {
         self.state().ready
+    }
+
+    /// Whether a page that came after this one can take events.
+    pub fn is_past(&self, number: u64) -> bool {
+        let state = self.state();
+        state.ready && state.number > number
     }
 
     /// The page can take events from now on. Returns the scripts for those that waited, in order.

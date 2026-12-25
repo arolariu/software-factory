@@ -52,7 +52,7 @@ impl Crashes {
 /// Brings it back after a pause. Any thread can call this, because it doesn't wait.
 pub fn recover<R: Runtime>(app: &AppHandle<R>, lost: Lost) {
     // What comes now would get lost with it.
-    app.state::<Arc<PageEvents>>().page_started();
+    let crashed = app.state::<Arc<PageEvents>>().page_started();
     let pause = app.state::<Arc<Crashes>>().pause(Instant::now());
     let what = match lost {
         Lost::Page => "page",
@@ -64,7 +64,7 @@ pub fn recover<R: Runtime>(app: &AppHandle<R>, lost: Lost) {
     thread::spawn(move || {
         thread::sleep(pause);
         let recovered = match lost {
-            Lost::Page => reload(&app),
+            Lost::Page => reload(&app, crashed),
             Lost::Window => replace_window(&app),
         };
         if let Err(error) = recovered {
@@ -74,8 +74,8 @@ pub fn recover<R: Runtime>(app: &AppHandle<R>, lost: Lost) {
     });
 }
 
-fn reload<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
-    if app.state::<Arc<PageEvents>>().is_ready() {
+fn reload<R: Runtime>(app: &AppHandle<R>, crashed: u64) -> tauri::Result<()> {
+    if app.state::<Arc<PageEvents>>().is_past(crashed) {
         // The owner was faster.
         return Ok(());
     }
@@ -193,6 +193,19 @@ mod tests {
         assert_eq!(events.deliver(&PageEvent::Open { href }), None);
         assert_eq!(events.page_finished().len(), 1);
         std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// WebView2 can report the end of what was still loading after the crash.
+    #[test]
+    fn only_a_new_page_counts_as_back() {
+        let events = PageEvents::default();
+        let crashed = events.page_started();
+        events.page_finished();
+        assert!(!events.is_past(crashed));
+        events.page_started();
+        assert!(!events.is_past(crashed));
+        events.page_finished();
+        assert!(events.is_past(crashed));
     }
 
     /// A mock window never says that it's gone, so there's no room for another one.

@@ -402,7 +402,12 @@ pub fn close_to_reopen<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     // By itself, the plugin only notes a maximized window when the owner closes it. It asks the window
     // while it holds a lock that the main thread takes too, so it has to run there.
     let handle = app.clone();
+    let closing = window.clone();
     app.run_on_main_thread(move || {
+        // On Windows, a minimized window doesn't know that it was maximized.
+        if closing.is_minimized().unwrap_or(false) {
+            let _ = closing.unminimize();
+        }
         if let Err(error) = handle.save_window_state(KEPT) {
             log::warn!("The next window may have another size or place: {error}.");
         }

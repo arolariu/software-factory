@@ -80,7 +80,6 @@ pub fn ask<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn follow<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue, choice: Choice) {
-    let start = app.state::<Arc<StartScreen>>();
     match choice {
         Choice::TryAgain => {
             crate::set_phase(app, Phase::Starting);
@@ -88,14 +87,15 @@ fn follow<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue, choice: Choice) {
         }
         Choice::ShowLogs => {
             logging::show_logs(app);
-            start.keep(issue);
+            // The window may have lost the portal since the question came.
+            start_screen::show(app, Some(issue));
             ask(app);
         }
         Choice::Quit => {
             // First, or this would ask again as soon as the window has the focus.
             quit::request_quit(app);
             // The owner may still decide to stay, and then nothing has started the server.
-            start.keep(issue);
+            start_screen::show(app, Some(issue));
         }
     }
 }

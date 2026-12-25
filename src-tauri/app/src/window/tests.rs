@@ -392,8 +392,8 @@ fn the_window_goes_on_from_any_page_but_the_portal() {
     wait_until(|| start.page_finished() == problem);
     start_screen::show(app.handle(), None);
     load(BLANK);
-    wait_until(|| address(&app) == start_screen::ADDRESS);
-    assert_eq!(start.page_finished(), problem);
+    // The try before may load the start screen first, and then it has no problem yet.
+    wait_until(|| address(&app) == start_screen::ADDRESS && start.page_finished() == problem);
 
     // Now it's up to the owner, so only the start screen comes back.
     load(BLANK);

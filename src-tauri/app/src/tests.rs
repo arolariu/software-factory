@@ -839,7 +839,13 @@ fn a_restart_changes_the_server_and_not_the_window() {
     let events = app.state::<Arc<PageEvents>>();
     assert!(events.page_finished().is_empty());
     // The page would only find out with its next request.
-    for (change, answer) in [(ServerEvent::Restarting, "503"), (ready(), "200")] {
+    let gave_up = ServerEvent::GaveUp(StartupIssue::RuntimeExited);
+    for (change, answer) in [
+        (ServerEvent::Restarting, "503"),
+        (ready(), "200"),
+        (gave_up, "503"),
+        (ready(), "200"),
+    ] {
         events.page_started();
         report(change);
         assert_eq!(status(), answer);

@@ -36,6 +36,19 @@ fn each_item_does_one_thing() {
     }
 }
 
+/// It would come out of nowhere, once the page is back after a crash or a restart of the server.
+#[test]
+fn a_command_for_a_page_that_is_away_is_dropped() {
+    let (app, data) = crate::tests::started_app("menu-away");
+    let events = app.state::<Arc<PageEvents>>();
+    app.state::<Arc<StartScreen>>().portal_started();
+    let reload = || command(PageCommand::Reload).unwrap();
+    events.page_started();
+    perform(app.handle(), reload());
+    assert!(events.page_finished().is_empty());
+    std::fs::remove_dir_all(data).unwrap();
+}
+
 /// Only macOS shows the menu. Windows can build it as well, and macOS only on the main thread, where no
 /// test runs.
 #[cfg(windows)]

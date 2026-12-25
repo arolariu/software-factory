@@ -89,7 +89,8 @@ fn let_the_computer_shut_down<R: Runtime>(window: &WebviewWindow<R>) {
         // SAFETY: It's this window's `NSWindow`, which lives as long as `target`, and this is the main
         // thread.
         let window = unsafe { &*window.cast::<NSWindow>() };
-        if let Some(question) = window.attachedSheet() {
+        // One question at a time shows. The others wait until it's answered.
+        for question in window.sheets() {
             question.setPreventsApplicationTerminationWhenModal(false);
         }
     });
