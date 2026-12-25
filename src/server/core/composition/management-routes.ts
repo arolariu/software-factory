@@ -58,7 +58,10 @@ export function registerManagementRoutes(
       });
     }
     if (management.nativeSetup) {
-      registerDesktopRoutes(app, { guards, assertOwner, workspace: management.runWorkspace ?? (() => null) });
+      registerDesktopRoutes(app, {
+        guards, assertOwner, workspace: management.runWorkspace ?? (() => null),
+        offeredUpdate: () => management.updates?.offered() ?? null,
+      });
     }
     registerSkillRoutes(app, {
       skills,

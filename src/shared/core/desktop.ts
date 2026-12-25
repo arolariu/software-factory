@@ -1,6 +1,6 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
-import { DESKTOP_FOLDERS, DESKTOP_PAGE_COMMANDS, DESKTOP_PLATFORMS, type DESKTOP_SETTINGS } from './desktop-constants.js';
+import { DESKTOP_FOLDERS, DESKTOP_PAGE_COMMANDS, DESKTOP_PLATFORMS, DESKTOP_UPDATE_REASONS, DESKTOP_UPDATE_STATES, type DESKTOP_SETTINGS } from './desktop-constants.js';
 import { EmptySchema, strictObject } from './schemas.js';
 
 /**
@@ -78,6 +78,13 @@ export const DesktopReveal = Type.Union([
   strictObject({ target: Type.Enum(DESKTOP_FOLDERS) }),
 ]);
 
+// Where the app is with installing an update. The web reads it from a `DesktopReply`.
+const update = strictObject({
+  state: Type.Enum(DESKTOP_UPDATE_STATES),
+  percent: Type.Integer({ minimum: 0, maximum: 100 }),
+  reason: Type.Optional(Type.Enum(DESKTOP_UPDATE_REASONS)),
+});
+
 // TypeBox types an empty object as `object`, so `quit` would compile with any data.
 const empty = Type.Unsafe<Record<string, never>>(EmptySchema);
 
@@ -94,6 +101,8 @@ export const DESKTOP_MESSAGES = {
     // `Type.Partial` drops the "no other fields" rule unless you repeat it.
     'settings.write': Type.Partial(DesktopSettings, { additionalProperties: false }),
     reveal: DesktopReveal,
+    'update.read': empty,
+    'update.start': strictObject({ version: text(64) }),
   },
   /** Page to app: requests the app handles itself, because they have to work before sign-in. */
   window: { zoom: strictObject({ step: Type.Enum(['in', 'out', 'reset']) }), quit: empty },
@@ -101,6 +110,7 @@ export const DESKTOP_MESSAGES = {
   reply: {
     settings: DesktopSettingsView,
     zoomed: strictObject({ percent: Type.Integer({ minimum: 50, maximum: 200 }) }),
+    update,
     done: empty,
   },
   /** App to page: events. */

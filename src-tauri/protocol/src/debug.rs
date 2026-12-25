@@ -5,7 +5,7 @@
 
 use std::fmt;
 
-use super::{Ended, PageEvent, PortalPath, Reveal, SettingsView, Status, WaitingItem};
+use super::{Ended, PageEvent, PortalPath, Reveal, SettingsView, Status, UpdateStart, WaitingItem};
 
 impl fmt::Debug for Status {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -74,6 +74,12 @@ impl fmt::Debug for Reveal {
             Self::Data {} => "Data",
             Self::Logs {} => "Logs",
         })
+    }
+}
+
+impl fmt::Debug for UpdateStart {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("UpdateStart { .. }")
     }
 }
 

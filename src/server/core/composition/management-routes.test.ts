@@ -18,7 +18,7 @@ function release(version: string): Response {
   return response;
 }
 
-async function signedInOwner(options: Partial<ManagementOptions> = {}, fetcher?: typeof fetch) {
+async function signedInOwner(options: Partial<ManagementOptions> = {}, fetcher?: typeof fetch, nativeSetup?: true) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-http-'));
   const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
@@ -38,7 +38,8 @@ async function signedInOwner(options: Partial<ManagementOptions> = {}, fetcher?:
     .run(sha256Hex('owner-session'), binding, Date.now() + 60_000);
   if (!management.portal) throw new Error('Missing management portal');
   const app = await buildApp({
-    db, management, portal: management.portal, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
+    db, management: { ...management, nativeSetup }, portal: management.portal, staticRoot: root,
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   const headers = { cookie: 'factory_session=owner-session', origin, 'x-csrf-token': 'csrf-fixture' };
   return {
@@ -46,7 +47,7 @@ async function signedInOwner(options: Partial<ManagementOptions> = {}, fetcher?:
     read: () => app.inject({ url: '/api/settings/instance', headers }),
     save: (payload: object) => app.inject({ method: 'PUT', url: '/api/settings/instance', headers, payload }),
     get: (url: string) => app.inject({ url, headers }),
-    post: (url: string) => app.inject({ method: 'POST', url, headers }),
+    post: (url: string, payload?: object) => app.inject({ method: 'POST', url, headers, ...(payload && { payload }) }),
     async close() {
       await app.close();
       await management.close();
@@ -491,6 +492,27 @@ it('tells the owner about a newer release and checks on request', async () => {
     expect(wire).toHaveBeenCalledTimes(1);
     expect(wire.mock.calls[0]![0]).toBe(UPDATE_MANIFEST_URL);
     expect((await owner.get('/api/updates')).json()).toEqual(checked.json());
+  } finally {
+    await owner.close();
+  }
+});
+
+it('lets the desktop app install only the release that the update check found', async () => {
+  const wire = vi.fn<typeof fetch>(async () => release('0.2.0'));
+  const owner = await signedInOwner({ update: { kind: 'desktop', version: '0.1.0' } }, wire, true);
+  try {
+    const start = (version: string) => owner.post('/api/desktop/update', { version });
+    expect((await start('0.2.0')).statusCode).toBe(409);
+
+    await owner.post('/api/updates/check');
+    const refused = await start('0.9.0');
+    expect(refused.statusCode).toBe(409);
+    expect(refused.headers).not.toHaveProperty('x-factory-desktop-action');
+
+    const accepted = await start('0.2.0');
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.headers['x-factory-desktop-action']).toBe('1');
+    expect(accepted.json()).toEqual({ v: 1, type: 'update.start', data: { version: '0.2.0' } });
   } finally {
     await owner.close();
   }

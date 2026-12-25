@@ -12,12 +12,13 @@ const CONTRACT: &str = include_str!("../../../src/shared/core/desktop.ts");
 const SAMPLES: &str = include_str!("../../../src/shared/core/desktop.samples.test.json");
 
 /// The fields that a message can leave out, each with its type. Every other field is required.
-const OPTIONAL: [(&str, &str); 5] = [
+const OPTIONAL: [(&str, &str); 6] = [
     ("settings.write", "notifyWaiting"),
     ("settings.write", "notifyFailed"),
     ("settings.write", "notifyFinished"),
     ("settings.write", "startAtLogin"),
     ("settings.write", "keepAwake"),
+    ("update", "reason"),
 ];
 
 /// A message that a later version 1 could have. Its `note` can be missing. It's written as `null`

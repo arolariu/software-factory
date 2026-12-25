@@ -83,7 +83,10 @@ beforeAll(async () => { app = await openFactory('factory-client'); });
 
 it('performs desktop actions only in the desktop app', async () => {
   const actions = (factory: FastifyInstance) => names([...listRoutes(factory)]).filter((name) => name.includes('/api/desktop/'));
-  expect(actions(app)).toEqual(['GET /api/desktop/settings', 'POST /api/desktop/reveal', 'PUT /api/desktop/settings']);
+  expect(actions(app)).toEqual([
+    'GET /api/desktop/settings', 'GET /api/desktop/update', 'POST /api/desktop/reveal', 'POST /api/desktop/update',
+    'PUT /api/desktop/settings',
+  ]);
   expect(actions(await openFactory('factory-client', true))).toEqual([]);
 });
 

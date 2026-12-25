@@ -147,13 +147,17 @@
       { "v": 1, "type": "reveal", "data": { "target": "workspace", "path": "C:\\Users\\sam\\Software Factory\\workspaces\\3f" } },
       { "v": 1, "type": "reveal", "data": { "target": "saved", "id": "file-7" } },
       { "v": 1, "type": "reveal", "data": { "target": "data" } },
-      { "v": 1, "type": "reveal", "data": { "target": "logs" } }
+      { "v": 1, "type": "reveal", "data": { "target": "logs" } },
+      { "v": 1, "type": "update.read", "data": {} },
+      { "v": 1, "type": "update.start", "data": { "version": "0.4.0" } }
     ],
     "later": [
       { "means": "skipped", "message": { "v": 1, "type": "settings.reset", "data": {} } },
       { "means": "read", "message": { "v": 1, "type": "settings.read", "data": { "only": ["keepAwake"] } } },
       { "means": "read", "message": { "v": 1, "type": "settings.write", "data": { "keepAwake": true, "theme": "dark" } } },
-      { "means": "read", "message": { "v": 1, "type": "reveal", "data": { "target": "logs", "select": "today.log" } } }
+      { "means": "read", "message": { "v": 1, "type": "reveal", "data": { "target": "logs", "select": "today.log" } } },
+      { "means": "read", "message": { "v": 1, "type": "update.read", "data": { "fresh": true } } },
+      { "means": "read", "message": { "v": 1, "type": "update.start", "data": { "version": "0.4.0", "channel": "beta" } } }
     ],
     "refused": [
       { "v": 2, "type": "settings.read", "data": {} },
@@ -162,7 +166,8 @@
       { "v": 1, "type": "settings.read" },
       { "v": 1, "type": "settings.read", "data": [] },
       { "v": 1, "type": "settings.write", "data": [] },
-      { "v": 1, "type": "reveal", "data": { "target": "trash" } }
+      { "v": 1, "type": "reveal", "data": { "target": "trash" } },
+      { "v": 1, "type": "update.start", "data": {} }
     ]
   },
   "window": {
@@ -195,7 +200,16 @@
           "version": "0.1.0", "dataFolder": "/home/sam/.local/share/software-factory"
         }
       },
-      { "v": 1, "type": "zoomed", "data": { "percent": 110 } }
+      { "v": 1, "type": "zoomed", "data": { "percent": 110 } },
+      { "v": 1, "type": "update", "data": { "state": "idle", "percent": 0, "reason": "unsupported" } },
+      { "v": 1, "type": "update", "data": { "state": "downloading", "percent": 42 } },
+      { "v": 1, "type": "update", "data": { "state": "asking", "percent": 100 } },
+      { "v": 1, "type": "update", "data": { "state": "installing", "percent": 100 } },
+      { "v": 1, "type": "update", "data": { "state": "failed", "percent": 0, "reason": "space" } },
+      { "v": 1, "type": "update", "data": { "state": "failed", "percent": 17, "reason": "download" } },
+      { "v": 1, "type": "update", "data": { "state": "failed", "percent": 100, "reason": "signature" } },
+      { "v": 1, "type": "update", "data": { "state": "failed", "percent": 100, "reason": "install" } },
+      { "v": 1, "type": "update", "data": { "state": "failed", "percent": 0, "reason": "offered" } }
     ],
     "later": [
       { "means": "skipped", "message": { "v": 1, "type": "progress", "data": { "percent": 40 } } },
@@ -207,14 +221,17 @@
           }
         }
       },
-      { "means": "read", "message": { "v": 1, "type": "done", "data": { "tookMs": 12 } } }
+      { "means": "read", "message": { "v": 1, "type": "done", "data": { "tookMs": 12 } } },
+      { "means": "read", "message": { "v": 1, "type": "update", "data": { "state": "idle", "percent": 0, "eta": 30 } } }
     ],
     "refused": [
       { "v": 2, "type": "done", "data": {} },
       { "type": "done", "data": {} },
       { "v": 1, "data": {} },
       { "v": 1, "type": "done" },
-      { "v": 1, "type": "done", "data": [] }
+      { "v": 1, "type": "done", "data": [] },
+      { "v": 1, "type": "update", "data": { "state": "downloading", "percent": 101 } },
+      { "v": 1, "type": "update", "data": { "state": "paused", "percent": 10 } }
     ]
   },
   "page": {
