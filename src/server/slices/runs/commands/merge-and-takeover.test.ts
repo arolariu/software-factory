@@ -265,7 +265,8 @@ it('takes over a Classic Git run with a checkpoint and the proof the owner confi
 it('refuses a Classic Git run that changed since the owner saw it, and logs the first thing that changed', async () => {
   const { remote, claim, fields } = classicGit();
   type Change = { status?: { state: string }; ownership?: { epoch?: number; deviceId?: string }; claim?: object };
-  // In the order they are checked. Each case also has every change after it, so its own reason must win.
+  // In the order they are checked. Each case also has every change after it, so its own reason must win. Its own change
+  // comes last, so that a later one doesn't replace it.
   const changes: [string, Change][] = [
     ['RUN_FINISHED', { status: { state: 'completed' } }],
     ['ARTIFACT_BRANCH_MOVED', { claim: { artifactHead: sha('1') } }],
@@ -275,11 +276,11 @@ it('refuses a Classic Git run that changed since the owner saw it, and logs the 
     ['EPOCH_CHANGED', { ownership: { epoch: 2 } }],
     ['ALREADY_OWNED_HERE', { ownership: { deviceId: 'device-local' } }],
   ];
-  for (const [index, [reason]] of changes.entries()) {
-    const later = changes.slice(index).map(([, change]) => change);
-    const status = Object.assign({}, remote.snapshot.status, ...later.map((change) => change.status));
-    const ownership = Object.assign({}, remote.snapshot.ownership, ...later.map((change) => change.ownership));
-    const local = Object.assign({}, claim, ...later.map((change) => change.claim));
+  for (const [index, [reason, own]] of changes.entries()) {
+    const applied = [...changes.slice(index + 1).map(([, change]) => change), own];
+    const status = Object.assign({}, remote.snapshot.status, ...applied.map((change) => change.status));
+    const ownership = Object.assign({}, remote.snapshot.ownership, ...applied.map((change) => change.ownership));
+    const local = Object.assign({}, claim, ...applied.map((change) => change.claim));
     const { calls, commits, state, commands } = world({ port: 'local' });
     state.remote = { ...remote, blobSha: sha('f'), snapshot: { ...remote.snapshot, status, ownership } };
     const log = vi.spyOn(logger, 'logEvent');
