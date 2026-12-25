@@ -4,8 +4,11 @@
 use std::{
     cell::Cell,
     fs::{self, OpenOptions},
+    future::{Future as _, poll_fn},
     path::{Path, PathBuf},
+    pin::pin,
     process,
+    task::Poll,
     time::Duration,
 };
 
@@ -16,6 +19,9 @@ use super::{Candidate, Failure, Machine, Source, has_room};
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+/// More than twice the largest package so far, the AppImage at about 214 MiB. The updater keeps the
+/// package in memory until it has checked the signature, so a download stops at this length.
+const PACKAGE_LIMIT: u64 = 512 * 1024 * 1024;
 /// Builds that run from the source use this ending of the identifier.
 const DEVELOPMENT_ENDING: &str = ".dev";
 
@@ -23,11 +29,17 @@ const DEVELOPMENT_ENDING: &str = ".dev";
 pub struct PluginSource<R: Runtime> {
     app: AppHandle<R>,
     machine: SystemMachine,
+    /// The longest package that it downloads.
+    limit: u64,
 }
 
 impl<R: Runtime> PluginSource<R> {
     pub fn new(app: AppHandle<R>, machine: SystemMachine) -> Self {
-        Self { app, machine }
+        Self {
+            app,
+            machine,
+            limit: PACKAGE_LIMIT,
+        }
     }
 }
 
@@ -47,6 +59,7 @@ impl<R: Runtime> Source for PluginSource<R> {
             let candidate = PluginCandidate {
                 update,
                 machine: self.machine.clone(),
+                limit: self.limit,
                 package: None,
             };
             Box::new(candidate) as Box<dyn Candidate>
@@ -59,6 +72,7 @@ impl<R: Runtime> Source for PluginSource<R> {
 struct PluginCandidate {
     update: Update,
     machine: SystemMachine,
+    limit: u64,
     package: Option<Vec<u8>>,
 }
 
@@ -73,17 +87,37 @@ impl Candidate for PluginCandidate {
     }
 
     fn download(&mut self, progress: &mut dyn FnMut(u8)) -> Result<(), Failure> {
+        let limit = self.limit;
         let mut received = 0_u64;
+        let too_long = Cell::new(false);
         let arrived = Cell::new(false);
-        let outcome = block_on(self.update.download(
-            |chunk, total| {
-                received = received.saturating_add(chunk as u64);
-                if let Some(total) = total {
-                    progress(percent_of(received, total));
+        let outcome = {
+            let mut download = pin!(self.update.download(
+                |chunk, total| {
+                    received = received.saturating_add(chunk as u64);
+                    // The header may say nothing, or too little, so what came counts too.
+                    if received > limit || total.is_some_and(|total| total > limit) {
+                        too_long.set(true);
+                    } else if let Some(total) = total {
+                        progress(percent_of(received, total));
+                    }
+                },
+                || arrived.set(true),
+            ));
+            // The updater can't be told to stop, so its download is dropped, with what it holds.
+            block_on(poll_fn(|context| {
+                let poll = download.as_mut().poll(context);
+                if too_long.get() {
+                    Poll::Ready(None)
+                } else {
+                    poll.map(Some)
                 }
-            },
-            || arrived.set(true),
-        ));
+            }))
+        };
+        let Some(outcome) = outcome else {
+            log::warn!("The update package is longer than {limit} bytes, so it was dropped.");
+            return Err(Failure::Download);
+        };
         // The signature is checked after the last byte, and the owner can see that it came.
         if arrived.get() {
             progress(100);

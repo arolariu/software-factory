@@ -21,6 +21,16 @@ const PACKAGE_BYTES: usize = 4096;
 
 /// Answers requests for these files from another thread, for as long as the test binary runs.
 fn serve(listener: TcpListener, files: Vec<(&'static str, Vec<u8>)>) {
+    serve_saying_length(listener, files, true);
+}
+
+/// Like [`serve`]. Without `says_length`, the answers end when the connection closes, so only the body
+/// tells how long they are.
+fn serve_saying_length(
+    listener: TcpListener,
+    files: Vec<(&'static str, Vec<u8>)>,
+    says_length: bool,
+) {
     thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut stream) = stream else { continue };
@@ -33,10 +43,12 @@ fn serve(listener: TcpListener, files: Vec<(&'static str, Vec<u8>)>) {
                 Some((_, body)) => ("200 OK", body.as_slice()),
                 None => ("404 Not Found", &b""[..]),
             };
-            let head = format!(
-                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                body.len()
-            );
+            let length = if says_length {
+                format!("Content-Length: {}\r\n", body.len())
+            } else {
+                String::new()
+            };
+            let head = format!("HTTP/1.1 {status}\r\n{length}Connection: close\r\n\r\n");
             let _ = stream.write_all(head.as_bytes());
             let _ = stream.write_all(body);
         }
@@ -63,13 +75,21 @@ fn manifest(version: &str, port: u16) -> Vec<u8> {
 
 /// A release on this computer, and an app that looks for it with its own updater configuration.
 fn app_looking_at(version: &str, file: &'static str) -> (App<MockRuntime>, PathBuf) {
+    app_serving(version, file, true)
+}
+
+fn app_serving(
+    version: &str,
+    file: &'static str,
+    says_length: bool,
+) -> (App<MockRuntime>, PathBuf) {
     let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let files = vec![
         (file, manifest(version, port)),
         ("/package", vec![7; PACKAGE_BYTES]),
     ];
-    serve(listener, files);
+    serve_saying_length(listener, files, says_length);
     app_with_endpoint(&format!("http://127.0.0.1:{port}{file}"))
 }
 
@@ -126,6 +146,35 @@ fn a_download_with_the_wrong_signature_is_refused_after_the_whole_package_came()
     // Nothing is left to install.
     assert_eq!(found.install(), Err(Failure::Install));
     fs::remove_dir_all(folder).unwrap();
+}
+
+/// The updater keeps the whole package in memory until it checks the signature, so whoever serves the
+/// update file could otherwise fill the memory with an endless package.
+#[test]
+fn a_package_longer_than_any_release_is_dropped_as_it_comes() {
+    // With the length in the header, and without it, when only the body tells.
+    for says_length in [true, false] {
+        let (app, folder) = app_serving("99.0.0", "/latest.json", says_length);
+        let source = PluginSource {
+            limit: PACKAGE_BYTES as u64 - 1,
+            ..source_of(&app, &folder)
+        };
+        let mut found = source.find().unwrap().unwrap();
+        assert_eq!(
+            found.download(&mut |_| {}),
+            Err(Failure::Download),
+            "{says_length}"
+        );
+        assert_eq!(found.install(), Err(Failure::Install));
+        // A package of the limit's length is downloaded, and only then refused for its signature.
+        let source = PluginSource {
+            limit: PACKAGE_BYTES as u64,
+            ..source_of(&app, &folder)
+        };
+        let mut found = source.find().unwrap().unwrap();
+        assert_eq!(found.download(&mut |_| {}), Err(Failure::Signature));
+        fs::remove_dir_all(folder).unwrap();
+    }
 }
 
 #[test]
