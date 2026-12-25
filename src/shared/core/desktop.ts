@@ -1,5 +1,6 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import Value from 'typebox/value';
+import { DESKTOP_FOLDERS, DESKTOP_PAGE_COMMANDS, DESKTOP_PLATFORMS, type DESKTOP_SETTINGS } from './desktop-constants.js';
 import { EmptySchema, strictObject } from './schemas.js';
 
 /**
@@ -58,7 +59,7 @@ const settings = {
   notifyFinished: flag,
   startAtLogin: flag,
   keepAwake: flag,
-};
+} satisfies Record<(typeof DESKTOP_SETTINGS)[number], typeof flag>;
 
 /** Schema for the app's own settings. */
 export const DesktopSettings = strictObject(settings);
@@ -74,7 +75,7 @@ export type DesktopSettingsView = Static<typeof DesktopSettingsView>;
 export const DesktopReveal = Type.Union([
   strictObject({ target: Type.Literal('workspace'), path: text(4_096) }),
   strictObject({ target: Type.Literal('saved'), id: text(64) }),
-  strictObject({ target: Type.Enum(['data', 'logs']) }),
+  strictObject({ target: Type.Enum(DESKTOP_FOLDERS) }),
 ]);
 
 // TypeBox types an empty object as `object`, so `quit` would compile with any data.
@@ -104,11 +105,11 @@ export const DESKTOP_MESSAGES = {
   },
   /** App to page: events. */
   page: {
-    host: strictObject({ platform: Type.Enum(['windows', 'macos', 'linux']) }),
+    host: strictObject({ platform: Type.Enum(DESKTOP_PLATFORMS) }),
     open: strictObject({ href: path(1_024) }),
     saved: strictObject({ id: text(64), name: text(255), folder: text(4_096) }),
     saveFailed: strictObject({ name: text(255) }),
-    command: strictObject({ name: Type.Enum(['back', 'forward', 'reload', 'find']) }),
+    command: strictObject({ name: Type.Enum(DESKTOP_PAGE_COMMANDS) }),
   },
   /** Page to app: its answer when the app asks about unsaved work before quitting. */
   answer: { drafts: strictObject({ unsaved: flag }) },

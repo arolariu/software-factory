@@ -1,12 +1,13 @@
 import type {
   DesktopPageEvent, DesktopReply, DesktopSettings, DesktopSettingsView, DesktopWindowRequest,
 } from '../../shared/core/desktop.js';
-import type { RevealDesktop } from '../../shared/slices/settings/schemas.js';
+import { DESKTOP_PAGE_COMMANDS, DESKTOP_PLATFORMS, DESKTOP_SETTINGS } from '../../shared/core/desktop-constants.js';
+import type { DesktopRevealRequest } from '../../shared/slices/settings/schemas.js';
 import { PortalReadError, readPortal, sendStore } from './http/client.js';
 import { logUiEvent } from './telemetry/logger.js';
 
-// Only types come from the contract. Its values would bring TypeBox into the portal, and its schemas are for senders:
-// they refuse a field that a later app may add.
+// Of the contract itself, only types come from here. Its values would bring TypeBox into the portal, and its schemas are
+// for senders: they refuse a field that a later app may add.
 type EventData<T extends DesktopPageEvent['type']> = Extract<DesktopPageEvent, { type: T }>['data'];
 export type DesktopPlatform = EventData<'host'>['platform'];
 type CommandName = EventData<'command'>['name'];
@@ -41,12 +42,6 @@ declare global {
 }
 
 const version: DesktopPageEvent['v'] = 1;
-// The compiler compares these three with the contract.
-const platforms: Readonly<Record<DesktopPlatform, true>> = { windows: true, macos: true, linux: true };
-const commands: Readonly<Record<CommandName, true>> = { back: true, forward: true, reload: true, find: true };
-const settings: Readonly<Record<keyof DesktopSettings, true>> = {
-  notifyWaiting: true, notifyFailed: true, notifyFinished: true, startAtLogin: true, keepAwake: true,
-};
 
 /** What each system calls its file manager. */
 export const fileManager: Readonly<Record<DesktopPlatform, string>> = { windows: 'Explorer', macos: 'Finder', linux: 'Files' };
@@ -57,8 +52,7 @@ const portalPath = /^\/(?![/\\])\P{Cc}*$/u;
 
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
-const isOneOf = <T extends string>(names: Readonly<Record<T, true>>, value: unknown): value is T =>
-  typeof value === 'string' && Object.hasOwn(names, value);
+const isOneOf = <T extends string>(names: readonly T[], value: unknown): value is T => names.some((name) => name === value);
 
 /**
  * Reads one event from the app, or returns null if the portal can't use it. A later version 1 can have more fields, so
@@ -70,12 +64,12 @@ export function readDesktopEvent(value: unknown): DesktopPageEvent | null {
   if (v !== version || !isObject(data)) return null;
   const { platform, href, id, name, folder } = data;
   switch (type) {
-    case 'host': return isOneOf(platforms, platform) ? { v, type, data: { platform } } : null;
+    case 'host': return isOneOf(DESKTOP_PLATFORMS, platform) ? { v, type, data: { platform } } : null;
     case 'open': return typeof href === 'string' && portalPath.test(href) ? { v, type, data: { href } } : null;
     case 'saved': return typeof id === 'string' && typeof name === 'string' && typeof folder === 'string'
       ? { v, type, data: { id, name, folder } } : null;
     case 'saveFailed': return typeof name === 'string' ? { v, type, data: { name } } : null;
-    case 'command': return isOneOf(commands, name) ? { v, type, data: { name } } : null;
+    case 'command': return isOneOf(DESKTOP_PAGE_COMMANDS, name) ? { v, type, data: { name } } : null;
     default: return null;
   }
 }
@@ -146,11 +140,10 @@ function readReply(value: unknown, expected: DesktopReply['type']) {
 function readSettingsReply(value: unknown): DesktopSettingsView {
   const data = readReply(value, 'settings');
   const { version: appVersion, dataFolder } = data;
-  const names = Object.keys(settings) as (keyof DesktopSettings)[];
-  if (!names.every((name) => typeof data[name] === 'boolean') || typeof appVersion !== 'string' || typeof dataFolder !== 'string') {
+  if (!DESKTOP_SETTINGS.every((name) => typeof data[name] === 'boolean') || typeof appVersion !== 'string' || typeof dataFolder !== 'string') {
     throw unreadable();
   }
-  const choices = Object.fromEntries(names.map((name) => [name, data[name]])) as DesktopSettings;
+  const choices = Object.fromEntries(DESKTOP_SETTINGS.map((name) => [name, data[name]])) as DesktopSettings;
   return { ...choices, version: appVersion, dataFolder };
 }
 
@@ -164,7 +157,7 @@ export async function saveDesktopSettings(change: Partial<DesktopSettings>, sign
 }
 
 /** Shows a folder or a saved file in the system's file manager. */
-export async function revealInFiles(target: RevealDesktop, signal: AbortSignal): Promise<void> {
+export async function revealInFiles(target: DesktopRevealRequest, signal: AbortSignal): Promise<void> {
   await sendStore('/api/desktop/reveal', 'POST', target, signal);
 }
 
