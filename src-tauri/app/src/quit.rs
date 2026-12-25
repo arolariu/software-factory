@@ -4,7 +4,7 @@
 use std::{
     process::Command,
     sync::{
-        Arc,
+        Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, Ordering},
         mpsc,
     },
@@ -151,6 +151,8 @@ pub struct Quitting {
     ends: AtomicBool,
     /// The owner started the app again while it was stopping.
     starts_again: AtomicBool,
+    /// An update that came while the app asked about quitting. It asks once the owner keeps the app.
+    update_waits: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Quitting {
@@ -160,6 +162,12 @@ impl Quitting {
 
     pub fn ends(&self) -> bool {
         self.ends.load(Ordering::Relaxed)
+    }
+
+    fn waiting_update(&self) -> MutexGuard<'_, Option<Box<dyn FnOnce() + Send>>> {
+        self.update_waits
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Starts the app once more, if the owner asked for that too late for this one. Only call it once
@@ -221,15 +229,19 @@ fn quit_if_agreed<R: Runtime>(app: &AppHandle<R>, agreed: Loss) {
             quit_if_agreed(&handle, loss);
         } else {
             quitting.has_begun.store(false, Ordering::Relaxed);
-            // The app may have given up on its server in the meantime.
-            stopped::ask_if_seen(&handle);
+            let update = quitting.waiting_update().take();
+            match update {
+                Some(update) => update(),
+                // The app may have given up on its server in the meantime.
+                None => stopped::ask_if_seen(&handle),
+            }
         }
     });
 }
 
 /// Installs an update with `install`, and starts the app again. It asks first if that interrupts
-/// something. If the app is quitting, or is asking the owner something else, it calls `declined`
-/// without asking. Any thread can call it, because it never waits.
+/// something. While the app asks about quitting, the update waits for the answer. If the app ends,
+/// it calls `declined` without asking. Any thread can call it, because it never waits.
 pub fn request_update<R: Runtime>(
     app: &AppHandle<R>,
     install: impl FnOnce(&AppHandle<R>) + Send + 'static,
@@ -237,7 +249,15 @@ pub fn request_update<R: Runtime>(
 ) {
     let quitting = app.state::<Arc<Quitting>>();
     if quitting.has_begun.swap(true, Ordering::Relaxed) {
-        declined();
+        // Under the lock, because the app may end while it looks.
+        let mut waiting = quitting.waiting_update();
+        if quitting.ends() {
+            drop(waiting);
+            declined();
+        } else {
+            let app = app.clone();
+            *waiting = Some(Box::new(move || request_update(&app, install, declined)));
+        }
         return;
     }
     let app = app.clone();
@@ -304,7 +324,15 @@ fn unsaved<R: Runtime>(app: &AppHandle<R>) -> Unsaved {
 /// Ends the app. The window goes first, because the server can take a few seconds.
 fn quit<R: Runtime>(app: &AppHandle<R>) {
     let quitting = app.state::<Arc<Quitting>>();
-    quitting.ends.store(true, Ordering::Relaxed);
+    let update = {
+        let mut waiting = quitting.waiting_update();
+        quitting.ends.store(true, Ordering::Relaxed);
+        waiting.take()
+    };
+    // It finds the app ending, and gives up.
+    if let Some(update) = update {
+        update();
+    }
     if let Some(window) = app.get_webview_window(MAIN) {
         window::hide(&window);
     }
@@ -604,8 +632,9 @@ mod tests {
         std::fs::remove_dir_all(data).unwrap();
     }
 
+    /// A download that finishes while the owner is asked about quitting keeps its package for the answer.
     #[test]
-    fn an_update_that_arrives_while_the_app_quits_is_declined() {
+    fn an_update_that_arrives_while_the_app_asks_about_quitting_waits_for_the_answer() {
         let (app, data) = mock_app("update-while-quitting");
         run_sessions(&app, 1);
         request_quit(app.handle());
@@ -613,10 +642,27 @@ mod tests {
         assert!(question.text.starts_with("One local session"));
 
         let updated = request(&app);
-        assert_eq!((updated.installed(), updated.declined()), (0, 1));
         // One question is enough.
         assert!(asked(&app).is_empty());
+        assert_eq!((updated.installed(), updated.declined()), (0, 0));
         question.answer("Keep running");
+        let question = next_question(&app);
+        assert!(question.text.contains("Installing the update"));
+        question.answer("Not now");
+        wait_until(|| updated.declined() == 1);
+        assert!(!app.state::<Arc<Quitting>>().has_begun());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn an_update_that_arrives_once_the_app_ends_is_declined() {
+        let (app, data) = mock_app("update-while-ending");
+        let quitting = app.state::<Arc<Quitting>>();
+        quitting.has_begun.store(true, Ordering::Relaxed);
+        quitting.ends.store(true, Ordering::Relaxed);
+        let updated = request(&app);
+        assert_eq!((updated.installed(), updated.declined()), (0, 1));
+        assert!(asked(&app).is_empty());
         std::fs::remove_dir_all(data).unwrap();
     }
 }
