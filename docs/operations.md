@@ -164,8 +164,9 @@ except find on Windows, and the list of keyboard shortcuts has their keys. The a
 
 The logs are in `telemetry` in the data folder: `desktop.log` from the app and
 [`otel.ndjson`](telemetry.md) from its server. The app's log says how long the window
-and the server took to appear, when and why the server stopped and, up to a limit, when a
-run or job ended. It never holds titles, or paths and addresses from your work. The app
+and the server took to appear, whether the portal works in the window, when and why the
+server stopped and, up to a limit, when a run or job ended. It never holds titles, or paths
+and addresses from your work. The app
 keeps three older files, and starts a new one at 2 MB. If it can't write a log, it runs
 without one.
 

@@ -630,6 +630,11 @@ fn follow_page<R: Runtime>(
     if event == PageLoadEvent::Finished {
         // When the window opened, the settings may not have been readable yet.
         apply_zoom(window);
+        // Mock windows run no scripts.
+        #[cfg(not(test))]
+        if start.has_portal() && !has_stand_in {
+            note_arrival(window.clone());
+        }
     }
     if event == PageLoadEvent::Started || start.has_portal() {
         return;
@@ -641,6 +646,41 @@ fn follow_page<R: Runtime>(
     } else if start.is_blank() {
         start_screen::load(window);
     }
+}
+
+/// Says in the log when the portal works for the first time, or that it doesn't. The window can have the
+/// page and still be empty, and only the owner would see that. The workflow waits for this too.
+#[cfg(not(test))]
+fn note_arrival<R: Runtime>(window: WebviewWindow<R>) {
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Instant,
+    };
+
+    /// The portal sets this up once it runs.
+    const WORKS: &str = "typeof window.__factoryDesktop?.drafts === 'function'";
+    static IS_KNOWN: AtomicBool = AtomicBool::new(false);
+
+    if IS_KNOWN.load(Ordering::Relaxed) {
+        return;
+    }
+    thread::spawn(move || {
+        let began = Instant::now();
+        while began.elapsed() < Duration::from_secs(30) {
+            let (answer, answers) = mpsc::channel();
+            let _ = window.eval_with_callback(WORKS, move |works| {
+                let _ = answer.send(works == "true");
+            });
+            if answers.recv_timeout(Duration::from_secs(1)) == Ok(true) {
+                if !IS_KNOWN.swap(true, Ordering::Relaxed) {
+                    log::info!("The portal works.");
+                }
+                return;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        log::warn!("The window has the portal's page, but the portal doesn't work.");
+    });
 }
 
 /// Follows the window from page to page, and returns the scripts to run in this one. Only the portal
