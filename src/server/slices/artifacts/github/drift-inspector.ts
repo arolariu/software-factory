@@ -40,9 +40,16 @@ import {
   validateAllJobsAt,
   verifySafeTreeAt,
 } from './manifest-ops.js';
-import type { DriftDiffOptions, VerifiedManifest } from './types.js';
+import type { DriftDiffOptions, GitDataApiClient, VerifiedManifest } from './types.js';
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
+async function reviewLink(api: GitDataApiClient, repo: string, base: string | null, head: string, compared: boolean) {
+  if (!base) return { reviewUrl: `${repo}/tree/${head}/jobs` };
+  // A failed Compare request may mean the old base is no longer reachable.
+  if (!compared && !await api.repoCommit(base)) return {};
+  return { reviewUrl: `${repo}/compare/${base}..${head}` };
+}
 
 function decodeUtf8OrNull(bytes: Buffer): string | null {
   try {
@@ -265,8 +272,7 @@ export function createArtifactDriftInspector(deps: {
         return {
           baseSha,
           headSha,
-          // Compare the reviewed commits directly, not a moving branch or its merge base.
-          reviewUrl: baseSha ? `${repo}/compare/${baseSha}..${headSha}` : `${repo}/tree/${headSha}/jobs`,
+          ...await reviewLink(api, repo, baseSha, headSha, cmp !== null),
           ...(compareTruncated ? { headOnly: true as const } : {}),
           files: diffFiles,
           valid: overallValid,
