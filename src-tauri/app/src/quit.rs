@@ -306,7 +306,8 @@ fn update_if_agreed<R: Runtime>(
             // Stopping the server takes a while, and the dialog shouldn't wait for it.
             thread::spawn(move || update_if_agreed(&handle, loss, install, declined));
         } else {
-            declined();
+            // The app is done with the question before the updater can try again, so a try that
+            // comes at once is asked about, and doesn't wait for this answer.
             let quits = {
                 let mut waiting = quitting.waiting();
                 let quits = mem::take(&mut waiting.quit);
@@ -315,6 +316,7 @@ fn update_if_agreed<R: Runtime>(
                 }
                 quits
             };
+            declined();
             if quits {
                 // The owner chose Quit in the meantime, and may still be asked about it.
                 thread::spawn(move || quit_if_agreed(&handle, Loss::NOTHING));
@@ -718,6 +720,42 @@ mod tests {
         wait_until(|| again.declined() == 1);
         assert!(!quitting.has_begun());
         assert!(asked(&app).is_empty());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// Not now lets the owner try again at once. A try that has its package before the app is done
+    /// with Not now is asked about, and doesn't wait for an answer that never comes.
+    #[test]
+    fn a_retry_that_comes_as_the_owner_says_not_now_is_asked_about() {
+        let (app, data) = mock_app("update-retry-on-not-now");
+        run_sessions(&app, 1);
+        let retried = Arc::new(Updated::default());
+        let (handle, retry) = (app.handle().clone(), Arc::clone(&retried));
+        request_update(
+            app.handle(),
+            |_| {},
+            // The retry's download finishes just as this update is declined.
+            move || {
+                let (installing, declining) = (Arc::clone(&retry), Arc::clone(&retry));
+                request_update(
+                    &handle,
+                    move |_| {
+                        installing.installed.fetch_add(1, Ordering::SeqCst);
+                    },
+                    move || {
+                        declining.declined.fetch_add(1, Ordering::SeqCst);
+                    },
+                );
+            },
+        );
+        next_question(&app).answer("Not now");
+
+        let question = next_question(&app);
+        assert!(question.text.contains("Installing the update"));
+        question.answer("Not now");
+        wait_until(|| retried.declined() == 1);
+        assert_eq!(retried.installed(), 0);
+        assert!(!app.state::<Arc<Quitting>>().has_begun());
         std::fs::remove_dir_all(data).unwrap();
     }
 }
