@@ -23,6 +23,7 @@ it('projects text and flat metadata, not unknown lists or comments, from the ori
 
 it.each([
   ['extra: [*unknown]', 'FRONTMATTER_UNSUPPORTED'],
+  ['... # end\n%YAML 1.2', 'FRONTMATTER_UNSUPPORTED'],
   ['extra: {nested: &anchor text}', 'FRONTMATTER_UNSUPPORTED'],
   ['extra: !!seq [text]', 'FRONTMATTER_UNSUPPORTED'],
   ['extra: {<<: {a: b}}', 'FRONTMATTER_UNSUPPORTED'],

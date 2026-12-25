@@ -97,6 +97,7 @@ export function readSkillFrontmatter(text: string): SkillHeaderResult {
   const unsupported = (offset = 0) => invalid('FRONTMATTER_UNSUPPORTED', line(offset));
   const root = doc.contents;
   if (!isMap(root) || doc.directives.docStart || doc.directives.yaml.explicit) return unsupported();
+  if (doc.directives.docEnd) return unsupported(doc.range?.[1]);
   nameSpan = nameRange(root, header, start);
   const error = doc.errors[0] ?? doc.warnings[0];
   if (error) return unsupported(error.pos[0]);
