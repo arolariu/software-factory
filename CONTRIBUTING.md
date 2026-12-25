@@ -148,6 +148,39 @@ will remove this file.
 
 The comment on `scanTypeViolations` lists the remaining gaps in how it reads tests and Svelte files.
 
+## Keep functions small
+
+A function has at most 60 lines of its own and a complexity of at most 15, so that it can be read,
+explained and tested on its own. [The function check](src/server/core/function-rules.ts) measures every
+function in the TypeScript files and Svelte scripts under `src/`, without tests, test helpers and `.d.ts`
+files. It runs with `npm test`. To run it alone, use `npm test -- src/server/core/function-rules.test.ts`.
+
+- **Own lines** are all lines of the function, minus those of functions inside it that span several
+  lines. A function inside that fits on one line counts as the outer function's own.
+- **Complexity** is 1, plus 1 for each `if`, loop, `catch`, `case`, `?:`, `&&`, `||` and `??`, in
+  the body and in parameter defaults. Functions inside count on their own.
+
+A failure names the function as `file#name`, the line where it starts, both numbers and what to do.
+A function without a name gets the name of the nearest named function around it, or `module` at the
+top level. The second one there ends in ` (2)`. To get within the limit, move parts into functions of
+their own that each do one thing, for example one that reads from Git and one that decides.
+
+**Known big functions.** [function-rules.baseline.test.json](src/server/core/function-rules.baseline.test.json)
+lists the functions that were above the limit when the check came. Don't add new ones. When one gets
+within the limit, delete the entry the test names. If you rename a listed function or move its file,
+update the entry and keep the list sorted. The list has no numbers, so that a change to a listed
+function does not conflict with every other branch that touches it. So the check does not notice when a
+listed function grows: don't let it.
+
+**What the check cannot see:**
+
+- Functions in Svelte markup, such as `onclick={() => …}`.
+- A listed function that grows, or a new function that takes the name and number of a listed one.
+
+The linter's `max-lines-per-function` is not used: it counts the lines of the functions inside too, so
+it would also report functions that are only long because they wrap others. Every file still has at
+most 1,000 lines.
+
 ## Choose the checks
 
 Start with the smallest check that exercises the change. Put behavior tests
@@ -160,6 +193,7 @@ if the [page policy](src/server/core/http/security-headers.ts) blocks something 
 | Guides, architecture or file moves | `npm test -- src/server/core/architecture-rules.test.ts` |
 | Types, Svelte diagnostics and the linter | `npm run check`, or `npm run lint` for the linter alone |
 | Added, moved or exported types, or `JSON.parse` | `npm test -- src/server/core/type-rules.test.ts` |
+| Added or longer functions | `npm test -- src/server/core/function-rules.test.ts` |
 | Server and shared code | `npm test` or `npm test -- src/server/slices/repositories/sync.test.ts` for one file |
 | Portal components in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
 | Coverage | `npm run coverage` for both suites, or `npm run coverage:server` and `npm run coverage:web` for one |
