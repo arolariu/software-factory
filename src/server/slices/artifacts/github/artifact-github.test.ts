@@ -7244,14 +7244,15 @@ describe('artifact-github', () => {
       expect(refGetCount() - ref0).toBe(1);
 
       // 2nd inspectBranch on unchanged ready branch with ETag -> 0 GET /repos calls, 1 conditional GET /git/ref (304)
+      f.clock.now += 899_999;
       const r1 = repoGetCount();
       const ref1 = refGetCount();
       expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
       expect(repoGetCount() - r1).toBe(0);
       expect(refGetCount() - ref1).toBe(1);
 
-      // Advance clock by 15 minutes -> cache expires -> fresh GET /repos call
-      f.clock.now += 15 * 60_000;
+      // An unchanged ref does not verify repository metadata or move its deadline.
+      f.clock.now += 1;
       const r2 = repoGetCount();
       expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
       expect(repoGetCount() - r2).toBe(1);
@@ -7311,16 +7312,20 @@ describe('artifact-github', () => {
       expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
       expect(repoGetCount() - r8).toBe(1);
 
-      // FIFO eviction when verifiedRepoCache exceeds 256 entries
-      for (let gen = 2; gen <= 258; gen += 1) {
+      for (let gen = 2; gen <= 256; gen += 1) {
         f.setConnection({ ...githubConnection, generation: gen });
         expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
       }
-      // Generation 1 was evicted, so switching back to generation 1 triggers a fresh GET /repos call
-      f.setConnection({ ...githubConnection, generation: 1 });
-      const r9 = repoGetCount();
-      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
-      expect(repoGetCount() - r9).toBe(1);
+      const rechecks = async (generation: number) => {
+        f.setConnection({ ...githubConnection, generation });
+        const before = repoGetCount();
+        expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+        return repoGetCount() - before;
+      };
+      expect(await rechecks(1)).toBe(0);
+      expect(await rechecks(257)).toBe(1);
+      expect(await rechecks(1)).toBe(0);
+      expect(await rechecks(2)).toBe(1);
     });
   });
 

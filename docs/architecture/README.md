@@ -221,6 +221,12 @@ withdraws the merge confirmation, and so does a file read that finds a changed r
 file read only offers **Retry**. See the
 [evidence boundary](threat-model.md#boundaries).
 
+The server evicts the least recently used entries from three pull caches
+(64 each), repository verification (256), documentation (32) and activity
+session counters (512 by default). Hits do not extend the 15-second live
+pull or 15-minute verification deadline. Documentation still checks the
+revision and activity finalization removes the run's session counters.
+
 **Checks and cost.** [Check counts](../../src/server/slices/runs/checks.ts) count only successes as passed;
 skipped and neutral checks stay in the total and do not block. Piece counts saved by older builds can
 include both as passes. [Cost checkpoints](../../src/server/slices/runs/costs.ts)
