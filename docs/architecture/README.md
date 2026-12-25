@@ -166,6 +166,8 @@ shared schema does not by itself make a capability available.
   scanner stay out of the compiled application. Rebuilds clear the server and
   shared output before compiling. [Build artifacts](../../scripts/build-artifacts.mjs)
   include the database schema and migrations, bundled agent packages and build metadata.
+  The desktop app ships the compiled sidecar as [a bundle](../../scripts/bundle-desktop-server.mjs)
+  of a few files.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a
@@ -190,6 +192,7 @@ shared schema does not by itself make a capability available.
 The [management runtime](../../src/server/core/composition/management-runtime.ts) registers GitHub.com
 with one device-flow GitHub App. The owner claims the instance with an operator code and
 GitHub approval. Sign-in, repository access and Copilot linking have **separate grants**.
+Signing in lasts 8 hours, and in the desktop app [until sign-out](data-model.md#application-tables).
 The [desktop supervisor](diagrams/d1-deployment.md) supplies the native setup
 and vault-key channel. When an existing application database has neither a
 vault nor a native key, the sidecar checks for credential references under
@@ -634,7 +637,7 @@ Each type has one definition and one home, enforced by
 | Code | Responsibility |
 |---|---|
 | [web/routes](../../src/web/routes/), [web/shell](../../src/web/shell/) and [web/slices](../../src/web/slices/) | SvelteKit page composition and loaders, shared navigation and session state, and feature views and actions respectively ([ADR 0036](../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)) |
-| [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration, background worker lifecycle and the desktop entry point |
+| [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration, background worker lifecycle, the desktop entry point and [what the desktop app is told](#desktop-messages) |
 | [server/core/http](../../src/server/core/http/) | Every route names its [access level](../../src/server/core/http/access.ts) (`public`, `session` or `owner`), or the server doesn't start. It checks the level before it reads the body, and again before a change. One [route builder](../../src/server/core/http/route-builder.ts) validates the input and the reply. The server answers only for its own [host name](../../src/server/core/http/host.ts), and a [page policy](../../src/server/core/http/security-headers.ts) limits what the portal may load |
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants, credential vault and Copilot catalog |
@@ -662,7 +665,124 @@ values, and upgrades idle branches that still use them.
 |---|---|
 | `npm start` | Compiled Node server on loopback. Development only. Defaults to `data/` beside `dist/`. |
 | [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default. |
-| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. |
+| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Before an upgrade of the data, the sidecar says so, and the supervisor waits until it's done. Once the sidecar is ready, the window goes to the portal, and the sidecar [tells the app](#desktop-messages) what's waiting for the owner. If the sidecar stops, the supervisor starts another. If the process that shows the page ends, the window loads the page again. |
+
+### Desktop messages
+
+The server tells the desktop app what's waiting for the owner, and the app sends events to
+the portal. The portal can ask for the app's help, but only through the server. Zoom,
+quitting and the copy of its saved view state are the exceptions.
+[ADR 0039](../adr/0039-the-server-drives-the-desktop-app.md) has the rules.
+
+**From the server to the app.** The server's standard output is a pipe that only the app
+reads. The app never answers there. It stops the server by closing the server's input.
+
+1. While the server starts, it writes plain lines: `upgrading` if it has to bring the data up
+   to date first, `key` to ask for a new vault key if there's none, and then `ready <port>` or
+   `error <code>`. The app waits up to 60 seconds for each line, but as long as it takes for
+   the one after `upgrading`.
+2. After `ready`, every line is one message in JSON. A `status` has what's waiting and what's
+   running. An `ended` is about one run or job that has just ended. The first `status`
+   follows `ready` at once, whatever happens, to show that the server speaks the app's
+   version. If the server can't gather one, it says that nobody is signed in.
+3. [`desktop-feed.ts`](../../src/server/core/composition/desktop-feed.ts) gathers both from
+   the database every five seconds, in the portal's words. It makes no network calls. Its
+   reads aren't in the [telemetry](../telemetry.md), because they would fill it.
+4. [`desktop-status.ts`](../../src/server/core/composition/desktop-status.ts) writes a
+   status when it changed, and once a minute if it didn't. While the app is behind, the last
+   100 endings wait for it. Once it has caught up, it gets those and the newest status. After
+   a sign-out it gets no titles, not even ones that were waiting. While the server can't tell
+   whether the owner is signed in, those keep waiting.
+5. In the app, [`output.rs`](../../src-tauri/supervisor/src/output.rs) reads the lines after
+   `ready`. If the first of them isn't a `status` of version 1, the start fails, because that
+   server doesn't belong to this app. Any later line that the app can't read is skipped, and
+   its log says why without quoting it.
+6. [`server.rs`](../../src-tauri/app/src/server.rs) hands on the messages in order, and only
+   those of the server that runs now. While the app is busy, only the newest status and the
+   last 100 endings wait. The tray, the badge, the window's title and notifications show them.
+
+Nothing else may write to that output. The server's log goes to a file. The app must keep
+reading: on Windows a full pipe stops the whole server until there's room again. So the
+thread that reads never waits for the rest of the app. If the pipe breaks after `ready`, the
+server logs `DESKTOP_PIPE_BROKEN` and sends nothing more, but runs on until its input closes.
+
+**From the app to the portal.**
+
+1. [`send`](../../src-tauri/app/src/window.rs) hands an event to the page.
+   [`PageEvents`](../../src-tauri/app/src/page.rs) keeps it until the portal has loaded.
+   Other pages can't take events, such as the start screen, or the one that stands in for the
+   portal while the server starts again.
+2. The app's start-up script puts `window.__factoryDesktop` in the page. Its first event,
+   `host`, names the system. Later ones wait there until the portal listens. Anything in the
+   page can change this object, so the app never relies on it.
+3. [`desktop.ts`](../../src/web/shell/desktop.ts) checks each event, and the shell acts on
+   it. No other file in the portal looks for the app. Pages use `useShell().desktop`, whose
+   `platform` is null in a browser.
+
+When the server stops, and when it's back, the page gets `server`. The shell then checks how the
+server is, and shows or removes its notice. By itself, it checks only every 30 seconds.
+
+A portal link that asks for a new tab arrives as `open`, so it opens in the app's window
+after the usual check for unsaved work. That window has no second tab for signing in again.
+If a session ends with unsent text on the page, the shell asks before it leaves. GitHub
+links open in the browser, and files are refused.
+
+When the page saves a file, [`saved.rs`](../../src-tauri/app/src/saved.rs) gives it a safe
+name that isn't in use. Afterwards the page gets `saved` with the file's ID, name and folder,
+or `saveFailed`. With the ID it can ask to see the file in its folder.
+
+**From the portal to the app, through the server.**
+
+1. The page can't call the app, so [`desktop.ts`](../../src/web/shell/desktop.ts) asks the
+   server, under `/api/desktop/`.
+   [`desktop-routes.ts`](../../src/server/slices/settings/desktop-routes.ts) checks who's
+   asking and what for, like every other route. The page names a run by its ID, and the
+   server looks up the folder. A hosted factory doesn't have these routes.
+2. The server answers with an action, marked by the header `x-factory-desktop-action`. The
+   app's [proxy](../../src-tauri/app/src/proxy.rs) keeps such an answer to itself. It takes
+   one only from these routes.
+3. [`actions.rs`](../../src-tauri/app/src/actions.rs) does what the action says: it reads or
+   changes the app's settings, or shows a folder in the file manager. It never opens a file,
+   because that would run it. The page gets a `settings` or `done` message, or an error that
+   looks like the server's own ([B12.4](threat-model.md#threats-per-boundary)).
+
+**From the portal to its window.** Zoom and quitting have to work before sign-in and while the
+server is down. So the page sends `zoom` or `quit` to `/__factory_desktop_window`, and the
+proxy answers without the server. Like every request, it needs the window's proof cookie.
+[`DesktopControls.svelte`](../../src/web/shell/layout/DesktopControls.svelte) has the buttons
+and keys for these and for back, forward, reload and find. On macOS the keys belong to the
+[app's menu](../../src-tauri/app/src/menu.rs), which sends the page a `command`.
+
+The portal keeps view state in `localStorage`, which belongs to an address, and the proxy's port
+can change. So a script of the app sends a copy of the portal's `factory.*` entries to
+`/__factory_desktop_storage`, and [`storage.rs`](../../src-tauri/app/src/storage.rs) puts them back
+at the next start.
+
+The [start screen](../../src-tauri/app/start-screen/) doesn't use these messages. It's the
+only page that can call Tauri commands: [`retry`, `show_logs` and
+`quit`](../../src-tauri/app/src/start_screen.rs). Tauri refuses the portal
+([B12.1](threat-model.md#threats-per-boundary)).
+
+**To add a message,** start with [the schemas](../../src/shared/core/desktop.ts), which
+define what TypeScript and Rust send each other. The tests of both languages read
+[the same samples](../../src/shared/core/desktop.samples.test.json) and fail until both know the
+message.
+
+1. Add its schema to `DESKTOP_MESSAGES`, in the channel it travels on.
+2. Add samples to that channel. `current` needs every field and every listed value, and one
+   message without each optional field. `refused` holds what a reader must not accept.
+3. Add it to the channel's enum in [the Rust crate](../../src-tauri/protocol/src/lib.rs),
+   and its name to `TYPES`. If it can hold a title, a name, an address or a path, write its
+   `Debug` by hand like [the others](../../src-tauri/protocol/src/debug.rs), because debug
+   output ends up in logs.
+4. Send it with `desktopMessage` or the Rust enum, which can't build anything else. Read it
+   with the crate's `read`, or in the portal with `readDesktopEvent`. Readers ignore fields
+   and skip types they don't know.
+
+**Version 1 can grow** by message types, optional fields, and values in the lists marked
+open. **Start version 2** to rename, remove or retype a field, to make one required, or to
+change what one means. Then change the number in both languages together. It belongs to the
+contract, not to a release. The app and its server ship together, so they don't negotiate.
 
 ## Where the design goes further
 

@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0005 point 3", "0005 point 5"]
-amended_by: []
+amended_by: ["0039"]
 ---
 
 # The factory uses one GitHub App, one owner grant from sign-in, and short-lived tokens
@@ -84,6 +84,9 @@ The [identity and tokens design](../superpowers/specs/2026-11-29-identity-and-to
   the portal identity it would have created at sign-in, for the same user, and drops the
   table. An existing portal identity keeps its user. Device flow for `<tenant>.ghe.com` and
   the single owner grant are still proposed.
+- 2026-12-25: Accepted [ADR 0039](0039-the-server-drives-the-desktop-app.md) replaces the limit
+  in rule 16 for the desktop app. There, a session lasts until the owner signs out. For hosted
+  factories the limit is still proposed.
 
 ## References
 

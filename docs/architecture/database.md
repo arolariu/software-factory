@@ -238,7 +238,7 @@ Use a trigger only for a rule that must always hold. What a run does next is dec
 
 - at startup, it refreshes the statistics that SQLite uses to choose indexes. If the file was created
   without incremental vacuum, it is first rewritten once. A file with more than 256 MB of data is left as it
-  is, because the desktop app waits only 15 seconds for the server;
+  is, because the desktop app waits only 60 seconds for a start without an upgrade;
 - every six hours and at shutdown, it refreshes statistics that are out of date;
 - after each hourly cleanup of activity events, it returns up to 4 MB of free space to the disk.
 

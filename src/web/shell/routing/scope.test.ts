@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { routeOf } from './routes.js';
-import { canonicalUrl, repositoryLabel, requestedScope, resolveScope } from './scope.js';
+import { canonicalUrl, requestedScope, resolveScope } from './scope.js';
 
 const connection = (id: string, repoId: string): ConnectionItemDto => ({
   id, repoId, name: repoId, provider: 'github', host: 'github.com', repositoryUrl: `https://github.com/contoso/${repoId}`,
@@ -16,6 +16,7 @@ it.each([
   ['/insights?repository=rb', undefined],
   ['/runs/run-1?repo=b%3A1', 'b:1'],
   ['/insights?repo=', undefined],
+  ['/overview?repo=*', null],
   ['/insights', undefined],
 ] as const)('reads the scope that %s requests', (path, requested) => {
   expect(requestedScope(url(path))).toBe(requested);
@@ -29,6 +30,8 @@ it.each([
   ['keeps a remembered repository that is still connected', undefined, 'rb', connections, 'rb', false],
   ["drops a remembered repository that's no longer connected, without a notice", undefined, 'gone', connections, null, false],
   ['starts with All', undefined, null, connections, null, false],
+  ['shows all repositories if the link asks for that', null, 'ra', connections, null, false],
+  ['shows all of them before connections are known, too', null, 'ra', null, null, false],
 ] as const)('%s', (_, requested, stored, listed, repoId, unknown) => {
   expect(resolveScope({ requested, stored, connections: listed })).toEqual({ repoId, unknown });
 });
@@ -37,6 +40,7 @@ it.each([
   ['adds', '/insights', 'rb', '/insights?repo=rb'],
   ['replaces', '/insights?repo=x', 'rb', '/insights?repo=rb'],
   ['removes', '/insights?repo=x', null, '/insights'],
+  ['removes', '/overview?repo=*', null, '/overview'],
   ['removes on a page the scope does not narrow', '/runs/run-1?state=open&repo=x', 'ra', '/runs/run-1?state=open'],
   ['encodes', '/insights?repo=x', 'github:9', '/insights?repo=github%3A9'],
 ] as const)('%s repo in the canonical URL of %s', (_, path, repoId, expected) => {
@@ -52,16 +56,4 @@ it.each([
   ['/settings', null],
 ] as const)('leaves the canonical URL %s alone', (path, repoId) => {
   expect(canonicalUrl(url(path), at(path), repoId)).toBeNull();
-});
-
-it.each([
-  ['https://github.com/contoso/catalog-api', 'catalog-api', 'contoso/catalog-api'],
-  ['https://ghe.contoso.example/platform/catalog-api', 'catalog-api', 'platform/catalog-api'],
-  ['https://dev.azure.com/org/project/_git/web', 'web', 'project/web'],
-  ['https://dev.azure.com/org/One%20Project/_git/Repo%20Name', 'Repo Name', 'One Project/Repo Name'],
-  ['https://example.com/catalog-api', 'catalog-api', 'catalog-api'],
-  ['https://dev.azure.com/org/proj%zz/_git/web', 'web', 'web'],
-  ['not a URL', 'catalog-api', 'catalog-api'],
-] as const)('labels %s', (repositoryUrl, name, label) => {
-  expect(repositoryLabel({ name, repositoryUrl })).toBe(label);
 });

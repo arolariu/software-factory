@@ -1,8 +1,11 @@
 import { mount, tick, unmount } from 'svelte';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { AccessCheckRequestDto, ConnectionItemDto } from '../../shared/slices/repositories/schemas.js';
 import AppShell from '../routes/Portal.test-helper.svelte';
+import { fakeDesktop } from './desktop.test-helper.js';
+import type { PortalRouter } from './routing/navigation.svelte.js';
+import { testRouter } from './routing/navigation.test-helper.js';
 import { pulseFixture } from './shell-pulse.test-helper.js';
 import { accessProblem, PortalReadError, problemCode, problemFields, readCopilotCatalog } from './http/client.js';
 import { shortcuts, shortcutStorageKey } from './ui/preferences.svelte.js';
@@ -33,6 +36,7 @@ afterEach(async () => {
   app = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  delete window.__factoryDesktop;
   history.replaceState(null, '', originalUrl);
   document.title = originalTitle;
   sessionStorage.removeItem('factory.scope');
@@ -41,11 +45,12 @@ afterEach(async () => {
   target.remove();
 });
 
-function show(path: string, build = Response.json({ revision: null, builtAt: null, runUrl: null }), reply = signedOut) {
+function show(path: string, build = Response.json({ revision: null, builtAt: null, runUrl: null }), reply = signedOut,
+  router?: () => PortalRouter) {
   history.replaceState(null, '', path);
   const wire = vi.fn(async (url: string, init?: RequestInit) => url === '/api/build' ? build : reply(url, init));
   vi.stubGlobal('fetch', wire);
-  app = mount(AppShell, { target });
+  app = mount(AppShell, { target, props: router ? { router: router() } : {} });
   return wire;
 }
 
@@ -2549,4 +2554,304 @@ it('stays idle on Information without repositories', async () => {
   await vi.advanceTimersByTimeAsync(60_000);
   const expected = ['/api/build', '/api/auth/csrf', '/api/me', '/api/connections', '/api/copilot/accounts'];
   expect(wire.mock.calls.map(([url]) => url).filter((url) => !expected.includes(url))).toEqual([]);
+});
+
+const openInApp = (href: string) => ({ v: 1, type: 'open', data: { href } });
+
+it('opens what the app asks for in this window, and asks first if that would lose an edit', async () => {
+  // The first one was chosen before the portal had started.
+  const desktop = fakeDesktop('windows', openInApp('/settings'));
+  editableSession('/overview');
+  const device = await factoryDevice();
+  const unsaved = () => (JSON.parse(desktop.drafts!()) as { data: unknown }).data;
+  expect(unsaved()).toEqual({ unsaved: false });
+  await device.fill('Unsaved host');
+  expect(unsaved()).toEqual({ unsaved: true });
+  desktop.receive(openInApp('/insights?repo=ra'));
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  expect(where()).toBe('/settings');
+  await expect.element(device).toHaveValue('Unsaved host');
+  desktop.receive(openInApp('/insights?repo=ra'));
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect.poll(where).toBe('/insights?repo=ra');
+  expect(current()).toEqual(['Insights']);
+  history.back();
+  await expect.poll(where).toBe('/settings');
+  await unmount(app!);
+  app = undefined;
+  desktop.receive(openInApp('/jobs'));
+  expect(where()).toBe('/settings');
+});
+
+it.each([['Command palette', 'Control'], ['Keyboard shortcuts', 'Shift']])('closes the %s when the app opens a page', async (name, modifier) => {
+  const desktop = fakeDesktop('windows');
+  show('/overview');
+  await userEvent.keyboard(modifier === 'Control' ? '{Control>}k{/Control}' : '{Shift>}?{/Shift}');
+  const dialog = page.getByRole('dialog', { name });
+  await expect.element(dialog).toBeVisible();
+  desktop.receive(openInApp('/jobs'));
+  await expect.poll(where).toBe('/jobs');
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
+it.each<[string, () => unknown]>([
+  ['question', () => railLink('Issues').click()],
+  ['list of drafts', () => press({ key: 'F5' })],
+])('opens a page from the app in place of an open %s', async (_name, openDialog) => {
+  const desktop = fakeDesktop('windows');
+  editableSession('/settings');
+  await (await factoryDevice()).fill('Unsaved host');
+  await openDialog();
+  await expect.element(page.getByRole('dialog')).toBeVisible();
+  desktop.receive(openInApp('/insights?repo=ra'));
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect.poll(where).toBe('/insights?repo=ra');
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+});
+
+it('says at once when the server of the app stops, and when it is back', async () => {
+  const desktop = fakeDesktop('windows');
+  let isUp = true;
+  show('/overview', undefined, (url) => url === '/healthz'
+    ? isUp ? Response.json({ status: 'ok' }) : new Response(null, { status: 503 }) : connected()(url));
+  await expect.element(page.getByRole('heading', { level: 1 })).toBeVisible();
+  const notice = page.getByText(/restarting or unavailable/i);
+  await expect.element(notice).not.toBeInTheDocument();
+  isUp = false;
+  desktop.receive({ v: 1, type: 'server', data: {} });
+  await expect.element(notice).toBeVisible();
+  isUp = true;
+  desktop.receive({ v: 1, type: 'server', data: {} });
+  await expect.element(notice).not.toBeInTheDocument();
+});
+
+// Kit takes a moment to load a page, and a later navigation takes its place.
+function slowRouter(loaded: Promise<void>) {
+  const { router } = testRouter();
+  const { goto } = router;
+  let latest = {};
+  router.goto = async (url, options) => {
+    const mine = latest = {};
+    if (!options.shallow) await loaded;
+    if (mine === latest) await goto(url, options);
+  };
+  return router;
+}
+
+it.each([true, false])('leads to the settings of the app only in the app: %s', async (inApp) => {
+  if (inApp) fakeDesktop('windows');
+  show('/overview', undefined, (url) => url === '/api/me'
+    ? Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] }) : connected()(url));
+  await page.getByRole('button', { name: 'Account: Owner' }).click();
+  await expect.element(page.getByRole('link', { name: 'Agentic Runs', exact: true })).toBeVisible();
+  expect(page.getByRole('link', { name: 'Desktop', exact: true }).query()?.getAttribute('href') ?? null).toBe(inApp ? '/settings#desktop' : null);
+});
+
+/** Presses a key, and says whether the page kept it from the web view. */
+const press = (init: KeyboardEventInit) =>
+  !document.body.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, cancelable: true, ...init }));
+/** Counts reloads and keeps this document alive. */
+function countReloads() {
+  const reloads = vi.fn();
+  const stop = new AbortController();
+  window.navigation!.addEventListener('navigate', (event) => {
+    if (event.navigationType !== 'reload') return;
+    event.preventDefault();
+    reloads();
+  }, { signal: stop.signal });
+  onTestFinished(() => stop.abort());
+  return reloads;
+}
+
+it('leaves going back, reloading and zooming to a browser', async () => {
+  show('/settings');
+  await expect.element(rail()).toBeVisible();
+  for (const name of ['Back', 'Forward', 'Reload']) await expect.element(page.getByRole('button', { name, exact: true })).not.toBeInTheDocument();
+  expect(press({ key: 'r', ctrlKey: true })).toBe(false);
+  expect(window.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, ctrlKey: true, cancelable: true }))).toBe(true);
+});
+
+it('reloads in the app, but shows drafts first', async () => {
+  fakeDesktop('windows');
+  const reloads = countReloads();
+  editableSession('/issues?repo=ra&new=1');
+  const title = page.getByLabelText('Title', { exact: true });
+  await expect.element(title).toBeVisible();
+  await page.getByRole('button', { name: 'Reload', exact: true }).click();
+  expect(reloads).toHaveBeenCalledOnce();
+  expect(press({ key: 'F5' })).toBe(true);
+  expect(reloads).toHaveBeenCalledTimes(2);
+  // Holding the key isn't asking again.
+  expect(press({ key: 'F5', repeat: true })).toBe(true);
+  expect(reloads).toHaveBeenCalledTimes(2);
+
+  await title.fill('Unpublished change');
+  expect(press({ key: 'r', ctrlKey: true })).toBe(true);
+  const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+  await dialog.getByRole('button', { name: 'Stay' }).click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(reloads).toHaveBeenCalledTimes(2);
+  press({ key: 'r', ctrlKey: true });
+  await dialog.getByRole('button', { name: 'Reload and lose drafts' }).click();
+  expect(reloads).toHaveBeenCalledTimes(3);
+});
+
+it('goes back and forward in the app, with keys, buttons and the menu', async () => {
+  const desktop = fakeDesktop('linux');
+  editableSession('/overview');
+  await railLink('Settings').click();
+  await expect.poll(where).toBe('/settings');
+  await page.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect.poll(where).toBe('/overview');
+  expect(press({ key: 'ArrowRight', altKey: true })).toBe(true);
+  await expect.poll(where).toBe('/settings');
+  desktop.receive({ v: 1, type: 'command', data: { name: 'back' } });
+  await expect.poll(where).toBe('/overview');
+  await page.getByRole('button', { name: 'Forward', exact: true }).click();
+  await expect.poll(where).toBe('/settings');
+});
+
+it('zooms and quits in the app', async () => {
+  fakeDesktop('windows');
+  const sent: unknown[] = [];
+  let percent = 100;
+  show('/settings', undefined, (url, init) => {
+    if (url !== '/__factory_desktop_window') return signedOut(url);
+    const { type, data } = JSON.parse(String(init?.body)) as { type: string; data: object };
+    sent.push([type, data]);
+    percent += 10;
+    return Response.json(type === 'zoom' ? { v: 1, type: 'zoomed', data: { percent } } : { v: 1, type: 'done', data: {} });
+  });
+  await expect.element(rail()).toBeVisible();
+  expect(press({ key: '+', ctrlKey: true })).toBe(true);
+  await expect.element(page.getByText('Zoom 110%')).toBeVisible();
+  // A touchpad sends many small steps where a wheel sends one.
+  const wheel = (deltaY: number) => window.dispatchEvent(new WheelEvent('wheel', { deltaY, ctrlKey: true, cancelable: true }));
+  for (let step = 0; step < 10; step++) expect(wheel(6)).toBe(false);
+  await expect.element(page.getByText('Zoom 120%')).toBeVisible();
+  await expect.element(page.getByText('Zoom 110%')).not.toBeInTheDocument();
+  expect(window.dispatchEvent(new WheelEvent('wheel', { deltaY: 100, cancelable: true }))).toBe(true);
+  expect(sent).toEqual([['zoom', { step: 'in' }], ['zoom', { step: 'out' }]]);
+
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await page.getByRole('combobox').fill('quit');
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(() => sent.at(-1)).toEqual(['quit', {}]);
+});
+
+it.each(['linux', 'macos'] as const)('finds text on the page on %s', async (platform) => {
+  const desktop = fakeDesktop(platform);
+  show('/settings');
+  await expect.element(rail()).toBeVisible();
+  if (platform === 'linux') expect(press({ key: 'f', ctrlKey: true })).toBe(true);
+  else desktop.receive({ v: 1, type: 'command', data: { name: 'find' } });
+  const field = page.getByRole('searchbox', { name: 'Find on this page' });
+  await expect.element(field).toHaveFocus();
+  await field.fill('settings');
+  await expect.element(page.getByText(/^1 of \d+$/)).toBeVisible();
+  (document.activeElement as HTMLElement).blur();
+  desktop.receive({ v: 1, type: 'command', data: { name: 'find' } });
+  await expect.element(field).toHaveFocus();
+  await page.getByRole('search').getByRole('button', { name: 'Close' }).click();
+  await expect.element(field).not.toBeInTheDocument();
+});
+
+it('finds nothing while a dialog is open, and starts from the palette', async () => {
+  const desktop = fakeDesktop('linux');
+  show('/settings');
+  await expect.element(rail()).toBeVisible();
+  const field = page.getByRole('searchbox', { name: 'Find on this page' });
+  const find = () => { desktop.receive({ v: 1, type: 'command', data: { name: 'find' } }); };
+  // From then on it's loaded, so it could open at once.
+  find();
+  await page.getByRole('search').getByRole('button', { name: 'Close' }).click();
+  await expect.element(field).not.toBeInTheDocument();
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(page.getByRole('combobox')).toHaveFocus();
+  find();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(document.querySelector('.find')).toBeNull();
+  await page.getByRole('combobox').fill('find on this page');
+  await userEvent.keyboard('{Enter}');
+  await expect.element(field).toHaveFocus();
+});
+
+it('says where a file went, and shows it there', async () => {
+  const desktop = fakeDesktop('windows');
+  const sent: unknown[] = [];
+  let answer = () => Response.json({ v: 1, type: 'done', data: {} });
+  show('/overview', undefined, (url, init) => {
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/desktop/reveal') { sent.push(JSON.parse(String(init?.body))); return answer(); }
+    return connected()(url);
+  });
+  const saved = (id: string, name: string) => desktop.receive({ v: 1, type: 'saved', data: { id, name, folder: 'Downloads' } });
+  await expect.element(page.getByRole('heading', { level: 1 })).toBeVisible();
+  saved('file-7', 'insights.csv');
+  await expect.element(page.getByText('insights.csv saved to Downloads')).toBeVisible();
+  await page.getByRole('button', { name: 'Show in Explorer' }).click();
+  await expect.poll(() => sent).toEqual([{ target: 'saved', id: 'file-7' }]);
+
+  answer = () => Response.json({ code: 'NOT_FOUND' }, { status: 404 });
+  saved('file-8', 'moved.csv');
+  await page.getByRole('button', { name: 'Show in Explorer' }).click();
+  await expect.element(page.getByText('Could not show moved.csv in Explorer.')).toBeVisible();
+
+  desktop.receive({ v: 1, type: 'saveFailed', data: { name: 'big.csv' } });
+  await expect.element(page.getByText('big.csv could not be saved.')).toBeVisible();
+});
+
+it('opens a list from the app for all repositories, whichever one is chosen', async () => {
+  const desktop = fakeDesktop('windows');
+  show('/insights?repo=rb', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  desktop.receive(openInApp('/overview?repo=*'));
+  await expect.poll(where).toBe('/overview');
+  await expect.poll(scopeLabel).toBe('All repositories');
+});
+
+it('opens what the app asked for before the start, although the shell records the scope meanwhile', async () => {
+  const loaded = Promise.withResolvers<void>();
+  fakeDesktop('linux', openInApp('/settings'));
+  show('/overview?repo=rb', undefined, connected(), () => slowRouter(loaded.promise));
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  loaded.resolve();
+  await expect.poll(where).toBe('/settings');
+});
+
+// The session ends while the owner writes, so the text exists only on this page.
+async function refusedWorkItem() {
+  let expired = false;
+  show('/issues?repo=ra&new=1', undefined, (url, init) => {
+    if (expired) return new Response(null, { status: 401 });
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return Response.json({ items: [catalog] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    return connected([catalog])(url, init);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Not sent yet');
+  expired = true;
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Copy unsaved text' })).toBeVisible();
+  return title;
+}
+
+it('asks in the app before sign-in takes the place of unsent text', async () => {
+  const desktop = fakeDesktop('macos');
+  const title = await refusedWorkItem();
+  await expect.element(page.getByRole('link', { name: 'Open sign-in', exact: true })).toHaveAttribute('href', '/settings');
+  desktop.receive(openInApp('/settings'));
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(title).toHaveValue('Not sent yet');
+  await expect.element(page.getByRole('button', { name: 'Copy unsaved text' })).toBeVisible();
+});
+
+it('leaves sign-in to a new tab in a browser, and asks nothing', async () => {
+  await refusedWorkItem();
+  await expect.element(page.getByRole('link', { name: 'Open sign-in in a new tab', exact: true })).toHaveAttribute('target', '_blank');
+  await railLink('Settings').click();
+  await expect.poll(where).toBe('/settings');
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
 });

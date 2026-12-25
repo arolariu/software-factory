@@ -3,6 +3,9 @@ import { OPAQUE_ID_SEGMENT } from '../../../shared/core/constants.js';
 /** Name of the `HttpOnly` cookie carrying the opaque portal session identifier. */
 export const SESSION_COOKIE_NAME = 'factory_session';
 
+/** Seconds (`400 days`) the desktop app's window keeps {@link SESSION_COOKIE_NAME}. No browser keeps a cookie longer. */
+export const DESKTOP_SESSION_COOKIE_MAX_AGE = 34_560_000;
+
 /** Lowercase HTTP request header name carrying the anti-CSRF token for state-changing requests. */
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 
@@ -93,6 +96,9 @@ export const API_PROBLEMS = {
   JOB_INVALID_YAML: [422, 'Job YAML is invalid'],
   JOB_DRAFT_ALREADY_RESOLVED: [409, 'Job draft is already resolved'],
   SNAPSHOT_CHANGED: [409, 'Snapshot has changed'],
+  WORKSPACE_GONE: [409, 'The workspace is gone'],
+  WORKSPACE_ELSEWHERE: [409, 'The workspace is on another computer'],
+  WORKSPACE_NOT_READY: [409, 'The workspace is not ready yet'],
   TASK_OPERATION_PENDING: [409, 'A task operation is still pending'],
   RUN_ALREADY_ACTIVE: [409, 'A run is already active for this issue'],
   RUN_MIRRORED: [409, 'Run is active on another device'],

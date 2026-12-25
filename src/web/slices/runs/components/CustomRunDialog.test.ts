@@ -64,6 +64,23 @@ it('loads supported models, preselects the default, and returns the custom launc
   trigger.remove();
 });
 
+it('counts instructions as unsaved until the run is confirmed', async () => {
+  vi.stubGlobal('fetch', async () => Response.json(options));
+  let unsaved: () => boolean | string = () => false;
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm: () => {} },
+    context: shellContext({ guardLeave: (check) => { unsaved = check; return () => { unsaved = () => false; }; } }),
+  });
+  const instructions = page.getByLabelText('Custom instructions (optional)');
+  await expect.element(instructions).toBeVisible();
+  expect(unsaved()).toBe(false);
+  await instructions.fill('Prefer a small change.');
+  expect(unsaved()).toBe(true);
+  await userEvent.keyboard('{Control>}{Enter}{/Control}');
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+  expect(unsaved()).toBe(false);
+});
+
 it('retries only the failed launch read in the same dialog', async () => {
   const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, { status: 502 })).mockResolvedValueOnce(Response.json(options));
   vi.stubGlobal('fetch', fetcher);

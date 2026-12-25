@@ -680,3 +680,35 @@ export interface InsightsSourcePort {
   insightsMaterials(scope: InsightsScope): Iterable<InsightsMaterial>;
   insightsRevision(): string;
 }
+
+/** What names a run in the desktop app. */
+interface RunHeadline {
+  runId: string;
+  connectionId: string;
+  workItemKey: string;
+  title: string;
+}
+
+interface ActiveRun extends RunHeadline {
+  /** The first thing it needs from the owner, or null. */
+  pending: { id: string; decision: boolean; label: string; since: string } | null;
+}
+
+/** Where a run's agents work on this computer, or why there's no folder to show. */
+export type RunWorkspace =
+  | { path: string }
+  | { reasonCode: 'WORKSPACE_GONE' | 'WORKSPACE_ELSEWHERE' | 'WORKSPACE_NOT_READY' };
+
+/** The runs that the desktop app shows. It asks every five seconds, so these only read the database, except `workspace`. */
+export interface RunDesktopReads {
+  active(requester: Requester): ActiveRun[];
+  /** How many runs there are, of everyone. Nothing deletes one. */
+  known(): number;
+  /** The IDs of the runs that came after that many, also of those that are over or from another computer. */
+  addedSince(requester: Requester, known: number): string[];
+  /** Null while it's going, and for one the owner stopped or rejected. */
+  ended(runId: string): (RunHeadline & { outcome: 'failed' | 'finished'; endedAt: string }) | null;
+  localSessions(): number;
+  /** Null if the requester has no such run, or if GitHub manages it. */
+  workspace(requester: Requester, runId: string): RunWorkspace | null;
+}

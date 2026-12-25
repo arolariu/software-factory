@@ -30,7 +30,7 @@ pub(crate) struct OwnedChild {
 }
 
 impl OwnedChild {
-    pub(crate) fn spawn(command: &mut Command) -> io::Result<Self> {
+    pub(crate) fn spawn(mut command: Command) -> io::Result<Self> {
         let job = create_job()?;
         let mut child = command.creation_flags(CREATE_NO_WINDOW).spawn()?;
         if unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) } == 0 {
@@ -46,18 +46,20 @@ impl OwnedChild {
         })
     }
 
-    pub(crate) fn take_stdin(&mut self) -> Option<ChildStdin> {
-        self.child.stdin.take()
+    pub(crate) fn stdin(&mut self) -> Option<&mut ChildStdin> {
+        self.child.stdin.as_mut()
     }
 
     pub(crate) fn take_stdout(&mut self) -> Option<ChildStdout> {
         self.child.stdout.take()
     }
 
+    /// Closes its input, which asks the child to end. If it hasn't after this time, it's forced to.
     pub(crate) fn stop_tree(&mut self, timeout: Duration) -> io::Result<ExitStatus> {
         if self.finished {
             return self.child.wait();
         }
+        drop(self.child.stdin.take());
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(status) = self.child.try_wait()? {

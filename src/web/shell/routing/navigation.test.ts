@@ -91,6 +91,25 @@ it('checks unload and lists pending reasons without prompting or discarding', as
   expect(discard).not.toHaveBeenCalled();
 });
 
+it('lets an accepted reload pass, even if the browser asks a moment later', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    const reload = vi.spyOn(navigation.router, 'reload').mockReturnValue();
+    navigation.guardLeave(() => true);
+    navigation.reload();
+    expect(reload).toHaveBeenCalledOnce();
+    // WebKit asks only after the call has returned.
+    expect(mayUnload()).toBe(true);
+    // Whatever leaves the page next wasn't accepted.
+    expect(mayUnload()).toBe(false);
+    navigation.reload();
+    expect(reload).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1_000);
+    expect(mayUnload()).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
 it('keeps router scroll offsets separate from edits retired on lost repository access', async () => {
   navigation.dispose();
   let signedIn = true;
@@ -195,6 +214,26 @@ it('keeps the page mounted with remount: false', async () => {
   await navigation.go('/one', { remount: false });
   expect(navigation.url.pathname).toBe('/one');
   expect(navigation.visit).toBe(0);
+});
+
+it.each([
+  ['is there', (page: PromiseWithResolvers<void>) => page.resolve()],
+  ['turns out to be missing', (page: PromiseWithResolvers<void>) => page.reject(new Error('No such page'))],
+])('is loading from the moment it is asked for a page until that page %s', async (_end, finish) => {
+  const page = Promise.withResolvers<void>();
+  vi.spyOn(navigation.router, 'goto').mockReturnValueOnce(page.promise);
+  const opened = navigation.go('/next');
+  // The router doesn't say so yet. Kit's needs a few steps before it does.
+  expect([navigation.router.loading, navigation.loading]).toEqual([false, true]);
+  finish(page);
+  await opened.catch(() => {});
+  expect(navigation.loading).toBe(false);
+});
+
+it('is not loading while it only records something on this entry', async () => {
+  const recorded = navigation.go('/start', { replace: true, remount: false, shallow: true });
+  expect(navigation.loading).toBe(false);
+  await recorded;
 });
 
 it('keeps the current entry when a non-recoverable edit blocks leaving', async () => {

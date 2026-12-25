@@ -36,6 +36,9 @@ export const JOB_DRAFT_DISCARD_ROUTE_PATH =
 /** MIME type recorded for YAML artifacts committed onto the orphan artifact branch. */
 export const YAML_MIME_TYPE = 'application/x-yaml';
 
+/** SQL list of the draft statuses that the owner still has to settle, for `job_run_drafts.status`. */
+export const OPEN_DRAFT_STATUSES_SQL = "('pending', 'publishing')";
+
 /** Number of recent executions hydrated per job alongside any active/unresolved-draft runs. */
 export const LATEST_RUNS_LIMIT = 20;
 

@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { dirname, join } from 'node:path';
+import { describe, expect, it, vi } from 'vitest';
 import { AGENT_GIT_BRANCH } from '../../../shared/slices/agents/constants.js';
-import { createAgentGitMirror } from './git-mirror.js';
+import { createAgentGitMirror, GitUnavailableError, type AgentGitMirror } from './git-mirror.js';
 
 describe('agent-git', () => {
   it('commits agent definitions on the software-factory/agents branch and deletes cleanly', () => {
@@ -46,6 +46,60 @@ describe('agent-git', () => {
         { path: 'agents/ui-helper.agent.md', content: '---\nname: ui-helper\n---\n' },
       ], 'No-op batch')).toBe(batchSha);
     } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  // A power failure can do that, or an app that quits. The next start does the same work again.
+  it.each<[string, (dir: string) => void]>([
+    ['the files were committed', (dir) => execFileSync('git', ['init', '-q', '-b', AGENT_GIT_BRANCH], { cwd: dir })],
+    ['Git gave its locks back', (dir) => {
+      execFileSync('git', ['init', '-q', '-b', AGENT_GIT_BRANCH], { cwd: dir });
+      mkdirSync(dirname(join(dir, '.git', 'refs', 'heads', AGENT_GIT_BRANCH)), { recursive: true });
+      for (const lock of ['index', 'HEAD', `refs/heads/${AGENT_GIT_BRANCH}`]) writeFileSync(join(dir, '.git', `${lock}.lock`), '');
+    }],
+    ['the repository was finished', (dir) => {
+      mkdirSync(join(dir, '.git', 'refs'), { recursive: true });
+      writeFileSync(join(dir, '.git', 'HEAD'), `ref: refs/heads/${AGENT_GIT_BRANCH}\n`);
+      writeFileSync(join(dir, '.git', 'config.lock'), '');
+    }],
+  ])('goes on where it was cut off, before %s', (_when, leaveBehind) => {
+    const files = [
+      { path: 'agents/defaults/planner.agent.md', content: '---\nname: planner\n---\n' },
+      { path: 'agents/defaults/tester.agent.md', content: '---\nname: tester\n---\n' },
+    ];
+    for (const write of [
+      (mirror: AgentGitMirror) => mirror.writeBatch(files, 'Seed'),
+      (mirror: AgentGitMirror) => mirror.writeFile(files[0]!.path, files[0]!.content, 'Seed').commitSha,
+    ]) {
+      const dir = mkdtempSync(join(tmpdir(), 'factory-agent-git-cut-'));
+      try {
+        mkdirSync(join(dir, 'agents', 'defaults'), { recursive: true });
+        for (const { path, content } of files) writeFileSync(join(dir, path), content);
+        leaveBehind(dir);
+        const sha = write(createAgentGitMirror(dir));
+        const saved = execFileSync('git', ['show', `${sha}:${files[0]!.path}`], { cwd: dir, encoding: 'utf8' });
+        expect(saved).toBe(files[0]!.content);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it('says so if Git is missing, and only then', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'factory-agent-git-none-'));
+    const write = () => createAgentGitMirror(dir).writeFile('agents/helper.agent.md', 'x', 'Add helper');
+    try {
+      vi.stubEnv('PATH', dir);
+      expect(write).toThrow(GitUnavailableError);
+      vi.unstubAllEnvs();
+      // Git works, but this isn't its folder.
+      mkdirSync(join(dir, '.git', 'objects', 'info'), { recursive: true });
+      writeFileSync(join(dir, '.git', 'HEAD'), 'nonsense');
+      expect(write).toThrow();
+      expect(write).not.toThrow(GitUnavailableError);
+    } finally {
+      vi.unstubAllEnvs();
       rmSync(dir, { recursive: true, force: true });
     }
   });

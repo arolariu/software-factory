@@ -123,7 +123,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     title: 'Start with one open issue.',
     summary: 'Choose an issue on GitHub.com or in a trusted Classic Git repository on the factory host. Classic Git supports Factory-managed only. Publishing a new issue does not start a run.',
     fields: [
-      { label: 'Draft', value: 'A tool-less local session calls Copilot. The factory can supply repository documentation.' },
+      { label: 'Draft', value: 'A tool-less session on the factory host calls Copilot. The factory can supply repository documentation.' },
       { label: 'Publish', value: 'Review the suggested text before creating the issue.' },
       { label: 'Start', value: 'Choose an available runtime and confirm the run.' },
       { label: 'Availability', value: 'Authorize Copilot separately for either repository type. Check repository access and runtime requirements.' },

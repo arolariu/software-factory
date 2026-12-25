@@ -209,12 +209,8 @@ export PATH="$(dirname -- "$packaged_node"):$PATH"
 )
 
 rm -rf -- "$stage"
-mkdir -p -- "$stage"
-cp -R -- "$repo/dist" "$stage/"
-rm -f -- \
-  "$stage/dist/server/slices/identity/copilot-access.js" \
-  "$stage/dist/server/slices/runs/proofs/prove-team-runs.js" \
-  "$stage/dist/server/slices/runs/proofs/proof-steps.js"
+mkdir -p -- "$stage/dist"
+cp -R -- "$repo/dist/web" "$repo/dist/agents" "$repo/dist/build.json" "$stage/dist/"
 cp -- "$repo/package.json" "$repo/package-lock.json" "$repo/.npmrc" "$stage/"
 (
   cd "$stage"
@@ -227,6 +223,7 @@ cp -- "$repo/package.json" "$repo/package-lock.json" "$repo/.npmrc" "$stage/"
     --no-fund
   rm -f package-lock.json .npmrc node_modules/.package-lock.json
 )
+"$packaged_node" "$repo/scripts/bundle-desktop-server.mjs" "$stage"
 
 rm -rf -- "$stage/node_modules/.bin" \
   "$stage/node_modules/better-sqlite3/deps" \
@@ -235,6 +232,11 @@ rm -f -- "$stage/node_modules/better-sqlite3/binding.gyp"
 prebuilds="$stage/node_modules/better-sqlite3/prebuilds"
 find "$prebuilds" -type f ! -name "$sqlite_prebuild" -delete
 find "$stage/node_modules" -type f -name '*.map' -delete
+# sharp comes with libraries under the LGPL, which wants its text beside them. The README lists them.
+mkdir -p -- "$stage/licenses/libvips"
+cp -- "$stage/node_modules/${sharp_libvips_package:-$sharp_package}/README.md" \
+  "$repo/scripts/licenses/GPL-3.0.txt" "$repo/scripts/licenses/LGPL-3.0.txt" \
+  "$stage/licenses/libvips/"
 find "$stage/node_modules" -depth \
   \( -name .github -o -name .cache -o -name coverage \
      -o -name test -o -name tests -o -name __tests__ \
@@ -296,6 +298,8 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
   fail "The staged product is missing $sharp_libvips_package"
 [[ -f $stage/$node_executable ]] ||
   fail 'The staged native runtime is incomplete'
+[[ -s $stage/licenses/THIRD-PARTY.txt ]] ||
+  fail 'The staged product is missing the licenses of the packages it leaves out'
 (
   cd "$stage"
   "$stage/$node_executable" --input-type=module -e '
@@ -305,6 +309,27 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
     }).png().toBuffer();
   '
 ) || fail 'The staged sharp native runtime failed its smoke check'
+# The repository around the stage has every package, and Node would take from there what the app lacks.
+(
+  cd "$stage"
+  "$stage/$node_executable" --input-type=module -e '
+    import { realpathSync } from "node:fs";
+    import { registerHooks } from "node:module";
+    import { pathToFileURL } from "node:url";
+    const stage = `${pathToFileURL(realpathSync("."))}/`;
+    registerHooks({
+      resolve(name, context, next) {
+        const found = next(name, context);
+        if (found.url.startsWith("file:") && !found.url.startsWith(stage)) {
+          throw new Error(`${name} is not in the stage`);
+        }
+        return found;
+      },
+    });
+    await import(`${stage}dist/server/core/composition/desktop-sidecar.js`);
+    process.exit();
+  '
+) || fail 'The staged server needs something that the app does not ship'
 
 if [[ $mode == stage ]]; then
   printf 'Staged %s desktop runtime in %s\n' "$target" "$stage"
@@ -316,6 +341,7 @@ rustc_binary=$(rustup which --toolchain "$rust_toolchain" rustc)
 cargo_binary=$(rustup which --toolchain "$rust_toolchain" cargo)
 export RUSTC=$rustc_binary
 export CARGO=$cargo_binary
+"$packaged_node" "$repo/scripts/rust-licenses.mjs" "$target" "$stage/licenses/RUST.txt"
 
 tauri_args=(
   --config src-tauri/app/tauri.conf.json
@@ -327,8 +353,10 @@ tauri_args=(
 if [[ $mode == dev ]]; then
   (
     cd "$repo"
-    "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" dev \
-      "${tauri_args[@]}"
+    # Without its own server, Tauri gives the start screen the same address as in the installed app.
+    "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" dev --no-dev-server \
+      "${tauri_args[@]}" \
+      --config src-tauri/app/tauri.dev.conf.json
   )
   exit 0
 fi
@@ -337,6 +365,10 @@ if [[ $target == x86_64-unknown-linux-gnu ]]; then
   export APPIMAGE_EXTRACT_AND_RUN=1
 fi
 bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
+bundle_args=(--bundles "$bundle" --ci --verbose --no-binary-patching)
+# macOS calls a downloaded app damaged if nothing seals its files. So there the bundle gets a signature,
+# but one that names no publisher.
+[[ $platform == macos ]] || bundle_args+=(--no-sign)
 (
   cd "$repo"
   "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" build \
@@ -347,20 +379,17 @@ bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
   rm -rf -- "$bundle_dir"
   "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" bundle \
     "${tauri_args[@]}" \
-    --bundles "$bundle" \
-    --ci \
-    --verbose \
-    --no-sign \
-    --no-binary-patching
+    "${bundle_args[@]}"
 )
 
+# Not in the folders below: Tauri keeps its tools there, and two of them are AppImages.
 package_count=$(
-  find "$bundle_dir" -type f -iname "*.$extension" -print | wc -l |
+  find "$bundle_dir" -maxdepth 1 -type f -iname "*.$extension" -print | wc -l |
     tr -d '[:space:]'
 )
 [[ $package_count == 1 ]] ||
   fail "Tauri produced $package_count $extension packages instead of one"
-package_file=$(find "$bundle_dir" -type f -iname "*.$extension" -print -quit)
+package_file=$(find "$bundle_dir" -maxdepth 1 -type f -iname "*.$extension" -print -quit)
 mkdir -p -- "$output"
 cp -- "$package_file" "$output/"
 package="$output/$(basename -- "$package_file")"

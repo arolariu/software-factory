@@ -5,7 +5,9 @@ import { inspectCatalogWithSdk } from '../../slices/identity/module.js';
 import { parseRepositoryAutoSyncPolicy } from '../../slices/repositories/module.js';
 import { shutdownBackendTelemetry } from '../bootstrap.js';
 import { domainOperation } from '../telemetry/domain.js';
+import { logEvent } from '../telemetry/logger.js';
 import type { BackendTelemetry } from '../telemetry/sdk.js';
+import { startDesktopStatus } from './desktop-status.js';
 
 /** Exact byte length of the private binary startup frame piped into `desktop-sidecar` (`32 + 32`). */
 const DESKTOP_STARTUP_FRAME_BYTES = 64;
@@ -41,9 +43,11 @@ function startupCode(error: unknown) {
     case 'INSTANCE_LOCKED': return 'locked';
     case 'OWNER_APP_INVALID': return 'owner';
     case 'VAULT_ERROR': return 'vault';
+    case 'DATABASE_TOO_NEW': return 'too-new';
     case 'UPGRADE_TOO_OLD': return 'too-old';
     case 'UPGRADE_BLOCKED': return 'upgrade';
     case 'CREDENTIAL_CLEANUP_FAILED': return 'cleanup';
+    case 'GIT_UNAVAILABLE': return 'git';
     default: return 'startup';
   }
 }
@@ -59,7 +63,7 @@ export function terminateOwnedProcessGroup(
 ): void {
   if (platform === 'win32' || pid <= 1) return;
   try {
-    // Only signals processes in our own process group created by setpgid(0, 0).
+    // Only signals processes in our own process group, which the supervisor made with setsid().
     kill(-pid, 'SIGTERM');
   } catch {
     // Ignore ESRCH when not running as a process-group leader or no members remain.
@@ -70,7 +74,9 @@ export function terminateOwnedProcessGroup(
  * Runs the Tauri desktop sidecar lifecycle: reads the 64-byte channel+vault startup frame from
  * `control`, boots the loopback-bound Factory server, writes `ready <port>\n` (or `error <code>\n`)
  * to `readiness`, and shuts down cleanly when `control` closes or `options.signal` aborts.
+ * After `ready`, `readiness` carries only the messages of `startDesktopStatus`, one per line.
  * For a vault-key preflight the supervisor waits for `key\n` before sending the second 32 bytes.
+ * `upgrading\n` can come before either. From then on, the supervisor has no time limit.
  */
 export async function runDesktopSidecar(
   control: Readable,
@@ -85,6 +91,10 @@ export async function runDesktopSidecar(
     parentClosed = true;
     shutdown.resolve(clean);
   };
+  // Without a listener, a pipe that breaks would end the process before the server has closed. Every write that fails
+  // reports it again, but the log needs it only once.
+  readiness.once('error', (error) => logEvent('error', 'DESKTOP_PIPE_BROKEN', {}, error));
+  readiness.on('error', () => {});
   const writeReadiness = (line: string) => new Promise<void>((resolve, reject) => {
     readiness.write(line, (error) => error ? reject(error) : resolve());
   });
@@ -117,6 +127,7 @@ export async function runDesktopSidecar(
     await readFrameThrough(frame.length);
   };
   let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let status: ReturnType<typeof startDesktopStatus> | undefined;
   let onAbort: (() => void) | undefined;
   try {
     await readFrameThrough(options.vaultKeyPreflight ? DESKTOP_CHANNEL_TOKEN_BYTES : frame.length);
@@ -139,6 +150,7 @@ export async function runDesktopSidecar(
         desktop: {
           channelToken: frame.toString('hex', 0, DESKTOP_CHANNEL_TOKEN_BYTES),
           ...(options.vaultKeyPreflight ? { requestVaultKey } : {}),
+          announceUpgrade: () => writeReadiness('upgrading\n'),
         },
         management: {
           publicOrigin: desktopOrigin,
@@ -146,6 +158,7 @@ export async function runDesktopSidecar(
           githubClientId: options.githubClientId ?? defaultGitHubClientId,
           inspectCopilot: inspectCatalogWithSdk,
           repositoryAutoSync,
+          keepSignedIn: true,
         },
       });
     } catch (error) {
@@ -160,12 +173,14 @@ export async function runDesktopSidecar(
     if (!parentClosed) {
       const port = new URL(server.address).port;
       await writeReadiness(`ready ${port}\n`);
+      status = startDesktopStatus(server.desktop, readiness);
     }
     if (!(await shutdown.promise)) throw new Error(INVALID_DESKTOP_CONTROL_STREAM_MESSAGE);
   } finally {
     if (onAbort) options.signal?.removeEventListener('abort', onAbort);
     frame.fill(0);
     control.destroy();
+    status?.stop();
     try {
       await server?.close();
     } finally {

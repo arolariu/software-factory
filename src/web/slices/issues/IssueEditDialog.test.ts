@@ -3,13 +3,20 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import AppShell from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
+import { fakeDesktop } from '../../shell/desktop.test-helper.js';
 import IssueEditDialog from './IssueEditDialog.svelte';
 import { reconcileEdit } from './edit-values.js';
 import { connections, reactiveComposerState } from './work-pages.test-helper.js';
 
 let target: HTMLDivElement;
 let component: ReturnType<typeof mount> | undefined;
-afterEach(async () => { if (component) await unmount(component); component = undefined; target?.remove(); vi.unstubAllGlobals(); });
+afterEach(async () => {
+  if (component) await unmount(component);
+  component = undefined;
+  target?.remove();
+  vi.unstubAllGlobals();
+  delete window.__factoryDesktop;
+});
 
 const issue = {
   key: '42', title: 'Original', state: 'open', url: 'https://github.com/acme/repo/issues/42',
@@ -1009,4 +1016,20 @@ it('validates required labels and assignees, generates assignees with AI, passes
   await page.getByRole('button', { name: 'Generate title with AI' }).click();
   await page.getByRole('button', { name: 'Retry title' }).click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Valid');
+});
+
+it.each([
+  ['in the app', 'Open sign-in', () => { fakeDesktop('linux'); }],
+  ['in a browser', 'Open sign-in in a new tab', () => {}],
+])('offers sign-in beside the edits it could not save, %s', async (_where, name, prepare) => {
+  prepare();
+  start(async (input, init) => {
+    if (String(input).endsWith('/csrf')) return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') return new Response(null, { status: 401 });
+    return json(detail);
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Mine');
+  await btn('Save changes').click();
+  await expect.element(page.getByRole('link', { name, exact: true })).toHaveAttribute('href', '/settings');
+  await expect.element(btn('Copy unsaved text')).toBeVisible();
 });

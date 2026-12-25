@@ -3,7 +3,7 @@ import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_COOKIE_NAME } from '../../core/http/constants.js';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { problemHandler } from '../../core/http/problems.js';
+import { ApiFailure, problemHandler } from '../../core/http/problems.js';
 import { createSseSessionRegistry } from '../../core/http/sse-registry.js';
 import { registerIdentityRoutes } from './routes.js';
 import type { IdentityPort } from './types.js';
@@ -69,6 +69,7 @@ describe('registerIdentityRoutes', () => {
     preSession?: IdentityPort['csrf'] | undefined;
     onRepositoryConnected?: ((requester: { id: string }, connectionId: string) => void | Promise<void>) | undefined;
     preRegisterCookie?: boolean | undefined;
+    cookieMaxAge?: number | undefined;
   }) {
     const app = Fastify({
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
@@ -82,6 +83,7 @@ describe('registerIdentityRoutes', () => {
     const identity = options && 'identity' in options ? options.identity : createPortFixture();
     const guards = createSessionGuards({
       origin: ORIGIN,
+      cookieMaxAge: options?.cookieMaxAge,
       resolveRequester: (sid) => (identity ? identity.resolveRequester(sid) : null),
       verifyCsrf: (sid, token) => (identity ? identity.verifyCsrf(sid, token) : false),
     });
@@ -282,6 +284,21 @@ describe('registerIdentityRoutes', () => {
       payload: {},
     });
     expect(logoutObject.statusCode).toBe(204);
+  });
+
+  it('renews the cookie whenever the portal opens, on the desktop only', async () => {
+    const setCookie = async (options: { cookieMaxAge?: number; identity?: IdentityPort }, url = '/api/me', cookie = OWNER_COOKIE) => {
+      const { app } = await buildIsolatedApp(options);
+      return (await app.inject({ url, headers: { cookie } })).headers['set-cookie'];
+    };
+    const desktop = { cookieMaxAge: 34_560_000 };
+    expect(await setCookie(desktop)).toBe('factory_session=session-one; Max-Age=34560000; Path=/; HttpOnly; Secure; SameSite=Lax');
+    expect(await setCookie({})).toBeUndefined();
+    // Nothing else renews it, and neither does a visitor or an owner the portal can't show.
+    expect(await setCookie(desktop, '/api/copilot/accounts')).toBeUndefined();
+    expect(await setCookie(desktop, '/api/me', ANON_COOKIE)).toBeUndefined();
+    const identity = { ...createPortFixture(), me: () => { throw new ApiFailure('AUTH_REQUIRED'); } };
+    expect(await setCookie({ ...desktop, identity })).toBeUndefined();
   });
 
   it('serves GET /api/me, GET /api/copilot/accounts, PUT /api/copilot/accounts/default, and POST /api/copilot/accounts/:id/catalog', async () => {

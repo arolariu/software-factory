@@ -23,6 +23,7 @@ export function testRouter() {
     get state() { return value.current.state; },
     get route() { return routeOf(value.current.url); },
     loading: false,
+    reload() { location.reload(); },
     async goto(next, { replace, state }) {
       const from = value.current.url;
       if (!replace) scroll.set(position, scrollY);
@@ -70,6 +71,6 @@ export function testRouter() {
 export function createNavigation(confirm?: (reasons: readonly string[]) => Promise<boolean>,
   queues?: () => ReturnType<typeof createDrafts>['queues'], hasDrafts?: () => boolean) {
   const { router, sync } = testRouter();
-  return Object.assign(bindNavigation(router, confirm, queues, hasDrafts), { sync });
+  return Object.assign(bindNavigation(router, confirm, queues, hasDrafts), { router, sync });
 }
 export type Navigation = ReturnType<typeof createNavigation>;

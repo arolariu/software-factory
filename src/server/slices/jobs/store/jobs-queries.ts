@@ -6,7 +6,7 @@ import type {
   JobVersionYamlDocument,
   JobYamlDocument,
 } from '../../../../shared/slices/jobs/yaml-schema.js';
-import { LATEST_RUNS_LIMIT } from '../constants.js';
+import { LATEST_RUNS_LIMIT, OPEN_DRAFT_STATUSES_SQL } from '../constants.js';
 import type {
   HydratedJobRecord,
   HydratedJobRun,
@@ -253,7 +253,7 @@ export function createJobsProjectionQueries(db: SQLite.Database, now: () => numb
           )
           OR run_key IN (
             SELECT run_key FROM job_run_drafts
-            WHERE connection_id = @connectionId AND job_id = @jobId AND status IN ('pending', 'publishing')
+            WHERE connection_id = @connectionId AND job_id = @jobId AND status IN ${OPEN_DRAFT_STATUSES_SQL}
           )
         )
       ORDER BY run_number ASC, started_at ASC, run_key ASC`,

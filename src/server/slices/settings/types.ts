@@ -92,6 +92,8 @@ interface SetupStorePort {
 export interface SettingsRoutesOptions {
   /** The portal's public address. Pairing only works from there, and `https:` makes the session cookie `Secure`. */
   readonly origin: string;
+  /** Seconds a browser keeps the session cookie. Without it, the cookie goes when the app closes. */
+  readonly cookieMaxAge?: number | undefined;
   /** First-run pairing and claim store backing `/api/setup/status` and `/api/setup/pair`. */
   readonly setup: SetupStorePort;
   /** Optional GitHub device-flow service; when omitted, only `/api/setup/*` routes are mounted. */

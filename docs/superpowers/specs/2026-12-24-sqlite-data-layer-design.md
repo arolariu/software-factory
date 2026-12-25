@@ -190,7 +190,8 @@ A small module in `core/persistence` owns this:
 - **Once, when `auto_vacuum` is not `INCREMENTAL` yet:** set it and run `VACUUM` before the
   server reports ready (about half a second for 45 MB). It needs free disk space of about
   twice the file's size, and about as much memory as the file is large. A file with more than
-  256 MB of data is skipped, because the desktop app waits only 15 seconds for the server.
+  256 MB of data is skipped, because the desktop app waits only 60 seconds for a start
+  without an upgrade.
 
 A failure is logged with a safe code and never stops the server. The next start tries again.
 

@@ -448,6 +448,8 @@ export type RunPulseDto = Static<typeof RunPulseResponse>;
 export const RunDetailResponse = object({
   run: RunRowSchema,
   localGit: Type.Optional(object({ targetRef: nonempty, checkpointPending: Type.Boolean() })),
+  /** Whether the desktop app can show the folder where the run's agents work. Only a factory-managed run has one. */
+  workspace: Type.Optional(availability),
   conflictStage: Type.Optional(nullable(conflictStage)),
   ownership: Type.Optional(RunOwnershipSchema),
   duplicateCollisionRunId: Type.Optional(nullable(id)),

@@ -32,6 +32,7 @@
   let workMode = $state<WorkMode | null>();
   let model = $state('');
   let instructions = $state('');
+  $effect(() => shell.guardLeave?.(() => open && !!instructions.trim()));
   let loading = $state(false);
   let error = $state<'expired' | 'read'>();
   let loadSerial = 0;

@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-slices-settings-settingspage-svelte"
 primary_target: "src/web/slices/settings/SettingsPage.svelte"
-related_targets: ["src/web/slices/settings/components/AgenticSettingsTab.svelte","src/web/slices/settings/components/RuntimesSettingsTab.svelte"]
+related_targets: ["src/web/slices/settings/components/AgenticSettingsTab.svelte","src/web/slices/settings/components/RuntimesSettingsTab.svelte","src/web/slices/settings/components/DesktopSettingsTab.svelte"]
 ---
 
 # Software Factory Settings page
@@ -39,6 +39,9 @@ Reflow the controls without colliding labels or status badges.
 - Managed Runtimes has GitHub and Factory tabs. Keep permissions and
   cloud model restrictions visible. Preserve device labels, local
   concurrency (1-8), all three team policies and frontend evidence settings.
+- Desktop is there only in the desktop app. It has five switches, for
+  notifications, starting at sign-in and staying awake, then the app's version
+  and its folders. A switch saves at once and goes back if that fails.
 - The shell footer opens the shortcut dialog instead of Preferences. Preserve
   signed-out access, keyboard navigation, visible focus, unsaved fields,
   prior deep links, version conflicts and CSRF protection. Route old

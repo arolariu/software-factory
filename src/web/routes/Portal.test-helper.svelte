@@ -3,16 +3,18 @@
   import AppShell from '../shell/AppShell.svelte';
   import { startSessionReads } from '../shell/session.js';
   import { testRouter } from '../shell/routing/navigation.test-helper.js';
+  import type { PortalRouter } from '../shell/routing/navigation.svelte.js';
   import { portalPath, type Route } from '../shell/routing/routes.js';
 
   type Params = { runId: string | null; brainstormId: string | undefined };
-  const { depends = () => {} }: { depends?: (key: string) => void } = $props();
+  const { depends = () => {}, router = testRouter().router }: {
+    depends?: (key: string) => void; router?: PortalRouter;
+  } = $props();
   type LoadEvent = { params: Params; url: URL; depends(key: string): void; parent(): Promise<{ session: typeof session }> };
   const pages = import.meta.glob<Component<{ params: Params; data: object }>>(
     './**/+page.svelte', { eager: true, import: 'default' },
   );
   const loads = import.meta.glob<(event: LoadEvent) => object>('./**/+page.ts', { eager: true, import: 'load' });
-  const { router } = testRouter();
   let session = $state.raw(startSessionReads());
   let revision = $state(0);
   const route = $derived(router.route);

@@ -1,6 +1,6 @@
 {
   "tags": ["server/jobs"],
-  "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }],
+  "exports": [{ "modules": ["module", "routes", "types"], "accessibleTo": "server/composition" }],
   "imports": ["server/artifacts", "server/repositories", "server/runs"],
   "tables": [
     "job_branch_sync",

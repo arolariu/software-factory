@@ -301,6 +301,8 @@ describe('createJobsModule', () => {
       const listed = await jobsModule.port.list(requester);
       expect(listed.items[0]?.executions[0]?.outcome).toBe('needs_decision');
     });
+    const { waiting, endedSince } = jobsModule.desktop;
+    expect(waiting(requester)).toMatchObject([{ jobId: created.id, name: created.name, drafts: 2, runNumber: 1 }]);
 
     // 8. Publish draft-1 and discard draft-2.
     currentMs += 1_000;
@@ -320,6 +322,7 @@ describe('createJobsModule', () => {
       publishedUrl: 'https://github.com/org/repo-one/issues/501',
     });
     expect(afterPublish.executions[0]?.outcome).toBe('needs_decision');
+    expect(waiting(requester)).toMatchObject([{ jobId: created.id, drafts: 1, runNumber: 1 }]);
 
     currentMs += 1_000;
     const afterDiscard = await jobsModule.port.discardDraft(
@@ -332,6 +335,8 @@ describe('createJobsModule', () => {
     );
     expect(afterDiscard.executions[0]?.drafts[1]?.status).toBe('discarded');
     expect(afterDiscard.executions[0]?.outcome).toBe('succeeded');
+    expect(waiting(requester)).toEqual([]);
+    expect(endedSince(requester, execution.startedAt)).toEqual([]);
 
     // 9. Sync single connection after external seed picks up remote job.
     const remoteJob: JobYamlDocument = {

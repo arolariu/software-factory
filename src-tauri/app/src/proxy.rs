@@ -1,11 +1,23 @@
 use std::{
-    convert::Infallible, error::Error as StdError, fmt::Write as _, io, sync::Arc, time::Duration,
+    convert::Infallible,
+    error::Error as StdError,
+    fmt::Write as _,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use bytes::Bytes;
+use factory_desktop_protocol::{Message, Read, Reply};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri,
-    header::{CONNECTION, COOKIE, HOST, LOCATION, ORIGIN, REFERER, SET_COOKIE},
+    header::{
+        ACCEPT, CACHE_CONTROL, CONNECTION, CONTENT_TYPE, COOKIE, HOST, LOCATION, ORIGIN, REFERER,
+        REFRESH, SET_COOKIE,
+    },
 };
 use http_body_util::{BodyExt, Full, Limited, combinators::UnsyncBoxBody};
 use hyper::{body::Incoming, server::conn::http1, service::service_fn};
@@ -20,12 +32,24 @@ use tokio::{
 };
 use zeroize::Zeroizing;
 
-use crate::storage::{DesktopStorage, MAX_STORAGE_BYTES, STORAGE_ROUTE, StorageWriteError};
+use crate::{
+    actions::ActionError,
+    native::Native,
+    storage::{DesktopStorage, MAX_STORAGE_BYTES, STORAGE_ROUTE, StorageWriteError},
+};
 
 const PROOF_COOKIE: &str = "factory_desktop_proxy";
 const CHANNEL_HEADER: &str = "x-factory-desktop-channel";
 const NATIVE_SELECTION: &str = "x-factory-native-selection";
 const PICK_ROUTE: &str = "/api/connectors/local/pick";
+/// What the page can ask the app to do, once the server agrees.
+const ACTION_ROUTES: &str = "/api/desktop/";
+/// The server marks its answer with this if it's meant for the app.
+const ACTION_HEADER: &str = "x-factory-desktop-action";
+const MAX_ACTION_BYTES: usize = 64 * 1024;
+/// What the page asks of its window. This never gets to the server.
+pub const WINDOW_ROUTE: &str = "/__factory_desktop_window";
+const MAX_WINDOW_BYTES: usize = 4 * 1024;
 const DESKTOP_HOST: &str = "factory.localhost";
 const DESKTOP_ORIGIN: &str = "https://factory.localhost";
 const DEFAULT_PROXY_PORT: u16 = 27_419;
@@ -42,19 +66,43 @@ const HOP_HEADERS: [HeaderName; 9] = [
     HeaderName::from_static("transfer-encoding"),
     HeaderName::from_static("upgrade"),
 ];
+/// Paths that start with one of these don't lead to pages. The server has the same list.
+const RESERVED_SEGMENTS: [&str; 4] = ["api", "auth", "healthz", "assets"];
+/// What the window gets when it loads a page that no server can send. It looks like the start screen.
+pub(crate) const STARTING_AGAIN: &str = r#"<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="color-scheme" content="light">
+<title>Software Factory</title>
+<style>
+  :root { --canvas: #f7f8fd; --ink: #242949; background: var(--canvas); color: var(--ink) }
+  body { display: grid; place-content: center; min-height: 90vh; font: 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif }
+</style>
+<p>Software Factory is starting again.</p>
+</html>
+"#;
 
 type BoxError = Box<dyn StdError + Send + Sync>;
 type ProxyBody = UnsyncBoxBody<Bytes, BoxError>;
 type ProxyClient = Client<HttpConnector, Incoming>;
 
+/// Where requests go. Each server has its own port and token, so the two are only ever replaced
+/// together.
+struct Server {
+    authority: String,
+    channel: Zeroizing<String>,
+}
+
 #[derive(Clone)]
 struct ProxyState {
     proxy_authority: String,
     proxy_origin: String,
-    upstream_authority: String,
     proof: Arc<Zeroizing<String>>,
-    channel: Arc<Zeroizing<String>>,
+    server: watch::Receiver<Option<Arc<Server>>>,
+    /// The last page that the window loaded only says that the app is starting again.
+    has_stand_in: Arc<AtomicBool>,
     storage: Option<Arc<DesktopStorage>>,
+    native: Arc<dyn Native>,
     client: ProxyClient,
 }
 
@@ -63,42 +111,45 @@ pub struct NativeProxy {
     #[cfg(test)]
     origin: String,
     proof: Arc<Zeroizing<String>>,
+    server: watch::Sender<Option<Arc<Server>>>,
+    has_stand_in: Arc<AtomicBool>,
     shutdown: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
 }
 
 impl NativeProxy {
+    /// Starts without a server. The page's address contains this port, so the proxy has to outlive
+    /// every server it's attached to.
     pub async fn start(
-        upstream_port: u16,
-        channel: Zeroizing<String>,
         storage: Option<Arc<DesktopStorage>>,
+        native: Arc<dyn Native>,
     ) -> io::Result<Self> {
-        Self::start_with_preferred_port(upstream_port, channel, Some(DEFAULT_PROXY_PORT), storage)
-            .await
+        Self::start_with_preferred_port(Some(DEFAULT_PROXY_PORT), storage, native).await
     }
 
     pub async fn start_with_preferred_port(
-        upstream_port: u16,
-        channel: Zeroizing<String>,
         preferred_port: Option<u16>,
         storage: Option<Arc<DesktopStorage>>,
+        native: Arc<dyn Native>,
     ) -> io::Result<Self> {
         let proof = Arc::new(Zeroizing::new(random_hex()?));
         let listener = bind_loopback_listener(preferred_port).await?;
         let address = listener.local_addr()?;
         let proxy_authority = address.to_string();
         let proxy_origin = format!("http://{address}");
-        let upstream_authority = format!("127.0.0.1:{upstream_port}");
         let mut connector = HttpConnector::new();
         connector.set_nodelay(true);
         let client = Client::builder(TokioExecutor::new()).build(connector);
+        let (server, attached) = watch::channel(None);
+        let has_stand_in = Arc::new(AtomicBool::new(false));
         let state = ProxyState {
             proxy_authority,
             proxy_origin: proxy_origin.clone(),
-            upstream_authority,
             proof: Arc::clone(&proof),
-            channel: Arc::new(channel),
+            server: attached,
+            has_stand_in: Arc::clone(&has_stand_in),
             storage,
+            native,
             client,
         };
         let (shutdown, receive) = watch::channel(false);
@@ -108,9 +159,34 @@ impl NativeProxy {
             #[cfg(test)]
             origin: proxy_origin,
             proof,
+            server,
+            has_stand_in,
             shutdown,
             task: Some(task),
         })
+    }
+
+    /// Sends requests to this server from now on.
+    pub fn attach(&self, upstream_port: u16, channel: Zeroizing<String>) {
+        self.server.send_replace(Some(Arc::new(Server {
+            authority: format!("127.0.0.1:{upstream_port}"),
+            channel,
+        })));
+    }
+
+    /// Answers without a server until the next [`attach`](Self::attach). Requests that are under
+    /// way end with the server's connections.
+    pub fn detach(&self) {
+        self.server.send_replace(None);
+    }
+
+    pub fn has_server(&self) -> bool {
+        self.server.borrow().is_some()
+    }
+
+    /// Whether the window's page came from here, because no server could send the portal's.
+    pub fn has_stand_in(&self) -> bool {
+        self.has_stand_in.load(Ordering::Relaxed)
     }
 
     pub fn port(&self) -> u16 {
@@ -122,13 +198,16 @@ impl NativeProxy {
         &self.origin
     }
 
+    /// macOS sends it only like this. For macOS, any word on `Secure` makes a cookie a secure one, also
+    /// `false`, and the portal has no TLS. And if the app opens the portal, macOS 26 leaves out strict
+    /// cookies. With `Lax`, another page can only open the portal with it, and never read or send
+    /// anything there.
     pub fn proof_cookie(&self) -> cookie::Cookie<'static> {
         cookie::Cookie::build((PROOF_COOKIE, self.proof.as_str()))
             .domain("127.0.0.1")
             .path("/")
             .http_only(true)
-            .same_site(cookie::SameSite::Strict)
-            .secure(false)
+            .same_site(cookie::SameSite::Lax)
             .build()
             .into_owned()
     }
@@ -215,39 +294,139 @@ fn spawn_connection(stream: TcpStream, state: ProxyState, mut shutdown: watch::R
 }
 
 async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Response<ProxyBody> {
-    let Some(prepared) = prepare_request(request, &state) else {
-        return response(
-            StatusCode::NOT_FOUND,
-            Full::new(Bytes::new()).boxed_unsync(),
-        );
+    let Some(request) = check_request(request, &state) else {
+        return empty(StatusCode::NOT_FOUND);
     };
-    if prepared.uri().path() == STORAGE_ROUTE {
-        return handle_storage_request(prepared, state.storage.as_deref()).await;
+    match request.uri().path() {
+        STORAGE_ROUTE => return handle_storage_request(request, state.storage.as_deref()).await,
+        WINDOW_ROUTE => return handle_window_request(request, &state).await,
+        _ => {}
     }
+    // When the window loads a page, an error would be a dead end. It gets a page that tries again.
+    let page = is_page_navigation(&request).then(|| request.uri().clone());
+    let unanswered = |status| match &page {
+        Some(address) => {
+            state.has_stand_in.store(true, Ordering::Relaxed);
+            starting_again(address, &state.proxy_origin)
+        }
+        None => unavailable(status),
+    };
+    // Taken once: while this request waits, another server can take over.
+    let Some(server) = state.server.borrow().clone() else {
+        return unanswered(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let Some(prepared) = prepare_request(request, &server) else {
+        return empty(StatusCode::NOT_FOUND);
+    };
     let pick = (prepared.method() == Method::POST && prepared.uri().path() == PICK_ROUTE)
         .then(|| prepared.headers().clone());
-    let upstream = match state.client.request(prepared).await {
-        Ok(response) => response,
-        Err(_) => {
-            return response(
-                StatusCode::BAD_GATEWAY,
-                Full::new(Bytes::from_static(b"Factory is unavailable.")).boxed_unsync(),
-            );
-        }
+    let asks_the_app = prepared.uri().path().starts_with(ACTION_ROUTES);
+    let Ok(upstream) = state.client.request(prepared).await else {
+        return unanswered(StatusCode::BAD_GATEWAY);
     };
+    if page.is_some() {
+        state.has_stand_in.store(false, Ordering::Relaxed);
+    }
     if let Some(headers) = pick
         && upstream.status() == StatusCode::NO_CONTENT
     {
-        return pick_repository(headers, &state).await;
+        return pick_repository(headers, &server, &state).await;
+    }
+    if upstream.headers().contains_key(ACTION_HEADER) {
+        if asks_the_app && upstream.status() == StatusCode::OK {
+            return perform_action(upstream.into_body(), &state).await;
+        }
+        // It can hold a path, so the page mustn't see it either.
+        log::warn!("The server approved something where it can't.");
+        return failed(StatusCode::BAD_GATEWAY);
     }
     prepare_response(upstream, &state.proxy_authority)
 }
 
+/// Answers a page load that no server can answer. The window has no button to try again, so the
+/// page loads itself again every second.
+fn starting_again(address: &Uri, proxy_origin: &str) -> Response<ProxyBody> {
+    let mut page = uncached(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "text/html; charset=utf-8",
+        STARTING_AGAIN,
+    );
+    // Without an address here, Chromium would only scroll if the page's own has a fragment. That
+    // part gets lost, because the proxy never sees it.
+    let again = format!("1; url={proxy_origin}{address}");
+    if let Ok(again) = HeaderValue::from_str(&again) {
+        page.headers_mut().insert(REFRESH, again);
+    }
+    page
+}
+
+/// Answers any other request that no server can answer.
+fn unavailable(status: StatusCode) -> Response<ProxyBody> {
+    problem(status, "Temporarily unavailable", "TEMPORARILY_UNAVAILABLE")
+}
+
+/// Looks like one of the server's own errors, so the portal can read it.
+fn problem(status: StatusCode, title: &str, code: &str) -> Response<ProxyBody> {
+    let problem = serde_json::json!({
+        "type": "about:blank",
+        "title": title,
+        "status": status.as_u16(),
+        "code": code,
+        "requestId": "desktop",
+    });
+    uncached(
+        status,
+        "application/problem+json; charset=utf-8",
+        problem.to_string(),
+    )
+}
+
+/// Whether the window is loading a page. The server decides it the same way, in `isPageNavigation`
+/// (`src/server/core/http/navigation.ts`), but on the decoded path. For the portal's addresses
+/// that makes no difference.
+fn is_page_navigation<B>(request: &Request<B>) -> bool {
+    let headers = request.headers();
+    let mode = header(headers, HeaderName::from_static("sec-fetch-mode"));
+    if !matches!(request.method(), &Method::GET | &Method::HEAD)
+        || mode.is_some_and(|mode| mode != "navigate")
+        || !header(headers, ACCEPT).is_some_and(accepts_html)
+    {
+        return false;
+    }
+    let path = request.uri().path();
+    let segments: Vec<_> = path.split('/').filter(|part| !part.is_empty()).collect();
+    match segments[..] {
+        // These end in an ID, which can have a dot. Anywhere else, a dot means a file.
+        ["runs", _] | ["issues", "brainstorming", _] => true,
+        [first, ..] if RESERVED_SEGMENTS.contains(&first.to_ascii_lowercase().as_str()) => false,
+        _ => !path.contains('.'),
+    }
+}
+
+fn accepts_html(accept: &str) -> bool {
+    accept.split(',').any(|entry| {
+        let mut parts = entry.split(';').map(str::trim);
+        let is_html = parts
+            .next()
+            .is_some_and(|kind| kind.eq_ignore_ascii_case("text/html"));
+        let quality = parts
+            .filter_map(|part| part.split_once('='))
+            .find(|(name, _)| name.trim().eq_ignore_ascii_case("q"));
+        is_html
+            && quality
+                .is_none_or(|(_, value)| value.trim().parse::<f32>().is_ok_and(|value| value > 0.0))
+    })
+}
+
 // The sidecar authenticates the owner and CSRF token before a native dialog
 // opens. Only this proxy can turn the result into a host selection.
-async fn pick_repository(headers: HeaderMap, state: &ProxyState) -> Response<ProxyBody> {
-    let empty = |status| response(status, Full::new(Bytes::new()).boxed_unsync());
-    let picked = tokio::task::spawn_blocking(|| rfd::FileDialog::new().pick_folder()).await;
+async fn pick_repository(
+    headers: HeaderMap,
+    server: &Server,
+    state: &ProxyState,
+) -> Response<ProxyBody> {
+    let native = Arc::clone(&state.native);
+    let picked = tokio::task::spawn_blocking(move || native.pick_folder()).await;
     let directory = match picked {
         Ok(Some(path)) => path,
         Ok(None) => return empty(StatusCode::NO_CONTENT),
@@ -258,7 +437,7 @@ async fn pick_repository(headers: HeaderMap, state: &ProxyState) -> Response<Pro
     };
     let mut request = Request::post(format!(
         "http://{}/api/connectors/local/selected",
-        state.upstream_authority
+        server.authority
     ))
     .header(NATIVE_SELECTION, "1")
     .header("content-type", "application/json");
@@ -280,8 +459,72 @@ async fn pick_repository(headers: HeaderMap, state: &ProxyState) -> Response<Pro
     let client = Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
     match client.request(request).await {
         Ok(reply) => prepare_response(reply, &state.proxy_authority),
-        Err(_) => empty(StatusCode::BAD_GATEWAY),
+        Err(_) => unavailable(StatusCode::BAD_GATEWAY),
     }
+}
+
+/// Does what the server approved, and answers with the result. What the server said stays here.
+async fn perform_action(approved: Incoming, state: &ProxyState) -> Response<ProxyBody> {
+    let Ok(action) = read_message(approved, MAX_ACTION_BYTES, "the server").await else {
+        return failed(StatusCode::BAD_GATEWAY);
+    };
+    let native = Arc::clone(&state.native);
+    result_for_page(move || native.act(action)).await
+}
+
+/// Does what the page asks of its window. This works before sign-in and without a server, and can do
+/// no harm.
+async fn handle_window_request(
+    request: Request<Incoming>,
+    state: &ProxyState,
+) -> Response<ProxyBody> {
+    if request.method() != Method::POST {
+        return empty(StatusCode::METHOD_NOT_ALLOWED);
+    }
+    let request = read_message(request.into_body(), MAX_WINDOW_BYTES, "the page").await;
+    let native = Arc::clone(&state.native);
+    match request {
+        Ok(request) => result_for_page(move || native.window(request)).await,
+        Err(status) => empty(status),
+    }
+}
+
+/// Reads a message of up to this many bytes. If that fails, the log says why, but not what was in it.
+async fn read_message<M: Message>(
+    body: Incoming,
+    limit: usize,
+    sender: &str,
+) -> Result<M, StatusCode> {
+    let (status, why) = match Limited::new(body, limit).collect().await {
+        Err(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too long or cut off"),
+        Ok(body) => match factory_desktop_protocol::read(&body.to_bytes()) {
+            Read::Message(message) => return Ok(message),
+            Read::Refused(reason) => (StatusCode::BAD_REQUEST, reason),
+            Read::Unknown(_) => (StatusCode::BAD_REQUEST, "unknown type"),
+        },
+    };
+    log::warn!("The app can't read a message from {sender}: {why}.");
+    Err(status)
+}
+
+/// Does something that may take a while, away from the threads that serve requests.
+async fn result_for_page(
+    act: impl FnOnce() -> Result<Reply, ActionError> + Send + 'static,
+) -> Response<ProxyBody> {
+    let done = tokio::task::spawn_blocking(act).await;
+    match done.unwrap_or(Err(ActionError::Failed)) {
+        Ok(reply) => uncached(
+            StatusCode::OK,
+            "application/json; charset=utf-8",
+            factory_desktop_protocol::write(&reply),
+        ),
+        Err(ActionError::NotFound) => problem(StatusCode::NOT_FOUND, "Not found", "NOT_FOUND"),
+        Err(ActionError::Failed) => failed(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+fn failed(status: StatusCode) -> Response<ProxyBody> {
+    problem(status, "Internal server error", "INTERNAL_ERROR")
 }
 
 async fn handle_storage_request(
@@ -318,10 +561,8 @@ async fn handle_storage_request(
     response(status, Full::new(Bytes::new()).boxed_unsync())
 }
 
-fn prepare_request(
-    mut request: Request<Incoming>,
-    state: &ProxyState,
-) -> Option<Request<Incoming>> {
+/// Accepts a request only if it comes from the window's own page, and takes the proof out of it.
+fn check_request(mut request: Request<Incoming>, state: &ProxyState) -> Option<Request<Incoming>> {
     if matches!(request.method(), &Method::CONNECT | &Method::TRACE)
         || request.headers().contains_key(NATIVE_SELECTION)
     {
@@ -347,6 +588,11 @@ fn prepare_request(
             .headers_mut()
             .insert(COOKIE, HeaderValue::from_str(&cookie).ok()?);
     }
+    Some(request)
+}
+
+/// Addresses the request to this server, and adds what the server asks of the desktop app.
+fn prepare_request(mut request: Request<Incoming>, server: &Server) -> Option<Request<Incoming>> {
     let path = request
         .uri()
         .path_and_query()
@@ -354,19 +600,19 @@ fn prepare_request(
         .unwrap_or("/");
     *request.uri_mut() = Uri::builder()
         .scheme("http")
-        .authority(state.upstream_authority.as_str())
+        .authority(server.authority.as_str())
         .path_and_query(path)
         .build()
         .ok()?;
     request
         .headers_mut()
-        .insert(HOST, HeaderValue::from_str(&state.upstream_authority).ok()?);
+        .insert(HOST, HeaderValue::from_str(&server.authority).ok()?);
     request
         .headers_mut()
         .insert(ORIGIN, HeaderValue::from_static(DESKTOP_ORIGIN));
     request.headers_mut().insert(
         HeaderName::from_static(CHANNEL_HEADER),
-        HeaderValue::from_str(state.channel.as_str()).ok()?,
+        HeaderValue::from_str(server.channel.as_str()).ok()?,
     );
     request.headers_mut().remove(REFERER);
     Some(request)
@@ -409,6 +655,22 @@ fn response(status: StatusCode, body: UnsyncBoxBody<Bytes, Infallible>) -> Respo
         .status(status)
         .body(body.map_err(|never| match never {}).boxed_unsync())
         .expect("static proxy response")
+}
+
+fn empty(status: StatusCode) -> Response<ProxyBody> {
+    response(status, Full::new(Bytes::new()).boxed_unsync())
+}
+
+fn uncached(
+    status: StatusCode,
+    content_type: &'static str,
+    body: impl Into<Bytes>,
+) -> Response<ProxyBody> {
+    let mut answer = response(status, Full::new(body.into()).boxed_unsync());
+    let headers = answer.headers_mut();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    answer
 }
 
 fn box_body(body: Incoming) -> ProxyBody {
@@ -503,341 +765,4 @@ fn rewrite_location(location: &str, proxy_authority: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use http::header::CONTENT_LENGTH;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    use super::*;
-
-    #[test]
-    fn removes_only_the_native_proof_cookie() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            COOKIE,
-            HeaderValue::from_static("session=abc; factory_desktop_proxy=0123; preference=dark"),
-        );
-        let (found, retained) = remove_proof_cookie(&headers, "0123");
-        assert!(found);
-        assert_eq!(retained.as_deref(), Some("session=abc; preference=dark"));
-    }
-
-    #[test]
-    fn rejects_duplicate_or_wrong_proofs() {
-        let mut headers = HeaderMap::new();
-        headers.insert(
-            COOKIE,
-            HeaderValue::from_static("factory_desktop_proxy=wrong; factory_desktop_proxy=right"),
-        );
-        assert!(!remove_proof_cookie(&headers, "right").0);
-    }
-
-    #[test]
-    fn keeps_cookie_attributes_except_secure() {
-        assert_eq!(
-            strip_secure("session=abc; Path=/; HttpOnly; Secure; SameSite=Lax"),
-            "session=abc; Path=/; HttpOnly; SameSite=Lax"
-        );
-    }
-
-    #[test]
-    fn rewrites_only_the_exact_desktop_origin() {
-        assert_eq!(
-            rewrite_location(
-                "https://factory.localhost/api/auth/callback?flow=1#done",
-                "127.0.0.1:43123"
-            )
-            .as_deref(),
-            Some("http://127.0.0.1:43123/api/auth/callback?flow=1#done")
-        );
-        assert_eq!(
-            rewrite_location(
-                "https://factory.localhost.attacker.example/",
-                "127.0.0.1:43123"
-            ),
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn browser_cannot_supply_a_native_folder_selection() {
-        let proxy = NativeProxy::start(1, Zeroizing::new("ab".repeat(32)), None)
-            .await
-            .unwrap();
-        let authority = proxy.origin().strip_prefix("http://").unwrap();
-        let headers = format!(
-            "Cookie: {PROOF_COOKIE}={}\r\nOrigin: http://{authority}\r\nx-factory-native-selection: 1\r\n",
-            proxy.proof.as_str()
-        );
-        let refused = request(authority, &headers).await;
-        assert!(refused.starts_with("HTTP/1.1 404"));
-    }
-
-    #[tokio::test]
-    async fn binds_preferred_port_for_stable_origin_and_falls_back_when_occupied() {
-        let probe = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let preferred_port = probe.local_addr().unwrap().port();
-        drop(probe);
-
-        let mut primary = NativeProxy::start_with_preferred_port(
-            1,
-            Zeroizing::new("ab".repeat(32)),
-            Some(preferred_port),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            primary.origin(),
-            format!("http://127.0.0.1:{preferred_port}")
-        );
-
-        let mut fallback = NativeProxy::start_with_preferred_port(
-            1,
-            Zeroizing::new("cd".repeat(32)),
-            Some(preferred_port),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_ne!(fallback.origin(), primary.origin());
-        assert!(fallback.origin().starts_with("http://127.0.0.1:"));
-
-        fallback.stop().await;
-        primary.stop().await;
-    }
-
-    #[tokio::test]
-    async fn persists_desktop_storage_through_proved_proxy_requests_across_ports() {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!(
-            "software-factory-proxy-storage-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let storage = Arc::new(DesktopStorage::open(&dir).unwrap());
-        let mut first = NativeProxy::start_with_preferred_port(
-            1,
-            Zeroizing::new("ab".repeat(32)),
-            None,
-            Some(Arc::clone(&storage)),
-        )
-        .await
-        .unwrap();
-        let authority = first.origin().strip_prefix("http://").unwrap().to_string();
-        let proof = format!("{PROOF_COOKIE}={}", first.proof.as_str());
-        let body = r#"{"factory.jobs.v1":"[{\"id\":\"job-1\"}]","factory.shortcuts":"modifier"}"#;
-
-        let unproved = put_storage(&authority, "", body).await;
-        assert!(unproved.starts_with("HTTP/1.1 404"));
-
-        let saved = put_storage(
-            &authority,
-            &format!("Cookie: {proof}\r\nOrigin: http://{authority}\r\n"),
-            body,
-        )
-        .await;
-        assert!(saved.starts_with("HTTP/1.1 204"));
-        first.stop().await;
-
-        let reopened = Arc::new(DesktopStorage::open(&dir).unwrap());
-        assert_eq!(reopened.snapshot_json().unwrap(), body);
-        let mut second = NativeProxy::start_with_preferred_port(
-            1,
-            Zeroizing::new("cd".repeat(32)),
-            None,
-            Some(Arc::clone(&reopened)),
-        )
-        .await
-        .unwrap();
-        let script = reopened.init_script(second.origin(), "nonce-2").unwrap();
-        assert!(script.contains("factory.jobs.v1"));
-        assert!(script.contains("job-1"));
-        second.stop().await;
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    async fn put_storage(authority: &str, extra: &str, body: &str) -> String {
-        let mut stream = TcpStream::connect(authority).await.unwrap();
-        let payload = format!(
-            "PUT {STORAGE_ROUTE} HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n{extra}\r\n{body}",
-            body.len()
-        );
-        stream.write_all(payload.as_bytes()).await.unwrap();
-        let mut bytes = Vec::new();
-        stream.read_to_end(&mut bytes).await.unwrap();
-        String::from_utf8(bytes).unwrap()
-    }
-
-    #[tokio::test]
-    async fn requests_with_untrusted_proxy_origin_are_rejected() {
-        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let upstream_port = upstream.local_addr().unwrap().port();
-        let upstream_task = tokio::spawn(async move {
-            let (stream, _) = upstream.accept().await.unwrap();
-            let service = service_fn(move |_request: Request<Incoming>| async move {
-                Ok::<_, Infallible>(
-                    Response::builder()
-                        .status(StatusCode::OK)
-                        .header(CONTENT_LENGTH, "2")
-                        .body(Full::new(Bytes::from_static(b"ok")).boxed_unsync())
-                        .unwrap(),
-                )
-            });
-            http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await
-                .unwrap();
-        });
-        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)), None)
-            .await
-            .unwrap();
-        let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();
-        let proof = format!("{PROOF_COOKIE}={}", proxy.proof.as_str());
-
-        let mismatched = request(
-            &authority,
-            &format!("Cookie: {proof}\r\nOrigin: https://attacker.example\r\n"),
-        )
-        .await;
-        assert!(mismatched.starts_with("HTTP/1.1 404"));
-
-        let mut malformed_headers = format!("Cookie: {proof}\r\nOrigin: ").into_bytes();
-        malformed_headers.push(0xff);
-        malformed_headers.extend_from_slice(b"\r\n");
-        let malformed = request_bytes(&authority, &malformed_headers).await;
-        assert!(malformed.starts_with(b"HTTP/1.1 404"));
-
-        let omitted = request(&authority, &format!("Cookie: {proof}\r\n")).await;
-        assert!(omitted.starts_with("HTTP/1.1 200"));
-        upstream_task.abort();
-        proxy.stop().await;
-    }
-
-    #[tokio::test]
-    async fn rejects_unproved_requests_and_authoritatively_forwards_proven_requests() {
-        let upstream = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
-        let upstream_port = upstream.local_addr().unwrap().port();
-        let (observed_tx, observed_rx) = tokio::sync::oneshot::channel();
-        let observed_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(observed_tx)));
-        let upstream_task = tokio::spawn(async move {
-            let (stream, _) = upstream.accept().await.unwrap();
-            let service = service_fn(move |request: Request<Incoming>| {
-                let observed_tx = std::sync::Arc::clone(&observed_tx);
-                async move {
-                    assert_eq!(request.headers().get(ORIGIN).unwrap(), DESKTOP_ORIGIN);
-                    assert_eq!(request.headers().get_all(ORIGIN).iter().count(), 1);
-                    assert_eq!(
-                        request.headers().get(HOST).unwrap(),
-                        &format!("127.0.0.1:{upstream_port}")
-                    );
-                    assert_eq!(
-                        request
-                            .headers()
-                            .get(HeaderName::from_static(CHANNEL_HEADER))
-                            .unwrap(),
-                        "ab".repeat(32).as_str()
-                    );
-                    assert_eq!(
-                        request
-                            .headers()
-                            .get_all(HeaderName::from_static(CHANNEL_HEADER))
-                            .iter()
-                            .count(),
-                        1
-                    );
-                    assert!(request.headers().get(CONNECTION).is_none());
-                    assert_eq!(request.headers().get(COOKIE).unwrap(), "session=opaque");
-                    if let Some(tx) = observed_tx.lock().unwrap().take() {
-                        tx.send(()).unwrap();
-                    }
-                    Ok::<_, Infallible>(
-                        Response::builder()
-                            .status(StatusCode::OK)
-                            .header(SET_COOKIE, "session=new; Path=/; HttpOnly; Secure")
-                            .header(CONTENT_LENGTH, "2")
-                            .body(Full::new(Bytes::from_static(b"ok")).boxed_unsync())
-                            .unwrap(),
-                    )
-                }
-            });
-            http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await
-                .unwrap();
-        });
-        let mut proxy = NativeProxy::start(upstream_port, Zeroizing::new("ab".repeat(32)), None)
-            .await
-            .unwrap();
-        let authority = proxy.origin().strip_prefix("http://").unwrap().to_string();
-
-        let denied = request(
-            &authority,
-            "Cookie: session=opaque\r\nX-Factory-Desktop-Channel: forged\r\n",
-        )
-        .await;
-        assert!(denied.starts_with("HTTP/1.1 404"));
-
-        let allowed = request(
-            &authority,
-            &format!(
-                "Cookie: session=opaque; {PROOF_COOKIE}={}\r\nOrigin: https://attacker.example\r\nX-Factory-Desktop-Channel: forged\r\nConnection: origin, x-factory-desktop-channel\r\n",
-                proxy.proof.as_str()
-            ),
-        )
-        .await;
-        assert!(allowed.starts_with("HTTP/1.1 200"));
-        assert!(allowed.contains("set-cookie: session=new; Path=/; HttpOnly\r\n"));
-        observed_rx.await.unwrap();
-        upstream_task.abort();
-
-        proxy.stop().await;
-        assert!(TcpStream::connect(&authority).await.is_err());
-    }
-
-    async fn request(authority: &str, extra: &str) -> String {
-        String::from_utf8(request_bytes(authority, extra.as_bytes()).await).unwrap()
-    }
-
-    async fn request_bytes(authority: &str, extra: &[u8]) -> Vec<u8> {
-        let mut stream = TcpStream::connect(authority).await.unwrap();
-        let mut request =
-            format!("GET /api/test HTTP/1.1\r\nHost: {authority}\r\nConnection: close\r\n")
-                .into_bytes();
-        request.extend_from_slice(extra);
-        request.extend_from_slice(b"\r\n");
-        stream.write_all(&request).await.unwrap();
-        let mut bytes = Vec::new();
-        let mut buffer = [0_u8; 1024];
-        loop {
-            let count = stream.read(&mut buffer).await.unwrap();
-            if count == 0 {
-                break;
-            }
-            bytes.extend_from_slice(&buffer[..count]);
-            if let Some(end) = find(&bytes, b"\r\n\r\n") {
-                let header = std::str::from_utf8(&bytes[..end]).unwrap();
-                let length = header
-                    .lines()
-                    .find_map(|line| {
-                        line.to_ascii_lowercase()
-                            .strip_prefix("content-length: ")
-                            .and_then(|value| value.parse::<usize>().ok())
-                    })
-                    .unwrap_or(0);
-                if bytes.len() >= end + 4 + length {
-                    break;
-                }
-            }
-        }
-        bytes
-    }
-
-    fn find(bytes: &[u8], needle: &[u8]) -> Option<usize> {
-        bytes
-            .windows(needle.len())
-            .position(|value| value == needle)
-    }
-}
+pub(crate) mod tests;

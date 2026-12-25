@@ -404,8 +404,8 @@ it('keeps repository drafts separate on retarget and forgets a discarded draft',
 });
 
 it('recovers a single named screenshot among duplicate filenames and reuses only its selected receipt', async () => {
-  let guard: (() => boolean | string) | undefined;
-  const context = shellContext({ guardLeave: (fn) => { guard = fn; return () => {}; } });
+  const guards = new Set<() => boolean | string>();
+  const context = shellContext({ guardLeave: (fn) => { guards.add(fn); return () => guards.delete(fn); } });
   await openDraft(context, []);
   const calls: string[] = [];
   let referenced: string[] | undefined;
@@ -427,7 +427,7 @@ it('recovers a single named screenshot among duplicate filenames and reuses only
   await expect.element(button('Recheck screenshot')).toBeEnabled();
   expect(target.querySelectorAll('[data-upload-state=uncertain]')).toHaveLength(1);
   expect(target.querySelectorAll('[data-upload-state=uploaded]')).toHaveLength(2);
-  expect(guard?.()).toMatch(/recovery.*cannot undo/i);
+  expect([...guards].map((guard) => guard())).toContainEqual(expect.stringMatching(/recovery.*cannot undo/i));
   const row = target.querySelector('[data-upload-state=uncertain]')!;
   expect(row.textContent).toMatch(/\d+\. screen\.png/);
   await button('Recheck screenshot').click();

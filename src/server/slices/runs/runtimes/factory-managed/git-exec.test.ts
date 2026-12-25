@@ -159,6 +159,8 @@ describe('runGit', () => {
         `core.hooksPath=${nullHooksPath}`,
         '-c',
         'submodule.recurse=false',
+        '-c',
+        'core.longpaths=true',
         'fetch',
         'origin',
         'main',
@@ -173,6 +175,8 @@ describe('runGit', () => {
         'core.hooksPath=/custom/hooks',
         '-c',
         'submodule.recurse=false',
+        '-c',
+        'core.longpaths=true',
         'status',
       ]);
 
