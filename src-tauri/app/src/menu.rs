@@ -60,7 +60,7 @@ fn perform<R: Runtime>(app: &AppHandle<R>, action: MenuAction) {
         MenuAction::Page(PageEvent::Open { href }) => window::show(app, Some(href)),
         MenuAction::Page(event) => {
             // Without the portal it would wait, and reload the page out of nowhere later.
-            if app.state::<Arc<StartScreen>>().has_left() {
+            if app.state::<Arc<StartScreen>>().has_portal() {
                 window::send(app, &event);
             }
         }

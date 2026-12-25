@@ -14,13 +14,15 @@ use std::{
 
 use factory_desktop_protocol::{Answer, Read, read};
 use tauri::{AppHandle, Env, Manager as _, Runtime};
-use tauri_plugin_dialog::{DialogExt as _, MessageDialogButtons, MessageDialogKind};
+use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 use crate::{
     adapter::DesktopAdapter,
-    issue::StartupIssue,
+    page::PageEvents,
+    questions::{self, Question},
     start_screen::StartScreen,
     status::StatusBoard,
+    stopped,
     window::{self, MAIN},
 };
 
@@ -28,6 +30,7 @@ use crate::{
 const PATIENCE: Duration = Duration::from_secs(1);
 /// `src/web/shell/desktop.ts` answers this once the portal is there.
 const ASK_DRAFTS: &str = "window.__factoryDesktop?.drafts?.() ?? null";
+const QUIT: &str = "Quit";
 
 /// Whether text on the page would be lost.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,23 +41,55 @@ pub enum Unsaved {
     Unknown,
 }
 
-/// What to ask before quitting. None if quitting interrupts nothing.
-pub fn quit_question(local_sessions: u32, unsaved: Unsaved) -> Option<String> {
-    let sessions = match local_sessions {
-        0 => None,
-        1 => Some("One local session is running. Quitting stops it partway, and you may have to retry that step.".to_owned()),
-        count => Some(format!("{count} local sessions are running. Quitting stops them partway, and you may have to retry those steps.")),
+/// What quitting interrupts, and what gets lost.
+#[derive(Clone, Copy)]
+struct Loss {
+    local_sessions: u32,
+    unsaved: Unsaved,
+}
+
+impl Loss {
+    const NOTHING: Self = Self {
+        local_sessions: 0,
+        unsaved: Unsaved::No,
     };
-    let drafts = match unsaved {
-        Unsaved::No => None,
-        Unsaved::Yes => Some("You have unsaved changes. Quitting discards them."),
-        Unsaved::Unknown => Some("The page isn't answering, so some changes may not be saved."),
-    };
-    let parts: Vec<_> = sessions
-        .into_iter()
-        .chain(drafts.map(str::to_owned))
-        .collect();
-    (!parts.is_empty()).then(|| parts.join("\n\n"))
+
+    /// It asks the page, so this can take a moment.
+    fn now<R: Runtime>(app: &AppHandle<R>) -> Self {
+        Self {
+            local_sessions: app.state::<Arc<StatusBoard>>().local_sessions(),
+            unsaved: unsaved(app),
+        }
+    }
+
+    /// Whether there's something that the owner hasn't agreed to yet.
+    fn exceeds(self, agreed: Self) -> bool {
+        self.local_sessions > agreed.local_sessions
+            || self.unsaved != Unsaved::No && agreed.unsaved == Unsaved::No
+    }
+
+    fn question(self) -> Question {
+        let sessions = match self.local_sessions {
+            0 => None,
+            1 => Some("One local session is running. Quitting stops it partway, and you may have to retry that step.".to_owned()),
+            count => Some(format!("{count} local sessions are running. Quitting stops them partway, and you may have to retry those steps.")),
+        };
+        let drafts = match self.unsaved {
+            Unsaved::No => None,
+            Unsaved::Yes => Some("You have unsaved changes. Quitting discards them."),
+            Unsaved::Unknown => Some("The page isn't answering, so some changes may not be saved."),
+        };
+        let parts: Vec<_> = sessions
+            .into_iter()
+            .chain(drafts.map(str::to_owned))
+            .collect();
+        Question {
+            title: Some("Quit Software Factory?"),
+            text: parts.join("\n\n"),
+            kind: MessageDialogKind::Warning,
+            buttons: MessageDialogButtons::OkCancelCustom(QUIT.into(), "Keep running".into()),
+        }
+    }
 }
 
 /// Asks the page whether something is unsaved. `eval` runs the script and hands back its result as JSON.
@@ -86,11 +121,17 @@ fn read_answer(result: &str) -> Unsaved {
 pub struct Quitting {
     /// The owner is asked, or has agreed.
     has_begun: AtomicBool,
+    /// The question is open, over the window.
+    asks_over_window: AtomicBool,
     /// The owner started the app again while it was stopping.
     starts_again: AtomicBool,
 }
 
 impl Quitting {
+    pub fn has_begun(&self) -> bool {
+        self.has_begun.load(Ordering::Relaxed)
+    }
+
     /// Starts the app once more, if the owner asked for that too late for this one. Only call it once
     /// the app has ended, because two copies can't run.
     pub fn finish(&self, env: &Env) {
@@ -113,60 +154,50 @@ pub fn launched_again<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Quits, and asks first if that interrupts something. Does nothing if it's asking already. Any thread
-/// can call it, because it never waits.
+/// Quits, and asks first if that interrupts something. If it's asking already, this shows the question.
+/// Any thread can call it, because it never waits.
 pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
+    let quitting = app.state::<Arc<Quitting>>();
+    if quitting.has_begun.swap(true, Ordering::Relaxed) {
+        if quitting.asks_over_window.load(Ordering::Relaxed) {
+            window::bring_forward(app);
+        }
+        return;
+    }
     let app = app.clone();
-    thread::spawn(move || {
-        let quitting = Arc::clone(&app.state::<Arc<Quitting>>());
-        if quitting.has_begun.swap(true, Ordering::Relaxed) {
-            return;
+    thread::spawn(move || quit_if_agreed(&app, Loss::NOTHING));
+}
+
+/// Quits if the owner has agreed to everything that this interrupts. Otherwise it asks.
+fn quit_if_agreed<R: Runtime>(app: &AppHandle<R>, agreed: Loss) {
+    let loss = Loss::now(app);
+    if !loss.exceeds(agreed) {
+        return quit(app);
+    }
+    // Over a window that's behind others, nobody would see the question.
+    let is_in_front = app.state::<Arc<PageEvents>>().is_in_front();
+    let window = app.get_webview_window(MAIN).filter(|_| is_in_front);
+    let quitting = Arc::clone(&app.state::<Arc<Quitting>>());
+    quitting
+        .asks_over_window
+        .store(window.is_some(), Ordering::Relaxed);
+    let handle = app.clone();
+    questions::ask(app, window.as_ref(), loss.question(), move |answer| {
+        quitting.asks_over_window.store(false, Ordering::Relaxed);
+        if answer == MessageDialogResult::Custom(QUIT.into()) {
+            // More may have begun since the app asked.
+            quit_if_agreed(&handle, loss);
+        } else {
+            quitting.has_begun.store(false, Ordering::Relaxed);
+            // The app may have given up on its server in the meantime.
+            stopped::ask(&handle);
         }
-        let sessions = app.state::<Arc<StatusBoard>>().local_sessions();
-        let Some(question) = quit_question(sessions, drafts(&app)) else {
-            return quit(&app);
-        };
-        let mut dialog = app
-            .dialog()
-            .message(question)
-            .title("Quit Software Factory?")
-            .kind(MessageDialogKind::Warning)
-            .buttons(MessageDialogButtons::OkCancelCustom(
-                "Quit".into(),
-                "Keep running".into(),
-            ));
-        if let Some(window) = app.get_webview_window(MAIN).filter(window::is_visible) {
-            dialog = dialog.parent(&window);
-        }
-        let handle = app.clone();
-        dialog.show(move |quits| {
-            if quits {
-                thread::spawn(move || quit(&handle));
-            } else {
-                keep_running(&handle, crate::ask_what_next);
-            }
-        });
     });
 }
 
-/// The owner stays after all. If the app had given up on its server, that question is still open.
-fn keep_running<R: Runtime>(
-    app: &AppHandle<R>,
-    ask_what_next: impl FnOnce(&AppHandle<R>, StartupIssue),
-) {
-    let quitting = app.state::<Arc<Quitting>>();
-    quitting.has_begun.store(false, Ordering::Relaxed);
-    let start = app.state::<Arc<StartScreen>>();
-    if start.has_left()
-        && let Some(issue) = start.problem()
-    {
-        ask_what_next(app, issue);
-    }
-}
-
 /// Whether the portal in the window has something unsaved.
-fn drafts<R: Runtime>(app: &AppHandle<R>) -> Unsaved {
-    let has_portal = app.state::<Arc<StartScreen>>().has_left();
+fn unsaved<R: Runtime>(app: &AppHandle<R>) -> Unsaved {
+    let has_portal = app.state::<Arc<StartScreen>>().has_portal();
     match app.get_webview_window(MAIN) {
         Some(window) if has_portal => ask_drafts(|answer| {
             let _ = window.eval_with_callback(ASK_DRAFTS, answer);
@@ -186,15 +217,18 @@ fn quit<R: Runtime>(app: &AppHandle<R>) {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, time::Instant};
+    use std::time::Instant;
 
     use super::*;
-    use crate::{issue::StartupIssue, tests::mock_app};
+    use crate::{
+        status::{Phase, tests::with_local_sessions},
+        tests::{asked, mock_app, next_question, started_app},
+    };
 
     #[test]
     fn asks_only_when_quitting_interrupts_something() {
         const ONE: &str = "One local session is running. Quitting stops it partway, and you may have to retry that step.";
-        for (sessions, unsaved, expected) in [
+        for (local_sessions, unsaved, expected) in [
             (0, Unsaved::No, None),
             (1, Unsaved::No, Some(ONE.to_string())),
             (
@@ -218,31 +252,52 @@ mod tests {
                 Some(format!("{ONE}\n\nYou have unsaved changes. Quitting discards them.")),
             ),
         ] {
-            assert_eq!(quit_question(sessions, unsaved), expected);
+            let loss = Loss {
+                local_sessions,
+                unsaved,
+            };
+            let asks = loss.exceeds(Loss::NOTHING);
+            assert_eq!(asks.then(|| loss.question().text), expected);
+            // Whoever agrees to it isn't asked about it again, or about less.
+            assert!(!loss.exceeds(loss));
+            assert!(!Loss::NOTHING.exceeds(loss));
         }
     }
 
-    /// The question about the server is over once the owner chose **Quit** there. If they then keep the
-    /// app running, nothing else could start the server again.
     #[test]
-    fn an_owner_who_keeps_the_app_running_is_asked_about_its_server_again() {
-        let (app, data) = mock_app("keep-running");
-        let start = app.state::<Arc<StartScreen>>();
-        start.portal_started();
-        let asked = Cell::new(None);
-        let ask = |_: &AppHandle<_>, issue| asked.set(Some(issue));
-        // Nothing is wrong yet.
-        keep_running(app.handle(), ask);
-        assert_eq!(asked.take(), None);
+    fn an_answer_does_not_cover_what_began_after_the_question() {
+        let (app, data) = mock_app("more-work");
+        let board = app.state::<Arc<StatusBoard>>();
+        board.set_phase(Phase::Running);
+        board.set_status(with_local_sessions(1));
+        request_quit(app.handle());
+        let question = next_question(&app);
+        assert!(question.text.starts_with("One local session"));
 
-        // It asks about quitting already, so no dialog opens here.
-        let quitting = app.state::<Arc<Quitting>>();
-        quitting.has_begun.store(true, Ordering::Relaxed);
-        let issue = StartupIssue::RuntimeExited;
-        crate::follow_choice(app.handle(), issue, crate::Choice::Quit);
-        keep_running(app.handle(), ask);
-        assert_eq!(asked.take(), Some(issue));
-        assert!(!quitting.has_begun.load(Ordering::Relaxed));
+        board.set_status(with_local_sessions(2));
+        question.answer(QUIT);
+        let again = asked(&app).pop().unwrap();
+        assert!(again.text.starts_with("2 local sessions"));
+        assert!(!app.state::<Arc<DesktopAdapter>>().is_stopped());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn the_question_hangs_on_the_window_only_if_the_owner_looks_at_it() {
+        let (app, data) = started_app("covered");
+        let board = app.state::<Arc<StatusBoard>>();
+        board.set_phase(Phase::Running);
+        board.set_status(with_local_sessions(1));
+        for is_in_front in [false, true] {
+            app.state::<Arc<PageEvents>>().set_in_front(is_in_front);
+            request_quit(app.handle());
+            let question = next_question(&app);
+            assert_eq!(question.over_window, is_in_front);
+            // One question is enough.
+            request_quit(app.handle());
+            question.answer("Keep running");
+            assert!(asked(&app).is_empty());
+        }
         std::fs::remove_dir_all(data).unwrap();
     }
 

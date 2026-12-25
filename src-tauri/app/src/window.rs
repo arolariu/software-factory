@@ -23,12 +23,13 @@ use crate::{
     issue::StartupIssue,
     notify,
     page::{PLATFORM, PageEvents},
+    questions,
     reach::keep_in_reach,
     saved,
     settings::{Settings, SettingsStore},
     start_screen::{self, StartScreen, start_script},
     status::StatusBoard,
-    tray,
+    stopped, tray,
 };
 
 pub const MAIN: &str = "main";
@@ -45,19 +46,11 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, href: Option<PortalPath>) {
         if app.state::<Arc<DesktopAdapter>>().has_server() {
             // If the server got ready before the window did, nobody else sends it there.
             crate::enter_portal(app);
-        } else if app.state::<Arc<StartScreen>>().has_left()
-            && let Some(issue) = app.state::<Arc<StartScreen>>().problem()
-        {
-            // The app gave up while the window was hidden.
-            crate::ask_what_next(app, issue);
+        } else {
+            // The app may have given up while the owner wasn't looking.
+            stopped::ask(app);
         }
     });
-}
-
-/// Whether the window is on the screen, if only minimized. Only the main thread gets the answer without
-/// waiting for it.
-pub fn is_visible<R: Runtime>(window: &WebviewWindow<R>) -> bool {
-    window.is_visible().unwrap_or(true)
 }
 
 /// What closing the window does.
@@ -164,7 +157,7 @@ fn show_with<R: Runtime>(
         }
         let start = Arc::clone(&handle.state::<Arc<StartScreen>>());
         if let Some(href) = href {
-            if handle.get_webview_window(MAIN).is_some() && start.has_left() {
+            if handle.get_webview_window(MAIN).is_some() && start.has_portal() {
                 send(&handle, &PageEvent::Open { href });
             } else {
                 start.go_first_to(href);
@@ -177,7 +170,10 @@ fn show_with<R: Runtime>(
             drop(turn);
             match opened {
                 Ok(()) => then(&handle),
-                Err(error) => log::error!("The app can't open its window: {error}."),
+                Err(error) => {
+                    log::error!("The app can't open its window: {error}.");
+                    questions::tell(&handle, StartupIssue::Window, || {});
+                }
             }
         });
     });
@@ -244,7 +240,7 @@ fn build<R: Runtime>(
             let Some(origin) = &navigation_origin else {
                 return start_screen::is_start_screen(url) || is_blank(url);
             };
-            match navigation(url, origin, start.has_left()) {
+            match navigation(url, origin, start.has_portal()) {
                 Navigation::Allow => {
                     start.lets_in(url);
                     true
@@ -559,19 +555,20 @@ fn follow_page<R: Runtime>(
         let _ = window.eval(script);
     }
     if event == PageLoadEvent::Started
-        && start.has_left()
+        && start.has_portal()
         && !has_server
         && let Some(issue) = problem
     {
         // The app gave up on the server while the portal was on its way. What comes now only says that
         // the app is starting again.
-        crate::ask_what_next(window.app_handle(), issue);
+        start.keep(issue);
+        stopped::ask(window.app_handle());
     }
     if event == PageLoadEvent::Finished {
         // When the window opened, the settings may not have been readable yet.
         apply_zoom(window);
     }
-    if event == PageLoadEvent::Started || start.has_left() {
+    if event == PageLoadEvent::Started || start.has_portal() {
         return;
     }
     if has_server && problem.is_none() {
@@ -609,7 +606,7 @@ fn page_loaded(
         }
         PageLoadEvent::Finished if on_start_screen => vec![start.page_finished()],
         // If F5 keeps the portal out, WebKit reports its end all the same.
-        PageLoadEvent::Finished if on_portal && start.has_left() => events.page_finished(),
+        PageLoadEvent::Finished if on_portal && start.has_portal() => events.page_finished(),
         PageLoadEvent::Finished => Vec::new(),
     }
 }

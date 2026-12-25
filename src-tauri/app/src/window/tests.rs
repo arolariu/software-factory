@@ -111,7 +111,7 @@ fn a_reload_is_allowed_until_the_portal_is_in_the_window() {
     let (events, start) = (PageEvents::default(), StartScreen::default());
     let origin = DesktopOrigin::loopback(43123).unwrap();
     let start_screen = start_screen::ADDRESS.parse().unwrap();
-    let reload = || navigation(&start_screen, &origin, start.has_left());
+    let reload = || navigation(&start_screen, &origin, start.has_portal());
     start.window_opens(true);
     assert!(start.leave().is_some());
     assert_eq!(reload(), Navigation::Allow);
@@ -138,12 +138,12 @@ fn a_reload_counts_even_if_it_is_reported_with_the_portals_address() {
     let number = start.leave().unwrap();
     start.lets_in(&start_screen::ADDRESS.parse().unwrap());
     begins(origin.as_url());
-    assert!(!start.has_left());
+    assert!(!start.has_portal());
     assert!(!start.is_current(number));
     // The next try gets there.
     start.lets_in(origin.as_url());
     begins(origin.as_url());
-    assert!(start.has_left());
+    assert!(start.has_portal());
 }
 
 #[test]
@@ -234,7 +234,7 @@ fn the_window_starts_on_the_start_screen_and_leaves_with_its_proof() {
     let wrong = |_: &_| Ok(vec![Cookie::new("factory_desktop_proxy", "invented")]);
     assert!(show_portal_with(app.handle(), |_| Ok(Vec::new()), |_| LONG).is_err());
     assert!(show_portal_with(app.handle(), wrong, |_| LONG).is_err());
-    assert!(!start.has_left());
+    assert!(!start.has_portal());
     assert_eq!(address(&app), start_screen::ADDRESS);
 
     let arrives = |_| {
@@ -242,7 +242,7 @@ fn the_window_starts_on_the_start_screen_and_leaves_with_its_proof() {
         LONG
     };
     assert_eq!(goes(&app, 1, arrives).unwrap(), start_page);
-    assert!(start.has_left());
+    assert!(start.has_portal());
 
     // From now on the window is the portal's. A server that starts again doesn't reload it.
     let window = app.get_webview_window(MAIN).unwrap();
@@ -282,7 +282,7 @@ fn a_way_to_the_portal_that_is_cut_short_begins_again() {
             start_page,
             "{cut_by}"
         );
-        assert!(app.state::<Arc<StartScreen>>().has_left(), "{cut_by}");
+        assert!(app.state::<Arc<StartScreen>>().has_portal(), "{cut_by}");
         app.state::<Arc<DesktopAdapter>>().stop();
         std::fs::remove_dir_all(data).unwrap();
     }

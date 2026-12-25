@@ -28,6 +28,7 @@ mod notify;
 mod notify_windows;
 mod page;
 mod proxy;
+mod questions;
 mod quit;
 mod reach;
 mod saved;
@@ -35,6 +36,7 @@ mod server;
 mod settings;
 mod start_screen;
 mod status;
+mod stopped;
 mod storage;
 mod tray;
 mod window;
@@ -42,25 +44,20 @@ mod window;
 use std::{
     error::Error,
     io,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError},
     thread,
     time::Instant,
 };
 
 use factory_desktop_protocol::PipeMessage;
-use tauri::{AppHandle, Context, Manager as _, RunEvent, Runtime, WindowEvent};
-use tauri_plugin_dialog::{
-    DialogExt as _, MessageDialogButtons, MessageDialogKind, MessageDialogResult,
-};
+use tauri::{AppHandle, Context, Manager as _, RunEvent, Runtime, WindowEvent, Wry};
 use tauri_plugin_window_state::StateFlags;
 
 use adapter::DesktopAdapter;
 use issue::{StartupFailure, StartupIssue};
 use notify::{Notice, Notifier};
 use page::PageEvents;
+use questions::Questions;
 use quit::Quitting;
 use saved::SavedFiles;
 use server::{RestartPolicy, ServerEvent, ServerKeeper};
@@ -128,6 +125,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         .manage(Arc::new(StartScreen::default()))
         .manage(Arc::new(StatusBoard::default()))
         .manage(Arc::new(Quitting::default()))
+        .manage(Questions::<Wry>::default())
         .manage(Arc::new(SavedFiles::default()))
         .invoke_handler(start_screen::only_here(tauri::generate_handler![
             start_screen::retry,
@@ -219,7 +217,13 @@ fn start<R: Runtime>(app: &AppHandle<R>, at_sign_in: bool) -> tauri::Result<Opti
     }
     if let Err(issue) = portal.and_then(|()| start_server(app, at_sign_in)) {
         set_phase(app, Phase::Stopped);
-        say_it_stopped(app, issue, &notify::show_notice);
+        // An owner who opened the window, or pressed a button in it, sees it there.
+        let show_notice: fn(&AppHandle<R>, &Notice) = if at_sign_in {
+            notify::show_notice
+        } else {
+            |_, _| {}
+        };
+        stopped::say(app, issue, &show_notice);
     }
     Ok(opened)
 }
@@ -323,7 +327,8 @@ fn follow_server<R: Runtime>(
     let stopped = move |app: &AppHandle<R>, issue: StartupIssue| {
         set_phase(app, Phase::Stopped);
         let (handle, show_notice) = (app.clone(), Arc::clone(&show_notice));
-        let _ = app.run_on_main_thread(move || say_it_stopped(&handle, issue, &*show_notice));
+        // That's where the window says whether the owner looks at it.
+        let _ = app.run_on_main_thread(move || stopped::say(&handle, issue, &*show_notice));
     };
     move |event| {
         let adapter = app.state::<Arc<DesktopAdapter>>();
@@ -356,27 +361,6 @@ fn follow_server<R: Runtime>(
     }
 }
 
-/// Tells the owner that the server won't start again by itself: with a question over the portal, on
-/// the start screen, or in a notification if there's no window to see. Call it on the main thread.
-fn say_it_stopped<R: Runtime>(
-    app: &AppHandle<R>,
-    issue: StartupIssue,
-    show_notice: &impl Fn(&AppHandle<R>, &Notice),
-) {
-    if app.state::<Arc<DesktopAdapter>>().is_stopped() {
-        return;
-    }
-    let window = app.get_webview_window(window::MAIN);
-    if !window.as_ref().is_some_and(window::is_visible) {
-        show_notice(app, &notify::stopped_notice());
-    }
-    if window.is_some() && app.state::<Arc<StartScreen>>().has_left() {
-        ask_what_next(app, issue);
-    } else {
-        start_screen::show(app, Some(issue));
-    }
-}
-
 /// Sends the window to the portal. If that fails, the start screen says so.
 fn enter_portal<R: Runtime>(app: &AppHandle<R>) {
     if let Err(error) = window::show_portal(app)
@@ -386,7 +370,7 @@ fn enter_portal<R: Runtime>(app: &AppHandle<R>) {
     }
 }
 
-/// Remembers whether the owner is looking at the window.
+/// Remembers whether the owner is looking at the window. If something was waiting for that, it's next.
 fn follow_focus<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
     let in_front = match event {
         WindowEvent::Focused(focused) => *focused,
@@ -397,6 +381,7 @@ fn follow_focus<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
     if in_front && let Some(window) = app.get_webview_window(window::MAIN) {
         // Windows makes a new taskbar button shortly after a hidden window shows.
         tray::mark(&window, &app.state::<Arc<StatusBoard>>().view());
+        stopped::ask(app);
     }
 }
 
@@ -407,7 +392,8 @@ fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
             event: WindowEvent::CloseRequested { api, .. },
             ..
         } => {
-            if app.state::<Arc<StartScreen>>().shows_problem() {
+            let has_server = app.state::<Arc<DesktopAdapter>>().has_server();
+            if app.state::<Arc<StartScreen>>().shows_problem() && !has_server {
                 // The app can't start, so nothing is lost with the window.
                 stop(app);
             } else {
@@ -448,93 +434,9 @@ fn fail_without_window<R: Runtime>(app: &AppHandle<R>, error: &tauri::Error) {
     logging::open_log(app);
     log::error!("The app can't open its window: {error}.");
     let handle = app.clone();
-    app.dialog()
-        .message(StartupIssue::Unknown.message())
-        .kind(MessageDialogKind::Error)
-        .show(move |_| handle.exit(STARTUP_EXIT_CODE));
-}
-
-const SHOW_LOGS: &str = "Show logs";
-const QUIT: &str = "Quit";
-const TRY_AGAIN: &str = "Try again";
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Choice {
-    TryAgain,
-    ShowLogs,
-    Quit,
-}
-
-/// Asks what to do with a server that keeps stopping. The page stays open behind the question. If the
-/// window is hidden, [`window::show`] asks once the owner looks.
-fn ask_what_next<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
-    static ASKING: AtomicBool = AtomicBool::new(false);
-
-    let handle = app.clone();
-    // Any other thread would have to wait for the window here.
-    let _ = app.run_on_main_thread(move || {
-        if handle.state::<Arc<DesktopAdapter>>().is_stopped() {
-            return;
-        }
-        let Some(window) = handle
-            .get_webview_window(window::MAIN)
-            .filter(window::is_visible)
-        else {
-            return start_screen::show(&handle, Some(issue));
-        };
-        if ASKING.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        // From here on, the question has it.
-        start_screen::show(&handle, None);
-        let question = handle
-            .dialog()
-            .message(question(issue))
-            .kind(MessageDialogKind::Error)
-            .buttons(choices())
-            .parent(&window);
-        question.show_with_result(move |answer| {
-            ASKING.store(false, Ordering::Relaxed);
-            follow_choice(&handle, issue, chosen(&answer));
-        });
+    questions::tell(app, StartupIssue::Unknown, move || {
+        handle.exit(STARTUP_EXIT_CODE)
     });
-}
-
-fn follow_choice<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue, choice: Choice) {
-    match choice {
-        Choice::TryAgain => {
-            set_phase(app, Phase::Starting);
-            app.state::<Arc<ServerKeeper>>().retry();
-        }
-        Choice::ShowLogs => {
-            logging::show_logs(app);
-            ask_what_next(app, issue);
-        }
-        Choice::Quit => {
-            // The owner may still decide to stay, and then nothing has started the server.
-            app.state::<Arc<StartScreen>>().keep(issue);
-            quit::request_quit(app);
-        }
-    }
-}
-
-fn question(issue: StartupIssue) -> String {
-    let problem = issue.message();
-    format!("{problem} Your page is still open, so nothing you typed is lost.")
-}
-
-/// Enter presses the first button. Escape and closing count as the last one. The question can come up
-/// while the owner is typing, so neither of them quits.
-fn choices() -> MessageDialogButtons {
-    MessageDialogButtons::YesNoCancelCustom(SHOW_LOGS.into(), QUIT.into(), TRY_AGAIN.into())
-}
-
-fn chosen(answer: &MessageDialogResult) -> Choice {
-    match answer {
-        MessageDialogResult::Custom(label) if label == SHOW_LOGS => Choice::ShowLogs,
-        MessageDialogResult::Custom(label) if label == QUIT => Choice::Quit,
-        _ => Choice::TryAgain,
-    }
 }
 
 /// Says that the app couldn't be built. Without a running app, `rfd` would wait for GTK forever.

@@ -199,6 +199,13 @@ pub mod tests {
         }
     }
 
+    pub fn with_local_sessions(count: u32) -> Status {
+        Status {
+            local_sessions: count,
+            ..many_waiting(0, 0)
+        }
+    }
+
     fn nine_waiting() -> Status {
         many_waiting(9, 9)
     }

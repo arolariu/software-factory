@@ -52,7 +52,7 @@ pub fn only_here<R: Runtime>(
 ) -> impl Fn(Invoke<R>) -> bool + Send + Sync + 'static {
     move |call| {
         let webview = call.message.webview_ref();
-        if webview.state::<Arc<StartScreen>>().has_left() {
+        if webview.state::<Arc<StartScreen>>().has_portal() {
             call.resolver
                 .reject("Only the start screen can call the app.");
             return true;
@@ -119,8 +119,8 @@ struct State {
     tries: u64,
     /// The try that's bringing the portal into the window. A reload can still end it.
     under_way: Option<u64>,
-    /// The portal is in the window. It never comes back.
-    has_left: bool,
+    /// The portal is in the window. From there, no way leads back to this page.
+    has_portal: bool,
     /// Where the window should go first in the portal.
     address: Option<PortalPath>,
     /// Where it's on its way to.
@@ -144,7 +144,7 @@ enum Page {
 impl StartScreen {
     /// A window opens on this page, or on a blank one.
     pub fn window_opens(&self, on_this_page: bool) {
-        self.state().has_left = false;
+        self.state().has_portal = false;
         self.page_started(on_this_page);
     }
 
@@ -177,7 +177,7 @@ impl StartScreen {
         let mut state = self.state();
         state.problem = None;
         state.under_way = None;
-        state.has_left = true;
+        state.has_portal = true;
         self.changed.notify_all();
         let destination = state.destination.take();
         state
@@ -216,25 +216,25 @@ impl StartScreen {
     /// Whether the window says why the app can't start. Then there's nothing to keep running.
     pub fn shows_problem(&self) -> bool {
         let state = self.state();
-        state.problem.is_some() && !state.has_left
+        state.problem.is_some() && !state.has_portal
     }
 
     /// Whether the window has nothing to show, and nothing on its way.
     pub fn is_blank(&self) -> bool {
         let state = self.state();
-        state.page == Page::Blank && state.under_way.is_none() && !state.has_left
+        state.page == Page::Blank && state.under_way.is_none() && !state.has_portal
     }
 
     /// Whether the portal is in the window. That's so before any script of the portal runs.
-    pub fn has_left(&self) -> bool {
-        self.state().has_left
+    pub fn has_portal(&self) -> bool {
+        self.state().has_portal
     }
 
     /// Lets one thread send the window to the portal, and gives this try a number. None if another
     /// one is at it, if the window is there, or if there's a problem to show.
     pub fn leave(&self) -> Option<u64> {
         let mut state = self.state();
-        if state.has_left || state.under_way.is_some() || state.problem.is_some() {
+        if state.has_portal || state.under_way.is_some() || state.problem.is_some() {
             return None;
         }
         state.tries += 1;
@@ -265,7 +265,7 @@ impl StartScreen {
             .changed
             .wait_timeout_while(self.state(), limit, |state| state.under_way == Some(number))
             .unwrap_or_else(PoisonError::into_inner);
-        state.has_left
+        state.has_portal
     }
 
     /// Keeps the address for the way to the portal. The last one counts.
@@ -306,7 +306,7 @@ impl StartScreen {
             state.under_way = None;
             self.changed.notify_all();
         }
-        (!state.has_left).then(|| start_script(problem.map(StartupIssue::message)))
+        (!state.has_portal).then(|| start_script(problem.map(StartupIssue::message)))
     }
 
     /// Lets one try through at a time. None: one is under way.
@@ -403,18 +403,18 @@ mod tests {
         // One thread sees to it.
         assert!(start.leave().is_none());
         // This page is still in the window, so it still has something to say.
-        assert!(!start.has_left());
+        assert!(!start.has_portal());
         assert!(start.set(None).is_some());
 
         start.portal_started();
-        assert!(start.has_left());
+        assert!(start.has_portal());
         assert!(start.leave().is_none());
         assert_eq!(start.set(vault), None);
 
         // Another window starts here again, and an old problem is over once the portal was there.
         start.portal_started();
         start.window_opens(true);
-        assert!(!start.has_left());
+        assert!(!start.has_portal());
         assert_eq!(start.page_finished(), start_script(None));
         assert!(start.leave().is_some());
     }
@@ -506,7 +506,7 @@ mod tests {
     fn whoever_sends_the_window_to_the_portal_learns_how_it_went() {
         let start = Arc::new(StartScreen::default());
         let began = Instant::now();
-        for (report, has_left) in [
+        for (report, has_portal) in [
             (
                 (|start| drop(start.portal_started())) as fn(&StartScreen),
                 true,
@@ -522,11 +522,11 @@ mod tests {
                 thread::sleep(Duration::from_millis(20));
                 report(&page);
             });
-            assert_eq!(start.wait_until_left(number, LONG), has_left);
+            assert_eq!(start.wait_until_left(number, LONG), has_portal);
             // Something else ended it.
             assert!(!start.stay(number));
             // If it didn't get there, the next one may try.
-            assert_eq!(start.leave().is_none(), has_left);
+            assert_eq!(start.leave().is_none(), has_portal);
         }
         assert!(began.elapsed() < LONG);
 

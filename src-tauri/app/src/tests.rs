@@ -1,9 +1,10 @@
 use std::{
     io::{self, ErrorKind},
+    mem,
     path::PathBuf,
     process::ExitStatus,
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicUsize, Ordering},
         mpsc,
     },
@@ -24,19 +25,18 @@ use tauri::{
     utils::config::AppDirectoriesOverride,
     webview::InvokeRequest,
 };
-use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogResult};
+use tauri_plugin_dialog::MessageDialogResult;
 use url::{Position, Url};
 use zeroize::Zeroizing;
 
 use crate::{
-    Choice,
     adapter::{DesktopAdapter, DesktopOrigin},
-    choices, chosen, enter_portal, follow_app, follow_focus, follow_server,
+    enter_portal, follow_app, follow_focus, follow_server,
     issue::{StartupFailure, StartupIssue},
     notify::{Notice, Notifier, tests::ended},
     page::PageEvents,
     proxy::tests::{FakeNative, fake_server, send, temp_dir},
-    question,
+    questions::Questions,
     quit::Quitting,
     saved::SavedFiles,
     server::{RestartPolicy, RunningServer, ServerEvent, ServerKeeper},
@@ -46,6 +46,33 @@ use crate::{
     try_again,
     window::{self, MAIN},
 };
+
+/// A question that a test answers for the owner.
+pub(crate) struct Asked {
+    pub text: String,
+    pub over_window: bool,
+    then: Box<dyn FnOnce(MessageDialogResult) + Send>,
+}
+
+impl Asked {
+    /// Presses the button with this label.
+    pub fn answer(self, label: &str) {
+        (self.then)(MessageDialogResult::Custom(label.into()));
+    }
+}
+
+type Open = Arc<Mutex<Vec<Asked>>>;
+
+/// What a mock app has asked since the last time.
+pub(crate) fn asked(app: &App<MockRuntime>) -> Vec<Asked> {
+    mem::take(&mut *app.state::<Open>().lock().unwrap())
+}
+
+/// Waits for a question that comes from another thread.
+pub(crate) fn next_question(app: &App<MockRuntime>) -> Asked {
+    wait_until(|| !app.state::<Open>().lock().unwrap().is_empty());
+    asked(app).remove(0)
+}
 
 /// An app with mock windows and a data folder of its own, so no test comes near the owner's.
 pub(crate) fn mock_app(name: &str) -> (App<MockRuntime>, PathBuf) {
@@ -63,6 +90,17 @@ pub(crate) fn mock_app(name: &str) -> (App<MockRuntime>, PathBuf) {
     app.manage(Arc::new(StatusBoard::default()));
     app.manage(Arc::new(Quitting::default()));
     app.manage(Arc::new(SavedFiles::default()));
+    let open = Open::default();
+    app.manage(Arc::clone(&open));
+    app.manage(Questions::<MockRuntime>(Box::new(
+        move |_, over, question, then| {
+            open.lock().unwrap().push(Asked {
+                text: question.text,
+                over_window: over.is_some(),
+                then,
+            });
+        },
+    )));
     (app, data)
 }
 
@@ -919,15 +957,12 @@ fn the_owner_hears_only_what_the_window_does_not_show() {
     app.state::<Arc<DesktopAdapter>>().stop();
     std::fs::remove_dir_all(data).unwrap();
 }
-/// A question over a page that says "Starting" would contradict it, and that page has the same three
-/// buttons.
 #[test]
 fn an_app_that_gives_up_early_says_so_on_the_start_screen() {
     let (app, data) = started_app("gave-up");
     let start = app.state::<Arc<StartScreen>>();
     let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
     let problem = says(StartupIssue::RuntimeExited);
-    // A question would panic here, because this app has no dialogs.
     report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
     assert_eq!(start.page_finished(), problem);
     enter_portal(app.handle());
@@ -951,15 +986,6 @@ fn an_app_that_gives_up_early_says_so_on_the_start_screen() {
     window::open(app.handle()).unwrap();
     assert_eq!(start.page_finished(), problem);
     std::fs::remove_dir_all(data).unwrap();
-}
-
-#[test]
-fn only_the_question_says_that_the_page_is_still_open() {
-    let promise = "Your page is still open, so nothing you typed is lost.";
-    assert!(!StartupIssue::RuntimeExited.message().contains(promise));
-    let question = question(StartupIssue::RuntimeExited);
-    assert!(question.starts_with(StartupIssue::RuntimeExited.message()));
-    assert!(question.ends_with(promise));
 }
 
 #[test]
@@ -1027,15 +1053,28 @@ fn closing_the_window_keeps_it_and_the_app() {
         app,
         vec![
             close,
-            // The window is still there. Nothing keeps an app that can't start.
+            // The window couldn't open the portal, but the server may be at work.
             |app| {
-                assert!(!app.state::<Arc<DesktopAdapter>>().is_stopped());
+                let adapter = app.state::<Arc<DesktopAdapter>>();
+                assert!(!adapter.is_stopped());
+                adapter.attach(43123, Zeroizing::new("ab".repeat(32)));
+                start_screen::show(app, Some(StartupIssue::Window));
+            },
+            close,
+            // Nothing keeps an app that can't start.
+            |app| {
+                let adapter = app.state::<Arc<DesktopAdapter>>();
+                assert!(!adapter.is_stopped());
+                adapter.detach();
                 start_screen::show(app, Some(StartupIssue::Vault));
             },
             close,
         ],
     );
-    assert_eq!(seen, ["closing", "closing", "last window gone", "ended"]);
+    assert_eq!(
+        seen,
+        ["closing", "closing", "closing", "last window gone", "ended"]
+    );
     std::fs::remove_dir_all(data).unwrap();
 }
 
@@ -1058,37 +1097,15 @@ fn the_app_runs_without_a_window_until_it_quits() {
 }
 
 #[test]
-fn an_owner_who_sees_no_window_gets_a_notice_when_the_app_gives_up() {
-    let (app, data) = mock_app("gave-up-unseen");
-    let (shown, notices) = mpsc::channel();
-    let report = follow_server(
-        app.handle().clone(),
-        Notifier::new(false),
-        move |_, notice: &Notice| {
-            shown.send(notice.title.clone()).unwrap();
-        },
-    );
-    for stopped in [ServerEvent::Failed, ServerEvent::GaveUp] {
-        report(stopped(StartupIssue::RuntimeExited));
-        let title = notices.recv_timeout(Duration::from_secs(30)).unwrap();
-        assert_eq!(title, "Software Factory has stopped working");
-    }
-    // With a window, that says it.
-    window::open(app.handle()).unwrap();
-    report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
-    assert_eq!(notices.try_iter().count(), 0);
-    std::fs::remove_dir_all(data).unwrap();
-}
-#[test]
 fn an_app_that_exits_opens_nothing_any_more() {
     let (app, data) = mock_app("exiting");
     app.state::<Arc<DesktopAdapter>>().stop();
     let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
-    // The question would panic here, because this app has no dialogs.
     report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
     window::open(app.handle()).unwrap();
     enter_portal(app.handle());
     assert!(app.webview_windows().is_empty());
+    assert!(asked(&app).is_empty());
     std::fs::remove_dir_all(data).unwrap();
 
     // The owner closes the window while the app starts. That's no problem to show or to log.
@@ -1098,22 +1115,4 @@ fn an_app_that_exits_opens_nothing_any_more() {
     let start = app.state::<Arc<StartScreen>>();
     assert_eq!(start.page_finished(), start_script(None));
     std::fs::remove_dir_all(data).unwrap();
-}
-
-#[test]
-fn neither_enter_nor_escape_quits_an_app_that_gave_up() {
-    let MessageDialogButtons::YesNoCancelCustom(enter, _, escape) = choices() else {
-        panic!("the question has three answers");
-    };
-    let label = |label: &str| MessageDialogResult::Custom(label.into());
-    for (answer, choice) in [
-        (label(&enter), Choice::ShowLogs),
-        (label(&escape), Choice::TryAgain),
-        (MessageDialogResult::Cancel, Choice::TryAgain),
-        (label("Try again"), Choice::TryAgain),
-        (label("Show logs"), Choice::ShowLogs),
-        (label("Quit"), Choice::Quit),
-    ] {
-        assert_eq!(chosen(&answer), choice, "{answer:?}");
-    }
 }
