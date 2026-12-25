@@ -26,6 +26,12 @@ import type {
   RepositoryProvider,
 } from './types.js';
 
+const receiptSuffix = /\r?\n\r?\n<!-- software-factory:(?:issue|brainstorm):[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12} -->$/;
+
+function description(data: RecordValue) {
+  return optionalText(data['body']).replace(receiptSuffix, '');
+}
+
 function listFailure(error: unknown): never {
   if (error instanceof ApiFailure && error.code === 'NOT_FOUND') {
     throw new ApiFailure('ACCESS_DENIED');
@@ -126,7 +132,7 @@ export function createGitHubProvider(
         name: 'description',
         required: false,
         generation: 'available',
-        value: { format: 'markdown', content: optionalText(data['body']) },
+        value: { format: 'markdown', content: description(data) },
       },
     ];
     if (labelPage) {
@@ -167,7 +173,7 @@ export function createGitHubProvider(
     if (changes.state) return issue.state === changes.state;
     if (issue.state !== 'open') return false;
     if (canonical.title !== undefined && canonical.title !== issue.title) return false;
-    if (canonical.body !== undefined && canonical.body !== optionalText(data['body'])) return false;
+    if (canonical.body !== undefined && canonical.body !== description(data)) return false;
     if (canonical.labels !== undefined) {
       const current = labels(data);
       if (
@@ -228,7 +234,7 @@ export function createGitHubProvider(
       ]);
       return {
         issue,
-        description: { format: 'markdown', content: optionalText(data['body']) },
+        description: { format: 'markdown', content: description(data) },
         edit,
         fields: [],
         related: [],
@@ -284,7 +290,7 @@ export function createGitHubProvider(
       }
       const body: Record<string, unknown> = {};
       if (canonical.title !== undefined) body['title'] = canonical.title;
-      if (canonical.body !== undefined) body['body'] = canonical.body;
+      if (canonical.body !== undefined) body['body'] = canonical.body + (optionalText(current['body']).match(receiptSuffix)?.[0] ?? '');
       if (canonical.labels !== undefined) body['labels'] = canonical.labels;
       if (canonical.assignees !== undefined) {
         body['assignees'] = canonical.assignees.map((selected) => {

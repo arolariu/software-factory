@@ -59,6 +59,16 @@ it.each(['open', 'closed'] as const)('changes GitHub issue state to %s only at t
   expect(await client.findUpdatedWorkItem!('99', { state })).toMatchObject({ state });
 });
 
+it('keeps the publication marker out of editable text and restores it on a body write', async () => {
+  const marker = '\n\n<!-- software-factory:issue:24ef99e2-6fb0-4e11-b3c3-2b31e3380441 -->';
+  const source = { ...ghIssue, body: `Details${marker}` };
+  const { client, fetcher } = adapter([source, [], [], source, [], [], { ...source, body: `New${marker}` }].map(v => Response.json(v)));
+  const edit = await client.editWorkItem!('99');
+  expect(edit.available && edit.fields.find(field => field.name === 'description')?.value.content).toBe('Details');
+  await client.updateWorkItem!('99', date, { body: 'New' });
+  expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({ body: `New${marker}` });
+});
+
 it('normalizes GitHub close reasons on list and detail rows', async () => {
   const { client } = adapter([Response.json([
     { ...ghIssue, number: 1, state: 'closed', state_reason: 'completed' },
