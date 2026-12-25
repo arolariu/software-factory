@@ -3,6 +3,7 @@ use std::{
     io::{Read, Write},
     net::TcpListener,
     path::PathBuf,
+    sync::atomic::{AtomicUsize, Ordering},
     thread,
 };
 
@@ -111,7 +112,10 @@ fn app_with_endpoint(endpoint: &str) -> (App<MockRuntime>, PathBuf) {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .build(context)
         .unwrap();
-    (app, temp_dir("update-plugin"))
+    // Tests that start at once can get the same time, and remove each other's folder.
+    static APPS: AtomicUsize = AtomicUsize::new(0);
+    let app_number = APPS.fetch_add(1, Ordering::Relaxed);
+    (app, temp_dir(&format!("update-plugin-{app_number}")))
 }
 
 fn source_of(app: &App<MockRuntime>, folder: &Path) -> PluginSource<MockRuntime> {
