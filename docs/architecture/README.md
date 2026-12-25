@@ -245,7 +245,8 @@ an unrelated signed commit releases.
 Classic Git keeps full issues and discussion in Git. Its
 [checkpoints](../../src/server/slices/runs/local-checkpoint.ts) reference immutable plan, decision and verdict
 records, and [recovery](../../src/server/slices/runs/local-recovery.ts) verifies commits and prior writes before the
-owner claims or retires an attempt. Separate copies cannot coordinate writers, so stop the earlier installation first.
+owner claims or retires an attempt. A refusal answers `TAKEOVER_UNAVAILABLE` and logs `RUN_RECOVERY_REFUSED` with the
+run and the first check that failed. Separate copies cannot coordinate writers, so stop the earlier installation first.
 
 ### Schedule a job
 

@@ -187,7 +187,6 @@
   "src/server/slices/runs/instructions/visual-evidence-policy.ts#readAttribute",
   "src/server/slices/runs/instructions/visual-evidence-policy.ts#validateVisualEvidence",
   "src/server/slices/runs/local-checkpoint.ts#restoreLocalHistory",
-  "src/server/slices/runs/local-recovery.ts#verifyLocalRecovery",
   "src/server/slices/runs/module.ts#createRuns",
   "src/server/slices/runs/proofs/prove-team-runs.ts#parse",
   "src/server/slices/runs/pull-checks.ts#checksReady",
