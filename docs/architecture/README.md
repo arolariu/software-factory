@@ -478,6 +478,12 @@ loss of access clears them. Source and Diff align only on an exact new-side line
 No mark authorizes a merge. See the
 [evidence boundary](threat-model.md#boundaries).
 
+The server evicts the least recently used entries from three pull caches
+(64 each), repository verification (256), documentation (32) and activity
+session counters (512 by default). Hits do not extend the 15-second live
+pull or 15-minute verification deadline. Documentation still checks the
+revision and activity finalization removes the run's session counters.
+
 The [shell](../../src/web/shell/shell-pulse.svelte.ts) reads `GET /api/run-pulse`
 with connected repositories and every 30 seconds while online, even in a background tab.
 The [pulse](../../src/server/slices/runs/pulse.ts) projects checked bindings,
