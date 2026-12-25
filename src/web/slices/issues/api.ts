@@ -91,14 +91,15 @@ export async function changeLocalIssue(
   const csrfToken = await fetchCsrfToken(signal, context.active());
   const key = detail.issue.key;
   const route = `/api/connections/${encodeURIComponent(connectionId)}/issues/${encodeURIComponent(key)}`;
-  const response = await tracedFetch(`${route}/${comment === null ? 'close' : 'comments'}`, {
+  const action = detail.issue.state === 'closed' ? 'reopen' : 'close';
+  const response = await tracedFetch(`${route}/${comment === null ? action : 'comments'}`, {
     method: 'POST', signal, headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
     body: JSON.stringify({ requestId, expectedRevision, ...(comment === null ? { confirmed: true } : { body: comment }) }),
   });
   if (!response.ok) throw await PortalReadError.from(response);
   if (comment !== null) return fetchIssueDetail(connectionId, key, signal);
-  const closed: Pick<IssueDetailDto, 'issue'> = await response.json();
-  return { ...detail, issue: closed.issue };
+  const changed: Pick<IssueDetailDto, 'issue'> = await response.json();
+  return { ...detail, issue: changed.issue };
 }
 
 /** Posts a whole-work-item AI draft request to `POST /api/connections/:id/issues/draft`. */

@@ -13,6 +13,7 @@
     "issue_brainstorm_versions",
     "issue_brainstorm_votes",
     "issue_brainstorms",
+    "issue_creation_aliases",
     "repository_issue_updates"
   ]
 }

@@ -103,7 +103,7 @@ it('signs in, connects and syncs through the app', async () => {
       method: 'POST', url: `/api/connections/${repoId}/${action}`, headers, payload: { confirmed: true },
     })).json().code;
     expect(await gated('unknown', 'issues/42/close')).toBe('NOT_FOUND');
-    expect(await gated(repo.id, 'issues/42/close')).toBe('CAPABILITY_UNAVAILABLE');
+    expect(await gated(repo.id, 'issues/42/close')).toBe('INVALID_REQUEST');
     const issues = await server.inject({ url: `/api/connections/${repo.id}/issues?state=open`, headers });
     expect(issues.json().freshness).toBe('not_synced');
     const accepted = await server.inject({ method: 'POST', url: `/api/connections/${repo.id}/sync`, headers });
@@ -937,6 +937,15 @@ it('revalidates connection generation and authorization at issue write dispatch 
     expect(recoveredAbsent.statusCode).toBe(201);
     expect(data.prepare("SELECT state FROM attachment_batches WHERE batch_id = 'batch-absent'").get())
       .toEqual({ state: 'published' });
+
+    data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+      VALUES (?, ?, 'batch-marked', 'active', NULL, 1, 1)`).run(row.user_id, connection.id);
+    failFirstIssueWith502 = true;
+    const marked = { title: 'Marked', attachmentBatchId: 'batch-marked', attachmentReceiptIds: [] };
+    for (const payload of [{ ...marked, requestId: 'marked' }, marked]) {
+      const response = await server.inject({ method: 'POST', url: `/api/connections/${connection.id}/issues`, headers, payload });
+      expect(response.json().code).toBe('ISSUE_UPDATE_UNCERTAIN');
+    }
 
     // Case 2: uncertain 502 where issue DID land on GitHub -> retry reconciles and returns existing issue with NO duplicate POST.
     data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)

@@ -235,7 +235,9 @@
     const { connection, issue, description, requestId, launch } = created;
     if (owner !== shell.drafts || (loader.data && !checkedBinding(loader.data.connections, connection))) return;
     session.clear();
-    syncNote = { connection, message: `Created work item #${issue.key} in ${connection.name}.` };
+    syncNote = { connection, message: created.recovered
+      ? `Confirmed work item #${issue.key} in ${connection.name}. No run was started.`
+      : `Created work item #${issue.key} in ${connection.name}.` };
     // Sync can expose the issue while its publication reply is still in flight.
     const key = issueRowId(connection.id, issue.key);
     if (newerStarts.has(key) || starts.stateFor(key) || starts.receipts.has(key) || starts.refused.has(key) ||
@@ -353,14 +355,15 @@
     editing = null;
     if (expandedKey === issueRowId(entry.connection.id, entry.item.key)) discussion.clear();
     syncNote = { connection: entry.connection, message: `${issue.state === 'closed' ? 'Closed' : 'Updated'} work item #${issue.key} in ${entry.connection.name}.` };
-    if (issue.state === 'closed') shell.refreshSummary?.();
-    else void loader.load();
+    if (issue.state !== entry.item.state) shell.refreshSummary?.();
+    if (issue.state === 'open' && stateFilter !== 'open') switchState('open');
+    else if (issue.state === 'open') void loader.load();
   }
 
   function onLocalChange(entry: ScopedIssue, updated: IssueDetailDto, revision: string) {
     if (expandedKey !== issueRowId(entry.connection.id, entry.item.key)) return;
     discussion.replace(updated);
-    if (updated.issue.state === 'closed') handleIssueSaved(updated.issue, revision, entry);
+    if (updated.issue.state !== entry.item.state) handleIssueSaved(updated.issue, revision, entry);
   }
 
   function switchState(next: IssueStateFilter) {

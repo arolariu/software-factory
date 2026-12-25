@@ -143,6 +143,7 @@ interface ColumnChanges {
   readonly times?: readonly string[];
 }
 const columnChanges: Readonly<Record<string, ColumnChanges>> = {
+  repository_issue_updates: { added: ['dispatched'] },
   agent_versions: { moved: ['skills_json', 'tools_json'] },
   issue_brainstorm_publications: { renamed: { result: 'result_json' } },
   issue_brainstorm_versions: { renamed: { candidate: 'candidate_json' } },

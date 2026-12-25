@@ -35,7 +35,7 @@ export type BoundRepositoryAccess = RepositoryAccess | (Omit<RepositoryAccess, '
 export type IssueEdit = IssueDetailDto['edit'];
 
 /** Sparse work-item field patch accepted by `PATCH /api/connections/:id/issues/:key`. */
-export type IssueChanges = UpdateIssueDto['changes'];
+export type IssueChanges = UpdateIssueDto['changes'] & { state?: 'open' | 'closed' };
 
 /** Derived work-item view bucket indexed into `repository_rows.view_state`. */
 export type IssueView = 'open' | 'closed' | 'archived';
@@ -89,6 +89,8 @@ export type StartedIssueUpdate =
 
 /** Narrow synchronous ledger port decoupling `repository_issue_updates` ownership from `slices/repositories`. */
 export interface IssueUpdatesPort {
+  dispatchCreation(id: string): void;
+  pendingCreation(requester: Requester, connectionId: string, workItemKey: string, fingerprint?: string): string | undefined;
   begin(
     requester: Requester,
     input: {
@@ -103,7 +105,7 @@ export interface IssueUpdatesPort {
     requester: Requester,
     requestId: string,
     fingerprint: string,
-  ): { id: string; state: StartedIssueUpdate['state']; result: StartedIssueUpdate } | undefined;
+  ): { id: string; createdAt: number; state: StartedIssueUpdate['state']; result: StartedIssueUpdate } | undefined;
   confirm(id: string, providerRef: string, value: IssueUpdatedDto): void;
   fail(id: string, code: ApiFailure['code']): void;
   uncertain(id: string, code: ApiFailure['code']): void;

@@ -1,5 +1,5 @@
-import type SQLite from 'better-sqlite3';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import SQLite from 'better-sqlite3';
+import { afterEach, beforeAll, beforeEach, expect, it } from 'vitest';
 import { migrate } from '../../../core/persistence/migrations.js';
 import { openV56TestDb } from '../../../core/persistence/test-db.test-helper.js';
 
@@ -22,13 +22,21 @@ const published = Object.keys(unmarked);
 
 type Column = { name: string; type: string; pk: number };
 let db: SQLite.Database;
+let snapshot: Buffer;
+
+beforeAll(() => {
+  const seed = openV56TestDb();
+  try {
+    migrate(seed);
+    seed.exec("UPDATE runs SET sync_mode = 'owned'");
+    snapshot = seed.serialize();
+  } finally { seed.close(); }
+});
 
 beforeEach(() => {
-  db = openV56TestDb();
-  migrate(db);
+  db = new SQLite(snapshot);
   db.pragma('foreign_keys = OFF');
   db.pragma('ignore_check_constraints = ON');
-  db.exec("UPDATE runs SET sync_mode = 'owned'");
 });
 afterEach(() => { db.close(); });
 

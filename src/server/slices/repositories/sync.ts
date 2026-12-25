@@ -254,7 +254,7 @@ export interface RepositoryService {
     requester: Requester,
     id: string,
     key: string,
-    input: UpdateIssueDto,
+    input: UpdateIssueDto & { changes: IssueChanges },
   ): Promise<IssueUpdatedDto>;
   sync(
     requester: Requester,
@@ -674,13 +674,15 @@ export function createRepositoryService({
       requester: Requester,
       id: string,
       key: string,
-      input: UpdateIssueDto,
+      input: UpdateIssueDto & { changes: IssueChanges },
     ): Promise<IssueUpdatedDto> {
       if (!issueUpdates) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const { found } = connection(id, requester);
+      if (input.changes.state && found.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const fingerprint = issueUpdateFingerprint({
         connectionId: id,
         workItemKey: key,
+        ...(input.changes.state && { generation: found.generation, repositoryId: found.repositoryId }),
         input,
       });
       let confirmed = false;
@@ -722,9 +724,8 @@ export function createRepositoryService({
               return result;
             }
           }
-          const edit = await client.editWorkItem(key);
-          const patch = validateIssueChanges(
-            edit,
+          const patch = input.changes.state ? { state: input.changes.state } : validateIssueChanges(
+            await client.editWorkItem(key),
             input.expectedRevision,
             client.normalizeWorkItemChanges(input.changes),
           );

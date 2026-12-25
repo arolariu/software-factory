@@ -35,7 +35,8 @@ code, never data or commands.
 **What the browser keeps.** The [shell](../../src/web/shell/context.ts) holds unsaved edits
 and queue selections in memory. A [history entry](../../src/web/shell/routing/navigation.svelte.ts)
 holds the scope and an opaque return key, never filters, file contents or drafts.
-`sessionStorage` holds the chosen repository ID and Kit's scroll offsets; `localStorage` holds
+`sessionStorage` holds the chosen repository ID, Kit's scroll offsets and an opaque issue request ID
+per connection generation until success or discard. It stores no draft content. `localStorage` holds
 [display preferences](../../src/web/shell/ui/preferences.svelte.ts). Signing out or changing
 owner clears all drafts. Losing access to a repository, or a new connection generation, clears
 what belongs to that connection. An **unchecked** repository counts as lost access. A failed
@@ -153,6 +154,13 @@ branch **before** the issue exists. Pasted and dropped files wait in a
 single-field suggestion, but never saves on its own. [S4](diagrams/s4-draft-and-publish-a-work-item.md)
 shows the sequence, including suggestion review, save conflicts and request-ID reuse.
 
+The composer reuses the same request ID for an unchanged draft. Classic Git records the issue
+on the artifact branch. GitHub receives an opaque HTML comment tied to an Issues receipt.
+After a lost reply, resubmitting the same draft checks for a single issue by the expected author
+with that marker; an incomplete search cannot confirm it. A recovered GitHub creation never
+starts a run. Closing or reopening requires confirmation and the displayed revision. GitHub
+checks the revision immediately before PATCH, not atomically with it.
+
 Creating an issue and starting a run are separate operations. A failed start does not undo the issue,
 and no start path publishes it again.
 
@@ -260,7 +268,13 @@ Each installation keeps its own SQLite files. They share an
 [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts) coalesces writes, checks remote
 changes and hydrates run snapshots ([S13](diagrams/s13-artifact-sync.md)). A mirrored run is read-only.
 **Take over on this device** verifies ownership and advances the ownership epoch with a conditional write
-([S14](diagrams/s14-run-takeover.md)). The previous installation checks ownership before further writes. On
+([S14](diagrams/s14-run-takeover.md)). The [command](../../src/server/slices/runs/commands/merge-and-takeover.ts) logs
+`RUN_TAKEOVER_REFUSED` with the run and what changed when the run it reads before publishing is no longer what the
+owner previewed. It then refreshes the mirror and answers `RUN_STATE_CHANGED`, or the error of the refresh, such as
+`LOCAL_GIT_DRIFT`. It also answers `RUN_STATE_CHANGED`, without that log, when the run changes between that read and the
+conditional write, or when an unfinished earlier takeover by this device rules this one out. Other errors of GitHub or
+Classic Git reach the caller unchanged and are not logged as a refusal.
+The previous installation checks ownership before further writes. On
 GitHub, an unavailable branch or provider does not hold those writes; recorded drift or an unverified change does.
 A disputed run puts an [ownership hold](diagrams/s13-artifact-sync.md) on branch writes that neither a restart nor
 an unrelated signed commit releases.

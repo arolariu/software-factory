@@ -159,7 +159,6 @@
   "src/server/slices/runs/capabilities.ts#probe",
   "src/server/slices/runs/commands/decisions-and-actions.ts#act",
   "src/server/slices/runs/commands/decisions-and-actions.ts#recheck",
-  "src/server/slices/runs/commands/merge-and-takeover.ts#takeover",
   "src/server/slices/runs/commands/merge-and-takeover.ts#takeoverPreview",
   "src/server/slices/runs/control-room.ts#runPendingItems",
   "src/server/slices/runs/control-room.ts#summarizeControlRoom",

@@ -971,7 +971,9 @@ test('publishes the composer through real factory routes and a mocked private Gi
         await page.getByRole('button', { name: 'Create work item', exact: true }).click();
         expect((await submit).postDataJSON()).toMatchObject({ attachmentReceiptIds: [receipts[1]!.id] });
         expect((await created).status()).toBe(201);
-        await expect.poll(() => published).toEqual({ title: 'Document screenshot', body: `Before ![screenshot](${urls[1]})after` });
+        await expect.poll(() => published).toEqual({
+          title: 'Document screenshot', body: expect.stringContaining(`Before ![screenshot](${urls[1]})after\n\n<!-- software-factory:issue:`),
+        });
         const paths = [...files.keys()];
         expect(paths).toHaveLength(2);
         for (const path of paths) {

@@ -101,6 +101,7 @@ export function logDraftFailure(error: unknown): DraftFailureCategory {
 /** Domain port backing the `issues` vertical slice HTTP endpoints. */
 export interface IssueRoutesPort {
   readonly brainstorms?: BrainstormService;
+  reopenIssue?(requester: Requester, id: string, key: string, input: CloseIssueDto): Promise<IssueUpdatedDto>;
   comment?(requester: Requester, id: string, key: string, input: IssueCommentDto): Promise<void>;
   issues(requester: Requester, connectionId: string, query: IssueQueryDto): MaybePromise<IssuesSnapshotDto>;
   issue(
@@ -357,6 +358,16 @@ export function registerIssueRoutes(app: FastifyInstance, options: IssueRoutesOp
       );
     },
   );
+
+  registrar.route('POST', `${ISSUE_DETAIL_ROUTE_PATH}/reopen`, {
+    access: 'owner', params: ByKeyParams, body: CloseIssueRequest,
+  }, async (request, reply, { requester }) => {
+    const port = requireIssues();
+    const { id, key } = request.params;
+    if (!port.reopenIssue) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    await port.authorizeClose?.(requester, id, key);
+    return registrar.sendJson(reply, 200, IssueUpdatedResponse, await port.reopenIssue(requester, id, key, request.body));
+  });
 
   registrar.route(
     'POST',

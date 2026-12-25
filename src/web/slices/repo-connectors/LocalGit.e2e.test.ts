@@ -107,6 +107,12 @@ test('connects a registered Classic Git project, publishes a discussion and leav
       await page.getByRole('button', { name: 'Confirm close' }).click();
       await expect(page.getByText(/Closed work item #1/)).toBeVisible({ timeout: 15_000 });
       expect(JSON.parse(git('show', `${tracker}:work-items/1.json`))).toMatchObject({ revision: 3, closedAt: expect.any(String) });
+      await page.getByRole('button', { name: 'Closed', exact: true }).click();
+      await page.getByRole('button', { name: 'Document the output' }).click();
+      await page.getByRole('button', { name: 'Reopen issue', exact: true }).click();
+      await page.getByRole('button', { name: 'Confirm reopen' }).click();
+      await expect.poll(() => JSON.parse(git('show', `${tracker}:work-items/1.json`)), { timeout: 15_000 })
+        .toMatchObject({ revision: 4, closedAt: null, nextComment: 2, labels: ['docs'] });
       expect(git('rev-parse', 'HEAD')).toBe(initial);
       expect(git('branch', '--show-current')).toBe('main');
       expect(readFileSync(file, 'utf8')).toBe('Unpublished edits');
