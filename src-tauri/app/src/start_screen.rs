@@ -417,6 +417,7 @@ mod tests {
             StartupIssue::UpgradeTooOld,
             StartupIssue::UpgradeBlocked,
             StartupIssue::CredentialCleanup,
+            StartupIssue::Git,
             StartupIssue::Runtime,
             StartupIssue::RuntimeExited,
             StartupIssue::Unknown,

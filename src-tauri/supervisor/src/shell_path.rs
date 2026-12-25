@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 
-use crate::{allowed_environment, platform::OwnedChild};
+use crate::{owners_variables, platform::OwnedChild};
 
 /// Stands before and after the answer, because the owner's files can print something too.
 const MARK: &str = "factory-desktop-path";
@@ -22,25 +22,12 @@ const MARK: &str = "factory-desktop-path";
 pub(crate) fn of_the_owner() -> Option<OsString> {
     /// The owner's files can start programs of their own, and everything is slow right after sign-in.
     const PATIENCE: Duration = Duration::from_secs(10);
-    const USUAL: &str = if cfg!(target_os = "macos") {
-        "/bin/zsh"
-    } else {
-        "/bin/sh"
-    };
     static PATH: OnceLock<OsString> = OnceLock::new();
 
     if is_from_a_terminal() {
         return None;
     }
-    let path = once_known(&PATH, || {
-        let mut shell = Command::new(env::var_os("SHELL").unwrap_or_else(|| USUAL.into()));
-        // An AppImage adds variables that keep the owner's programs from starting.
-        shell.env_clear().envs(allowed_environment());
-        for name in ["USER", "LOGNAME", "SHELL"] {
-            shell.envs(env::var_os(name).map(|value| (name, value)));
-        }
-        ask(shell, PATIENCE)
-    });
+    let path = once_known(&PATH, || ask(owners_shell(env::vars_os()), PATIENCE));
     if path.is_none() {
         log::warn!("The owner's shell doesn't say where their tools are.");
     }
@@ -60,6 +47,27 @@ fn is_from_a_terminal() -> bool {
     use std::io::{IsTerminal as _, stderr};
 
     stderr().is_terminal()
+}
+
+/// The shell as the owner's terminal would start it. Their files can build on what their session has
+/// set, such as `$GOPATH/bin`, and some tools look into the folder where the shell starts.
+fn owners_shell(of_the_app: impl Iterator<Item = (OsString, OsString)>) -> Command {
+    const USUAL: &str = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/sh"
+    };
+
+    let variables = owners_variables(of_the_app);
+    let find = |wanted: &str| {
+        let found = variables.iter().find(|(name, _)| name == wanted);
+        found.map(|(_, value)| value.clone())
+    };
+    let mut shell = Command::new(find("SHELL").unwrap_or_else(|| USUAL.into()));
+    // An AppImage's own folder can't go while something is in there.
+    shell.current_dir(find("HOME").unwrap_or_else(|| "/".into()));
+    shell.env_clear().envs(variables);
+    shell
 }
 
 /// Remembers the answer. If there's none, the server's next start asks again.
@@ -142,6 +150,35 @@ mod tests {
 
     fn ask_with(files: &str, patience: Duration) -> Option<String> {
         ask_one("/bin/bash", BASH_FILE, files, patience)
+    }
+
+    #[test]
+    fn the_shell_starts_like_one_of_the_owner() {
+        const APP: &str = "/tmp/.mount_SoftwaX";
+        let home = tempfile::tempdir().unwrap();
+        let home = fs::canonicalize(home.path()).unwrap();
+        let files = r#"export PATH="$PWD/here:$GOPATH/bin:${LD_LIBRARY_PATH:+/of-the-app:}$PATH""#;
+        fs::write(home.join(BASH_FILE), files).unwrap();
+        let variables = [
+            ("SHELL", "/bin/bash"),
+            ("HOME", home.to_str().unwrap()),
+            ("GOPATH", "/opt/go"),
+            ("PATH", &format!("{APP}/usr/bin:/usr/bin:/bin")),
+            ("LD_LIBRARY_PATH", &format!("{APP}/usr/lib")),
+            ("APPDIR", APP),
+        ]
+        .map(|(name, value)| (name.into(), value.into()));
+
+        let shell = owners_shell(variables.into_iter());
+        let path = ask(shell, Duration::from_secs(30)).unwrap();
+
+        let path = path.to_str().unwrap();
+        let first = format!("{}/here:/opt/go/bin:/", home.display());
+        assert!(path.starts_with(&first), "{path}");
+        assert!(
+            !path.contains(APP) && !path.contains("of-the-app"),
+            "{path}"
+        );
     }
 
     #[test]

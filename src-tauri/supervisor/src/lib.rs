@@ -2,6 +2,7 @@ use std::{
     env,
     ffi::{OsStr, OsString},
     fmt::{self, Write as _},
+    fs,
     io::{self, BufRead, BufReader, Write},
     mem,
     path::Path,
@@ -19,6 +20,7 @@ use factory_desktop_protocol::PipeMessage;
 use factory_desktop_vault_key::VaultKey;
 use zeroize::Zeroizing;
 
+pub use appimage::owners_variables;
 pub use output::{LogLimit, describe};
 
 use output::read_messages;
@@ -27,6 +29,7 @@ use readiness::{
     StartupLine, invalid_readiness_error, no_status_error, read_first_status, read_startup_line,
 };
 
+mod appimage;
 mod output;
 mod platform;
 mod readiness;
@@ -112,8 +115,8 @@ impl Sidecar {
         on_message: impl FnMut(PipeMessage) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        let data_dir = platform::real_folder(data_dir)
-            .map_err(|error| startup_error("data directory", error))?;
+        let data_dir =
+            fs::canonicalize(data_dir).map_err(|error| startup_error("data directory", error))?;
         let lock = InstanceLock::acquire(&data_dir)
             .map_err(|error| startup_error("instance lock", error))?;
         let runtime =
@@ -272,20 +275,23 @@ fn sidecar_command(
     client_id: Option<&str>,
     preflight: bool,
 ) -> Command {
-    let mut command = Command::new(runtime.node());
+    // Windows names a full path with `\\?\`, but Git makes no clone in such a folder, and `cmd` can't
+    // work there. The runs get these paths from the server.
+    let plain = dunce::simplified;
+    let mut command = Command::new(plain(runtime.node()));
     command.env_clear().envs(allowed_environment());
     #[cfg(unix)]
     if let Some(path) = shell_path::of_the_owner() {
         command.env("PATH", path);
     }
-    command.arg(runtime.sidecar());
+    command.arg(plain(runtime.sidecar()));
     if preflight {
         command.arg("--vault-key-preflight");
     }
     command
-        .arg(data_dir)
+        .arg(plain(data_dir))
         .args(client_id)
-        .current_dir(runtime.stage())
+        .current_dir(plain(runtime.stage()))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -349,9 +355,11 @@ fn watch_sidecar_output(
     Ok(())
 }
 
-/// What the server may know of the app's own environment.
+/// What the server may know of the owner's environment.
 fn allowed_environment() -> impl Iterator<Item = (OsString, OsString)> {
-    env::vars_os().filter(|(name, _)| environment_is_allowed(name))
+    owners_variables(env::vars_os())
+        .into_iter()
+        .filter(|(name, _)| environment_is_allowed(name))
 }
 
 pub(crate) fn environment_is_allowed(name: &OsStr) -> bool {

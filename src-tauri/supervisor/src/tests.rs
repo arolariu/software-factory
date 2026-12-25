@@ -15,7 +15,7 @@ use factory_desktop_vault_key::VaultKey;
 use super::{
     EndedBeforeReady, Ready, START_TIMEOUT, Sidecar, describe, environment_is_allowed,
     output::tests::{ENDED, STATUS, messages_in, status_with},
-    platform::{InstanceLock, OwnedChild, RuntimePaths, real_folder},
+    platform::{InstanceLock, OwnedChild, RuntimePaths},
     readiness::{StartupLine, read_startup_line},
     sidecar_command, start_process, watch_sidecar_output,
 };
@@ -288,24 +288,28 @@ fn rejects_linked_runtime_file() {
     assert_eq!(fs::read(outside_node).unwrap(), b"outside");
 }
 
-#[test]
-fn each_start_gets_exactly_its_own_arguments() {
-    let stage = tempfile::tempdir().unwrap();
+const SCRIPT: &str = "dist/server/core/composition/desktop-sidecar.js";
+
+/// A runtime whose files are all there, and empty.
+fn empty_runtime(stage: &Path) -> RuntimePaths {
     let node = if cfg!(windows) {
         "node.exe"
     } else {
         "bin/node"
     };
-    for file in [node, "dist/server/core/composition/desktop-sidecar.js"] {
-        let file = stage.path().join(file);
+    for file in [node, SCRIPT].map(|file| stage.join(file)) {
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, b"").unwrap();
     }
-    let runtime = RuntimePaths::resolve(stage.path()).unwrap();
-    for path in [runtime.stage(), runtime.node(), runtime.sidecar()] {
-        assert!(!path.to_str().unwrap().starts_with(r"\\?\"), "{path:?}");
-    }
-    let script = runtime.sidecar().to_str().unwrap();
+    RuntimePaths::resolve(stage).unwrap()
+}
+
+#[test]
+fn each_start_gets_exactly_its_own_arguments() {
+    let stage = tempfile::tempdir().unwrap();
+    let runtime = empty_runtime(stage.path());
+    let script = dunce::canonicalize(stage.path().join(SCRIPT)).unwrap();
+    let script = script.to_str().unwrap();
     let arguments = |client_id, preflight| -> Vec<String> {
         sidecar_command(&runtime, Path::new("data"), client_id, preflight)
             .get_args()
@@ -327,13 +331,21 @@ fn each_start_gets_exactly_its_own_arguments() {
 
 /// Git makes no clone in a folder that's named with `\\?\`, and `cmd` goes to `C:\Windows` instead.
 #[test]
-fn programs_can_work_in_the_folder_that_the_server_gets() {
+fn programs_can_work_in_the_folders_that_the_server_gets() {
     let root = tempfile::tempdir().unwrap();
+    let runtime = empty_runtime(&root.path().join("stage"));
     fs::create_dir(root.path().join("data")).unwrap();
-    let folder = real_folder(&root.path().join("data").join("..").join("data")).unwrap();
-    let is_here = |folder: &Path| fs::canonicalize(folder).unwrap();
-    assert_eq!(is_here(&folder), is_here(&root.path().join("data")));
-    assert!(!folder.to_str().unwrap().contains(".."));
+    let data = fs::canonicalize(root.path().join("data")).unwrap();
+    let server = sidecar_command(&runtime, &data, None, false);
+    let paths = [
+        server.get_program(),
+        server.get_current_dir().unwrap().as_os_str(),
+    ];
+    for path in server.get_args().chain(paths) {
+        assert!(!path.to_str().unwrap().starts_with(r"\\?\"), "{path:?}");
+    }
+    let folder = PathBuf::from(server.get_args().last().unwrap());
+    assert_eq!(fs::canonicalize(&folder).unwrap(), data);
     let made = |program: &str, arguments: &[&str]| {
         let mut command = Command::new(program);
         let status = command.args(arguments).current_dir(&folder).status();

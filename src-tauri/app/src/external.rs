@@ -3,9 +3,7 @@
 #[cfg(target_os = "linux")]
 use std::{
     env,
-    ffi::OsString,
     os::unix::process::CommandExt as _,
-    path::PathBuf,
     process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -15,6 +13,8 @@ use std::{
 };
 use std::{ffi::OsStr, path::Path, process::Command, thread};
 
+#[cfg(target_os = "linux")]
+use factory_desktop_supervisor::owners_variables;
 use url::{Host, Url};
 
 /// NVIDIA's driver reads this, and no other.
@@ -92,57 +92,21 @@ fn takes_it(mut command: Command) -> bool {
     }
 }
 
-/// Gives a program the owner's own environment. An AppImage puts its folders into that, and a program of
-/// the system that finds its libraries there often can't start.
+/// Gives a program the owner's own environment, and not the app's.
 pub fn leave_app(command: &mut Command) {
     #[cfg(target_os = "linux")]
-    if HAS_SET_IT.load(Ordering::Relaxed) {
-        command.env_remove(NO_EXPLICIT_SYNC);
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(app) = env::var_os("APPDIR") {
-        for (name, value) in changes(env::vars_os(), Path::new(&app)) {
-            match value {
-                Some(value) => command.env(name, value),
-                None => command.env_remove(name),
-            };
+    {
+        command.env_clear().envs(owners_variables(env::vars_os()));
+        if HAS_SET_IT.load(Ordering::Relaxed) {
+            command.env_remove(NO_EXPLICIT_SYNC);
         }
-        // It runs in one of its folders, and they can't go while a program is in there.
-        command.current_dir("/");
+        // An AppImage runs in one of its folders, and they can't go while a program is in there.
+        if env::var_os("APPDIR").is_some() {
+            command.current_dir("/");
+        }
     }
     #[cfg(not(target_os = "linux"))]
     let _ = command;
-}
-
-/// What the variables are without the app, which is in this folder. None: nothing is left of it.
-#[cfg(target_os = "linux")]
-fn changes(
-    variables: impl Iterator<Item = (OsString, OsString)>,
-    app: &Path,
-) -> Vec<(OsString, Option<OsString>)> {
-    // They only say where the AppImage is, how it was started and how it looks.
-    const ITS_OWN: [&str; 5] = ["APPDIR", "APPIMAGE", "ARGV0", "OWD", "GTK_THEME"];
-    let without = |value: &OsString| {
-        let folders: Vec<PathBuf> = env::split_paths(value).collect();
-        let is_others = |folder: &&PathBuf| !folder.starts_with(app);
-        if folders.iter().all(|folder| is_others(&folder)) {
-            return Some(value.clone());
-        }
-        let others = folders.iter().filter(is_others);
-        env::join_paths(others.filter(|folder| !folder.as_os_str().is_empty()))
-            .ok()
-            .filter(|others| !others.is_empty())
-    };
-    variables
-        .filter_map(|(name, value)| {
-            let next = if ITS_OWN.iter().any(|own| name == *own) {
-                None
-            } else {
-                without(&value)
-            };
-            (next.as_ref() != Some(&value)).then_some((name, next))
-        })
-        .collect()
 }
 
 pub fn should_open_externally(target: &Url) -> bool {
@@ -170,42 +134,6 @@ mod tests {
     use std::time::Instant;
 
     use super::*;
-
-    #[test]
-    fn a_program_of_the_system_gets_the_owners_environment() {
-        const APP: &str = "/tmp/.mount_SoftwaX";
-        for (name, value, expected) in [
-            (
-                "PATH",
-                "APP/usr/bin/:/home/o/.cargo/bin:/usr/bin",
-                Some("/home/o/.cargo/bin:/usr/bin"),
-            ),
-            (
-                "XDG_DATA_DIRS",
-                "APP/usr/share/:APP/usr/share:/usr/share:",
-                Some("/usr/share"),
-            ),
-            ("LD_LIBRARY_PATH", "APP/usr/lib/:APP/lib64/:", None),
-            ("GTK_PATH", "APP//usr/lib/gtk-3.0", None),
-            ("PYTHONHOME", "APP/usr/", None),
-            // These name no folder of the app, but they're about nothing else.
-            ("GTK_THEME", "Adwaita:light", None),
-            ("APPIMAGE", "/home/o/Software Factory.AppImage", None),
-        ] {
-            let value = value.replace("APP", APP);
-            let found = changes([(name.into(), value.into())].into_iter(), Path::new(APP));
-            assert_eq!(found, [(name.into(), expected.map(OsString::from))]);
-        }
-        // The rest stays as it is.
-        for (name, value) in [
-            ("HOME", "/home/o"),
-            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
-            ("OLD_MOUNT", "/tmp/.mount_SoftwaXY/usr"),
-        ] {
-            let found = changes([(name.into(), value.into())].into_iter(), Path::new(APP));
-            assert_eq!(found, []);
-        }
-    }
 
     #[test]
     fn notices_a_program_that_cannot_open_anything() {
