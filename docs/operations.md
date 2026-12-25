@@ -512,7 +512,8 @@ For a run's PR, use its run review instead. A close keeps the record.
 **Merge pull request** shows the exact commits. Only **Confirm merge** sends the
 command. Classic Git makes a two-parent commit and keeps the source branch.
 Switch all worktrees off the target first. A local diff over 1 MiB or with
-binary changes cannot be merged from the portal. GitHub merges require a
+binary or non-UTF-8 changes cannot be merged from the portal. A deleted
+source can still be closed, even if Git has pruned the commit. GitHub merges require a
 verified disabled **Automatically delete head branches** setting. The factory
 does not change this setting. GitHub rechecks the source SHA at
 merge, but its target can move after the last read. Refresh if either tip

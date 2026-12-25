@@ -1,3 +1,4 @@
+import { isUtf8 } from 'node:buffer';
 import Value from 'typebox/value';
 import { StandalonePull, TrackerPull } from '../../../../shared/slices/artifacts/local-records.js';
 import type { PullCommandDto, PullReviewDto } from '../../../../shared/slices/pull-requests/schemas.js';
@@ -5,6 +6,7 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { gitBytes, gitText, LocalGitFailure } from './git.js';
 import { mergeTree } from './merge.js';
 import { assertUnoccupied, branchHead, branchRef, isAncestor } from './refs.js';
+import { createLocalSource } from './source.js';
 import type { LocalBinding } from './store.js';
 import { jsonEntry, listRecords, readRecord, type LocalTracker } from './tracker.js';
 
@@ -43,6 +45,7 @@ async function patch(binding: LocalBinding, pr: StandalonePull) {
     const bytes = await gitBytes(binding.root, [
       'diff', '--no-ext-diff', '--no-textconv', '--no-color', `${pr.baseSha}...${pr.headSha}`, '--',
     ], { limit: 1_048_576 });
+    if (!isUtf8(bytes)) return { diff: 'Diff contains non-UTF-8 changes.', complete: false };
     const diff = bytes.toString('utf8');
     return { diff, complete: !/^Binary files .* differ$/m.test(diff) };
   } catch (error) {
@@ -120,10 +123,14 @@ export function localStandalone(binding: LocalBinding, tracker: LocalTracker) {
     async detail(key: string): Promise<PullReviewDto> {
       const head = await tracker.currentHead();
       const pr = await read(head, key, (await tracker.readTracker(head)).counters.nextPull);
-      if (pr.state !== 'merged' && await branchHead(binding, pr.headRef)) Object.assign(pr, await tips(binding, pr.headRef));
+      const missing = pr.state !== 'merged' && !(await branchHead(binding, pr.headRef));
+      if (pr.state !== 'merged' && !missing) Object.assign(pr, await tips(binding, pr.headRef));
+      const preview = missing && !await createLocalSource(binding).hasCommit(pr.headSha)
+        ? { diff: 'The deleted source commit is no longer available.', complete: false }
+        : await patch(binding, pr);
       return { generation, key, revision: String(pr.revision), title: pr.title, body: pr.body,
         source: pr.headRef, target, head: pr.headSha, base: pr.baseSha, state: pr.state, draft: pr.draft,
-        ...await patch(binding, pr) };
+        ...preview };
     },
     async write(input: PullCommandDto) {
       if (input.generation !== generation) throw new ApiFailure('LOCAL_GIT_CHANGED');

@@ -65,16 +65,21 @@ it('reviews and merges a standalone tracker PR exactly once without a run or che
 });
 
 it('closes a local PR after source deletion without accepting stale merges or recreating the source', async () => {
-  const { connector, binding, git, initial } = await connectedFixture();
+  const { connector, binding, git, initial, root } = await connectedFixture();
   git('checkout', '-qb', 'gone');
-  git('commit', '--allow-empty', '-qm', 'Change');
+  writeFileSync(join(root, 'README.md'), Buffer.from([0xe9, 0x0a]));
+  git('commit', '-qam', 'Change');
   const pulls = connector.standalone(binding);
   const { generation } = binding;
   await pulls.write({ action: 'create', generation, requestId: 'new', title: 'Change', source: 'gone',
     target: 'main', body: '', draft: false });
-  const { head, base, revision } = await pulls.detail('1');
+  const { head, base, revision, complete } = await pulls.detail('1');
+  expect.soft(complete).toBe(false);
   git('checkout', '-q', 'main');
   git('branch', '-D', 'gone');
+  git('reflog', 'expire', '--expire=now', '--all');
+  git('prune', '--expire=now');
+  expect(await pulls.detail('1')).toMatchObject({ complete: false, head, base });
   const pins = { key: '1', generation, head, base, revision, confirmed: true } as const;
   await expect(pulls.write({ ...pins, action: 'merge', requestId: 'merge' })).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
   await pulls.write({ ...pins, action: 'close', requestId: 'close' });
