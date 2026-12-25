@@ -120,7 +120,8 @@
     {
       watchScope: true,
       pollMs: PULL_REQUESTS_POLL_MS,
-      pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
+      pollWhile: (d) => !continuation.state.loading && !syncing &&
+        (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0),
       onData: () => {
         rowsOverride = null;
         remainingTruncated = null;

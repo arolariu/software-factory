@@ -1063,7 +1063,10 @@ it('does not show the previous view while an archived read is pending or fails',
   await expect.element(page.getByText('No archived issues found in the synced snapshots.')).toBeVisible();
 });
 
-it('ignores a previous view’s delayed pagination after switching to Archived', async () => {
+it('ignores a previous view’s delayed pagination after switching to Archived', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'org/other' };
   let notify = () => {};
   const subscribe = createSubscriber((update) => { notify = update; });
   let version = 0;
@@ -1074,7 +1077,8 @@ it('ignores a previous view’s delayed pagination after switching to Archived',
   let continuation: AbortSignal | null | undefined;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections' && version === 1 && !refresh) await new Promise<void>((resolve) => { refresh = resolve; });
-    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/connections') return Response.json({ items: [connections[0], other] });
+    if (url.includes('/c2/issues')) return new Response(null, { status: 502 });
     if (url.includes('/issues?state=archived')) return Response.json({
       freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
       items: [{ ...sampleIssue, key: '99', title: 'Archived result', state: 'closed', run: null }], nextCursor: null,
@@ -1102,6 +1106,8 @@ it('ignores a previous view’s delayed pagination after switching to Archived',
   refresh!();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await vi.waitFor(() => expect(releasePage).toBeDefined());
+  await vi.advanceTimersByTimeAsync(4100);
+  expect(continuation?.aborted).toBe(false);
   await page.getByRole('button', { name: 'Archived', exact: true }).click();
   await expect.element(page.getByText('Archived result')).toBeVisible();
   expect(continuation?.aborted).toBe(true);

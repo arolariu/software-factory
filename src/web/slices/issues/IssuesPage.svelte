@@ -110,7 +110,7 @@
     'Issues could not be loaded. Try again.',
     {
       watchScope: true, pollMs: ISSUES_POLL_MS,
-      pollWhile: (d) => shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
+      pollWhile: (d) => !continuation.state.loading && shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: (cause) => {
         continuation.reset();
         if (cause === 'poll' || (cause !== 'scope' && untrack(() => discussion.connection?.provider === 'local_git'))) return;
