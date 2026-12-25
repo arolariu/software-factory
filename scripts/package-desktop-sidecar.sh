@@ -44,6 +44,20 @@ else
   output=
 fi
 
+# FACTORY_SIGN_UPDATE=1 also makes what the updater installs, signed with the release's key. Only the
+# bundling step gets the key: not npm, not the Rust build scripts.
+sign_update=0
+sign_env=()
+if [[ $mode == package && ${FACTORY_SIGN_UPDATE:-} == 1 ]]; then
+  [[ -n ${TAURI_SIGNING_PRIVATE_KEY:-} ]] ||
+    fail 'FACTORY_SIGN_UPDATE=1 needs TAURI_SIGNING_PRIVATE_KEY, the updater signing key'
+  sign_update=1
+  sign_env=("TAURI_SIGNING_PRIVATE_KEY=$TAURI_SIGNING_PRIVATE_KEY")
+  [[ -z ${TAURI_SIGNING_PRIVATE_KEY_PASSWORD+set} ]] ||
+    sign_env+=("TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_SIGNING_PRIVATE_KEY_PASSWORD")
+  unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+fi
+
 selected=$(
   node - "$repo/scripts/desktop-targets.json" "$target" <<'NODE'
 const { readFileSync } = require('node:fs');
@@ -349,6 +363,7 @@ tauri_args=(
   --config "src-tauri/app/tauri.$platform.conf.json"
   --target "$target"
 )
+[[ $sign_update == 0 ]] || tauri_args+=(--config src-tauri/app/tauri.updater.conf.json)
 
 if [[ $mode == dev ]]; then
   (
@@ -365,7 +380,11 @@ if [[ $target == x86_64-unknown-linux-gnu ]]; then
   export APPIMAGE_EXTRACT_AND_RUN=1
 fi
 bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
-bundle_args=(--bundles "$bundle" --ci --verbose --no-binary-patching)
+macos_dir="$repo/src-tauri/target/$target/release/bundle/macos"
+bundles=$bundle
+# On macOS the updater installs the app's archive, which Tauri makes beside the DMG.
+[[ $sign_update == 0 || $platform != macos ]] || bundles=app,dmg
+bundle_args=(--bundles "$bundles" --ci --verbose --no-binary-patching)
 # macOS calls a downloaded app damaged if nothing seals its files. So there the bundle gets a signature,
 # but one that names no publisher.
 [[ $platform == macos ]] || bundle_args+=(--no-sign)
@@ -377,7 +396,9 @@ bundle_args=(--bundles "$bundle" --ci --verbose --no-binary-patching)
     --no-sign \
     --no-bundle
   rm -rf -- "$bundle_dir"
-  "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" bundle \
+  [[ $sign_update == 0 ]] || rm -rf -- "$macos_dir"
+  env ${sign_env[@]+"${sign_env[@]}"} \
+    "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" bundle \
     "${tauri_args[@]}" \
     "${bundle_args[@]}"
 )
@@ -393,6 +414,16 @@ package_file=$(find "$bundle_dir" -maxdepth 1 -type f -iname "*.$extension" -pri
 mkdir -p -- "$output"
 cp -- "$package_file" "$output/"
 package="$output/$(basename -- "$package_file")"
+if [[ $sign_update == 1 ]]; then
+  updater_package=$package_file
+  if [[ $platform == macos ]]; then
+    updater_package=$(find "$macos_dir" -maxdepth 1 -type f -name '*.app.tar.gz' -print -quit 2>/dev/null || true)
+    [[ -f $updater_package ]] || fail 'Tauri did not make the app archive that the updater installs'
+    cp -- "$updater_package" "$output/"
+  fi
+  [[ -f $updater_package.sig ]] || fail 'Tauri did not sign the package for the updater'
+  cp -- "$updater_package.sig" "$output/"
+fi
 node - "$package" "$output/package.sha256" <<'NODE'
 const { createHash } = require('node:crypto');
 const { readFileSync, writeFileSync } = require('node:fs');
