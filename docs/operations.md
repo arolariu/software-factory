@@ -517,8 +517,10 @@ verified disabled **Automatically delete head branches** setting. The factory
 does not change this setting. GitHub rechecks the source SHA at
 merge, but its target can move after the last read. Refresh if either tip
 changes. If the reply is lost, choose **Recheck request**. After reloading
-the same tab, submitting identical fields for the same revision reuses the
-request ID. Inspect the provider if the result cannot be proven.
+the same tab, open the same GitHub review or composer and select the same
+repository. Rechecking reads provider evidence without repeating the write.
+Classic Git retries reuse the ID for identical fields and revision in that
+tab. Inspect the provider if the result cannot be proven.
 
 ## Classic Git
 

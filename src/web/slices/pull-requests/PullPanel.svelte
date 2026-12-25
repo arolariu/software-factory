@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount } from 'svelte';
-  import type { PullBranchesDto, PullCommandDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
+  import type { PullBranchesDto, PullCommandDto, PullRecheckDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
   import { problemCode } from '../../shell/http/client.js';
   import { pullClient } from './api.js';
@@ -24,9 +24,9 @@
   let draft = $state(false);
   let editing = $state(false);
   let confirm = $state<'merge' | 'close' | 'reopen'>();
-  let pending = $state.raw<PullCommandDto>();
+  let pending = $state.raw<PullCommandDto | PullRecheckDto>();
   const local = $derived(connections.find(c => c.id === id)?.provider === 'local_git');
-  const client = $derived(pullClient(id, lifetime.signal));
+  const client = $derived(pullClient(id, lifetime.signal, pullKey));
 
   onDestroy(() => lifetime.abort());
   onMount(() => {
@@ -42,6 +42,7 @@
       case 'PULL_HEAD_CHANGED': case 'LOCAL_GIT_CHANGED': return 'The pull request or a branch changed. Refresh and review both commits again.';
       case 'ACTION_UNAVAILABLE': return 'Check for conflicts, an existing pull request or a run that controls this branch.';
       case 'PULL_WRITE_UNCERTAIN': return 'GitHub did not confirm the change. Recheck the same request before doing anything else.';
+      case 'PULL_NOT_SENT': return 'No pending change was recorded. Refresh and check the pull request before retrying.';
       case 'REQUEST_ID_REUSED': return 'This request belongs to a different change. Check the repository before starting over.';
       default: return 'Could not verify this pull request. Check repository access and retry.';
     }
@@ -59,6 +60,8 @@
     try {
       if (pullKey) review = await client.review(pullKey);
       else choices = await client.branches();
+      const generation = review?.generation ?? choices?.generation;
+      if (!local && generation) pending = client.pending(generation);
     } catch (reason) { error = failure(reason); }
     finally { busy = false; }
   }
@@ -83,23 +86,32 @@
     void submit({ action: 'create', generation, target, source, title, body, draft, requestId: crypto.randomUUID() });
   }
 
-  async function submit(command: PullCommandDto) {
+  function resultVerb(command: PullCommandDto | PullRecheckDto) {
+    if (!pullKey) return 'Created';
+    return 'action' in command && command.action === 'merge' ? 'Merged' : 'Updated';
+  }
+
+  async function submit(command: PullCommandDto | PullRecheckDto) {
     if (busy) return;
     const rechecking = !!pending;
     busy = true;
     confirm = undefined;
     error = '';
-    pending = command;
+    pending = local ? command : { requestId: command.requestId, generation: command.generation };
     try {
-      const result = await client.write(command);
+      const result = local && 'action' in command ? await client.local(command) : await client.hosted(command);
       if (!result) throw new Error('Missing pull request receipt');
+      client.clear(command);
       if (lifetime.signal.aborted) return;
       pending = undefined;
-      const verb = command.action === 'create' ? 'Created' : command.action === 'merge' ? 'Merged' : 'Updated';
-      void changed(id, `${verb} pull request #${result.key}.`);
+      void changed(id, `${resultVerb(command)} pull request #${result.key}.`);
     } catch (reason) {
       error = failure(reason);
-      if (!rechecking && problemCode(reason) && problemCode(reason) !== 'PULL_WRITE_UNCERTAIN') pending = undefined;
+      const code = problemCode(reason);
+      if (code === 'PULL_NOT_SENT' || (!rechecking && code && code !== 'PULL_WRITE_UNCERTAIN')) {
+        client.clear(command);
+        pending = undefined;
+      }
       return;
     } finally { busy = false; }
     if (pullKey) await load();

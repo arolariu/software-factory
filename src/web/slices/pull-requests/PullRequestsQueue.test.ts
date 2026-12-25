@@ -40,36 +40,58 @@ it('rechecks a draft PR after navigation without storing private fields or posti
       return Response.json({ sources: ['topic'], target: 'trunk', generation: 3, complete: false });
     }
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
-    if (url.endsWith('/pull-requests')) {
+    if (url.endsWith('/pull-requests') || url.endsWith('/recheck')) {
       writes.push(JSON.parse(String(init?.body)));
-      if (writes.length < 3) return Response.json({ code: 'PULL_WRITE_UNCERTAIN' }, { status: 409 });
-      if (writes.length === 3) return Response.json({ code: 'PROVIDER_ERROR' }, { status: 503 });
+      if (writes.length === 1) return Response.json({ code: 'PULL_WRITE_UNCERTAIN' }, { status: 409 });
+      if (writes.length === 2) return Response.json({ code: 'PROVIDER_ERROR' }, { status: 503 });
       return Response.json({ key: '7' });
     }
     if (url.endsWith('/sync')) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
     return Response.json({ runs: [] });
   });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
-  for (let attempt = 0; attempt < 2; attempt++) {
+  async function openComposer() {
     instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
     await button('New pull request').click();
-    if (!attempt) await button('Retry branches').click();
-    await expect.element(page.getByText(/first 1,000 branches/)).toBeVisible();
-    await page.getByRole('combobox', { name: 'Source branch' }).selectOptions('topic');
-    await page.getByLabelText('PR title').fill('Private title');
-    await page.getByLabelText('Description (Markdown)').fill('Private description');
-    await page.getByLabelText('Create as draft').click();
-    await button('Create pull request').click();
-    await expect.element(button('Recheck request')).toBeVisible();
-    if (!attempt) { await unmount(instance); instance = undefined; }
   }
+  await openComposer();
+  await button('Retry branches').click();
+  await expect.element(page.getByText(/first 1,000 branches/)).toBeVisible();
+  await page.getByRole('combobox', { name: 'Source branch' }).selectOptions('topic');
+  await page.getByLabelText('PR title').fill('Private title');
+  await page.getByLabelText('Description (Markdown)').fill('Private description');
+  await page.getByLabelText('Create as draft').click();
+  await button('Create pull request').click();
+  await expect.element(button('Recheck request')).toBeVisible();
+  await unmount(instance!);
+  instance = undefined;
+  await openComposer();
   expect(JSON.stringify(sessionStorage)).not.toMatch(/Private title|Private description/);
   await button('Recheck request').click();
   await expect.element(page.getByText(/Could not verify/)).toBeVisible();
   await button('Recheck request').click();
   await expect.element(page.getByText(/Created pull request #7/)).toBeVisible();
   expect(writes[0]).toMatchObject({ title: 'Private title', draft: true, source: 'topic', target: 'trunk' });
-  expect(writes).toEqual([writes[0], writes[0], writes[0], writes[0]]);
+  const evidence = { generation: 3, requestId: writes[0]!.requestId };
+  expect(writes.slice(1)).toEqual([evidence, evidence]);
+});
+
+it('loads a linked closed local PR outside the active snapshot', async () => {
+  const previous = location.href;
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/pull-requests/90')) return Response.json({ key: '90', title: 'Older changes', source: 'topic',
+      target: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), state: 'closed', complete: true, diff: '+history' });
+    return Response.json({ runs: [] });
+  });
+  try {
+    history.replaceState(null, '', '/pull-requests?repo=r1&pull=90');
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    await expect.element(page.getByText('+history')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Reopen pull request' })).toBeVisible();
+  } finally { history.replaceState(null, '', previous); }
 });
 
 it('recovers from empty sources and cancels without writing', async () => {

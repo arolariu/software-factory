@@ -1,7 +1,7 @@
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import type { ConnectionItemDto, ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { readPortal, sendStore } from '../../shell/http/client.js';
-import type { PullBranchesDto, PullCommandDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
+import type { PullBranchesDto, PullCommandDto, PullRecheckDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
 import type { LoadResult } from '../runs/page-loader.svelte.js';
 import { loadScopedSnapshots, splitScopeConnections, type TruncatedSnapshot } from '../../shell/queue/scope-sync.js';
 
@@ -13,12 +13,25 @@ async function retrySlot(id: string, command: PullCommandDto) {
   return `factory.pull:${Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')}`;
 }
 
-export function pullClient(id: string, signal: AbortSignal) {
+export function pullClient(id: string, signal: AbortSignal, pullKey?: string) {
   const url = `/api/connections/${encodeURIComponent(id)}/pull-requests`;
+  const slot = (generation: number) => `factory.pull:${id}:${generation}:${pullKey ?? 'create'}`;
   return {
     branches: () => readPortal<PullBranchesDto>(`${url}/branches`, signal),
     review: (key: string) => readPortal<PullReviewDto>(`${url}/${encodeURIComponent(key)}`, signal),
-    async write(command: PullCommandDto) {
+    pending(generation: number) {
+      const requestId = sessionStorage.getItem(slot(generation));
+      return requestId ? { generation, requestId } : undefined;
+    },
+    clear({ generation, requestId }: PullRecheckDto) {
+      if (sessionStorage.getItem(slot(generation)) === requestId) sessionStorage.removeItem(slot(generation));
+    },
+    async hosted(input: PullCommandDto | PullRecheckDto) {
+      const writing = 'action' in input;
+      if (writing) sessionStorage.setItem(slot(input.generation), input.requestId);
+      return sendStore<{ key: string }>(writing ? url : `${url}/recheck`, 'POST', input, signal);
+    },
+    async local(command: PullCommandDto) {
       const key = await retrySlot(id, command);
       signal.throwIfAborted();
       const requestId = sessionStorage.getItem(key) ?? command.requestId;
