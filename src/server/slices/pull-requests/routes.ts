@@ -4,7 +4,7 @@ import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import {
   PullRequestsQuery,
   PullRequestsResponse,
-  PullBranches, PullCommand, PullReview, PullWritten,
+  PullBranches, PullCommand, PullRecheck, PullReview, PullWritten, type PullRecheckDto,
   type PullBranchesDto, type PullCommandDto, type PullReviewDto,
   type PullRequestsQueryDto,
   type PullRequestsResponseDto,
@@ -20,6 +20,7 @@ export interface PullRequestRoutesPort {
     branches(): Promise<PullBranchesDto>;
     detail(key: string): Promise<PullReviewDto>;
     write(command: PullCommandDto): Promise<{ key: string }>;
+    recheck?(input: PullRecheckDto): Promise<{ key: string }>;
   }>;
   /** Reads paginated pull request snapshot rows for `connectionId`. */
   pullRequests(
@@ -72,6 +73,12 @@ export function registerPullRequestRoutes(
     async (request, reply, { requester }) => {
       const pulls = await manage(requester, request.params.id);
       return registrar.sendJson(reply, 200, PullWritten, await pulls.write(request.body));
+    });
+  registrar.route('POST', `${PULL_REQUESTS_ROUTE_PATH}/recheck`, { access: 'owner', params: ByIdParams, body: PullRecheck },
+    async (request, reply, { requester }) => {
+      const pulls = await manage(requester, request.params.id);
+      if (!pulls.recheck) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return registrar.sendJson(reply, 200, PullWritten, await pulls.recheck(request.body));
     });
 
   registrar.route(

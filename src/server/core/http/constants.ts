@@ -79,6 +79,7 @@ export const API_PROBLEMS = {
   ISSUE_UPDATE_UNCERTAIN: [409, 'The issue update outcome is unknown'],
   PULL_HEAD_CHANGED: [409, 'Pull request head commit has changed'],
   PULL_WRITE_UNCERTAIN: [409, 'The pull request write outcome is unknown'],
+  PULL_NOT_SENT: [409, 'No pending or confirmed pull request write was recorded'],
   PULL_SOURCE_RETENTION_REQUIRED: [409, 'GitHub must retain the source branch after merging'],
   REQUEST_ID_REUSED: [409, 'Request ID was reused'],
   ATTACHMENT_UNCERTAIN: [409, 'Attachment outcome is uncertain'],

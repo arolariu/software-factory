@@ -63,6 +63,8 @@ const sha = Type.String({ pattern: '^[a-f0-9]{40}$' });
 const generation = Type.Integer({ minimum: 1 });
 const content = { title: Type.String({ minLength: 1, maxLength: 256, pattern: '\\S' }), body: Type.String({ maxLength: 65536 }) };
 const write = { generation, requestId: id };
+export const PullRecheck = strictObject(write);
+export type PullRecheckDto = Static<typeof PullRecheck>;
 const pins = { key: number, revision: id, head: sha, base: sha };
 
 export const PullBranches = strictObject({ generation, target: branch, sources: Type.Array(branch), complete: Type.Boolean() });

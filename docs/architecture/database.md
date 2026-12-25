@@ -97,7 +97,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `local_git_selections` | A local folder offered for connection | Used, or 10 minutes |
 | `local_git_bindings` | The folder, branch and last commit of a Classic Git connection | Kept |
 | `local_git_operations` | A local Git write, recorded before it happens. Only one can be prepared for each repository. | Kept |
-| `pull_request_writes` | Standalone GitHub commands by owner and request ID. The fingerprint binds the generation and command. A sent request without a confirmed number needs provider evidence. | Kept until its connection or owner is deleted |
+| `pull_request_writes` | Standalone GitHub commands by owner and request ID. The scope binds the connection, repository, target and generation. One pending write per scoped source or PR. The action, subject, reviewed tips, edit digest and marker support read-only reconciliation without storing drafts. | Kept until its connection or owner is deleted |
 
 ### Issues
 

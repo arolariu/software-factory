@@ -1,11 +1,11 @@
 import Type, { type Static } from 'typebox';
-import type { PullCommandDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
+import type { PullCommandDto, PullRecheckDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createGitHubRest, payload } from '../../core/provider/github-rest.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
 import { createGitHubPort } from '../runs/module.js';
-import type { pullReceipts } from './receipts.js';
+import type { PullEvidence, pullReceipts } from './receipts.js';
 
 export interface HostedAccess {
   owner: string;
@@ -44,12 +44,17 @@ function content(input: Extract<PullCommandDto, { action: 'create' | 'edit' }>, 
   return { title, body };
 }
 
-function applied(pr: Pull, input: Update) {
+function editHash(value: { title: string; body: string }) {
+  return sha256Hex(JSON.stringify([value.title, value.body]));
+}
+
+function applied(pr: Pull, input: Update | PullEvidence) {
   if (pr.head.sha !== input.head) return false;
   switch (input.action) {
+    case 'create': return false;
     case 'edit': {
-      const expected = content(input, '');
-      return pr.title === expected.title && (pr.body ?? '').replace(suffix, '') === expected.body;
+      const expected = 'edit_hash' in input ? input.edit_hash : editHash(content(input, ''));
+      return editHash({ title: pr.title, body: (pr.body ?? '').replace(suffix, '') }) === expected;
     }
     case 'merge': return pr.merged;
     case 'close': return pr.state === 'closed' && !pr.merged;
@@ -120,20 +125,24 @@ export async function githubPulls(access: HostedAccess, receipts: ReturnType<typ
       diff, complete };
   }
 
-  async function create(input: Extract<PullCommandDto, { action: 'create' }>, marker: string, recheck: boolean) {
-    if (input.target !== target || !eligible(input.source, target)) throw new ApiFailure('ACTION_UNAVAILABLE');
-    const query = { head: `${owner}:${input.source}`, base: target, state: recheck ? 'all' : 'open' };
+  async function recoverCreate(source: string, marker: string) {
+    const query = { head: `${owner}:${source}`, base: target, state: 'all' };
     const list = await rest.paginate(`${path}/pulls`, { query, maxPages: 3 });
     if (!list.complete) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
-    if (recheck) {
-      const rows = payload(Type.Array(Type.Object({ number: Type.Integer(), user: identity,
-        body: Type.Union([Type.String(), Type.Null()]) })), list.items);
-      const matches = rows.filter(row => String(row.user.id) === access.subject && row.body?.trimEnd().endsWith(marker));
-      if (matches.length !== 1) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
-      const found = await read(String(matches[0]!.number));
-      if (found.head.ref !== input.source || !found.body?.trimEnd().endsWith(marker)) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
-      return String(found.number);
-    }
+    const rows = payload(Type.Array(Type.Object({ number: Type.Integer(), user: identity,
+      body: Type.Union([Type.String(), Type.Null()]) })), list.items);
+    const matches = rows.filter(row => String(row.user.id) === access.subject && row.body?.trimEnd().endsWith(marker));
+    if (matches.length !== 1) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    const found = await read(String(matches[0]!.number));
+    if (found.head.ref !== source || !found.body?.trimEnd().endsWith(marker)) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    return String(found.number);
+  }
+
+  async function create(input: Extract<PullCommandDto, { action: 'create' }>, marker: string) {
+    if (input.target !== target || !eligible(input.source, target)) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const query = { head: `${owner}:${input.source}`, base: target, state: 'open' };
+    const list = await rest.paginate(`${path}/pulls`, { query, maxPages: 3 });
+    if (!list.complete) throw new ApiFailure('ACTION_UNAVAILABLE');
     if (list.items.length) throw new ApiFailure('ACTION_UNAVAILABLE');
     const source = await rest.request('GET', `${path}/branches/${encodeURIComponent(input.source)}`);
     if (payload(Type.Object({ name: text }), source.data).name !== input.source) throw new ApiFailure('PULL_HEAD_CHANGED');
@@ -144,7 +153,7 @@ export async function githubPulls(access: HostedAccess, receipts: ReturnType<typ
     return String(created.number);
   }
 
-  async function verifyMerge(pr: Pull, input: Update) {
+  async function verifyMerge(pr: Pull, input: PullEvidence | Update) {
     if (!pr.merged || !pr.merge_commit_sha) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
     const commit = await rest.request('GET', `${path}/commits/${pr.merge_commit_sha}`);
     const { parents } = payload(Type.Object({ parents: Type.Array(Type.Object({ sha: text })) }), commit.data);
@@ -164,60 +173,76 @@ export async function githubPulls(access: HostedAccess, receipts: ReturnType<typ
     access.verify();
   }
 
-  async function update(input: Update, recheck: boolean) {
+  async function recover(input: PullEvidence, marker: string) {
+    if (input.action === 'create') return recoverCreate(input.subject.slice('source:'.length), marker);
+    const pr = await read(input.subject);
+    if (input.action === 'merge') await verifyMerge(pr, input);
+    if (!applied(pr, input)) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    return input.subject;
+  }
+
+  async function update(input: Update) {
     const pr = await read(input.key);
-    if (recheck && input.action === 'merge') await verifyMerge(pr, input);
-    if (!recheck) {
-      assertReviewed(input, pr);
-      if (input.action === 'merge') {
-        const review = await detail(input.key);
-        if (!review.complete || review.head !== input.head || review.base !== input.base || review.revision !== input.revision) {
-          throw new ApiFailure('PULL_HEAD_CHANGED');
-        }
-        await github.mergePull(pr.number, { method: 'merge', sha: input.head });
-      } else if (input.action === 'ready') {
-        await github.markReadyForReview(pr.number);
-      } else {
-        const body = input.action === 'edit' ? content(input, pr.body?.match(suffix)?.[0] ?? '')
-          : { state: input.action === 'close' ? 'closed' : 'open' };
-        await rest.request('PATCH', `${path}/pulls/${pr.number}`, { body });
+    assertReviewed(input, pr);
+    if (input.action === 'merge') {
+      const review = await detail(input.key);
+      if (!review.complete || review.head !== input.head || review.base !== input.base || review.revision !== input.revision) {
+        throw new ApiFailure('PULL_HEAD_CHANGED');
       }
+      await github.mergePull(pr.number, { method: 'merge', sha: input.head });
+    } else if (input.action === 'ready') {
+      await github.markReadyForReview(pr.number);
+    } else {
+      const body = input.action === 'edit' ? content(input, pr.body?.match(suffix)?.[0] ?? '')
+        : { state: input.action === 'close' ? 'closed' : 'open' };
+      await rest.request('PATCH', `${path}/pulls/${pr.number}`, { body });
     }
-    if (!applied(recheck ? pr : await read(input.key), input)) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    const after = await read(input.key);
+    if (input.action === 'merge') await verifyMerge(after, input);
+    if (!applied(after, input)) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
     return input.key;
+  }
+
+  async function execute(input: PullRecheckDto | PullCommandDto) {
+    if (input.generation !== generation) throw new ApiFailure('PULL_HEAD_CHANGED');
+    const receipt = receipts(user, id, repositoryId, target, input);
+    if (receipt.key) return { key: receipt.key };
+    let sent = false;
+    receipt.acquire();
+    try {
+      if (receipt.pending) {
+        const key = await recover(receipt.pending, receipt.marker);
+        access.verify();
+        return receipt.confirm(key);
+      }
+      if (!('action' in input)) throw new ApiFailure('PULL_NOT_SENT');
+      beforeWrite = async () => {
+        // GitHub write pacing can delay dispatch after the original review check.
+        await verifyDestination(input);
+        receipt.dispatch(input.action === 'edit' ? editHash(content(input, '')) : null);
+        sent = true;
+      };
+      const key = input.action === 'create' ? await create(input, receipt.marker) : await update(input);
+      access.verify();
+      return receipt.confirm(key);
+    } catch (error) {
+      if (!sent) throw error;
+      if (refused) { receipt.refuse(); throw error; }
+      throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    } finally {
+      receipt.release();
+    }
   }
 
   return {
     detail,
+    write: execute,
+    recheck: execute,
     async branches() {
       const result = await rest.paginate(`${path}/branches`, { maxPages: 10 });
       const rows = payload(Type.Array(Type.Object({ name: text })), result.items);
       access.verify();
       return { generation, target, sources: rows.map(row => row.name).filter(ref => eligible(ref, target)), complete: result.complete };
-    },
-    async write(input: PullCommandDto) {
-      if (input.generation !== generation) throw new ApiFailure('PULL_HEAD_CHANGED');
-      const receipt = receipts(user, id, repositoryId, target, input);
-      if (receipt.key) return { key: receipt.key };
-      let sent = false;
-      receipt.acquire();
-      beforeWrite = async () => {
-        // GitHub write pacing can delay dispatch after the original review check.
-        await verifyDestination(input);
-        receipt.dispatch();
-        sent = true;
-      };
-      try {
-        const key = input.action === 'create' ? await create(input, receipt.marker, receipt.recheck) : await update(input, receipt.recheck);
-        access.verify();
-        return receipt.confirm(key);
-      } catch (error) {
-        if (!sent) throw error;
-        if (refused) { receipt.refuse(); throw error; }
-        throw new ApiFailure('PULL_WRITE_UNCERTAIN');
-      } finally {
-        receipt.release();
-      }
     },
   };
 }
