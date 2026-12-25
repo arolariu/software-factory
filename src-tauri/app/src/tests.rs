@@ -420,6 +420,7 @@ fn declares_exact_cross_platform_bundle_targets() {
             "bundle": {
                 "targets": ["dmg"],
                 "macOS": {
+                    "signingIdentity": "-",
                     "hardenedRuntime": true,
                     "minimumSystemVersion": "14.4"
                 }

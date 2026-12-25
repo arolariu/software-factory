@@ -365,6 +365,10 @@ if [[ $target == x86_64-unknown-linux-gnu ]]; then
   export APPIMAGE_EXTRACT_AND_RUN=1
 fi
 bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
+bundle_args=(--bundles "$bundle" --ci --verbose --no-binary-patching)
+# macOS calls a downloaded app damaged if nothing seals its files. So there the bundle gets a signature,
+# but one that names no publisher.
+[[ $platform == macos ]] || bundle_args+=(--no-sign)
 (
   cd "$repo"
   "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" build \
@@ -375,11 +379,7 @@ bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
   rm -rf -- "$bundle_dir"
   "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" bundle \
     "${tauri_args[@]}" \
-    --bundles "$bundle" \
-    --ci \
-    --verbose \
-    --no-sign \
-    --no-binary-patching
+    "${bundle_args[@]}"
 )
 
 # Not in the folders below: Tauri keeps its tools there, and two of them are AppImages.

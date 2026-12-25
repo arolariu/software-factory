@@ -28,6 +28,9 @@ case "$(uname -s)" in
     data=${XDG_DATA_HOME:-$HOME/.local/share}
     ;;
   Darwin)
+    # Otherwise macOS would call a downloaded copy damaged. This one never gets the mark of a download.
+    codesign --verify --deep --strict "$1/Software Factory.app" ||
+      fail "The app's signature doesn't cover all of it"
     program="$1/Software Factory.app/Contents/MacOS/software-factory"
     data="$HOME/Library/Application Support"
     ;;
