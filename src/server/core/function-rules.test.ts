@@ -187,6 +187,27 @@ describe('scanFunctionViolations', () => {
     expect(() => scan({ 'src/web/A.svelte': '<script lang="ts">\n  let a = ;\n</script>\n' }))
       .toThrow(/^src\/web\/A\.svelte can't be parsed: /);
   });
+
+  it('lists every function that shares a subject in each of their messages, because the numbers follow the file', () => {
+    const handler = (name: string) => `const ${name} = { handler(a: number) {\n${conditions(15)}\n} };`;
+    const violations = scan({ 'src/server/a.ts': `${handler('first')}\n${handler('second')}\n` });
+
+    expect(summarize(violations)).toEqual([
+      'src/server/a.ts#handler src/server/a.ts:1 17 16',
+      'src/server/a.ts#handler (2) src/server/a.ts:18 17 16',
+    ]);
+    for (const { message } of violations) {
+      expect(message).toMatch(/ 2 functions above the limit share this subject and are numbered in the order of the file: /);
+      expect(message).toContain('src/server/a.ts:1 (17 own lines, complexity 16), src/server/a.ts:18 (17 own lines, complexity 16).');
+      expect(message).toMatch(/A new one takes the number of the one it comes before, so check each and split the new one\.$/);
+    }
+  });
+
+  it('keeps the message of a function whose subject no other function shares', () => {
+    const [violation] = scan({ 'src/server/a.ts': `export function f(a: number) {\n${conditions(15)}\n}\n` });
+
+    expect(violation?.message).not.toMatch(/share this subject/);
+  });
 });
 
 describe('repository functions', () => {
