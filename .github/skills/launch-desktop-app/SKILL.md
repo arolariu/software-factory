@@ -42,7 +42,7 @@ An installed Software Factory is not in the list and has its own data. Never sto
 ```bash
 bash scripts/dev-instance.sh stop desktop <pid>   # only copies that the developer agreed to stop
 bash scripts/dev-instance.sh stop web <pid>
-npm run desktop:dev                               # does not return: run it detached
+bash scripts/dev-instance.sh start desktop        # does not return: run it detached
 ```
 
 - The last command builds the app, opens it and stays until it closes. Run it with your tool's option for a detached process, so that the app outlives this session.
@@ -52,6 +52,8 @@ npm run desktop:dev                               # does not return: run it deta
 
 ## 4. Confirm
 
-Read the file after `Log of the app:` from step 1. Copy the path: the installed app has a folder of nearly the same name. The newest start must end with `The portal works.` If it doesn't, the lines before it and the output of the start command name the problem.
+Read `desktop.log` in the folder after `Telemetry:` from step 1. Copy the path: the installed app has a folder of nearly the same name. The newest start must end with `The portal works.` If it doesn't, the lines before it and the output of the start command name the problem.
 
 Then tell the developer that the window is open, the branch and commit, the data folder, and whether setup is needed. Mention uncommitted changes, because the commit doesn't show them.
+
+The start command records every trace and log, and metrics each second, in that same folder. It keeps up to 2 GB in `history/` there. Use the `investigate-factory-telemetry` skill to read the recording.

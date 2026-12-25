@@ -29,6 +29,21 @@ pressure. This is not an audit log. The [sanitizer](../src/server/core/telemetry
 filters sensitive fields, but files can still contain operational identifiers.
 Protect them and review excerpts before sharing.
 
+## Record everything in development
+
+`bash scripts/dev-instance.sh start web` starts the current build, and `start desktop`
+builds and opens the development app. Both record every trace and log, and metrics
+each second. They also keep the files that the server rotates out, in
+`telemetry/history/`, up to 2 GB. In a debug build of the desktop app, `desktop.log`
+includes debug messages too. To read a recording:
+
+```bash
+node .github/skills/investigate-factory-telemetry/telemetry.mjs overview data
+```
+
+Copilot's own SDK log stays off, because it could write prompts and answers.
+A run's sessions are in its **Activity** tab instead.
+
 ## Inspect recent events in the browser
 
 These [endpoints](../src/server/core/telemetry/routes.ts) require an owner

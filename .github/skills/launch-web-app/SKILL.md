@@ -58,4 +58,4 @@ If it doesn't answer, read the output of the start command. It names the problem
 ## Good to know
 
 - **Data:** each checkout has its own `data/`. The main checkout holds the real factory. A worktree starts empty.
-- **Log:** traces and metrics are off, because they add about a gigabyte each day. For one start with them, set `OTEL_TRACES_EXPORTER=otlp`.
+- **Telemetry:** the start command records every trace and log, and metrics each second, in the folder after `Telemetry:` from step 1. It keeps up to 2 GB in `history/` there. Its own output shows only what goes wrong at startup. Use the `investigate-factory-telemetry` skill to read the recording.

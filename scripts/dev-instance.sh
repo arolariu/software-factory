@@ -8,7 +8,7 @@ fail() {
   exit 1
 }
 
-usage='Usage: dev-instance.sh status web|desktop | data web|desktop | stop web|desktop <pid> | start web'
+usage='Usage: dev-instance.sh status web|desktop | data web|desktop | stop web|desktop <pid> | start web|desktop'
 repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 port=${PORT:-3000}
 case "$(uname -s)" in
@@ -132,7 +132,7 @@ if (!existsSync(file)) {
 }
 NODE
   )
-  [[ $1 == web ]] || printf 'Log of the app: %s/telemetry/desktop.log\n' "$(data_dir desktop)"
+  printf 'Telemetry: %s/telemetry\n' "$(data_dir "$1")"
 }
 
 stop() {
@@ -156,20 +156,70 @@ stop() {
   fail "Process $pid is still running after 20 seconds."
 }
 
-start_web() {
-  [[ -f $repo/dist/server/main.js ]] || fail 'There is no build. Run "npm run build" first.'
-  local listening
-  listening=$(listeners)
-  if grep -q "	$port$" <<< "$listening"; then fail "Port $port is in use."; fi
-  # Traces and metrics would fill the log with about a gigabyte each day. The full path tells the next check which checkout this is.
-  export OTEL_TRACES_EXPORTER=${OTEL_TRACES_EXPORTER:-none} OTEL_METRICS_EXPORTER=${OTEL_METRICS_EXPORTER:-none}
-  exec node "$repo/dist/server/main.js"
+# Records everything the code can emit: all three signals, every trace, and metrics each second, which is the shortest
+# interval. Log events have no level to raise. An OTLP endpoint from the environment still works.
+full_telemetry() {
+  export OTEL_SDK_DISABLED=false OTEL_TRACES_SAMPLER=always_on OTEL_METRIC_EXPORT_INTERVAL=1000
+  export OTEL_TRACES_EXPORTER=otlp OTEL_METRICS_EXPORTER=otlp OTEL_LOGS_EXPORTER=otlp
 }
 
+# The server keeps two files of 10 MB, which is minutes at this rate. This keeps each file that it rotates out, as a second
+# name for the same data, and deletes the oldest after 200 files, or 2 GB.
+keep_telemetry() {
+  local folder=$1 rotated=$1/otel.1.ndjson newest name
+  local -a kept
+  while sleep 5; do
+    kept=("$folder"/history/*.ndjson)
+    newest=${kept[${#kept[@]} - 1]}
+    if [[ -f $rotated && ! $rotated -ef $newest ]]; then
+      (umask 077 && mkdir -p "$folder/history")
+      name="$folder/history/$(date -u +%Y%m%dT%H%M%SZ).ndjson"
+      ln "$rotated" "$name" 2>/dev/null || cp -p "$rotated" "$name" || true
+      while ((${#kept[@]} >= 200)); do
+        rm -f -- "${kept[0]}"
+        kept=("${kept[@]:1}")
+      done
+    fi
+  done
+}
+
+# Runs the app until it ends, with its history kept beside it.
+run_with_history() {
+  local keeper result=0
+  keep_telemetry "$1" &
+  keeper=$!
+  shift
+  # shellcheck disable=SC2064 # The process is known now.
+  trap "kill $keeper 2>/dev/null || true" EXIT
+  "$@" || result=$?
+  kill "$keeper" 2>/dev/null || true
+  return "$result"
+}
+
+# The full path tells the next check which checkout this is. Everything on stdout is in the telemetry files too.
+serve() {
+  node "$repo/dist/server/main.js" >/dev/null
+}
+
+start() {
+  local listening
+  if [[ $1 == web ]]; then
+    [[ -f $repo/dist/server/main.js ]] || fail 'There is no build. Run "npm run build" first.'
+    listening=$(listeners)
+    if grep -q "	$port$" <<< "$listening"; then fail "Port $port is in use."; fi
+    full_telemetry
+    run_with_history "$(data_dir web)/telemetry" serve
+  else
+    [[ -z $(instances desktop) ]] || fail 'A development copy of the desktop app is running.'
+    full_telemetry
+    cd "$repo"
+    run_with_history "$(data_dir desktop)/telemetry" npm run desktop:dev
+  fi
+}
 case "$#:${1:-}:${2:-}" in
   2:status:web | 2:status:desktop) status "$2" ;;
   2:data:web | 2:data:desktop) data "$2" ;;
   3:stop:web | 3:stop:desktop) stop "$2" "$3" ;;
-  2:start:web) start_web ;;
+  2:start:web | 2:start:desktop) start "$2" ;;
   *) fail "$usage" ;;
 esac

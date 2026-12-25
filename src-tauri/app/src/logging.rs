@@ -50,13 +50,24 @@ pub fn open_log<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn open_log_in<R: Runtime>(app: &AppHandle<R>, data: &Path, terminal: &mut impl io::Write) {
-    let opened = logger(app, &log_folder(data)).and_then(|(plugin, level, logger)| {
-        app.plugin(plugin)?;
-        tauri_plugin_log::attach_logger(level, Box::new(Forgiving(logger)))?;
-        Ok(())
-    });
+    let opened = logger(app, &log_folder(data), cfg!(debug_assertions)).and_then(
+        |(plugin, level, logger)| {
+            app.plugin(plugin)?;
+            tauri_plugin_log::attach_logger(level, Box::new(Forgiving(logger)))?;
+            Ok(())
+        },
+    );
     if let Err(error) = opened {
         let _ = writeln!(terminal, "Software Factory can't write its log: {error}");
+    }
+}
+
+/// How much of our own code and of the libraries the log takes. A development build takes all it can.
+fn levels(is_development: bool) -> (LevelFilter, LevelFilter) {
+    if is_development {
+        (LevelFilter::Trace, LevelFilter::Debug)
+    } else {
+        (LevelFilter::Info, LevelFilter::Warn)
     }
 }
 
@@ -64,25 +75,30 @@ type Logger<R> = (TauriPlugin<R>, LevelFilter, Box<dyn Log>);
 
 /// The log holds issues, exit codes, times and counts. Never add a title, a token, or a path or
 /// address from the owner's work.
-fn logger<R: Runtime>(app: &AppHandle<R>, folder: &Path) -> Result<Logger<R>, Box<dyn Error>> {
+fn logger<R: Runtime>(
+    app: &AppHandle<R>,
+    folder: &Path,
+    is_development: bool,
+) -> Result<Logger<R>, Box<dyn Error>> {
     // The plugin would create a folder that others can read.
     adapter::create_data_directory(folder)?;
     let target = Target::new(TargetKind::Folder {
         path: folder.into(),
         file_name: Some("desktop".into()),
     });
+    let (ours, theirs) = levels(is_development);
     let mut builder = tauri_plugin_log::Builder::new()
         .targets([target])
         .max_file_size(2_000_000)
         .rotation_strategy(RotationStrategy::KeepSome(3))
-        .level(LevelFilter::Warn);
-    for ours in [
+        .level(theirs);
+    for name in [
         env!("CARGO_CRATE_NAME"),
         "factory_desktop_protocol",
         "factory_desktop_supervisor",
         "factory_desktop_vault_key",
     ] {
-        builder = builder.level_for(ours, LevelFilter::Info);
+        builder = builder.level_for(name, ours);
     }
     Ok(builder.split(app)?)
 }
@@ -137,14 +153,38 @@ mod tests {
 
     #[test]
     fn the_log_has_our_details_and_only_the_warnings_of_others() {
+        assert_eq!(logged(false), ["ours", "ours too", "their warning"]);
+    }
+
+    #[test]
+    fn the_log_of_a_development_build_has_the_details_of_all() {
+        assert_eq!(
+            logged(true),
+            [
+                "ours",
+                "ours too",
+                "much of ours",
+                "all of ours",
+                "theirs",
+                "much of theirs",
+                "their warning"
+            ]
+        );
+    }
+
+    /// What the log takes of one line for each level that matters.
+    fn logged(is_development: bool) -> Vec<String> {
         let app = tauri::test::mock_app();
-        let folder = log_folder(&temp_dir("log"));
-        let (_, _, logger) = logger(app.handle(), &folder).unwrap();
+        let folder = log_folder(&temp_dir(if is_development { "dev-log" } else { "log" }));
+        let (_, _, logger) = logger(app.handle(), &folder, is_development).unwrap();
         for (target, level, message) in [
             ("software_factory::server", Level::Info, "ours"),
             ("factory_desktop_supervisor", Level::Info, "ours too"),
-            ("software_factory", Level::Debug, "too much"),
+            ("software_factory", Level::Debug, "much of ours"),
+            ("software_factory", Level::Trace, "all of ours"),
             ("tao::window", Level::Info, "theirs"),
+            ("tao::window", Level::Debug, "much of theirs"),
+            ("tao::window", Level::Trace, "too much"),
             ("tauri", Level::Warn, "their warning"),
         ] {
             logger.log(
@@ -158,11 +198,6 @@ mod tests {
         drop(logger);
 
         let text = std::fs::read_to_string(folder.join("desktop.log")).unwrap();
-        let messages: Vec<_> = text
-            .lines()
-            .map(|line| line.rsplit_once("] ").unwrap().1)
-            .collect();
-        assert_eq!(messages, ["ours", "ours too", "their warning"]);
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
@@ -170,6 +205,9 @@ mod tests {
             assert_eq!(mode & 0o777, 0o700);
         }
         std::fs::remove_dir_all(folder.parent().unwrap()).unwrap();
+        text.lines()
+            .map(|line| line.rsplit_once("] ").unwrap().1.to_owned())
+            .collect()
     }
 
     #[test]
@@ -204,7 +242,7 @@ mod tests {
         for name in [old(1), old(2), old(3), old(4), "otel.ndjson".into()] {
             std::fs::write(folder.join(name), "").unwrap();
         }
-        drop(logger(app.handle(), &folder).unwrap());
+        drop(logger(app.handle(), &folder, false).unwrap());
 
         let mut left: Vec<_> = std::fs::read_dir(&folder)
             .unwrap()
