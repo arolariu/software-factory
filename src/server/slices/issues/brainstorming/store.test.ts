@@ -284,7 +284,8 @@ function finishRound({ store, id, propose, read }: Board, verdict: 'agree' | 'ob
 function disagree(board: Board) {
   for (let round = 1; round <= 3; round++) finishRound(board, 'object');
 }
-type OwnerCommand = { action: 'pause' | 'archive' } | { action: 'post'; text: string } | { action: 'approve'; version: number };
+type OwnerCommand = { action: 'pause' | 'archive' | 'resume' } | { action: 'post'; text: string } | { action: 'rename'; name: string }
+  | { action: 'approve'; version: number };
 const act = ({ store, id, read }: Board, command: OwnerCommand) =>
   store.command(binding, id, { ...command, requestId: command.action, expectedSequence: read().sequence });
 
@@ -308,12 +309,14 @@ it.each<[string, (board: Board) => void, string | null]>([
     board.store.beginRound(binding, board.id, 'context');
     act(board, { action: 'post', text: 'All pages' });
     expect(board.store.beginRound(binding, board.id, 'context')).toBeNull();
+    act(board, { action: 'rename', name: 'Orders' });
   }, 'paused'],
-  ['the owner paused in its last round, and then gave guidance', board => {
+  ['the owner paused in its last round, and then gave guidance and a name', board => {
     for (let round = 1; round <= 2; round++) finishRound(board, 'object');
     board.store.beginRound(binding, board.id, 'context');
     act(board, { action: 'pause' });
     act(board, { action: 'post', text: 'All pages' });
+    act(board, { action: 'rename', name: 'Orders' });
   }, null],
   ['the owner paused in its second round', board => {
     finishRound(board, 'object');
@@ -321,6 +324,11 @@ it.each<[string, (board: Board) => void, string | null]>([
     act(board, { action: 'pause' });
   }, null],
   ['the owner archived', board => { finishRound(board, 'agree'); act(board, { action: 'archive' }); }, null],
+  ['agreed, and the owner took back out of the archive', board => {
+    finishRound(board, 'agree');
+    act(board, { action: 'archive' });
+    act(board, { action: 'resume' });
+  }, null],
   ['is still going', board => finishRound(board, 'object'), null],
 ])('tells whether a discussion that %s waits for the owner', (_name, prepare, state) => {
   const board = setup();

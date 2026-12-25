@@ -174,7 +174,9 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
       };
       // The first call compares this with itself and finds nothing new.
       const before = seen ?? current;
-      const known = new Set([...before.runs, ...begun.filter((runId) => !before.begun.has(runId))]);
+      // If the clock was set back, these began at any time, and the app may know how they ended.
+      const justBegun = at < before.at ? [] : begun.filter((runId) => !before.begun.has(runId));
+      const known = new Set([...before.runs, ...justBegun]);
       const nameOf = repositoryNames(owner);
       const endings = sendable(DesktopEnded, [
         ...[...known].filter((runId) => !current.runs.has(runId)).flatMap((runId) => runs?.ended(runId) ?? [])

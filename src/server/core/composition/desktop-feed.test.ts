@@ -266,17 +266,32 @@ it('reports a run that begins and fails between two calls, and only once', () =>
   expect(feed.ended()).toEqual([]);
 });
 
-it('looks back two days for jobs that ended, however long the app runs', () => {
+it('looks back a week for jobs that ended, however long the app runs', () => {
   const asked: string[] = [];
   const read = { waiting: () => jobs, localSessions: () => 0 };
   feed = open({ jobs: { ...read, endedSince: (_owner, iso) => { asked.push(iso); return jobRuns.filter(({ endedAt }) => endedAt >= iso); } } });
   feed.ended();
-  time = '2026-12-30T12:00:00.000Z';
-  // Its branch couldn't be reached for a day.
+  time = '2027-01-04T12:00:00.000Z';
+  // Its branch couldn't be reached over the holidays.
   jobRuns = [jobRunOf({ jobId: 'late', endedAt: '2026-12-29T12:00:00.000Z' })];
   expect(endedIds()).toEqual(['job:c1:late:sched-20261224T1159Z']);
   expect(feed.ended()).toEqual([]);
   expect(asked).toEqual([at('12:00:00'), '2026-12-28T12:00:00.000Z', '2026-12-28T12:00:00.000Z']);
+});
+
+it('reports no run twice when the clock is set back, but still those that come', () => {
+  const fail = (runId: string, minute: string) => {
+    begun.set(runId, at(`${minute}:01`));
+    over.set(runId, { ...runOf(runId, '221', 'Rename the settings'), outcome: 'failed', endedAt: at(`${minute}:03`) });
+  };
+  feed.ended();
+  fail('r3', '12:00');
+  time = at('12:00:05');
+  expect(endedIds()).toEqual(['run:r3']);
+  for (time of [at('12:00:10'), at('11:00:00'), at('11:00:05')]) expect(feed.ended()).toEqual([]);
+  fail('r4', '11:01');
+  time = at('11:01:05');
+  expect(endedIds()).toEqual(['run:r4']);
 });
 
 it('reports a job that ends after the clock was set back', () => {

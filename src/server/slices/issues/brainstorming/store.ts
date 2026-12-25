@@ -118,15 +118,20 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       ? libraryCursor.encode('brainstorm-library', scope, `${last.updatedAt} ${last.id}`) : null;
     return { counts, items, nextCursor };
   }
-  // A board the owner paused has neither a problem nor a finished round. If guidance came during the last round, that round
-  // never finished, and beginning another one paused the board. Guidance for a board that's paused already is its last change.
+  // A board the owner paused has neither a problem nor a finished round. One that they took back out of the archive can have
+  // a round that ended in agreement. If guidance came during the last round, that round never finished, and beginning another
+  // one paused the board. That's a change without a request. The owner's own pause has one.
   const waiting = db.prepare<[string], Omit<WaitingDiscussion, 'since'> & Pick<BoardRow, 'updatedAt'> & Pick<BoardBinding, 'generation'>>(
     `SELECT b.id,b.connection_id AS connectionId,b.generation,coalesce(b.display_name,b.title) AS title,b.state,
     b.updated_at AS updatedAt FROM issue_brainstorms b ${currentRound}
-    WHERE b.owner_id=? AND (b.state IN ('ready','uncertain')
-      OR (b.state='paused' AND (b.problem IS NOT NULL OR r.stage='complete' OR (b.remaining=0 AND b.sequence>b.guidance_sequence
-        AND EXISTS (SELECT 1 FROM issue_brainstorm_rounds p WHERE p.board_id=b.id AND p.round=b.round
-          AND p.guidance_sequence<b.guidance_sequence AND p.stage<>'complete')))))`);
+    WHERE b.owner_id=? AND (b.state IN ('ready','uncertain') OR (b.state='paused' AND (b.problem IS NOT NULL
+      OR (r.stage='complete' AND EXISTS (SELECT 1 FROM issue_brainstorm_steps s JOIN issue_brainstorm_posts p
+        ON p.board_id=s.board_id AND p.sequence=s.post_sequence
+        WHERE s.board_id=b.id AND s.round=b.round AND p.kind='object'))
+      OR (b.remaining=0 AND EXISTS (SELECT 1 FROM issue_brainstorm_rounds p WHERE p.board_id=b.id AND p.round=b.round
+          AND p.guidance_sequence<b.guidance_sequence AND p.stage<>'complete')
+        AND b.sequence-b.guidance_sequence>(SELECT count(*) FROM issue_brainstorm_requests q
+          WHERE q.owner_id=b.owner_id AND q.board_id=b.id AND q.sequence>b.guidance_sequence)))))`);
   const insertPost = db.prepare(`INSERT INTO issue_brainstorm_posts
     (board_id,sequence,round,peer,version,kind,text,posted_at) VALUES (?,?,?,?,?,?,?,?)`);
   const post = (row: BoardRow, kind: BrainstormPost['kind'], text: string, peer: number | null = null, version = row.version || null) =>

@@ -34,7 +34,7 @@ export const DESKTOP_STATUS_REPEAT_MS = 60_000;
 /** How many endings wait for a desktop app that isn't reading. When there are more, the oldest are dropped. */
 export const DESKTOP_ENDINGS_MAX = 100;
 /** How far back, in milliseconds, the server looks for jobs that ended. A result comes late if its branch can't be reached. */
-export const DESKTOP_ENDINGS_LOOKBACK_MS = 172_800_000;
+export const DESKTOP_ENDINGS_LOOKBACK_MS = 604_800_000;
 
 /** Startup error message thrown when the configured GitHub App Client ID disagrees with `management_owner`. */
 export const OWNER_APP_MISMATCH_MESSAGE =
