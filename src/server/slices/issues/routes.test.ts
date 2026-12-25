@@ -538,6 +538,20 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       }
       expect(store.existing(requester, 'u-3', fp)?.state).toBe('uncertain');
 
+      const begin = (requestId: string) => store.begin(requester, {
+        connectionId: 'c1', connectionGeneration: 1, workItemKey: 'create:', requestId, fingerprint: 'same',
+      });
+      const first = begin('a');
+      expect(begin('x').state).toBe('pending');
+      if (first.state !== 'perform') throw new Error('Expected reservation');
+      store.fail(first.id, 'ACCESS_UNVERIFIED');
+      const second = begin('b');
+      if (second.state !== 'perform') throw new Error('Expected fresh reservation');
+      store.uncertain(second.id, 'PROVIDER_ERROR');
+      expect(begin('a').state).toBe('uncertain');
+      store.confirm(second.id, '42', { issue: sampleIssue });
+      expect(begin('x').state).toBe('confirmed');
+
       let lost: { title: string; body: string } | undefined;
       let posts = 0;
       let offline = false;

@@ -48,6 +48,7 @@ export function createIssueUpdates(
   const find = (owner: string, request: string) => lookup.get({ owner, request });
   const alias = db.prepare(`INSERT INTO issue_creation_aliases(requester_id, request_id, receipt_id) VALUES (?,?,?)
     ON CONFLICT(requester_id, request_id) DO UPDATE SET receipt_id=excluded.receipt_id`);
+  const redirect = db.prepare('UPDATE issue_creation_aliases SET receipt_id=? WHERE requester_id=? AND receipt_id=?');
   const insert = db.prepare(`INSERT INTO repository_issue_updates
     (id,requester_id,connection_id,work_item_key,request_id,request_hash,connection_generation,state,
       created_at,updated_at)
@@ -102,7 +103,8 @@ export function createIssueUpdates(
         if (input.workItemKey.startsWith('create:')) {
           const original = pending.get(requester.id, input.connectionId, input.workItemKey, input.fingerprint);
           if (original) {
-            alias.run(requester.id, input.requestId, original.id);
+            if (existing) redirect.run(original.id, requester.id, existing.id);
+            alias.run(requester.id, existing?.request_id ?? input.requestId, original.id);
             return result(original);
           }
         }
