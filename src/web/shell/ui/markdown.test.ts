@@ -112,6 +112,15 @@ it('preserves headings and splits tagged or untagged Mermaid fences from markdow
   expect(splitMarkdownSegments('   ')).toEqual([]);
 });
 
+it('opens the links of a diagram beside the portal, never in its place', () => {
+  const root = document.createElement('div');
+  root.innerHTML = sanitizeSvg('<svg xmlns:xlink="http://www.w3.org/1999/xlink"><a xlink:href="https://evil.example/" target="_top"><rect width="10" height="10"/></a><a href="https://evil.example/two">Two</a></svg>');
+  const links = [...root.querySelectorAll('a')];
+  expect(links).toHaveLength(2);
+  for (const link of links) expect([link.getAttribute('target'), link.getAttribute('rel')]).toEqual(['_blank', 'noopener noreferrer']);
+  expect(links[0]!.getAttribute('xlink:href')).toBe('https://evil.example/');
+});
+
 it('strips unsafe scripts and foreignObject from SVG output', () => {
   const clean = sanitizeSvg('<svg><g onclick="evil()"><script>alert(1)</script><foreignObject><div>x</div></foreignObject><rect width="10" height="10"/></g></svg>');
   expect(clean).toContain('<rect');

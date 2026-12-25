@@ -147,11 +147,20 @@ function decorate(html: string) {
 
 /** Sanitizes rendered SVG markup, stripping scripts, embedded objects, `foreignObject`, and inline event handlers. */
 export function sanitizeSvg(svg: string): string {
-  return DOMPurify.sanitize(svg, {
+  const clean = DOMPurify.sanitize(svg, {
+    RETURN_DOM_FRAGMENT: true,
     USE_PROFILES: { svg: true, svgFilters: true },
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'foreignObject'],
     FORBID_ATTR: ['onload', 'onerror', 'onclick', 'onmouseover', 'onfocus'],
   });
+  const container = document.createElement('div');
+  if (clean) container.append(clean);
+  // Strangers draw diagrams too. Without a target, their link would open in place of the portal.
+  for (const link of container.querySelectorAll('a')) {
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener noreferrer');
+  }
+  return container.innerHTML;
 }
 
 /** Parses untrusted Markdown into sanitized HTML via {@link sanitizeHtml}. */
