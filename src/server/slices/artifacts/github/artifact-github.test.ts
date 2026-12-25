@@ -6165,6 +6165,7 @@ describe('artifact-github', () => {
       // Compare 404 fallback walks jobs/ at observedHeadSha
       diffFix.hooks.onCompare = () => Response.json({ message: 'Not Found' }, { status: 404 });
       const fallbackDiff = await diffFix.service.getDriftDiff(alice, 'conn-1');
+      expect(fallbackDiff).toMatchObject({ truncated: true, hasMore: false, omittedCount: 0 });
       expect(fallbackDiff.files).toHaveLength(1);
       expect(fallbackDiff.files[0]!.path).toBe('jobs/bin-job/job.yaml');
       diffFix.hooks.onCompare = undefined;
