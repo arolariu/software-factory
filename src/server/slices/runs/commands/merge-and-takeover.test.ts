@@ -110,6 +110,8 @@ function world(options: { port?: 'github' | 'local' | 'none'; identity?: boolean
     onCommit?: (input: CommitInput) => void;
     /** Makes the port wait for these before it answers. */
     held: { validate?: Promise<void>; commit?: Promise<void> };
+    /** What showing the run as it is now throws, if anything. */
+    hydrateError?: Error;
   } = {
     remote: { snapshot: snapshot('run-1'), blobSha: sha('b'), headSha: sha('d') },
     held: {},
@@ -129,7 +131,10 @@ function world(options: { port?: 'github' | 'local' | 'none'; identity?: boolean
       const connection = { connectionGeneration: 2 };
       return state.held.validate ? state.held.validate.then(() => connection) : connection;
     },
-    hydrateRemote() { calls.push('hydrate'); },
+    hydrateRemote() {
+      calls.push('hydrate');
+      if (state.hydrateError) throw state.hydrateError;
+    },
     recordCommitted() { calls.push('recorded'); },
   };
   const commands = createTakeoverCommands({
@@ -294,6 +299,18 @@ it('refuses a run that changed since the owner saw it, and logs what changed', a
     expect(store.run('run-1')).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 1 });
     vi.restoreAllMocks();
   }
+});
+
+it('logs why it refused a changed run even when it cannot show the run as it is now', async () => {
+  const { calls, commits, state, commands } = world({ port: 'local' });
+  const { remote, fields } = classicGit();
+  state.remote = { ...remote, blobSha: sha('f') };
+  state.hydrateError = new ApiFailure('LOCAL_GIT_DRIFT');
+  const log = vi.spyOn(logger, 'logEvent');
+  await expect(commands.takeover(alice, 'run-1', resume(fields))).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  expect(log.mock.calls).toEqual([['warn', 'RUN_TAKEOVER_REFUSED', { 'run.id': 'run-1', 'reason.code': 'SNAPSHOT_CHANGED' }]]);
+  expect(calls).toEqual(['validate', 'read', 'hydrate']);
+  expect(commits).toEqual([]);
 });
 
 it('marks each piece whose agent the transfer stopped as failed, and leaves the others', async () => {

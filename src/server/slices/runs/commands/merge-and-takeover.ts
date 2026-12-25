@@ -468,12 +468,12 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
     throw new ApiFailure('RUN_STATE_CHANGED');
   }
 
-  /** Refuses a run that is no longer what the owner saw: shows them the run as it is now, and logs what changed. */
+  /** Refuses a run that is no longer what the owner saw: logs what changed, and shows them the run as it is now. */
   function refuseIfChanged(attempt: TakeoverAttempt): void {
     const reason = changedReason(attempt);
     if (reason === null) return;
-    attempt.port.hydrateRemote(attempt.requester, attempt.run, attempt.remote);
     logEvent('warn', 'RUN_TAKEOVER_REFUSED', { 'run.id': attempt.run.id, 'reason.code': reason });
+    attempt.port.hydrateRemote(attempt.requester, attempt.run, attempt.remote);
     throw new ApiFailure('RUN_STATE_CHANGED');
   }
 
