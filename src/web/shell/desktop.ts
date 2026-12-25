@@ -151,14 +151,20 @@ function readSettingsReply(value: unknown): DesktopSettingsView {
   return { ...choices, version: appVersion, dataFolder };
 }
 
-/** Reads the app's own settings. This and the next two go through the server, because the page can't call the app. */
-export async function readDesktopSettings(signal: AbortSignal): Promise<DesktopSettingsView> {
-  return readSettingsReply(await readPortal<unknown>(settingsPath, signal));
+// One at a time, also after the tab was left. A slow change could end after a newer one otherwise.
+let lastRequest: Promise<unknown> = Promise.resolve();
+function inTurn(request: () => Promise<unknown>): Promise<DesktopSettingsView> {
+  const reply = lastRequest.then(request).then(readSettingsReply);
+  lastRequest = reply.catch(() => {});
+  return reply;
 }
 
-export async function saveDesktopSettings(change: Partial<DesktopSettings>, signal: AbortSignal): Promise<DesktopSettingsView> {
-  return readSettingsReply(await sendStore<unknown>(settingsPath, 'PUT', change, signal));
-}
+/** Reads the app's own settings. This and the next two go through the server, because the page can't call the app. */
+export const readDesktopSettings = (signal: AbortSignal): Promise<DesktopSettingsView> =>
+  inTurn(() => readPortal<unknown>(settingsPath, signal));
+
+export const saveDesktopSettings = (change: Partial<DesktopSettings>, signal: AbortSignal): Promise<DesktopSettingsView> =>
+  inTurn(() => sendStore<unknown>(settingsPath, 'PUT', change, signal));
 
 /** Shows a folder or a saved file in the system's file manager. */
 export async function revealInFiles(target: DesktopRevealRequest, signal: AbortSignal): Promise<void> {

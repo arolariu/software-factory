@@ -139,6 +139,22 @@ it('takes one change at a time, and keeps the focus', async () => {
   expect(sent).toHaveLength(2);
 });
 
+it('shows a change that was on its way when the tab was left', async () => {
+  fakeDesktop('windows');
+  show();
+  const slow = Promise.withResolvers<Response>();
+  answer = () => slow.promise;
+  await choice(finished).click();
+  await expect.poll(() => sent.length).toBe(1);
+  await tab('Connections').click();
+  await tab('Desktop').click();
+  // The app would still say what it was before.
+  await expect.element(page.getByText('Reading the app\'s settings…')).toBeVisible();
+  saved = { ...saved, notifyFinished: true };
+  slow.resolve(settings());
+  await expect.element(choice(finished)).toBeChecked();
+});
+
 it('offers to try again when the settings cannot be read', async () => {
   fakeDesktop('linux');
   const read = vi.mocked(fetch).getMockImplementation()!;
