@@ -25,6 +25,8 @@ flowchart TB
   App -->|Sanitized operational records| Sink["Telemetry outputs"]
   App -->|Titles of waiting work, only while signed in| Native["Desktop app"]
   HTTP -->|Approved actions: settings and folders| Native
+  Owner -->|In the app: zoom, quitting, saved view state| Native
+  Native -->|In the app: events, such as a page to open| Owner
 ```
 
 The [Classic Git connector](../../adr/0034-classic-git-local-repositories.md)
@@ -47,9 +49,11 @@ GitHub or Classic Git, not a discussion checkpoint.
 The desktop app starts the server and reads its output pipe. On it the server says
 [what's waiting for the owner](../README.md#desktop-messages), with titles that strangers may
 have written. It cleans and shortens them first, and never logs them
-([B1.14](../threat-model.md#threats-per-boundary)). The page can't call the app. It asks the
-server, which approves each action first, and the app gives the page only the result
-([B1.15](../threat-model.md#threats-per-boundary)).
+([B12.3](../threat-model.md#threats-per-boundary)). The page has no native commands. It asks
+the server, which approves each action first, and the app gives the page only the result
+([B12.4](../threat-model.md#threats-per-boundary)). Three things go straight to the app,
+because they have to work without a server: the size of the page, quitting, and a copy of the
+view state that the portal saves.
 
 This shows current paths, not every proposed boundary in the [threat model](../threat-model.md).
 See [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)

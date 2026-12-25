@@ -5,7 +5,7 @@ Which pages appear in the rail and which keep the selected repository scope?
 ```mermaid
 flowchart LR
   Router["SvelteKit · browser routes"] --> Shell["Root layout · persistent shell"]
-  Shell --> Work["Work · optional ?repo="]
+  Shell --> Work["Work · optional ?repo= · ?repo=* for all repositories"]
   Work --> O["Overview · /overview"]
   Work --> R["Runs · /runs"]
   Work --> I["Issues · /issues"]
@@ -46,7 +46,7 @@ flowchart LR
   Build -->|No unsaved work| Reload
   Shell --> Factory["Factory · unscoped"]
   Factory --> Info["Information · /information · optional record and short"]
-  Factory --> Jobs["Jobs · /jobs"]
+  Factory --> Jobs["Jobs · /jobs · optional ?job="]
   Jobs --> JobCompare["Compare a pinned execution with the latest"]
   Factory --> Agents["Agents · /settings/agents"]
   Factory --> Plugins["Plugins · /plugins"]

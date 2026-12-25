@@ -2,7 +2,9 @@
 
 **Status:** Approved by the owner, 2026-12-23, and built. The owner asked for one
 addition, the [message contract](#the-message-contract). Planning then added two
-messages to it, `command` and `drafts`, and building it added the folder to `saved`.
+messages to it, `command` and `drafts`, and building it added the folder to `saved`. The
+[finished plan](https://github.com/arolariu/software-factory/blob/4f70d07098bade1a1ca8c89773c8f3453885771c/docs/superpowers/plans/2026-12-23-desktop-app.md)
+is in the history.
 
 Someone installs Software Factory and never opens a browser. The app supplies
 what the browser used to, plus what only a desktop app can: notifications, a
@@ -156,8 +158,9 @@ the portal shows its existing "restarting or unavailable" notice until the serve
 is back. After three failures within five minutes the app stops trying and shows a
 dialog over the page with **Try again**, **Show logs** and **Quit**. The page
 stays put, so unsaved text isn't lost. If you reload in the meantime, a small page says
-the app is starting again and brings the portal back by itself. If the window is hidden, a notification
-says the app has stopped working.
+the app is starting again and brings the portal back by itself. If the owner isn't looking at the
+window, a notification says the app has stopped working, and the question comes once they are. If the
+process that shows the page ends, the window loads the page again.
 
 ### The window
 
@@ -170,7 +173,9 @@ says the app has stopped working.
   WebKitGTK gives pages no dropped files ([WebKit bug 323277](https://bugs.webkit.org/show_bug.cgi?id=323277)).
   Choosing the file with the button works there.
 - On macOS the menu bar has the app, Edit, View, Go, Window and Help menus. On
-  Windows and Linux the same commands are in the command palette.
+  Windows and Linux the command palette has their pages and the commands below. Two
+  are only on macOS: full screen, and the link to GitHub. On Windows, find has only its
+  key, because nothing else opens WebView2's find box.
 
 | Action | Windows and Linux | macOS |
 |---|---|---|
