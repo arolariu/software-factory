@@ -1004,7 +1004,9 @@ describe('artifact-github', () => {
     f.setEtag('W/"etag-after-ext"');
     expect((await f.service.inspectBranch(alice, 'conn-1')).reasonCode).toBe('EXTERNAL_COMMITS_DETECTED');
 
-    const acked = await f.service.acknowledgeDrift(alice, 'conn-1');
+    await expect(f.service.acknowledgeDrift(alice, 'conn-1', uploaded.effect.commitSha!))
+      .rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+    const acked = await f.service.acknowledgeDrift(alice, 'conn-1', extHead);
     expect(acked).toMatchObject({
       state: 'ready',
       reasonCode: null,

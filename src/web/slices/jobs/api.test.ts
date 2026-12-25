@@ -222,7 +222,7 @@ describe('jobs-client', () => {
     await discardJobDraft('conn-1', 'ci-triage', sampleExecution.runKey, 'draft-1');
     await initializeBranch('conn-1');
     await recheckBranch('conn-1');
-    await acknowledgeBranchDrift('conn-1');
+    await acknowledgeBranchDrift('conn-1', 'd'.repeat(40));
 
     expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
       'POST /api/jobs/sync',

@@ -1894,9 +1894,15 @@ it('loads drift diffs on Review drift and enables Acknowledge drift only when va
 
   // Switch to valid drift -> Acknowledge drift is enabled and calls POST .../acknowledge-drift
   state.driftByConn!['conn-drift'] = validDrift;
+  state.nextError = { pathMatch: '/acknowledge-drift', method: 'POST', status: 409, code: 'ARTIFACT_BRANCH_DRIFTED', title: 'Head changed' };
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await page.getByRole('button', { name: 'Acknowledge drift' }).click();
+  await expect.element(page.getByRole('dialog', { name: /Drift review/ })).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Review drift' }).click();
   await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeEnabled();
   await page.getByRole('button', { name: 'Acknowledge drift' }).click();
+  const request = vi.mocked(fetch).mock.calls.find(([url]) => String(url).endsWith('/acknowledge-drift'));
+  expect(new Headers(request?.[1]?.headers).get('If-Match')).toBe(`"${validDrift.headSha}"`);
   expect(calls.some((c) => c.method === 'POST' && c.url === '/api/connections/conn-drift/artifacts/branch/acknowledge-drift')).toBe(true);
 
   // Recheck on needs_recovery repo

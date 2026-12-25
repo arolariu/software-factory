@@ -62,6 +62,7 @@ interface ArtifactDriftInspector {
   acknowledgeDrift(
     requester: Requester,
     connectionId: string,
+    reviewedHead?: string,
   ): Promise<ArtifactBranchStatus>;
 }
 
@@ -283,12 +284,16 @@ export function createArtifactDriftInspector(deps: {
   async function acknowledgeDrift(
     requester: Requester,
     connectionId: string,
+    reviewedHead?: string,
   ): Promise<ArtifactBranchStatus> {
     return access.withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
       await reconciler.reconcilePriorUnsettled(requester, connection, token, undefined, 'attachments');
       const record = branches.getForUser(connectionId, requester.id);
       if (!record || record.ownerAlias === null || record.branchName === null) {
         throw new ApiFailure('NOT_FOUND');
+      }
+      if (reviewedHead !== undefined && reviewedHead !== record.observedHeadSha) {
+        throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
       }
       if (record.state === 'ready') return toBranchStatus(record);
       if (record.state === 'unavailable') throw new ApiFailure('CAPABILITY_UNAVAILABLE');

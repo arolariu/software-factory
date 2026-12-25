@@ -343,6 +343,7 @@ export function recheckBranch(
 /** Acknowledges validated external commits on the artifact branch (`POST .../artifacts/branch/acknowledge-drift`). */
 export function acknowledgeBranchDrift(
   connectionId: string,
+  reviewedHead: string,
   signal?: AbortSignal,
   traceContext?: Context,
 ): Promise<ArtifactBranchStatus> {
@@ -352,6 +353,8 @@ export function acknowledgeBranchDrift(
     undefined,
     signal,
     traceContext,
+    undefined,
+    reviewedHead,
   );
 }
 
@@ -526,12 +529,12 @@ export async function loadDriftPages(connectionId: string, first: ArtifactBranch
 }
 
 /** Runs `ui.action.artifact_branch.acknowledge_drift` and syncs jobs under the same span. */
-export function runAcknowledgeDriftAction(connectionId: string): Promise<JobsSyncResponse> {
+export function runAcknowledgeDriftAction(connectionId: string, reviewedHead: string): Promise<JobsSyncResponse> {
   return trackAction(
     'ui.action.artifact_branch.acknowledge_drift',
     { 'ui.component': 'JobsPage', 'connection.id': connectionId },
     async (ctx) => {
-      await acknowledgeBranchDrift(connectionId, undefined, ctx);
+      await acknowledgeBranchDrift(connectionId, reviewedHead, undefined, ctx);
       return syncJobs(connectionId, undefined, ctx);
     },
   );
