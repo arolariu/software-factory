@@ -267,6 +267,7 @@ export function createArtifactDriftInspector(deps: {
           headSha,
           // Compare the reviewed commits directly, not a moving branch or its merge base.
           reviewUrl: baseSha ? `${repo}/compare/${baseSha}..${headSha}` : `${repo}/tree/${headSha}/jobs`,
+          ...(compareTruncated ? { headOnly: true as const } : {}),
           files: diffFiles,
           valid: overallValid,
           totalFiles,

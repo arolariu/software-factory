@@ -144,11 +144,13 @@
         </div>
       {/if}
       {#if driftReview.drift.files.length === 0 && !driftReview.drift.hasMore}
-        <p class="muted">No changed job files found between base and head commits.</p>
+        <p class="muted">{driftReview.drift.headOnly
+          ? 'No job files remain at the head commit. Review deletions on GitHub.'
+          : 'No changed job files found between base and head commits.'}</p>
       {:else}
         <div class="drift-pagination">
           <span class="muted" data-numeric>
-            {`Showing ${driftReview.drift.files.length} of ${driftReview.drift.totalFiles} changed files`}
+            {`Showing ${driftReview.drift.files.length} of ${driftReview.drift.totalFiles} ${driftReview.drift.headOnly ? 'files at head' : 'changed files'}`}
           </span>
           {#if driftReview.drift.hasMore}
             <button type="button" disabled={busy} onclick={() => onLoadMoreDrift(driftReview)}>
@@ -172,7 +174,7 @@
               <div class="drift-file-head">
                 <span class="mono"><strong>{file.path}</strong></span>
                 <div class="foot-actions">
-                  <span class="chip mono">{file.status}</span>
+                  <span class="chip mono">{driftReview.drift.headOnly ? 'at head' : file.status}</span>
                   <StatusChip
                     status={{
                       family: file.valid ? 'ready' : 'failed',

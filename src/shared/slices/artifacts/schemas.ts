@@ -69,6 +69,8 @@ export const ArtifactBranchDriftResponse = strictObject({
   baseSha: nullable(gitSha),
   headSha: nullable(gitSha),
   reviewUrl: Type.Optional(urlSchema),
+  /** A provider fallback, distinct from normal pagination of a complete comparison. */
+  headOnly: Type.Optional(Type.Literal(true)),
   files: Type.Array(ArtifactBranchDriftFileDto, { maxItems: MAX_DRIFT_DIFF_FILES }),
   valid: Type.Boolean(),
   totalFiles: count,

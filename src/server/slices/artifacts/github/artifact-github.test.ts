@@ -7120,7 +7120,10 @@ describe('artifact-github', () => {
           status: 'added',
         })),
       });
+      const truncPage1 = await f.service.getDriftDiff(alice, 'conn-1', { offset: 0, limit: 50 });
+      expect(truncPage1).toMatchObject({ hasMore: true, headOnly: true });
       const truncPage2 = await f.service.getDriftDiff(alice, 'conn-1', { offset: 50, limit: 50 });
+      expect(truncPage2.headOnly).toBe(true);
       expect(Value.Check(ArtifactBranchDriftResponse, truncPage2)).toBe(true);
       expect(truncPage2.files).toHaveLength(4);
       expect(truncPage2.totalFiles).toBe(54);
