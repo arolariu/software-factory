@@ -7226,11 +7226,8 @@ describe('artifact-github', () => {
       expect(repoGetCount() - r1).toBe(0);
       expect(refGetCount() - ref1).toBe(1);
 
-      // A successful conditional check renews verification, but only until the next deadline.
+      // An unchanged ref does not verify repository metadata or move its deadline.
       f.clock.now += 1;
-      await f.service.inspectBranch(alice, 'conn-1');
-      expect(repoGetCount()).toBe(r1);
-      f.clock.now += 15 * 60_000;
       const r2 = repoGetCount();
       expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
       expect(repoGetCount() - r2).toBe(1);
