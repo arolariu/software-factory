@@ -219,7 +219,8 @@ Quit
   Windows and Linux, and beside it on macOS.
 - On Windows the app draws the badge: amber when a decision is waiting and neutral
   when only actions are, as in the [product rules](../../../PRODUCT.md), with digits
-  at 4.5:1 contrast. macOS and Linux choose the badge color themselves.
+  at 4.5:1 contrast. macOS chooses the badge color itself. On Linux a badge takes an entry
+  in the list of apps, and an AppImage has none, so the title and the tray have to do.
 - Signed out, the tray says "Sign in to see what's waiting". While the server
   restarts, it says "Restarting".
 

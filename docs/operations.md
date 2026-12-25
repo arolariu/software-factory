@@ -106,14 +106,16 @@ for example because the keychain is locked, the window says why. Fix that and ch
 
 The tray icon lists what needs you. Choose an item to open it. On Windows and Linux a dot
 on the icon means that something waits, amber for a decision and gray for anything else, and
-the number of items is in its tooltip. On macOS the number is beside the icon. The taskbar
-or Dock icon and the window's title show the same number. GNOME shows tray icons only with its
+the number of items is in its tooltip. On macOS the number is beside the icon. The window's
+title shows the same number, and so does the app's icon in the Dock or in the taskbar of
+Windows. GNOME shows tray icons only with its
 [AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
 The app works without one too.
 
 A notification tells you when something new needs you, or when a run or job fails. A click
 on it opens the item. Nothing comes while you're looking at the app's window. If several
-things need you at once, you get one notification.
+things need you at once, you get one notification. The first time, macOS only asks whether you
+allow them. It shows the ones after that.
 
 **Settings** has a **Desktop** tab in the app. There you choose which notifications come. The
 one for a run or job that finishes is off at first. You can also let the app start when you
