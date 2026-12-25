@@ -2714,6 +2714,21 @@ it.each(['linux', 'macos'] as const)('finds text on the page on %s', async (plat
   await expect.element(field).not.toBeInTheDocument();
 });
 
+it('finds nothing while a dialog is open, and starts from the palette', async () => {
+  const desktop = fakeDesktop('linux');
+  show('/settings');
+  await expect.element(rail()).toBeVisible();
+  const field = page.getByRole('searchbox', { name: 'Find on this page' });
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(page.getByRole('combobox')).toHaveFocus();
+  desktop.receive({ v: 1, type: 'command', data: { name: 'find' } });
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(document.querySelector('.find')).toBeNull();
+  await page.getByRole('combobox').fill('find on this page');
+  await userEvent.keyboard('{Enter}');
+  await expect.element(field).toHaveFocus();
+});
+
 it('says where a file went, and shows it there', async () => {
   const desktop = fakeDesktop('windows');
   const sent: unknown[] = [];

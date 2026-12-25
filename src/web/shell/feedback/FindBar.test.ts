@@ -77,6 +77,20 @@ it('follows the page as it changes', async () => {
   await expect.element(page.getByText('2 of 3')).toBeVisible();
 });
 
+it('follows what the page hides and shows', async () => {
+  const panel = document.createElement('section');
+  panel.innerHTML = '<p>login four</p><details><summary>More</summary><p>login five</p></details>';
+  panel.hidden = true;
+  root.append(panel);
+  show();
+  await field.fill('login');
+  await expect.element(page.getByText('1 of 3')).toBeVisible();
+  panel.hidden = false;
+  await expect.element(page.getByText('1 of 4')).toBeVisible();
+  panel.querySelector('details')!.open = true;
+  await expect.element(page.getByText('1 of 5')).toBeVisible();
+});
+
 it.each(['Escape', 'button'])('closes with %s, clears the marks and gives the focus back', async (how) => {
   show();
   await field.fill('login');

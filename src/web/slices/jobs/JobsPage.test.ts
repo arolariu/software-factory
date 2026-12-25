@@ -1,4 +1,5 @@
 import { mount, unmount } from 'svelte';
+import { SvelteURL } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
@@ -616,6 +617,18 @@ it('opens on the job in the address, and forgets the address once another job is
   } finally {
     history.replaceState(null, '', '/');
   }
+});
+
+it('follows Back and Forward to another job in the address', async () => {
+  installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
+  const url = new SvelteURL('/jobs?job=conn-1%3Apr-digest', location.origin);
+  app = mount(JobsPage, { target, props, context: shellContext({ url }) });
+  await expect.element(page.getByRole('heading', { name: 'pr-digest' })).toBeVisible();
+  url.searchParams.set('job', 'conn-1:ci-triage');
+  await expect.element(page.getByRole('heading', { name: 'ci-triage' })).toBeVisible();
+  // Without a job in it, the address asks for nothing.
+  url.search = '';
+  await expect.element(page.getByRole('heading', { name: 'ci-triage' })).toBeVisible();
 });
 
 it('filters the run ledger independently from the pinned output and keeps zero different from missing cost', async () => {

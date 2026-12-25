@@ -66,7 +66,7 @@
       clearTimeout(waiting);
       waiting = window.setTimeout(() => { if (query) search(current); }, 200);
     });
-    watcher.observe(root(), { childList: true, characterData: true, subtree: true });
+    watcher.observe(root(), { childList: true, characterData: true, subtree: true, attributeFilter: ['hidden', 'open'] });
     return () => {
       watcher.disconnect();
       clearTimeout(waiting);

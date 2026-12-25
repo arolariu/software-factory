@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { JobDto, JobExecutionDto, JobRepositoryStatusDto, JobsListResponse } from '../../../shared/slices/jobs/schemas.js';
   import type { JobContractDocument } from '../../../shared/slices/jobs/yaml-schema.js';
   import { useShell } from '../../shell/context.js';
@@ -141,7 +141,8 @@
     if (!selectedJob) { if (syncedJobKey !== '') syncDraftFromJob(null); return; }
     if (jobRevisionKey(selectedJob) !== syncedJobKey) syncDraftFromJob(selectedJob, syncedBaseKey === jobKey(selectedJob));
   });
-
+  // Back and Forward can ask for another job. They don't build the page again.
+  $effect(() => { selectedJobKey = shell.url.searchParams.get('job') ?? untrack(() => selectedJobKey); });
   const list = bindRouteRead('factory:jobs', () => read, (result) => {
     if (result.ok) return applySnapshot(result.value);
     selectionVersion++;
@@ -156,7 +157,6 @@
     } else listError = formatJobsError(error, 'Could not load scheduled jobs.');
   });
   const { signal } = list;
-
   $effect(() => {
     if (!anyRunning) return;
     const timer = setInterval(() => {

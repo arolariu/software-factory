@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack, type Snippet } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import type { BuildDto } from '../../shared/core/schemas.js';
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
   import type { ConnectionItemDto } from '../../shared/slices/repositories/schemas.js';
@@ -499,6 +499,9 @@
   }
 
   async function find() {
+    // The palette may still be closing. Nothing outside an open dialog can be used.
+    await tick();
+    if (document.querySelector('dialog:modal')) return;
     if (findBar) findBar.focus();
     else FindBar = (await import('./feedback/FindBar.svelte')).default;
   }
