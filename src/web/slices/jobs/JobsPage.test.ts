@@ -1,4 +1,4 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { SvelteURL } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -629,6 +629,31 @@ it('follows Back and Forward to another job in the address', async () => {
   // Without a job in it, the address asks for nothing.
   url.search = '';
   await expect.element(page.getByRole('heading', { name: 'ci-triage' })).toBeVisible();
+});
+
+it('shows the job that Back and Forward ask for in place of the templates or a new job', async () => {
+  installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
+  const url = new SvelteURL('/jobs?job=conn-1%3Apr-digest', location.origin);
+  app = mount(JobsPage, { target, props, context: shellContext({ url }) });
+  const heading = (name: string) => page.getByRole('heading', { name, exact: true });
+  const templates = page.getByRole('tab', { name: /Starter Templates/ });
+  await expect.element(heading('pr-digest')).toBeVisible();
+  await templates.click();
+  await expect.element(heading('pr-digest')).not.toBeInTheDocument();
+  // Another part of the address changes nothing.
+  url.searchParams.set('repo', 'r1');
+  await tick();
+  await expect.element(templates).toHaveAttribute('aria-selected', 'true');
+  url.searchParams.set('job', 'conn-1:ci-triage');
+  await expect.element(heading('ci-triage')).toBeVisible();
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await expect.element(heading('ci-triage')).not.toBeInTheDocument();
+  url.searchParams.set('job', 'conn-1:pr-digest');
+  await expect.element(heading('pr-digest')).toBeVisible();
+  // One that's gone by now asks for nothing.
+  url.searchParams.set('job', 'conn-1:gone');
+  await tick();
+  await expect.element(heading('pr-digest')).toBeVisible();
 });
 
 it('filters the run ledger independently from the pinned output and keeps zero different from missing cost', async () => {

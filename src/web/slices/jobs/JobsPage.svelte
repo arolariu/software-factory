@@ -37,7 +37,7 @@
   } from './model.js';
 
   const { read }: { read: Source<JobsListResponse> } = $props();
-  const uid = $props.id(), shell = useShell(), ownerDrafts = shell.drafts;
+  const uid = $props.id(), shell = useShell(), ownerDrafts = shell.drafts, askedJob = $derived(shell.url.searchParams.get('job'));
   let drafts = $state.raw<ReturnType<typeof ownerDrafts.forConnection>>();
   let width = $state(0), register = $state(DEFAULT_REGISTER_WIDTH);
   let contractWidth = $state(DEFAULT_CONTRACT_WIDTH), outputHeight = $state(DEFAULT_OUTPUT_HEIGHT);
@@ -141,8 +141,9 @@
     if (!selectedJob) { if (syncedJobKey !== '') syncDraftFromJob(null); return; }
     if (jobRevisionKey(selectedJob) !== syncedJobKey) syncDraftFromJob(selectedJob, syncedBaseKey === jobKey(selectedJob));
   });
-  // Back and Forward can ask for another job. They don't build the page again.
-  $effect(() => { selectedJobKey = shell.url.searchParams.get('job') ?? untrack(() => selectedJobKey); });
+  // Back and Forward can ask for another job without building the page again. One that's gone by now asks for nothing.
+  $effect(() => { if (askedJob) untrack(() => { if (!listed || jobs.some((job) => jobKey(job) === askedJob)) showJob(askedJob); }); });
+  function showJob(key: string) { railMode = 'jobs'; creating = false; selectedJobKey = key; studioTab = 'instructions'; }
   const list = bindRouteRead('factory:jobs', () => read, (result) => {
     if (result.ok) return applySnapshot(result.value);
     selectionVersion++;
@@ -199,9 +200,9 @@
   async function selectJob(key: string) {
     if (!await leaveNewJob()) return;
     pendingCreates.find(({ saved }) => saved && jobKey(saved) === key)?.resolve();
-    railMode = 'jobs'; selectedJobKey = key; studioTab = 'instructions'; statusNotice = ''; errorNotice = '';
-    if (shell.url.search) shell.replaceView('/jobs');
+    showJob(key); forgetAddress(); statusNotice = ''; errorNotice = '';
   }
+  const forgetAddress = () => { if (shell.url.search) shell.replaceView('/jobs'); };
 
   async function runAction(fallback: string, work: () => Promise<void>, mode: 'write' | 'guarded' = 'write') {
     if (mode === 'write') list.cancel();
@@ -317,7 +318,7 @@
       jobs = [created, ...jobs];
       statusNotice = template ? `Created ${created.name} from ${template.name} on ${created.targetRepo}.` : `Created scheduled job ${created.name} (v1).`;
       if (retry && creating && newJobEdited) return;
-      railMode = 'jobs'; creating = false; selectedJobKey = jobKey(created); studioTab = 'instructions';
+      showJob(jobKey(created)); forgetAddress();
     } catch (error) {
       if (!current()) return;
       if (retry) errorNotice = 'Could not send the retry. Sync to check the original request.';

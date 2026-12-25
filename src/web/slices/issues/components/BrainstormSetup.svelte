@@ -143,7 +143,9 @@
   }
 
   onMount(() => {
-    idea = seed.prompt ?? '';
+    // Without a draft, Start over begins with what the unconfirmed request has.
+    idea = seed.prompt || pending?.seed.prompt || '';
+    isSent = !!pending;
     if (!pending) void load();
     return () => { controller.abort(); };
   });

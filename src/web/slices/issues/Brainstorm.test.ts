@@ -314,10 +314,11 @@ it('asks before an unsent message to the agents is lost', async () => {
   await button('Keep editing').click();
   await expect.element(field).toHaveValue('Include every match');
   // The field would go, but not its text.
-  await expect.element(button('Archive')).toBeDisabled();
+  await expect.element(button('Archive')).toHaveAttribute('aria-disabled', 'true');
+  await expect.element(button('Archive')).toHaveAccessibleDescription('Post or clear your message first.');
   await button('Post message').click();
   await expect.element(field).toHaveValue('');
-  await expect.element(button('Archive')).toBeEnabled();
+  await expect.element(button('Archive')).not.toHaveAttribute('aria-disabled');
   expect(writes).toHaveLength(1);
   await backToIssues();
   await expect.element(button('Generate with AI')).toBeVisible();
@@ -912,6 +913,24 @@ it('keeps an ambiguous start across navigation and explains a definitive retry r
   await expect.element(button('Start brainstorming')).toBeEnabled();
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
+});
+
+it('starts over with the idea of an unconfirmed start after leaving the page', async () => {
+  const { control } = await open();
+  control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'
+    ? Promise.reject(new TypeError('Response lost')) : undefined;
+  await button('Brainstorm with AI').click();
+  await page.getByLabelText('What are you exploring?').fill('Export orders');
+  await button('Start brainstorming').click();
+  await expect.element(button('Retry start')).toBeEnabled();
+  await backToIssues();
+  await button('Brainstorm with AI').click();
+  await button('Start over').click();
+  await button('Abandon request').click();
+  await expect.element(page.getByLabelText('What are you exploring?')).toHaveValue('Export orders');
+  // Now it's only here.
+  await backToIssues();
+  await expect.element(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toBeVisible();
 });
 
 it('requires confirmation to abandon an uncertain start before using a newer composer draft', async () => {
