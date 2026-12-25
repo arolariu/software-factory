@@ -108,6 +108,9 @@
       onLocalChange(entry, updated, revision);
     } catch (error) {
       conflicted = problemCode(error) === 'ISSUE_CHANGED';
+      if (!local && ['RATE_LIMITED', 'ACCESS_DENIED', 'ACCESS_UNVERIFIED', 'INVALID_REQUEST'].includes(problemCode(error) ?? '')) {
+        pending = undefined;
+      }
       problem = conflicted
         ? 'The issue changed. Refresh the discussion before submitting again.'
         : local ? 'The update was not confirmed. Check the local tracker before retrying.'
