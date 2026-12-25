@@ -1,0 +1,236 @@
+import { execFileSync, spawnSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, dirname, join, resolve } from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { bash } from '../../core/bash.test-helper.js';
+
+const root = resolve(import.meta.dirname, '../../../..');
+const updateScript = join(root, 'scripts/update.sh');
+const finish = 'Start the server again. Your data upgrades by itself at the next start, after a backup.';
+
+let temp: string | undefined;
+afterEach(() => {
+  if (temp) rmSync(temp, { recursive: true, force: true });
+  temp = undefined;
+});
+
+const identity = {
+  GIT_AUTHOR_NAME: 'Fixture', GIT_AUTHOR_EMAIL: 'fixture@example.com',
+  GIT_COMMITTER_NAME: 'Fixture', GIT_COMMITTER_EMAIL: 'fixture@example.com',
+};
+const git = (cwd: string, ...args: string[]): string =>
+  execFileSync('git', ['-c', 'commit.gpgsign=false', '-c', 'tag.gpgsign=false', ...args], {
+    cwd, encoding: 'utf8', env: { ...process.env, ...identity }, stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+const gitOrNull = (cwd: string, ...args: string[]): string | null => {
+  try {
+    return git(cwd, ...args);
+  } catch {
+    return null;
+  }
+};
+
+/** A stand-in for npm that records where it ran and fails on request, and leaves what a real install and build leave. */
+const fakeNpm = `#!/usr/bin/env bash
+printf '%s | %s\\n' "$*" "$(basename "$PWD")" >> "$FAKE_NPM_LOG"
+case "$1" in
+  ci)
+    [[ \${FAKE_NPM_FAIL:-} != ci ]] || { echo 'npm ci failed' >&2; exit 1; }
+    mkdir -p node_modules
+    echo new > node_modules/marker
+    ;;
+  run)
+    mkdir -p dist
+    echo partial > dist/index.txt
+    [[ \${FAKE_NPM_FAIL:-} != build ]] || { echo 'npm run build failed' >&2; exit 1; }
+    echo new > dist/index.txt
+    ;;
+esac
+`;
+
+interface Fixture {
+  base: string;
+  origin: string;
+  seed: string;
+  clone: string;
+  /** The commits that are v0.3.0 and v0.4.0. The clone starts on the first. */
+  old: string;
+  next: string;
+  npmLog: string;
+}
+
+function commit(seed: string, version: string, text: string): string {
+  mkdirSync(join(seed, 'scripts'), { recursive: true });
+  writeFileSync(join(seed, 'package.json'), `${JSON.stringify({ name: 'fixture', version })}\n`);
+  writeFileSync(join(seed, 'app.txt'), `${text}\n`);
+  writeFileSync(join(seed, '.gitignore'), 'node_modules/\ndist/\ndata/\n');
+  // Each release has its own copy of the script, as in life: Git replaces the file while Bash is still running it.
+  const script = readFileSync(updateScript, 'utf8');
+  writeFileSync(join(seed, 'scripts/update.sh'), script.replace('\n', `\n# ${version} ${'x'.repeat(version.length * 31)}\n`));
+  git(seed, 'add', '-A');
+  git(seed, 'commit', '-q', '-m', `Release ${version}`);
+  return git(seed, 'rev-parse', 'HEAD');
+}
+
+function makeFixture(): Fixture {
+  temp = mkdtempSync(join(tmpdir(), 'factory-update-'));
+  const origin = join(temp, 'origin.git');
+  const seed = join(temp, 'seed');
+  const clone = join(temp, 'clone');
+  git(temp, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(temp, 'init', '-q', '-b', 'main', seed);
+  git(seed, 'remote', 'add', 'origin', origin);
+  const old = commit(seed, '0.3.0', 'one');
+  git(seed, 'tag', 'v0.3.0');
+  git(seed, 'push', '-q', 'origin', 'main', '--tags');
+  git(temp, 'clone', '-q', origin, clone);
+  const next = commit(seed, '0.4.0', 'two');
+  git(seed, 'tag', 'v0.4.0');
+  git(seed, 'push', '-q', 'origin', 'main', '--tags');
+
+  for (const [file, text] of [['node_modules/marker', 'old'], ['dist/index.txt', 'old'], ['data/db.txt', 'data']] as const) {
+    mkdirSync(dirname(join(clone, file)), { recursive: true });
+    writeFileSync(join(clone, file), text);
+  }
+  const bin = join(temp, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'npm'), fakeNpm);
+  chmodSync(join(bin, 'npm'), 0o755);
+  return { base: temp, origin, seed, clone, old, next, npmLog: join(temp, 'npm.log') };
+}
+
+function update(fx: Fixture, tag: string, extra: Record<string, string> = {}) {
+  const env: NodeJS.ProcessEnv = { ...process.env, ...identity, FAKE_NPM_LOG: fx.npmLog, ...extra };
+  const key = Object.keys(env).find((name) => name.toLowerCase() === 'path') ?? 'PATH';
+  env[key] = `${join(fx.base, 'bin')}${delimiter}${env[key] ?? ''}`;
+  return spawnSync(bash, [join(fx.clone, 'scripts/update.sh'), tag], { cwd: fx.clone, encoding: 'utf8', env });
+}
+
+const read = (fx: Fixture, file: string): string | null =>
+  existsSync(join(fx.clone, file)) ? readFileSync(join(fx.clone, file), 'utf8').trim() : null;
+const npmCalls = (fx: Fixture): string[] =>
+  existsSync(fx.npmLog) ? readFileSync(fx.npmLog, 'utf8').trim().split('\n') : [];
+
+/** Everything the update may change, and `data/`, which it must not. */
+function snapshot(fx: Fixture) {
+  return {
+    head: git(fx.clone, 'rev-parse', 'HEAD'),
+    branch: gitOrNull(fx.clone, 'symbolic-ref', '--short', 'HEAD'),
+    status: git(fx.clone, 'status', '--porcelain'),
+    modules: read(fx, 'node_modules/marker'),
+    dist: read(fx, 'dist/index.txt'),
+    data: read(fx, 'data/db.txt'),
+  };
+}
+
+/** The staging folder and its worktree are gone, so the checkout is the only thing left. */
+function expectNoLeftovers(fx: Fixture) {
+  expect(readdirSync(fx.base).filter((name) => name.startsWith('clone.update-'))).toEqual([]);
+  expect(git(fx.clone, 'worktree', 'list').split('\n')).toHaveLength(1);
+}
+
+describe('scripts/update.sh', () => {
+  it('fast-forwards a clean branch to the release, so a later pull still works', () => {
+    const fx = makeFixture();
+    const done = update(fx, 'v0.4.0');
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.stdout.trimEnd().split('\n').at(-1)).toBe(finish);
+
+    expect(snapshot(fx)).toEqual({ head: fx.next, branch: 'main', status: '', modules: 'new', dist: 'new', data: 'data' });
+    // Installed and built away from the checkout, with the lock file and without scripts.
+    expect(npmCalls(fx)).toEqual(['ci --ignore-scripts --strict-peer-deps | new', 'run build | new']);
+    expectNoLeftovers(fx);
+
+    const later = commit(fx.seed, '0.4.1', 'three');
+    git(fx.seed, 'push', '-q', 'origin', 'main');
+    git(fx.clone, 'pull', '-q', '--ff-only');
+    expect(git(fx.clone, 'rev-parse', 'HEAD')).toBe(later);
+  });
+
+  it('detaches at the release when the checkout is detached', () => {
+    const fx = makeFixture();
+    git(fx.clone, 'checkout', '-q', '--detach', 'v0.3.0');
+    const done = update(fx, 'v0.4.0');
+    expect(done.status, done.stderr).toBe(0);
+    expect(snapshot(fx)).toEqual({ head: fx.next, branch: null, status: '', modules: 'new', dist: 'new', data: 'data' });
+    expectNoLeftovers(fx);
+  });
+
+  it('does nothing when the checkout is already on the release', () => {
+    const fx = makeFixture();
+    git(fx.clone, 'pull', '-q', '--ff-only');
+    const before = snapshot(fx);
+    const done = update(fx, 'v0.4.0');
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.stdout).toContain('Already on v0.4.0');
+    expect(snapshot(fx)).toEqual(before);
+    expect(npmCalls(fx)).toEqual([]);
+  });
+
+  describe('refuses, with the checkout as it was and no install or build', () => {
+    const cases: Array<{ name: string; tag: string; reason: RegExp; prepare?: (fx: Fixture) => void }> = [
+      { name: 'local changes to a file', tag: 'v0.4.0', reason: /local changes/i, prepare: (fx) => writeFileSync(join(fx.clone, 'app.txt'), 'mine\n') },
+      { name: 'a new file that is not ignored', tag: 'v0.4.0', reason: /local changes/i, prepare: (fx) => writeFileSync(join(fx.clone, 'notes.txt'), 'mine\n') },
+      { name: 'a tag that is not on origin', tag: 'v9.9.9', reason: /v9\.9\.9.*origin/i },
+      {
+        name: 'a tag that only this checkout has',
+        tag: 'v0.5.0',
+        reason: /v0\.5\.0.*origin/i,
+        prepare: (fx) => git(fx.clone, 'tag', 'v0.5.0'),
+      },
+      {
+        name: 'a branch with commits that the tag lacks',
+        tag: 'v0.4.0',
+        reason: /commits/i,
+        prepare: (fx) => git(fx.clone, 'commit', '-q', '--allow-empty', '-m', 'Mine'),
+      },
+      {
+        name: 'a tag that is not newer than the checkout',
+        tag: 'v0.3.0',
+        reason: /not newer/i,
+        prepare: (fx) => git(fx.clone, 'pull', '-q', '--ff-only'),
+      },
+      { name: 'a version without the v', tag: '0.4.0', reason: /v0\.4\.0/ },
+      { name: 'a version that is not three numbers', tag: 'v0.4', reason: /v0\.4\.0/ },
+    ];
+
+    it.each(cases)('$name', ({ tag, reason, prepare }) => {
+      const fx = makeFixture();
+      prepare?.(fx);
+      const before = snapshot(fx);
+      const refused = update(fx, tag);
+      expect(refused.status).toBe(1);
+      expect(refused.stderr).toMatch(reason);
+      expect(refused.stderr.trim().split('\n')).toHaveLength(1);
+      expect(snapshot(fx)).toEqual(before);
+      expect(npmCalls(fx)).toEqual([]);
+      expectNoLeftovers(fx);
+    });
+  });
+
+  it.each(['ci', 'build'])('leaves the checkout whole when npm %s fails', (step) => {
+    const fx = makeFixture();
+    const before = snapshot(fx);
+    const failed = update(fx, 'v0.4.0', { FAKE_NPM_FAIL: step });
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toMatch(/nothing was changed/i);
+    expect(snapshot(fx)).toEqual(before);
+    expect(before).toMatchObject({ head: fx.old, modules: 'old', dist: 'old', data: 'data' });
+    expectNoLeftovers(fx);
+  });
+
+  it('puts the old install and build back when the checkout cannot move', () => {
+    const fx = makeFixture();
+    const before = snapshot(fx);
+    // A held index lock stops the fast-forward, after the new install and build are already in place.
+    const lock = join(fx.clone, '.git/index.lock');
+    writeFileSync(lock, '');
+    const failed = update(fx, 'v0.4.0');
+    rmSync(lock);
+    expect(failed.status).toBe(1);
+    expect(failed.stderr).toMatch(/could not move/i);
+    expect(snapshot(fx)).toEqual(before);
+    expectNoLeftovers(fx);
+  });
+});
