@@ -4,8 +4,10 @@ export const MINUTE_MS = 60_000;
 /** Maximum cron schedule lookahead window in minutes (`366` days). */
 export const MAX_LOOKAHEAD_MINUTES = 60 * 24 * 366;
 
-/** Minute offsets inspected backwards to deduplicate DST fall-back repeated wall-clock times. */
-export const FALLBACK_LOOKBACK_MINUTES = [30, 60, 90, 120] as const;
+export const MAX_CRON_LENGTH = 128;
+
+/** Bounds of the original numeric fields, before support for Croner's Sunday alias (7). */
+export const LEGACY_CRON_BOUNDS = [[0, 59], [0, 23], [1, 31], [1, 12], [0, 6]] as const;
 
 /** Maximum cached `Intl.DateTimeFormat` instances retained for IANA timezone formatting. */
 export const MAX_CRON_FORMATTER_CACHE_SIZE = 64;
@@ -18,9 +20,6 @@ export const DIGITS_PATTERN = /^\d+$/;
 
 /** Abbreviated English weekday names (`Sun`..`Sat`) indexed `0..6`. */
 export const CRON_DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-
-/** Abbreviated English month names (`Jan`..`Dec`) indexed `0..11`. */
-export const CRON_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 
 /** Maximum UTF-8 byte length (`64 KiB`) for `job.yaml` and `versions/vN.yaml` documents. */
 export const JOB_YAML_MAX_BYTES = 65_536;

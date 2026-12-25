@@ -138,6 +138,13 @@ describe('jobs slice YAML schemas and integrity validators', () => {
     expect(new RegExp(runKeyPattern).test('sched-20261210T0730Z')).toBe(true);
   });
 
+  it.each(['15/20 7 * * *', '*/90 9 * * *', '0 9 1 * +MON'])('preserves the original schedule %s in immutable versions', (cron) => {
+    const contract = { ...makeJobDoc().contract, cron };
+    expect(parseJobYaml(serializeJobYaml(makeJobDoc({ contract }))).contract.cron).toBe(cron);
+    const version = makeVersionDoc({ contractSnapshot: contract });
+    expect(parseJobVersionYaml(serializeJobVersionYaml(version)).contractSnapshot.cron).toBe(cron);
+  });
+
   it('round-trips job.yaml, versions/v1.yaml, and runs/<run-key>.yaml cleanly', () => {
     const job = makeJobDoc();
     const jobBytes = serializeJobYaml(job);

@@ -54,6 +54,7 @@ sequenceDiagram
       end
     end
   end
+  Note over A,B: Both use the same Croner calendar and select the latest due UTC minute
   par Same scheduled slot
     A->>Branch: Claim run key at expected head
   and

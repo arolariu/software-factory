@@ -270,7 +270,6 @@
   "src/shared/slices/artifacts/branch-metadata.ts#assertSupportedJsonSchema",
   "src/shared/slices/artifacts/manifest.ts#assertArtifactPath",
   "src/shared/slices/issues/draft.ts#classifyDraftFailure",
-  "src/shared/slices/jobs/cron.ts#parseField",
   "src/shared/slices/jobs/yaml-schema.ts#assertValidJobRunDoc",
   "src/shared/slices/jobs/yaml-schema.ts#classifyJobPath",
   "src/shared/slices/jobs/yaml-schema.ts#validateJobTreeIntegrity",
