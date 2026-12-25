@@ -116,7 +116,9 @@ For [standalone pull requests](../operations.md#standalone-pull-requests), the
 [Pull Requests slice](../../src/server/slices/pull-requests/module.ts) reads live details
 on demand. GitHub.com owns hosted records. The [Classic Git adapter](../../src/server/slices/repo-connectors/local-git/standalone.ts)
 uses version 2 tracker records, not version 1 run checkpoints. Review reads committed
-objects, never the checkout. The queue still uses snapshots.
+objects, never the checkout. The queue still uses snapshots. The tab keeps
+opaque outstanding request IDs keyed by command digest in `sessionStorage`,
+not descriptions or diffs.
 
 Disconnecting asks for confirmation and rechecks the owner and connection first. The API takes a
 connection ID, not a generation, so it cannot detect a reconnect that the portal has not seen yet.

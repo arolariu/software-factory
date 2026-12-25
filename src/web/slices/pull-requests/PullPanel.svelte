@@ -5,9 +5,10 @@
   import { problemCode } from '../../shell/http/client.js';
   import { pullClient } from './api.js';
 
-  let { connections, pullKey, changed, cancel }: {
+  let { connections, pullKey, changed, cancel, linked = false }: {
     connections: ConnectionItemDto[];
     pullKey?: string;
+    linked?: boolean;
     changed: (id: string, message: string) => Promise<void>;
     cancel?: () => void;
   } = $props();
@@ -30,12 +31,14 @@
   onDestroy(() => lifetime.abort());
   onMount(() => {
     id = connections[0]!.id;
-    if (!pullKey) void load();
+    if (!pullKey || linked) void load();
   });
 
   function failure(reason: unknown) {
     switch (problemCode(reason)) {
       case 'LOCAL_GIT_CHECKED_OUT': return 'Switch every checkout off the target branch, then try again.';
+      case 'PULL_SOURCE_RETENTION_REQUIRED': return 'Check that automatic source branch deletion is disabled in GitHub repository settings.';
+      case 'INVALID_REQUEST': return 'GitHub refused this change. Check branch rules, permissions and required checks before retrying.';
       case 'PULL_HEAD_CHANGED': case 'LOCAL_GIT_CHANGED': return 'The pull request or a branch changed. Refresh and review both commits again.';
       case 'ACTION_UNAVAILABLE': return 'Check for conflicts, an existing pull request or a run that controls this branch.';
       case 'PULL_WRITE_UNCERTAIN': return 'GitHub did not confirm the change. Recheck the same request before doing anything else.';
@@ -82,6 +85,7 @@
 
   async function submit(command: PullCommandDto) {
     if (busy) return;
+    const rechecking = !!pending;
     busy = true;
     confirm = undefined;
     error = '';
@@ -95,7 +99,7 @@
       void changed(id, `${verb} pull request #${result.key}.`);
     } catch (reason) {
       error = failure(reason);
-      if (problemCode(reason) && problemCode(reason) !== 'PULL_WRITE_UNCERTAIN') pending = undefined;
+      if (!rechecking && problemCode(reason) && problemCode(reason) !== 'PULL_WRITE_UNCERTAIN') pending = undefined;
       return;
     } finally { busy = false; }
     if (pullKey) await load();
@@ -111,7 +115,7 @@
     {#if !pullKey}
       <div class="actions">
         <label>Repository
-          <select bind:value={id} onchange={() => void load()}>
+          <select value={id} onchange={event => { id = event.currentTarget.value; void load(); }}>
             {#each connections as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
           </select>
         </label>
@@ -150,7 +154,7 @@
       <p class="description">{review.body}</p>
       <p><code>{review.source} ({review.head.slice(0, 10)})</code> into <code>{review.target} ({review.base.slice(0, 10)})</code></p>
       <pre aria-label="Changes">{review.diff || 'No text changes'}</pre>
-      {#if !review.complete}<p role="alert">The diff is incomplete. Review the remaining files in GitHub.</p>{/if}
+      {#if !review.complete}<p role="alert">The diff is incomplete. Review the remaining files {local ? 'in Git' : 'on GitHub'}.</p>{/if}
       {#if confirm}
         {#if confirm === 'merge'}
           <p>Merge <code>{review.head}</code> into <strong>{review.target}</strong> at <code>{review.base}</code>?</p>

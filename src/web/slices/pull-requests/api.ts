@@ -6,12 +6,27 @@ import type { LoadResult } from '../runs/page-loader.svelte.js';
 import { loadScopedSnapshots, splitScopeConnections, type TruncatedSnapshot } from '../../shell/queue/scope-sync.js';
 
 export interface ScopedPull { connection: ConnectionItemDto; item: PullRequestRowDto }
+
+async function retrySlot(id: string, command: PullCommandDto) {
+  const bytes = new TextEncoder().encode(JSON.stringify([id, { ...command, requestId: undefined }]));
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+  return `factory.pull:${Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
 export function pullClient(id: string, signal: AbortSignal) {
   const url = `/api/connections/${encodeURIComponent(id)}/pull-requests`;
   return {
     branches: () => readPortal<PullBranchesDto>(`${url}/branches`, signal),
     review: (key: string) => readPortal<PullReviewDto>(`${url}/${encodeURIComponent(key)}`, signal),
-    write: (command: PullCommandDto) => sendStore<{ key: string }>(url, 'POST', command, signal),
+    async write(command: PullCommandDto) {
+      const key = await retrySlot(id, command);
+      signal.throwIfAborted();
+      const requestId = sessionStorage.getItem(key) ?? command.requestId;
+      sessionStorage.setItem(key, requestId);
+      const result = await sendStore<{ key: string }>(url, 'POST', { ...command, requestId }, signal);
+      if (result && sessionStorage.getItem(key) === requestId) sessionStorage.removeItem(key);
+      return result;
+    },
   };
 }
 export interface PullsData {

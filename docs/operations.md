@@ -511,10 +511,14 @@ For a run's PR, use its run review instead. A close keeps the record.
 
 **Merge pull request** shows the exact commits. Only **Confirm merge** sends the
 command. Classic Git makes a two-parent commit and keeps the source branch.
-Switch all worktrees off the target first. GitHub rechecks the source SHA at
+Switch all worktrees off the target first. A local diff over 1 MiB or with
+binary changes cannot be merged from the portal. GitHub merges require a
+verified disabled **Automatically delete head branches** setting. The factory
+does not change this setting. GitHub rechecks the source SHA at
 merge, but its target can move after the last read. Refresh if either tip
-changes. If the reply is lost, recheck the same request instead of creating
-another PR. Inspect the provider if the result cannot be proven.
+changes. If the reply is lost, choose **Recheck request**. After reloading
+the same tab, submitting identical fields for the same revision reuses the
+request ID. Inspect the provider if the result cannot be proven.
 
 ## Classic Git
 

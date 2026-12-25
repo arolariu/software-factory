@@ -166,6 +166,18 @@
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
   const rows = $derived(rowsOverride ?? loader.data?.rows ?? []);
+  const link = new URLSearchParams(location.search);
+  const linkedKey = link.get('pull');
+  const linkedRepo = $derived(writable.find(c => c.provider === 'local_git' && c.repoId === link.get('repo')));
+  const linkedEntry = $derived(rows.find(r => r.connection.id === linkedRepo?.id &&
+    r.item.key === linkedKey && r.item.url.startsWith('/pull-requests?')));
+  let openedLink = false;
+  $effect(() => {
+    if (!openedLink && linkedEntry) {
+      expandedKey = rowId(linkedEntry.connection.id, linkedEntry.item.key);
+      openedLink = true;
+    }
+  });
   const linked = $derived(rows.map((entry) => {
     const run = resolvePullRequestRun(entry.connection.id, entry.item, runs);
     const pieces = run?.pieces ?? [];
@@ -345,6 +357,11 @@
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+    {#if linkedKey && /^[1-9]\d{0,15}$/.test(linkedKey) && linkedRepo && !linkedEntry && loader.currentAccess}
+      {#key linkedRepo.generation}
+        <PullPanel connections={[linkedRepo]} pullKey={linkedKey} linked changed={refreshPull} />
+      {/key}
+    {/if}
     {#if creating && writable.length && loader.currentAccess}
       {#key syncView}
         <PullPanel connections={writable} changed={refreshPull} cancel={() => { creating = false; }} />
