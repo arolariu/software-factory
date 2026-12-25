@@ -1,0 +1,61 @@
+---
+name: launch-web-app
+description: Use when a developer of this repository wants to launch, start, run, restart or redeploy the Software Factory web app or portal live on this computer, for example on port 3000, or asks for a new build in the browser.
+---
+
+# Launch the web app
+
+Builds this checkout and serves it at `http://127.0.0.1:3000`. Never stop a running copy before the developer has agreed to it in this conversation. A copy can be busy with a run.
+
+Run everything from the root of the checkout, in Bash. On Windows that is Git Bash (`C:\Program Files\Git\bin\bash.exe`), not the `bash.exe` of WSL.
+
+## 1. Look
+
+```bash
+git log -1 --oneline; git status --short
+bash scripts/dev-instance.sh status web
+bash scripts/dev-instance.sh data web
+```
+
+If the script reports an error, stop and say so. It is no proof that nothing runs.
+
+## 2. Ask
+
+Ask one question that covers everything below that applies. If nothing applies, go on.
+
+| What you saw | What to ask |
+|---|---|
+| `Running: pid …` | Whether to stop that copy and deploy the new build. Give its pid, start, port and checkout. Name the branch and commit that would replace it. |
+| `Upgrade: …` | Whether to upgrade this data, start with an empty folder instead, or not start. Older builds can't open the data afterwards, so an unmerged branch locks `main` out of it. Startup keeps a copy in `backups/`. |
+| `Port … belongs to another program` | Which port to use instead. Set it as `PORT` for every command here. Leave that program alone. |
+| `Too new: …` | Which checkout to launch. This one can't open the data. |
+
+Do only what the answer covers. A yes to stopping is no yes to upgrading. If they decline everything, change nothing and end here. For an empty folder, create one outside the checkout and set `FACTORY_DATA_DIR` to it for every command here.
+
+## 3. Stop, build, start
+
+```bash
+bash scripts/dev-instance.sh stop web <pid>   # only a copy that the developer agreed to stop
+npm run build
+bash scripts/dev-instance.sh start web        # does not return: run it detached
+```
+
+- The start command is the server itself. Run it with your tool's option for a detached process, so that it outlives this session.
+- Install packages with `npm ci --ignore-scripts --strict-peer-deps` if `node_modules` is missing or the build lacks a package.
+- If the build fails, report it. Do not start an older build in its place.
+
+## 4. Confirm
+
+```bash
+curl -fsS http://127.0.0.1:3000/healthz
+curl -fsS http://127.0.0.1:3000/api/build
+```
+
+The first says `ok`. The second names the commit from step 1. Then tell the developer the address, the branch and commit, the data folder, and whether setup is needed. Mention uncommitted changes, because the commit doesn't show them.
+
+If it doesn't answer, read the output of the start command. It names the problem, such as `INSTANCE_LOCKED` when another server uses the same data.
+
+## Good to know
+
+- **Data:** each checkout has its own `data/`. The main checkout holds the real factory. A worktree starts empty.
+- **Log:** traces and metrics are off, because they add about a gigabyte each day. For one start with them, set `OTEL_TRACES_EXPORTER=otlp`.

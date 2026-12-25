@@ -1,0 +1,57 @@
+---
+name: launch-desktop-app
+description: Use when a developer of this repository wants to launch, start, run, restart or redeploy the Software Factory desktop app, the Tauri window or tray app, as a development build on this computer.
+---
+
+# Launch the desktop app
+
+Builds this checkout and opens it as **Software Factory Dev**. Never stop a running copy before the developer has agreed to it in this conversation. A copy can hold unsaved text or be busy with a run.
+
+Run everything from the root of the checkout, in Bash. On Windows that is Git Bash (`C:\Program Files\Git\bin\bash.exe`), not the `bash.exe` of WSL.
+
+## 1. Look
+
+```bash
+git log -1 --oneline; git status --short
+bash scripts/dev-instance.sh status desktop
+bash scripts/dev-instance.sh status web
+bash scripts/dev-instance.sh data desktop
+```
+
+If the script reports an error, stop and say so. It is no proof that nothing runs.
+
+The web app matters too: this build deletes `dist/`, and a web server from the same checkout then serves broken pages.
+
+## 2. Ask
+
+Ask one question that covers everything below that applies. If nothing applies, go on.
+
+| What you saw | What to ask |
+|---|---|
+| A desktop copy runs, from any checkout | How to end it. Only one development copy can run. Offer: they choose **Quit** in its tray, which protects unsaved text, or you stop it, which loses that text. Give its pid, start and checkout, and the branch and commit that would replace it. |
+| A web server runs from this checkout, or from an `unknown` one | Whether to stop it, and whether to start it again afterwards with the `launch-web-app` skill. |
+| `Upgrade: …` | Whether to upgrade the development data. Older builds can't open it afterwards. |
+| `Too new: …` | Which checkout to launch. This one can't open the data. |
+
+Do only what the answer covers. If they decline, change nothing and end here. A web server from another checkout can stay.
+
+An installed Software Factory is not in the list and has its own data. Never stop it.
+
+## 3. Stop, build, start
+
+```bash
+bash scripts/dev-instance.sh stop desktop <pid>   # only copies that the developer agreed to stop
+bash scripts/dev-instance.sh stop web <pid>
+npm run desktop:dev                               # does not return: run it detached
+```
+
+- The last command builds the app, opens it and stays until it closes. Run it with your tool's option for a detached process, so that the app outlives this session.
+- The first build takes about five minutes, later ones less. Say so, and wait for `Running:` in `status desktop`.
+- It needs `rustup` with the toolchain that `scripts/package-desktop-sidecar.sh` names. Don't use a plain `cargo run`: that opens the installed app's data.
+- `ERR_INVALID_AUTH` comes from the developer's own `~/.npmrc`. Leave that file alone. Set `NPM_CONFIG_USERCONFIG` to a temporary file that holds only the `registry=` line, and say that you did.
+
+## 4. Confirm
+
+Read the file after `Log of the app:` from step 1. Copy the path: the installed app has a folder of nearly the same name. The newest start must end with `The portal works.` If it doesn't, the lines before it and the output of the start command name the problem.
+
+Then tell the developer that the window is open, the branch and commit, the data folder, and whether setup is needed. Mention uncommitted changes, because the commit doesn't show them.
