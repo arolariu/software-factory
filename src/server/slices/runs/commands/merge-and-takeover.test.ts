@@ -270,7 +270,7 @@ it('refuses a Classic Git run that moved since the owner saw it, and logs which 
   ] as const;
   for (const [change, reason] of moved) {
     const { calls, commits, state, commands } = world({ port: 'local' });
-    state.remote = remote;
+    state.remote = { ...remote, blobSha: sha('f') };
     const log = vi.spyOn(logger, 'logEvent');
     await expect(commands.takeover(alice, 'run-1', resume({ ...fields, local: { ...claim, ...change } })))
       .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
@@ -284,14 +284,14 @@ it('refuses a Classic Git run that moved since the owner saw it, and logs which 
 it('refuses a run that changed since the owner saw it, and logs what changed', async () => {
   const { status, ownership } = snapshot('run-1');
   const changes = [
-    [{ snapshot: snapshot('run-1', { status: { ...status, state: 'completed' } }) }, 'RUN_FINISHED'],
-    [{ snapshot: snapshot('run-1', { ownership: { ...ownership, epoch: 2 } }) }, 'EPOCH_CHANGED'],
-    [{ snapshot: snapshot('run-1', { ownership: { ...ownership, deviceId: 'device-local' } }) }, 'ALREADY_OWNED_HERE'],
-    [{ blobSha: sha('f') }, 'SNAPSHOT_CHANGED'],
+    [{ status: { ...status, state: 'completed' } }, 'RUN_FINISHED'],
+    [{ ownership: { ...ownership, epoch: 2 } }, 'EPOCH_CHANGED'],
+    [{ ownership: { ...ownership, deviceId: 'device-local' } }, 'ALREADY_OWNED_HERE'],
+    [{}, 'SNAPSHOT_CHANGED'],
   ] as const;
   for (const [change, reason] of changes) {
     const { store, calls, state, commands } = world();
-    state.remote = { snapshot: snapshot('run-1'), blobSha: sha('b'), headSha: sha('d'), ...change };
+    state.remote = { snapshot: snapshot('run-1', change), blobSha: sha('f'), headSha: sha('d') };
     const log = vi.spyOn(logger, 'logEvent');
     await expect(commands.takeover(alice, 'run-1', resume())).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
     expect(log.mock.calls).toEqual([['warn', 'RUN_TAKEOVER_REFUSED', { 'run.id': 'run-1', 'reason.code': reason }]]);
