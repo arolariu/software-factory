@@ -56,7 +56,7 @@ export function brainstormStarts(shell: ShellPorts, connection: ConnectionItemDt
   return {
     pending: () => read()?.input,
     save(input: StartBrainstormDto, origin: BrainstormOrigin | undefined) {
-      store.put(key, new PendingStart(input, origin));
+      store.put(key, new PendingStart(input, origin), 'Issues');
     },
     settle(requestId: string, boardId?: string) {
       const attempt = read();

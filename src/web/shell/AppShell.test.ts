@@ -2594,6 +2594,21 @@ it.each([['Command palette', 'Control'], ['Keyboard shortcuts', 'Shift']])('clos
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
+it.each<[string, () => unknown]>([
+  ['question', () => railLink('Issues').click()],
+  ['list of drafts', () => press({ key: 'F5' })],
+])('opens a page from the app in place of an open %s', async (_name, openDialog) => {
+  const desktop = fakeDesktop('windows');
+  editableSession('/settings');
+  await (await factoryDevice()).fill('Unsaved host');
+  await openDialog();
+  await expect.element(page.getByRole('dialog')).toBeVisible();
+  desktop.receive(openInApp('/insights?repo=ra'));
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect.poll(where).toBe('/insights?repo=ra');
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
+});
+
 it('says at once when the server of the app stops, and when it is back', async () => {
   const desktop = fakeDesktop('windows');
   let isUp = true;
@@ -2746,10 +2761,15 @@ it('finds nothing while a dialog is open, and starts from the palette', async ()
   show('/settings');
   await expect.element(rail()).toBeVisible();
   const field = page.getByRole('searchbox', { name: 'Find on this page' });
+  const find = () => { desktop.receive({ v: 1, type: 'command', data: { name: 'find' } }); };
+  // From then on it's loaded, so it could open at once.
+  find();
+  await page.getByRole('search').getByRole('button', { name: 'Close' }).click();
+  await expect.element(field).not.toBeInTheDocument();
   await userEvent.keyboard('{Control>}k{/Control}');
   await expect.element(page.getByRole('combobox')).toHaveFocus();
-  desktop.receive({ v: 1, type: 'command', data: { name: 'find' } });
-  await new Promise((resolve) => setTimeout(resolve, 200));
+  find();
+  await new Promise((resolve) => setTimeout(resolve, 50));
   expect(document.querySelector('.find')).toBeNull();
   await page.getByRole('combobox').fill('find on this page');
   await userEvent.keyboard('{Enter}');

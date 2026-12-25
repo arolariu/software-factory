@@ -636,8 +636,10 @@
     }, SUMMARY_POLL_MS);
     const stopListening = desktop.listen({
       open: (href) => {
-        // The page would come up behind them.
+        // The page would come up behind them. An open question counts as refused.
         paletteOpen = shortcutsOpen = scopeOpen = false;
+        review = null;
+        confirmation.resolve(false);
         void navigation.go(href);
       },
       command: (name) => controls?.run(name),

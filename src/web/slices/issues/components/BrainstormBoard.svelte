@@ -431,7 +431,7 @@
       </div>
     {/if}
     {#if active || paused || ready}
-      <button type="button" disabled={busy} onclick={() => void act('archive')}>Archive</button>
+      <button type="button" disabled={busy || !!text.trim()} onclick={() => void act('archive')}>Archive</button>
     {/if}
     {#if active}
       <button type="button" disabled={busy} onclick={() => void act('pause')}>Pause agents</button>

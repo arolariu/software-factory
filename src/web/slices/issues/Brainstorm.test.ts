@@ -1,8 +1,9 @@
 import { mount, tick, unmount } from 'svelte';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import type { BrainstormPost } from '../../../shared/slices/issues/brainstorm.js';
 import Portal from '../../routes/Portal.test-helper.svelte';
+import { fakeDesktop } from '../../shell/desktop.test-helper.js';
 import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { connections, sampleIssue } from './work-pages.test-helper.js';
 import '../../portal.css';
@@ -312,8 +313,11 @@ it('asks before an unsent message to the agents is lost', async () => {
   await expect.element(question).toBeVisible();
   await button('Keep editing').click();
   await expect.element(field).toHaveValue('Include every match');
+  // The field would go, but not its text.
+  await expect.element(button('Archive')).toBeDisabled();
   await button('Post message').click();
   await expect.element(field).toHaveValue('');
+  await expect.element(button('Archive')).toBeEnabled();
   expect(writes).toHaveLength(1);
   await backToIssues();
   await expect.element(button('Generate with AI')).toBeVisible();
@@ -330,6 +334,26 @@ it('asks before an idea for a new discussion is lost, but not once the discussio
   await expect.element(idea).toHaveValue('Export orders');
   await button('Start brainstorming').click();
   await expect.element(tab(/Message board/)).toBeVisible();
+});
+
+it('tells the app of an idea whose start is not confirmed', async () => {
+  const desktop = fakeDesktop('windows');
+  onTestFinished(() => { delete window.__factoryDesktop; });
+  const { control } = await open();
+  const unsaved = () => (JSON.parse(desktop.drafts!()) as { data: { unsaved: boolean } }).data.unsaved;
+  control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'
+    ? Promise.reject(new TypeError('Response lost')) : undefined;
+  await button('Brainstorm with AI').click();
+  expect(unsaved()).toBe(false);
+  await page.getByLabelText('What are you exploring?').fill('Export orders');
+  expect(unsaved()).toBe(true);
+  await button('Start brainstorming').click();
+  await expect.element(button('Retry start')).toBeEnabled();
+  expect(unsaved()).toBe(true);
+  control.respond = undefined;
+  await button('Retry start').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  expect(unsaved()).toBe(false);
 });
 
 it('moves committed posts into the disk without replaying a historical selection as new activity', async () => {
