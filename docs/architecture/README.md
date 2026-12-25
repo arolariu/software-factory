@@ -249,6 +249,11 @@ owner claims or retires an attempt. Separate copies cannot coordinate writers, s
 
 ### Schedule a job
 
+The [calendar](../../src/shared/slices/jobs/cron.ts) uses Croner without a timer for both previews
+and due UTC minutes. The editor and header share one 366-day preview in the job's IANA timezone.
+The calendar applies to existing jobs too. [Coordinate the upgrade](../operations.md#upgrade-job-calendars)
+across every installation using that artifact branch.
+
 [Jobs](../../src/server/slices/jobs/) are recurring or manual Copilot work, not issue runs. The scheduler checks the
 job's runtime and output policy, then claims each slot on the artifact branch, so several installations do not all run
 the same occurrence ([S15](diagrams/s15-job-claims.md)). If the definition changes before the claim lands, the slot

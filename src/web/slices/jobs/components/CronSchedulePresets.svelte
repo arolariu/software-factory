@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { availableTimezones, describeCron, nextScheduledInstants, schedulePresets, validateTimezone } from '../model.js';
+  import { availableTimezones, describeCron, type previewSchedule, schedulePresets, validateTimezone } from '../model.js';
 
-  let { timezone = $bindable(), cron = $bindable(), creating = false, onEdit }: {
+  let { timezone = $bindable(), cron = $bindable(), preview, creating = false, onEdit }: {
+    preview: ReturnType<typeof previewSchedule>;
     timezone: string; cron: string; creating?: boolean; onEdit?: (() => void) | undefined;
   } = $props();
   let query = $state('');
-  const schedule = $derived(describeCron(cron));
   const format = (timeZone?: string) => new Intl.DateTimeFormat('en-GB', {
     timeZone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset',
   });
@@ -13,7 +13,6 @@
   const localZone = local.resolvedOptions().timeZone;
   const job = $derived(validateTimezone(timezone) ? format(timezone) : null);
   const same = $derived(job?.resolvedOptions().timeZone === localZone);
-  const upcoming = $derived(schedule.valid && job ? nextScheduledInstants(cron, timezone) : []);
   const zones = [...new Set([...availableTimezones, ...Intl.supportedValuesOf('timeZone')])];
   const filtered = $derived([...new Set([timezone, ...zones])].filter((zone) =>
     zone === timezone || zone.toLowerCase().includes(query.trim().toLowerCase())));
@@ -31,12 +30,16 @@
       onclick={() => { cron = preset.cron; onEdit?.(); }}>{preset.label}</button>
   {/each}
 </div>
-{#if creating || !schedule.valid}<span class="muted" class:invalid={!schedule.valid}>{schedule.text}</span>{/if}
+<span class="muted">If you specify both a day of month and a weekday, either can match. Use +MON to require both.</span>
+{#if creating || (!preview.valid && job)}
+  {@const schedule = describeCron(cron)}
+  <span class="muted" class:invalid={!schedule.valid}>{schedule.text}</span>
+{/if}
 {#if !job}
   <span class="invalid">Choose a valid timezone to preview this schedule.</span>
-{:else if upcoming.length}
+{:else if preview.instants.length}
   <ol class="next" aria-label="Next scheduled times" data-numeric>
-    {#each upcoming as fire, index (fire)}
+    {#each preview.instants as fire, index (fire)}
       {@const instant = new Date(fire).toISOString()}
       <li>
         <div>
@@ -52,7 +55,7 @@
       </li>
     {/each}
   </ol>
-{:else if schedule.valid}<span class="muted">No scheduled times in the preview window.</span>{/if}
+{:else if preview.valid}<span class="muted">No scheduled times in the preview window.</span>{/if}
 
 <style>
   .zones { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-1); }
