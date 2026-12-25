@@ -7,6 +7,7 @@ import type { IssueUpdatesPort, StartedIssueUpdate } from './types.js';
 
 interface UpdateRow {
   id: string;
+  created_at: number;
   connection_id: string;
   work_item_key: string;
   request_id: string;
@@ -108,12 +109,12 @@ export function createIssueUpdates(
       requester: Requester,
       requestId: string,
       fingerprint: string,
-    ): { id: string; state: StartedIssueUpdate['state']; result: StartedIssueUpdate } | undefined {
+    ) {
       const row = find.get(requester.id, requestId);
       if (!row) return undefined;
       checked(row, fingerprint);
       const current = result(row);
-      return { id: row.id, state: current.state, result: current };
+      return { id: row.id, createdAt: row.created_at, state: current.state, result: current };
     },
     confirm(id: string, providerRef: string, value: IssueUpdatedDto) {
       confirm.run(providerRef, JSON.stringify(value), now(), id);

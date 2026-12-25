@@ -46,6 +46,12 @@ it('persists comments and closing and rejects stale or unsupported edits', async
   const final = await items.issue(first.key, 5, null);
   expect(final.issue.state).toBe('closed');
   expect(final.edit.available).toBe(false);
+  await expect(items.reopen(first.key, '3', 'stale-reopen')).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+  const reopened = await items.reopen(first.key, '4', 'reopen');
+  expect(reopened).toMatchObject({ key: first.key, title: 'Revision', revision: '5', state: 'open' });
+  expect(await items.reopen(first.key, '4', 'reopen')).toEqual(reopened);
+  expect((await items.issue(first.key, 5, null)).comments).toEqual(detail.comments);
+  await expect(items.reopen(first.key, '5', 'again')).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
 });
 
 it('pages recent discussion newest first and refuses malformed, misplaced or recycled records', async () => {

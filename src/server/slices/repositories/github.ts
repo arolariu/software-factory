@@ -154,9 +154,17 @@ export function createGitHubProvider(
     };
   }
 
+  async function changeState(path: string, current: IssueRowDto, state: 'open' | 'closed') {
+    if (current.state === state) throw new ApiFailure('ISSUE_CHANGED');
+    const saved = issueRow(record((await client.request(path, { method: 'PATCH', body: { state }, conflictIsChanged: true })).data));
+    if (saved.key !== current.key || saved.state !== state) throw new ApiFailure('PROVIDER_ERROR');
+    return saved;
+  }
+
   function matches(changes: IssueChanges, data: RecordValue): boolean {
     const canonical = normalizeWorkItemChanges(changes);
     const issue = issueRow(data);
+    if (changes.state) return issue.state === changes.state;
     if (issue.state !== 'open') return false;
     if (canonical.title !== undefined && canonical.title !== issue.title) return false;
     if (canonical.body !== undefined && canonical.body !== optionalText(data['body'])) return false;
@@ -246,9 +254,11 @@ export function createGitHubProvider(
       const path = `${git}/issues/${key}`;
       const current = record((await client.get(path)).data);
       const currentIssue = issueRow(current);
-      if (currentIssue.state !== 'open' || currentIssue.revision !== expectedRevision) {
+      if (currentIssue.key !== key || currentIssue.revision !== expectedRevision) {
         throw new ApiFailure('ISSUE_CHANGED');
       }
+      if (changes.state) return changeState(path, currentIssue, changes.state);
+      if (currentIssue.state !== 'open') throw new ApiFailure('ISSUE_CHANGED');
       const edit = await issueEditFrom(current);
       if (!edit.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const labelNames = edit.fields.find((field) => field.name === 'labels');
@@ -298,7 +308,7 @@ export function createGitHubProvider(
     async findUpdatedWorkItem(key, changes) {
       numeric(key);
       const current = record((await client.get(`${git}/issues/${key}`)).data);
-      return matches(changes, current) ? issueRow(current) : null;
+      return matches(changes, current) && issueRow(current).key === key ? issueRow(current) : null;
     },
   };
 }

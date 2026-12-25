@@ -120,7 +120,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     const closeIssue = vi.fn(() => ({ issue: { ...sampleIssue, state: 'closed' as const } }));
 
     const server = await buildRoutesApp(
-      basePort({ issueCreateOptions, createIssue, updateIssue, authorizeClose, closeIssue }),
+      basePort({ issueCreateOptions, createIssue, updateIssue, authorizeClose, closeIssue, reopenIssue: async () => ({ issue: sampleIssue }) }),
     );
 
     expect((await server.inject({ url: '/api/connections/c1/issues?state=open' })).statusCode).toBe(401);
@@ -178,6 +178,10 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     expect(closeRes.statusCode).toBe(200);
     expect(authorizeClose).toHaveBeenCalledWith(requester, 'c1', '42');
     expect(closeIssue).toHaveBeenCalledWith(requester, 'c1', '42', { confirmed: true });
+    const reopened = await server.inject({ method: 'POST', url: '/api/connections/c1/issues/42/reopen',
+      headers: writeHeaders, payload: { requestId: 'open', confirmed: true, expectedRevision: 'rev-2' } });
+    expect(reopened.statusCode).toBe(200);
+    expect(reopened.json().issue.state).toBe('open');
 
     await server.close();
     const unconfigured = await buildRoutesApp(undefined);
@@ -534,8 +538,11 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       }
       expect(store.existing(requester, 'u-3', fp)?.state).toBe('uncertain');
 
+      let lost: { title: string; body: string } | undefined;
+      let posts = 0;
       const connection = {
         id: 'c1',
+        subject: '7',
         repoId: 'r1',
         generation: 1,
         grantId: 'g1',
@@ -551,8 +558,17 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
           const href = String(input);
           if (href.endsWith('/repos/contoso/api')) return Response.json({ id: 999 });
           if (href.includes('/labels')) return Response.json([{ name: 'frontend' }]);
+          if (href.includes('/issues?')) return Response.json([
+            { ...lost, number: 78, created_at: sampleIssue.createdAt, user: { id: 7 } },
+            { ...lost, number: 79, created_at: sampleIssue.createdAt, user: { id: 8 } },
+          ]);
           if (href.endsWith('/repos/contoso/api/issues') && init?.method === 'POST') {
             const parsed = JSON.parse(String(init.body)) as { title: string; body?: string };
+            if (parsed.title === 'Lost') {
+              posts++;
+              lost = { title: parsed.title, body: parsed.body ?? '' };
+              throw new Error('lost response');
+            }
             return Response.json({
               number: 77,
               title: parsed.title,
@@ -630,6 +646,18 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       });
       expect(createdOut.issue.key).toBe('77');
       expect(createdOut.description.content).toContain('## Before and after');
+      const attempt = { title: 'Lost', requestId: 'intent' };
+      await expect(module.createIssue(requester, 'c1', attempt)).rejects.toMatchObject({ code: 'ISSUE_UPDATE_UNCERTAIN' });
+      expect(lost?.body).toContain('<!-- software-factory:issue:');
+      await expect(module.createIssue(requester, 'c1', { ...attempt, title: 'Other' }))
+        .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+      const recovered = await module.createIssue(requester, 'c1', attempt);
+      expect(recovered).toMatchObject({ issue: { key: '78' }, recovered: true });
+      expect((await module.createIssue(requester, 'c1', attempt)).issue.key).toBe('78');
+      connection.generation++;
+      await expect(module.createIssue(requester, 'c1', attempt)).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+      connection.generation--;
+      expect(posts).toBe(1);
 
       const optionsOut = await module.issueCreateOptions(requester, 'c1');
       expect(optionsOut).toEqual({ labels: ['frontend'], hasMore: false });

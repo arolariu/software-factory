@@ -49,6 +49,16 @@ it('uses exact GitHub tenant paths, ignores link destinations and excludes PRs f
   expect(fetcher.mock.calls[0]?.[1]?.redirect).toBe('error');
 });
 
+it.each(['open', 'closed'] as const)('changes GitHub issue state to %s only at the reviewed revision', async (state) => {
+  const old = { ...ghIssue, state: state === 'open' ? 'closed' : 'open' };
+  const saved = { ...ghIssue, state };
+  const { client, fetcher } = adapter([old, old, saved, saved].map(value => Response.json(value)));
+  await expect(client.updateWorkItem!('99', 'stale', { state })).rejects.toMatchObject({ code: 'ISSUE_CHANGED' });
+  expect((await client.updateWorkItem!('99', date, { state })).state).toBe(state);
+  expect(fetcher.mock.calls[2]?.[1]).toMatchObject({ method: 'PATCH', body: JSON.stringify({ state }) });
+  expect(await client.findUpdatedWorkItem!('99', { state })).toMatchObject({ state });
+});
+
 it('normalizes GitHub close reasons on list and detail rows', async () => {
   const { client } = adapter([Response.json([
     { ...ghIssue, number: 1, state: 'closed', state_reason: 'completed' },

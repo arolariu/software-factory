@@ -185,7 +185,7 @@ export interface RepositoryIssuesPort {
     requester: Requester,
     connectionId: string,
     key: string,
-    input: UpdateIssueDto,
+    input: UpdateIssueDto & { changes: { state?: 'open' | 'closed' } },
   ): Promise<IssueUpdatedDto>;
   sync(
     requester: Requester,
