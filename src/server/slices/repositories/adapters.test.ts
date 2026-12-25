@@ -61,13 +61,22 @@ it.each(['open', 'closed'] as const)('changes GitHub issue state to %s only at t
 });
 
 it('keeps the publication marker out of editable text and restores it on a body write', async () => {
-  const marker = '\n\n<!-- software-factory:issue:24ef99e2-6fb0-4e11-b3c3-2b31e3380441 -->';
+  const marker = '\n\n<!-- software-factory:issue:24ef99e2-6fb0-4e11-b3c3-2b31e3380441 -->\n';
   const source = { ...ghIssue, body: `Details${marker}` };
   const { client, fetcher } = adapter([source, [], [], source, [], [], { ...source, body: `New${marker}` }].map(v => Response.json(v)));
   const edit = await client.editWorkItem!('99');
   expect(edit.available && edit.fields.find(field => field.name === 'description')?.value.content).toBe('Details');
   await client.updateWorkItem!('99', date, { body: 'New' });
   expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({ body: `New${marker}` });
+});
+
+it('rejects an oversized GitHub description before PATCH after restoring the marker', async () => {
+  const body = 'Details\n\n<!-- software-factory:issue:24ef99e2-6fb0-4e11-b3c3-2b31e3380441 -->';
+  const { client, fetcher } = adapter([Response.json({ ...ghIssue, body }), Response.json([]), Response.json([])]);
+  await expect(client.updateWorkItem!('99', date, { body: 'x'.repeat(65_536) })).rejects.toMatchObject({
+    code: 'INVALID_REQUEST', fields: [{ field: 'body', code: 'TOO_LONG' }],
+  });
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'PATCH')).toBe(false);
 });
 
 it('preserves the dispatch guard refusal when access changes before PATCH', async () => {

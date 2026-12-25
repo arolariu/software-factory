@@ -1,4 +1,5 @@
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+import { ISSUE_BODY_MAX_LENGTH } from '../../../shared/slices/issues/constants.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { record } from '../../core/provider/http.js';
@@ -26,10 +27,18 @@ import type {
   RepositoryProvider,
 } from './types.js';
 
-const receiptSuffix = /\r?\n\r?\n<!-- software-factory:(?:issue|brainstorm):[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12} -->$/;
+const receiptSuffix = /\r?\n\r?\n<!-- software-factory:(?:issue|brainstorm):[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12} -->\s*$/;
 
 function description(data: RecordValue) {
   return optionalText(data['body']).replace(receiptSuffix, '');
+}
+
+function editedDescription(data: RecordValue, content: string) {
+  const body = content + (optionalText(data['body']).match(receiptSuffix)?.[0] ?? '');
+  if (Array.from(body).length > ISSUE_BODY_MAX_LENGTH) {
+    throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'body', code: 'TOO_LONG' }]);
+  }
+  return body;
 }
 
 function listFailure(error: unknown): never {
@@ -290,7 +299,7 @@ export function createGitHubProvider(
       }
       const body: Record<string, unknown> = {};
       if (canonical.title !== undefined) body['title'] = canonical.title;
-      if (canonical.body !== undefined) body['body'] = canonical.body + (optionalText(current['body']).match(receiptSuffix)?.[0] ?? '');
+      if (canonical.body !== undefined) body['body'] = editedDescription(current, canonical.body);
       if (canonical.labels !== undefined) body['labels'] = canonical.labels;
       if (canonical.assignees !== undefined) {
         body['assignees'] = canonical.assignees.map((selected) => {
