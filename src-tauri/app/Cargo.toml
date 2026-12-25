@@ -36,6 +36,7 @@ zeroize.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 gdkx11.workspace = true
 gtk.workspace = true
+webkit2gtk.workspace = true
 zbus.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -50,6 +51,7 @@ rfd.workspace = true
 tauri-plugin-notification.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+webview2-com.workspace = true
 windows.workspace = true
 windows-registry.workspace = true
 

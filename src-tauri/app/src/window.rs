@@ -16,6 +16,8 @@ use tauri::{
 };
 use url::Url;
 
+#[cfg(not(target_os = "macos"))]
+use crate::crash;
 use crate::{
     actions::{self, ActionError},
     adapter::{DesktopAdapter, DesktopOrigin, WindowBinding},
@@ -47,7 +49,8 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, href: Option<PortalPath>) {
             // If the server got ready before the window did, nobody else sends it there.
             crate::enter_portal(app);
         } else {
-            // The app may have given up while the owner wasn't looking.
+            // The app may have given up while the owner wasn't looking. Not every system reports that
+            // the window has the focus again.
             stopped::ask(app);
         }
     });
@@ -88,7 +91,7 @@ pub fn put_away<R: Runtime>(app: &AppHandle<R>) {
     };
     let notice = notify::close_notice(PLATFORM, settings.get().close_notice_shown);
     if let Some(notice) = notice {
-        notify::show_notice(app, &notice);
+        notify::show(app, &notice);
         let shown = |settings: &mut Settings| settings.close_notice_shown = true;
         if settings.problem().is_some() {
             // Only a choice of the owner replaces a file that can't be used.
@@ -279,7 +282,10 @@ fn build<R: Runtime>(
             .incognito(true)
             .data_directory(std::env::temp_dir().join(&app.config().identifier)),
     };
-    window.build()
+    let window = window.build()?;
+    #[cfg(not(target_os = "macos"))]
+    crash::watch(&window);
+    Ok(window)
 }
 
 /// Sends the window from the start screen to the portal, and waits until it's there. Does nothing if
@@ -563,7 +569,7 @@ fn follow_page<R: Runtime>(
         // The app gave up on the server while the portal was on its way. What comes now only says that
         // the app is starting again.
         start.keep(issue);
-        stopped::ask(window.app_handle());
+        stopped::ask_if_seen(window.app_handle());
     }
     if event == PageLoadEvent::Finished {
         // When the window opened, the settings may not have been readable yet.
@@ -602,6 +608,10 @@ fn page_loaded(
                     events.deliver(&PageEvent::Open { href });
                 }
             } else {
+                if is_blank(url) && start.has_portal() {
+                    log::warn!("Another page came into the window. The portal follows.");
+                    start.portal_is_gone();
+                }
                 start.page_started(on_start_screen || start.is_next());
             }
             Vec::new()

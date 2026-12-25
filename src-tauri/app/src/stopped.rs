@@ -2,14 +2,13 @@
 
 use std::sync::Arc;
 
-use tauri::{AppHandle, Manager as _, Runtime};
+use tauri::{AppHandle, Manager as _, Runtime, WebviewWindow};
 use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind, MessageDialogResult};
 
 use crate::{
     adapter::DesktopAdapter,
     issue::StartupIssue,
-    logging,
-    notify::{self, Notice},
+    logging, notify,
     page::PageEvents,
     questions::{self, Question},
     quit::{self, Quitting},
@@ -32,11 +31,7 @@ enum Choice {
 
 /// Says that the server won't start again by itself: with a question over the portal, or on the start
 /// screen. An owner who isn't looking gets a notification, and the question once they look.
-pub fn say<R: Runtime>(
-    app: &AppHandle<R>,
-    issue: StartupIssue,
-    show_notice: &impl Fn(&AppHandle<R>, &Notice),
-) {
+pub fn say<R: Runtime>(app: &AppHandle<R>, issue: StartupIssue) {
     if app.state::<Arc<DesktopAdapter>>().is_stopped() {
         return;
     }
@@ -44,23 +39,35 @@ pub fn say<R: Runtime>(
     if app.state::<Arc<PageEvents>>().is_in_front() {
         ask(app);
     } else {
-        show_notice(app, &notify::stopped_notice());
+        notify::show(app, &notify::stopped_notice());
     }
 }
 
-/// Asks what to do if the app has given up and nobody has asked yet. That takes the portal in the
-/// window, which stays open behind the question, and an owner who looks at it. So the app calls this
-/// whenever one of these may have changed. Any thread can, because it never waits.
+/// Asks what to do, unless the owner is looking elsewhere. Then it's asked once they come back.
+pub fn ask_if_seen<R: Runtime>(app: &AppHandle<R>) {
+    let handle = app.clone();
+    // That's where the window says whether they look at it.
+    let _ = app.run_on_main_thread(move || {
+        if handle.state::<Arc<PageEvents>>().is_in_front() {
+            ask(&handle);
+        }
+    });
+}
+
+/// Asks what to do if the app has given up and nobody has asked yet. The portal stays open behind the
+/// question. Without it, the start screen says the same. Any thread can call this, because it never
+/// waits.
 pub fn ask<R: Runtime>(app: &AppHandle<R>) {
     let handle = app.clone();
     // Any other thread would have to wait for the window here.
     let _ = app.run_on_main_thread(move || {
         let start = handle.state::<Arc<StartScreen>>();
         let may_ask = start.has_portal()
-            && handle.state::<Arc<PageEvents>>().is_in_front()
             && !handle.state::<Arc<Quitting>>().has_begun()
             && !handle.state::<Arc<DesktopAdapter>>().is_stopped();
-        let window = handle.get_webview_window(MAIN).filter(|_| may_ask);
+        let is_visible = |window: &WebviewWindow<R>| window.is_visible().unwrap_or(true);
+        let window = handle.get_webview_window(MAIN);
+        let window = window.filter(|window| may_ask && is_visible(window));
         if let (Some(window), Some(issue)) = (window, start.problem()) {
             // From here on, the question has it.
             start_screen::show(&handle, None);
@@ -119,8 +126,6 @@ fn chosen(answer: &MessageDialogResult) -> Choice {
 
 #[cfg(test)]
 mod tests {
-    use std::{sync::mpsc, time::Duration};
-
     use tauri::WindowEvent;
 
     use super::*;
@@ -128,7 +133,7 @@ mod tests {
         follow_focus, follow_server,
         notify::Notifier,
         server::ServerEvent,
-        tests::{asked, mock_app, next_question, started_app},
+        tests::{asked, mock_app, next_question, noticed, started_app},
     };
 
     const ISSUE: StartupIssue = StartupIssue::RuntimeExited;
@@ -163,39 +168,44 @@ mod tests {
 
     #[test]
     fn an_owner_who_looks_elsewhere_gets_a_notice_and_the_question_later() {
-        for has_window in [true, false] {
-            let (app, data) = if has_window {
-                started_app("gave-up-unseen")
-            } else {
-                mock_app("gave-up-unseen")
-            };
-            let start = app.state::<Arc<StartScreen>>();
-            let (shown, notices) = mpsc::channel();
-            let report = follow_server(
-                app.handle().clone(),
-                Notifier::new(false),
-                move |_, notice: &Notice| shown.send(notice.title.clone()).unwrap(),
-            );
-            for stopped in [ServerEvent::Failed, ServerEvent::GaveUp] {
-                start.portal_started();
-                report(stopped(ISSUE));
-                let title = notices.recv_timeout(Duration::from_secs(30)).unwrap();
-                assert_eq!(title, "Software Factory has stopped working");
-                assert!(asked(&app).is_empty());
-                assert_eq!(start.problem(), Some(ISSUE));
-                if has_window {
-                    follow_focus(app.handle(), &WindowEvent::Focused(true));
-                    assert_eq!(asked(&app).len(), 1);
-                    // It's open until the owner answers, whatever they look at.
-                    follow_focus(app.handle(), &WindowEvent::Focused(false));
-                    follow_focus(app.handle(), &WindowEvent::Focused(true));
-                    assert!(asked(&app).is_empty());
-                    follow_focus(app.handle(), &WindowEvent::Focused(false));
-                }
-            }
-            assert_eq!(notices.try_iter().count(), 0);
-            std::fs::remove_dir_all(data).unwrap();
+        let (app, data) = started_app("gave-up-unseen");
+        let start = app.state::<Arc<StartScreen>>();
+        let report = follow_server(app.handle().clone(), Notifier::new(false));
+        // They click on the window, or open it from the tray.
+        let looks = |app: &AppHandle<_>| follow_focus(app, &WindowEvent::Focused(true));
+        let opens = |app: &AppHandle<_>| ask(app);
+        for (stopped, comes_back) in [
+            (ServerEvent::Failed(ISSUE), looks as fn(&_)),
+            (ServerEvent::GaveUp(ISSUE), opens),
+        ] {
+            follow_focus(app.handle(), &WindowEvent::Focused(false));
+            start.portal_started();
+            report(stopped);
+            let notice = noticed(&app).pop().unwrap();
+            assert_eq!(notice.title, "Software Factory has stopped working");
+            assert!(asked(&app).is_empty());
+
+            comes_back(app.handle());
+            assert_eq!(asked(&app).len(), 1);
+            // It's open until they answer, whatever they look at.
+            follow_focus(app.handle(), &WindowEvent::Focused(false));
+            follow_focus(app.handle(), &WindowEvent::Focused(true));
+            assert!(asked(&app).is_empty() && noticed(&app).is_empty());
         }
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    #[test]
+    fn an_app_without_a_window_keeps_the_problem_for_the_next_one() {
+        let (app, data) = mock_app("gave-up-closed");
+        let start = app.state::<Arc<StartScreen>>();
+        start.portal_started();
+        say(app.handle(), ISSUE);
+        ask(app.handle());
+        assert_eq!(noticed(&app).len(), 1);
+        assert!(asked(&app).is_empty());
+        assert_eq!(start.problem(), Some(ISSUE));
+        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]
@@ -204,10 +214,9 @@ mod tests {
         let start = app.state::<Arc<StartScreen>>();
         follow_focus(app.handle(), &WindowEvent::Focused(true));
         start.portal_started();
-        let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {
-            panic!("the window says it");
-        });
+        let report = follow_server(app.handle().clone(), Notifier::new(false));
         report(ServerEvent::GaveUp(ISSUE));
+        assert!(noticed(&app).is_empty());
         let question = asked(&app).pop().unwrap();
         assert!(question.text.starts_with(ISSUE.message()));
         assert!(question.over_window);
@@ -220,8 +229,8 @@ mod tests {
     fn the_start_screen_needs_no_question() {
         let (app, data) = started_app("gave-up-early");
         follow_focus(app.handle(), &WindowEvent::Focused(true));
-        say(app.handle(), ISSUE, &|_, _| panic!("the window says it"));
-        assert!(asked(&app).is_empty());
+        say(app.handle(), ISSUE);
+        assert!(asked(&app).is_empty() && noticed(&app).is_empty());
         let shown = app.state::<Arc<StartScreen>>().page_finished();
         assert!(shown.contains(ISSUE.message()));
         std::fs::remove_dir_all(data).unwrap();
@@ -234,7 +243,7 @@ mod tests {
         let (app, data) = started_app("stays");
         app.state::<Arc<StartScreen>>().portal_started();
         follow_focus(app.handle(), &WindowEvent::Focused(true));
-        say(app.handle(), ISSUE, &|_, _| {});
+        say(app.handle(), ISSUE);
         asked(&app).pop().unwrap().answer(QUIT);
         let quitting = next_question(&app);
         assert!(quitting.text.contains("The page isn't answering"));

@@ -389,6 +389,14 @@ fn the_window_goes_on_from_any_page_but_the_portal() {
     // Now it's up to the owner, so only the start screen comes back.
     load(BLANK);
     assert_eq!(address(&app), start_screen::ADDRESS);
+
+    // A page that got into the portal's place empties the window. The way back is the same.
+    start.portal_started();
+    load(&portal(&app, "overview"));
+    assert_eq!(address(&app), portal(&app, "overview"));
+    load(BLANK);
+    wait_until(|| address(&app) == start_screen::ADDRESS);
+    assert_eq!(start.page_finished(), problem);
     adapter.stop();
     std::fs::remove_dir_all(data).unwrap();
 }

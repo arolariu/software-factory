@@ -33,7 +33,7 @@ use crate::{
     adapter::{DesktopAdapter, DesktopOrigin},
     enter_portal, follow_app, follow_focus, follow_server,
     issue::{StartupFailure, StartupIssue},
-    notify::{Notice, Notifier, tests::ended},
+    notify::{Notice, Notices, Notifier, tests::ended},
     page::PageEvents,
     proxy::tests::{FakeNative, fake_server, send, temp_dir},
     questions::Questions,
@@ -61,16 +61,27 @@ impl Asked {
     }
 }
 
-type Open = Arc<Mutex<Vec<Asked>>>;
+/// What a mock app would have shown outside its window.
+#[derive(Default)]
+struct Shown {
+    questions: Mutex<Vec<Asked>>,
+    notices: Mutex<Vec<Notice>>,
+}
 
-/// What a mock app has asked since the last time.
+/// The questions since the last time.
 pub(crate) fn asked(app: &App<MockRuntime>) -> Vec<Asked> {
-    mem::take(&mut *app.state::<Open>().lock().unwrap())
+    mem::take(&mut *app.state::<Arc<Shown>>().questions.lock().unwrap())
+}
+
+/// The notifications since the last time.
+pub(crate) fn noticed(app: &App<MockRuntime>) -> Vec<Notice> {
+    mem::take(&mut *app.state::<Arc<Shown>>().notices.lock().unwrap())
 }
 
 /// Waits for a question that comes from another thread.
 pub(crate) fn next_question(app: &App<MockRuntime>) -> Asked {
-    wait_until(|| !app.state::<Open>().lock().unwrap().is_empty());
+    let shown = app.state::<Arc<Shown>>();
+    wait_until(|| !shown.questions.lock().unwrap().is_empty());
     asked(app).remove(0)
 }
 
@@ -90,17 +101,21 @@ pub(crate) fn mock_app(name: &str) -> (App<MockRuntime>, PathBuf) {
     app.manage(Arc::new(StatusBoard::default()));
     app.manage(Arc::new(Quitting::default()));
     app.manage(Arc::new(SavedFiles::default()));
-    let open = Open::default();
-    app.manage(Arc::clone(&open));
+    let shown = Arc::new(Shown::default());
+    app.manage(Arc::clone(&shown));
+    let questions = Arc::clone(&shown);
     app.manage(Questions::<MockRuntime>(Box::new(
         move |_, over, question, then| {
-            open.lock().unwrap().push(Asked {
+            questions.questions.lock().unwrap().push(Asked {
                 text: question.text,
                 over_window: over.is_some(),
                 then,
             });
         },
     )));
+    app.manage(Notices::<MockRuntime>(Box::new(move |_, notice| {
+        shown.notices.lock().unwrap().push(notice.clone());
+    })));
     (app, data)
 }
 
@@ -744,12 +759,10 @@ fn settings_that_could_not_be_read_get_another_chance() {
 
         match chance {
             "a ready server" => {
-                follow_server(app.handle().clone(), Notifier::new(false), |_, _| {})(
-                    ServerEvent::Ready {
-                        port: 43123,
-                        channel: channel(),
-                    },
-                )
+                follow_server(app.handle().clone(), Notifier::new(false))(ServerEvent::Ready {
+                    port: 43123,
+                    channel: channel(),
+                })
             }
             "a retry with a server" => {
                 adapter.attach(43123, channel());
@@ -789,7 +802,7 @@ fn a_restart_changes_the_server_and_not_the_window() {
     let start = app.state::<Arc<StartScreen>>();
     let first = adapter.binding().unwrap();
 
-    let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
+    let report = follow_server(app.handle().clone(), Notifier::new(false));
     let ready = || {
         let (port, _) = block_on(fake_server(|_| StatusCode::OK));
         ServerEvent::Ready {
@@ -866,7 +879,7 @@ fn trying_again_starts_the_server_or_only_opens_the_portal() {
             Ok(Box::new(Running))
         }),
         RestartPolicy::default(),
-        follow_server(app.handle().clone(), Notifier::new(false), |_, _| {}),
+        follow_server(app.handle().clone(), Notifier::new(false)),
     )
     .unwrap();
     app.manage(Arc::new(server));
@@ -897,7 +910,7 @@ fn trying_again_starts_the_server_or_only_opens_the_portal() {
 fn the_tray_goes_by_what_the_server_does_and_says() {
     let (app, data) = started_app("tray");
     let board = app.state::<Arc<StatusBoard>>();
-    let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
+    let report = follow_server(app.handle().clone(), Notifier::new(false));
     let heading = || board.view().heading;
     assert_eq!(heading(), "Starting");
     report(ServerEvent::Ready {
@@ -927,28 +940,26 @@ fn the_tray_goes_by_what_the_server_does_and_says() {
 #[test]
 fn the_owner_hears_only_what_the_window_does_not_show() {
     let (app, data) = started_app("notices");
-    let (shown, notices) = mpsc::channel();
-    let report = follow_server(
-        app.handle().clone(),
-        Notifier::new(false),
-        move |_, notice: &Notice| {
-            let href = notice.href.as_ref().unwrap();
-            shown.send(href.as_str().to_owned()).unwrap();
-        },
-    );
+    let report = follow_server(app.handle().clone(), Notifier::new(false));
+    let lead_to = || -> Vec<_> {
+        let notices = noticed(&app).into_iter();
+        notices
+            .map(|notice| notice.href.unwrap().as_str().to_owned())
+            .collect()
+    };
     let failed = || ServerEvent::Message(PipeMessage::Ended(ended("run:a", Outcome::Failed)));
     // It can come before the first status.
     report(failed());
-    assert_eq!(notices.try_iter().collect::<Vec<_>>(), ["/runs/3f"]);
+    assert_eq!(lead_to(), ["/runs/3f"]);
 
     follow_focus(app.handle(), &WindowEvent::Focused(true));
     report(failed());
-    assert_eq!(notices.try_iter().count(), 0);
+    assert!(lead_to().is_empty());
     for gone in [WindowEvent::Focused(false), WindowEvent::Destroyed] {
         follow_focus(app.handle(), &WindowEvent::Focused(true));
         follow_focus(app.handle(), &gone);
         report(failed());
-        assert_eq!(notices.try_iter().count(), 1);
+        assert_eq!(lead_to().len(), 1);
     }
 
     // What waits is announced once, also if the server starts again.
@@ -960,15 +971,16 @@ fn the_owner_hears_only_what_the_window_does_not_show() {
     report(ServerEvent::Restarting);
     report(status(2));
     report(status(2));
-    assert_eq!(notices.try_iter().collect::<Vec<_>>(), ["/runs/1"]);
+    assert_eq!(lead_to(), ["/runs/1"]);
     app.state::<Arc<DesktopAdapter>>().stop();
     std::fs::remove_dir_all(data).unwrap();
 }
+
 #[test]
 fn an_app_that_gives_up_early_says_so_on_the_start_screen() {
     let (app, data) = started_app("gave-up");
     let start = app.state::<Arc<StartScreen>>();
-    let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
+    let report = follow_server(app.handle().clone(), Notifier::new(false));
     let problem = says(StartupIssue::RuntimeExited);
     report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
     assert_eq!(start.page_finished(), problem);
@@ -987,7 +999,7 @@ fn an_app_that_gives_up_early_says_so_on_the_start_screen() {
     let (app, data) = mock_app("gave-up-later");
     let start = app.state::<Arc<StartScreen>>();
     start.portal_started();
-    follow_server(app.handle().clone(), Notifier::new(false), |_, _| {})(ServerEvent::GaveUp(
+    follow_server(app.handle().clone(), Notifier::new(false))(ServerEvent::GaveUp(
         StartupIssue::RuntimeExited,
     ));
     window::open(app.handle()).unwrap();
@@ -1039,6 +1051,23 @@ fn run_steps(app: App<MockRuntime>, steps: Vec<fn(&AppHandle<MockRuntime>)>) -> 
 
 fn main_window(app: &AppHandle<MockRuntime>) -> WebviewWindow<MockRuntime> {
     app.get_webview_window(MAIN).unwrap()
+}
+
+/// Whoever starts the app looks at its window. At sign-in nobody may.
+#[test]
+fn a_start_that_fails_is_told_where_the_owner_looks() {
+    // The log would stay open in a folder that this test removes.
+    log::set_max_level(log::LevelFilter::Info);
+    for (at_sign_in, notices) in [(false, 0), (true, 1)] {
+        let (app, data) = mock_app("start-fails");
+        std::fs::remove_dir(&data).unwrap();
+        std::fs::write(&data, "").unwrap();
+        crate::start(app.handle(), at_sign_in).unwrap();
+        let start = app.state::<Arc<StartScreen>>();
+        assert_eq!(start.page_finished(), says(StartupIssue::DataDirectory));
+        assert_eq!(noticed(&app).len(), notices);
+        std::fs::remove_file(data).unwrap();
+    }
 }
 
 /// Without a tray, the taskbar has to show that the app runs. The mock app has none.
@@ -1107,7 +1136,7 @@ fn the_app_runs_without_a_window_until_it_quits() {
 fn an_app_that_exits_opens_nothing_any_more() {
     let (app, data) = mock_app("exiting");
     app.state::<Arc<DesktopAdapter>>().stop();
-    let report = follow_server(app.handle().clone(), Notifier::new(false), |_, _| {});
+    let report = follow_server(app.handle().clone(), Notifier::new(false));
     report(ServerEvent::GaveUp(StartupIssue::RuntimeExited));
     window::open(app.handle()).unwrap();
     enter_portal(app.handle());

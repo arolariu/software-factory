@@ -13,6 +13,7 @@ pub mod adapter;
 mod awake;
 #[cfg(any(not(target_os = "macos"), test))]
 mod badge;
+mod crash;
 #[cfg(target_os = "macos")]
 mod dock;
 mod external;
@@ -54,8 +55,9 @@ use tauri::{AppHandle, Context, Manager as _, RunEvent, Runtime, WindowEvent, Wr
 use tauri_plugin_window_state::StateFlags;
 
 use adapter::DesktopAdapter;
+use crash::Crashes;
 use issue::{StartupFailure, StartupIssue};
-use notify::{Notice, Notifier};
+use notify::{Notices, Notifier};
 use page::PageEvents;
 use questions::Questions;
 use quit::Quitting;
@@ -122,10 +124,12 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         )
         .manage(adapter)
         .manage(Arc::new(PageEvents::default()))
+        .manage(Arc::new(Crashes::default()))
         .manage(Arc::new(StartScreen::default()))
         .manage(Arc::new(StatusBoard::default()))
         .manage(Arc::new(Quitting::default()))
         .manage(Questions::<Wry>::default())
+        .manage(Notices::<Wry>::default())
         .manage(Arc::new(SavedFiles::default()))
         .invoke_handler(start_screen::only_here(tauri::generate_handler![
             start_screen::retry,
@@ -140,7 +144,11 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
     let builder = builder.plugin(notify::plugin());
     // At sign-in the owner may be at work elsewhere already.
     #[cfg(target_os = "macos")]
-    let builder = builder.activate_ignoring_other_apps(!at_sign_in);
+    let builder = builder
+        .activate_ignoring_other_apps(!at_sign_in)
+        .on_web_content_process_terminate(|webview| {
+            crash::recover(webview.app_handle(), crash::Lost::Page);
+        });
     let app = builder
         .build(context())
         .map_err(|_| StartupFailure::Builder)?;
@@ -220,13 +228,12 @@ fn start<R: Runtime>(app: &AppHandle<R>, at_sign_in: bool) -> tauri::Result<Opti
     }
     if let Err(issue) = portal.and_then(|()| start_server(app, at_sign_in)) {
         set_phase(app, Phase::Stopped);
-        // An owner who opened the window, or pressed a button in it, sees it there.
-        let show_notice: fn(&AppHandle<R>, &Notice) = if at_sign_in {
-            notify::show_notice
-        } else {
-            |_, _| {}
-        };
-        stopped::say(app, issue, &show_notice);
+        if at_sign_in {
+            stopped::say(app, issue);
+        } else if !app.state::<Arc<DesktopAdapter>>().is_stopped() {
+            // The owner has just opened the window, or pressed a button in it, and sees it there.
+            start_screen::show(app, Some(issue));
+        }
     }
     Ok(opened)
 }
@@ -263,7 +270,7 @@ fn start_server<R: Runtime>(app: &AppHandle<R>, at_sign_in: bool) -> Result<(), 
         Ok(ServerKeeper::spawn(
             server::packaged_server(resources.join("runtime"), data, client_id),
             RestartPolicy::default(),
-            follow_server(app.clone(), Notifier::new(at_sign_in), notify::show_notice),
+            follow_server(app.clone(), Notifier::new(at_sign_in)),
         )?)
     };
     let server = spawn().map_err(|error| StartupIssue::from_error(error.as_ref()))?;
@@ -304,16 +311,11 @@ fn set_phase<R: Runtime>(app: &AppHandle<R>, phase: Phase) {
 /// Connects the portal to whichever server runs, and takes what the server says. This is called on the
 /// server's thread, so nothing here may wait for the owner or the window, or for a lock that the
 /// window's thread can hold for long.
-///
-/// The tests bring their own `show_notice`, so that nothing shows up on this desktop.
 fn follow_server<R: Runtime>(
     app: AppHandle<R>,
     notifier: Notifier,
-    show_notice: impl Fn(&AppHandle<R>, &Notice) + Send + Sync + 'static,
 ) -> impl Fn(ServerEvent) + Send + 'static {
-    let show_notice = Arc::new(show_notice);
     let notifier = Mutex::new(notifier);
-    let show_news = Arc::clone(&show_notice);
     let notify = move |app: &AppHandle<R>, message: &PipeMessage| {
         let settings = app.try_state::<Arc<SettingsStore>>();
         let settings = settings.map(|settings| settings.get()).unwrap_or_default();
@@ -324,14 +326,14 @@ fn follow_server<R: Runtime>(
             PipeMessage::Ended(ended) => notifier.on_ended(ended, &settings, in_front),
         };
         if let Some(notice) = notice {
-            show_news(app, &notice);
+            notify::show(app, &notice);
         }
     };
     let stopped = move |app: &AppHandle<R>, issue: StartupIssue| {
         set_phase(app, Phase::Stopped);
-        let (handle, show_notice) = (app.clone(), Arc::clone(&show_notice));
+        let handle = app.clone();
         // That's where the window says whether the owner looks at it.
-        let _ = app.run_on_main_thread(move || stopped::say(&handle, issue, &*show_notice));
+        let _ = app.run_on_main_thread(move || stopped::say(&handle, issue));
     };
     move |event| {
         let adapter = app.state::<Arc<DesktopAdapter>>();

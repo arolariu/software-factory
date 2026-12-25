@@ -1134,6 +1134,8 @@ dependencies = [
  "tauri-plugin-window-state",
  "tokio",
  "url",
+ "webkit2gtk",
+ "webview2-com",
  "windows",
  "windows-registry",
  "zbus 5.19.0",

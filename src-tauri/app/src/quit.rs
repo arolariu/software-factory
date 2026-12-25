@@ -190,7 +190,7 @@ fn quit_if_agreed<R: Runtime>(app: &AppHandle<R>, agreed: Loss) {
         } else {
             quitting.has_begun.store(false, Ordering::Relaxed);
             // The app may have given up on its server in the meantime.
-            stopped::ask(&handle);
+            stopped::ask_if_seen(&handle);
         }
     });
 }

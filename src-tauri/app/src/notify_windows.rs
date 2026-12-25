@@ -22,7 +22,6 @@ const KEPT: usize = 50;
 /// The last notifications. Windows forgets their handlers when they're dropped.
 static SHOWN: Mutex<VecDeque<ToastNotification>> = Mutex::new(VecDeque::new());
 
-/// Shows a notification in the background. The server's thread calls this and must not wait.
 pub fn show_notice<R: Runtime>(app: &AppHandle<R>, notice: &Notice) {
     let (app, notice) = (app.clone(), notice.clone());
     thread::spawn(move || match show(&app, &notice) {

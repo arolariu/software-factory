@@ -61,8 +61,9 @@ impl DesktopStorage {
     /// the app's events arrive, hydrates `factory.*` `localStorage` keys once per app launch and
     /// mirrors subsequent mutations back to `DesktopStorage`.
     ///
-    /// It also runs in any other page that gets into the window, and sends the window back to the
-    /// portal. The runtime doesn't ask the app about an address that it can't read itself.
+    /// It also runs in any other page that gets into the window, and empties the window, so that the app
+    /// brings the portal back. The runtime doesn't ask the app about an address that it can't read. The
+    /// page can't go to the portal itself, because the proof doesn't go along from another site.
     pub fn init_script(&self, origin: &str, launch_nonce: &str) -> io::Result<String> {
         let snapshot = self.snapshot_json()?;
         let origin_json = serde_json::to_string(origin)
@@ -81,7 +82,7 @@ impl DesktopStorage {
     const isPage = window === window.top && /^https?:$/.test(window.location.protocol);
     if (isPage && window.location.origin !== {start_json}) {{
       window.stop();
-      window.location.replace({origin_json} + "/");
+      window.location.replace("about:blank");
     }}
     return;
   }}
@@ -264,7 +265,7 @@ mod tests {
         assert!(guard.trim_end().ends_with("return;\n  }"), "{guard}");
         assert!(rest.contains(&host), "{rest}");
         // Any other page makes way for the portal, but the app starts on a page of its own.
-        assert!(guard.contains(r#"window.location.replace("http://127.0.0.1:43123" + "/")"#));
+        assert!(guard.contains(r#"window.location.replace("about:blank")"#));
         let start_screen = start_screen::ADDRESS.trim_end_matches('/');
         let stays = format!(r#"window.location.origin !== "{start_screen}") {{"#);
         assert!(guard.contains(&stays), "{guard}");

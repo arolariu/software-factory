@@ -186,6 +186,11 @@ impl StartScreen {
             .filter(|address| Some(address) != destination.as_ref())
     }
 
+    /// Another page came into the portal's place, so the window has to go there again.
+    pub fn portal_is_gone(&self) {
+        self.state().has_portal = false;
+    }
+
     /// The page can take scripts from now on. Returns the one that says how things stand.
     pub fn page_finished(&self) -> String {
         let mut state = self.state();

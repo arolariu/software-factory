@@ -6,6 +6,8 @@ use factory_desktop_protocol::{
     Ended, ItemKind, Outcome, Platform, PortalPath, Status, WaitingItem,
 };
 
+use tauri::{AppHandle, Manager as _, Runtime};
+
 use crate::settings::Settings;
 
 /// One notification. A click on it shows the window, on `href` if there is one.
@@ -174,10 +176,28 @@ fn escape_markup(text: &str) -> String {
         .replace('>', "&gt;")
 }
 
+type Show<R> = Box<dyn Fn(&AppHandle<R>, &Notice) + Send + Sync>;
+
+/// How the app shows notifications. The tests only collect them, so nothing shows up on their desktop.
+pub struct Notices<R: Runtime>(pub Show<R>);
+
+impl<R: Runtime> Default for Notices<R> {
+    fn default() -> Self {
+        Self(Box::new(show_notice))
+    }
+}
+
+/// Shows a notification in the background. The server's thread calls this and must not wait.
+pub fn show<R: Runtime>(app: &AppHandle<R>, notice: &Notice) {
+    (app.state::<Notices<R>>().0)(app, notice);
+}
+
 #[cfg(windows)]
-pub use crate::notify_windows::show_notice;
+use crate::notify_windows::show_notice;
 #[cfg(not(windows))]
-pub use plugin::{follow_clicks, plugin, show_notice};
+use plugin::show_notice;
+#[cfg(not(windows))]
+pub use plugin::{follow_clicks, plugin};
 
 /// Tauri's plugin shows notifications on macOS and Linux, and reports late clicks there too.
 #[cfg(not(windows))]
@@ -225,7 +245,6 @@ mod plugin {
         });
     }
 
-    /// Shows a notification in the background. The server's thread calls this and must not wait.
     pub fn show_notice<R: Runtime>(app: &AppHandle<R>, notice: &Notice) {
         #[cfg(target_os = "linux")]
         let body = super::escape_markup(&notice.body);
