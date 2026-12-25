@@ -166,13 +166,14 @@ export function createArtifactDriftInspector(deps: {
           const patch = beforeText !== null && afterText !== null
             ? formatLineDiff(beforeText, afterText, {
               maxLines: MAX_DRIFT_LINE_DIFF_LINES,
-              maxChars: MAX_DRIFT_LINE_DIFF_CHARS,
+              // Reserve one extra character to distinguish an exact fit from a clipped review.
+              maxChars: MAX_DRIFT_LINE_DIFF_CHARS + 1,
             })
             : null;
           return {
             path: filePath.slice(0, MAX_DRIFT_PATH_LENGTH),
             status,
-            patch,
+            patch: patch !== null && patch.length > MAX_DRIFT_LINE_DIFF_CHARS ? null : patch,
             valid,
             validationError,
           };
@@ -256,10 +257,14 @@ export function createArtifactDriftInspector(deps: {
 
         const hasMore = offset + diffFiles.length < totalFiles;
         const omittedCount = Math.max(0, totalFiles - (offset + diffFiles.length));
+        const { host, scope, name } = connection.target;
+        const repo = `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
 
         return {
           baseSha,
           headSha,
+          // Compare the reviewed commits directly, not a moving branch or its merge base.
+          reviewUrl: baseSha ? `${repo}/compare/${baseSha}..${headSha}` : `${repo}/tree/${headSha}/jobs`,
           files: diffFiles,
           valid: overallValid,
           totalFiles,

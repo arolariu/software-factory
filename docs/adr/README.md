@@ -79,6 +79,8 @@ The owner retired these proposals on 2026-12-21 with [0037](0037-two-execution-r
 
 ## Issue decisions
 
+Related to proposed ADR 0029: [bounded drift comparisons and external review](../architecture/diagrams/s13-artifact-sync.md).
+
 The [issue decision index](issue-decisions.md) preserves the rationale from completed
 run plans, including the desktop shell, Sync recovery, work-item editing, visual evidence,
 artifact storage, conflicts, reviews and Insights. These are not accepted numbered ADRs.

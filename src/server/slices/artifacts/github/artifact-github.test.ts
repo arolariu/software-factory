@@ -5832,6 +5832,7 @@ describe('artifact-github', () => {
       const adoptDiff = await adoptBad.service.getDriftDiff(alice, 'conn-1');
       expect(Value.Check(ArtifactBranchDriftResponse, adoptDiff)).toBe(true);
       expect(adoptDiff.baseSha).toBeNull();
+      expect(adoptDiff.reviewUrl).toBe(`https://github.com/org/repo/tree/${adoptDiff.headSha}/jobs`);
       expect(adoptDiff.valid).toBe(false);
       expect(adoptDiff.files).toHaveLength(1);
       expect(adoptDiff.files[0]).toMatchObject({
@@ -5862,7 +5863,7 @@ describe('artifact-github', () => {
       // Unverified commit modifies job.yaml validly AND adds a malformed second job
       const badHead = drift.pushCommit(branchName, {
         'jobs/ci-triage/job.yaml': makeJobYaml('ci-triage', { description: 'Edited externally' }),
-        'jobs/bad-job/job.yaml': 'schemaVersion: 999\nkind: software-factory-job\n',
+        'jobs/bad-job/job.yaml': 'schemaVersion: 999\n'.padEnd(65_536, 'x'),
       }, { verified: false, authorId: 9999 });
       expect(await drift.service.inspectBranch(alice, 'conn-1')).toMatchObject({
         state: 'drifted',
@@ -5875,6 +5876,7 @@ describe('artifact-github', () => {
       expect(Value.Check(ArtifactBranchDriftResponse, diff)).toBe(true);
       expect(diff.baseSha).toBe(v1Commit);
       expect(diff.headSha).toBe(badHead);
+      expect(diff.reviewUrl).toBe(`https://github.com/org/repo/compare/${v1Commit}..${badHead}`);
       expect(diff.valid).toBe(false);
       expect(diff.files).toHaveLength(2);
       const editedFile = diff.files.find((x) => x.path === 'jobs/ci-triage/job.yaml')!;
@@ -5885,6 +5887,7 @@ describe('artifact-github', () => {
       expect(editedFile.patch).toContain('+description: Edited externally');
       const badFile = diff.files.find((x) => x.path === 'jobs/bad-job/job.yaml')!;
       expect(badFile.status).toBe('added');
+      expect(badFile.patch).toBeNull();
       expect(badFile.valid).toBe(false);
       expect(badFile.validationError).toBeTruthy();
 

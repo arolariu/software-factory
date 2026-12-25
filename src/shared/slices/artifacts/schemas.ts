@@ -1,5 +1,5 @@
 import Type, { type Static } from 'typebox';
-import { at, id, names, nullable, strictObject } from '../../core/schemas.js';
+import { at, id, names, nullable, strictObject, urlSchema } from '../../core/schemas.js';
 import {
   ARTIFACT_BRANCH_PREFIX,
   ARTIFACT_BRANCH_REASONS,
@@ -68,6 +68,7 @@ export type ArtifactBranchDriftFileDto = Static<typeof ArtifactBranchDriftFileDt
 export const ArtifactBranchDriftResponse = strictObject({
   baseSha: nullable(gitSha),
   headSha: nullable(gitSha),
+  reviewUrl: Type.Optional(urlSchema),
   files: Type.Array(ArtifactBranchDriftFileDto, { maxItems: MAX_DRIFT_DIFF_FILES }),
   valid: Type.Boolean(),
   totalFiles: count,

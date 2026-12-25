@@ -548,6 +548,11 @@ copies cannot coordinate writers. Stop the earlier instance first.
 
 ### Schedule a job
 
+Settings links to Jobs for [drift review](diagrams/s13-artifact-sync.md).
+Line comparisons stop above 2,000 lines per side or 256 grouped edits.
+An unavailable or incomplete patch requires review of the exact revisions
+on GitHub before the portal enables acknowledgement.
+
 [Jobs](../../src/server/slices/jobs/) are recurring or manual Copilot work, not issue runs.
 The scheduler checks the job's runtime and output policy, then claims scheduled slots
 on the artifact branch so multiple installations do not all run the same occurrence.

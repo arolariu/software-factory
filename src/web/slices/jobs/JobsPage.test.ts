@@ -656,6 +656,16 @@ it('shows the job that Back and Forward ask for in place of the templates or a n
   await expect.element(heading('pr-digest')).toBeVisible();
 });
 
+it('shows an unavailable comparison rather than a blank instruction diff', async () => {
+  const job = makeSeededJobs()[0]!;
+  job.versions[0]!.instructions = 'x\n'.repeat(2001);
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('tab', { name: /Diff v1 → v2/ }).click();
+  await expect.element(page.getByRole('region', { name: 'Instruction line diff' }))
+    .toHaveTextContent('Too large to compare');
+});
+
 it('filters the run ledger independently from the pinned output and keeps zero different from missing cost', async () => {
   const job = makeSeededJobs()[0]!;
   job.executions.push(makeExecution({ number: 3, credits: null, model: '', runKey: 'manual-3' }));
@@ -1862,6 +1872,13 @@ it('loads drift diffs on Review drift and enables Acknowledge drift only when va
   };
   await page.getByRole('button', { name: 'Review drift' }).click();
   await expect.element(page.getByText(/No changed job files found/i)).toBeVisible();
+  await page.getByRole('button', { name: 'Close' }).click();
+
+  state.driftByConn!['conn-drift'] = { ...validDrift, files: [{ ...validDrift.files[0]!, patch: null }] };
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await expect.element(page.getByText(/comparison could not be verified/)).toBeVisible();
+  await expect.element(page.getByRole('checkbox', { name: /I reviewed/ })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
   await page.getByRole('button', { name: 'Close' }).click();
 
   // Switch to valid drift -> Acknowledge drift is enabled and calls POST .../acknowledge-drift
@@ -3399,10 +3416,37 @@ it('paginates drift review files and keeps Acknowledge drift disabled until all 
 
   await page.getByRole('button', { name: 'Close' }).click();
 
+  // Finishing pagination must not hide an unavailable comparison from an earlier page.
+  page1.files[0]!.patch = null;
+  page1.reviewUrl = page2.reviewUrl = `https://github.com/org/paged-drift-repo/compare/${page1.baseSha}..${page1.headSha}`;
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await page.getByRole('button', { name: 'Load all remaining files' }).click();
+  await expect.element(page.getByText('Showing 2 of 2 changed files')).toBeVisible();
+  expect(page.getByRole('button', { name: 'Acknowledge drift' }).element()).toBeDisabled();
+  await expect.element(page.getByText(/Diff unavailable/)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Compare on GitHub' }))
+    .toHaveAttribute('href', `https://github.com/org/paged-drift-repo/compare/${page1.baseSha}..${page1.headSha}`);
+  expect(calls.some((call) => call.url.endsWith('/acknowledge-drift'))).toBe(false);
+  const reviewed = page.getByRole('checkbox', { name: /I reviewed/ });
+  await reviewed.click();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeEnabled();
+  await reviewed.click();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
+  await reviewed.click();
+  await page.getByRole('button', { name: 'Close' }).click();
+
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await expect.element(reviewed).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Load all remaining files' }).click();
+  await expect.element(reviewed).not.toBeChecked();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Close' }).click();
+
   // Fail closed when compare itself was truncated with omittedCount > 0 even when hasMore is false
   truncatedFinal = true;
   await page.getByRole('button', { name: 'Review drift' }).click();
   await expect.element(page.getByText('Load all remaining changed files before acknowledging drift.')).toBeVisible();
+  await expect.element(reviewed).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
 });
 
