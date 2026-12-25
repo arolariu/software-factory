@@ -1,7 +1,7 @@
 import { readFileSync, writeFileSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { instrumentDatabase, type DbInstance } from '../telemetry/sqlite.js';
-import { migrate } from './migrations.js';
+import { migrate, SCHEMA_VERSION } from './migrations.js';
 import { openDatabase } from './open.js';
 
 let migratedSnapshot: Buffer | null = null;
@@ -54,11 +54,14 @@ export function openV56TestDb(path?: string): SQLite.Database {
   return db;
 }
 
-/** Leaves a database at `path` that startup must refuse: one too old to upgrade, one with data that blocks the upgrade, or one with cleanup that can't finish. */
-export function prepareUpgradeFailure(path: string, failure: 'too-old' | 'upgrade' | 'cleanup') {
+/** Leaves a database at `path` that startup must refuse: one from a newer version, one too old to upgrade, one with data that blocks the upgrade, or one with cleanup that can't finish. */
+export function prepareUpgradeFailure(path: string, failure: 'too-new' | 'too-old' | 'upgrade' | 'cleanup') {
   const db = failure === 'upgrade' ? openV56TestDb(path) : openDatabase(path);
   try {
-    if (failure === 'too-old') {
+    if (failure === 'too-new') {
+      migrate(db);
+      db.pragma(`user_version = ${SCHEMA_VERSION + 1}`);
+    } else if (failure === 'too-old') {
       db.exec('CREATE TABLE users (id TEXT)');
       db.pragma('user_version = 29');
     } else if (failure === 'upgrade') {

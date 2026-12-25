@@ -937,6 +937,10 @@ fn the_tray_goes_by_what_the_server_does_and_says() {
     let report = follow_server(app.handle().clone(), Notifier::new(false));
     let heading = || board.view().heading;
     assert_eq!(heading(), "Starting");
+    report(ServerEvent::Upgrading);
+    let page = app.state::<Arc<StartScreen>>().script();
+    assert_eq!(page, "window.startScreen?.show(null, true)");
+    assert_eq!(heading(), "Starting");
     report(ServerEvent::Ready {
         port: 43123,
         channel: Zeroizing::new("ab".repeat(32)),

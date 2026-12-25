@@ -4,7 +4,7 @@ use factory_desktop_protocol::{Ended, PortalPath, Status, WaitingItem};
 
 use super::*;
 use crate::{
-    readiness::{read_first_status, read_ready},
+    readiness::{StartupLine, read_first_status, read_startup_line},
     wait_for_status,
 };
 /// A server's first status, while nobody is signed in.
@@ -15,7 +15,8 @@ pub(crate) const ENDED: &str = r#"{"v":1,"type":"ended","data":{"id":"run:9c","k
 fn keeps_the_line_that_follows_ready() {
     let text = format!("ready 4321\n{STATUS}\n");
     let mut pipe = BufReader::new(text.as_bytes());
-    assert_eq!(read_ready(&mut pipe).unwrap(), 4321);
+    let ready = read_startup_line(&mut pipe).unwrap();
+    assert_eq!(ready, StartupLine::Ready(4321));
     assert!(matches!(
         read_first_status(&mut pipe).unwrap(),
         PipeMessage::Status(_)

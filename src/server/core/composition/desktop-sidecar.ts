@@ -43,6 +43,7 @@ function startupCode(error: unknown) {
     case 'INSTANCE_LOCKED': return 'locked';
     case 'OWNER_APP_INVALID': return 'owner';
     case 'VAULT_ERROR': return 'vault';
+    case 'DATABASE_TOO_NEW': return 'too-new';
     case 'UPGRADE_TOO_OLD': return 'too-old';
     case 'UPGRADE_BLOCKED': return 'upgrade';
     case 'CREDENTIAL_CLEANUP_FAILED': return 'cleanup';
@@ -75,6 +76,7 @@ export function terminateOwnedProcessGroup(
  * to `readiness`, and shuts down cleanly when `control` closes or `options.signal` aborts.
  * After `ready`, `readiness` carries only the messages of `startDesktopStatus`, one per line.
  * For a vault-key preflight the supervisor waits for `key\n` before sending the second 32 bytes.
+ * `upgrading\n` can come before either. From then on, the supervisor has no time limit.
  */
 export async function runDesktopSidecar(
   control: Readable,
@@ -148,6 +150,7 @@ export async function runDesktopSidecar(
         desktop: {
           channelToken: frame.toString('hex', 0, DESKTOP_CHANNEL_TOKEN_BYTES),
           ...(options.vaultKeyPreflight ? { requestVaultKey } : {}),
+          announceUpgrade: () => writeReadiness('upgrading\n'),
         },
         management: {
           publicOrigin: desktopOrigin,

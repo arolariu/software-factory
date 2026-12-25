@@ -3,13 +3,19 @@
   const [starting, problem, actions, retry, logs, quit] =
     ['starting', 'problem', 'actions', 'retry', 'show-logs', 'quit'].map((id) => document.getElementById(id));
   const [heading, rest] = problem.children;
+  const [doing, detail] = starting.querySelectorAll('h1, p');
   let shown = null;
+  let isUpgrade = false;
 
-  // The app calls this with what keeps it from starting, or with null while it starts. It says the
-  // same thing twice if it can't know whether the page was there the first time.
-  function show(message) {
-    if (message === shown) return;
+  // The app calls this with what keeps it from starting, or with null while it starts. An upgrade of the
+  // owner's data can come first. The app says the same thing twice if it can't know whether the page was
+  // there the first time.
+  function show(message, isUpgrading = false) {
+    if (message === shown && isUpgrading === isUpgrade) return;
     shown = message;
+    isUpgrade = isUpgrading;
+    doing.textContent = isUpgrading ? 'Updating your data' : 'Starting Software Factory';
+    detail.textContent = isUpgrading ? 'This can take a few minutes' : 'Opening your workspace';
     const isStuck = message !== null;
     if (isStuck) {
       const end = `${message} `.indexOf('. ');

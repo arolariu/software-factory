@@ -59,6 +59,8 @@ impl RestartPolicy {
 }
 
 pub enum ServerEvent {
+    /// The server that's starting brings the owner's data up to date first. That can take minutes.
+    Upgrading,
     /// The server answers on this port, to whoever has the channel's token.
     Ready {
         port: u16,
@@ -84,7 +86,9 @@ pub trait RunningServer: Send {
 }
 
 /// What a server tells its keeper.
-pub struct ServerSignals {
+pub struct ServerSignals<'a> {
+    /// The server brings the owner's data up to date before it's ready.
+    pub on_upgrade: &'a mut dyn FnMut(),
     /// The server said something. The thread that reads its output calls this, and doesn't read on
     /// before it returns. So this must not wait for anything.
     pub on_message: Box<dyn FnMut(PipeMessage) + Send>,
@@ -92,7 +96,8 @@ pub struct ServerSignals {
     pub on_exit: Box<dyn FnOnce() + Send>,
 }
 
-pub type StartServer = Box<dyn FnMut(ServerSignals) -> io::Result<Box<dyn RunningServer>> + Send>;
+pub type StartServer =
+    Box<dyn FnMut(ServerSignals<'_>) -> io::Result<Box<dyn RunningServer>> + Send>;
 
 /// The server that comes with the app. Both folders must come from the app, never from a web request.
 pub fn packaged_server(stage: PathBuf, data: PathBuf, client_id: Option<String>) -> StartServer {
@@ -101,6 +106,7 @@ pub fn packaged_server(stage: PathBuf, data: PathBuf, client_id: Option<String>)
             &stage,
             &data,
             client_id.as_deref(),
+            signals.on_upgrade,
             signals.on_message,
             signals.on_exit,
         )?;
@@ -303,8 +309,8 @@ fn keep_running(
     // Until the server has run once, waiting doesn't help. The owner has to see what's wrong.
     let mut has_run = false;
     while let Some(issue) = run_once(&mut start, shared, |event| {
-        // Only a server that has started has something to report.
-        has_run = true;
+        // Everything else comes from a server that has started.
+        has_run |= !matches!(event, ServerEvent::Upgrading);
         report(event);
     }) {
         // The owner can only answer what comes next. Anything asked before was about this start.
@@ -354,6 +360,7 @@ fn run_once(
     };
     let began = Instant::now();
     let signals = ServerSignals {
+        on_upgrade: &mut || report(ServerEvent::Upgrading),
         on_message: Box::new(on_message),
         on_exit: Box::new(on_exit),
     };

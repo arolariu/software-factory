@@ -11,7 +11,7 @@ use std::{
 
 use factory_desktop_protocol::{Ended, ItemKind, Outcome, Status};
 
-use Step::{Crashes, EndsEarly, Fails, FailsWith, Hangs, Panics, Runs};
+use Step::{Crashes, EndsEarly, Fails, FailsWith, Hangs, Panics, Runs, Upgrades};
 
 use super::*;
 
@@ -27,6 +27,8 @@ enum Step {
     Panics,
     /// Meets the test at the barrier twice, then takes the next step.
     Hangs(Arc<Barrier>),
+    /// Says that it brings the data up to date, then takes the next step.
+    Upgrades,
 }
 
 /// Stands in for the server. Each start takes the next step.
@@ -93,7 +95,7 @@ impl Scripted {
         (keeper, messages, go_on)
     }
 
-    fn start(&self, signals: ServerSignals) -> io::Result<Box<dyn RunningServer>> {
+    fn start(&self, signals: ServerSignals<'_>) -> io::Result<Box<dyn RunningServer>> {
         let mut step = {
             let mut script = self.script();
             assert!(!script.folder_is_locked, "the old server is still there");
@@ -107,6 +109,10 @@ impl Scripted {
             barrier.wait();
             step = self.script().next_step();
         }
+        if matches!(step, Upgrades) {
+            (signals.on_upgrade)();
+            step = self.script().next_step();
+        }
         match step {
             Fails => return Err(io::Error::other("invented")),
             FailsWith(kind, text) => return Err(io::Error::new(kind, text)),
@@ -117,7 +123,7 @@ impl Scripted {
                 }));
             }
             Panics => panic!("invented"),
-            Crashes | Runs | Hangs(_) => {}
+            Crashes | Runs | Hangs(_) | Upgrades => {}
         }
         // The supervisor refuses a server that doesn't begin with a status.
         self.say(self.starts(), status(self.starts()));
@@ -244,6 +250,7 @@ impl Events {
 
     fn next(&self) -> &'static str {
         match self.receive() {
+            ServerEvent::Upgrading => "Upgrading",
             ServerEvent::Ready { .. } => "Ready",
             ServerEvent::Message(_) => "Message",
             ServerEvent::Failed(_) => "Failed",
@@ -656,11 +663,22 @@ fn a_server_that_repeats_an_ending_does_not_fill_the_log() {
     assert!(endings[11].contains("1000"), "{}", endings[11]);
 }
 
+/// Until the server has run once, waiting doesn't help. An upgrade that fails isn't a run yet.
+#[test]
+fn an_upgrade_is_reported_and_its_failure_waits_for_the_owner() {
+    let server = Scripted::new([Upgrades, Fails, Upgrades, Runs]);
+    let (keeper, events) = server.keep(quick());
+    assert_eq!(events.take(2), ["Upgrading", "Failed"]);
+    keeper.retry();
+    assert_eq!(events.take(3), ["Upgrading", "Ready", "Message"]);
+}
+
 #[test]
 fn an_incomplete_installation_is_named_before_anything_starts() {
     let root = std::env::temp_dir();
     let mut start = packaged_server(root.join("no-such-stage"), root, None);
     let signals = ServerSignals {
+        on_upgrade: &mut || panic!("nothing ran"),
         on_message: Box::new(|_| panic!("nothing ran")),
         on_exit: Box::new(|| panic!("nothing ran")),
     };

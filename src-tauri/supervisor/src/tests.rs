@@ -13,10 +13,10 @@ use factory_desktop_protocol::PipeMessage;
 use factory_desktop_vault_key::VaultKey;
 
 use super::{
-    EndedBeforeReady, Ready, Sidecar, describe, environment_is_allowed,
+    EndedBeforeReady, Ready, START_TIMEOUT, Sidecar, describe, environment_is_allowed,
     output::tests::{ENDED, STATUS, messages_in, status_with},
     platform::{InstanceLock, OwnedChild, RuntimePaths, real_folder},
-    readiness::{read_key_request, read_ready},
+    readiness::{StartupLine, read_startup_line},
     sidecar_command, start_process, watch_sidecar_output,
 };
 
@@ -46,6 +46,10 @@ fn reads_only_exact_allowlisted_readiness() {
             "Packaged portal files are missing",
         ),
         (b"error locked\n".as_slice(), "Another Factory process owns"),
+        (
+            b"error too-new\n".as_slice(),
+            "Database from a newer version",
+        ),
         (b"error too-old\n".as_slice(), "Database too old to upgrade"),
         (b"error upgrade\n".as_slice(), "Database upgrade blocked"),
         (b"error cleanup\n".as_slice(), "Credential cleanup failed"),
@@ -56,41 +60,39 @@ fn reads_only_exact_allowlisted_readiness() {
         ),
     ];
     for (frame, expected) in errors {
-        let error = read_ready(frame).unwrap_err();
+        let error = read_startup_line(frame).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert!(error.to_string().contains(expected));
     }
 
-    assert_eq!(read_ready(&b"ready 1\n"[..]).unwrap(), 1);
-    assert_eq!(read_ready(&b"ready 65535\n"[..]).unwrap(), 65_535);
-    for invalid in [
-        b"ready 0\n".as_slice(),
-        b"ready 01\n".as_slice(),
-        b"ready 65536\n".as_slice(),
-        b"ready 1 \n".as_slice(),
-        b"error unexpected provider text\n".as_slice(),
+    for (line, expected) in [
+        ("upgrading\n", StartupLine::Upgrading),
+        ("key\n", StartupLine::Key),
+        ("ready 1\n", StartupLine::Ready(1)),
+        ("ready 65535\n", StartupLine::Ready(65_535)),
     ] {
-        let error = read_ready(invalid).unwrap_err();
+        assert_eq!(read_startup_line(line.as_bytes()).unwrap(), expected);
+    }
+    for invalid in [
+        "upgrading 1\n",
+        "key other\n",
+        "ready 0\n",
+        "ready 01\n",
+        "ready 65536\n",
+        "ready 1 \n",
+        "error unexpected provider text\n",
+    ] {
+        let error = read_startup_line(invalid.as_bytes()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!error.to_string().contains("provider text"));
     }
 }
 
 #[test]
-fn only_an_explicit_preflight_can_request_a_new_key() {
-    read_key_request(b"key\n".as_slice()).unwrap();
-    assert!(read_ready(b"key\n".as_slice()).is_err());
-    assert!(read_key_request(b"ready 1234\n".as_slice()).is_err());
-    assert!(read_key_request(b"key other\n".as_slice()).is_err());
-    let error = read_key_request(b"error cleanup\n".as_slice()).unwrap_err();
-    assert!(error.to_string().contains("Credential cleanup failed"));
-}
-
-#[test]
 fn rejects_oversized_readiness() {
     let mut frame = vec![b'x'; 33];
     frame.push(b'\n');
-    let error = read_ready(frame.as_slice()).unwrap_err();
+    let error = read_startup_line(frame.as_slice()).unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(error.to_string(), "Invalid desktop readiness frame.");
@@ -362,16 +364,27 @@ enum Then {
     Stays,
 }
 
-/// Stands in for the server. It reads its token and says this. It ends with exit code 3.
+/// Stands in for the server. It reads its token and says this. An upgrade takes it five seconds. It ends
+/// with exit code 3.
 fn fake_server(root: &Path, says: &str, then: Then) -> Command {
-    let lines = root.join("lines");
-    fs::write(&lines, says).unwrap();
+    const UPGRADING: &str = "upgrading\n";
+    let (at_once, later) = match says.split_once(UPGRADING) {
+        Some((_, later)) => (UPGRADING, later),
+        None => (says, ""),
+    };
+    let (lines, last_lines) = (root.join("lines"), root.join("last-lines"));
+    fs::write(&lines, at_once).unwrap();
+    fs::write(&last_lines, later).unwrap();
     let is_error = says.starts_with("error");
     let mut command;
     if cfg!(windows) {
         command = Command::new("cmd");
         // A space before the first `&` would be a prompt, and end up in the output.
         command.args(["/c", "set", "/p", "token=&type"]).arg(lines);
+        if !later.is_empty() {
+            command.args(["&ping", "-n", "6", "127.0.0.1", ">nul", "&type"]);
+            command.arg(last_lines);
+        }
         if then == Then::Stays {
             command.args(["&findstr", "x", ">nul"]);
         } else if is_error {
@@ -384,9 +397,10 @@ fn fake_server(root: &Path, says: &str, then: Then) -> Command {
             Then::Ends if is_error => "sleep 1",
             Then::Ends => ":",
         };
-        let script = format!(r#"read -r token; cat "$0"; {wait}; exit 3"#);
+        let upgrade = r#"if [ -s "$1" ]; then sleep 5; cat "$1"; fi"#;
+        let script = format!(r#"read -r token; cat "$0"; {upgrade}; {wait}; exit 3"#);
         command = Command::new("sh");
-        command.arg("-c").arg(script).arg(lines);
+        command.arg("-c").arg(script).args([lines, last_lines]);
     }
     command
         .stdin(Stdio::piped())
@@ -397,6 +411,27 @@ fn fake_server(root: &Path, says: &str, then: Then) -> Command {
 
 /// Starts it, with the vault-key check or without.
 fn start(root: &Path, says: &str, then: Then, checks_key: bool, token: &[u8]) -> io::Result<Ready> {
+    let no_upgrade = || panic!("there's nothing to upgrade");
+    start_within(
+        START_TIMEOUT,
+        root,
+        says,
+        then,
+        checks_key,
+        token,
+        no_upgrade,
+    )
+}
+
+fn start_within(
+    limit: Duration,
+    root: &Path,
+    says: &str,
+    then: Then,
+    checks_key: bool,
+    token: &[u8],
+    on_upgrade: impl FnMut(),
+) -> io::Result<Ready> {
     let command = |preflight| {
         assert_eq!(preflight, checks_key);
         fake_server(root, says, then)
@@ -409,7 +444,7 @@ fn start(root: &Path, says: &str, then: Then, checks_key: bool, token: &[u8]) ->
         }
         Ok(VaultKey::new([2; 32]))
     };
-    start_process(command, token, load_key)
+    start_process(command, token, load_key, on_upgrade, limit)
 }
 
 /// What went wrong with a start.
@@ -440,6 +475,36 @@ fn a_start_keeps_whatever_arrives_with_the_line_before() {
         assert!(matches!(messages_in(output)[..], [PipeMessage::Ended(_)]));
         let end = child.stop_tree(Duration::from_secs(5)).unwrap();
         assert_eq!(end.code(), Some(3));
+    }
+}
+
+/// Cut off, an upgrade would begin again with each start, and never get to its end.
+#[test]
+fn an_upgrade_may_take_longer_than_a_start() {
+    let limit = Duration::from_secs(4);
+    let upgrades = [(false, "ready 4321"), (true, "key\nready 4321")].map(|(checks_key, says)| {
+        thread::spawn(move || {
+            let root = tempfile::tempdir().unwrap();
+            let says = format!("upgrading\n{says}\n{STATUS}\n");
+            let mut count = 0;
+            let on_upgrade = || count += 1;
+            let began = Instant::now();
+            let ready = start_within(
+                limit,
+                root.path(),
+                &says,
+                Then::Stays,
+                checks_key,
+                TOKEN,
+                on_upgrade,
+            );
+            assert_eq!(ready.unwrap().port, 4321);
+            assert!(began.elapsed() > limit);
+            assert_eq!(count, 1);
+        })
+    });
+    for upgrade in upgrades {
+        upgrade.join().unwrap();
     }
 }
 
@@ -475,7 +540,9 @@ fn a_wrong_line_is_not_taken_for_an_end() {
     for (says, checks_key) in [
         ("hello\n", false),
         ("hello\n", true),
+        // Only a check of the vault key can ask for a new one, and it has to.
         ("key\n", false),
+        ("ready 4321\n", true),
         ("ready 4321\nhello\n", false),
         (another_version, false),
     ] {
@@ -689,6 +756,7 @@ fn packaged_sidecar_starts_and_stops() {
         &stage,
         data.path(),
         None,
+        || panic!("a new data folder needs no upgrade"),
         move |message| {
             let _ = report.send(message);
         },

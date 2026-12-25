@@ -23,7 +23,9 @@ pub use output::{LogLimit, describe};
 
 use output::read_messages;
 use platform::{InstanceLock, OwnedChild, RuntimePaths};
-use readiness::{no_status_error, read_first_status, read_key_request, read_ready};
+use readiness::{
+    StartupLine, invalid_readiness_error, no_status_error, read_first_status, read_startup_line,
+};
 
 mod output;
 mod platform;
@@ -31,7 +33,9 @@ mod readiness;
 #[cfg(unix)]
 mod shell_path;
 
-const START_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the server may stay silent while it starts. Usually it takes a second or two, but on a slow
+/// computer that has just started, much longer.
+const START_TIMEOUT: Duration = Duration::from_secs(60);
 const STOP_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The sidecar ended while it was starting.
@@ -88,20 +92,23 @@ impl Sidecar {
         data_dir: &Path,
         github_client_id: Option<&str>,
     ) -> io::Result<Self> {
-        Self::start_with_handlers(stage, data_dir, github_client_id, |_| {}, || {})
+        Self::start_with_handlers(stage, data_dir, github_client_id, || {}, |_| {}, || {})
     }
 
-    /// Starts the bundled runtime. `on_message` gets every message, from the sidecar's first status on.
-    /// `on_exit` follows the last one if the sidecar ends without [`stop`](Self::stop).
+    /// Starts the bundled runtime. `on_upgrade` is called if the sidecar has to bring the owner's data up
+    /// to date first. That can take minutes, and this waits for it. `on_message` gets every message, from
+    /// the sidecar's first status on. `on_exit` follows the last one if the sidecar ends without
+    /// [`stop`](Self::stop).
     ///
-    /// Both run on the thread that reads the sidecar's output, so they may only hand on what they get.
-    /// They must not wait for anything: not for the window or the owner, and not for a lock that the
-    /// window's thread can hold for long. While they wait, nobody reads. Then the pipe fills up, and on
-    /// Windows the whole sidecar stands still until there's room again.
+    /// The last two run on the thread that reads the sidecar's output, so they may only hand on what
+    /// they get. They must not wait for anything: not for the window or the owner, and not for a lock
+    /// that the window's thread can hold for long. While they wait, nobody reads. Then the pipe fills
+    /// up, and on Windows the whole sidecar stands still until there's room again.
     pub fn start_with_handlers(
         stage: &Path,
         data_dir: &Path,
         github_client_id: Option<&str>,
+        on_upgrade: impl FnMut(),
         on_message: impl FnMut(PipeMessage) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
@@ -125,6 +132,8 @@ impl Sidecar {
             |preflight| sidecar_command(&runtime, &data_dir, github_client_id, preflight),
             token.as_slice(),
             |check| factory_desktop_vault_key::load_or_initialize(&data_dir, check),
+            on_upgrade,
+            START_TIMEOUT,
         )?;
         let started = Self {
             child,
@@ -172,10 +181,13 @@ struct Ready {
 
 /// Starts the process and takes it through its start-up lines, until it has a port and has sent its
 /// first status. `load_key` can have the vault key checked first, and then the same process carries on.
+/// Unless it upgrades, the process may take up to `limit` for each line.
 fn start_process(
     command: impl Fn(bool) -> Command,
     token: &[u8],
     load_key: impl FnOnce(&mut dyn FnMut() -> io::Result<()>) -> io::Result<VaultKey>,
+    mut on_upgrade: impl FnMut(),
+    limit: Duration,
 ) -> io::Result<Ready> {
     let launch = |preflight: bool| -> io::Result<_> {
         let mut child = OwnedChild::spawn(command(preflight))
@@ -191,13 +203,26 @@ fn start_process(
         // Every line goes through this one. A second reader would miss what this one has read ahead.
         Ok((child, input, BufReader::new(output)))
     };
+    let mut next_line = |output| {
+        let (line, output) = wait_for_frame(output, limit, |pipe| read_startup_line(pipe))?;
+        if line != StartupLine::Upgrading {
+            return Ok((line, output));
+        }
+        on_upgrade();
+        // This takes as long as it takes. Cut off, it would begin again with the next start, and never
+        // get any further.
+        wait_for_frame(output, Duration::MAX, |pipe| read_startup_line(pipe))
+    };
 
     // Keep the same sidecar and its database lock through key publication.
     let mut checked = None;
     let key = load_key(&mut || {
         let (mut child, input, output) = launch(true)?;
-        let asked = wait_for_frame(output, START_TIMEOUT, |pipe| read_key_request(pipe));
-        let ((), output) = or_its_end(asked, &mut child)?;
+        let asked = next_line(output).and_then(|(line, output)| match line {
+            StartupLine::Key => Ok(output),
+            _ => Err(invalid_readiness_error()),
+        });
+        let output = or_its_end(asked, &mut child)?;
         checked = Some((child, input, output));
         Ok(())
     })
@@ -210,8 +235,10 @@ fn start_process(
     or_its_end(written, &mut child).map_err(|error| startup_error("startup frame", error))?;
     drop(key);
 
-    let ready = wait_for_frame(output, START_TIMEOUT, |pipe| read_ready(pipe))
-        .and_then(|(port, output)| Ok((port, wait_for_status(output, START_TIMEOUT)?)));
+    let ready = next_line(output).and_then(|(line, output)| match line {
+        StartupLine::Ready(port) => Ok((port, wait_for_status(output, limit)?)),
+        _ => Err(invalid_readiness_error()),
+    });
     let (port, (status, output)) =
         or_its_end(ready, &mut child).map_err(|error| startup_error("readiness", error))?;
     Ok(Ready {

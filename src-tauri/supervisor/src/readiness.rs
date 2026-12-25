@@ -6,7 +6,19 @@ use crate::output::{CUT_OFF, read_line};
 
 const MAX_READINESS_BYTES: u64 = 33;
 
-fn read_startup_line(output: impl BufRead) -> io::Result<Vec<u8>> {
+/// What the server says while it starts.
+#[derive(Debug, PartialEq)]
+pub(crate) enum StartupLine {
+    /// It brings the owner's data up to date first.
+    Upgrading,
+    /// It has checked that there may be a new vault key, and waits for it.
+    Key,
+    /// It answers on this port.
+    Ready(u16),
+}
+
+/// Reads one of these lines. If the server says instead that it can't start, that's the error.
+pub(crate) fn read_startup_line(output: impl BufRead) -> io::Result<StartupLine> {
     let mut line = Vec::with_capacity(MAX_READINESS_BYTES as usize);
     output
         .take(MAX_READINESS_BYTES)
@@ -29,6 +41,7 @@ fn read_startup_line(output: impl BufRead) -> io::Result<Vec<u8>> {
             Some("Packaged portal files are missing or invalid. Reinstall the desktop runtime.")
         }
         b"error locked\n" => Some("Another Factory process owns this data directory."),
+        b"error too-new\n" => Some("Database from a newer version."),
         b"error too-old\n" => Some("Database too old to upgrade."),
         b"error upgrade\n" => Some("Database upgrade blocked."),
         b"error cleanup\n" => Some("Credential cleanup failed."),
@@ -41,25 +54,19 @@ fn read_startup_line(output: impl BufRead) -> io::Result<Vec<u8>> {
     if let Some(message) = startup_error {
         return Err(io::Error::other(message));
     }
-    Ok(line)
-}
-
-pub(crate) fn read_key_request(output: impl BufRead) -> io::Result<()> {
-    if read_startup_line(output)? != b"key\n" {
-        return Err(invalid_readiness_error());
+    match line.as_slice() {
+        b"upgrading\n" => Ok(StartupLine::Upgrading),
+        b"key\n" => Ok(StartupLine::Key),
+        line => port(line)
+            .map(StartupLine::Ready)
+            .ok_or_else(invalid_readiness_error),
     }
-    Ok(())
 }
 
-pub(crate) fn read_ready(output: impl BufRead) -> io::Result<u16> {
-    let line = read_startup_line(output)?;
-    let port = line
-        .strip_prefix(b"ready ")
-        .and_then(|value| value.strip_suffix(b"\n"))
-        .and_then(|value| std::str::from_utf8(value).ok())
-        .and_then(|value| value.parse::<u16>().ok())
-        .filter(|value| *value != 0 && line == format!("ready {value}\n").as_bytes());
-    port.ok_or_else(invalid_readiness_error)
+fn port(line: &[u8]) -> Option<u16> {
+    let port = line.strip_prefix(b"ready ")?.strip_suffix(b"\n")?;
+    let port = std::str::from_utf8(port).ok()?.parse().ok()?;
+    (port != 0 && line == format!("ready {port}\n").as_bytes()).then_some(port)
 }
 
 /// Reads the line that follows `ready`. If that isn't a status of version 1, the server isn't the one
@@ -82,7 +89,7 @@ pub(crate) fn no_status_error(reason: &str) -> io::Error {
     invalid_readiness_error()
 }
 
-fn invalid_readiness_error() -> io::Error {
+pub(crate) fn invalid_readiness_error() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
         "Invalid desktop readiness frame.",

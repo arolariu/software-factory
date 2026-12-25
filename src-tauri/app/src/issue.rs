@@ -8,6 +8,7 @@ pub enum StartupIssue {
     DataDirectory,
     Owner,
     Vault,
+    TooNew,
     UpgradeTooOld,
     UpgradeBlocked,
     CredentialCleanup,
@@ -42,6 +43,9 @@ impl StartupIssue {
             }
             if text.contains("GitHub App does not match the Factory owner") {
                 return Self::Owner;
+            }
+            if text.contains("Database from a newer version") {
+                return Self::TooNew;
             }
             if text.contains("Database too old to upgrade") {
                 return Self::UpgradeTooOld;
@@ -89,6 +93,9 @@ impl StartupIssue {
             }
             Self::Vault => {
                 "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
+            }
+            Self::TooNew => {
+                "This version of Software Factory is older than your data. Start the newest version that you've used, or restore the backup from before its upgrade. Nothing was changed."
             }
             Self::UpgradeTooOld => {
                 "Software Factory can't upgrade this database, because it is from a much older version. Start a build of commit a87f8565f once, then start this one. Nothing was changed."

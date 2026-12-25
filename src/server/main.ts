@@ -24,7 +24,7 @@ import {
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
 import { INVALID_SCHEMA_MESSAGE } from './core/persistence/constants.js';
 import {
-  assertUpgradable, hasCurrentSchema, migrate, SCHEMA_VERSION, UpgradeBlockedError, UpgradeTooOldError,
+  assertUpgradable, DatabaseTooNewError, hasCurrentSchema, migrate, SCHEMA_VERSION, UpgradeBlockedError, UpgradeTooOldError,
 } from './core/persistence/migrations.js';
 import { openDatabase } from './core/persistence/open.js';
 import { startDatabaseUpkeep } from './core/persistence/upkeep.js';
@@ -65,7 +65,12 @@ interface StartupOptions {
   loopback?: boolean;
   logger?: boolean;
   management?: ManagementOptions;
-  desktop?: { channelToken: string; requestVaultKey?: () => Promise<void> };
+  desktop?: {
+    channelToken: string;
+    requestVaultKey?: () => Promise<void>;
+    /** Called before an upgrade begins. It can take minutes, and the app gives a start less time than that. */
+    announceUpgrade?: () => Promise<void>;
+  };
   telemetry?: BackendTelemetry;
   attachTelemetryFile?: boolean;
 }
@@ -112,6 +117,7 @@ export function classifyStartupFailureCode(error: unknown): string | undefined {
   if (error instanceof ApiFailure) return error.code;
   if (error instanceof StartupAssetsError) return 'STARTUP_ASSETS_INVALID';
   if (error instanceof InstanceLockError) return 'INSTANCE_LOCKED';
+  if (error instanceof DatabaseTooNewError) return 'DATABASE_TOO_NEW';
   if (error instanceof UpgradeTooOldError) return 'UPGRADE_TOO_OLD';
   if (error instanceof UpgradeBlockedError) return 'UPGRADE_BLOCKED';
   if (error instanceof CredentialCleanupError) return 'CREDENTIAL_CLEANUP_FAILED';
@@ -240,6 +246,7 @@ export async function startServer(options: StartupOptions) {
       db = opened;
       const currentVersion = db.pragma('user_version', { simple: true }) as number;
       if (currentVersion > 0 && currentVersion < SCHEMA_VERSION) {
+        await desktop?.announceUpgrade?.();
         await withSpan('db.pre_migration_backup', {
           'db.system': 'sqlite',
           'db.operation': 'backup',
@@ -418,7 +425,9 @@ export async function runCli(
     const stderrStream = runtimeOptions?.stderr ?? process.stderr;
     try {
       stderrStream.write(`Factory startup failed: ${failureCode}\n`);
-      if (failureCode === 'UPGRADE_TOO_OLD') {
+      if (failureCode === 'DATABASE_TOO_NEW') {
+        stderrStream.write('A newer version has used this data. Start that version, or restore the backup from before its upgrade. Nothing was changed.\n');
+      } else if (failureCode === 'UPGRADE_TOO_OLD') {
         stderrStream.write("This database is from an older version, so this build can't upgrade it. Start a build of commit a87f8565f once, then start this one. Nothing was changed.\n");
       } else if (error instanceof UpgradeBlockedError) {
         stderrStream.write(`Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version.${error.table ? ` Table: ${error.table}.` : ''}\n`);

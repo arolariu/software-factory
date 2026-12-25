@@ -408,13 +408,13 @@ it('rejects invalid automatic repository Sync policy before desktop startup open
   expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
 });
 
-it.each(['locked', 'owner', 'vault', 'startup', 'too-old', 'upgrade', 'cleanup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
+it.each(['locked', 'owner', 'vault', 'startup', 'too-new', 'too-old', 'upgrade', 'cleanup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
   let release: (() => void) | undefined;
   let path = dataDir;
   if (code === 'locked') release = lockDataDirectory(dataDir);
   else if (code === 'startup') path = join(root, 'missing-private-data');
   else if (code === 'vault') openCredentialVault(join(dataDir, 'credentials.sqlite'), Buffer.alloc(32, 3)).close();
-  else if (code === 'too-old' || code === 'upgrade' || code === 'cleanup') prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), code);
+  else if (code === 'too-new' || code === 'too-old' || code === 'upgrade' || code === 'cleanup') prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), code);
   else {
     const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
     try {
@@ -424,12 +424,12 @@ it.each(['locked', 'owner', 'vault', 'startup', 'too-old', 'upgrade', 'cleanup']
   try {
     const control = new PassThrough();
     const readiness = new PassThrough();
-    const pending = once(readiness, 'data');
     const child = expect(runDesktopSidecar(control, readiness, { dataDir: path, artifactDir, githubClientId: 'app' }))
       .rejects.toThrow();
     control.write(Buffer.alloc(64, 5));
     await child;
-    expect(String((await pending)[0])).toBe(`error ${code}\n`);
+    // The app gives a start less time than an upgrade can take, so it has to know. Only an upgrade can be blocked.
+    expect(String(readiness.read())).toBe(`${code === 'upgrade' ? 'upgrading\n' : ''}error ${code}\n`);
   } finally { release?.(); }
 });
 

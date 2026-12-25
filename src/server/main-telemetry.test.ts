@@ -88,6 +88,7 @@ it('records a safe startup failure in telemetry and writes a sanitized failure c
 });
 
 it.each([
+  ['too-new', 'DATABASE_TOO_NEW', 'A newer version has used this data. Start that version, or restore the backup from before its upgrade. Nothing was changed.'],
   ['too-old', 'UPGRADE_TOO_OLD', "This database is from an older version, so this build can't upgrade it. Start a build of commit a87f8565f once, then start this one. Nothing was changed."],
   ['upgrade', 'UPGRADE_BLOCKED', "Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version. Table: management_audit."],
   ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'restore both databases from the same backup and use the matching vault key'],

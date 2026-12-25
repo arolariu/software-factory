@@ -31,7 +31,7 @@ use crate::{
     reach::keep_in_reach,
     saved,
     settings::SettingsStore,
-    start_screen::{self, StartScreen, start_script},
+    start_screen::{self, StartScreen},
     status::StatusBoard,
     stopped, tray,
 };
@@ -229,7 +229,7 @@ pub fn open<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     apply_zoom(&window);
     if !is_ready {
         // On a thread of its own, the page can load before Tauri passes on its events.
-        let _ = window.eval(start_script(start.problem().map(StartupIssue::message)));
+        let _ = window.eval(start.script());
     }
     window.show()?;
     tray::mark(&window, &app.state::<Arc<StatusBoard>>().view());

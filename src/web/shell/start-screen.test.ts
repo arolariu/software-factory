@@ -8,7 +8,7 @@ import portalCss from '../portal.css?raw';
 // The desktop app's start screen isn't part of the portal. It's tested here because these tests have a browser.
 
 interface StartScreen extends Window {
-  startScreen: { show(problem: string | null): void };
+  startScreen: { show(problem: string | null, isUpgrading?: boolean): void };
   __TAURI_INTERNALS__: { invoke(command: string): Promise<void> };
 }
 
@@ -58,6 +58,15 @@ it('says that the app is starting, and nothing more when it is told so again', a
   expect(changes.takeRecords()).not.toEqual([]);
   show(VAULT);
   expect(changes.takeRecords()).toEqual([]);
+});
+
+it('says that the data is updated first, until the app starts', async () => {
+  const { show, text } = await open();
+  show(null, true);
+  expect(text('body')).toBe('Updating your data This can take a few minutes');
+  expect(text('[role=status]')).toBe('Updating your data This can take a few minutes');
+  show(null);
+  expect(text('body')).toBe(STARTING);
 });
 
 it('shows what is wrong as a heading, the rest below it, and puts the focus on Try again', async () => {

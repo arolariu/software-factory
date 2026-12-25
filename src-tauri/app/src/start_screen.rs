@@ -67,6 +67,9 @@ pub fn start_script(problem: Option<&str>) -> String {
     format!("window.startScreen?.show({problem})")
 }
 
+/// Tells the page that the owner's data has to be brought up to date first.
+const UPGRADE_SCRIPT: &str = "window.startScreen?.show(null, true)";
+
 /// Shows what keeps the app from starting, or with None, that it's starting.
 pub fn show<R: Runtime>(app: &AppHandle<R>, problem: Option<StartupIssue>) {
     if let Some(issue) = problem {
@@ -80,6 +83,15 @@ pub fn show<R: Runtime>(app: &AppHandle<R>, problem: Option<StartupIssue>) {
         } else {
             let _ = window.eval(script);
         }
+    }
+}
+
+/// Shows that the owner's data is brought up to date first. That can take minutes.
+pub fn show_upgrade<R: Runtime>(app: &AppHandle<R>) {
+    log::info!("The server upgrades the data first.");
+    let script = app.state::<Arc<StartScreen>>().upgrades();
+    if let Some(window) = app.get_webview_window(MAIN) {
+        let _ = window.eval(script);
     }
 }
 
@@ -112,6 +124,8 @@ pub struct StartScreen {
 struct State {
     /// What keeps the app from starting. None while it starts.
     problem: Option<StartupIssue>,
+    /// The start takes longer, because the owner's data is brought up to date first.
+    is_upgrading: bool,
     page: Page,
     /// The page that the window may load next is this one.
     is_next: bool,
@@ -128,6 +142,16 @@ struct State {
     destination: Option<PortalPath>,
     /// The app has made its first window, or decided that it doesn't need one.
     is_set_up: bool,
+}
+
+impl State {
+    /// Says how things stand.
+    fn script(&self) -> String {
+        match self.problem {
+            None if self.is_upgrading => UPGRADE_SCRIPT.into(),
+            problem => start_script(problem.map(StartupIssue::message)),
+        }
+    }
 }
 
 /// What's in the window before the portal is.
@@ -197,7 +221,19 @@ impl StartScreen {
         let mut state = self.state();
         state.page = Page::Here;
         self.changed.notify_all();
-        start_script(state.problem.map(StartupIssue::message))
+        state.script()
+    }
+
+    /// The script that says how things stand.
+    pub fn script(&self) -> String {
+        self.state().script()
+    }
+
+    /// The owner's data is brought up to date before anything else. Returns the script that says so.
+    fn upgrades(&self) -> String {
+        let mut state = self.state();
+        state.is_upgrading = true;
+        state.script()
     }
 
     /// Waits while the page loads, up to this limit. False if it still loads then.
@@ -308,11 +344,12 @@ impl StartScreen {
     fn set(&self, problem: Option<StartupIssue>) -> Option<String> {
         let mut state = self.state();
         state.problem = problem;
+        state.is_upgrading = false;
         if problem.is_some() {
             state.under_way = None;
             self.changed.notify_all();
         }
-        (!state.has_portal).then(|| start_script(problem.map(StartupIssue::message)))
+        (!state.has_portal).then(|| state.script())
     }
 
     /// Lets one try through at a time. None: one is under way.
@@ -375,6 +412,7 @@ mod tests {
             StartupIssue::DataDirectory,
             StartupIssue::Owner,
             StartupIssue::Vault,
+            StartupIssue::TooNew,
             StartupIssue::UpgradeTooOld,
             StartupIssue::UpgradeBlocked,
             StartupIssue::CredentialCleanup,
@@ -398,6 +436,21 @@ mod tests {
         assert_eq!(start.page_finished(), vault);
         assert_eq!(start.set(None), Some(start_script(None)));
         assert_eq!(start.page_finished(), start_script(None));
+    }
+
+    #[test]
+    fn an_upgrade_is_over_once_something_else_is_said() {
+        let start = StartScreen::default();
+        start.window_opens(true);
+        assert_eq!(start.upgrades(), UPGRADE_SCRIPT);
+        // The page, and a window that opens only now.
+        assert_eq!(start.page_finished(), UPGRADE_SCRIPT);
+        assert_eq!(start.script(), UPGRADE_SCRIPT);
+        start.set(Some(StartupIssue::UpgradeBlocked));
+        let blocked = StartupIssue::UpgradeBlocked.message();
+        assert_eq!(start.script(), start_script(Some(blocked)));
+        start.set(None);
+        assert_eq!(start.script(), start_script(None));
     }
 
     #[test]

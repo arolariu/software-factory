@@ -334,6 +334,7 @@ fn follow_server<R: Runtime>(
     move |event| {
         let adapter = app.state::<Arc<DesktopAdapter>>();
         match event {
+            ServerEvent::Upgrading => start_screen::show_upgrade(&app),
             ServerEvent::Ready { port, channel } => {
                 open_settings(&app);
                 // Whatever kept the app from starting is over.
