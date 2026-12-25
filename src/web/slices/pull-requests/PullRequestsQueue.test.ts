@@ -29,6 +29,49 @@ afterEach(async () => {
   target.remove();
 });
 
+it('shows the actual diff and requires a fresh confirmation before merging reviewed commits', async () => {
+  const pull = { ...samplePull, sourceBranch: 'topic', session: null, origin: 'mine', draft: false };
+  const review = { ...pull, source: 'topic', target: 'main', revision: 'r1', generation: 1, state: 'open',
+    body: 'Details', head: 'a'.repeat(40), base: 'b'.repeat(40), diff: '+added', complete: true };
+  const writes: object[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [pull], nextCursor: null });
+    if (url.endsWith('/pull-requests/84')) return Response.json(review);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/pull-requests') && init?.method === 'POST') {
+      const command = JSON.parse(String(init.body));
+      writes.push(command);
+      if (command.action === 'merge') review.state = 'merged';
+      if (command.action === 'edit') review.title = command.title;
+      if (command.action === 'close') review.state = 'closed';
+      if (command.action === 'reopen') review.state = 'open';
+      return Response.json({ key: '84' });
+    }
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button(pull.title).click();
+  await button('Review changes').click();
+  await expect.element(page.getByText('+added')).toBeVisible();
+  await button('Edit pull request').click();
+  await page.getByLabelText('PR title').fill('Change');
+  await button('Save changes').click();
+  await button('Close pull request').click();
+  await button('Confirm close').click();
+  await button('Reopen pull request').click();
+  await button('Confirm reopen').click();
+  await button('Merge pull request').click();
+  expect(writes).toHaveLength(3);
+  review.head = 'c'.repeat(40);
+  await button('Refresh review').click();
+  await expect.element(button('Confirm merge')).not.toBeInTheDocument();
+  await button('Merge pull request').click();
+  await button('Confirm merge').click();
+  await expect.poll(() => writes[3]).toMatchObject({ action: 'merge', confirmed: true, head: review.head, base: review.base });
+});
+
 it('routes both Classic Git PR links to the review in this portal without reporting hosted checks', async () => {
   const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
   const pull = { ...samplePull, session: null, url: '/runs/local-run' };

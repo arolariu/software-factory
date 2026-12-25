@@ -20,6 +20,7 @@
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { useShell } from '../../shell/context.js';
+  import PullPanel from './PullPanel.svelte';
   import { requestVersion } from '../../shell/http/client.js';
   import { createContinuation } from '../../shell/queue/continuation.svelte.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
@@ -143,6 +144,24 @@
   );
 
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const writable = $derived(scopeParts.checked.filter(c => c.provider === 'local_git' || (c.provider === 'github' && c.host === 'github.com')));
+  let creating = $state(false);
+  let notice = $state('');
+  async function refreshPull(id: string, message: string) {
+    const connection = writable.find(c => c.id === id);
+    if (!connection || !loader.currentAccess) return;
+    notice = message;
+    creating = false;
+    const view = syncView;
+    try {
+      const result = await syncConnections([connection], loader.signal, true);
+      if (view !== syncView) return;
+      if (!result.successful) notice = `${message} Sync the queue again to see the change.`;
+      await loader.load(false, 'poll');
+    } catch {
+      if (view === syncView) notice = `${message} Sync the queue again to see the change.`;
+    }
+  }
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
@@ -292,6 +311,9 @@
         </div>
       {/if}
       {#if !loader.signedOut && scopeParts.checked.length > 0}
+        {#if loader.currentAccess && writable.length}
+          <button class="primary" type="button" aria-expanded={creating} onclick={() => { creating = !creating; notice = ''; }}>New pull request</button>
+        {/if}
         <button type="button" data-sync onclick={() => void syncScope()} disabled={syncing || !idle.length}>
           {syncing ? 'Syncing…' : 'Sync'}
         </button>
@@ -322,6 +344,12 @@
     {@const syncingRepos = loader.data.syncing}
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
+    {#if notice}<p class="notice" role="status">{notice}</p>{/if}
+    {#if creating && writable.length && loader.currentAccess}
+      {#key syncView}
+        <PullPanel connections={writable} changed={refreshPull} cancel={() => { creating = false; }} />
+      {/key}
+    {/if}
     {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
     {#if syncNote && lastView === syncView}
       <p class="sheet notice" role="status">{syncNote}</p>
@@ -483,6 +511,11 @@
                   <tr class="detail-row">
                     <td colspan={shell.scope === null ? 10 : 9}>
                       <div class="detail-panel roomy" id={`${uid}-pr-${key}`}>
+                        {#if !run && !pull.url.startsWith('/runs/') && loader.currentAccess && writable.some(c => c.id === entry.connection.id)}
+                          {#key entry.connection.generation}
+                            <PullPanel connections={[entry.connection]} pullKey={pull.key} changed={refreshPull} />
+                          {/key}
+                        {/if}
                         <div class="detail-meta">
                           <span><strong>Author:</strong>{` ${pull.author?.displayName ?? 'Unknown'}`}</span>
                           <span><strong>Branch:</strong> <span class="mono">{#if query.trim()}
