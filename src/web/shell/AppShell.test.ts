@@ -2594,6 +2594,22 @@ it.each([['Command palette', 'Control'], ['Keyboard shortcuts', 'Shift']])('clos
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
+it('says at once when the server of the app stops, and when it is back', async () => {
+  const desktop = fakeDesktop('windows');
+  let isUp = true;
+  show('/overview', undefined, (url) => url === '/healthz'
+    ? isUp ? Response.json({ status: 'ok' }) : new Response(null, { status: 503 }) : connected()(url));
+  await expect.element(page.getByRole('heading', { level: 1 })).toBeVisible();
+  const notice = page.getByText(/restarting or unavailable/i);
+  await expect.element(notice).not.toBeInTheDocument();
+  isUp = false;
+  desktop.receive({ v: 1, type: 'server', data: {} });
+  await expect.element(notice).toBeVisible();
+  isUp = true;
+  desktop.receive({ v: 1, type: 'server', data: {} });
+  await expect.element(notice).not.toBeInTheDocument();
+});
+
 // Kit takes a moment to load a page, and a later navigation takes its place.
 function slowRouter(loaded: Promise<void>) {
   const { router } = testRouter();

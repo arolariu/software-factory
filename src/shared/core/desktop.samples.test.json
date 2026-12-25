@@ -226,6 +226,7 @@
       { "v": 1, "type": "open", "data": { "href": "/" } },
       { "v": 1, "type": "saved", "data": { "id": "file-7", "name": "insights.csv", "folder": "Downloads" } },
       { "v": 1, "type": "saveFailed", "data": { "name": "résumé.pdf" } },
+      { "v": 1, "type": "server", "data": {} },
       { "v": 1, "type": "command", "data": { "name": "back" } },
       { "v": 1, "type": "command", "data": { "name": "forward" } },
       { "v": 1, "type": "command", "data": { "name": "reload" } },

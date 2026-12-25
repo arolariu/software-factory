@@ -109,6 +109,7 @@ export const DESKTOP_MESSAGES = {
     open: strictObject({ href: path(1_024) }),
     saved: strictObject({ id: text(64), name: text(255), folder: text(4_096) }),
     saveFailed: strictObject({ name: text(255) }),
+    server: empty,
     command: strictObject({ name: Type.Enum(DESKTOP_PAGE_COMMANDS) }),
   },
   /** Page to app: its answer when the app asks about unsaved work before quitting. */

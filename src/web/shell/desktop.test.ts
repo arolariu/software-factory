@@ -56,16 +56,18 @@ it('keeps what arrives while nobody listens, and the platform, for whoever comes
 it('hands each event to everyone who handles it', () => {
   const app = fakeDesktop('linux');
   const desktop = createDesktop();
-  const [saved, saveFailed, command, alsoCommand] = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
-  desktop.listen({ saved, saveFailed, command });
+  const [saved, saveFailed, server, command, alsoCommand] = [vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+  desktop.listen({ saved, saveFailed, server, command });
   const stop = desktop.listen({ command: alsoCommand });
   app.receive(message('saved', { id: 'file-7', name: 'insights.csv', folder: 'Downloads' }));
   app.receive(message('saveFailed', { name: 'résumé.pdf' }));
+  app.receive(message('server', {}));
   app.receive(message('command', { name: 'back' }));
   stop();
   app.receive(message('command', { name: 'find' }));
   expect(saved.mock.calls).toEqual([[{ id: 'file-7', name: 'insights.csv', folder: 'Downloads' }]]);
   expect(saveFailed.mock.calls).toEqual([['résumé.pdf']]);
+  expect(server).toHaveBeenCalledOnce();
   expect(command.mock.calls).toEqual([['back'], ['find']]);
   expect(alsoCommand.mock.calls).toEqual([['back']]);
 });

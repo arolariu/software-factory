@@ -50,7 +50,7 @@ use std::{
     time::Instant,
 };
 
-use factory_desktop_protocol::PipeMessage;
+use factory_desktop_protocol::{PageEvent, PipeMessage};
 use tauri::{AppHandle, Context, Manager as _, RunEvent, Runtime, WindowEvent, Wry};
 use tauri_plugin_window_state::StateFlags;
 
@@ -344,6 +344,7 @@ fn follow_server<R: Runtime>(
                 start_screen::show(&app, None);
                 adapter.attach(port, channel);
                 set_phase(&app, Phase::Running);
+                tell_page(&app);
                 let app = app.clone();
                 thread::spawn(move || enter_portal(&app));
             }
@@ -356,6 +357,7 @@ fn follow_server<R: Runtime>(
             ServerEvent::Restarting => {
                 adapter.detach();
                 set_phase(&app, Phase::Restarting);
+                tell_page(&app);
             }
             ServerEvent::Failed(issue) => stopped(&app, issue),
             ServerEvent::GaveUp(issue) => {
@@ -363,6 +365,13 @@ fn follow_server<R: Runtime>(
                 stopped(&app, issue);
             }
         }
+    }
+}
+
+/// Lets the portal look how the server is. It would only notice with its next request otherwise.
+fn tell_page<R: Runtime>(app: &AppHandle<R>) {
+    if app.state::<Arc<StartScreen>>().has_portal() {
+        window::send(app, &PageEvent::Server {});
     }
 }
 

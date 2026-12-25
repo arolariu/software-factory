@@ -652,6 +652,7 @@
         });
       },
       saveFailed: (name) => { toasts.push({ tone: 'error', message: `${name} could not be saved.` }); },
+      server: () => { void pulse.checkHealth(); },
     });
     const stopAnswering = desktop.answerDrafts(() => drafts.areas().length > 0 || navigation.pendingReasons().length > 0);
     return () => {

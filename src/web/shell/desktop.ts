@@ -17,6 +17,8 @@ interface DesktopHandlers {
   open(href: string): void;
   saved(file: EventData<'saved'>): void;
   saveFailed(name: string): void;
+  /** The server has stopped, or it's back. */
+  server(): void;
   command(name: CommandName): void;
 }
 
@@ -69,6 +71,7 @@ export function readDesktopEvent(value: unknown): DesktopPageEvent | null {
     case 'saved': return typeof id === 'string' && typeof name === 'string' && typeof folder === 'string'
       ? { v, type, data: { id, name, folder } } : null;
     case 'saveFailed': return typeof name === 'string' ? { v, type, data: { name } } : null;
+    case 'server': return { v, type, data: {} };
     case 'command': return isOneOf(DESKTOP_PAGE_COMMANDS, name) ? { v, type, data: { name } } : null;
     default: return null;
   }
@@ -79,6 +82,7 @@ function handle(event: DesktopPageEvent, handlers: Partial<DesktopHandlers>): vo
     case 'open': handlers.open?.(event.data.href); break;
     case 'saved': handlers.saved?.(event.data); break;
     case 'saveFailed': handlers.saveFailed?.(event.data.name); break;
+    case 'server': handlers.server?.(); break;
     case 'command': handlers.command?.(event.data.name); break;
     case 'host': break; // Only the first event counts.
   }

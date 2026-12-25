@@ -717,6 +717,9 @@ server logs `DESKTOP_PIPE_BROKEN` and sends nothing more, but runs on until its 
    it. No other file in the portal looks for the app. Pages use `useShell().desktop`, whose
    `platform` is null in a browser.
 
+When the server stops, and when it's back, the page gets `server`. The shell then checks how the
+server is, and shows or removes its notice. By itself, it checks only every 30 seconds.
+
 A portal link that asks for a new tab arrives as `open`, so it opens in the app's window
 after the usual check for unsaved work. That window has no second tab for signing in again.
 If a session ends with unsent text on the page, the shell asks before it leaves. GitHub

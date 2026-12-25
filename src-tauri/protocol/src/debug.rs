@@ -47,6 +47,7 @@ impl fmt::Debug for PageEvent {
             Self::Open { .. } => formatter.write_str("Open { .. }"),
             Self::Saved { .. } => formatter.write_str("Saved { .. }"),
             Self::SaveFailed { .. } => formatter.write_str("SaveFailed { .. }"),
+            Self::Server {} => formatter.write_str("Server"),
             Self::Command { name } => write!(formatter, "Command {{ name: {name:?} }}"),
         }
     }

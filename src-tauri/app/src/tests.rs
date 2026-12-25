@@ -827,10 +827,17 @@ fn a_restart_changes_the_server_and_not_the_window() {
     start.portal_started();
     let run = first.origin.as_url().join("/runs/3f").unwrap();
     window.navigate(run.clone()).unwrap();
-    report(ServerEvent::Restarting);
-    assert_eq!(status(), "503");
-    report(ready());
-    assert_eq!(status(), "200");
+    let events = app.state::<Arc<PageEvents>>();
+    assert!(events.page_finished().is_empty());
+    // The page would only find out with its next request.
+    for (change, answer) in [(ServerEvent::Restarting, "503"), (ready(), "200")] {
+        events.page_started();
+        report(change);
+        assert_eq!(status(), answer);
+        let heard = events.page_finished();
+        assert_eq!(heard.len(), 1);
+        assert!(heard[0].contains(r#""type":"server""#));
+    }
     enter_portal(app.handle());
 
     assert_eq!(window.url().unwrap(), run);

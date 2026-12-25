@@ -178,13 +178,16 @@ pub enum PageEvent {
     SaveFailed {
         name: String,
     },
+    /// The server has stopped, or it's back.
+    Server {},
     Command {
         name: PageCommand,
     },
 }
 
 impl Message for PageEvent {
-    const TYPES: &'static [&'static str] = &["host", "open", "saved", "saveFailed", "command"];
+    const TYPES: &'static [&'static str] =
+        &["host", "open", "saved", "saveFailed", "server", "command"];
 }
 
 /// Page to app: its answer when the app asks about unsaved work before quitting.
