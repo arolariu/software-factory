@@ -633,6 +633,9 @@ tables it owns.
 Each type has one definition and one home, enforced by
 [type-rules.ts](../../src/server/core/type-rules.ts); see
 [where types live](../../CONTRIBUTING.md#where-types-live).
+Each function has at most 60 own lines and a complexity of at most 15, enforced by
+[function-rules.ts](../../src/server/core/function-rules.ts); see
+[keep functions small](../../CONTRIBUTING.md#keep-functions-small).
 
 | Code | Responsibility |
 |---|---|
