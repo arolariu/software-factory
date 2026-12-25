@@ -253,14 +253,14 @@ full_telemetry() {
 }
 
 # The server keeps two files of 10 MB, which is minutes at this rate. This keeps each file that it rotates out, as a second
-# name for the same data, and deletes the oldest after 200 files, or 2 GB.
+# name for the same data or as a copy, and deletes the oldest after 200 files, or 2 GB.
 keep_telemetry() {
   local folder=$1 rotated=$1/otel.1.ndjson newest name
   local -a kept
-  while sleep 5; do
+  while sleep 1; do
     kept=("$folder"/history/*.ndjson)
     newest=${kept[${#kept[@]} - 1]}
-    if [[ -f $rotated && ! $rotated -ef $newest ]]; then
+    if [[ -f $rotated && ! $rotated -ef $newest ]] && ! cmp -s "$rotated" "$newest"; then
       (umask 077 && mkdir -p "$folder/history")
       name="$folder/history/$(date -u +%Y%m%dT%H%M%SZ).ndjson"
       ln "$rotated" "$name" 2>/dev/null || cp -p "$rotated" "$name" || true

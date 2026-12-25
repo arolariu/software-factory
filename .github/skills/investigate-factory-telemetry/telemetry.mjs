@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Reads what a Software Factory recorded, and never writes to it. SKILL.md beside this file explains the results.
-import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -31,16 +31,28 @@ const label = (record) => (record.signal === 'log' ? record.event : record.name)
 const details = ({ attrs = {}, error }) =>
   [...Object.entries(attrs).map(([key, value]) => `${key}=${value}`), ...(error?.frames ? [`at ${error.frames.join(' < ')}`] : [])].join(' ');
 
-/** The telemetry files, oldest first. The history holds the file that is still there as otel.1.ndjson too. */
+/** Tells whether two files hold the same records: each file starts with its own time and number. */
+function identity(file) {
+  const start = Buffer.alloc(1_024);
+  const handle = openSync(file, 'r');
+  try {
+    readSync(handle, start, 0, start.length, 0);
+  } finally {
+    closeSync(handle);
+  }
+  return `${statSync(file).size} ${start.toString('latin1')}`;
+}
+
+/** The telemetry files, oldest first. The history also holds the file that is still there as otel.1.ndjson. */
 function files() {
   const telemetry = join(data, 'telemetry');
   const history = join(telemetry, 'history');
   const kept = existsSync(history) ? readdirSync(history).sort().map((name) => join(history, name)) : [];
   const seen = new Set();
   const found = [...kept, join(telemetry, 'otel.1.ndjson'), join(telemetry, 'otel.ndjson')].filter((file) => {
-    const info = statSync(file, { throwIfNoEntry: false, bigint: true });
-    if (!info || seen.has(info.ino)) return false;
-    return seen.add(info.ino);
+    if (!existsSync(file)) return false;
+    const id = identity(file);
+    return !seen.has(id) && seen.add(id);
   });
   return found.length > 0 ? found : fail(`No telemetry in ${telemetry}.`);
 }
@@ -52,7 +64,9 @@ async function* records(from = -Infinity) {
     for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) {
       let record;
       try { record = JSON.parse(line); } catch { continue; } // The last line can be half written.
-      yield { ...record, at: Date.parse(record.ts) };
+      const { type, code } = record.error ?? {};
+      const attrs = { ...(type && { 'error.type': type }), ...(code && { 'error.code': code }), ...record.attrs };
+      yield { ...record, attrs, at: Date.parse(record.ts) };
     }
   }
 }
@@ -67,20 +81,22 @@ function top(map, count, print) {
 async function overview(from, to) {
   const problems = new Map(), names = new Map(), slow = [], restarts = [], stalls = [];
   const counts = { trace: 0, metric: 0, log: 0 };
-  let begin = Infinity, end = -Infinity, seq, lost = 0, tick, interval = Infinity;
-  const ticks = [];
+  let begin = Infinity, end = -Infinity, seq, lost = 0;
+  const processes = [[]]; // The times of the metric rounds of each process, which can have its own interval.
   for await (const record of records(from)) {
     const previous = seq;
     seq = record.seq;
     if (record.at + (record.durationMs ?? 0) < from || record.at > to) continue;
     counts[record.signal] += 1;
     begin = Math.min(begin, record.at);
-    end = Math.max(end, record.at);
+    end = Math.max(end, record.at + (record.durationMs ?? 0));
     // The numbers have no gaps in one process and begin again in the next one.
-    if (previous !== undefined && seq < previous) restarts.push(record.at);
-    else if (previous !== undefined) lost += seq - previous - 1;
+    if (previous !== undefined && seq < previous) {
+      restarts.push(record.at);
+      processes.push([]);
+    } else if (previous !== undefined) lost += seq - previous - 1;
     if (record.signal === 'metric') {
-      if (record.source === 'server' && record.name === 'factory.process.uptime') ticks.push(record.at);
+      if (record.source === 'server' && record.name === 'factory.process.uptime') processes.at(-1).push(record.at);
       continue;
     }
     if (record.signal === 'log' ? record.level === 'error' || record.level === 'warn' : record.status === 'error') {
@@ -100,22 +116,19 @@ async function overview(from, to) {
     }
   }
   if (begin === Infinity) fail('No records in that time.');
-  for (const at of ticks) {
-    if (tick !== undefined && at > tick) interval = Math.min(interval, Math.max(1_000, Math.round((at - tick) / 1_000) * 1_000));
-    tick = at;
-  }
-  for (let i = 1; i < ticks.length; i += 1) {
-    const gap = ticks[i] - ticks[i - 1];
-    if (gap > interval * 2.5 && !restarts.some((at) => at > ticks[i - 1] && at <= ticks[i])) stalls.push({ from: ticks[i - 1], gap });
+  for (const ticks of processes) {
+    const gaps = ticks.slice(1).map((at, i) => ({ from: ticks[i], gap: at - ticks[i] }));
+    const interval = Math.max(1_000, Math.min(...gaps.map(({ gap }) => gap)));
+    stalls.push(...gaps.filter(({ gap }) => gap > interval * 2.5));
   }
   console.log(`From ${clock(begin)} to ${clock(end)} UTC: ${counts.trace} traces, ${counts.metric} metrics, ${counts.log} logs`);
   console.log(`Restarts: ${restarts.map(clock).join(', ') || 'none'}`);
   console.log(`Records lost: ${lost}`);
-  console.log(`\nServer stalled, because no metrics came (one round each ${Number.isFinite(interval) ? interval / 1_000 : '?'} s):`);
+  console.log('\nServer stalled, because no metrics came:');
   stalls.sort((a, b) => b.gap - a.gap).slice(0, 10).forEach(({ from: at, gap }) => console.log(`  ${clock(at)}  ${(gap / 1_000).toFixed(1)} s`));
   if (stalls.length === 0) console.log('  none');
   console.log('\nProblems: count, first, last, kind, one trace');
-  top(problems, 30, (row) => `  ${row.count}  ${clock(row.first)}  ${clock(row.last)}  ${row.key}  ${row.trace}`);
+  top(problems, 30, (row) => `  ${row.count}  ${clock(row.first)}  ${clock(row.last)}  ${row.key}  ${row.trace ?? 'no trace'}`);
   console.log('\nSlowest: start, duration, name, status, trace');
   slow.forEach((record) => console.log(`  ${clock(record.at)}  ${record.durationMs.toFixed(0)} ms  ${record.name}  ${record.status}  ${record.traceId}`));
   console.log('\nMost time in total: ms, count, longest, name');
@@ -134,7 +147,7 @@ async function around(center, seconds) {
     if (record.at + (record.durationMs ?? 0) >= center - seconds * 1_000) found.push(record);
   }
   found.sort((a, b) => a.at - b.at || a.seq - b.seq);
-  found.forEach((record) => console.log(`${line(record)}  ${record.traceId.slice(0, 8)}  ${details(record)}`));
+  found.forEach((record) => console.log(`${line(record)}  ${record.traceId?.slice(0, 8) ?? 'no trace'}  ${details(record)}`));
   if (found.length === 0) console.log('No records in that time.');
 }
 

@@ -54,11 +54,11 @@ bash scripts/dev-instance.sh start web        # does not return: run it detached
 ## 4. Confirm
 
 ```bash
-curl -fsS "http://127.0.0.1:${PORT:-3000}/healthz"
+curl -fsS --retry 60 --retry-delay 1 --retry-all-errors "http://127.0.0.1:${PORT:-3000}/healthz"
 curl -fsS "http://127.0.0.1:${PORT:-3000}/api/build"
 ```
 
-The first says `ok`. The second names the commit from step 1. Then tell the developer the address, the branch and commit, the data folder, and whether setup is needed. For the setup code, they run `node dist/server/main.js setup-code` in their own terminal, with the same `FACTORY_DATA_DIR`. Mention uncommitted changes, because the commit doesn't show them.
+The first waits up to a minute for the start and then says `ok`. The second names the commit from step 1. Then tell the developer the address, the branch and commit, the data folder, and whether setup is needed. For the setup code, they run `node dist/server/main.js setup-code` in their own terminal, with the same `FACTORY_DATA_DIR`. Mention uncommitted changes, because the commit doesn't show them.
 
 If it doesn't answer, read the output of the start command. It names the problem, such as `INSTANCE_LOCKED` when another server uses the same data.
 
