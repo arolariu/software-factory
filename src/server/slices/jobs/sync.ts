@@ -23,7 +23,7 @@ import type {
   JobSyncService,
 } from './types.js';
 
-export type { JobConnectionInfo, JobSyncConnectionResult, JobSyncService };
+export type { JobConnectionInfo, JobSyncService };
 
 /** Dependencies required to construct {@link createJobSyncService}. */
 interface JobSyncDependencies {

@@ -10,6 +10,7 @@ stateDiagram-v2
   discussing --> ready : Unanimous idea verdicts and matching saved draft
   paused --> discussing : Continue one round or confirm recovery
   ready --> discussing : Refine for one round
+  ready --> paused : Late guidance saved
   discussing --> archived : Archive
   paused --> archived : Archive
   ready --> archived : Archive
@@ -50,7 +51,7 @@ stateDiagram-v2
   approval. Missing or mismatched receipts leave creation uncertain. The
   published board is read-only. See [retention](../data-model.md#work-item-brainstorming).
 - This applies only to **Brainstorm with AI**. Persistent conversations for
-  ordinary drafts remain a [separate proposal](../../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md).
+  ordinary drafts remain a [separate proposal](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md).
 
 ## Sources
 

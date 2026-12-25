@@ -22,12 +22,7 @@ import type {
   RepositoryDocumentationIndex,
 } from '../types.js';
 
-export type {
-  GitHubDocumentationOptions,
-  GitHubDocumentationSource,
-  RepositoryDocumentationEntry,
-  RepositoryDocumentationIndex,
-};
+export type { GitHubDocumentationOptions };
 
 type JsonObject = Record<string, unknown>;
 type Candidate = {

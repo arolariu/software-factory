@@ -47,12 +47,12 @@ import {
 } from '../sanitize.js';
 
 /** Returns `true` when `ms` falls within the valid 4-digit-year ISO-8601 epoch millisecond range. */
-export function isValidEpochMs(ms: number): boolean {
+function isValidEpochMs(ms: number): boolean {
   return Number.isFinite(ms) && ms >= MIN_ISO_DATE_MS && ms <= MAX_ISO_DATE_MS;
 }
 
 /** Converts epoch milliseconds into an OpenTelemetry `[seconds, nanoseconds]` `HrTime` tuple. */
-export function msToHrTime(ms: number): HrTime {
+function msToHrTime(ms: number): HrTime {
   const safeMs = isValidEpochMs(ms) ? ms : Date.now();
   const seconds = Math.floor(safeMs / 1_000);
   const nanos = Math.round((safeMs - seconds * 1_000) * 1_000_000);
@@ -112,7 +112,7 @@ export function durationHrTime(start: HrTime, end: HrTime): HrTime {
 }
 
 /** Compares two `HrTime` tuples chronologically. */
-export function compareHrTime(a: HrTime, b: HrTime): number {
+function compareHrTime(a: HrTime, b: HrTime): number {
   if (a[0] !== b[0]) return a[0] - b[0];
   return a[1] - b[1];
 }

@@ -1,7 +1,6 @@
 import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
 import {
-  AUTHORIZATION_INTENT_KINDS,
   AUTHORIZATION_PROVIDERS,
   COPILOT_ACCOUNT_STATES,
   COPILOT_CREDITS_UNIT,
@@ -23,7 +22,6 @@ import {
   CsrfResponse,
   GitHubHostsResponse,
   IdentityPersonSchema,
-  IdentitySchemas,
   MeResponse,
   ProviderPathParams,
 } from './schemas.js';
@@ -32,13 +30,6 @@ describe('shared identity slice constants and schemas', () => {
   it('exports canonical identity slice wire constants', () => {
     expect(AUTHORIZATION_PROVIDERS).toEqual(['github', 'azure-devops']);
     expect(IDENTITY_PROVIDERS).toEqual(['github', 'azure_devops']);
-    expect(AUTHORIZATION_INTENT_KINDS).toEqual([
-      'sign_in',
-      'connect',
-      'reconnect',
-      'link_copilot',
-      'reconnect_copilot',
-    ]);
     expect(COPILOT_ACCOUNT_STATES).toEqual(['connected', 'needs_auth']);
     expect(COPILOT_ENTITLEMENT_STATES).toEqual(['verified', 'unavailable', 'unverified']);
     expect(COPILOT_MODEL_POLICIES).toEqual(['enabled', 'disabled', 'unconfigured', 'unknown']);
@@ -47,7 +38,6 @@ describe('shared identity slice constants and schemas', () => {
     expect(COPILOT_QUOTA_UNIT).toBe('requests');
     expect(COPILOT_CREDITS_UNIT).toBe('ai_credits');
     expect(MIN_TOKEN_PRICING_BATCH_SIZE).toBe(1);
-    expect(IdentitySchemas.authorizationIntent).toBe(AuthorizationIntentSchema);
   });
 
   it('validates provider path, OAuth callback query, CSRF, hosts, and /api/me responses', () => {

@@ -5,7 +5,6 @@ import {
   InsightsResponse,
   InsightsRunsQuery,
   InsightsRunsResponse,
-  InsightsSchemas,
   type InsightsDto,
 } from './schemas.js';
 
@@ -152,6 +151,5 @@ describe('insights slice TypeBox schemas', () => {
       }),
     ).toBe(true);
     expect(Value.Check(InsightsRunsResponse, { items: [], nextCursor: '' })).toBe(false);
-    expect(InsightsSchemas.insights).toBe(InsightsResponse);
   });
 });

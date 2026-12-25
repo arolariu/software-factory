@@ -38,7 +38,7 @@ const parked = ({ state, attentionCode }: RunRecord) => state === 'needs_attenti
 const maxFeedbackPathChars = 300;
 const fixSubject = (piece: PieceRecord, round: RoundRecord) => `mention:fix:${piece.pieceId}:${round.attempt}`;
 /** Builds the `@copilot` comment subject for remediating native Copilot PR review findings. */
-export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
+const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
   const key = JSON.stringify([pullNumber, round.apiReviewProviderRef, round.apiReviewHeadSha]);
   return `mention:fix:${piece.pieceId}:${round.attempt}:${createHash('sha256').update(key).digest('hex')}`;
 };

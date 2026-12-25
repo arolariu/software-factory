@@ -60,14 +60,7 @@ import type {
   JobRepositoryAccess,
 } from '../types.js';
 
-export type {
-  FactoryManagedJobClient,
-  FactoryManagedJobExecutor,
-  FactoryManagedJobExecutorDeps,
-  FactoryManagedJobInput,
-  FactoryManagedJobResult,
-  FactoryManagedJobSession,
-};
+export type { FactoryManagedJobExecutor, FactoryManagedJobExecutorDeps };
 
 const fence = '```';
 const jsonFenceOpen = /^[ \t]*```json[ \t]*$/gim;

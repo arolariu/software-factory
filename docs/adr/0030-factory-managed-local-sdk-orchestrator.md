@@ -3,8 +3,8 @@ status: proposed
 date: 2026-12-10
 supersedes: ["0013"]
 superseded_by: []
-amends: ["0010", "0004"]
-amended_by: []
+amends: ["0004", "0010", "0018 point 13"]
+amended_by: ["0034"]
 ---
 
 # Factory-managed runs use a multi-phase local Copilot SDK orchestrator with workspace shell tools
@@ -14,10 +14,9 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 ## Context
 
 - [ADR 0037](0037-two-execution-runtimes.md) defines the two-runtime contract, prohibits fallback and distinguishes bundled factory phase packages from owner content.
-- [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md)
-  (superseded) described a single file-only session. The earlier cloud-session
+- ADR 0013 ([retired](README.md#retired)) described a single file-only session. The earlier cloud-session
   implementation could not launch that work from the factory host.
-- Meanwhile, `github_managed` evolved into a full single-draft-PR workflow (`src/server/runs/github-managed/*`) with `plan-v2` planning and owner approval, sequential piece implementation, `verdict-v2` review and fix rounds, pre-merge conflict resolution (issue #76), visual-evidence enforcement (issue #77), durable cost checkpoints (issue #98), and owner-initiated in-portal merge ([ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)).
+- Meanwhile, `github_managed` evolved into a full single-draft-PR workflow (`src/server/slices/runs/runtimes/github-managed/*`) with `plan-v2` planning and owner approval, sequential piece implementation, `verdict-v2` review and fix rounds, pre-merge conflict resolution (issue #76), visual-evidence enforcement (issue #77), durable cost checkpoints (issue #98), and owner-initiated in-portal merge ([ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)).
 - Relying exclusively on GitHub's cloud coding agent couples run orchestration to GitHub-only agent APIs and excludes repositories where Copilot cloud agent is unavailable, as well as future local Git, Azure DevOps, and GitLab repositories.
 - On 10 December 2026 the owner approved full multi-phase local SDK orchestration with workspace shell tools behind platform-neutral workspace and pull-request ports, shipping GitHub repositories first.
 
@@ -37,7 +36,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
    - **`GitWorkspacePort`** (`workspace/workspace.ts`, `git-exec.ts`): per-run local workspace lifecycle (`ensureWorkspace`, `resetToHead`, `validateChanges`, `diffFiles`, `readFile`, `commitAll`, `push`, `syncBaseAndTestMerge`, `startConflictMerge`, `scanConflictMarkers`, `cleanup`).
    - **`PullRequestHostPort`** (`host-port.ts`): issue reads, branch heads, draft PR creation (`createPull`), PR body updates (`updatePull`), head lookup (`findPullByHead`), pull/check/status/workflow reads, `approveWorkflowRun`, `markReadyForReview`, and `mergePull`—excluding all Copilot cloud-agent methods.
    - **`LocalSessionSupervisor`** (`sessions/supervisor.ts`): asynchronous in-process `@github/copilot-sdk` turn execution, FIFO concurrency scheduling, live activity streaming, SDK usage/cost capture, timeouts, and abort handling off the run-engine tick loop.
-7. Phase 1 implements `PullRequestHostPort` for GitHub repositories. Future non-GitHub connectors implement the same `GitWorkspacePort` and `PullRequestHostPort` contracts.
+7. `PullRequestHostPort` is implemented for GitHub and [Classic Git](0034-classic-git-local-repositories.md). Other hosted connectors implement the same `GitWorkspacePort` and `PullRequestHostPort` contracts.
 
 ### Workspace shell tools, permission guard, and trust boundary
 
@@ -55,7 +54,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 ### Visual evidence publication
 
 12. When visual evidence is enabled, local `implement_piece` and `fix_visual_evidence` sessions MUST stage before/after images and a schema-checked `manifest.json` under `.software-factory/visual-evidence/`.
-13. Before committing, the factory MUST validate staged images via `sharp` (`attachment-image-validation.ts`), upload them to the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) via `ArtifactStore` to obtain commit-pinned token-free raw URLs, delete `.software-factory/visual-evidence/` so binary screenshots never enter the PR branch, and update `pull.body`'s `## Before and after` section through an idempotent `update_pull_body` ledger effect. If the artifact branch is unavailable or drifted, the factory discards the staging directory and holds `VISUAL_EVIDENCE_INVALID` for owner recovery.
+13. Before committing, the factory MUST validate staged images via `sharp` (`artifacts/attachments/image-validation.ts`), upload them to the owner-scoped orphan artifact branch (`software-factory-artifacts-<owner-alias>`) via `ArtifactStore` to obtain commit-pinned token-free raw URLs, delete `.software-factory/visual-evidence/` so binary screenshots never enter the PR branch, and update `pull.body`'s `## Before and after` section through an idempotent `update_pull_body` ledger effect. If the artifact branch is unavailable or drifted, the factory discards the staging directory and holds `VISUAL_EVIDENCE_INVALID` for owner recovery.
 
 ### Persistence, limits, and recovery
 
@@ -66,7 +65,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
     - `runs.merger_effort`: nullable `TEXT` (1–32 characters) persisting the owner-chosen reasoning effort for the `merger` role.
 15. `LocalSessionSupervisor` MUST enforce a concurrency cap of **2** concurrent local SDK sessions per instance (default, tunable) and **at most 1** active session per run, queueing additional turns FIFO without blocking the engine tick loop.
 16. Each local SDK pass MUST time out after **30 minutes** (`1_800_000` ms, default, tunable). On timeout, the supervisor aborts the session, marks the turn `timed_out`, and exposes a retryable blocked state.
-17. Workspaces MUST be cleaned immediately when a run reaches a terminal state (`completed`, `rejected`, `stopped`), and retained for **24 hours** when a run enters `failed` or `needs_attention` for owner diagnosis, after which the factory sweeps expired workspaces automatically.
+17. Workspaces MUST be cleaned immediately when a run reaches a terminal state (`completed`, `rejected`, `stopped` or `failed`), and retained for **24 hours** when a run enters `needs_attention` for owner diagnosis, after which the factory sweeps expired workspaces automatically.
 18. On server startup, any `run_local_turns` row still `queued` or `running` has no live handle in memory and MUST be marked `failed` (`LOCAL_SESSION_INTERRUPTED`) with its run/piece placed in a retryable blocked state; any turn already `completed` with a committed `result_sha` resumes pushing or opening its PR through the effect ledger without re-running the LLM.
 19. Local sessions stream category-only tool activity (`Edited files`, `Ran a command`, `Searched`, `Used a tool`—never prompts, transcripts, stdout, or tokens) into `run_activity` and capture `sdk` usage via `session.rpc.usage.getMetrics()` into `run_sessions` and `run_cost_checkpoints` before disconnecting.
 20. Hardening, local telemetry, and live session console (migration `20261212120000-runs-local-session-telemetry.sql`, version 37):
@@ -102,7 +101,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 - **Cost:** The factory host runs local builds/tests and stores temporary clones under `<data>/workspaces/<run-id>/`, and the container image adds Debian Bookworm's `git` package.
 - **Cost (risk AR7):** Workspace shell tools run as the factory OS user without
   an OS sandbox. Do not use this mode for untrusted repositories.
-- **Open work:** non-GitHub adapters for `GitWorkspacePort` and `PullRequestHostPort`.
+- **Open work:** adapters for hosted platforms other than GitHub.
 
 ## Diagrams
 
@@ -120,7 +119,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 
 ## References
 
-- [Run activity](../architecture/diagrams/s3-poll-event-log-live-update.md) · [Local supervisor](../../src/server/slices/runs/runtimes/factory-managed/sessions/supervisor.ts) · [Bundled agent scope](../superpowers/specs/2026-12-13-factory-default-agent-runtime-wiring-design.md)
+- [Run activity](../architecture/diagrams/s3-poll-event-log-live-update.md) · [Local supervisor](../../src/server/slices/runs/runtimes/factory-managed/sessions/supervisor.ts) · [Bundled role packages](../architecture/run-engine.md#bundled-role-packages)
 - [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Threat model](../architecture/threat-model.md) · [Data model](../architecture/data-model.md) · [Glossary](../../GLOSSARY.md)
-- [ADR 0037](0037-two-execution-runtimes.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) · [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)
+- [ADR 0037](0037-two-execution-runtimes.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) · [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)
 - [artifact branch](../architecture/data-model.md#artifact-branch)

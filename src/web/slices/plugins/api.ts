@@ -16,7 +16,6 @@ import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { triggerDownload } from '../../shell/ui/download.js';
 import { MCP_SERVERS_API_PATH } from '../mcp-servers/constants.js';
 import {
-  BASE64_ENCODE_CHUNK_BYTES,
   PLUGIN_FIELD_MESSAGES,
   PLUGIN_PROBLEM_MESSAGES,
   PLUGINS_API_PATH,
@@ -59,15 +58,6 @@ export function estimateFileBytes(file: { text: string } | { base64: string }): 
   if (!trimmed.length) return 0;
   const padding = trimmed.endsWith('==') ? 2 : trimmed.endsWith('=') ? 1 : 0;
   return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding);
-}
-
-/** Encodes a `Uint8Array` into standard base64 in bounded chunks without overflowing call stack. */
-export function bytesToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let i = 0; i < bytes.length; i += BASE64_ENCODE_CHUNK_BYTES) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + BASE64_ENCODE_CHUNK_BYTES));
-  }
-  return btoa(binary);
 }
 
 /**

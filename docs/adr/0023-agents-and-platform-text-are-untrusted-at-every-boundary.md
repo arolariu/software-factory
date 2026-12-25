@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0031"]
+amended_by: ["0031", "0034"]
 ---
 
 # Agents and platform text are untrusted at every boundary
@@ -48,7 +48,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 ### Custody and reach
 
-10. Tokens and secrets MUST follow [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)'s custody table and MUST NOT appear in events, logs, prompts, transcripts, DTOs, URLs, process arguments or files outside the vault. _[proposed]_
+10. Tokens and secrets MUST be held only by the holders in [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) rule 15: the vault; the server process, for one call; a Copilot runtime child, over stdio; git, through a one-shot credential helper; and the MCP discovery client, which holds only the confirmed headers for the chosen server. They MUST NOT appear in events, change notices, poll cursors, logs, prompts, transcripts, DTOs, URLs, process arguments or files outside the vault, and a token MUST NOT leave the factory host except to its own platform and, for the owner grant, the Copilot service. _[proposed]_
 11. Outbound calls MUST use the appropriate connector or guarded transport. MCP discovery MUST use public HTTPS and MUST NOT follow redirects. _[proposed]_
 
 ### Code on the factory host
@@ -61,7 +61,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 ### The portal
 
 16. The portal MUST be a static app served from the factory's own origin, and it MUST sanitize Markdown before rendering it (ADR 0002). _[settled]_
-17. Every route MUST say who may call it. The server MUST check that before it reads the body, and again before a change once the body is there. Unsafe calls MUST carry the `factory_session` cookie, a matching `Origin` and an `X-CSRF-Token`, as on `main`. Pages MUST carry a Content Security Policy that allows only the factory's origin and no framing (header in the threat model). Its exceptions are the portal's own start script, by its fingerprint, inline styles, `data:` and `blob:` images, and GitHub's profile pictures. _[proposed]_
+17. Every route MUST say who may call it. The server MUST check that before it reads the body, and again before a change once the body is there. Unsafe calls MUST carry the `factory_session` cookie, a matching `Origin` and an `X-CSRF-Token`, as on `main`. Pages MUST carry a Content Security Policy that allows only the factory's origin and no framing (header in the threat model). Its exceptions are the portal's own start script, by its fingerprint, inline styles, `data:` and `blob:` images, and GitHub's profile pictures. A sign-in's device code MUST show only in the session that started it and expire within 15 minutes, its starts MUST be rate-limited, and the address the owner enters it at MUST be the platform's fixed one, so that a code someone else started is hard to get approved ([ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), threat B6.11). _[proposed]_
 
 ### Accepted risks
 
@@ -86,9 +86,19 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 [T1 · Trust boundaries and data flows](../architecture/diagrams/t1-trust-boundaries-and-data-flows.md)
 
+## Amendments
+
+- 2026-12-14, proposed [ADR 0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md)
+  adds telemetry sanitization.
+- 2026-12-17, proposed [ADR 0034](0034-classic-git-local-repositories.md) adds Classic Git.
+- 2026-12-24, implementation note on rule 8: the
+  [neutralizer](../../src/server/core/security/text-neutralizer.ts) is shared code outside the
+  connectors. It handles `@`, `&` references and `<!--`, not other raw HTML.
+- 2026-12-25: the identity design is retired. Rule 10 now names the token holders itself, and
+  rule 17 states the device-code controls that design listed under risks.
+
 ## References
 
-- [Threat model](../architecture/threat-model.md) · [Glossary](../../GLOSSARY.md) · ADRs [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) · [0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md)
-- [Identity and tokens spec](../superpowers/specs/2026-11-29-identity-and-tokens-design.md)
+- [Threat model](../architecture/threat-model.md) · [Glossary](../../GLOSSARY.md) · ADRs [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) · [0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) · [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
 - PR #22, rulings R16, R18, R19, R32, R33 and R35: https://github.com/arolariu/software-factory/pull/22
 - Checked 29 November 2026: [MCP changelog, revision 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog) · [Azure DevOps and Conditional Access](https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/conditional-access-policies)

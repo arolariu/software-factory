@@ -1,8 +1,6 @@
 import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
 import {
-  ArtifactBranchDriftQuery,
-  ArtifactBranchDriftResponse,
   ByJobDraftParams,
   ByJobParams,
   CreateJobRequest,
@@ -10,7 +8,6 @@ import {
   JobDto,
   JobExecutionDto,
   JobRepositoryStatusDto,
-  JobSchemas,
   JobsListResponse,
   JobsSyncRequest,
   JobsSyncResponse,
@@ -219,52 +216,5 @@ describe('jobs slice wire DTO TypeBox schemas', () => {
     expect(Value.Check(ResolveJobDraftRequest, { requestId: 'req-7' })).toBe(true);
     expect(Value.Check(ResolveJobDraftRequest, {})).toBe(false);
     expect(Value.Check(ResolveJobDraftRequest, { requestId: 'req-7', extra: true })).toBe(false);
-  });
-
-  it('validates ArtifactBranchDriftResponse, ArtifactBranchDriftQuery, and JobSchemas registry', () => {
-    const drift = {
-      baseSha: 'a'.repeat(40),
-      headSha: 'b'.repeat(40),
-      files: [
-        {
-          path: 'jobs/nightly-ci-triage/job.yaml',
-          status: 'modified',
-          patch: '@@ -1,1 +1,1 @@\n-status: active\n+status: paused',
-          valid: true,
-          validationError: null,
-        },
-        {
-          path: 'jobs/nightly-ci-triage/versions/v2.yaml',
-          status: 'added',
-          patch: null,
-          valid: false,
-          validationError: 'Invalid cron expression.',
-        },
-      ],
-      valid: false,
-      totalFiles: 52,
-      offset: 0,
-      limit: 50,
-      hasMore: true,
-      truncated: true,
-      omittedCount: 50,
-    };
-    expect(Value.Check(ArtifactBranchDriftResponse, drift)).toBe(true);
-    expect(Value.Check(ArtifactBranchDriftResponse, { ...drift, extra: true })).toBe(false);
-    expect(Value.Check(ArtifactBranchDriftResponse, { ...drift, limit: 0 })).toBe(false);
-    expect(Value.Check(ArtifactBranchDriftResponse, { ...drift, limit: 51 })).toBe(false);
-    expect(Value.Check(ArtifactBranchDriftResponse, { ...drift, offset: -1 })).toBe(false);
-    expect(Value.Check(ArtifactBranchDriftResponse, { ...drift, totalFiles: -1 })).toBe(false);
-    expect(Value.Check(ArtifactBranchDriftResponse, { ...drift, omittedCount: -1 })).toBe(false);
-    expect(Value.Check(JobSchemas.jobsList, { items: [validJob], repositories: [validRepoStatus] })).toBe(true);
-
-    expect(Value.Check(ArtifactBranchDriftQuery, {})).toBe(true);
-    expect(Value.Check(ArtifactBranchDriftQuery, { offset: '0', limit: '50' })).toBe(true);
-    expect(Value.Check(ArtifactBranchDriftQuery, { offset: '50', limit: '1' })).toBe(true);
-    expect(Value.Check(ArtifactBranchDriftQuery, { offset: '-1' })).toBe(false);
-    expect(Value.Check(ArtifactBranchDriftQuery, { offset: '01' })).toBe(false);
-    expect(Value.Check(ArtifactBranchDriftQuery, { limit: '0' })).toBe(false);
-    expect(Value.Check(ArtifactBranchDriftQuery, { limit: '51' })).toBe(false);
-    expect(Value.Check(ArtifactBranchDriftQuery, { extra: '1' })).toBe(false);
   });
 });

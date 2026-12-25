@@ -44,8 +44,16 @@ Tags: _[settled]_ decided by the owner on 22 and 23 December 2026 · _[proposed]
 - **Risk:** A pull request runs its own version of the workflow, scripts and tests, so it can weaken its own checks. Changes to those need the same careful review as product code.
 - **Risk:** Results aren't refreshed when `main` moves on or a pull request gets a new base, so two changes that pass separately can still break `main` together. Pushing to the pull request or reopening it runs the checks again.
 - **Follow-ups:** Make the three checks required on `main` when the owner agrees.
+- **Follow-ups:** The owner proposed raising both coverage gates from 95% to 99% (not built; the gates are 95% today in
+  `vitest.config.ts` and `vitest.ui.config.ts`). The target applies to lines, statements, functions and branches of each
+  suite as a whole, not to each file. Start from a fresh `npm run coverage`, because the old counts predate the slice
+  reorganization. Close the gaps by testing the behavior, with no exclusions, ignore directives or production test hooks,
+  and keep the 60-second test and hook timeouts. When both suites reach 99%, raise all eight thresholds, and update
+  `CONTRIBUTING.md`, `AGENTS.md` and this record in one pull request. The old plan lists the weakest areas as of 25 December 2026
+  (see References), but measure again before using it.
 
 ## References
 
 - [Pull request workflow](../../.github/workflows/pull-request.yml), [Desktop workflow](../../.github/workflows/desktop-ci.yml) and [how to choose checks](../../CONTRIBUTING.md#choose-the-checks)
 - [Standard GitHub-hosted runners](https://docs.github.com/en/actions/reference/runners/github-hosted-runners), checked 23 December 2026
+- [Plan to raise coverage to 99%](https://github.com/arolariu/software-factory/blob/f3da50ef751043164c1b377038885d484baf1171/docs/superpowers/plans/2026-12-12-coverage-to-99.md), as of 25 December 2026

@@ -19,13 +19,6 @@ import type { ActivityConnectionState } from './types.js';
 
 export type { ActivityConnectionState };
 
-/** Default fallback polling interval (`3` seconds) re-exported for test consumers. */
-export const DEFAULT_POLL_INTERVAL_MS = DEFAULT_ACTIVITY_POLL_INTERVAL_MS;
-/** Maximum polling backoff ceiling (`30` seconds) re-exported for test consumers. */
-export const DEFAULT_MAX_POLL_BACKOFF_MS = DEFAULT_MAX_ACTIVITY_POLL_BACKOFF_MS;
-/** Healthy SSE open window (`10` seconds) re-exported for test consumers. */
-export const DEFAULT_STABLE_CONNECTION_MS = DEFAULT_STABLE_ACTIVITY_CONNECTION_MS;
-
 const NON_RETRYABLE_STATUS_SET = new Set<number>(NON_RETRYABLE_ACTIVITY_POLL_STATUSES);
 
 /** Filter and pagination options for {@link readRunActivity}. */
@@ -119,12 +112,12 @@ export function openRunActivityStream(
     afterSeq: options.afterSeq,
   });
   const url = `/api/runs/${encodeURIComponent(runId)}/activity/stream${query}`;
-  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_ACTIVITY_POLL_INTERVAL_MS;
   const maxPollBackoffMs = Math.max(
     pollIntervalMs,
-    options.maxPollBackoffMs ?? DEFAULT_MAX_POLL_BACKOFF_MS,
+    options.maxPollBackoffMs ?? DEFAULT_MAX_ACTIVITY_POLL_BACKOFF_MS,
   );
-  const stableConnectionMs = options.stableConnectionMs ?? DEFAULT_STABLE_CONNECTION_MS;
+  const stableConnectionMs = options.stableConnectionMs ?? DEFAULT_STABLE_ACTIVITY_CONNECTION_MS;
 
   let closed = false;
   let polling = false;

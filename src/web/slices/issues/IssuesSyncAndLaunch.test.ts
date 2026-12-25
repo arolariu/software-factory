@@ -1564,7 +1564,7 @@ it.each([
     reason: /configured Copilot model is not available/ },
   { missing: 'runtime', offer: { defaults: { ...runOptions.defaults, workMode: 'factory_managed' } },
     reason: /hasn't enabled this work mode/ },
-  { missing: 'account', offer: { copilotAccountId: null }, reason: /Connect a Copilot account/ },
+  { missing: 'account', offer: { copilotAccountId: null }, reason: /Link a Copilot account/ },
 ])('keeps publication separate from a missing $missing in the default offer', async ({ offer, reason }) => {
   const writes: string[] = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {

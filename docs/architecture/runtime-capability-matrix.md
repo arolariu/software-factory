@@ -11,8 +11,9 @@ The local connector substitutes an owner-authorized repository on the factory
 host for GitHub App access. The Copilot account, Git version and Team runs
 policy still apply. Each run uses a private clone. The factory publishes a
 local PR record, not a GitHub PR, and reports no hosted checks. A portal merge
-requires the reviewed base, final head and ownership epoch, and the target must
-not be checked out in any worktree. Manual merges require exact ancestry.
+requires the reviewed base, final head and ownership epoch, and neither the target
+nor the artifact branch may be checked out in any worktree. Manual merges require
+exact ancestry.
 Local repositories do not dispatch scheduled jobs.
 
 ## Issue runs
@@ -53,7 +54,7 @@ to bypass both the offer and host Git caches. Ordinary reads retain their
 access** before reloading. None of these actions starts a run. After a
 refusal or access recovery the owner must select a runtime again.
 If an Issues refresh fails, retained rows cannot start runs or bypass that choice.
-This also applies to a delayed **Create work item and start** response.
+This also applies to a delayed **Create work item and start agentic run** response.
 Choosing a run from the newly visible row cancels the older launch intent,
 even if the newer choice never reaches the server.
 Reloading options in **Custom agentic run** does not restore a default
@@ -68,8 +69,8 @@ does not start work. Sync the issue and make a fresh choice.
 A start receipt may already exist when a server error arrives. For example,
 Classic Git can return `409 LOCAL_GIT_CHECKED_OUT` while publishing a
 checkpoint after admission. `X-Effect-State: uncertain` distinguishes this
-from a refusal. **Retry start** uses the original inputs and request ID, not
-new defaults. A CSRF failure before receipt lookup cannot settle an earlier
+from a refusal. **Retry start** (**Retry starting run** after publishing a work
+item) uses the original inputs and request ID, not new defaults. A CSRF failure before receipt lookup cannot settle an earlier
 request. Issues keeps the attempt while its row is collapsed and while a
 refresh still reports the connection as checked. It drops an unconfirmed
 start or a refusal when access is **unchecked** or lost, or when the
@@ -102,7 +103,7 @@ ownership epoch cannot authorize a change.
 |---|---|---|
 | GitHub App installation | Contents and Pull requests: write; Issues, Actions, Checks and Commit statuses: read | Same, but Issues and Actions: **write** |
 | Additional check | Git 2.38 or newer on the factory host | Copilot assignable on the repository |
-| [Team runs policy](../../src/server/slices/settings/settings.ts) | `all` (default) or `factory_managed` | `all` (`MODE_DISABLED` otherwise) |
+| [Team runs policy](../../src/server/slices/settings/settings.ts) | `all` (default) or `factory_managed` | `all` (`factory_managed` returns `MODE_DISABLED`) |
 
 `off` returns `RUNS_DISABLED` for both modes. A factory-only policy disables GitHub-managed execution.
 
@@ -118,8 +119,9 @@ GitHub policy, entitlement and branch protection still apply.
 - [Local sessions](../../src/server/slices/runs/runtimes/factory-managed/sessions/supervisor.ts): one active
   turn per run, two per instance by default ([configurable from 1 to 8](../../src/shared/slices/settings/schemas.ts)).
   The default turn timeout is 30 minutes. Further turns queue.
-- [Workspace errors](../../src/server/slices/runs/engine/engine.ts): the third consecutive classified
-  local failure holds the run with `WORKSPACE_ERROR`. Resolve the local problem, then
+- [Workspace errors](../../src/server/slices/runs/engine/reconcile.ts): the third consecutive classified
+  local failure holds the run with `WORKSPACE_ERROR`. An unsafe plan directory holds it at once.
+  Resolve the local problem, then
   retry planning or recheck as offered. Remote failures follow a separate retry path.
 - With visual evidence enabled on GitHub-managed or factory-managed runs, frontend drafts
   can contain capture placeholders. The run checks for actual before/after images at

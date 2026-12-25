@@ -1,6 +1,6 @@
 import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
-import { PullRequestSchemas, PullRequestsQuery, PullRequestsResponse } from './schemas.js';
+import { PullRequestsQuery, PullRequestsResponse } from './schemas.js';
 
 describe('pull-requests slice TypeBox schemas', () => {
   it('validates pull-request queries and excludes checks from repository pull-request snapshots', () => {
@@ -26,6 +26,5 @@ describe('pull-requests slice TypeBox schemas', () => {
     };
     expect(Value.Check(PullRequestsResponse, snapshot)).toBe(true);
     expect(Value.Check(PullRequestsResponse, { ...snapshot, items: [{ ...pull, checks: null }] })).toBe(false);
-    expect(PullRequestSchemas.pullRequests).toBe(PullRequestsResponse);
   });
 });

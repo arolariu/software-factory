@@ -20,8 +20,6 @@ import {
 } from './constants.js';
 import type { Tokens } from './types.js';
 
-export type { Tokens };
-
 const aad = (ref: string, binding: string) => Buffer.from(JSON.stringify([ref, binding]));
 
 // A missing entry alone cannot distinguish a replay from a replacement vault using the same key.
@@ -157,7 +155,7 @@ export class CredentialRestoreError extends Error {
   }
 }
 
-export function hasPendingCredentialCleanup(db: SQLite.Database): boolean {
+function hasPendingCredentialCleanup(db: SQLite.Database): boolean {
   return db.prepare('SELECT 1 FROM identity_retired_credentials LIMIT 1').get() !== undefined;
 }
 

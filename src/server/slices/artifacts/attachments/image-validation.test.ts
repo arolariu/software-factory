@@ -3,10 +3,16 @@ import { deflateSync } from 'node:zlib';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { ATTACHMENT_MAX_COUNT } from '../../../../shared/core/constants.js';
+import { ATTACHMENT_MAX_DISPLAY_NAME } from '../../../../shared/slices/artifacts/constants.js';
 import {
-  ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_DISPLAY_NAME,
-  AttachmentUploadRequest, AttachmentUploadResponse, AttachmentValidationError, createAttachmentPath,
-  sanitizeAttachmentDisplayName, validateAttachmentCount,
+  ATTACHMENT_DIRECTORY,
+  ATTACHMENT_MAX_BYTES,
+  AttachmentUploadRequest,
+  AttachmentUploadResponse,
+  AttachmentValidationError,
+  createAttachmentPath,
+  sanitizeAttachmentDisplayName,
+  validateAttachmentCount,
   type AttachmentMimeType,
 } from '../../../../shared/slices/artifacts/attachments.js';
 import { createHash } from 'node:crypto';

@@ -38,7 +38,7 @@ and tool details accessible. Offer line numbers, wrap and frontmatter
 folding. Defaults are read-only; duplicate rather than overwrite. Editing
 applies to custom definitions only. Keep structured and raw views of the
 [editor](../../src/web/slices/agents/AgentEditor.svelte) in sync. Preserve
-search by name or skill, phase and origin filters, pagination, generation
+search by name or skill, the phase filter, pagination, generation
 cancellation and undo, upload conflict review and delete confirmation.
 Reopen an unresolved edit conflict against the current revision with its
 draft and note intact. Switching files never confirms a save.

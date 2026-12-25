@@ -8,8 +8,9 @@ import { readPortal } from '../http/client.js';
 import { createNavigation } from '../routing/navigation.test-helper.js';
 import { trackAction } from './actions.js';
 import { getBrowserTelemetry, initBrowserTelemetry, type BrowserTelemetryHandle } from './bootstrap/bootstrap.js';
+import { normalizeBrowserError } from './bootstrap/instrumentation.js';
 import { normalizeApiRoute, tracedFetch } from './fetch.js';
-import { logUiEvent, normalizeBrowserError } from './logger.js';
+import { logUiEvent } from './logger.js';
 
 const ENABLED_CONFIG: TelemetryConfigResponse = {
   enabled: true,

@@ -56,15 +56,11 @@ erDiagram
 
 This is a subset of `factory.sqlite`. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
-With credential cleanup pending, Identity requires the original key and an
-existing, initialized vault with a verified marker. [Desktop startup](d1-deployment.md)
-checks for pending references before creating a missing key for an existing
-database. Identity acknowledges each reference after the vault
-deletion, never against a newly created database.
-Hosted connector bindings retain profile and connection generations; replacing a
-profile or grant does not transfer historical work to its replacement.
+[Vault cleanup](../data-model.md#retired-credentials) spans both.
+Hosted connector bindings retain profile and connection generations. No route creates
+them yet ([ADR 0033](../../adr/0033-enterprise-repository-connectors.md)).
 The [brainstorm scope](../data-model.md#work-item-brainstorming) is a logical
-binding to the original connection generation, not a cascading foreign key.
+binding to the original connection generation, not a foreign key.
 An idea verdict is a submitted review step linked to its post. Earlier
 version-bound ballots stay in `issue_brainstorm_votes`; no upgrade turns them
 into review steps.

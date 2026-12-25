@@ -90,14 +90,13 @@ is visible to repository readers.
 - **Cost:** twenty peers normally use 123 model turns over three rounds,
   up to 132 with corrections. Opening fresh sessions adds latency.
   Recovery on a new installation requires the factory backup.
-- **Follow-up:** the [Windows worker benchmarks](../live-proofs.md#work-item-brainstorming)
-  verify bounded concurrency, not packaged authentication or publication.
-  Repeat the remaining live checks before shipping.
+- **Follow-up:** brainstorms have shipped. The [remaining live checks](../live-proofs.md#work-item-brainstorming),
+  such as packaged authentication and publication, are still open.
 
 ## Diagrams
 
 - [S4 · Drafting and publication](../architecture/diagrams/s4-draft-and-publish-a-work-item.md)
-  and [M3 · Brainstorm states](../architecture/diagrams/m3-draft-states.md)
+  and [M3 · Brainstorm states](../architecture/diagrams/m3-brainstorm-states.md)
 - [E1 · Data model](../architecture/diagrams/e1-data-model.md) and
   [T1 · Trust boundaries](../architecture/diagrams/t1-trust-boundaries-and-data-flows.md)
 
@@ -112,8 +111,9 @@ is visible to repository readers.
 
 ## References
 
-- [Brainstorming design and evidence](../superpowers/specs/2026-12-18-work-item-brainstorming-design.md)
-- [Workspace, idea verdicts and recovery](../superpowers/specs/2026-12-20-brainstorming-workspace-design.md)
+- [Owner guide](../operations.md#brainstorm-a-work-item) and [records](../architecture/data-model.md#work-item-brainstorming)
+- Original designs: [brainstorming](https://github.com/arolariu/software-factory/blob/a87f8565f26feeb97c33f5b6bf5a3583f12ef514/docs/superpowers/specs/2026-12-18-work-item-brainstorming-design.md) and
+  [workspace, idea verdicts and recovery](https://github.com/arolariu/software-factory/blob/a87f8565f26feeb97c33f5b6bf5a3583f12ef514/docs/superpowers/specs/2026-12-20-brainstorming-workspace-design.md)
 - [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md),
   [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md),
   [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)

@@ -3,8 +3,6 @@ import {
   USD_PER_AI_CREDIT,
 } from '../constants.js';
 
-export { USD_PER_AI_CREDIT };
-
 export function hiddenCharactersLabel(count: number): string {
   return count === 1 ? '1 hidden character' : `${count} hidden characters`;
 }

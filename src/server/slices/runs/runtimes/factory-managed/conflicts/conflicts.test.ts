@@ -22,7 +22,8 @@ import {
 import { commitSubject, type LocalPhaseContext } from '../context.js';
 import { toPullRequestHostPort } from '../host-port.js';
 import * as localInstructions from '../instructions/builders.js';
-import type { LocalSessionSupervisor, LocalTurnLaunch } from '../sessions/supervisor.js';
+import type { LocalTurnLaunch } from '../sessions/types.js';
+import type { LocalSessionSupervisor } from '../sessions/supervisor.js';
 import * as visualEvidence from '../visual-evidence.js';
 import {
   visualEvidenceStagingDir,

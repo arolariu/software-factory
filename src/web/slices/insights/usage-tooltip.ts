@@ -1,4 +1,4 @@
-import { USD_PER_AI_CREDIT } from './constants.js';
+import { USD_PER_AI_CREDIT } from '../../shell/constants.js';
 
 interface Usage {
   credits: number | null;
