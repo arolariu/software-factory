@@ -25,6 +25,8 @@
   let starting = false;
   /** The app's answer was unreadable once already, which the log needs to hear only once. */
   let unreadable = false;
+  /** Counts the reads and the checks that found something, so that a read that a check overtook can't undo it. */
+  let asked = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let firstCheck: ReturnType<typeof setTimeout> | undefined;
 
@@ -48,8 +50,11 @@
   });
 
   async function load() {
+    const read = ++asked;
     try {
-      update = await readUpdate(limit());
+      const found = await readUpdate(limit());
+      // The server may have answered it before a check that has ended since.
+      if (read === asked) update = found;
     } catch (error) {
       if (!lifetime.signal.aborted) logUiEvent('warn', 'UI_UPDATE_READ_FAILED', attrs, error);
     }
@@ -58,6 +63,7 @@
   /** Asks the server to look now. The banner shows what it found, also a release that the owner put off before. */
   export async function check(): Promise<UpdateDto> {
     const found = await checkUpdateNow(limit());
+    asked++;
     update = found;
     if (found.available) {
       forgetDismissed();

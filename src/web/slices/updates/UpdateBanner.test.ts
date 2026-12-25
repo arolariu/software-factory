@@ -148,6 +148,35 @@ it('shows a release that was put off when the owner asks for a check', async () 
   expect(localStorage.getItem(UPDATE_DISMISSED_KEY)).toBeNull();
 });
 
+it('keeps what a check found when a read from before it comes back later', async () => {
+  const ticks: (() => void)[] = [];
+  const startInterval = window.setInterval.bind(window);
+  vi.spyOn(window, 'setInterval').mockImplementation(((handler: () => void, delay?: number) => {
+    if (delay !== UPDATE_REFRESH_MS) return startInterval(handler, delay);
+    ticks.push(handler);
+    return 4_243;
+  }) as typeof setInterval);
+  const nothing = { ...web, available: false, releaseUrl: null, command: null };
+  update = nothing;
+  show();
+  await answered(1);
+  // The page's own read is under way, and the server answers it from before the check.
+  let answerRead!: () => void;
+  const normal = vi.mocked(fetch).getMockImplementation()!;
+  vi.mocked(fetch).mockImplementation(async (input, init) => String(input) === '/api/updates'
+    ? new Promise<Response>((resolve) => { answerRead = () => resolve(Response.json(nothing)); })
+    : normal(input, init));
+  ticks[0]!();
+  await expect.poll(asked).toBe(2);
+
+  update = web;
+  await app!.check();
+  await expect.element(page.getByText(headline)).toBeVisible();
+  answerRead();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  await expect.element(page.getByText(headline)).toBeVisible();
+});
+
 it('asks once more when the server has not made its first check yet, so a new window sees a release without waiting an hour', async () => {
   update = { ...web, latest: null, available: false, releaseUrl: null, command: null, checkedAt: null };
   show();
