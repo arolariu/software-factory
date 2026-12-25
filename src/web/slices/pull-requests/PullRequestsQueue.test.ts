@@ -256,6 +256,13 @@ it('shows the actual diff and requires a fresh confirmation before merging revie
   expect(confirm).toHaveBeenCalledOnce();
   await button('Closed').click();
   expect(confirm).toHaveBeenCalledTimes(2);
+  const search = page.getByRole('searchbox', { name: 'Search pull requests' });
+  await search.fill('something unrelated');
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Change');
+  await search.fill('');
+  await button('Sync').click();
+  await expect.element(button('Sync')).toBeEnabled();
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Change');
   await button('Save changes').click();
   await button('Close pull request').click();
   await button('Confirm close').click();

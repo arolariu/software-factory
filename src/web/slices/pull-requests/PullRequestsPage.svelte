@@ -201,6 +201,7 @@
     return { ...entry, run, checks, pieces };
   }));
   const matching = $derived(linked.filter(({ connection, item, checks, run }) => {
+    if (expandedKey === rowId(connection.id, item.key) && editor?.dirty()) return true;
     if (repository && connection.id !== repository) return false;
     if (originFilter !== 'all' && item.origin !== originFilter) return false;
     if (draftOnly && !item.draft) return false;
@@ -294,7 +295,8 @@
       if (view !== syncView || loader.signal.aborted) return;
       lastSync = mergeSync(previous, result);
       syncNote = lastSync.message;
-      await loader.load();
+      if (editor?.dirty()) await loader.load(false, 'poll');
+      else await loader.load();
     } catch {
       syncNote = 'Sync could not be started. Try again.';
     } finally {
