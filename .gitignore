@@ -16,6 +16,7 @@
 /.worktrees/
 /data/
 /.env*
+/.secrets/
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
