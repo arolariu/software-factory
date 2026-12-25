@@ -72,7 +72,7 @@ export const DesktopSettingsView = strictObject({ ...settings, version: text(64)
 export type DesktopSettingsView = Static<typeof DesktopSettingsView>;
 
 /** Schema for what to show in the system's file manager. A saved file is named by the ID the app gave the page. */
-export const DesktopReveal = Type.Union([
+const DesktopReveal = Type.Union([
   strictObject({ target: Type.Literal('workspace'), path: text(4_096) }),
   strictObject({ target: Type.Literal('saved'), id: text(64) }),
   strictObject({ target: Type.Enum(DESKTOP_FOLDERS) }),

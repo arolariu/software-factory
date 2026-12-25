@@ -2,13 +2,9 @@ import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { JobContractDocument, JobRunExternalRef } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
-import type { RepositoryAccess } from '../../repositories/provider.js';
-import {
-  createGitHubManagedJobExecutor,
-  jobRunMarker,
-  type GitHubManagedLaunchInput,
-  type GitHubManagedPollInput,
-} from './github-managed.js';
+import type { RepositoryAccess } from '../../repositories/types.js';
+import type { GitHubManagedLaunchInput, GitHubManagedPollInput } from '../types.js';
+import { createGitHubManagedJobExecutor, jobRunMarker } from './github-managed.js';
 import { createJobStore } from '../store/store.js';
 
 const requester = { id: 'u1' };

@@ -231,7 +231,7 @@ export const SDK_EVENT_CLASSIFICATIONS: Readonly<Record<string, SdkEventRule>> =
 };
 
 /** Correlation ID prefixes grouped by request/response SDK event pairs. */
-export const REQUEST_PREFIX_BY_EVENT: Readonly<Record<string, string>> = {
+const REQUEST_PREFIX_BY_EVENT: Readonly<Record<string, string>> = {
   'permission.requested': 'perm',
   'permission.completed': 'perm',
   'external_tool.requested': 'external_tool',
@@ -248,7 +248,7 @@ export const REQUEST_PREFIX_BY_EVENT: Readonly<Record<string, string>> = {
 };
 
 /** Finds the start index of an incomplete trailing credential or PEM block in streaming output, or `null` when clean. */
-export function findIncompleteSensitiveSpanStart(text: string): number | null {
+function findIncompleteSensitiveSpanStart(text: string): number | null {
   const beginIdx = text.lastIndexOf('-----BEGIN ');
   if (beginIdx !== -1 && text.indexOf('-----END ', beginIdx) === -1) {
     return beginIdx;

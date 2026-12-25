@@ -14,18 +14,14 @@ import { createActivityIngest } from '../../../activity/ingest.js';
 import type { RawSdkEvent } from '../../../activity/sdk-catalog.js';
 import { startBackendTelemetry } from '../../../../../core/telemetry/sdk.js';
 import { resolvePhaseAgent } from '../agent-binding.js';
+import { createDefaultLocalClient } from './client-pool.js';
+import { DEFAULT_LOCAL_TURN_TIMEOUT_MS } from './constants.js';
+import { fitConsolePayload, sanitizeConsoleExtra } from './event-bridge.js';
+import type { LocalSdkClient, LocalSdkSession, LocalSdkSessionConfig, LocalTurnLaunch } from './types.js';
 import {
-  createDefaultLocalClient,
   createLocalSessionSupervisor,
-  DEFAULT_LOCAL_TURN_TIMEOUT_MS,
   DEFAULT_MAX_CONCURRENT_LOCAL_SESSIONS,
-  fitConsolePayload,
-  sanitizeConsoleExtra,
   type LocalClientFactory,
-  type LocalSdkClient,
-  type LocalSdkSession,
-  type LocalSdkSessionConfig,
-  type LocalTurnLaunch,
 } from './supervisor.js';
 import { planOf } from '../../../fake-ports.test-helper.js';
 

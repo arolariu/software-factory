@@ -8,14 +8,12 @@ import {
   RunActivityQuery,
   RunActivityResponse,
   RunDefaultsBody,
-  RunDetailResponse,
   RunOptionsQuery,
   RunOptionsResponse,
   RunOwnershipSchema,
   RunPullFileQuery,
   RunPullFileResponse,
   RunPullResponse,
-  RunSchemas,
   RunsOverviewQuery,
   StartRunRequest,
   TakeoverPreviewResponse,
@@ -219,7 +217,5 @@ describe('runs slice TypeBox schemas', () => {
         hasMore: false,
       }),
     ).toBe(true);
-
-    expect(RunSchemas.runDetail).toBe(RunDetailResponse);
   });
 });

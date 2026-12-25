@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { Requester } from '../../../shared/core/types.js';
 import type { ArtifactBranchStatus } from '../../../shared/slices/artifacts/schemas.js';
-import { parseCron, validateTimezone } from '../../../shared/slices/jobs/cron.js';
+import { isValidCron, validateTimezone } from '../../../shared/slices/jobs/cron.js';
 import type {
   JobDto,
   JobExecutionDto,
@@ -73,7 +73,7 @@ export function slugifyJobName(name: string): string {
 }
 
 /** Projects a hydrated SQLite `job_versions` row into a wire {@link JobInstructionVersionDto}. */
-export function toJobVersionDto(version: HydratedJobVersion): JobInstructionVersionDto {
+function toJobVersionDto(version: HydratedJobVersion): JobInstructionVersionDto {
   return {
     version: version.version,
     savedAt: version.savedAt,
@@ -145,7 +145,7 @@ function assertNoForbiddenSecret(field: string, value: string | readonly string[
 
 function validateContract(contract: JobContractDocument): JobContractDocument {
   const cron = contract.cron.trim();
-  if (!parseCron(cron)) {
+  if (!isValidCron(cron)) {
     throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'contract.cron', code: 'INVALID_CRON' }]);
   }
   const timezone = contract.timezone.trim();

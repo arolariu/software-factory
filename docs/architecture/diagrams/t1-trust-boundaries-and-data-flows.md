@@ -10,6 +10,7 @@ flowchart TB
   App <-->|Application records including private boards| DB[("factory.sqlite")]
   App <-->|Purpose-bound credentials| Vault[("Encrypted vault")]
   App <-->|Device flows, API and Git| GitHub["GitHub.com"]
+  Owner -->|Loads the owner's profile picture| GitHub
   App -->|Issue edits, plan and review files, PR updates| Repo["Target repository"]
   App -->|Approved directory, verified refs| Local["Same-host Git repository"]
   Local -->|Committed source and untrusted tracker records| App
@@ -46,7 +47,7 @@ configured headers to the selected server. Neither runtime invokes those tools.
 Peer sessions have no checkout or tools. Sessions on a shared process
 belong to the same board and account. Each fresh verdict session excludes
 that peer's current proposal and all current verdicts. The owner reads the
-library, [board](m3-draft-states.md) and recaps over authenticated HTTP
+library, [board](m3-brainstorm-states.md) and recaps over authenticated HTTP
 under the original repository binding. Live notices contain no post text.
 Only the approved work item and connector metadata go to
 GitHub or Classic Git, not a discussion checkpoint.

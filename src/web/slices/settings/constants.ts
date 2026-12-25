@@ -84,7 +84,7 @@ export const ARTIFACT_BRANCH_REASON_TEXT: Readonly<Record<ArtifactBranchReasonCo
   PLATFORM_UNSUPPORTED:
     'Artifact branches are not supported for this repository platform.',
   EXTERNAL_COMMITS_DETECTED:
-    'External commits were detected on the artifact branch. Review them on GitHub, then click Acknowledge drift or Recheck.',
+    'External commits were detected on the artifact branch. Review the changed files in Jobs before acknowledging drift.',
   FOREIGN_BRANCH_CONTENT:
     'A branch with this name contains non-Factory content. Inspect, rename, or remove the conflicting branch on GitHub, then click Recheck.',
   BRANCH_DELETED:
@@ -137,7 +137,7 @@ export const RUNTIME_LANES: readonly RuntimeLaneOption[] = [
 ];
 
 /** Folder-tab badge descriptors for each `teamRuns` mode. */
-export const COMPUTE_BADGES: Readonly<Record<InstanceSettings['teamRuns'], StatusBadge>> = {
+const COMPUTE_BADGES: Readonly<Record<InstanceSettings['teamRuns'], StatusBadge>> = {
   all: { text: 'All modes', family: 'working' },
   factory_managed: { text: 'Factory only', family: 'working' },
   off: { text: 'Off', family: 'waiting' },

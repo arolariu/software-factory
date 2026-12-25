@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-slices-jobs-jobspage-svelte"
 primary_target: "src/web/slices/jobs/JobsPage.svelte"
-related_targets: ["src/web/slices/jobs/model.ts","src/web/slices/jobs/components/JobContractPane.svelte","src/web/slices/jobs/components/JobsRailPane.svelte","src/web/slices/jobs/components/JobRunEvidence.svelte"]
+related_targets: ["src/web/slices/jobs/model.ts","src/web/slices/jobs/components/JobContractPane.svelte","src/web/slices/jobs/components/JobsRailPane.svelte","src/web/slices/jobs/components/JobRunEvidence.svelte","src/web/slices/jobs/components/JobInstructionStudio.svelte","src/web/slices/jobs/components/JobOutputDrawer.svelte"]
 ---
 
 # Scheduled Copilot jobs
@@ -13,12 +13,11 @@ lets the owner schedule recurring Copilot work for a repository.
 ## Direction contract
 
 **THESIS:** Keep the live register and inspector, but let the owner pin a
-result without losing the instructions or schedule. Use the space taken by
-the old execution banner for the work itself.
+result without losing the instructions or schedule.
 
-**OWN-WORLD:** Follow the [portal](portal.md). Pair each job with a short
-history of labeled pills: green passed, red failed, amber awaiting review,
-grey no run. Preserve running and unknown states. Reserve monospace for
+**OWN-WORLD:** Follow the [portal](portal.md). Pair each job with ten labeled
+pills, one for each of its latest runs: green succeeded, blue running, red failed,
+amber needs publish and grey no run. Reserve monospace for
 cron expressions, hashes, versions and instructions.
 
 **STORY:** Show [what each policy writes](../../src/web/slices/jobs/model.ts)

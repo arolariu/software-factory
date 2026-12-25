@@ -132,7 +132,7 @@
     );
   }
 
-  function canAcknowledgeArtifactBranchDrift(branch: ArtifactBranchStatus | null | undefined): boolean {
+  function canReviewArtifactBranchDrift(branch: ArtifactBranchStatus | null | undefined): boolean {
     return branch?.state === 'drifted' && branch.reasonCode === 'EXTERNAL_COMMITS_DETECTED';
   }
 
@@ -217,15 +217,14 @@
                       {`${branch!.pendingMetadataCount} metadata ${branch!.pendingMetadataCount === 1 ? 'update' : 'updates'} pending`}
                     </span>
                   {/if}
-                  {#if !local && (canInitializeArtifactBranch(branch) || canAcknowledgeArtifactBranchDrift(branch) || canRecheckArtifactBranch(branch))}
+                  {#if !local && (canInitializeArtifactBranch(branch) || canRecheckArtifactBranch(branch))}
                     <div class="rail-actions">
                       {#if canInitializeArtifactBranch(branch)}
                         <button type="button" disabled={busy} aria-label={`Initialize artifact branch for ${connection.name}`}
                           onclick={() => onRunArtifactBranchAction(connection.id, 'initialize')}>Initialize</button>
                       {/if}
-                      {#if canAcknowledgeArtifactBranchDrift(branch)}
-                        <button type="button" disabled={busy} aria-label={`Acknowledge drift for ${connection.name}`}
-                          onclick={() => onRunArtifactBranchAction(connection.id, 'acknowledge-drift')}>Acknowledge drift</button>
+                      {#if canReviewArtifactBranchDrift(branch)}
+                        <a class="control-link" href="/jobs" aria-label={`Review drift for ${connection.name} in Jobs`}>Review drift</a>
                       {/if}
                       {#if canRecheckArtifactBranch(branch)}
                         <button type="button" disabled={busy} aria-label={`Recheck artifact branch for ${connection.name}`}
@@ -250,7 +249,7 @@
       <div>
         <h2>Copilot access</h2>
         {#if settings.copilotEnabled}
-          <p class="muted desc">Link your GitHub Copilot account separately to check models and account quota. This check does not start a task.</p>
+          <p class="muted desc">Link your GitHub Copilot account separately to check models and account quota. This check does not start a run.</p>
         {/if}
       </div>
       {#if settings.copilotEnabled}
@@ -268,7 +267,7 @@
                 <span class="account-identity">
                   <strong>{account.accountLabel}</strong>
                   {#if account.id === defaultCopilotAccount}
-                    <span class="status" data-family="ready">Default for new tasks</span>
+                    <span class="status" data-family="ready">Default account</span>
                   {/if}
                   {#if account.state === 'needs_auth'}
                     <span class="status" data-family="action">Needs reconnect</span>
@@ -368,7 +367,7 @@
       {/if}
     {:else}
       <p class="desc">Not verified in this portal. GitHub sign-in does not verify Copilot access or a Copilot plan.</p>
-      <a href="https://github.com/arolariu/software-factory#check-copilot-access">Read about the operator access check</a>
+      <a href="https://github.com/arolariu/software-factory/blob/main/docs/live-proofs.md#check-copilot-access">Read about the operator access check</a>
     {/if}
   </div>
 </div>

@@ -13,6 +13,7 @@ sequenceDiagram
   opt Run has a pull request
     Portal->>Factory: Read live pull request
     Factory-->>Portal: Revision, mergeability and checks or unavailable
+    Note over Factory: Reading cached PR evidence does not extend its 15-second lifetime
     Portal->>Portal: Show evidence separately from command availability
     opt Review finding on a matching head and exact path
       Portal->>Factory: Read file by head, base snapshot, file ID and proof
@@ -61,4 +62,4 @@ original request for the same attempt. A failed write can offer a local copy of 
 retrying the command. Confirmed sign-out or loss of access retires those copies.
 
 [Action availability](../../../src/server/slices/runs/states.ts) · [Commands](../../../src/server/slices/runs/commands/commands.ts) ·
-[Engine](../../superpowers/specs/2026-11-29-run-engine-design.md#owner-commands)
+[Engine](../run-engine.md#owner-commands)

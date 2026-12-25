@@ -1,3 +1,6 @@
+/** Shared across Issues, Pull Requests and their continuation pages in this tab. */
+export const MAX_CONCURRENT_SNAPSHOT_READS = 4;
+
 /** Maximum sequential snapshot pages fetched automatically per connection before exposing "Load more". */
 export const MAX_SNAPSHOT_PAGES = 10;
 

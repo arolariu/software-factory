@@ -29,14 +29,12 @@ one command, and a container shows only the notice. Nothing installs without the
 ## Context
 
 - Until now the repository had no tags, no releases and no release workflow. Packages were
-  CI artifacts, and updating was a manual procedure. The
-  [desktop design](../superpowers/specs/2026-12-22-desktop-app-design.md) left signing and
-  updating for later.
+  CI artifacts, and updating was a manual procedure. The desktop app
+  ([ADR 0039](0039-the-server-drives-the-desktop-app.md)) left signing and updating for later.
 - On 25 December 2026 the owner asked for an update system: owners of older installations are
   told and can update, on the desktop and on the web, with a notice only for the container. The
   owner chose the Tauri updater on the desktop and a command on the web, over a page that
-  only explains, and over a server that updates itself. The
-  [design](../superpowers/specs/2026-12-25-update-mechanism-design.md) has the reasons.
+  only explains, and over a server that updates itself. The options below hold the reasons.
 - An update is code that runs as the owner. It adds one trust boundary, from GitHub to the
   owner's computer, that [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)
   doesn't cover.
@@ -150,9 +148,7 @@ one command, and a container shows only the notice. Nothing installs without the
 
 ## References
 
-- [Design](../superpowers/specs/2026-12-25-update-mechanism-design.md) ·
-  [Plan](../superpowers/plans/2026-12-25-update-mechanism.md) ·
-  [How to release a version](../operations.md#release-a-version) ·
+- [How to release a version](../operations.md#release-a-version) ·
   [Threat model](../architecture/threat-model.md) B13.1 to B13.4 ·
   [Glossary](../../GLOSSARY.md)
 - Tauri's [updater guide](https://v2.tauri.app/plugin/updater/), checked on 25 December 2026:

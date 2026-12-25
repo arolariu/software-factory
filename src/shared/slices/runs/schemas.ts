@@ -186,7 +186,7 @@ export const RunOwnershipSchema = object({
 export type RunOwnershipDto = Static<typeof RunOwnershipSchema>;
 
 /** Run summary schema, returned as `run` inside `GET /api/runs/:id`. */
-export const RunRowSchema = object({
+const RunRowSchema = object({
   runId: id,
   workItemKey: id,
   title: text,
@@ -202,7 +202,7 @@ export const RunRowSchema = object({
 export type RunRowDto = Static<typeof RunRowSchema>;
 
 /** Enriched run card schema returned inside `GET /api/runs/overview`. */
-export const ControlRoomRunSchema = object({
+const ControlRoomRunSchema = object({
   runId: id,
   connectionId: id,
   repoId: id,
@@ -599,13 +599,13 @@ export const MergeRunRequest = object({
 export type MergeRunDto = Static<typeof MergeRunRequest>;
 
 /** Activity verbosity level enum schema. */
-export const RunActivityLevelSchema = Type.Enum([...RUN_ACTIVITY_LEVELS]);
+const RunActivityLevelSchema = Type.Enum([...RUN_ACTIVITY_LEVELS]);
 
 /** Activity event category enum schema. */
-export const RunActivityCategorySchema = Type.Enum([...RUN_ACTIVITY_CATEGORIES]);
+const RunActivityCategorySchema = Type.Enum([...RUN_ACTIVITY_CATEGORIES]);
 
 /** Activity event status enum schema. */
-export const RunActivityStatusSchema = Type.Enum([...RUN_ACTIVITY_STATUSES]);
+const RunActivityStatusSchema = Type.Enum([...RUN_ACTIVITY_STATUSES]);
 
 const runActivityRuntimeSource = Type.Enum([...RUN_ACTIVITY_RUNTIME_SOURCES]);
 const activityCategoryAtom = RUN_ACTIVITY_CATEGORIES.join('|');
@@ -629,7 +629,7 @@ export const RunActivityQuery = object({
 export type RunActivityQueryDto = Static<typeof RunActivityQuery>;
 
 /** Single unified activity event schema returned on `GET /api/runs/:id/activity`. */
-export const RunActivityEventSchema = object({
+const RunActivityEventSchema = object({
   seq: count,
   eventId: nonempty,
   parentEventId: nullable(nonempty),
@@ -813,31 +813,3 @@ export const RunDefaultsBody = object({
   mergerModel: Type.Optional(nullable(modelName)),
 });
 export type RunDefaultsDto = Static<typeof RunDefaultsBody>;
-
-/** Grouped TypeBox schema registry for the `runs` vertical slice. */
-export const RunSchemas = {
-  runOptionsQuery: RunOptionsQuery,
-  runOptions: RunOptionsResponse,
-  startRun: StartRunRequest,
-  runAccepted: RunAcceptedResponse,
-  runsOverviewQuery: RunsOverviewQuery,
-  runsOverview: RunsOverviewResponse,
-  runPulse: RunPulseResponse,
-  runDetail: RunDetailResponse,
-  planDecision: PlanDecisionRequest,
-  runAction: RunActionRequest,
-  mergeRun: MergeRunRequest,
-  runActivityLevel: RunActivityLevelSchema,
-  runActivityCategory: RunActivityCategorySchema,
-  runActivityStatus: RunActivityStatusSchema,
-  runActivityQuery: RunActivityQuery,
-  runActivityEvent: RunActivityEventSchema,
-  runActivity: RunActivityResponse,
-  runPullFileQuery: RunPullFileQuery,
-  runPullFile: RunPullFileResponse,
-  runPull: RunPullResponse,
-  runOwnership: RunOwnershipSchema,
-  takeoverPreview: TakeoverPreviewResponse,
-  takeoverRun: TakeoverRunRequest,
-  runDefaults: RunDefaultsBody,
-} as const;

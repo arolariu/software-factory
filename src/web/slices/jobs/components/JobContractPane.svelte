@@ -22,6 +22,7 @@
     formatShortDate,
     hasRunningExecution,
     healthMetaText,
+    previewSchedule,
     isRepoReadyForJobs,
     jobKey,
     outputPolicyHints,
@@ -52,7 +53,7 @@
     selectedTemplate = undefined,
     templateConnectionId = $bindable(''),
     newJob = $bindable(),
-    nextUpcomingRun = undefined,
+    preview,
     confirmingDelete = $bindable(false),
     onKeepContract,
     onRevertContract,
@@ -86,7 +87,7 @@
     selectedTemplate?: JobTemplate;
     templateConnectionId?: string;
     newJob?: NewJobFormState;
-    nextUpcomingRun?: string | undefined;
+    preview?: ReturnType<typeof previewSchedule>;
     confirmingDelete?: boolean;
     onKeepContract?: () => void;
     onRevertContract?: () => void;
@@ -246,7 +247,7 @@
       {/if}
     </div>
   {/each}
-{:else if mode === 'header' && job}
+{:else if mode === 'header' && job && contract && preview}
   {@const latestVersion = job.versions.at(-1)?.version ?? 0}
   {@const selectedJobBranchReady = !!selectedJobRepo && isRepoReadyForJobs(selectedJobRepo)}
   {@const selectedJobRunning = hasRunningExecution([job])}
@@ -272,7 +273,7 @@
     </div>
   </div>
   <div class="health-header">
-    <span class="health-meta" data-numeric>{healthMetaText(job, nextUpcomingRun)}</span>
+    <span class="health-meta" data-numeric>{healthMetaText(job, preview, contract.timezone)}</span>
     {#if job.lastScheduleProblem}
       {@const problem = scheduleProblem(job.lastScheduleProblem.code)}
       <p class="schedule-problem" role="status">
@@ -379,6 +380,7 @@
     </div>
   </div>
 {:else if mode === 'create' && newJob}
+  {@const newPreview = previewSchedule(newJob.cron, newJob.timezone, new Date())}
   <form class="create-form" onsubmit={submitNewJob} oninput={() => onMarkNewJobEdited?.()}>
     <div class="inspector-head">
       <div class="title-block">
@@ -429,7 +431,7 @@
         <div class="field">
           <label for={`${uid}-new-cron`}>Schedule (5-field cron) &amp; timezone</label>
           <input id={`${uid}-new-cron`} class="mono-input" type="text" bind:value={newJob.cron} />
-          <CronSchedulePresets creating bind:cron={newJob.cron} bind:timezone={newJob.timezone} onEdit={onMarkNewJobEdited} />
+          <CronSchedulePresets creating bind:cron={newJob.cron} bind:timezone={newJob.timezone} preview={newPreview} onEdit={onMarkNewJobEdited} />
         </div>
         <div class="field">
           <label for={`${uid}-new-model`}>Model &amp; reasoning effort</label>
@@ -505,7 +507,7 @@
       </div>
     </fieldset>
   </form>
-{:else if job && contract}
+{:else if job && contract && preview}
   <div class="contract-panel" class:split aria-label="Execution contract" use:studioSave>
     {#if savedChanges.length}
       <div class="notice field" role="alert">
@@ -523,7 +525,7 @@
         <span class="muted">{cronState.valid ? cronState.text : 'Invalid cron'}</span>
       </div>
       <input id={`${uid}-cron`} class="mono-input" type="text" bind:value={contract.cron} />
-      <CronSchedulePresets bind:cron={contract.cron} bind:timezone={contract.timezone} />
+      <CronSchedulePresets {preview} bind:cron={contract.cron} bind:timezone={contract.timezone} />
     </div>
 
     <div class="field">
@@ -609,7 +611,7 @@
         <button
           type="button"
           class="primary"
-          disabled={!contractDirty || savedChanges.length > 0 || !cronState.valid || busy}
+          disabled={!contractDirty || savedChanges.length > 0 || !preview.valid || busy}
           data-save onclick={onSaveContract}
         >
           Save contract

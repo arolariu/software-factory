@@ -1,12 +1,11 @@
 import { parseDocument, stringify, visit } from 'yaml';
-import { countHiddenCharacters } from '../../core/hidden-characters.js';
+import { countHiddenCharacters, textInvalid } from '../../core/hidden-characters.js';
 import { SKILL_NAME_PATTERN } from '../skills/skill-name.js';
 import {
   AGENT_GIT_BRANCH,
   AGENT_ITEM_REGEX,
   AGENT_MODEL_REGEX,
   AGENT_PHASES,
-  DISALLOWED_C0_CONTROL_REGEX,
   INHERITED_AGENT_MODELS,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_ITEM_LENGTH,
@@ -25,16 +24,6 @@ export const agentPhases = AGENT_PHASES;
 
 /** Compiled regex validating `.agent.md` `name` slugs. */
 export const agentNameRegex = new RegExp(SKILL_NAME_PATTERN);
-
-/** Byte and field-length limits enforced when parsing `.agent.md` definitions. */
-export const agentLimits = {
-  agentMdBytes: MAX_AGENT_MD_BYTES,
-  maxDescriptionLength: MAX_AGENT_DESCRIPTION_LENGTH,
-  maxModelLength: MAX_AGENT_MODEL_LENGTH,
-  maxSkills: MAX_AGENT_SKILLS,
-  maxTools: MAX_AGENT_TOOLS,
-  maxItemLength: MAX_AGENT_ITEM_LENGTH,
-} as const;
 
 /** Validated `.agent.md` definition including frontmatter, body, and hidden-character count. */
 export interface ParsedAgent {
@@ -63,10 +52,6 @@ const phaseSet = new Set<string>(AGENT_PHASES);
 const inheritedModels = new Set<string>(INHERITED_AGENT_MODELS);
 const withoutBom = (text: string) => text.replace(/^\uFEFF/, '');
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
-
-/** Returns `true` when `text` contains lone UTF-16 surrogates or disallowed C0 control bytes. */
-export const textInvalid = (text: string): boolean =>
-  !text.isWellFormed() || DISALLOWED_C0_CONTROL_REGEX.test(text);
 
 /** Computes the canonical Git mirror path for a built-in or owner-authored `.agent.md` definition. */
 export function agentGitPath(name: string, origin: 'builtin' | 'owner'): string {

@@ -10,7 +10,8 @@ import { createSessionGuards } from '../../core/http/guards.js';
 import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createOwnerAssertion } from '../settings/module.js';
-import { builtInAgents, createAgentsModule } from './module.js';
+import { builtInAgents } from './builtins.js';
+import { createAgentsModule } from './module.js';
 import { registerAgentRoutes } from './routes.js';
 
 const ORIGIN = 'http://localhost:3000';

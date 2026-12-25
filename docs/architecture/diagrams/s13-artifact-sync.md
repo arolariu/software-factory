@@ -51,7 +51,7 @@ sequenceDiagram
       Store->>DB: Advance recorded head
       Store-->>Outbox: Acknowledge batch
     else Head changed
-      Store->>Repo: Read changes and verify provenance and contents
+      Store->>Repo: Read changes and check contents, history and required signatures
       Store->>Store: Validate metadata records and any committed schemas
       opt Known previous run schema
         Store->>Store: Match the entire JSON value and apply the current record validator
@@ -59,7 +59,7 @@ sequenceDiagram
       opt Historical workers metadata
         Store->>Store: Allow owner-verified additions only, never import or publish
       end
-      alt Verified fast-forward
+      alt Fast-forward accepted
         Store->>DB: Apply remote changes only to matching run identities and runtimes
         Store-->>Outbox: Re-evaluate pending local updates
       else Drift
@@ -142,6 +142,10 @@ drift and stops writing until it is upgraded too.
 [Upgrade installations that share a branch together](../../operations.md#upgrade-or-roll-back).
 
 An installation must not force-push through drift. Inspect the diff before
-acknowledging it. Adopting a higher ownership epoch can make a previously queued
+acknowledging it. For a missing or oversized patch or an incomplete comparison,
+Jobs links to the reviewed commits and requires confirmation after all pages load.
+It never combines a head-only listing with comparison pages. Reopening the
+review clears confirmation. Acknowledgement checks the reviewed head.
+Adopting a higher ownership epoch can make a previously queued
 run update obsolete. See [S14](s14-run-takeover.md), [sync and ownership](../data-model.md#sync-and-ownership)
 and the [artifact adapter](../../../src/server/slices/artifacts/github/service.ts).

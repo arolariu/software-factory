@@ -16,19 +16,6 @@ export const DEFAULT_SKILL_GENERATION_TIMEOUT_MS = 65_000;
 /** Maximum shutdown wait in milliseconds when stopping a Copilot generation runtime. */
 export const MAX_SKILL_GENERATION_STOP_TIMEOUT_MS = 20_000;
 
-/** Top-level YAML frontmatter keys recognized by the `SKILL.md` parser. */
-export const RECOGNIZED_SKILL_FRONTMATTER_KEYS = [
-  'name',
-  'description',
-  'license',
-  'compatibility',
-  'metadata',
-  'allowed-tools',
-] as const;
-
-/** Frontmatter keys restricted to plain/quoted/block scalar strings (never maps). */
-export const SCALAR_ONLY_SKILL_KEYS = ['license', 'compatibility'] as const;
-
 /** OS and VCS clutter entries ignored when loading bundled skills from disk. */
 export const IGNORED_BUILT_IN_SKILL_ENTRIES = [
   '.DS_Store',

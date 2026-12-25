@@ -19,6 +19,7 @@ stateDiagram-v2
 
 This is the normal path through [run-effects.ts](../../../src/server/slices/runs/store/run-effects.ts).
 Reconciliation can also confirm a previously unconfirmed row from evidence.
-An interrupted write is **not** automatically retried. `abandoned` in
+An interrupted write becomes `uncertain`. The engine repeats it only after a lookup proves
+that it never landed, and marks it `failed` after three attempts. `abandoned` in
 [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)
 is proposed, not a sixth stored state. See [recovery](s11-stop-and-recovery.md).

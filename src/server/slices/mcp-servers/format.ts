@@ -54,15 +54,6 @@ export class ServerInvalid extends Error {
   }
 }
 
-/** Kebab-case slug pattern enforced on MCP server names. */
-export const serverNamePattern = skillNamePattern;
-
-/** Uppercase identifier pattern enforced on MCP secret names (`${NAME}`). */
-export const secretNamePattern = SECRET_NAME_PATTERN;
-
-/** Minimum, maximum, and default request timeout bounds in milliseconds. */
-export const timeoutBounds = MCP_TIMEOUT_BOUNDS;
-
 /** Character and length pattern enforced on MCP tool names. */
 export const toolNamePattern = TOOL_NAME_PATTERN;
 
@@ -91,7 +82,7 @@ function referenceNames(text: string): string[] | undefined {
   for (const part of text.split('${').slice(1)) {
     const end = part.indexOf('}');
     const name = part.slice(0, end);
-    if (end < 0 || !secretNamePattern.test(name)) return undefined;
+    if (end < 0 || !SECRET_NAME_PATTERN.test(name)) return undefined;
     names.push(name);
   }
   return names;
@@ -201,7 +192,7 @@ function readDefinition(input: unknown, report: Report): ServerDefinition {
     name,
     transport,
     settings,
-    timeoutMs = timeoutBounds.default,
+    timeoutMs = MCP_TIMEOUT_BOUNDS.default,
     declaredTools = [],
   }: Record<string, unknown> = isRecord(input) ? input : {};
   const validName = readText(
@@ -209,7 +200,7 @@ function readDefinition(input: unknown, report: Report): ServerDefinition {
     name,
     'NAME_INVALID',
     report,
-    (text) => text.length <= MCP_SERVER_MAX_NAME_LENGTH && serverNamePattern.test(text),
+    (text) => text.length <= MCP_SERVER_MAX_NAME_LENGTH && skillNamePattern.test(text),
   );
   const validTransport =
     transport === 'local' || transport === 'http' || transport === 'sse' ? transport : undefined;
@@ -219,8 +210,8 @@ function readDefinition(input: unknown, report: Report): ServerDefinition {
   const timeout =
     typeof timeoutMs === 'number' &&
     Number.isInteger(timeoutMs) &&
-    timeoutMs >= timeoutBounds.min &&
-    timeoutMs <= timeoutBounds.max
+    timeoutMs >= MCP_TIMEOUT_BOUNDS.min &&
+    timeoutMs <= MCP_TIMEOUT_BOUNDS.max
       ? timeoutMs
       : undefined;
   if (timeout === undefined) report('timeoutMs', 'TIMEOUT_INVALID');
@@ -228,7 +219,7 @@ function readDefinition(input: unknown, report: Report): ServerDefinition {
     name: validName,
     transport: validTransport ?? 'local',
     settings: validSettings,
-    timeoutMs: timeout ?? timeoutBounds.default,
+    timeoutMs: timeout ?? MCP_TIMEOUT_BOUNDS.default,
     declaredTools: readDeclaredTools(declaredTools, report),
   };
 }
@@ -292,7 +283,7 @@ function moveLiteralSecrets(
       const location = `${remote ? 'headers' : 'env'}.${key}`;
       const secretName = secretNameFor(key);
       const taken = secretValues.get(secretName);
-      if (!secretNamePattern.test(secretName)) report(location, 'SECRET_NAME_INVALID');
+      if (!SECRET_NAME_PATTERN.test(secretName)) report(location, 'SECRET_NAME_INVALID');
       else if (taken !== undefined && taken !== value) report(location, 'SECRET_NAME_CONFLICT');
       else {
         secretValues.set(secretName, value);

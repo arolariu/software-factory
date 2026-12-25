@@ -16,15 +16,12 @@ import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.j
 import { RECONCILE_DELAY_MS } from './constants.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
-import {
-  createArtifactBranchStore,
-  createMetadataStore,
-  createMetadataSyncService,
-  type ArtifactGitHubService,
-  type PutMetadataBatchInput,
-} from '../artifacts/module.js';
+import { createMetadataStore } from '../artifacts/metadata-store.js';
+import { createMetadataSyncService } from '../artifacts/metadata-sync/service.js';
+import type { PutMetadataBatchInput } from '../artifacts/github/types.js';
+import { POLL_MS } from './engine/constants.js';
+import { createArtifactBranchStore, type ArtifactGitHubService } from '../artifacts/module.js';
 import type { RunConnection } from './capabilities.js';
-import { POLL_MS } from './engine/engine.js';
 import { createFakePorts, fakeBaseMainSha, seedRun, planOf } from './fake-ports.test-helper.js';
 import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import type { LocalSessionSupervisor } from './runtimes/factory-managed/sessions/supervisor.js';
@@ -845,6 +842,14 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   store.updateConflictStage(runA, { outcome: 'skipped', expectedHeadSha: pullA.headSha });
 
   const liveA = await runs.port.pull!(alice, runA);
+  const pullCount = () => ports.calls.filter((call) => call === 'github.pull').length;
+  const initialPulls = pullCount();
+  clock.now += 14_999;
+  await runs.port.pull!(alice, runA);
+  expect(pullCount()).toBe(initialPulls);
+  clock.now += 1;
+  await runs.port.pull!(alice, runA);
+  expect(pullCount()).toBe(initialPulls + 1);
   expect(liveA.pull).toMatchObject({
     title: `Pull request #${prA}`,
     mergeable: null, mergeableState: null, additions: null, deletions: null, changedFiles: 1,
@@ -909,11 +914,16 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
   store.setPull(runB, { number: prB, url: pullB.url, headSha: pullB.headSha });
   await runs.port.pull!(alice, runB);
 
-  // Exceed maxCacheEntries (64) to exercise oldest-entry eviction in cacheSet.
+  // Keep A hot while B fills and then exceeds the immutable snapshot cache.
   for (let i = 0; i < 65; i += 1) {
     ports.copilot.commit(prB, { 'src/b.ts': `v${i}` });
     clock.now += 20_000;
     await runs.port.pull!(alice, runB);
+    if (i === 31 || i === 64) {
+      const before = ports.calls.filter((call) => call === 'github.pullFiles').length;
+      await runs.port.pull!(alice, runA);
+      expect(ports.calls.filter((call) => call === 'github.pullFiles')).toHaveLength(before);
+    }
   }
 
   // openForLivePull rethrows non-GENERATION_ADVANCED RunAccessLost mapped via pullAccessProblem, and rethrows unknown errors raw.

@@ -19,7 +19,6 @@ import {
 } from './attachments/service.js';
 import { createArtifactBranchStore } from './branch-store.js';
 import {
-  ARTIFACT_CANDIDATE_REF,
   GIT_SHA_40_PATTERN,
   VISUAL_EVIDENCE_DIGEST_HEX_LENGTH,
   VISUAL_EVIDENCE_EXTENSIONS,
@@ -28,121 +27,47 @@ import { createArtifactEffectStore } from './effect-store.js';
 import {
   ArtifactStaleHeadError,
   createArtifactGitHubService,
-  isOwnerVerifiedCommit,
-  type ArtifactGitHubErrorCode,
   type ArtifactGitHubOptions,
   type ArtifactGitHubService,
-  type ArtifactTreeEntry,
-  type CommitArtifactFile,
   type CommitArtifactsInput,
-  type DriftDiffOptions,
-  type EnsureBranchOptions,
-  type FastForwardDelta,
-  type FileCommitProvenance,
   type FileCommitProvenanceReason,
-  type InspectBranchDeltaResult,
-  type MetadataTreeEntry,
-  type PutArtifactInput,
-  type PutMetadataBatchInput,
   type PutMetadataBatchResult,
-  type PutMetadataFile,
-  type VerifiedCommitRecord,
 } from './github/service.js';
 import { createMetadataStore } from './metadata-store.js';
 import {
   createMetadataSyncService,
   onlyUnreadableWorkItems,
-  type HydrateConnectionResult,
   type MetadataSyncOptions,
   type MetadataSyncService,
 } from './metadata-sync/service.js';
 import type { ArtifactRoutesPort } from './routes.js';
 import {
-  ArtifactRequestIdReuseError,
-  AttachmentBatchEndedError,
-  type ArtifactBranchRecord,
   type ArtifactBranchStore,
   type ArtifactEffect,
-  type ArtifactEffectNamespace,
-  type ArtifactEffectOperation,
-  type ArtifactEffectState,
   type ArtifactEffectStore,
-  type ArtifactEvidence,
-  type ArtifactEvidenceKind,
   type ArtifactVisualUploader,
-  type AttachmentBatch,
-  type AttachmentBatchState,
-  type DueOutboxGroup,
-  type MetadataEntityKind,
-  type MetadataOutboxItem,
   type MetadataStore,
-  type NewArtifactEffect,
-  type SyncedBlobRecord,
-  type WorkItemAttachmentMeta,
-  type WorkItemDraftMeta,
-  type WorkItemMetadataOrigin,
   type WorkItemMetadataRecord,
 } from './types.js';
 
 export {
-  ARTIFACT_CANDIDATE_REF,
-  ArtifactRequestIdReuseError,
   ArtifactStaleHeadError,
-  AttachmentBatchEndedError,
-  createArtifactAttachmentService,
   createArtifactBranchStore,
   createArtifactEffectStore,
-  createArtifactGitHubService,
-  createMetadataStore,
-  createMetadataSyncService,
-  isOwnerVerifiedCommit,
   onlyUnreadableWorkItems,
   validateAttachmentImage,
   validateIssueAttachments,
-  type ArtifactAttachmentService,
-  type ArtifactBranchRecord,
   type ArtifactMediaPort,
   type ArtifactBranchStore,
   type ArtifactEffect,
-  type ArtifactEffectNamespace,
-  type ArtifactEffectOperation,
-  type ArtifactEffectState,
   type ArtifactEffectStore,
-  type ArtifactEvidence,
-  type ArtifactEvidenceKind,
-  type ArtifactGitHubErrorCode,
-  type ArtifactGitHubOptions,
   type ArtifactGitHubService,
-  type ArtifactTreeEntry,
   type ArtifactVisualUploader,
-  type AttachmentBatch,
-  type AttachmentBatchState,
-  type CommitArtifactFile,
   type CommitArtifactsInput,
-  type DriftDiffOptions,
-  type DueOutboxGroup,
-  type EnsureBranchOptions,
-  type FastForwardDelta,
-  type FileCommitProvenance,
   type FileCommitProvenanceReason,
-  type HydrateConnectionResult,
-  type InspectBranchDeltaResult,
-  type MetadataEntityKind,
-  type MetadataOutboxItem,
   type MetadataStore,
-  type MetadataSyncOptions,
   type MetadataSyncService,
-  type MetadataTreeEntry,
-  type NewArtifactEffect,
-  type PutArtifactInput,
-  type PutMetadataBatchInput,
   type PutMetadataBatchResult,
-  type PutMetadataFile,
-  type SyncedBlobRecord,
-  type VerifiedCommitRecord,
-  type WorkItemAttachmentMeta,
-  type WorkItemDraftMeta,
-  type WorkItemMetadataOrigin,
   type WorkItemMetadataRecord,
 };
 
@@ -222,7 +147,7 @@ interface ArtifactsModule {
   ): Promise<ArtifactBranchDriftResponse>;
   initializeBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   recheckBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
-  acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
+  acknowledgeDrift(requester: Requester, connectionId: string, reviewedHead?: string): Promise<ArtifactBranchStatus>;
 }
 
 /**
@@ -314,8 +239,8 @@ export function createArtifactsModule(options: ArtifactsModuleOptions): Artifact
     return withPendingMetadataCount(connectionId, delta.status)!;
   }
 
-  async function acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus> {
-    const status = await github.acknowledgeDrift(requester, connectionId);
+  async function acknowledgeDrift(requester: Requester, connectionId: string, reviewedHead?: string): Promise<ArtifactBranchStatus> {
+    const status = await github.acknowledgeDrift(requester, connectionId, reviewedHead);
     if (status.state === 'ready' && status.observedHeadSha) {
       options.onHydrateNeeded?.(requester, connectionId, status.observedHeadSha);
     }

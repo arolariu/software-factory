@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { createInflate } from 'node:zlib';
+import pLimit from 'p-limit';
 import sharp from 'sharp';
 import {
   ATTACHMENT_MAX_BYTES,
@@ -14,22 +15,7 @@ import {
   PNG_INFLATE_CHUNK_BYTES,
 } from '../constants.js';
 
-let activeValidations = 0;
-const validationQueue: Array<() => void> = [];
-
-async function withValidationSlot<T>(operation: () => Promise<T>): Promise<T> {
-  if (activeValidations >= MAX_CONCURRENT_IMAGE_VALIDATIONS) {
-    await new Promise<void>((resolve) => { validationQueue.push(resolve); });
-  }
-  activeValidations += 1;
-  try {
-    return await operation();
-  } finally {
-    activeValidations -= 1;
-    const next = validationQueue.shift();
-    if (next) next();
-  }
-}
+const withValidationSlot = pLimit(MAX_CONCURRENT_IMAGE_VALIDATIONS);
 
 function has(bytes: Uint8Array, offset: number, expected: readonly number[]): boolean {
   return bytes.length >= offset + expected.length && expected.every((value, index) => bytes[offset + index] === value);

@@ -202,7 +202,7 @@ export interface ArtifactGitHubService {
   checkJobCreation(requester: Requester, connectionId: string, jobId: string, requestId: string, headSha: string):
     Promise<'missing' | 'reserved' | 'unconfirmed' | 'closed'>;
   getDriftDiff(requester: Requester, connectionId: string, options?: DriftDiffOptions): Promise<ArtifactBranchDriftResponse>;
-  acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
+  acknowledgeDrift(requester: Requester, connectionId: string, reviewedHead?: string): Promise<ArtifactBranchStatus>;
   putArtifact(requester: Requester, connectionId: string, input: PutArtifactInput):
     Promise<{ effect: ArtifactEffect; branch: ArtifactBranchRecord; connection: RepositoryAccess }>;
   commitArtifacts(requester: Requester, connectionId: string, input: CommitArtifactsInput):

@@ -18,6 +18,7 @@
   import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem } from '../../shell/http/client.js';
+  import { createContinuation } from '../../shell/queue/continuation.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { createFilterReset } from '../../shell/queue/queue-filters.svelte.js';
@@ -67,9 +68,9 @@
   const clearFilters = createFilterReset(() => stateFilter, () => ({ query, factoryOnly, hasRunOnly, unassignedOnly }),
     (values) => { ({ query, factoryOnly, hasRunOnly, unassignedOnly } = values); }, emptyFilters);
   let syncingConnections = $state<string[]>([]), automaticSyncConnections = $state<string[]>([]);
-  let syncNote = $state.raw<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState()), loadingMore = $state(false);
+  let syncNote = $state.raw<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState());
   let rowsOverride = $state<ScopedIssue[] | null>(null), remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
-  let snapshotGeneration = 0;
+  const continuation = createContinuation();
 
   let composer = $state<ComposerDraftState>({
     ...composerDraftFields(),
@@ -109,9 +110,9 @@
     'Issues could not be loaded. Try again.',
     {
       watchScope: true, pollMs: ISSUES_POLL_MS,
-      pollWhile: (d) => shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
+      pollWhile: (d) => !continuation.state.loading && shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: (cause) => {
-        snapshotGeneration += 1; loadingMore = false;
+        continuation.reset();
         if (cause === 'poll' || (cause !== 'scope' && untrack(() => discussion.connection?.provider === 'local_git'))) return;
         discussion.clear(); startedRunId = null;
       },
@@ -335,20 +336,14 @@
     });
   });
 
-  async function loadMore(list: readonly TruncatedSnapshot[]) {
-    const generation = snapshotGeneration, snapshot = loader.data;
+  function loadMore(list: readonly TruncatedSnapshot[]) {
     const reconcile = observeIssues();
-    const currentPage = () => !loader.signal.aborted && generation === snapshotGeneration && snapshot === loader.data;
-    loadingMore = true;
-    try {
-      const more = await fetchMoreIssueSnapshotPages(list, stateFilter, loader.signal);
-      if (!currentPage()) return;
+    return continuation.load(loader, (signal) => fetchMoreIssueSnapshotPages(list, stateFilter, signal), (more) => {
       reconcile(more.entries);
       rowsOverride = [...loadedRows.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       publishedRows = pendingPublications(shell, scopeParts.checked, more.entries);
       remainingTruncated = more.truncated;
-    } catch (error) { if (currentPage()) throw error; }
-    finally { if (generation === snapshotGeneration) loadingMore = false; }
+    });
   }
 
   function handleIssueSaved(issue: IssueRowDto, baselineRevision: string, entry = editing) {
@@ -470,6 +465,7 @@
         onClose={() => { editing = null; }} onSaved={handleIssueSaved} />
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
+    {#if continuation.state.failed}<p class="sheet notice" role="alert">Could not load more issues. Try Load more again.</p>{/if}
     <IssuesQueueList {uid} scope={shell.scope} checked={scopeParts.checked} {stateFilter} {rows} {filtered}
       bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
       {expandedKey} {discussion} currentAccess={!!access} {startedRunId} withReceipt={starts.withReceipt}
@@ -477,7 +473,7 @@
       startState={starts.stateFor} refusedStarts={scopedRefusals}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
-      {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
+      {truncatedRepos} loadingMore={loader.pending || continuation.state.loading} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
       manualSyncDisabled={manualSyncTargets.length === 0} {duplicateCollisions} onSignedOut={loader.markSignedOut}
       lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={showIssue} onEditIssue={(entry) => { editing = entry; }}
       onLoadMore={() => void loadMore(truncatedRepos)}

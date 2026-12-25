@@ -127,18 +127,3 @@ export type DesktopRevealRequest = Static<typeof DesktopRevealRequest>;
 export const DesktopUpdateStart = strictObject({ version: Type.String({ minLength: 1, maxLength: 64 }) });
 /** Static wire DTO for `POST /api/desktop/update`. */
 export type DesktopUpdateStart = Static<typeof DesktopUpdateStart>;
-
-/** Map of all `settings` slice TypeBox wire schemas. */
-export const SettingsSchemas = {
-  setupStatus: SetupStatus,
-  setupPair: SetupPair,
-  flowPath: FlowPath,
-  flowStart: FlowStart,
-  activeFlow: ActiveFlow,
-  flowStatus: FlowStatus,
-  instanceSettings: InstanceSettings,
-  updateInstanceSettings: UpdateInstanceSettings,
-  updateDesktopSettings: UpdateDesktopSettings,
-  desktopRevealRequest: DesktopRevealRequest,
-  desktopUpdateStart: DesktopUpdateStart,
-} as const;

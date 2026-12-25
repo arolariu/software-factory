@@ -15,7 +15,7 @@ import {
 } from '../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import type { ArtifactTreeEntry } from '../artifacts/module.js';
+import type { ArtifactTreeEntry } from '../artifacts/github/types.js';
 import { createJobStore } from './store/store.js';
 import { createJobSyncService, type JobConnectionInfo } from './sync.js';
 
@@ -525,13 +525,13 @@ describe('createJobSyncService', () => {
     await expect(sync.syncConnection(requester, 'missing')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  it('syncAll skips non-GitHub connections, isolates per-connection errors, and counts synced GitHub repos', async () => {
+  it.each(['15/20 7 * * *', '*/90 7 * * *'])('cold sync preserves %s in history and isolates connection errors', async (cron) => {
     const db = open();
     const store = createJobStore(db, () => 1_765_350_000_000);
     const jobC3 = makeJob('nightly-check');
     const jobC3Bytes = serializeJobYaml(jobC3);
     const jobC3Sha = gitBlobSha(jobC3Bytes);
-    const jobC3V1 = makeVersion('nightly-check', 1);
+    const jobC3V1 = makeVersion('nightly-check', 1, { contractSnapshot: { ...baseContract, cron } });
     const jobC3V1Bytes = serializeJobVersionYaml(jobC3V1);
     const jobC3V1Sha = gitBlobSha(jobC3V1Bytes);
 
@@ -566,6 +566,7 @@ describe('createJobSyncService', () => {
     expect(store.getBranchSync('c1')?.syncErrorCode).toBe('PROVIDER_ERROR');
     expect(store.getBranchSync('c3')?.syncedHeadSha).toBe(sha('3'));
     expect(store.getJob('u1', 'c3', 'nightly-check')?.name).toBe('nightly-check');
+    expect(store.getJob('u1', 'c3', 'nightly-check')?.versions[0]?.contractSnapshot.cron).toBe(cron);
   });
 
   it('rejects mismatched version/run YAML, corrupt YAML syntax, and non-ApiFailure errors cleanly', async () => {

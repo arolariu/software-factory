@@ -54,6 +54,7 @@ sequenceDiagram
       end
     end
   end
+  Note over A,B: Both use the same Croner calendar and select the latest due UTC minute
   par Same scheduled slot
     A->>Branch: Claim run key at expected head
   and
@@ -79,7 +80,9 @@ sequenceDiagram
   end
   opt Owner chooses to publish
     Owner->>A: Publish a staged issue
-    A->>A: Reserve publication and create issue on GitHub
+    A->>A: Reserve publication in the local ledger
+    A->>Branch: Claim the draft for ten minutes
+    A->>A: Create the issue on GitHub
     A->>Branch: Record published issue reference
   end
 ```

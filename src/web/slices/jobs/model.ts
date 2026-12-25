@@ -1,14 +1,11 @@
 import { context } from '@opentelemetry/api';
-import type {
-  ArtifactBranchDriftResponse,
-  ArtifactBranchStatus,
-} from '../../../shared/slices/artifacts/schemas.js';
+import type { ArtifactBranchDriftResponse } from '../../../shared/slices/artifacts/schemas.js';
 import type { JobRuntime, OutputPolicy, ReasoningEffort } from '../../../shared/slices/jobs/constants.js';
 import {
   describeCron,
-  nextScheduledInstants,
+  formatPreview,
   nextScheduledRuns,
-  parseCron,
+  previewSchedule,
   validateTimezone,
 } from '../../../shared/slices/jobs/cron.js';
 import type {
@@ -37,18 +34,9 @@ import {
   type JobTemplate,
 } from './constants.js';
 
-export {
-  describeCron,
-  nextScheduledInstants,
-  nextScheduledRuns,
-  parseCron,
-  validateTimezone,
-  type JobTemplate,
-};
+export { describeCron, nextScheduledRuns, previewSchedule, validateTimezone, type JobTemplate };
 
 type AttentionFamily = 'decision' | 'working' | 'ready' | 'waiting' | 'failed';
-
-export type { ArtifactBranchStatus };
 
 /** Active rail mode in `JobsRailPane.svelte`. */
 export type RailMode = 'jobs' | 'templates';
@@ -301,29 +289,20 @@ export function hasUnloadedDriftFiles(drift: ArtifactBranchDriftResponse): boole
   return drift.hasMore || (drift.truncated && drift.omittedCount > 0);
 }
 
-/** Returns `true` when all changed files in `drift` are loaded and schema-valid. */
-export function canAcknowledgeDrift(drift: ArtifactBranchDriftResponse): boolean {
-  return drift.valid && !hasUnloadedDriftFiles(drift);
+/** A truncated provider comparison can omit deletions even after the last page. */
+export function needsExternalReview(drift: ArtifactBranchDriftResponse): boolean {
+  return (drift.truncated && !drift.hasMore) || drift.files.some((file) => file.patch === null);
+}
+
+export function canAcknowledgeDrift(drift: ArtifactBranchDriftResponse, reviewedExternally = false): boolean {
+  return !!drift.headSha && drift.valid && !hasUnloadedDriftFiles(drift)
+    && drift.files.every((file) => file.valid)
+    && (!needsExternalReview(drift) || (!!drift.reviewUrl && reviewedExternally));
 }
 
 /** Counts unresolved (`pending` or `publishing`) drafts on a single execution. */
 export function runPendingDraftCount(run: JobExecutionDto): number {
   return run.drafts.filter((draft) => draft.status === 'pending' || draft.status === 'publishing').length;
-}
-
-/** Returns executions older than the latest `visibleCount` tiles that still have pending decisions. */
-export function olderPendingRunsFor(executions: readonly JobExecutionDto[], visibleCount = 10): JobExecutionDto[] {
-  if (executions.length <= visibleCount) return [];
-  return executions
-    .slice(0, -visibleCount)
-    .filter((run) => run.outcome === 'needs_decision' || runPendingDraftCount(run) > 0);
-}
-
-/** Formats a summary badge label for an older execution awaiting draft review. */
-export function olderPendingRunLabel(run: JobExecutionDto): string {
-  const count = runPendingDraftCount(run);
-  if (count === 0) return `Older run #${run.number} · needs decision`;
-  return `Older run #${run.number} · ${count} ${count === 1 ? 'draft' : 'drafts'}`;
 }
 
 /** Maps a repository's artifact-branch status to a `StatusChip` tone family. */
@@ -467,21 +446,15 @@ export function jobMetricsText(job: JobDto): string {
 }
 
 /** Formats the health header summary combining next fire time, pass rate, and average credits. */
-export function healthMetaText(job: JobDto, nextFire: string | undefined): string {
-  const lead =
-    nextFire && job.status === 'active'
-      ? `Next fire: ${nextFire}`
-      : job.status === 'paused'
-        ? 'Schedule paused'
-        : 'Check cron syntax';
+export function healthMetaText(job: JobDto, preview: ReturnType<typeof previewSchedule>, zone: string): string {
+  const nextFire = formatPreview(preview.instants.slice(0, 1), zone, zone !== 'UTC')[0];
+  const lead = job.status === 'paused' ? 'Schedule paused'
+    : !validateTimezone(zone) ? 'Check timezone'
+    : !preview.valid ? 'Check cron syntax'
+    : nextFire ? `Next fire: ${nextFire}` : 'Next fire: none in the preview window';
   const rate = passRate(job.executions);
   const avg = averageCredits(job.executions);
   return `${lead}${rate !== null ? ` · ${rate}% passed` : ''}${avg !== null ? ` · Avg ${avg} cr/run` : ''}`;
-}
-
-/** Formats the summary heading for a job execution. */
-export function runSummaryHeading(run: JobExecutionDto): string {
-  return `Run #${run.number} (${formatShortDate(run.startedAt)} · ${formatDuration(run.durationSec)} · ${formatRunCredits(run)} · v${run.version}):`;
 }
 
 /** Formats the accessible label for an execution tile or ledger button. */
@@ -563,7 +536,7 @@ export function jobInstructionDraftKey(baseKey: string, version: number | null):
 }
 
 /** Reads a parked {@link ContractDraft} from a connection draft store. */
-export function readSavedContractDraft(baseKey: string, store: JobDraftStore): ContractDraft | undefined {
+function readSavedContractDraft(baseKey: string, store: JobDraftStore): ContractDraft | undefined {
   return store.read(`job-contract:${baseKey}`, (item): item is ContractDraft => item instanceof ContractDraft);
 }
 
@@ -640,6 +613,7 @@ export function buildBlankJobCreateInput(
   }
   const cronCheck = describeCron(form.cron);
   if (!cronCheck.valid) return { ok: false, error: cronCheck.text };
+  if (!validateTimezone(form.timezone)) return { ok: false, error: 'Choose a valid timezone.' };
   return {
     ok: true,
     input: {

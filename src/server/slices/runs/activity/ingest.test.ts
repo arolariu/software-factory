@@ -8,7 +8,8 @@ import { createRunStore, type NewRun } from '../store/store.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { startBackendTelemetry } from '../../../core/telemetry/sdk.js';
 import { createActivityEventBus, type ActivityStreamMessage } from './bus.js';
-import { createActivityIngest, DEFAULT_ACTIVITY_TIER_CAPS } from './ingest.js';
+import { DEFAULT_ACTIVITY_TIER_CAPS } from './constants.js';
+import { createActivityIngest } from './ingest.js';
 import type { ActivityEventInput, ActivityLevel } from './types.js';
 
 const databases: SQLite.Database[] = [];
@@ -344,11 +345,13 @@ describe('createActivityIngest', () => {
       bus,
       now: () => clock.now,
       caps: { trace: 1 },
+      maxTrackedSessions: 3,
     });
 
     const runId2 = store.createRun(makeNewRun(43));
-    ingest.record(makeEventInput(runId, { sessionRowId: 'sess-1', level: 5, eventId: 't1' }));
     ingest.record(makeEventInput(runId2, { sessionRowId: 'sess-run2', level: 5, eventId: 't2' }));
+    ingest.record(makeEventInput(runId, { sessionRowId: 'sess-1', level: 5, eventId: 't1' }));
+    ingest.record(makeEventInput(runId, { sessionRowId: 'sess-2', level: 5, eventId: 't1b' }));
 
     let finalizedAtDuringNotify: number | null = null;
     const messages: ActivityStreamMessage[] = [];
@@ -368,7 +371,9 @@ describe('createActivityIngest', () => {
       { type: 'done', runId, state: 'completed', finalized: true },
     ]);
 
-    // runId2's session cap state was preserved when runId finalized (2nd trace event hits cap of 1).
+    // Both adjacent sessions must have been freed without evicting runId2's older counter.
+    ingest.record(makeEventInput(runId2, { sessionRowId: 'other-a', level: 5, eventId: 'ta' }));
+    ingest.record(makeEventInput(runId2, { sessionRowId: 'other-b', level: 5, eventId: 'tb' }));
     expect(
       ingest.record(makeEventInput(runId2, { sessionRowId: 'sess-run2', level: 5, eventId: 't3' })),
     ).toBeNull();

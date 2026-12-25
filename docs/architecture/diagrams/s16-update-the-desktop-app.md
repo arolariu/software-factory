@@ -60,5 +60,5 @@ shows only the notice. How a release gets its signed packages and its `latest.js
 
 [Desktop messages](../README.md#desktop-messages) · [The check](../../../src/server/slices/updates/module.ts) ·
 [The app's side](../../../src-tauri/app/src/update.rs) · [S11 · Stop and recovery](s11-stop-and-recovery.md) ·
-[ADR 0040](../../adr/0040-releases-and-updates-from-github.md) ·
+[ADR 0041](../../adr/0041-releases-and-updates-from-github.md) ·
 [ADR 0039](../../adr/0039-the-server-drives-the-desktop-app.md)

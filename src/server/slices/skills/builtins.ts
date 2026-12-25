@@ -94,7 +94,7 @@ export function loadBuiltInSkillFromPackage(
 }
 
 /** Loads and validates all canonical built-in skills from `rootDir` (or the default bundled `agents/` directory). */
-export function loadBuiltInSkills(rootDir?: string): readonly BuiltInSkill[] {
+function loadBuiltInSkills(rootDir?: string): readonly BuiltInSkill[] {
   const root = resolveBuiltInSkillsRoot(rootDir);
   const skills: BuiltInSkill[] = [];
   for (const pkg of CANONICAL_BUILT_IN_SKILL_PACKAGES) {

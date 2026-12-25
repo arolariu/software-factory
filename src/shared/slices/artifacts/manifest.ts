@@ -14,17 +14,14 @@ import {
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
 } from './constants.js';
-import type { ArtifactBranchStatus } from './schemas.js';
 
 export {
   ARTIFACT_BRANCH_PREFIX,
   ARTIFACT_MANIFEST_PATH,
   ARTIFACT_MANIFEST_SCHEMA_VERSION,
-  ARTIFACT_OWNER_ALIAS_MAX_LENGTH,
   ARTIFACT_OWNER_ALIAS_PATTERN,
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
-  type ArtifactBranchStatus,
 };
 
 /** Allowed top-level namespace directory names on a Software Factory artifact branch. */
@@ -41,10 +38,7 @@ export type ArtifactBranchState = (typeof artifactBranchStates)[number];
 /** Machine-readable reason codes explaining degraded, drifted, or unavailable artifact branches. */
 export const artifactBranchReasons = ARTIFACT_BRANCH_REASONS;
 export type ArtifactBranchReasonCode = (typeof artifactBranchReasons)[number];
-
-/** Source-control providers recognized by artifact-branch manifests. */
-export const artifactProviders = ARTIFACT_PROVIDERS;
-export type ArtifactProvider = (typeof artifactProviders)[number];
+export type ArtifactProvider = (typeof ARTIFACT_PROVIDERS)[number];
 
 const ownerAliasRegex = new RegExp(`^${ARTIFACT_OWNER_ALIAS_PATTERN}$`, 'u');
 const workItemKeyRegex = /^[1-9][0-9]{0,15}$/u;
@@ -59,7 +53,7 @@ const isoUtcTimestamp = Type.String({
 const manifestCommonFields = {
   kind: Type.Literal('software-factory-artifacts'),
   ownerAlias: Type.String({ pattern: `^${ARTIFACT_OWNER_ALIAS_PATTERN}$` }),
-  provider: Type.Enum(artifactProviders),
+  provider: Type.Enum(ARTIFACT_PROVIDERS),
   repositoryId: Type.String({ minLength: 1, maxLength: 256 }),
   createdAt: isoUtcTimestamp,
 };

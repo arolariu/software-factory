@@ -100,7 +100,7 @@ function isValidPath(path: string): boolean {
 }
 
 /** Classifies a plugin file's part kind from its relative `path` and POSIX `mode`. */
-export function classifyPluginPart(path: string, mode: PluginFileMode): PluginPartKind {
+function classifyPluginPart(path: string, mode: PluginFileMode): PluginPartKind {
   if (path === 'mcp.json') return 'mcp_server';
   if (path === 'plugin.json') return 'manifest';
   if (path.startsWith('com.github.copilot/agents/')) return 'agent';
@@ -339,9 +339,13 @@ export function parsePlugin(input: {
     report('mcp.json', 'NOT_UTF8');
   }
 
+  let hiddenCharacters = 0;
   const skillGroups = new Map<string, SkillFile[]>();
   for (const entry of decoded) {
-    if (!entry.path.startsWith('skills/')) continue;
+    if (!entry.path.startsWith('skills/')) {
+      if (entry.text !== null) hiddenCharacters += countHiddenCharacters(entry.text);
+      continue;
+    }
     const rest = entry.path.slice('skills/'.length);
     const slash = rest.indexOf('/');
     if (slash <= 0) {
@@ -360,7 +364,7 @@ export function parsePlugin(input: {
   }
   for (const [dir, skillFiles] of skillGroups.entries()) {
     try {
-      parseSkill(skillFiles);
+      hiddenCharacters += parseSkill(skillFiles).hiddenCharacters;
     } catch (error) {
       if (error instanceof SkillInvalid) {
         for (const f of error.fields) report(`skills/${dir}/${f.field}`, f.code);
@@ -381,11 +385,6 @@ export function parsePlugin(input: {
       partKind: classifyPluginPart(entry.path, entry.mode),
     }))
     .sort((a, b) => Number(a.path > b.path) - Number(a.path < b.path));
-
-  let hiddenCharacters = 0;
-  for (const entry of decoded) {
-    if (entry.text !== null) hiddenCharacters += countHiddenCharacters(entry.text);
-  }
 
   const parts: PluginPartsSummary = {
     agents: storedFiles.filter((f) => f.partKind === 'agent').length,

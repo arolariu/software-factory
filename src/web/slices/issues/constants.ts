@@ -8,9 +8,6 @@ export const OVERVIEW_RUNS_WINDOW = '7d';
 
 export const AI_SLOW_SECONDS = 10;
 
-/** Chunk size in bytes used when encoding binary screenshot files into base64 strings (`32 KiB`). */
-export const BASE64_ENCODE_CHUNK_BYTES = 0x8000;
-
 /** Maximum number of recent comments displayed inline in `IssueDetailPane.svelte` (`5`). */
 export const RECENT_COMMENTS_DISPLAY_LIMIT = 5;
 

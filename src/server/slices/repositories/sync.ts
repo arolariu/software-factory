@@ -40,7 +40,7 @@ import type {
   RepositoryProvider,
 } from './types.js';
 
-export type { ArtifactBranchSyncHooks, RepositoryAutoSyncPolicy };
+export type { RepositoryAutoSyncPolicy };
 
 /** Configuration dependencies for {@link createRepositoryService}. */
 export interface RepositoryServiceOptions {

@@ -1,10 +1,12 @@
 import { context, type Context } from '@opentelemetry/api';
+import pLimit from 'p-limit';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionItemDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
 import { accessProblem, PortalReadError, problemCode, readPortal } from '../http/client.js';
 import type { Freshness } from '../layout/freshness.js';
 import { logUiEvent } from '../telemetry/logger.js';
 import {
+  MAX_CONCURRENT_SNAPSHOT_READS,
   MAX_SNAPSHOT_PAGES,
   SCOPE_SYNC_MAX_WAIT_MS,
   SCOPE_SYNC_POLL_INTERVAL_MS,
@@ -93,14 +95,16 @@ export interface SyncConnectionsResult {
   successful: boolean;
 }
 
+const readSnapshot = pLimit(MAX_CONCURRENT_SNAPSHOT_READS);
+
 async function readPagesFrom<Item>(
   connection: ConnectionItemDto,
   basePath: string,
   signal: AbortSignal,
-  startCursor: string | null = null,
-  traceContext?: Context,
+  startCursor: string | null,
+  parentCtx: Context,
 ): Promise<SnapshotPage<Item>> {
-  const parentCtx = traceContext ?? context.active();
+  signal.throwIfAborted();
   const entries = (page: WireSnapshotPage<Item>) =>
     (page.items ?? []).map((item) => ({ connection, item, current: page.freshness === 'current' }));
   const firstUrl = startCursor
@@ -142,9 +146,10 @@ export async function loadScopedSnapshots<Item>(
   const settled = await Promise.allSettled(
     targets.map(async (connection) => ({
       connection,
-      snapshot: await readPagesFrom<Item>(connection, pathFor(connection), signal, null, parentCtx),
+      snapshot: await readSnapshot(readPagesFrom<Item>, connection, pathFor(connection), signal, null, parentCtx),
     })),
   );
+  signal.throwIfAborted();
   const entries: SnapshotEntry<Item>[] = [];
   const unsynced: ConnectionItemDto[] = [];
   const syncing: ConnectionItemDto[] = [];
@@ -214,15 +219,19 @@ export async function loadMoreSnapshotPages<Item>(
   const entries: SnapshotEntry<Item>[] = [];
   const truncated: TruncatedSnapshot[] = [];
   const reloadedIds = new Set<string>();
-  for (const { connection, nextCursor } of remaining) {
-    let snapshot: SnapshotPage<Item>;
-    try {
-      snapshot = await readPagesFrom<Item>(connection, pathFor(connection), signal, nextCursor, parentCtx);
-    } catch (error) {
-      if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
-      reloadedIds.add(connection.id);
-      snapshot = await readPagesFrom<Item>(connection, pathFor(connection), signal, null, parentCtx);
-    }
+  // Capture filters now so queued continuations and cursor recovery use the same view.
+  const requests = remaining.map((entry) => ({ ...entry, path: pathFor(entry.connection) }));
+  for (const { connection, nextCursor, path } of requests) {
+    const snapshot = await readSnapshot(async () => {
+      try {
+        return await readPagesFrom<Item>(connection, path, signal, nextCursor, parentCtx);
+      } catch (error) {
+        if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
+        reloadedIds.add(connection.id);
+        return readPagesFrom<Item>(connection, path, signal, null, parentCtx);
+      }
+    });
+    signal.throwIfAborted();
     entries.push(...snapshot.items);
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }

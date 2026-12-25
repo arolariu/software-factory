@@ -1564,7 +1564,7 @@ it.each([
     reason: /configured Copilot model is not available/ },
   { missing: 'runtime', offer: { defaults: { ...runOptions.defaults, workMode: 'factory_managed' } },
     reason: /hasn't enabled this work mode/ },
-  { missing: 'account', offer: { copilotAccountId: null }, reason: /Connect a Copilot account/ },
+  { missing: 'account', offer: { copilotAccountId: null }, reason: /Link a Copilot account/ },
 ])('keeps publication separate from a missing $missing in the default offer', async ({ offer, reason }) => {
   const writes: string[] = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -2184,19 +2184,15 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await vi.waitFor(() => expect(page.getByRole('button', { name: 'Syncing…' }).element()).toBeDisabled());
   await unmount(instance);
 
-  // Non-SNAPSHOT_CHANGED error during Load more rethrows and resets loadingMore
+  // Keep partial results and offer a retry after an HTTP 500.
   loadMoreFail = true;
   instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
-  const unhandled = vi.fn();
-  const onRejection = (event: PromiseRejectionEvent) => { event.preventDefault(); unhandled(event.reason); };
-  window.addEventListener('unhandledrejection', onRejection);
-  try {
-    await page.getByRole('button', { name: 'Load more', exact: true }).click();
-    await vi.waitFor(() => expect(unhandled).toHaveBeenCalled());
-  } finally {
-    window.removeEventListener('unhandledrejection', onRejection);
-  }
+  const retry = page.getByRole('button', { name: 'Load more', exact: true });
+  await retry.click();
+  await expect.element(page.getByText('Could not load more issues. Try Load more again.')).toBeVisible();
+  await expect.element(retry).toBeEnabled();
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
 });
 
 function issueCollision() {

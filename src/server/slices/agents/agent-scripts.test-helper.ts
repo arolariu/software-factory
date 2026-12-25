@@ -15,7 +15,7 @@ export const CHECK_SCOPE = 'agents/factory-implementer/skills/factory-implemente
 export const STAGE_EVIDENCE = 'agents/factory-implementer/skills/factory-visual-evidence/scripts/stage-evidence.mjs';
 export const CHECK_MERGE_STATE = 'agents/factory-merger/skills/factory-merger/scripts/check-merge-state.mjs';
 
-export const ALL_AGENT_SCRIPTS = [
+const ALL_AGENT_SCRIPTS = [
   VALIDATE_PLAN,
   VALIDATE_VERDICT,
   CHECK_SCOPE,

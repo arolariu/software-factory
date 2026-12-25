@@ -16,7 +16,6 @@ import {
   BrowserIngestSpanProcessor,
   currentRouteTemplate,
   DynamicRatioSampler,
-  getSpanSafeError,
   msToHrTime,
   normalizeBrowserError,
   nowUnixNano,
@@ -31,7 +30,6 @@ import {
 
 export {
   BROWSER_TRACER_NAME,
-  getSpanSafeError,
   normalizeBrowserError,
   sanitizeBrowserAttrs,
   setSpanSafeError,

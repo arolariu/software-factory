@@ -1,4 +1,5 @@
 import { isSpanContextValid, trace } from '@opentelemetry/api';
+import { LRUCache } from 'lru-cache';
 import { recordActivityEvent, recordActivityTierCapped } from '../../../core/telemetry/domain.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
 import { sanitizeAttributes } from '../../../core/telemetry/sanitize.js';
@@ -20,8 +21,6 @@ import {
   type ActivityIngestPort,
   type ActivityLevel,
 } from './types.js';
-
-export { DEFAULT_ACTIVITY_TIER_CAPS };
 
 type CappedActivityLevel = 3 | 4 | 5;
 type CappedActivityLevelName = 'info' | 'debug' | 'trace';
@@ -67,25 +66,17 @@ export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPo
     5: Math.max(0, deps.caps?.trace ?? DEFAULT_ACTIVITY_TIER_CAPS.trace),
   };
 
-  const sessionStates = new Map<string, SessionTierState>();
+  const sessionStates = new LRUCache<string, SessionTierState>({ max: maxTrackedSessions });
 
   function getOrCreateSessionState(runId: string, sessionRowId: string): SessionTierState {
     const existing = sessionStates.get(sessionRowId);
-    if (existing !== undefined) {
-      sessionStates.delete(sessionRowId);
-      sessionStates.set(sessionRowId, existing);
-      return existing;
-    }
+    if (existing !== undefined) return existing;
     const created: SessionTierState = {
       runId,
       counts: { 3: 0, 4: 0, 5: 0 },
       capped: { 3: false, 4: false, 5: false },
     };
     sessionStates.set(sessionRowId, created);
-    if (sessionStates.size > maxTrackedSessions) {
-      const oldestKey = sessionStates.keys().next().value as string;
-      sessionStates.delete(oldestKey);
-    }
     return created;
   }
 
@@ -203,7 +194,7 @@ export function createActivityIngest(deps: ActivityIngestDeps): ActivityIngestPo
     finalize(runId: string, state: string, at?: number): void {
       store.markActivityFinalized(runId, at ?? now());
       scheduleAfterCommit(() => {
-        for (const [sessionKey, entry] of sessionStates) {
+        for (const [sessionKey, entry] of [...sessionStates]) {
           if (entry.runId === runId) {
             sessionStates.delete(sessionKey);
           }

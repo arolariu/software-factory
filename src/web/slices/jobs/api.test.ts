@@ -41,12 +41,19 @@ it.each([[false, ['jobs/0.yaml', 'jobs/1.yaml']], [true, ['jobs/0.yaml', 'jobs/1
   });
 
 it.each([
+  ['the provider switches to a head-only listing', { headOnly: true as const }],
   ['the branch moved', { headSha: 'c'.repeat(40) }],
   ['a file repeats', { files: driftPage(0).files }],
   ['a page is empty', { files: [] }],
 ])('refuses to extend a drift review when %s', async (_, patch) => {
   vi.stubGlobal('fetch', async () => Response.json(driftPage(1, patch)));
-  await expect(loadDriftPages('conn-1', driftPage(0), true, new AbortController().signal)).rejects.toMatchObject({ code: 'DRIFT_CHANGED' });
+  await expect(loadDriftPages('conn-1', driftPage(0), false, new AbortController().signal)).rejects.toMatchObject({ code: 'DRIFT_CHANGED' });
+});
+
+it('rejects a successful comparison after a head-only first page with the same total', async () => {
+  const first = driftPage(0, { headOnly: true, truncated: true });
+  vi.stubGlobal('fetch', async () => Response.json(driftPage(1)));
+  await expect(loadDriftPages('conn-1', first, false, new AbortController().signal)).rejects.toMatchObject({ code: 'DRIFT_CHANGED' });
 });
 
 const sampleContract = {
@@ -222,7 +229,7 @@ describe('jobs-client', () => {
     await discardJobDraft('conn-1', 'ci-triage', sampleExecution.runKey, 'draft-1');
     await initializeBranch('conn-1');
     await recheckBranch('conn-1');
-    await acknowledgeBranchDrift('conn-1');
+    await acknowledgeBranchDrift('conn-1', 'd'.repeat(40));
 
     expect(requests.map((r) => `${r.method} ${r.url}`)).toEqual([
       'POST /api/jobs/sync',

@@ -47,14 +47,7 @@ import {
 import { createConfiguredPortal } from './portal.js';
 import type { ManagementCapabilityStores, ManagementOptions } from './types.js';
 
-export {
-  assertManagementData,
-  managementOrigin,
-  ManagementVaultError,
-  OwnerAppError,
-  type ManagementCapabilityStores,
-  type ManagementOptions,
-};
+export { type ManagementOptions };
 
 /**
  * Opens the managed Factory runtime: validates the canonical public origin and owner GitHub App,

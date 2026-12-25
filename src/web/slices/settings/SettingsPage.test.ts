@@ -492,7 +492,7 @@ it('links Copilot separately and shows models and account quota in their reporte
   await click(root, 'Use owner-copilot as default');
   await vi.waitFor(() => {
     expect(defaultAccountId).toBe('grant');
-    expect(root.textContent).toContain('Default for new tasks');
+    expect(root.textContent).toContain('Default account');
     expect(root.textContent).not.toContain('Use former as default');
   });
   await click(root, 'Clear default');
@@ -1480,7 +1480,7 @@ it('reports non-401 identity errors and ignores aborts after unmount', async () 
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
 });
 
-it('displays artifact branch status and contextual initialize/recheck/acknowledge-drift actions for GitHub connections', async () => {
+it('offers initialize and recheck but routes external commits through the Jobs drift review', async () => {
   type ConnectionItem = ConnectionsDto['items'][number];
   const makeConnection = (
     id: string,
@@ -1544,14 +1544,6 @@ it('displays artifact branch status and contextual initialize/recheck/acknowledg
         : c);
       return json(currentConnections.find((c) => c.id === 'c-empty')!.artifactBranch);
     }
-    if (path === '/api/connections/c-ext/artifacts/branch/acknowledge-drift' && init?.method === 'POST') {
-      expect(init.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
-      actions.push('acknowledge-drift:c-ext');
-      currentConnections = currentConnections.map((c) => c.id === 'c-ext'
-        ? makeConnection('c-ext', 'ext-drift-repo', baseBranch('c-ext', { state: 'ready', reasonCode: null }))
-        : c);
-      return json(currentConnections.find((c) => c.id === 'c-ext')!.artifactBranch);
-    }
     if (path === '/api/connections/c-foreign/artifacts/branch/recheck' && init?.method === 'POST') {
       expect(init.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
       actions.push('recheck:c-foreign');
@@ -1590,10 +1582,10 @@ it('displays artifact branch status and contextual initialize/recheck/acknowledg
   expect(permRow.textContent).toMatch(/write permission/i);
   expect(buttonLabels(permRow)).toContain('Initialize');
 
-  // EXTERNAL_COMMITS_DETECTED shows Drifted, Acknowledge drift, and Recheck (no Initialize)
   const extRow = rowFor('ext-drift-repo');
   expect(extRow.textContent).toContain('Drifted');
-  expect(buttonLabels(extRow)).toContain('Acknowledge drift');
+  expect(buttonLabels(extRow)).not.toContain('Acknowledge drift');
+  await expect.element(page.getByRole('link', { name: 'Review drift for ext-drift-repo in Jobs' })).toHaveAttribute('href', '/jobs');
   expect(buttonLabels(extRow)).toContain('Recheck');
   expect(buttonLabels(extRow)).not.toContain('Initialize');
 
@@ -1637,7 +1629,6 @@ it('displays artifact branch status and contextual initialize/recheck/acknowledg
 
   // Accessible labels identify the target repository while keeping visible button text
   expect(page.getByRole('button', { name: 'Initialize artifact branch for empty-repo' }).element().textContent?.trim()).toBe('Initialize');
-  expect(page.getByRole('button', { name: 'Acknowledge drift for ext-drift-repo' }).element().textContent?.trim()).toBe('Acknowledge drift');
   expect(page.getByRole('button', { name: 'Recheck artifact branch for prov-repo' }).element().textContent?.trim()).toBe('Recheck');
 
   // Non-GitHub (azure_devops) does not render GitHub artifact branch controls
@@ -1650,13 +1641,6 @@ it('displays artifact branch status and contextual initialize/recheck/acknowledg
   await vi.waitFor(() => {
     expect(actions).toContain('initialize:c-empty');
     expect(rowFor('empty-repo').textContent).toContain('Ready');
-  });
-
-  // Clicking Acknowledge drift calls POST .../acknowledge-drift and refreshes connections
-  await click(rowFor('ext-drift-repo'), 'Acknowledge drift');
-  await vi.waitFor(() => {
-    expect(actions).toContain('acknowledge-drift:c-ext');
-    expect(rowFor('ext-drift-repo').textContent).toContain('Ready');
   });
 
   // Clicking Recheck calls POST .../recheck and refreshes connections
@@ -1710,7 +1694,7 @@ it('reloads artifact branch state even when an action fails and auto-refreshes t
         ],
       });
     }
-    if (path === '/api/connections/c-drift/artifacts/branch/acknowledge-drift' && init?.method === 'POST') {
+    if (path === '/api/connections/c-drift/artifacts/branch/recheck' && init?.method === 'POST') {
       // Server persisted FOREIGN_BRANCH_CONTENT and then rejected with 409.
       driftedReason = 'FOREIGN_BRANCH_CONTENT';
       return Response.json({ code: 'ARTIFACT_BRANCH_DRIFTED' }, { status: 409 });
@@ -1722,11 +1706,11 @@ it('reloads artifact branch state even when an action fails and auto-refreshes t
   const rowFor = (name: string) => [...root.querySelectorAll('li')].find((li) => li.querySelector('strong')?.textContent === name)!;
   await vi.waitFor(() => expect(rowFor('drift-repo')).toBeDefined());
 
-  // Failed Acknowledge drift still refreshes connections in finally and hides Acknowledge drift for FOREIGN_BRANCH_CONTENT.
-  await page.getByRole('button', { name: 'Acknowledge drift for drift-repo' }).click();
+  // A failed recheck refreshes connections and removes the review link for foreign content.
+  await page.getByRole('button', { name: 'Recheck artifact branch for drift-repo' }).click();
   await vi.waitFor(() => {
     expect(rowFor('drift-repo').textContent).toMatch(/inspect|rename|remove/i);
-    expect(page.getByRole('button', { name: 'Acknowledge drift for drift-repo' }).query()).toBeNull();
+    expect(page.getByRole('link', { name: 'Review drift for drift-repo in Jobs' }).query()).toBeNull();
   });
 
   // Transient provisioning row retries past a failed GET (503) and settles to Ready.
