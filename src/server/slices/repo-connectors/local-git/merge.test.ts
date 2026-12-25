@@ -64,6 +64,25 @@ it('reviews and merges a standalone tracker PR exactly once without a run or che
     .rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
 });
 
+it('can close but not merge after a source is replaced with unrelated history', async () => {
+  const { connector, binding, git, initial } = await connectedFixture();
+  git('checkout', '-qb', 'replace');
+  git('commit', '--allow-empty', '-qm', 'Change');
+  const pulls = connector.standalone(binding);
+  const { generation } = binding;
+  await pulls.write({ action: 'create', generation, requestId: 'new', title: 'Change', source: 'replace',
+    target: 'main', body: '', draft: false });
+  git('checkout', '-q', 'main');
+  const unrelated = git('commit-tree', git('rev-parse', 'HEAD^{tree}'), '-m', 'Unrelated');
+  git('branch', '-f', 'replace', unrelated);
+  expect(await pulls.detail('1')).toMatchObject({ complete: false, head: unrelated });
+  const pins = { key: '1', generation, head: unrelated, base: initial, revision: '1', confirmed: true } as const;
+  await expect(pulls.write({ ...pins, action: 'merge', requestId: 'merge' })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  await pulls.write({ ...pins, action: 'close', requestId: 'close' });
+  expect((await pulls.detail('1')).state).toBe('closed');
+  expect(git('rev-parse', 'main')).toBe(initial);
+});
+
 it('shows gitlink changes even when the local diff configuration hides submodules', async () => {
   const { connector, binding, git, initial } = await connectedFixture();
   git('config', 'diff.ignoreSubmodules', 'all');

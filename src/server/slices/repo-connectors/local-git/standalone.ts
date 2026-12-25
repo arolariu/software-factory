@@ -50,8 +50,19 @@ async function patch(binding: LocalBinding, pr: StandalonePull) {
     const diff = bytes.toString('utf8');
     return { diff, complete: !/^Binary files .* differ$/m.test(diff) };
   } catch (error) {
-    if (!(error instanceof LocalGitFailure && error.exceededLimit)) throw error;
-    return { diff: 'Diff exceeds the 1 MiB preview limit.', complete: false };
+    if (!(error instanceof LocalGitFailure)) throw error;
+    if (error.exceededLimit) return { diff: 'Diff exceeds the 1 MiB preview limit.', complete: false };
+    if (error.exitCode === 128) {
+      try {
+        await gitText(binding.root, ['merge-base', pr.baseSha, pr.headSha]);
+      } catch (cause) {
+        if (cause instanceof LocalGitFailure && cause.exitCode === 1) {
+          return { diff: 'The source and target have no shared history.', complete: false };
+        }
+        throw cause;
+      }
+    }
+    throw error;
   }
 }
 
