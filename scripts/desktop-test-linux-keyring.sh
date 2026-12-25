@@ -11,7 +11,8 @@ fi
 shift
 
 scratch=$(mktemp -d "${RUNNER_TEMP:-/tmp}/desktop-keyring-test.XXXXXX")
-trap 'rm -rf -- "$scratch"' EXIT
+# What the command started may still write there, and that mustn't fail a command that worked.
+trap 'rm -rf -- "$scratch" || :' EXIT
 export XDG_RUNTIME_DIR="$scratch/runtime" XDG_DATA_HOME="$scratch/data"
 install -d -m 700 "$XDG_RUNTIME_DIR"
 install -d "$XDG_DATA_HOME"

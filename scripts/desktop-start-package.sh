@@ -43,9 +43,10 @@ esac
 log="$data/dev.arolariu.softwarefactory/telemetry/desktop.log"
 [[ ! -e $log ]] || fail "An app has run here before, see $log"
 
-"$program" >/dev/null 2>&1 &
+output=$(mktemp)
+"$program" >"$output" 2>&1 &
 app=$!
-trap 'kill "$app" 2>/dev/null || :' EXIT
+trap 'kill "$app" 2>/dev/null || :; wait "$app" 2>/dev/null || :; rm -f -- "$output"' EXIT
 for ((second = 0; second < 90; second++)); do
   if grep -qF 'The portal works.' "$log" 2>/dev/null; then
     cat -- "$log"
@@ -54,5 +55,6 @@ for ((second = 0; second < 90; second++)); do
   kill -0 "$app" 2>/dev/null || break
   sleep 1
 done
-cat -- "$log" >&2 || :
+# Without a log, only its output can say why.
+cat -- "$log" "$output" >&2 || :
 fail "The portal didn't work within $second seconds"

@@ -160,6 +160,8 @@ jobs:
   newer:
     name: ${{ matrix.package }} on ${{ matrix.runner }}
     needs: package
+    # One package that couldn't be built doesn't keep the other from being tried.
+    if: ${{ !cancelled() && needs.package.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
