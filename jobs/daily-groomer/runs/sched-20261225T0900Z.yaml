@@ -9,17 +9,54 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-25T09:45:28.440Z
 startedAt: 2026-12-25T09:00:28.440Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-25T09:01:02.584Z
+durationSec: 34
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 10.4234
+outcome: succeeded
+summary: "Desktop failed on 12 commits, including the supplied main HEAD. Issue #163 already tracks these failures. No
+  new issues were drafted: the snapshot contained no source files to inspect for additional refactorings."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (9ccab74): 20 open PRs, 17 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: c11aa194aec89604400b35fd0c1516454cdaf7a6418f819727885aede688e942
+output:
+  reportMarkdown: >-
+    # Daily grooming report
+
+
+    **Priority: update #163 rather than open another CI issue.** The snapshot lists 12 Desktop failures from Dec 20–24,
+    including [the run at main HEAD](https://github.com/arolariu/software-factory/actions/runs/51671473455)
+    (`9ccab744cf1d`). BYOC Runner also failed on three of those commits. Failing on the same commit does not establish a
+    shared cause.
+
+
+    | Area | Recommended action for @​arolariu |
+
+    |---|---|
+
+    | Desktop and BYOC CI · #163 / PR #164 | Compare the first failing step in the
+    [Desktop](https://github.com/arolariu/software-factory/actions/runs/50799759999) and
+    [BYOC](https://github.com/arolariu/software-factory/actions/runs/50799759990) runs on `d8893bded4c2`. Record both in
+    #163, then check whether the latest Desktop run has the same error before grouping the fixes. |
+
+    | Runtime configuration · #118 / #120 | Both issues cover MCP access for factory-managed sessions. Clarify which
+    issue owns exposing the factory MCP server there; keep skills injection and BYOC support distinct. This is a scope
+    overlap, not evidence of duplicate code. |
+
+    | Run persistence · PR #193 | Review the remaining JSON-to-SQLite work against merged PR #190 before proposing
+    another migration. Identify which lists still use JSON on `main` and which of those #193 covers. |
+
+
+    **Scope:** No checkout or source files were available. I did not pull `main` or complete a project-by-project code
+    review. The recommendations above use workflow, issue, PR, and commit metadata only; no new code-level finding was
+    verified.
+  truncated: false
 drafts: []
