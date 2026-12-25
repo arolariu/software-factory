@@ -47,7 +47,14 @@ const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 async function reviewLink(api: GitDataApiClient, repo: string, base: string | null, head: string, compared: boolean) {
   if (!base) return { reviewUrl: `${repo}/tree/${head}/jobs` };
   // A failed Compare request may mean the old base is no longer reachable.
-  if (!compared && !await api.repoCommit(base)) return {};
+  if (!compared) {
+    try {
+      if (!await api.repoCommit(base)) return {};
+    } catch (error) {
+      if (error instanceof ProviderFailure && error.status === 422) return {};
+      throw error;
+    }
+  }
   return { reviewUrl: `${repo}/compare/${base}..${head}` };
 }
 

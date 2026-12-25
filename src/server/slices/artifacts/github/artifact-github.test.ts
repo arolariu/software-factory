@@ -6175,10 +6175,14 @@ describe('artifact-github', () => {
       expect(fallbackDiff.files).toHaveLength(1);
       expect(fallbackDiff.files[0]!.path).toBe('jobs/bin-job/job.yaml');
       expect(fallbackDiff.reviewUrl).toContain(`/compare/${c1}..${mixedDiff.headSha}`);
-      diffFix.hooks.onGetRepoCommit = (sha) => sha === c1 ? new Response(null, { status: 404 }) : undefined;
-      const unavailable = await diffFix.service.getDriftDiff(alice, 'conn-1');
-      expect(unavailable).toMatchObject({ headOnly: true, truncated: true });
-      expect(unavailable).not.toHaveProperty('reviewUrl');
+      for (const status of [404, 422]) {
+        diffFix.hooks.onGetRepoCommit = (sha) => sha === c1 ? new Response(null, { status }) : undefined;
+        const unavailable = await diffFix.service.getDriftDiff(alice, 'conn-1');
+        expect(unavailable).toMatchObject({ headOnly: true, truncated: true, files: [{ path: 'jobs/bin-job/job.yaml' }] });
+        expect(unavailable).not.toHaveProperty('reviewUrl');
+      }
+      diffFix.hooks.onGetRepoCommit = () => new Response(null, { status: 503 });
+      await expect(diffFix.service.getDriftDiff(alice, 'conn-1')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
       diffFix.hooks.onGetRepoCommit = undefined;
       diffFix.hooks.onCompare = undefined;
 
