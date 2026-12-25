@@ -1,0 +1,332 @@
+import { createHash } from 'node:crypto';
+import type SQLite from 'better-sqlite3';
+import { afterEach, expect, it } from 'vitest';
+import type { RunBranchSnapshot } from '../../../../shared/slices/artifacts/branch-metadata.js';
+import type { LocalCheckpoint } from '../../../../shared/slices/artifacts/local-records.js';
+import type { TakeoverRunDto } from '../../../../shared/slices/runs/schemas.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import { encodeCheckpoint } from '../local-checkpoint.js';
+import { localReviewFixture } from '../local-checkpoint.test-helper.js';
+import { createRunStore, type RunStore } from '../store/store.js';
+import type { RunState } from '../types.js';
+import { createTakeoverCommands, type RunTakeoverPort } from './merge-and-takeover.js';
+
+type Remote = NonNullable<Awaited<ReturnType<RunTakeoverPort['readRemoteSnapshot']>>>;
+type CommitInput = Parameters<RunTakeoverPort['commitSnapshot']>[2];
+type Piece = RunBranchSnapshot['pieces'][number];
+type Session = RunBranchSnapshot['sessions'][number];
+
+const databases: SQLite.Database[] = [];
+afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+const NOW = Date.parse('2026-12-10T12:00:00.000Z');
+const EARLIER = '2026-12-10T11:00:00.000Z';
+const alice = { id: 'alice' };
+const here = { instanceId: 'device-local', deviceLabel: 'Home-PC', createdAt: 1, updatedAt: 1 };
+const sha = (digit: string) => digit.repeat(40);
+const gitBlobSha = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+function snapshot(runId: string, patch: Partial<RunBranchSnapshot> = {}): RunBranchSnapshot {
+  return {
+    schemaVersion: 1, kind: 'software-factory-run', runId, provider: 'github',
+    repository: { repositoryId: '7', owner: 'org', name: 'repo', defaultBranch: 'main' },
+    ownership: { deviceId: 'device-remote', deviceName: 'Work-Laptop', epoch: 1, claimedAt: EARLIER, lastHeartbeatAt: EARLIER },
+    snapshotVersion: 2, updatedAt: EARLIER, createdAt: EARLIER, requester: { login: 'alice', githubId: '14' },
+    workItem: { key: '42', parentIssueNumber: 42, title: 'Mirrored run', issueUrl: 'https://github.com/org/repo/issues/42' },
+    config: {
+      workMode: 'factory_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 },
+    },
+    status: { state: 'working', resumeState: null, attentionCode: null, attentionNote: null, pendingFeedback: null,
+      planCorrectionUsed: false, pull: null },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [], conflictStage: null,
+    conflictAttempts: [], effects: [], activity: [],
+    ...patch,
+  };
+}
+
+const piece = (pieceId: string, ordinal: number, state: Piece['state'], blocker: Piece['blocker'] = null): Piece => ({
+  pieceId, ordinal, title: pieceId, scope: 'scope', acceptanceChecks: [], dependsOn: [], state, blocker,
+  issueNumber: null, issueId: null, issueUrl: null, prNumber: null, prUrl: null, headSha: null, headRef: null,
+  roundsUsed: 0, openFindings: null, checks: null, checksPassed: null, checksTotal: null, checksWaitStartedAt: null,
+  assignedAt: null, attempts: 1, retryGuidance: null, closedPrs: [], updatedAt: EARLIER,
+});
+
+const session = (pieceId: string | null, role: Session['role']): Session => ({
+  id: `${role}-${pieceId}`, pieceId, role, workMode: 'factory_managed', model: 'gpt-5', reasoningEffort: null,
+  sessionId: null, sessionUrl: null, headSha: null, pendingTurnId: null, providerState: null, observedAt: null,
+  active: true, usageSource: null, usage: null, createdAt: EARLIER, updatedAt: EARLIER,
+});
+
+/** Adds a run that another device owns, as this device mirrors it. */
+function mirror(store: RunStore, id: string, state: RunState = 'working') {
+  store.hydrateMirroredRun({
+    run: {
+      id, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
+      copilotAccountId: '', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
+      requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42, title: 'Mirrored run',
+      issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'factory_managed', customInstructions: null,
+      planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'gpt-5', reasoningEffort: null },
+      reviewer: { model: 'claude-sonnet-4', reasoningEffort: null, sameFamily: false }, merger: { model: 'gpt-5', reasoningEffort: null },
+      conflictLimits: { maxAttempts: 3, timeoutMs: 1_800_000 }, state, resumeState: null, attentionCode: null,
+      attentionNote: null, pendingFeedback: null, planCorrectionUsed: false, pull: null, nextPollAt: NOW,
+      createdAt: NOW - 60_000, updatedAt: NOW, ownerDeviceId: 'device-remote', ownerDeviceName: 'Work-Laptop',
+      ownershipEpoch: 1, snapshotVersion: 2, remoteBlobSha: sha('b'),
+    },
+    revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [], conflictStage: null,
+    conflictAttempts: [], effects: [], activity: [],
+  });
+}
+
+/**
+ * A device that mirrors run `run-1` of issue 42 and can take it over through a fake port, which records its calls.
+ * `port` says whether the run is on GitHub, in Classic Git or nowhere this device can reach.
+ */
+function world(options: { port?: 'github' | 'local' | 'none'; identity?: boolean } = {}) {
+  const { port = 'github', identity = true } = options;
+  const db = openMigratedTestDb();
+  databases.push(db);
+  db.exec(`
+    INSERT INTO users VALUES ('alice');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('repo','github','github.com','5','7','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn','repo','alice','identity',1);
+  `);
+  const store = createRunStore(db, () => NOW);
+  const calls: string[] = [];
+  const commits: CommitInput[] = [];
+  const state: { remote: Remote | null; onCommit?: (input: CommitInput) => void } = {
+    remote: { snapshot: snapshot('run-1'), blobSha: sha('b'), headSha: sha('d') },
+  };
+  const fake: RunTakeoverPort = {
+    async readRemoteSnapshot() { calls.push('read'); return structuredClone(state.remote); },
+    inspectProvenance: () => Promise.reject(new Error('Takeover never inspects provenance.')),
+    async commitSnapshot(_requester, _run, input) {
+      calls.push('commit');
+      commits.push(input);
+      state.onCommit?.(input);
+      return { commitSha: sha('e'), blobSha: gitBlobSha(input.bytes) };
+    },
+    validateAccount() { calls.push('validate'); return { connectionGeneration: 2 }; },
+    hydrateRemote() { calls.push('hydrate'); },
+    recordCommitted() { calls.push('recorded'); },
+  };
+  const commands = createTakeoverCommands({
+    store,
+    owned: (_requester, runId) => store.run(runId)!,
+    fingerprint: (kind, target, input) => JSON.stringify([kind, target, input]),
+    instance: identity ? { get: () => here } : undefined,
+    takeover: port === 'github' ? fake : undefined,
+    localTakeover: port === 'local' ? () => fake : undefined,
+    now: () => NOW,
+  });
+  mirror(store, 'run-1');
+  return { db, store, calls, commits, state, commands };
+}
+
+/** A request to resume `run-1` at epoch 1. Some tests change it into one the route would reject, to reach the command's own checks. */
+const resume = (patch: Record<string, unknown> = {}) => ({
+  requestId: 'req-1', expectedEpoch: 1, expectedBlobSha: sha('b'), copilotAccountId: 'copilot', intent: 'resume',
+  ...patch,
+}) as TakeoverRunDto;
+const receipts = (db: SQLite.Database) => db.prepare('SELECT request_id FROM run_requests ORDER BY request_id').pluck().all();
+
+/** A Classic Git run that another device exported, and what an owner who previewed it sends to take it over. */
+function classicGit() {
+  const { archive } = localReviewFixture();
+  const proof = { artifactHead: archive.headSha, issueKey: '42', targetRef: 'main', targetSha: sha('7'),
+    runRef: archive.snapshot.runRef, runSha: sha('8'), planRevision: 1, pendingEffects: 0 };
+  const remote: Remote = { ...archive, local: proof };
+  const claim = { confirmed: true as const, artifactHead: proof.artifactHead, targetSha: proof.targetSha, runSha: proof.runSha };
+  const fields = { expectedEpoch: archive.snapshot.ownership.epoch, expectedBlobSha: archive.blobSha, local: claim };
+  return { remote, claim, fields };
+}
+
+it('refuses a mirrored run that has finished before it asks anything', async () => {
+  const { store, calls, commands } = world();
+  mirror(store, 'run-done', 'completed');
+  await expect(commands.takeover(alice, 'run-done', resume())).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  expect(calls).toEqual([]);
+});
+
+it('refuses on a device that cannot reach the run', async () => {
+  const { commands } = world({ port: 'none' });
+  await expect(commands.takeover(alice, 'run-1', resume())).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+});
+
+it('refuses on a device without an identity before it asks anything', async () => {
+  const { calls, commands } = world({ identity: false });
+  await expect(commands.takeover(alice, 'run-1', resume())).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  expect(calls).toEqual([]);
+});
+
+it('needs the owner to confirm the Classic Git claim they previewed', async () => {
+  const { calls, commands } = world({ port: 'local' });
+  const { claim } = classicGit();
+  await expect(commands.takeover(alice, 'run-1', resume())).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(commands.takeover(alice, 'run-1', resume({ intent: 'stop', expectedBlobSha: undefined, local: claim })))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(calls).toEqual([]);
+});
+
+it('refuses a Classic Git claim for a run on GitHub', async () => {
+  const { calls, commands } = world();
+  const { claim } = classicGit();
+  await expect(commands.takeover(alice, 'run-1', resume({ local: claim }))).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(calls).toEqual([]);
+});
+
+it('needs an account, except to stop a Classic Git run', async () => {
+  const github = world();
+  for (const intent of ['resume', 'stop'] as const) {
+    await expect(github.commands.takeover(alice, 'run-1', resume({ intent, copilotAccountId: undefined })))
+      .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  expect(github.calls).toEqual([]);
+
+  const local = world({ port: 'local' });
+  const { remote, fields } = classicGit();
+  local.state.remote = remote;
+  await expect(local.commands.takeover(alice, 'run-1', resume({ ...fields, copilotAccountId: undefined })))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(local.calls).toEqual([]);
+  await local.commands.takeover(alice, 'run-1', resume({ ...fields, intent: 'stop', copilotAccountId: undefined }));
+  expect(local.store.run('run-1')).toMatchObject({ syncMode: 'owned', state: 'stopping', ownershipEpoch: 2 });
+});
+
+it('resumes a run while another device runs the same issue', async () => {
+  const { store, commands } = world();
+  mirror(store, 'run-other');
+  await commands.takeover(alice, 'run-1', resume());
+  expect(store.run('run-1')).toMatchObject({ syncMode: 'owned', ownerDeviceId: 'device-local', ownershipEpoch: 2 });
+  expect(store.run('run-other')).toMatchObject({ syncMode: 'mirrored' });
+});
+
+it('takes over a Classic Git run with a checkpoint and the proof the owner confirmed', async () => {
+  const { store, calls, commits, state, commands } = world({ port: 'local' });
+  const { remote, fields } = classicGit();
+  state.remote = remote;
+  await commands.takeover(alice, 'run-1', resume(fields));
+  expect(calls).toEqual(['validate', 'read', 'commit', 'hydrate', 'recorded']);
+  const [commit] = commits;
+  expect(commit).toMatchObject({ local: remote.local, expectedHeadSha: remote.headSha });
+  expect(commit!.snapshot.ownership).toMatchObject({ deviceId: 'device-local', deviceName: 'Local factory', epoch: 2 });
+  expect(commit!.bytes).toEqual(encodeCheckpoint(commit!.snapshot as LocalCheckpoint));
+  expect(store.run('run-1')).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
+});
+
+it('refuses a Classic Git run that moved since the owner saw it', async () => {
+  const { remote, claim, fields } = classicGit();
+  const moved = [{ artifactHead: sha('1') }, { targetSha: sha('2') }, { runSha: sha('3') }, { runSha: null }];
+  for (const change of moved) {
+    const { calls, commits, state, commands } = world({ port: 'local' });
+    state.remote = remote;
+    await expect(commands.takeover(alice, 'run-1', resume({ ...fields, local: { ...claim, ...change } })))
+      .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(calls).toEqual(['validate', 'read', 'hydrate']);
+    expect(commits).toEqual([]);
+  }
+});
+
+it('refuses a run that finished, or that this device already owns, since the owner saw it', async () => {
+  const changes = [
+    { status: { ...snapshot('run-1').status, state: 'completed' as const } },
+    { ownership: { ...snapshot('run-1').ownership, deviceId: 'device-local' } },
+  ];
+  for (const change of changes) {
+    const { store, calls, state, commands } = world();
+    state.remote = { snapshot: snapshot('run-1', change), blobSha: sha('b'), headSha: sha('d') };
+    await expect(commands.takeover(alice, 'run-1', resume())).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(calls).toEqual(['validate', 'read', 'hydrate']);
+    expect(store.run('run-1')).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 1 });
+  }
+});
+
+it('marks each piece whose agent the transfer stopped as failed, and leaves the others', async () => {
+  const { commits, state, commands } = world();
+  const pieces = [
+    piece('in-review', 1, 'in_review'), piece('waiting', 2, 'in_review', 'agent_waiting'),
+    piece('implementing', 3, 'implementing'), piece('held', 4, 'implementing', 'workflow_approval'),
+    piece('reviewed', 5, 'filed'), piece('implemented', 6, 'filed'), piece('resolved', 7, 'filed'), piece('idle', 8, 'filed'),
+  ];
+  const sessions = [session('reviewed', 'reviewer'), session('implemented', 'implementer'), session('resolved', 'resolver')];
+  state.remote = { snapshot: snapshot('run-1', { pieces, sessions }), blobSha: sha('b'), headSha: sha('d') };
+  await commands.takeover(alice, 'run-1', resume());
+  const blockers = Object.fromEntries((commits[0]!.snapshot as RunBranchSnapshot).pieces.map((p) => [p.pieceId, p.blocker]));
+  expect(blockers).toEqual({
+    'in-review': 'reviewer_failed', waiting: 'reviewer_failed', implementing: 'implementer_failed', held: 'workflow_approval',
+    reviewed: 'reviewer_failed', implemented: 'implementer_failed', resolved: null, idle: null,
+  });
+  expect(commits[0]!.snapshot.sessions.map((s) => s.active)).toEqual([false, false, false]);
+});
+
+/**
+ * A device whose earlier takeover of `run-1` to epoch 2 was saved and published, and whose response was lost.
+ * GitHub now shows the run at `arrived`, owned by this device.
+ */
+function interrupted(arrived = { epoch: 2, blobSha: sha('c') }) {
+  const setup = world();
+  setup.store.saveTakeoverIntent({
+    runId: 'run-1', requesterId: 'alice', requestId: 'req-1', fingerprint: 'earlier', expectedEpoch: 1, targetEpoch: 2,
+    expectedBlobSha: sha('b'), targetBlobSha: sha('c'), copilotAccountId: 'copilot', connectionGeneration: 2,
+    intent: 'resume', clearGuidance: false, factoryManagedTransfer: true,
+  });
+  const ownership = { ...snapshot('run-1').ownership, deviceId: 'device-local', epoch: arrived.epoch };
+  setup.state.remote = { snapshot: snapshot('run-1', { ownership }), blobSha: arrived.blobSha, headSha: sha('d') };
+  return setup;
+}
+
+it('finishes an earlier takeover only when its epoch and snapshot both arrived', async () => {
+  for (const arrived of [{ epoch: 3, blobSha: sha('c') }, { epoch: 2, blobSha: sha('f') }]) {
+    const { store, commands } = interrupted(arrived);
+    await expect(commands.takeover(alice, 'run-1', resume({ requestId: 'req-2' })))
+      .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(store.getTakeoverIntent('run-1')).toBeUndefined();
+    expect(store.run('run-1')).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 1 });
+  }
+});
+
+it('finishes an earlier takeover for a request that asks for the same, and refuses one that asks for more', async () => {
+  const same = interrupted();
+  await same.commands.takeover(alice, 'run-1', resume({ requestId: 'req-2' }));
+  expect(receipts(same.db)).toEqual(['req-1', 'req-2']);
+
+  const different = [{ expectedEpoch: 2 }, { expectedBlobSha: sha('9') }, { intent: 'stop' as const }, { copilotAccountId: 'other' }];
+  for (const change of different) {
+    const { db, calls, store, commands } = interrupted();
+    await expect(commands.takeover(alice, 'run-1', resume({ requestId: 'req-2', ...change })))
+      .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(receipts(db)).toEqual(['req-1']);
+    expect(calls).not.toContain('commit');
+    expect(store.run('run-1')).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
+  }
+});
+
+it('keeps the intent when the commit fails for a reason other than a moved run', async () => {
+  const { store, calls, state, commands } = world();
+  state.onCommit = () => { throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED'); };
+  await expect(commands.takeover(alice, 'run-1', resume())).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_DRIFTED' });
+  expect(calls).toEqual(['validate', 'read', 'commit']);
+  expect(store.getTakeoverIntent('run-1')).toMatchObject({ requestId: 'req-1', targetEpoch: 2 });
+});
+
+it('drops the intent when the run moved, unless the commit that moved it is ours', async () => {
+  for (const arrived of ['other epoch', 'other snapshot'] as const) {
+    const { store, calls, state, commands } = world();
+    state.onCommit = (input) => {
+      const committed = input.snapshot as RunBranchSnapshot;
+      const ownership = { ...committed.ownership, epoch: arrived === 'other epoch' ? 3 : 2 };
+      const blobSha = arrived === 'other snapshot' ? sha('f') : gitBlobSha(input.bytes);
+      state.remote = { snapshot: { ...committed, ownership }, blobSha, headSha: sha('d') };
+      throw new ApiFailure('RUN_STATE_CHANGED');
+    };
+    await expect(commands.takeover(alice, 'run-1', resume())).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+    expect(calls).toEqual(['validate', 'read', 'commit', 'read']);
+    expect(store.getTakeoverIntent('run-1')).toBeUndefined();
+    expect(store.run('run-1')).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 1 });
+  }
+});
