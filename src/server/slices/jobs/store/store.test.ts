@@ -13,8 +13,8 @@ import { createJobStore, jobDraftPublishFingerprint } from './store.js';
 
 const sha = (ch: string) => ch.repeat(40);
 
-function makeDb() {
-  const db = openMigratedTestDb();
+function makeDb(verbose?: () => void) {
+  const db = openMigratedTestDb({ verbose });
   db.exec(`
     INSERT INTO users VALUES ('u1');
     INSERT INTO users VALUES ('u2');
@@ -126,8 +126,8 @@ function makeRun(
 
 describe('createJobStore', () => {
   const dbs: SQLite.Database[] = [];
-  const open = () => {
-    const db = makeDb();
+  const open = (verbose?: () => void) => {
+    const db = makeDb(verbose);
     dbs.push(db);
     return db;
   };
@@ -860,6 +860,31 @@ describe('createJobStore', () => {
     const { runs } = store.getJob('u1', 'c1', 'daily-digest')!;
     expect(runs.map(({ runNumber }) => runNumber)).toEqual([1, 2, ...Array.from({ length: 20 }, (_, index) => index + 6)]);
     expect(runs.slice(0, 3).map(({ drafts }) => drafts.map(({ status }) => status))).toEqual([['pending'], ['publishing'], []]);
+  });
+
+  it('reads the drafts of all listed jobs together', () => {
+    let statements = 0;
+    const store = createJobStore(open(() => { statements += 1; }));
+    const add = (id: string) => {
+      store.upsertJobRecord('c1', 'u1', sha('1'), makeJob({ id }));
+      store.upsertJobRun('c1', sha('2'), makeRun(id, 1, { drafts: [makeDraft({ title: id, labels: [id] })] }));
+    };
+    const statementsFor = (list: () => unknown) => {
+      const before = statements;
+      list();
+      return statements - before;
+    };
+    const lists = [() => store.listJobsForUser('u1'), () => store.listActiveJobsForUser('u1')];
+    add('job-1');
+    const forOne = lists.map(statementsFor);
+    for (const id of ['job-2', 'job-3', 'job-4']) add(id);
+    // Only the versions and the runs are read for each job.
+    expect(lists.map(statementsFor)).toEqual(forOne.map((count) => count + 3 * 2));
+    const jobs = store.listJobsForUser('u1');
+    expect(jobs.map(({ jobId, runs }) => [jobId, runs[0]!.drafts[0]!.title, runs[0]!.drafts[0]!.labels])).toEqual(
+      ['job-1', 'job-2', 'job-3', 'job-4'].map((id) => [id, id, [id]]),
+    );
+    expect(jobs.map(({ jobId }) => store.getJob('u1', 'c1', jobId))).toEqual(jobs);
   });
 
   it('replaces drafts and labels with the document', () => {

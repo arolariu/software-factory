@@ -348,6 +348,11 @@ describe('v59', () => {
     return { db, all: (sql: string) => db.prepare(sql).raw().all() };
   };
 
+  const draftWith = (changes: object) => JSON.stringify([{
+    id: 'd', kind: 'issue', title: 't', summary: '', body: 'b', labels: [], status: 'pending', publishedAt: null, publishedUrl: null,
+    publishedNumber: null, ...changes,
+  }]);
+
   it('moves job times, contracts, references and drafts', () => {
     const { all } = upgraded();
     expect(all('SELECT created_at, updated_at, deleted_at FROM job_records')).toEqual([
@@ -373,6 +378,20 @@ describe('v59', () => {
     ]);
   });
 
+  it.each(['2026-12-20T06:00:00Z', '2026-12-20T06:00:00.5Z', '2026-12-20T06:00:00.1239Z', '2026-12-20T06:00:00.99999999Z'])('reads %s as the program does', (text) => {
+    const db = openV56TestDb();
+    const time = Date.parse(text);
+    db.prepare('UPDATE job_records SET updated_at = ?').run(text);
+    db.prepare('UPDATE job_versions SET saved_at = ?').run(text);
+    db.prepare('UPDATE job_runs SET finished_at = ?, drafts_json = ?').run(text, draftWith({ publishedAt: text, publishClaimExpiresAt: text }));
+    migrate(db);
+    const times = (sql: string) => new Set(db.prepare(sql).raw().all().flat());
+    expect(times('SELECT updated_at FROM job_records')).toEqual(new Set([time]));
+    expect(times('SELECT saved_at FROM job_versions')).toEqual(new Set([time]));
+    expect(times('SELECT finished_at FROM job_runs')).toEqual(new Set([time]));
+    expect(times('SELECT published_at, claim_expires_at FROM job_run_drafts')).toEqual(new Set([time]));
+  });
+
   it('moves a published draft and one that is being published', () => {
     const db = openV56TestDb();
     const draft = { id: 'd', kind: 'pr', title: 't', summary: '', body: 'b', labels: [] };
@@ -389,13 +408,10 @@ describe('v59', () => {
     ]);
   });
 
-  const draftWith = (changes: object) => JSON.stringify([{
-    id: 'd', kind: 'issue', title: 't', summary: '', body: 'b', labels: [], status: 'pending', publishedAt: null, publishedUrl: null,
-    publishedNumber: null, ...changes,
-  }]);
   it.each([
     ['job_records', 'job_records', 'updated_at', '2026-12-31T23:59:60Z'],
     ['job_records', 'job_records', 'last_schedule_error_at', 'nonsense nonsense nonsense', "last_schedule_error_code = 'X'"],
+    ['job_records', 'job_records', 'created_at', '00000001797746400000'],
     ['job_versions', 'job_versions', 'saved_at', '2026-12-31T23:59:60Z'],
     ['job_versions', 'job_versions', 'contract_json', '{"timezone":"UTC"}'],
     ['job_versions', 'job_versions', 'contract_json', '{"cron":"* * * * *","timezone":"UTC","targetBranch":5,"model":"","reasoningEffort":"low","runtime":"factory_managed","outputPolicy":"draft_pr"}'],
@@ -412,6 +428,8 @@ describe('v59', () => {
     ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ title: 5 })],
     ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ publishedAt: 'nonsense' })],
     ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ publishedAt: 1 })],
+    ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ publishedAt: 'now' })],
+    ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ publishClaimExpiresAt: '12345678' })],
     ['job_run_drafts', 'job_runs', 'drafts_json', draftWith({ publishedNumber: '1' })],
     ['job_run_draft_labels', 'job_runs', 'drafts_json', draftWith({ labels: [5] })],
     ['job_run_draft_labels', 'job_runs', 'drafts_json', draftWith({ labels: 'text' })],

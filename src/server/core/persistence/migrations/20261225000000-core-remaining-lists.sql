@@ -1,13 +1,36 @@
 -- The last lists and small records move out of JSON, and job times become milliseconds. A value that the new column can't
 -- hold must stop the upgrade, but SQLite would turn a JSON number into text. So a required value of the wrong JSON type
--- becomes empty, and an optional one becomes x'', which no text or integer column accepts. Text that is no time stays text,
--- which an integer column refuses. These five columns had no check, and reading broken JSON would fail without naming a
--- table. As the number 0 they fail like any other value of the wrong type.
+-- becomes empty, and an optional one becomes x'', which no text or integer column accepts.
+
+-- These five columns had no check, and reading broken JSON would fail without naming a table. As the number 0 they fail
+-- like any other value of the wrong type.
 UPDATE job_versions SET contract_json = '0' WHERE json_valid(contract_json) = 0;
 UPDATE job_runs SET external_ref_json = '0' WHERE json_valid(external_ref_json) = 0;
 UPDATE job_runs SET input_snapshot_json = '0' WHERE json_valid(input_snapshot_json) = 0;
 UPDATE job_runs SET output_json = '0' WHERE json_valid(output_json) = 0;
 UPDATE job_runs SET drafts_json = '0' WHERE json_valid(drafts_json) = 0;
+
+-- An entry that is no object, and a list that is no array, become a draft without values, which the table refuses.
+CREATE TEMP VIEW stored_drafts AS
+  SELECT r.connection_id, r.job_id, r.run_key, e.key + 1 AS ordinal, CASE e.type WHEN 'object' THEN e.value ELSE '{}' END AS draft
+  FROM job_runs r, json_each(r.drafts_json) e WHERE json_type(r.drafts_json) = 'array'
+  UNION ALL SELECT connection_id, job_id, run_key, 1, '{}' FROM job_runs WHERE json_type(drafts_json) <> 'array';
+
+-- Every job time as milliseconds, exactly as the program reads it: further decimals are cut off. A text of any other form has
+-- no entry, because SQLite would also read "now" or a plain number as a time.
+CREATE TEMP TABLE job_times (text TEXT PRIMARY KEY, ms INTEGER NOT NULL) WITHOUT ROWID;
+INSERT INTO job_times (text, ms)
+  SELECT text, CAST(round(unixepoch(substr(text, 1, min(length(text) - 1, 23)) || 'Z', 'subsec') * 1000) AS INTEGER) AS ms
+  FROM (
+    SELECT created_at AS text FROM job_records UNION SELECT updated_at FROM job_records UNION SELECT deleted_at FROM job_records
+    UNION SELECT last_schedule_error_at FROM job_records UNION SELECT saved_at FROM job_versions
+    UNION SELECT scheduled_slot FROM job_runs UNION SELECT lease_expires_at FROM job_runs
+    UNION SELECT started_at FROM job_runs UNION SELECT finished_at FROM job_runs
+    UNION SELECT draft ->> '$.publishedAt' FROM stored_drafts WHERE json_type(draft, '$.publishedAt') = 'text'
+    UNION SELECT draft ->> '$.publishClaimExpiresAt' FROM stored_drafts WHERE json_type(draft, '$.publishClaimExpiresAt') = 'text'
+  )
+  WHERE ms IS NOT NULL AND (text GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z'
+    OR (text GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9].[0-9]*Z' AND substr(text, 21, length(text) - 21) NOT GLOB '*[^0-9]*'));
 
 CREATE TABLE new_job_records (
   connection_id TEXT NOT NULL REFERENCES repo_connections(id),
@@ -47,11 +70,11 @@ INSERT INTO new_job_records (connection_id, user_id, job_id, blob_sha, name, des
     last_schedule_error_at)
   SELECT connection_id, user_id, job_id, blob_sha, name, description, status, current_version, cron, timezone,
     target_branch, model, reasoning_effort, runtime, output_policy,
-    coalesce(CAST(round(unixepoch(created_at, 'subsec') * 1000) AS INTEGER), created_at),
-    coalesce(CAST(round(unixepoch(updated_at, 'subsec') * 1000) AS INTEGER), updated_at),
-    coalesce(CAST(round(unixepoch(deleted_at, 'subsec') * 1000) AS INTEGER), deleted_at),
+    (SELECT ms FROM job_times WHERE text = created_at),
+    (SELECT ms FROM job_times WHERE text = updated_at),
+    CASE WHEN deleted_at IS NOT NULL THEN coalesce((SELECT ms FROM job_times WHERE text = deleted_at), x'') END,
     last_schedule_error_code,
-    coalesce(CAST(round(unixepoch(last_schedule_error_at, 'subsec') * 1000) AS INTEGER), last_schedule_error_at)
+    CASE WHEN last_schedule_error_at IS NOT NULL THEN coalesce((SELECT ms FROM job_times WHERE text = last_schedule_error_at), x'') END
   FROM job_records ORDER BY rowid;
 DROP TABLE job_records;
 ALTER TABLE new_job_records RENAME TO job_records;
@@ -80,7 +103,7 @@ CREATE TABLE new_job_versions (
 ) STRICT;
 INSERT INTO new_job_versions (connection_id, job_id, version, blob_sha, saved_at, note, cron, timezone, target_branch, model,
     reasoning_effort, runtime, output_policy, instructions)
-  SELECT connection_id, job_id, version, blob_sha, coalesce(CAST(round(unixepoch(saved_at, 'subsec') * 1000) AS INTEGER), saved_at), note,
+  SELECT connection_id, job_id, version, blob_sha, (SELECT ms FROM job_times WHERE text = saved_at), note,
     CASE json_type(contract_json, '$.cron') WHEN 'text' THEN contract_json ->> '$.cron' END,
     CASE json_type(contract_json, '$.timezone') WHEN 'text' THEN contract_json ->> '$.timezone' END,
     CASE json_type(contract_json, '$.targetBranch') WHEN 'text' THEN contract_json ->> '$.targetBranch' END,
@@ -147,10 +170,10 @@ INSERT INTO new_job_runs (connection_id, job_id, run_key, blob_sha, run_number, 
     ref_pull_number, ref_pull_url, input_target_branch, input_instructions_digest, input_context_summary, input_context_digest,
     report_markdown, report_truncated)
   SELECT connection_id, job_id, run_key, blob_sha, run_number, trigger,
-    coalesce(CAST(round(unixepoch(scheduled_slot, 'subsec') * 1000) AS INTEGER), scheduled_slot), version, claimed_by_instance_id,
-    coalesce(CAST(round(unixepoch(lease_expires_at, 'subsec') * 1000) AS INTEGER), lease_expires_at),
-    coalesce(CAST(round(unixepoch(started_at, 'subsec') * 1000) AS INTEGER), started_at),
-    coalesce(CAST(round(unixepoch(finished_at, 'subsec') * 1000) AS INTEGER), finished_at),
+    CASE WHEN scheduled_slot IS NOT NULL THEN coalesce((SELECT ms FROM job_times WHERE text = scheduled_slot), x'') END, version, claimed_by_instance_id,
+    (SELECT ms FROM job_times WHERE text = lease_expires_at),
+    (SELECT ms FROM job_times WHERE text = started_at),
+    CASE WHEN finished_at IS NOT NULL THEN coalesce((SELECT ms FROM job_times WHERE text = finished_at), x'') END,
     duration_sec, runtime, model, reasoning_effort, output_policy, credits, outcome, summary, error_detail,
     CASE WHEN json_type(external_ref_json) <> 'object' THEN x''
       WHEN coalesce(json_type(external_ref_json, '$.issueNumber'), 'null') IN ('null', 'integer') THEN external_ref_json ->> '$.issueNumber' ELSE x'' END,
@@ -209,11 +232,6 @@ CREATE TABLE job_run_draft_labels (
   FOREIGN KEY (connection_id, job_id, run_key, draft_ordinal)
     REFERENCES job_run_drafts(connection_id, job_id, run_key, ordinal) ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
--- An entry that is no object, and a list that is no array, become a draft without values, which the table refuses.
-CREATE TEMP VIEW stored_drafts AS
-  SELECT r.connection_id, r.job_id, r.run_key, e.key + 1 AS ordinal, CASE e.type WHEN 'object' THEN e.value ELSE '{}' END AS draft
-  FROM job_runs r, json_each(r.drafts_json) e WHERE json_type(r.drafts_json) = 'array'
-  UNION ALL SELECT connection_id, job_id, run_key, 1, '{}' FROM job_runs WHERE json_type(drafts_json) <> 'array';
 INSERT INTO job_run_drafts (connection_id, job_id, run_key, ordinal, draft_id, kind, title, summary, body, status, published_at,
     published_url, published_number, claimed_by, claim_expires_at)
   SELECT connection_id, job_id, run_key, ordinal,
@@ -223,22 +241,21 @@ INSERT INTO job_run_drafts (connection_id, job_id, run_key, ordinal, draft_id, k
     CASE json_type(draft, '$.summary') WHEN 'text' THEN draft ->> '$.summary' END,
     CASE json_type(draft, '$.body') WHEN 'text' THEN draft ->> '$.body' END,
     CASE json_type(draft, '$.status') WHEN 'text' THEN draft ->> '$.status' END,
-    CASE WHEN coalesce(json_type(draft, '$.publishedAt'), 'null') IN ('null', 'text')
-      THEN coalesce(CAST(round(unixepoch(draft ->> '$.publishedAt', 'subsec') * 1000) AS INTEGER), draft ->> '$.publishedAt') ELSE x'' END,
+    CASE WHEN draft ->> '$.publishedAt' IS NOT NULL THEN coalesce((SELECT ms FROM job_times WHERE text = draft ->> '$.publishedAt'), x'') END,
     CASE WHEN coalesce(json_type(draft, '$.publishedUrl'), 'null') IN ('null', 'text')
       THEN draft ->> '$.publishedUrl' ELSE x'' END,
     CASE WHEN coalesce(json_type(draft, '$.publishedNumber'), 'null') IN ('null', 'integer')
       THEN draft ->> '$.publishedNumber' ELSE x'' END,
     CASE WHEN coalesce(json_type(draft, '$.publishClaimedBy'), 'null') IN ('null', 'text')
       THEN draft ->> '$.publishClaimedBy' ELSE x'' END,
-    CASE WHEN coalesce(json_type(draft, '$.publishClaimExpiresAt'), 'null') IN ('null', 'text')
-      THEN coalesce(CAST(round(unixepoch(draft ->> '$.publishClaimExpiresAt', 'subsec') * 1000) AS INTEGER), draft ->> '$.publishClaimExpiresAt') ELSE x'' END
+    CASE WHEN draft ->> '$.publishClaimExpiresAt' IS NOT NULL THEN coalesce((SELECT ms FROM job_times WHERE text = draft ->> '$.publishClaimExpiresAt'), x'') END
   FROM stored_drafts;
 INSERT INTO job_run_draft_labels (connection_id, job_id, run_key, draft_ordinal, ordinal, label)
   SELECT d.connection_id, d.job_id, d.run_key, d.ordinal, e.key + 1, CASE e.type WHEN 'text' THEN e.value END
   FROM stored_drafts d, json_each(d.draft, '$.labels') e WHERE json_type(d.draft, '$.labels') = 'array'
   UNION ALL SELECT connection_id, job_id, run_key, ordinal, 1, NULL FROM stored_drafts WHERE json_type(draft, '$.labels') IS NOT 'array';
 DROP VIEW stored_drafts;
+DROP TABLE job_times;
 DROP TABLE job_runs;
 ALTER TABLE new_job_runs RENAME TO job_runs;
 CREATE INDEX job_runs_active ON job_runs(outcome) WHERE outcome = 'running';

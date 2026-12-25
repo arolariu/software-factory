@@ -177,7 +177,9 @@ export function createPluginStore(
   );
   const versionsOf = db.prepare<[string], VersionRecord>(
     `SELECT version, tree_hash, source_kind, source_archive_sha256, description, hidden_characters,
-      agent_count, skill_count, mcp_server_count, doc_count, script_count, unsupported_count, author, note, created_at FROM plugin_versions WHERE plugin_id = ? ORDER BY version DESC`,
+      agent_count, skill_count, mcp_server_count, doc_count, script_count, unsupported_count,
+      author, note, created_at
+     FROM plugin_versions WHERE plugin_id = ? ORDER BY version DESC`,
   );
   const versionSummaryFiles = db.prepare<
     [string, number],

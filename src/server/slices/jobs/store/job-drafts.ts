@@ -1,5 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import type { JobRunDraft, JobRunYamlDocument } from '../../../../shared/slices/jobs/yaml-schema.js';
+import { toIso, toMs } from './row-mappers.js';
 
 type RunKey = { connection_id: string; job_id: string; run_key: string };
 
@@ -19,15 +20,6 @@ type DraftRow = RunKey & {
 };
 
 type LabelRow = RunKey & { draft_ordinal: number; label: string };
-
-/** Job files hold ISO text, and the database holds milliseconds. */
-export function toIso(at: number): string;
-export function toIso(at: number | null): string | null;
-export function toIso(at: number | null): string | null {
-  return at === null ? null : new Date(at).toISOString();
-}
-
-export const toMs = (iso: string | null | undefined): number | null => iso == null ? null : Date.parse(iso);
 
 const keyOf = ({ connection_id: connectionId, job_id: jobId, run_key: runKey }: RunKey) => `${connectionId}/${jobId}/${runKey}`;
 
