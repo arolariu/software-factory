@@ -22,6 +22,8 @@ it('projects text and flat metadata, not unknown lists or comments, from the ori
 });
 
 it.each([
+  ['extra: [!<> example]', 'FRONTMATTER_UNSUPPORTED'],
+  ['metadata: {owner: !<> example}', 'FRONTMATTER_UNSUPPORTED'],
   ['extra: [*unknown]', 'FRONTMATTER_UNSUPPORTED'],
   ['... # end\n%YAML 1.2', 'FRONTMATTER_UNSUPPORTED'],
   ['extra: {nested: &anchor text}', 'FRONTMATTER_UNSUPPORTED'],
@@ -38,6 +40,12 @@ it.each([
   const result = readSkillFrontmatter(wrap(fields));
   expect(result).toMatchObject({ ok: false, body: 'Body', problems: [{ code, line: fields.includes('extra: 2') ? 5 : 4 }] });
   expect(result).not.toHaveProperty('frontmatter');
+});
+
+it('rejects a verbatim empty tag but accepts it as literal description text', () => {
+  const description = (value: string) => readSkillFrontmatter(wrap('').replace('Example', value));
+  expect(description('!<> example')).toMatchObject({ ok: false, problems: [{ code: 'FRONTMATTER_UNSUPPORTED', line: 3 }] });
+  expect(description('"!<> example"')).toMatchObject({ ok: true, frontmatter: { description: '!<> example' } });
 });
 
 it('checks the UTF-8 byte limit before parsing the header', () => {

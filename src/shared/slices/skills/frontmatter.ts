@@ -1,4 +1,4 @@
-import { isAlias, isMap, isNode, isScalar, isSeq, LineCounter, parseDocument, visit, type YAMLMap } from 'yaml';
+import { CST, isAlias, isMap, isNode, isScalar, isSeq, Lexer, LineCounter, parseDocument, visit, type YAMLMap } from 'yaml';
 import { countHiddenCharacters, textInvalid } from '../../core/hidden-characters.js';
 import {
   MAX_SKILL_COMPATIBILITY_LENGTH,
@@ -55,7 +55,22 @@ function invalidKey(map: YAMLMap) {
   return undefined;
 }
 
-function checkNodes(root: YAMLMap, metadata: unknown) {
+// yaml drops the empty verbatim tag from the AST. A quoted or block scalar may contain the same text.
+function emptyTagOffset(header: string) {
+  if (!header.includes('!<>')) return undefined;
+  let offset = 0;
+  let scalar = false;
+  for (const token of new Lexer().lex(header)) {
+    if (!scalar && token === '!<>') return offset;
+    scalar = token === CST.SCALAR;
+    if (!scalar && token !== CST.DOCUMENT && token !== CST.FLOW_END) offset += token.length;
+  }
+  return undefined;
+}
+
+function checkNodes(root: YAMLMap, metadata: unknown, header: string) {
+  const offset = emptyTagOffset(header);
+  if (offset !== undefined) return { offset, metadata: false };
   let problem: { offset: number; metadata: boolean } | undefined;
   visit(root, (_, node) => {
     if (!isNode(node)) return;
@@ -101,7 +116,7 @@ export function readSkillFrontmatter(text: string): SkillHeaderResult {
   nameSpan = nameRange(root, header, start);
   const error = doc.errors[0] ?? doc.warnings[0];
   if (error) return unsupported(error.pos[0]);
-  const problem = checkNodes(root, pairFor(root, 'metadata')?.value);
+  const problem = checkNodes(root, pairFor(root, 'metadata')?.value, header);
   if (problem?.metadata) return invalid('METADATA_INVALID', line(problem.offset), 'metadata');
   if (problem) return unsupported(problem.offset);
   return projectHeader(root, header, line, { bodyStart, nameSpan, body: text.slice(bodyStart), lengths, problems });
