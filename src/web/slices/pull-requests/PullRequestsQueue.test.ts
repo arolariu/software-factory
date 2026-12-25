@@ -207,6 +207,73 @@ it('recovers from empty sources and cancels without writing', async () => {
   expect(release).toHaveBeenCalledOnce();
 });
 
+it('protects an untitled local draft and replays the same tracker operation after a lost reply', async () => {
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const writes: { requestId: string }[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/branches')) return Response.json({ sources: ['topic'], target: 'main', generation: 1, complete: true });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/pull-requests')) {
+      writes.push(JSON.parse(String(init?.body)));
+      if (writes.length === 1) throw new TypeError('Disconnected');
+      return Response.json({ key: '8' });
+    }
+    return Response.json({ runs: [] });
+  });
+  const guardLeave = vi.fn((_dirty: () => boolean | string) => () => {});
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ guardLeave }) });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('New pull request').click();
+  const dirty = guardLeave.mock.calls.at(-1)![0];
+  expect(dirty()).toBe(false);
+  await page.getByLabelText('Create as draft').click();
+  expect(dirty()).toBe(true);
+  await page.getByLabelText('Create as draft').click();
+  await page.getByLabelText('Description (Markdown)').fill('Not titled yet');
+  expect(dirty()).toBe(true);
+  await page.getByLabelText('Description (Markdown)').fill('');
+  await page.getByRole('combobox', { name: 'Source branch' }).selectOptions('topic');
+  expect(dirty()).toBe(true);
+  await page.getByLabelText('PR title').fill('New topic');
+  await button('Create pull request').click();
+  await expect.element(button('Recheck request')).toBeVisible();
+  expect(dirty()).toBe(true);
+  await expect.element(button('Create pull request')).toBeDisabled();
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Created pull request #8/)).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toMatchObject({ action: 'create', source: 'topic', requestId: expect.any(String) });
+  expect(writes[1]).toEqual(writes[0]);
+});
+
+it('keeps standalone and Factory PRs distinct through filtering and shows both closed outcomes', async () => {
+  const mine = { ...samplePull, key: '85', title: 'My change', origin: 'mine', sourceBranch: 'topic', draft: false, session: null };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    const items = url.includes('state=closed')
+      ? [{ ...samplePull, state: 'closed' }, { ...mine, state: 'merged' }] : [samplePull, mine];
+    return Response.json({ items, freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Active').click();
+  for (const [label, shown, hidden] of [['Mine', mine.title, samplePull.title], ['Factory', samplePull.title, mine.title],
+    ['Draft', samplePull.title, mine.title]] as const) {
+    await button(label).click();
+    await expect.element(button(shown)).toBeVisible();
+    await expect.element(button(hidden)).not.toBeInTheDocument();
+    await button(label).click();
+    await expect.element(button(hidden)).toBeVisible();
+  }
+  await button('Closed').click();
+  const row = (title: string) => page.getByRole('row').filter({ hasText: title });
+  await expect.element(row(mine.title).getByText('Merged', { exact: true })).toBeVisible();
+  await expect.element(row(samplePull.title).getByText('Closed', { exact: true })).toBeVisible();
+});
+
 it('opens a linked standalone local PR and blocks a stale or incomplete merge', async () => {
   const previous = location.href;
   const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
