@@ -177,9 +177,9 @@ export async function githubPulls(access: HostedAccess, receipts: ReturnType<typ
 
   async function verifyDestination(input: PullCommandDto) {
     const current = payload(Type.Object({ id: Type.Integer(), default_branch: text,
-      auto_delete_head_branches: Type.Optional(Type.Boolean()) }), (await rest.request('GET', path)).data);
+      delete_branch_on_merge: Type.Optional(Type.Boolean()) }), (await rest.request('GET', path)).data);
     if (String(current.id) !== repositoryId || current.default_branch !== target) throw new ApiFailure('PULL_HEAD_CHANGED');
-    if (input.action === 'merge' && current.auto_delete_head_branches !== false) {
+    if (input.action === 'merge' && current.delete_branch_on_merge !== false) {
       throw new ApiFailure('PULL_SOURCE_RETENTION_REQUIRED');
     }
     if (input.action !== 'create') assertReviewed(input, await read(input.key));

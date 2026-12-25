@@ -108,7 +108,7 @@ describe('pull-requests slice HTTP routes and module composition', () => {
         }
         if (path === '') {
           await duringLookup?.();
-          return Response.json({ id: 9, default_branch: target, auto_delete_head_branches: deletesSource });
+          return Response.json({ id: 9, default_branch: target, delete_branch_on_merge: deletesSource });
         }
         if (path === '/branches') return Response.json([{ name: 'topic' }, { name: 'factory/issue-1-test' }, { name: 'trunk' }]);
         if (path === '/branches/topic') return Response.json({ name: 'topic', commit: { sha: head } });
