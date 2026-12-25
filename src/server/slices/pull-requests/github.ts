@@ -22,7 +22,7 @@ export interface HostedAccess {
 
 const text = Type.String({ minLength: 1 });
 const graphqlRefusal = Type.Object({
-  data: Type.Null(),
+  data: Type.Union([Type.Null(), Type.Object({ markPullRequestReadyForReview: Type.Null() })]),
   errors: Type.Array(Type.Object({ type: Type.Enum(['RATE_LIMITED', 'NOT_FOUND', 'FORBIDDEN']) }), { minItems: 1 }),
 });
 const identity = Type.Object({ id: Type.Integer({ minimum: 1 }) });
@@ -35,7 +35,18 @@ const pull = Type.Object({
 });
 type Pull = Static<typeof pull>;
 type Update = Exclude<PullCommandDto, { action: 'create' }>;
-const file = Type.Object({ filename: text, patch: Type.Optional(Type.String()), additions: Type.Integer(), deletions: Type.Integer() });
+const file = Type.Object({ filename: text, status: Type.Optional(text), previous_filename: Type.Optional(text),
+  patch: Type.Optional(Type.String()), additions: Type.Integer(), deletions: Type.Integer() });
+
+function filePreview(row: Static<typeof file>) {
+  const renamed = row.status === 'renamed';
+  const path = renamed ? `renamed: ${row.previous_filename ?? 'unknown'} -> ${row.filename}` : row.filename;
+  const lines = row.patch?.split('\n') ?? [];
+  const complete = !!row.patch && (!renamed || !!row.previous_filename) &&
+    lines.filter(s => s.startsWith('+')).length === row.additions &&
+    lines.filter(s => s.startsWith('-')).length === row.deletions;
+  return { complete, diff: `${path}\n${row.patch ?? 'Patch unavailable'}\n` };
+}
 const suffix = /\n\n<!-- software-factory:pull:[a-f0-9-]{36} -->\s*$/;
 const revision = (pr: Pull) => sha256Hex(JSON.stringify([pr.updated_at, pr.title, pr.body, pr.state, pr.draft,
   pr.merged, pr.head.ref, pr.base.ref]));
@@ -123,11 +134,10 @@ export async function githubPulls(access: HostedAccess, receipts: ReturnType<typ
     let complete = files.complete && files.items.length === pr.changed_files;
     let diff = '';
     for (const row of payload(Type.Array(file), files.items)) {
-      const lines = row.patch?.split('\n') ?? [];
-      if (!row.patch || lines.filter(s => s.startsWith('+')).length !== row.additions ||
-        lines.filter(s => s.startsWith('-')).length !== row.deletions) complete = false;
-      if (diff.length + (row.patch?.length ?? 0) > 1_048_576) { complete = false; break; }
-      diff += `${row.filename}\n${row.patch ?? 'Patch unavailable'}\n`;
+      const preview = filePreview(row);
+      if (!preview.complete) complete = false;
+      if (diff.length + preview.diff.length > 1_048_576) { complete = false; break; }
+      diff += preview.diff;
     }
     const after = await read(key);
     if (revision(pr) !== revision(after) || pr.head.sha !== after.head.sha || pr.base.sha !== after.base.sha) {

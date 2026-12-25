@@ -76,6 +76,8 @@ describe('pull-requests slice HTTP routes and module composition', () => {
       let target = 'trunk';
       let parent = base;
       let rateLimited = false;
+      let forbidden = false;
+      let rename: string | null = null;
       let duringLookup: (() => Promise<void>) | undefined;
       let missingPatch = false;
       let missingMarker = false;
@@ -93,6 +95,7 @@ describe('pull-requests slice HTTP routes and module composition', () => {
             throw new TypeError('lost reply');
           }
           if (path === '/graphql') {
+            if (forbidden) return Response.json({ data: { markPullRequestReadyForReview: null }, errors: [{ type: 'FORBIDDEN' }] });
             if (rateLimited) return Response.json({ data: null, errors: [{ type: 'RATE_LIMITED' }] });
             pr.draft = false;
             return Response.json({ data: {} });
@@ -116,7 +119,8 @@ describe('pull-requests slice HTTP routes and module composition', () => {
         if (path === `/commits/${'c'.repeat(40)}`) return Response.json({ parents: [{ sha: parent }, { sha: head }] });
         if (path === '/pulls/3/files') {
           if (changedHead) pr.head.sha = 'd'.repeat(40);
-          return Response.json([{ filename: 'readme', patch: missingPatch ? undefined : '+change', additions: 1, deletions: 0 }]);
+          return Response.json([{ filename: 'readme', patch: missingPatch ? undefined : '+change', additions: 1, deletions: 0,
+            ...(rename !== null && { status: 'renamed', previous_filename: rename || undefined }) }]);
         }
         if (path === '/pulls/3') {
           if (move && --move === 0) pr.head.sha = 'd'.repeat(40);
@@ -163,6 +167,11 @@ describe('pull-requests slice HTTP routes and module composition', () => {
       expect((await send(input)).json()).toEqual({ key: '3' });
       expect(writes).toEqual(['/pulls']);
       expect(await read('3')).toMatchObject({ head, base, body: 'Details', diff: expect.stringContaining('+change') });
+      rename = 'former-name';
+      expect(await read('3')).toMatchObject({ complete: true, diff: expect.stringContaining('renamed: former-name -> readme') });
+      rename = '';
+      expect(await read('3')).toMatchObject({ complete: false });
+      rename = null;
       changedHead = true;
       expect(await read('3')).toMatchObject({ code: 'PULL_HEAD_CHANGED' });
       changedHead = false;
@@ -183,6 +192,10 @@ describe('pull-requests slice HTTP routes and module composition', () => {
           expect((await send(command)).json()).toMatchObject({ code: 'RATE_LIMITED' });
           expect((await recheck('ready')).json()).toMatchObject({ code: 'PULL_NOT_SENT' });
           rateLimited = false;
+          forbidden = true;
+          expect((await send(command)).json()).toMatchObject({ code: 'PROVIDER_ERROR' });
+          expect((await recheck('ready')).json()).toMatchObject({ code: 'PULL_NOT_SENT' });
+          forbidden = false;
         }
         if (action === 'merge') {
           expect((await send({ ...command, confirmed: false })).statusCode).toBe(400);
@@ -211,7 +224,7 @@ describe('pull-requests slice HTTP routes and module composition', () => {
         expect((await send(command)).json(), action).toEqual({ key: '3' });
       }
       expect(pr).toMatchObject({ title: 'Edited', draft: false, merged: true });
-      expect(writes).toEqual(['/pulls', '/pulls/3', '/graphql', '/graphql', '/pulls/3', '/pulls/3', '/pulls/3/merge', '/pulls/3/merge']);
+      expect(writes).toEqual(['/pulls', '/pulls/3', '/graphql', '/graphql', '/graphql', '/pulls/3', '/pulls/3', '/pulls/3/merge', '/pulls/3/merge']);
       pr.merged = false;
       pr.state = 'open';
       const lost = { action: 'merge', requestId: 'lost', confirmed: true, generation: 2, key: '3',
@@ -219,7 +232,7 @@ describe('pull-requests slice HTTP routes and module composition', () => {
       loseMerge = true;
       expect((await send(lost)).json()).toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
       expect((await send({ ...lost, requestId: 'different' })).json()).toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
-      expect(writes).toHaveLength(9);
+      expect(writes).toHaveLength(10);
       pr.merged = true;
       pr.state = 'closed';
       pr.base.ref = target = 'release';
@@ -231,7 +244,7 @@ describe('pull-requests slice HTTP routes and module composition', () => {
       parent = base;
       expect((await recheck('lost')).json()).toEqual({ key: '3' });
       expect((await recheck('lost')).json()).toEqual({ key: '3' });
-      expect(writes).toHaveLength(9);
+      expect(writes).toHaveLength(10);
     } finally { db.close(); }
   });
 
