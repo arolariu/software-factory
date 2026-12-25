@@ -35,21 +35,7 @@ import {
   type NewArtifactEffect,
 } from './types.js';
 
-export {
-  ARTIFACT_CANDIDATE_REF,
-  ArtifactRequestIdReuseError,
-  AttachmentBatchEndedError,
-  type ArtifactEffect,
-  type ArtifactEffectNamespace,
-  type ArtifactEffectOperation,
-  type ArtifactEffectState,
-  type ArtifactEffectStore,
-  type ArtifactEvidence,
-  type ArtifactEvidenceKind,
-  type AttachmentBatch,
-  type AttachmentBatchState,
-  type NewArtifactEffect,
-};
+export { type ArtifactEffectStore };
 
 type Row = {
   id: string;

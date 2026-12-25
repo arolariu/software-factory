@@ -492,7 +492,7 @@ it('links Copilot separately and shows models and account quota in their reporte
   await click(root, 'Use owner-copilot as default');
   await vi.waitFor(() => {
     expect(defaultAccountId).toBe('grant');
-    expect(root.textContent).toContain('Default for new tasks');
+    expect(root.textContent).toContain('Default account');
     expect(root.textContent).not.toContain('Use former as default');
   });
   await click(root, 'Clear default');

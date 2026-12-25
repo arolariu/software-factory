@@ -531,7 +531,7 @@ export function createLocalFactoryTools(options: {
   const askRequesterTool: LocalSdkTool = {
     name: 'ask_requester',
     description:
-      "Asks the requester a question and waits for the answer. Use it only when you can't continue without their decision.",
+      "Asks the requester a question and ends this turn. Use it only when you can't continue without their decision.",
     parameters: {
       type: 'object',
       properties: {

@@ -18,7 +18,7 @@ import type {
   TabId,
 } from './types.js';
 
-export type { GroupedCheck, LivePull, Piece, Revision, Station, StationState, TabId };
+export type { GroupedCheck, LivePull, Piece, Revision, Station, TabId };
 
 /** Ordered tab list for `RunDetailPage`. */
 export const runTabs = RUN_DETAIL_TABS;

@@ -72,7 +72,6 @@ export type {
   DraftResponseProblem,
   DraftResponseResult,
   FieldDraftContext,
-  FieldDraftResult,
   OfflineDraftClient,
   OfflineDraftSession,
   WorkItemDrafter,
@@ -713,7 +712,7 @@ export function createSdkWorkItemDrafter(
 }
 
 /** Default production whole-work-item drafter backed by the Copilot SDK. */
-export const draftWorkItemWithSdk = createSdkWorkItemDrafter();
+const draftWorkItemWithSdk = createSdkWorkItemDrafter();
 
 /** Creates a {@link WorkItemFieldDrafter} managing Copilot SDK startup, deadline enforcement, and force-stop cleanup. */
 export function createSdkWorkItemFieldDrafter(
@@ -757,7 +756,7 @@ export function createSdkWorkItemFieldDrafter(
 }
 
 /** Default production single-field drafter backed by the Copilot SDK. */
-export const draftWorkItemFieldWithSdk = createSdkWorkItemFieldDrafter();
+const draftWorkItemFieldWithSdk = createSdkWorkItemFieldDrafter();
 
 /**
  * Wraps a {@link WorkItemDrafter} with Copilot account resolution, concurrency limiting (`3`),

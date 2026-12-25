@@ -6,7 +6,7 @@ import type {
   OperationDto,
 } from '../../../shared/slices/repositories/schemas.js';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { ApiFailure, problemHandler } from '../../core/http/problems.js';
+import { problemHandler } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRepositoriesModule } from './module.js';
 import {
@@ -177,57 +177,6 @@ describe('repositories slice HTTP routes and module composition', () => {
     });
     expect(badReceipt.statusCode).toBe(500);
     expect(badReceipt.headers.location).toBeUndefined();
-  });
-
-  it('authorizes gated connection removal on POST /api/connections/:id/remove and returns 202 + Location', async () => {
-    const authorizeRemove = vi.fn(async () => undefined);
-    const remove = vi.fn(async () => ({ operationId: 'remove:1' }));
-    const server = await buildRoutesApp(makePort({ authorizeRemove, remove }));
-
-    expect(
-      (
-        await server.inject({
-          method: 'POST',
-          url: '/api/connections/conn-1/remove',
-          headers: writeHeaders,
-          payload: { confirmed: false },
-        })
-      ).statusCode,
-    ).toBe(400);
-    expect(authorizeRemove).not.toHaveBeenCalled();
-
-    const accepted = await server.inject({
-      method: 'POST',
-      url: '/api/connections/conn-1/remove',
-      headers: writeHeaders,
-      payload: { confirmed: true },
-    });
-    expect(accepted.statusCode).toBe(202);
-    expect(accepted.headers.location).toBe('/api/operations/remove%3A1');
-    expect(authorizeRemove).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1');
-    expect(remove).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1');
-
-    authorizeRemove.mockRejectedValueOnce(new ApiFailure('CAPABILITY_UNAVAILABLE'));
-    const gated = await server.inject({
-      method: 'POST',
-      url: '/api/connections/conn-1/remove',
-      headers: writeHeaders,
-      payload: { confirmed: true },
-    });
-    expect(gated.statusCode).toBe(409);
-    expect(gated.headers.location).toBeUndefined();
-    expect(remove).toHaveBeenCalledTimes(1);
-
-    await server.close();
-    const withoutRemove = await buildRoutesApp(makePort());
-    const disabled = await withoutRemove.inject({
-      method: 'POST',
-      url: '/api/connections/conn-1/remove',
-      headers: writeHeaders,
-      payload: { confirmed: true },
-    });
-    expect(disabled.statusCode).toBe(409);
-    expect(disabled.json()).toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
   });
 
   it('verifies CSRF and forwards optional connectionId on POST /api/access-checks', async () => {

@@ -26,7 +26,7 @@ import {
   WINDOWS_DRIVE_PATTERN,
 } from './git-ops.js';
 
-export { assertValidRemoteUrl, runBranchName };
+export { runBranchName };
 
 /** Where a run's local clone is and which commits it was prepared from. */
 export interface WorkspaceSnapshot {

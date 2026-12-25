@@ -26,7 +26,6 @@ import {
 import {
   ACCESS_LOSS_PROBLEM,
   FINALIZATION_MAX_PROVIDER_DRAINS_PER_TICK,
-  LOCAL_WORKSPACE_MAX_RETRIES,
   POLL_MS,
   STEPPED_DOWN_ABORT,
 } from './constants.js';
@@ -36,18 +35,11 @@ import type {
   EngineSharedState,
   LocalPhase,
   LocalPhaseName,
-  MergeRunResult,
   RunEngine,
   RunEngineDeps,
 } from './types.js';
 
-export {
-  LOCAL_WORKSPACE_MAX_RETRIES,
-  POLL_MS,
-  type MergeRunResult,
-  type RunEngine,
-  type RunEngineDeps,
-};
+export { type RunEngine, type RunEngineDeps };
 
 /**
  * Creates the serialized Software Factory run engine advancing `github_managed` and `factory_managed`

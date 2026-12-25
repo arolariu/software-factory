@@ -4,7 +4,6 @@ import { ByIdParams } from '../../../shared/core/schemas.js';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import {
   AccessCheckRequest,
-  ConfirmedRequest,
   ConnectionsResponse,
   OperationAcceptedResponse,
   OperationResponse,
@@ -31,12 +30,6 @@ export interface RepositoryRoutesPort {
   ): MaybePromise<OperationAcceptedDto>;
   /** Reads a repository operation receipt by `operationId`. */
   read(requester: Requester, operationId: string): MaybePromise<OperationDto>;
-  /** Optional gated-effect pre-authorization invoked before `remove`. */
-  authorizeRemove?: ((requester: Requester, connectionId: string) => MaybePromise<void>) | undefined;
-  /** Initiates connection removal after owner confirmation and gated-effect authorization. */
-  remove?:
-    | ((requester: Requester, connectionId: string) => MaybePromise<OperationAcceptedDto>)
-    | undefined;
 }
 
 /** Options configuring HTTP route registration for the `repositories` vertical slice. */
@@ -53,8 +46,8 @@ export interface RepositoryRoutesOptions {
 
 /**
  * Registers `GET /api/connections`, `POST /api/connections/:id/sync` (`202` + `Location`),
- * `POST /api/connections/:id/remove` (`202` + `Location`), `POST /api/access-checks`, and
- * `GET /api/operations/:id` (checking `readRunOperation` first, then `repositories.read`).
+ * `POST /api/access-checks`, and `GET /api/operations/:id` (checking `readRunOperation` first,
+ * then `repositories.read`).
  */
 export function registerRepositoryRoutes(
   app: FastifyInstance,
@@ -94,21 +87,6 @@ export function registerRepositoryRoutes(
           ? await port.sync(requester, request.params.id, { provisionArtifactBranch: false })
           : await port.sync(requester, request.params.id);
       return sendOperationAccepted(reply, result);
-    },
-  );
-
-  registrar.route(
-    'POST',
-    '/api/connections/:id/remove',
-    { access: 'owner', params: ByIdParams, body: ConfirmedRequest },
-    async (request, reply, { requester }) => {
-      const port = requireRepositories();
-      const connectionId = request.params.id;
-      if (port.authorizeRemove) {
-        await port.authorizeRemove(requester, connectionId);
-      }
-      if (!port.remove) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      return sendOperationAccepted(reply, await port.remove(requester, connectionId));
     },
   );
 

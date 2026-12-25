@@ -79,7 +79,9 @@ sequenceDiagram
   end
   opt Owner chooses to publish
     Owner->>A: Publish a staged issue
-    A->>A: Reserve publication and create issue on GitHub
+    A->>A: Reserve publication in the local ledger
+    A->>Branch: Claim the draft for ten minutes
+    A->>A: Create the issue on GitHub
     A->>Branch: Record published issue reference
   end
 ```

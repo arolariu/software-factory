@@ -7,6 +7,7 @@ description: Safely synchronizes a pull request with its base branch, resolves c
 ## When to use
 
 - You are resolving a pull request conflict or synchronizing its work branch with the base branch.
+- In a run, the factory has already started the merge, and it commits and publishes the result: skip step 4 and stop after step 7. Steps 8 to 10 apply only outside a run.
 
 ## Steps
 
@@ -25,7 +26,7 @@ description: Safely synchronizes a pull request with its base branch, resolves c
 
 ## Format
 
-- Input: the approved piece scope, pull request and base branch, their current head SHAs, repository merge policy and required checks.
+- Input: the plan summary, pull request, base branch and expected head SHAs from the run; conflicted files and guidance from the prompt; merge policy and required checks from the repository.
 - Output: a synchronized work branch with semantically resolved conflicts and passing checks, or an explicit escalation.
 Record `pullRequest`, `baseBranch`, `headShas`, `syncStrategy`, `resolvedConflicts` and `validationResults`.
 
@@ -33,7 +34,7 @@ Record `pullRequest`, `baseBranch`, `headShas`, `syncStrategy`, `resolvedConflic
 
 - `get_run_context`: returns the parent issue and run context relevant to the session.
 - `report_progress`: adds a short status line to the run view.
-- `ask_requester`: asks the requester a question and waits for the answer.
+- `ask_requester`: asks the requester and ends this turn. The answer comes with the next attempt.
 - `report_finding`: notes a problem outside the work you were given.
 
 ## Never

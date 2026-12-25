@@ -36,7 +36,7 @@ const VERDICTS = new Set(['approve', 'changes_requested']);
 const CRITERION_STATUSES = new Set(['pass', 'fail']);
 const SEVERITIES = new Set(['high', 'medium', 'low']);
 
-// CommonMark scanner matching src/server/instructions/primitives.ts 1:1.
+// CommonMark scanner matching src/server/slices/runs/instructions/primitives.ts 1:1.
 const markdownFenceOpen = /^ {0,3}(`{3,}|~{3,})(.*)$/;
 const markdownFenceClose = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const markdownHeadingPrefix = /^ {0,3}(#{1,6})[ \t]+/;

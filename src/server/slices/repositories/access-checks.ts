@@ -9,9 +9,6 @@ import { recordSafeFailure } from '../../core/telemetry/errors.js';
 import { RECENT_ACCESS_CHECK_MS } from './constants.js';
 import type { BoundRepositoryAccess as RepositoryAccess } from './types.js';
 
-/** Minimum interval (4 minutes) before a bulk access check re-verifies a connection. */
-export const recentCheck = RECENT_ACCESS_CHECK_MS;
-
 /** Dependencies injected into {@link createAccessChecks}. */
 interface AccessCheckPorts {
   connections(requester: Requester): ConnectionsDto;
@@ -45,8 +42,8 @@ export function createAccessChecks(
   function due(requester: Requester, items: ConnectionItemDto[]) {
     const at = now();
     return items
-      .filter(({ id, access, state }) => {
-        if (access === 'denied' || state === 'removing') return false;
+      .filter(({ id, access }) => {
+        if (access === 'denied') return false;
         const checkedAt = ports.checkedAt(id, requester);
         return checkedAt === null || at < checkedAt || at - checkedAt >= RECENT_ACCESS_CHECK_MS;
       })

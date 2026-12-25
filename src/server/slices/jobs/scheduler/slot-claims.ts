@@ -24,7 +24,7 @@ import type {
 } from '../types.js';
 
 /** Formats the repository-relative path for a job execution YAML artifact. */
-export const runFilePath = (jobId: string, runKey: string) => `jobs/${jobId}/runs/${runKey}.yaml`;
+const runFilePath = (jobId: string, runKey: string) => `jobs/${jobId}/runs/${runKey}.yaml`;
 
 /** Builds the composite in-memory map key for a running job execution. */
 export const runExecutionKey = (connectionId: string, jobId: string, runKey: string) =>
@@ -70,7 +70,7 @@ export function hasActiveRun(
 }
 
 /** Computes the next sequential `1`-based execution number for `job`. */
-export function nextRunNumber(job: Pick<HydratedJobRecord, 'runs'>): number {
+function nextRunNumber(job: Pick<HydratedJobRecord, 'runs'>): number {
   return job.runs.reduce((maxNumber, run) => Math.max(maxNumber, run.runNumber), 0) + 1;
 }
 

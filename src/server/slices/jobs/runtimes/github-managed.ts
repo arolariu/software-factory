@@ -23,18 +23,12 @@ import {
 } from '../constants.js';
 import type {
   GitHubManagedJobExecutor,
-  GitHubManagedLaunchInput,
-  GitHubManagedPollInput,
   HydratedJobRecord,
   JobRepositoryAccess,
   JobStore,
 } from '../types.js';
 
-export type {
-  GitHubManagedJobExecutor,
-  GitHubManagedLaunchInput,
-  GitHubManagedPollInput,
-};
+export type { GitHubManagedJobExecutor };
 
 /** Dependencies required to construct {@link createGitHubManagedJobExecutor}. */
 interface GitHubManagedJobExecutorDeps {

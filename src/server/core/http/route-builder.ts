@@ -85,7 +85,7 @@ export interface RouteRegistrar {
  * Validates `output` against `schema` (throwing `ApiFailure('INTERNAL_ERROR')` on mismatch)
  * and sends it with `Cache-Control: no-store` and HTTP `status`.
  */
-export function sendJson<S extends TSchema>(
+function sendJson<S extends TSchema>(
   reply: FastifyReply,
   status: number,
   schema: S,
@@ -103,7 +103,7 @@ export function sendJson<S extends TSchema>(
  * Validates `output` against `schema` (throwing `ApiFailure('INTERNAL_ERROR')` on mismatch)
  * and sends an HTTP `202 Accepted` receipt with `Location` and `Cache-Control: no-store`.
  */
-export function sendAccepted<S extends TSchema>(
+function sendAccepted<S extends TSchema>(
   reply: FastifyReply,
   location: string,
   schema: S,

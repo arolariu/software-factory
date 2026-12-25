@@ -180,7 +180,7 @@ export async function syncJobsForReview(drafts: ShellPorts['drafts'], signal: Ab
   };
 }
 
-export function savedJobPrompt(job: JobDto): ConfirmRequest {
+function savedJobPrompt(job: JobDto): ConfirmRequest {
   const { targetBranch, runtime, outputPolicy } = job.contract;
   return {
     title: 'Run the saved job?',

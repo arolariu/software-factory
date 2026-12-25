@@ -18,11 +18,11 @@ import {
 import { ApiFailure } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import {
-  ArtifactRequestIdReuseError,
   ArtifactStaleHeadError,
   createArtifactEffectStore,
   type CommitArtifactsInput,
 } from '../artifacts/module.js';
+import { ArtifactRequestIdReuseError } from '../artifacts/types.js';
 import { createJobDraftPublisher, draftPublishMarker } from './draft-publisher.js';
 import { createJobStore, jobDraftPublishFingerprint } from './store/store.js';
 import type { JobConnectionInfo, JobSyncService } from './sync.js';

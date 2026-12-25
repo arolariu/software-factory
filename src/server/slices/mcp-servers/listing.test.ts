@@ -1,10 +1,6 @@
 import { expect, it } from 'vitest';
-import {
-  listRemoteTools,
-  supportedProtocolVersions,
-  type HttpReply,
-  type HttpTransport,
-} from './listing.js';
+import type { HttpReply } from '../../core/security/network-guard.js';
+import { listRemoteTools, supportedProtocolVersions, type HttpTransport } from './listing.js';
 
 type SentRequest = Parameters<HttpTransport>[0];
 

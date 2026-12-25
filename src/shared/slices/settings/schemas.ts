@@ -122,17 +122,3 @@ export const DesktopRevealRequest = Type.Union([
 ]);
 /** Static wire DTO for `POST /api/desktop/reveal`. */
 export type DesktopRevealRequest = Static<typeof DesktopRevealRequest>;
-
-/** Map of all `settings` slice TypeBox wire schemas. */
-export const SettingsSchemas = {
-  setupStatus: SetupStatus,
-  setupPair: SetupPair,
-  flowPath: FlowPath,
-  flowStart: FlowStart,
-  activeFlow: ActiveFlow,
-  flowStatus: FlowStatus,
-  instanceSettings: InstanceSettings,
-  updateInstanceSettings: UpdateInstanceSettings,
-  updateDesktopSettings: UpdateDesktopSettings,
-  desktopRevealRequest: DesktopRevealRequest,
-} as const;

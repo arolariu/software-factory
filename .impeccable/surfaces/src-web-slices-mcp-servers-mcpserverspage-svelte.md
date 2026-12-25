@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-slices-mcp-servers-mcpserverspage-svelte"
 primary_target: "src/web/slices/mcp-servers/McpServersPage.svelte"
-related_targets: ["src/web/slices/mcp-servers/McpServerDetail.svelte","src/web/slices/mcp-servers/McpServerEditor.svelte","src/web/slices/mcp-servers/McpTelemetryRibbon.svelte","src/web/slices/mcp-servers/infographic.ts"]
+related_targets: ["src/web/slices/mcp-servers/McpServerDetail.svelte","src/web/slices/mcp-servers/McpServerEditor.svelte","src/web/slices/mcp-servers/McpTelemetryRibbon.svelte","src/web/slices/mcp-servers/infographic.ts","src/web/slices/mcp-servers/components/McpToolCatalogPanel.svelte"]
 ---
 
 # MCP servers
@@ -27,13 +27,13 @@ headers to that server. Saving a local command does not run it.
 
 **FIRST VIEWPORT:** Keep import, server creation and the setup guide in the
 header. A resizable register selects a server beside its inspector. Keep
-Tools, Secrets, Settings and Versions distinct, with any pending listing
-and its schema changes available below the inspector. The
+Tools, Secrets, Settings and Versions distinct. Count a pending listing's
+changes above the tabs and review them under Tools. The
 [ribbon](../../src/web/slices/mcp-servers/McpTelemetryRibbon.svelte) shows secret status,
 outstanding reviews and the mix of listed and declared tools.
 
-Selecting a server updates the illustration
-and opens its [detail view](../../src/web/slices/mcp-servers/McpServerDetail.svelte).
+Selecting a server opens its [detail view](../../src/web/slices/mcp-servers/McpServerDetail.svelte)
+in place of the fleet overview.
 Show the setup guide before selection. Stack panes on smaller screens.
 
 ## Surface specifics

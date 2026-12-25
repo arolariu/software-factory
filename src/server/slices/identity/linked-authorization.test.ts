@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
-import { createIdentity, createOAuthTransport, createRegistry, openCredentialVault } from './module.js';
+import { openCredentialVault } from './credentials.js';
+import { createIdentity, createOAuthTransport, createRegistry } from './module.js';
 import type { GitHubAuthorizationProfile } from './types.js';
 
 let directory: string;

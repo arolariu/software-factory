@@ -8,7 +8,6 @@ import {
   ConnectionsResponse,
   OperationAcceptedResponse,
   OperationResponse,
-  RepositorySchemas,
   SyncRequestSchema,
 } from './schemas.js';
 
@@ -94,9 +93,6 @@ describe('repositories & pull-requests shared TypeBox schemas', () => {
 
     for (const kind of [
       'sync_connection',
-      'remove_connection',
-      'task_input',
-      'archive_task',
       'plan_decision',
       'run_action',
       'stop_run',
@@ -131,7 +127,6 @@ describe('repositories & pull-requests shared TypeBox schemas', () => {
         problemCode: null,
       }),
     ).toBe(false);
-    expect(RepositorySchemas.syncRequest).toBe(SyncRequestSchema);
   });
 
   it('validates PullRequestsQuery and PullRequestsResponse without checks fields', () => {

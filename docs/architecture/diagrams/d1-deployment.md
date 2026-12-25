@@ -15,7 +15,7 @@ flowchart TB
   Child --> NativeData[("Desktop databases")]
   Child -.->|Request new key only when no vault is required| Proxy
   Child -->|Status lines on a pipe| Proxy
-  Proxy --> NativeKey[("OS key store")]
+  Proxy --> NativeKey[("Keychain, Secret Service or DPAPI-protected file")]
 ```
 
 The three deployments are alternatives, not replicas sharing a database.
@@ -23,7 +23,7 @@ All three check for credential references and pending cleanup under the
 instance lock. Either requires an initialized vault and matching key,
 even if the key survived a partial restore. Before acknowledging cleanup,
 the server verifies the live entries and requires each retired entry or
-its [durable deletion receipt](../data-model.md#migrations).
+its [durable deletion receipt](../data-model.md#retired-credentials).
 
 If only the application database is present, the supervisor waits for the
 sidecar to check that database before creating a native key. No key travels

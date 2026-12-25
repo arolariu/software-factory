@@ -54,7 +54,7 @@ export function setSpanSafeError(span: Span, error: SafeErrorInfo): void {
 }
 
 /** Reads any sanitized {@link SafeErrorInfo} previously attached to `span` via {@link setSpanSafeError}. */
-export function getSpanSafeError(span: object): SafeErrorInfo | undefined {
+function getSpanSafeError(span: object): SafeErrorInfo | undefined {
   return spanSafeErrors.get(span);
 }
 
@@ -190,20 +190,20 @@ export function normalizeBrowserError(error: unknown, fallbackCode = 'UI_ERROR')
 }
 
 /** Converts an OpenTelemetry `[seconds, nanoseconds]` tuple into an unsigned nanosecond decimal string. */
-export function hrTimeToUnixNano(hrTime: HrTime): string {
+function hrTimeToUnixNano(hrTime: HrTime): string {
   const seconds = BigInt(Math.max(0, Math.trunc(hrTime[0])));
   const nanos = BigInt(Math.max(0, Math.trunc(hrTime[1])));
   return (seconds * 1_000_000_000n + nanos).toString();
 }
 
 /** Converts an OpenTelemetry `[seconds, nanoseconds]` tuple into an ISO-8601 UTC timestamp string. */
-export function hrTimeToIso(hrTime: HrTime): string {
+function hrTimeToIso(hrTime: HrTime): string {
   const ms = hrTime[0] * 1_000 + Math.floor(hrTime[1] / 1_000_000);
   return new Date(ms).toISOString();
 }
 
 /** Converts an OpenTelemetry duration tuple into milliseconds rounded to microsecond precision. */
-export function hrTimeToMs(hrTime: HrTime): number {
+function hrTimeToMs(hrTime: HrTime): number {
   const ms = hrTime[0] * 1_000 + hrTime[1] / 1_000_000;
   return ms > 0 ? Math.round(ms * 1_000) / 1_000 : 0;
 }

@@ -24,7 +24,8 @@ import {
   type ArtifactGitHubService,
   type CommitArtifactsInput,
 } from '../../artifacts/module.js';
-import type { FactoryManagedJobExecutor, FactoryManagedJobResult } from '../runtimes/factory-managed.js';
+import type { FactoryManagedJobResult } from '../types.js';
+import type { FactoryManagedJobExecutor } from '../runtimes/factory-managed.js';
 import type { GitHubManagedJobExecutor } from '../runtimes/github-managed.js';
 import { createJobScheduler } from './scheduler.js';
 import { createJobStore } from '../store/store.js';
