@@ -16,8 +16,6 @@ CREATE TABLE agent_versions (
   description TEXT NOT NULL,
   phase TEXT NOT NULL CHECK (phase IN ('planning', 'implementation', 'review', 'merging', 'general')),
   model TEXT CHECK (model IS NULL OR length(model) BETWEEN 1 AND 128),
-  skills_json TEXT NOT NULL CHECK (json_valid(skills_json)),
-  tools_json TEXT NOT NULL CHECK (json_valid(tools_json)),
   agent_md TEXT NOT NULL,
   hidden_characters INTEGER NOT NULL CHECK (hidden_characters >= 0),
   author TEXT NOT NULL CHECK (author IN ('release', 'owner')),
@@ -30,4 +28,26 @@ CREATE TABLE agent_versions (
   PRIMARY KEY (agent_id, version)
 ) STRICT;
 CREATE TRIGGER agent_versions_immutable BEFORE UPDATE ON agent_versions
+  BEGIN SELECT RAISE(ABORT, 'agent versions are immutable'); END;
+
+CREATE TABLE agent_version_skills (
+  agent_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY (agent_id, version, ordinal),
+  FOREIGN KEY (agent_id, version) REFERENCES agent_versions(agent_id, version) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER agent_version_skills_immutable BEFORE UPDATE ON agent_version_skills
+  BEGIN SELECT RAISE(ABORT, 'agent versions are immutable'); END;
+
+CREATE TABLE agent_version_tools (
+  agent_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  ordinal INTEGER NOT NULL,
+  name TEXT NOT NULL,
+  PRIMARY KEY (agent_id, version, ordinal),
+  FOREIGN KEY (agent_id, version) REFERENCES agent_versions(agent_id, version) ON DELETE CASCADE
+) STRICT, WITHOUT ROWID;
+CREATE TRIGGER agent_version_tools_immutable BEFORE UPDATE ON agent_version_tools
   BEGIN SELECT RAISE(ABORT, 'agent versions are immutable'); END;

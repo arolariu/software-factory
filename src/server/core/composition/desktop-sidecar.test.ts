@@ -4,8 +4,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { Value } from 'typebox/value';
-import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from 'vitest';
+import { desktopLine, desktopMessage } from '../../../shared/core/desktop.js';
 import { TelemetryRecordSchema } from '../../../shared/core/telemetry-schemas.js';
 import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar.js';
 import * as main from '../../main.js';
@@ -15,6 +17,28 @@ import { openDatabase } from '../persistence/open.js';
 import { openMigratedFileTestDb, prepareUpgradeFailure } from '../persistence/test-db.test-helper.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { startBackendTelemetry } from '../telemetry/sdk.js';
+
+const nobody = { signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 0 };
+const statusLine = (localSessions: number) => desktopLine(desktopMessage('pipe', 'status', { ...nobody, localSessions }));
+
+/** Sees errors that nobody handles. One would end the server. Vitest misses them, because the server's own handler takes them. */
+function watchForCrashes() {
+  const crashed = vi.fn();
+  process.on('uncaughtException', crashed);
+  onTestFinished(() => { process.off('uncaughtException', crashed); });
+  return crashed;
+}
+
+const brokenPipe = () => Object.assign(new Error('write EPIPE'), { code: 'EPIPE' });
+/** Collects what the server logs about its pipe from here on. */
+function watchPipeLog() {
+  const exporter = new InMemoryLogRecordExporter();
+  logs.disable();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  onTestFinished(() => logs.disable());
+  return () => exporter.getFinishedLogRecords().filter(({ body }) => body === 'DESKTOP_PIPE_BROKEN')
+    .map(({ attributes }) => attributes['error.code']);
+}
 
 let root: string;
 let dataDir: string;
@@ -60,6 +84,70 @@ it('shuts down telemetry after desktop startup failure and server cleanup', asyn
   } finally {
     shutdown.mockRestore();
   }
+});
+
+it.each([
+  ['what waits for the owner', { desktop: { status: () => ({ ...nobody, localSessions: 1 }), isSignedIn: () => false, ended: () => [] } }, 1],
+  ['that nobody is signed in, on a server without a GitHub App', {}, 0],
+])('tells the app %s, from `ready` until the server closes', async (_what, feed, localSessions) => {
+  vi.useFakeTimers();
+  const close = vi.fn(async () => {
+    await vi.advanceTimersByTimeAsync(60_000);
+    vi.useRealTimers();
+  });
+  const start = vi.spyOn(main, 'startServer').mockResolvedValueOnce({ address: 'http://127.0.0.1:1234', close, ...feed });
+  try {
+    const control = new PassThrough();
+    const readiness = new PassThrough();
+    const running = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+    control.write(Buffer.alloc(64));
+    await vi.advanceTimersByTimeAsync(60_000);
+    const line = statusLine(localSessions);
+    expect(String(readiness.read())).toBe(`ready 1234\n${line}${line}`);
+    control.end();
+    await running;
+    expect(close).toHaveBeenCalledOnce();
+    expect(readiness.read()).toBeNull();
+  } finally {
+    start.mockRestore();
+    vi.useRealTimers();
+  }
+});
+
+it('outlives a broken output pipe, logs it once, and ends when the control pipe closes', async () => {
+  const crashed = watchForCrashes();
+  const logged = watchPipeLog();
+  const control = new PassThrough();
+  const broken = Promise.withResolvers<string>();
+  let ready: string | undefined;
+  // The app is gone right after `ready`.
+  const readiness = new Writable({
+    decodeStrings: false,
+    write(line: string, _encoding, done) {
+      if (ready === undefined) {
+        ready = line;
+        return done();
+      }
+      done(brokenPipe());
+      broken.resolve(ready);
+    },
+  });
+  const child = runDesktopSidecar(control, readiness, { dataDir, artifactDir });
+  control.write(Buffer.alloc(64, 5));
+  try {
+    const port = (await broken.promise).trim().split(' ')[1];
+    const response = await fetch(`http://127.0.0.1:${port}/healthz`, {
+      headers: { 'x-factory-desktop-channel': '05'.repeat(32), origin: 'https://factory.localhost' },
+    });
+    expect(response.status).toBe(200);
+    // `process.stdout` stays open and reports each write that fails.
+    readiness.emit('error', brokenPipe());
+  } finally {
+    control.end();
+    await child;
+  }
+  expect(crashed).not.toHaveBeenCalled();
+  expect(logged()).toEqual(['EPIPE']);
 });
 
 it('advertises readiness only after private startup and closes when the parent pipe closes', async () => {
@@ -114,7 +202,7 @@ it('pairs first-run setup through the private desktop channel', async () => {
       paired: true,
       signInAvailable: true,
     });
-    expect(response.headers.get('set-cookie')).toContain('factory_session=');
+    expect(response.headers.get('set-cookie')).toMatch(/^factory_session=[^;]+; Max-Age=34560000; Path=\/; HttpOnly; Secure; SameSite=Lax$/);
   } finally {
     control.end();
     await child;
@@ -205,6 +293,17 @@ it.each([20, 65])('rejects a %s-byte startup frame without touching Factory data
   expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
 });
 
+it('tells the app if Git is missing', async () => {
+  vi.stubEnv('PATH', dataDir);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const failed = expect(runDesktopSidecar(control, readiness, { dataDir, artifactDir })).rejects.toThrow('Git');
+  control.write(Buffer.alloc(64, 5));
+  await failed;
+  expect(String(readiness.read())).toBe('error git\n');
+});
+
 it('refuses native key publication for a restored application database alone, also when cleanup is retried', async () => {
   const path = join(dataDir, 'factory.sqlite');
   const db = openMigratedFileTestDb(path);
@@ -230,7 +329,7 @@ it('refuses native key publication for a restored application database alone, al
 it('requests a first native key under the DB lock for an initialized app with no credential references', async () => {
   const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
   try {
-    db.exec("INSERT INTO management_flows VALUES ('reserved','session','pending','{}',NULL,1,1,1)");
+    db.exec("INSERT INTO management_flows VALUES ('reserved','session','pending','github.com','app','portal',NULL,'{}',NULL,1,1,1)");
   } finally { db.close(); }
   const control = new PassThrough();
   const readiness = new PassThrough();
@@ -254,7 +353,7 @@ it('requests a first native key under the DB lock for an initialized app with no
 it.each(['missing', 'retained'])('refuses a missing referenced vault with a %s native key', async (key) => {
   const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
   try {
-    db.exec(`INSERT INTO management_flows VALUES ('flow','session','pending','{}','live-ref',1,1,1)`);
+    db.exec(`INSERT INTO management_flows VALUES ('flow','session','pending','github.com','app','portal',NULL,'{}','live-ref',1,1,1)`);
   } finally { db.close(); }
   const control = new PassThrough();
   const readiness = new PassThrough();
@@ -309,13 +408,13 @@ it('rejects invalid automatic repository Sync policy before desktop startup open
   expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
 });
 
-it.each(['locked', 'owner', 'vault', 'startup', 'too-old', 'upgrade', 'cleanup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
+it.each(['locked', 'owner', 'vault', 'startup', 'too-new', 'too-old', 'upgrade', 'cleanup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
   let release: (() => void) | undefined;
   let path = dataDir;
   if (code === 'locked') release = lockDataDirectory(dataDir);
   else if (code === 'startup') path = join(root, 'missing-private-data');
   else if (code === 'vault') openCredentialVault(join(dataDir, 'credentials.sqlite'), Buffer.alloc(32, 3)).close();
-  else if (code === 'too-old' || code === 'upgrade' || code === 'cleanup') prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), code);
+  else if (code === 'too-new' || code === 'too-old' || code === 'upgrade' || code === 'cleanup') prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), code);
   else {
     const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
     try {
@@ -325,12 +424,12 @@ it.each(['locked', 'owner', 'vault', 'startup', 'too-old', 'upgrade', 'cleanup']
   try {
     const control = new PassThrough();
     const readiness = new PassThrough();
-    const pending = once(readiness, 'data');
     const child = expect(runDesktopSidecar(control, readiness, { dataDir: path, artifactDir, githubClientId: 'app' }))
       .rejects.toThrow();
     control.write(Buffer.alloc(64, 5));
     await child;
-    expect(String((await pending)[0])).toBe(`error ${code}\n`);
+    // The app gives a start less time than an upgrade can take, so it has to know. Only an upgrade can be blocked.
+    expect(String(readiness.read())).toBe(`${code === 'upgrade' ? 'upgrading\n' : ''}error ${code}\n`);
   } finally { release?.(); }
 });
 
@@ -396,17 +495,22 @@ it('omits readiness frames when the parent closes during startup and rejects rea
 
   // Readiness pipe write failure rejects and closes the server
   {
+    const crashed = watchForCrashes();
+    const logged = watchPipeLog();
     const control = new PassThrough();
     const failingReadiness = new Writable({
       write(_chunk, _encoding, callback) {
-        callback(new Error('broken readiness pipe'));
+        callback(brokenPipe());
       },
     });
-    failingReadiness.on('error', () => {});
     const child = expect(runDesktopSidecar(control, failingReadiness, { dataDir, artifactDir }))
-      .rejects.toThrow('broken readiness pipe');
+      .rejects.toThrow('write EPIPE');
     control.write(Buffer.alloc(64, 5));
     await child;
+    expect(crashed).not.toHaveBeenCalled();
+    // `process.stdout` would report the next line that fails as well.
+    expect(() => failingReadiness.emit('error', brokenPipe())).not.toThrow();
+    expect(logged()).toEqual(['EPIPE']);
   }
 });
 
@@ -449,7 +553,7 @@ it('shuts down gracefully on abort signal and signals only an owned Unix process
   expect(() => terminateOwnedProcessGroup(4242, 'darwin', () => { throw new Error('ESRCH'); })).not.toThrow();
 });
 
-it('keeps readiness and process.stdout strictly free of NDJSON while writing <dataDir>/telemetry/otel.ndjson', async () => {
+it('keeps telemetry in <dataDir>/telemetry/otel.ndjson, off process.stdout and off the pipe to the app', async () => {
   trace.disable();
   logs.disable();
   metrics.disable();
@@ -488,8 +592,9 @@ it('keeps readiness and process.stdout strictly free of NDJSON while writing <da
     context.disable();
   }
 
-  const readinessText = readinessChunks.join('');
-  expect(readinessText).toMatch(/^ready [1-9][0-9]*\n$/);
+  const [ready, ...messages] = readinessChunks.join('').split(/(?<=\n)/);
+  expect(ready).toMatch(/^ready [1-9][0-9]*\n$/);
+  expect(messages).toEqual([statusLine(0)]);
   expect(stdoutChunks.join('')).toBe('');
 
   const telemetryFile = join(dataDir, 'telemetry', 'otel.ndjson');

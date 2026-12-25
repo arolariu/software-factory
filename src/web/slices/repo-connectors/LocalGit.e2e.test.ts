@@ -1,8 +1,7 @@
-import { expect, test } from '@playwright/test';
+import { expect, freePort, test } from '../../shell/e2e.test-helper.js';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildApp } from '../../../server/core/app.js';
@@ -18,12 +17,7 @@ test('connects a registered Classic Git project, publishes a discussion and leav
   page, context,
 }, testInfo) => {
   test.setTimeout(150_000);
-  const listener = createServer();
-  await new Promise<void>((ready) => listener.listen(0, '127.0.0.1', ready));
-  const address = listener.address();
-  if (!address || typeof address === 'string') throw new Error('Expected a loopback port');
-  const { port } = address;
-  await new Promise<void>((done) => listener.close(() => done()));
+  const port = await freePort();
   const origin = `http://127.0.0.1:${port}`;
   const folder = mkdtempSync(join(tmpdir(), 'factory-classic-'));
   const data = join(folder, 'data');

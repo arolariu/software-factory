@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0005 point 3", "0005 point 5"]
-amended_by: ["0033"]
+amended_by: ["0033", "0039"]
 ---
 
 # The factory uses one GitHub App, one owner grant from sign-in, and short-lived tokens
@@ -89,7 +89,10 @@ The [identity and tokens design](../superpowers/specs/2026-11-29-identity-and-to
   4–7. Rule 19 changes too: native desktop sign-in may use PKCE, hosted sign-in may not.
 - 2026-12-24, implementation note: rules 1, 8 and 9 describe the code, and so does rule 17 except its
   last sentence: the rebind accepts only the same GitHub account. Rules 10, 11, 14 and 16 do not
-  describe it: a token is refreshed only after it expires, and a portal session lasts 8 hours.
+  describe it: a token is refreshed only after it expires, and a hosted portal session lasts 8 hours.
+- 2026-12-25: Accepted [ADR 0039](0039-the-server-drives-the-desktop-app.md) replaces the limit
+  in rule 16 for the desktop app. There, a session lasts until the owner signs out. For hosted
+  factories the limit is still proposed.
 
 ## References
 

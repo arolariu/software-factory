@@ -576,3 +576,70 @@ it('grants and refreshes first-run setup admission only when nativeSetup is enab
     rmSync(root, { recursive: true });
   }
 });
+
+it.each([
+  { where: 'the desktop', keepSignedIn: true, saved: ' Max-Age=34560000;' },
+  { where: 'a hosted factory', keepSignedIn: undefined, saved: '' },
+] as const)('keeps the owner signed in on $where when the server restarts, and ends that at sign-out', async ({ keepSignedIn, saved }) => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-sign-in-http-'));
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
+  mkdirSync(join(root, 'assets'));
+  writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
+  const origin = 'https://factory.example';
+  const github: Record<string, object> = {
+    'https://github.com/login/device/code': {
+      device_code: 'device-fixture', user_code: 'ABCD-EFGH', verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5,
+    },
+    'https://github.com/login/oauth/access_token': {
+      access_token: 'ghu_fixture', refresh_token: 'fixture-refresh', token_type: 'bearer', expires_in: 3600,
+    },
+    'https://api.github.com/user': { id: 42, login: 'owner' },
+  };
+  const open = async () => {
+    const management = openManagementRuntime(
+      db, root, { publicOrigin: origin, githubClientId: 'factory-client', keepSignedIn }, async (url) => Response.json(github[String(url)]),
+    );
+    const app = await buildApp({
+      db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+    });
+    return { app, management };
+  };
+  let { app, management } = await open();
+  const close = async () => { await app.close(); await management.close(); };
+  const headersFor = async (cookie: string) => {
+    const response = await app.inject({ url: '/api/auth/csrf', headers: { cookie } });
+    return { cookie, origin, 'x-csrf-token': response.json().csrfToken as string };
+  };
+  const cookieIn = (header: unknown) => String(header).split(';')[0] ?? '';
+  try {
+    const visitor = await headersFor(cookieIn((await app.inject('/api/auth/csrf')).headers['set-cookie']));
+    management.setup.grantNativeClaim(visitor.cookie.replace('factory_session=', ''));
+    const flow = await app.inject({
+      method: 'POST', url: '/api/authorization/flows', headers: visitor, payload: { intent: 'sign_in', hostId: 'github.com' },
+    });
+    db.prepare('UPDATE management_flows SET next_poll=0').run();
+    await management.authorization?.pollNext();
+    const before = Date.now();
+    const signedIn = await app.inject({ method: 'POST', url: `/api/authorization/flows/${flow.json().flowId}/complete`, headers: visitor });
+    expect(signedIn.headers['set-cookie']).toMatch(new RegExp(`^factory_session=[^;]+;${saved} Path=/; HttpOnly; Secure; SameSite=Lax$`));
+    const [ends] = db.prepare('SELECT expires_at FROM portal_sessions WHERE user_id IS NOT NULL').pluck().all() as number[];
+    if (keepSignedIn) expect(ends).toBe(253_402_300_799_999);
+    else expect(Math.abs(ends! - before - 8 * 3_600_000)).toBeLessThan(60_000);
+
+    await close();
+    ({ app, management } = await open());
+    const cookie = cookieIn(signedIn.headers['set-cookie']);
+    const me = await app.inject({ url: '/api/me', headers: { cookie } });
+    expect(me.statusCode).toBe(200);
+    expect(me.headers['set-cookie']).toBe(keepSignedIn && signedIn.headers['set-cookie']);
+    expect(management.desktop?.status().signedIn).toBe(true);
+
+    expect((await app.inject({ method: 'POST', url: '/api/auth/logout', headers: await headersFor(cookie) })).statusCode).toBe(204);
+    expect((await app.inject({ url: '/api/me', headers: { cookie } })).statusCode).toBe(401);
+    expect(management.desktop?.status().signedIn).toBe(false);
+  } finally {
+    await close();
+    db.close();
+    rmSync(root, { recursive: true });
+  }
+});

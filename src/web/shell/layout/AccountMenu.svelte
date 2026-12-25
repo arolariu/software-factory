@@ -6,12 +6,18 @@
   import ShortcutSetting from '../feedback/ShortcutSetting.svelte';
   import StatusChip from '../ui/StatusChip.svelte';
 
-  const { me, copilot, onSignOut, deviceLabel }: {
+  const { me, copilot, onSignOut, deviceLabel, desktop = false }: {
     me: MeDto | null;
     copilot: CopilotAccountsDto | null;
     onSignOut: () => void;
     deviceLabel?: string;
+    /** Whether the portal is in the desktop app. */
+    desktop?: boolean;
   } = $props();
+
+  const sections = $derived([
+    ['connections', 'Connections'], ['agentic', 'Agentic Runs'], ['runtimes', 'Managed Runtimes'], ...(desktop ? [['desktop', 'Desktop']] : []),
+  ]);
 
   const uid = $props.id();
   let open = $state(false);
@@ -89,7 +95,7 @@
       </div>
       <div class="actions">
         <a class="item" href="/settings" onclick={() => { open = false; }}>Settings</a>
-        {#each [['connections', 'Connections'], ['agentic', 'Agentic Runs'], ['runtimes', 'Managed Runtimes']] as [hash, label]}
+        {#each sections as [hash, label]}
           <a class="item" href={`/settings#${hash}`} onclick={() => { open = false; }}>{label}</a>
         {/each}
         <label>List density

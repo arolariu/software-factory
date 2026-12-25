@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { JobDto, JobExecutionDto, JobRepositoryStatusDto, JobsListResponse } from '../../../shared/slices/jobs/schemas.js';
   import type { JobContractDocument } from '../../../shared/slices/jobs/yaml-schema.js';
   import { useShell } from '../../shell/context.js';
@@ -37,7 +37,7 @@
   } from './model.js';
 
   const { read }: { read: Source<JobsListResponse> } = $props();
-  const uid = $props.id(), shell = useShell(), ownerDrafts = shell.drafts;
+  const uid = $props.id(), shell = useShell(), ownerDrafts = shell.drafts, askedJob = $derived(shell.url.searchParams.get('job'));
   let drafts = $state.raw<ReturnType<typeof ownerDrafts.forConnection>>();
   let width = $state(0), register = $state(DEFAULT_REGISTER_WIDTH);
   let contractWidth = $state(DEFAULT_CONTRACT_WIDTH), outputHeight = $state(DEFAULT_OUTPUT_HEIGHT);
@@ -47,7 +47,7 @@
   let jobs = $state<JobDto[]>([]), repositories = $state<JobRepositoryStatusDto[]>([]);
   let railMode = $state<RailMode>('jobs'), filterText = $state(''), filterStatus = $state<FilterMode>('all');
   let filterRepository = $state(''), ledgerFilter = $state<LedgerFilter>('All');
-  let selectedJobKey = $state<string | null>(null), selectedTemplateId = $state(starterTemplates[0]!.id);
+  let selectedJobKey = $state(shell.url.searchParams.get('job')), selectedTemplateId = $state(starterTemplates[0]!.id);
   let templateConnectionId = $state(''), templateReviewed = $state(false);
   let creating = $state(false), newJobEdited = $state(false);
   let studioTab = $state<StudioTab>('instructions'), editorExpanded = $state(false);
@@ -141,7 +141,9 @@
     if (!selectedJob) { if (syncedJobKey !== '') syncDraftFromJob(null); return; }
     if (jobRevisionKey(selectedJob) !== syncedJobKey) syncDraftFromJob(selectedJob, syncedBaseKey === jobKey(selectedJob));
   });
-
+  // Back and Forward can ask for another job without building the page again. One that's gone by now asks for nothing.
+  $effect(() => { if (askedJob) untrack(() => { if (!listed || jobs.some((job) => jobKey(job) === askedJob)) showJob(askedJob); }); });
+  function showJob(key: string) { railMode = 'jobs'; creating = false; selectedJobKey = key; studioTab = 'instructions'; }
   const list = bindRouteRead('factory:jobs', () => read, (result) => {
     if (result.ok) return applySnapshot(result.value);
     selectionVersion++;
@@ -156,7 +158,6 @@
     } else listError = formatJobsError(error, 'Could not load scheduled jobs.');
   });
   const { signal } = list;
-
   $effect(() => {
     if (!anyRunning) return;
     const timer = setInterval(() => {
@@ -199,8 +200,9 @@
   async function selectJob(key: string) {
     if (!await leaveNewJob()) return;
     pendingCreates.find(({ saved }) => saved && jobKey(saved) === key)?.resolve();
-    railMode = 'jobs'; selectedJobKey = key; studioTab = 'instructions'; statusNotice = ''; errorNotice = '';
+    showJob(key); forgetAddress(); statusNotice = ''; errorNotice = '';
   }
+  const forgetAddress = () => { if (shell.url.search) shell.replaceView('/jobs'); };
 
   async function runAction(fallback: string, work: () => Promise<void>, mode: 'write' | 'guarded' = 'write') {
     if (mode === 'write') list.cancel();
@@ -316,7 +318,7 @@
       jobs = [created, ...jobs];
       statusNotice = template ? `Created ${created.name} from ${template.name} on ${created.targetRepo}.` : `Created scheduled job ${created.name} (v1).`;
       if (retry && creating && newJobEdited) return;
-      railMode = 'jobs'; creating = false; selectedJobKey = jobKey(created); studioTab = 'instructions';
+      showJob(jobKey(created)); forgetAddress();
     } catch (error) {
       if (!current()) return;
       if (retry) errorNotice = 'Could not send the retry. Sync to check the original request.';

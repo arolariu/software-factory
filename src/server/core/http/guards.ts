@@ -26,6 +26,8 @@ export function ensureCookiePlugin(app: FastifyInstance): void {
 interface SessionGuardsDeps {
   /** Expected `Origin` header for state-changing requests; `https:` origins also enable `Secure` session cookies. */
   readonly origin: string;
+  /** Seconds a browser keeps the session cookie. Without it, the cookie goes when the app closes. */
+  readonly cookieMaxAge?: number | undefined;
   /** Resolves the signed-in owner principal for `sid`, or `null` when anonymous/expired. */
   resolveRequester(sid: string): MaybePromise<Requester | null>;
   /** Verifies that `token` matches the CSRF secret bound to `sid`. */
@@ -48,6 +50,8 @@ export interface HttpSessionGuards {
   requireCsrf(req: FastifyRequest): Promise<string>;
   /** Writes the `HttpOnly; SameSite=Lax; Path=/` session cookie (`Secure` on `https:` origins). */
   setSessionCookie(reply: FastifyReply, sid: string): void;
+  /** Writes the cookie again so it doesn't run out. Does nothing without `cookieMaxAge`. */
+  renewSessionCookie(reply: FastifyReply, sid: string): void;
   /** Clears the `factory_session` cookie with matching security attributes. */
   clearSessionCookie(reply: FastifyReply): void;
   /** Resolves the current {@link Requester} when signed in, or `null` when anonymous/expired. */
@@ -71,10 +75,13 @@ export function readSessionId(req: FastifyRequest): string | undefined {
   return raw && SESSION_ID_PATTERN.test(raw) ? raw : undefined;
 }
 
-/** Writes the `HttpOnly; SameSite=Lax; Path=/` session cookie (`Secure` when `secure` is `true`). */
-export function writeSessionCookie(reply: FastifyReply, sid: string, secure: boolean): void {
+/**
+ * Writes the `HttpOnly; SameSite=Lax; Path=/` session cookie (`Secure` when `secure` is `true`). A browser saves it for
+ * `maxAge` seconds, or without that until it closes.
+ */
+export function writeSessionCookie(reply: FastifyReply, sid: string, secure: boolean, maxAge?: number): void {
   if (!SESSION_ID_PATTERN.test(sid)) throw new ApiFailure('INTERNAL_ERROR');
-  reply.setCookie(SESSION_COOKIE_NAME, sid, sessionCookieOptions(secure));
+  reply.setCookie(SESSION_COOKIE_NAME, sid, { ...sessionCookieOptions(secure), ...(maxAge !== undefined && { maxAge }) });
 }
 
 /** Builds unified session cookie and Origin/CSRF request guards bound to `deps.origin`. */
@@ -103,7 +110,11 @@ export function createSessionGuards(deps: SessionGuardsDeps): HttpSessionGuards 
   }
 
   function setSessionCookie(reply: FastifyReply, sid: string): void {
-    writeSessionCookie(reply, sid, secure);
+    writeSessionCookie(reply, sid, secure, deps.cookieMaxAge);
+  }
+
+  function renewSessionCookie(reply: FastifyReply, sid: string): void {
+    if (deps.cookieMaxAge !== undefined) setSessionCookie(reply, sid);
   }
 
   function clearSessionCookie(reply: FastifyReply): void {
@@ -134,6 +145,7 @@ export function createSessionGuards(deps: SessionGuardsDeps): HttpSessionGuards 
     requireSession,
     requireCsrf,
     setSessionCookie,
+    renewSessionCookie,
     clearSessionCookie,
     optionalRequester,
     requireRead,

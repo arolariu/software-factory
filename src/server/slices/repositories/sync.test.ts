@@ -570,6 +570,19 @@ it('does not publish delayed pages or renew verification after the connection ge
     expect(db.prepare('SELECT state FROM repository_sync WHERE id=?').get(later.operationId)).toEqual({ state: 'failed' });
   });
 
+  it('forgets the results of a Sync that starts again', async () => {
+    const api = service();
+    const { operationId } = api.sync(requester, 'conn');
+    expect(api.read(requester, operationId)).not.toHaveProperty('sources');
+    await api.runNextOperation();
+    const results = () => api.read(requester, operationId).sources?.map(({ name, state }) => [name, state]);
+    expect(results()).toEqual([['work_items', 'updated'], ['pull_requests', 'updated'], ['sessions', 'unavailable']]);
+    db.prepare("UPDATE repository_sync SET state='queued' WHERE id=?").run(operationId);
+    issues.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+    await api.runNextOperation();
+    expect(results()).toEqual([['work_items', 'unchanged'], ['pull_requests', 'updated'], ['sessions', 'unavailable']]);
+  });
+
   it('only resolves the selected issue, uses scoped comment cursors and re-verifies expired access', async () => {
     const api = service();
     const detail = {
@@ -629,7 +642,7 @@ it('omits obsolete checks from cached pull requests written before the schema ch
   pullRequests.mockResolvedValueOnce([pull]);
   api.sync(requester, 'conn');
   await api.runNextOperation();
-  db.prepare("UPDATE repository_rows SET payload=? WHERE connection_id=? AND source='pull_requests'")
+  db.prepare("UPDATE repository_rows SET payload_json=? WHERE connection_id=? AND source='pull_requests'")
     .run(JSON.stringify({ ...pull, checks: { headRevision: 'old' } }), 'conn');
   expect(api.pullRequests(requester, 'conn', { state: 'active' }).items).toEqual([pull]);
 });

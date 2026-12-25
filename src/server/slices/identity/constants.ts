@@ -14,6 +14,9 @@ export const PRE_AUTH_SESSION_TTL_MS = 900_000;
 /** Lifetime in milliseconds (`8 h`) for authenticated portal owner sessions. */
 export const AUTHENTICATED_SESSION_TTL_MS = 28_800_000;
 
+/** `expires_at` of a desktop session, which lasts until sign-out: the end of the year 9999. */
+export const SESSION_NEVER_EXPIRES_AT = 253_402_300_799_999;
+
 /** Byte length of CSPRNG tokens generated for session IDs, CSRF tokens, OAuth states, and PKCE verifiers. */
 export const SESSION_TOKEN_BYTES = 32;
 

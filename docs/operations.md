@@ -1,8 +1,9 @@
 # Operating Software Factory
 
 Run one factory process per data directory. The browser can be closed, but the
-server must be running to advance runs and scheduled jobs. Never share a live
-SQLite directory between installations.
+server must be running to advance runs and scheduled jobs. If it wasn't when a job
+was due, or the computer slept, the job still runs up to ten minutes later. After
+that it waits for its next time. Never share a live SQLite directory between installations.
 
 ## Local server
 
@@ -14,13 +15,16 @@ second terminal when issuing a setup code.
 |---|---|
 | `PORT` | TCP port, default `3000`. The default local origin uses this port. |
 | `FACTORY_DATA_DIR` | Local default: `data/` next to `dist/`. An explicit directory must already exist and be writable. Keep it private (mode `0700`); the server checks this only in a container. |
-| `FACTORY_PUBLIC_ORIGIN` | Exact browser origin, with no path or trailing slash. Use canonical HTTPS behind ingress. |
+| `FACTORY_PUBLIC_ORIGIN` | Exact browser origin, with no path or trailing slash. Use canonical HTTPS behind ingress. The server answers only for this host name. |
 | `FACTORY_GITHUB_CLIENT_ID` | Optional **public** client ID for a device-flow GitHub App. The [default app](https://github.com/apps/arolariu-software-factory) is built in. `FACTORY_GITHUB_PORTAL_CLIENT_ID` is a compatibility fallback. |
 
 The [managed server](../src/server/core/composition/management-runtime.ts) registers GitHub.com.
 `FACTORY_IDENTITY_CONFIG_FILE` has no effect. If it is set, startup logs one
 `LEGACY_IDENTITY_IGNORED` warning without the value; remove the variable. Setup
 cannot claim a database that has users but no owner.
+
+A page visit to `localhost` is sent to `127.0.0.1`. Any other host name gets
+`421 HOST_NOT_ALLOWED`, except for the health check.
 
 Check `GET /healthz` for readiness and `GET /api/build` for build metadata.
 For example, `curl -fsS http://127.0.0.1:3000/healthz` should return an `ok`
@@ -38,7 +42,11 @@ The final image runs as the non-root `node` user. Provide:
   volume, an unmounted path or a memory-backed mount is not supported.
 - A canonical `FACTORY_PUBLIC_ORIGIN` such as `https://factory.example.org`.
   Forward that origin through trusted HTTPS ingress to the private HTTP listener.
-  Preserve the host and allow streaming responses for run activity.
+  Preserve the `Host` header and allow streaming responses for run activity. nginx
+  replaces the header by default, so set `proxy_set_header Host $host;`. If a proxy
+  changes it, every request but the health check gets `421 HOST_NOT_ALLOWED`.
+  To test the proxy, open `/api/build` through it. Pass the page on unchanged, or
+  the browser refuses its start script and stays blank.
 - An npm configuration file outside the checkout for the **build only**. Pass
   its path as the `npm_config` build secret, not as an image argument.
 
@@ -76,6 +84,108 @@ The Tauri shell supervises the Node server and a native proxy. First launch
 uses the desktop setup channel instead of a terminal code. Use the application
 window, not a browser pointed at the sidecar port.
 
+The app needs [Git](https://git-scm.com) 2.38 or later on your computer.
+
+Only one copy of the app runs. Starting it again brings its window forward. The
+app remembers the window's size and place. In a Wayland session on Linux, your
+desktop chooses the place.
+
+Closing the window keeps the app and its server running, so runs go on and text you
+haven't saved stays. Open it again from the tray, from the Dock or by starting the app.
+**Quit** in the tray ends the app and its server. It asks first if a session is running on
+this computer or if you have unsaved text. On a Linux desktop without tray icons, closing
+minimizes the window instead. If the app can't start and you close its window, it
+quits.
+
+You stay signed in until you sign out, also after you quit the app or restart the
+computer. So whoever can use your account on this computer can open the app and approve,
+publish and merge in your name. Lock the computer when you leave it, or sign out. The
+window saves a cookie for this ([where](#where-the-app-keeps-its-data)). It's no use by
+itself: each request also needs two secrets that are new at each start of the app and
+never saved. Signing out ends the session, so the saved cookie and any copy of it stop
+working. If you don't open the app for 400 days, you have to sign in again.
+
+The window opens at once and shows that the app is starting. After an update it can say
+**Updating your data** first. With a large database that takes a few minutes. If you quit
+the app meanwhile, it begins again the next time. If the app can't start, for example
+because the keychain is locked, the window says why. Fix that and choose **Try again**. You
+don't need to restart the app, unless the window asks for it.
+
+The tray icon lists what needs you. Choose an item to open it. On Windows and Linux a dot
+on the icon means that something waits, amber for a decision and gray for anything else, and
+the number of items is in its tooltip. On macOS the number is beside the icon. The window's
+title shows the same number, and so does the app's icon in the Dock or in the taskbar of
+Windows, which says `9+` from ten on. GNOME shows tray icons only with its
+[AppIndicator extension](https://extensions.gnome.org/extension/615/appindicator-support/).
+The app works without one too.
+
+A notification tells you when something new needs you, or when a run or job fails. A click
+on it opens the item. Nothing comes while you're looking at the app's window. If several
+things need you at once, you get one notification. The first time, macOS only asks whether you
+allow them. It shows the ones after that. One that comes right after you close the window goes
+to macOS's notification center only, until you use another app.
+
+**Settings** has a **Desktop** tab in the app. There you choose which notifications come. The
+one for a run or job that finishes is off at first. You can also let the app start when you
+sign in to your computer. It then waits in the tray without opening its window. On macOS, move
+the app to your Applications folder first. If you turn that off in the startup settings of
+Windows or of your Linux desktop, or remove the app there, it goes by that from its next start.
+macOS doesn't tell the app, so there the tab still says that it's on. While a
+session runs on this computer, the app keeps it awake, unless you turn that off. The screen
+can still turn off, and closing the lid still sends it to sleep. On battery, many laptops with
+Windows stay awake only [five minutes longer](https://learn.microsoft.com/windows/win32/api/winbase/nf-winbase-powersetrequest#remarks)
+than usual. The tab shows the app's version too, and opens the data folder and the logs.
+
+The page of a factory-managed run has a **Show workspace in Explorer** button in the app,
+which opens the folder where the run's agents work. On macOS it says Finder, and on Linux
+Files. If there's no folder to show, the button says why.
+
+What you export in the app goes to your folder for downloads. The app never replaces a file
+there. It adds a number to the new one's name. The portal then says where the file is and
+has a button to show it.
+
+If the server stops by itself, the app starts it again after 1, 5 and then 15
+seconds. The page stays open and says that the factory is restarting. The fourth
+time within five minutes, the app asks whether to try again, show the logs or quit.
+Closing that question tries again, so text you haven't saved stays on the page. If you
+aren't looking at the window, a notification says that the app has stopped working, and the
+question comes once you do.
+
+Runs on this computer use the tools you have, such as `npm` and `dotnet`. On macOS and Linux,
+an app that you don't start from a terminal isn't told where all of them are. So it runs your
+shell once, with your shell's start-up files, and takes the `PATH` from there. If the shell needs
+more than 10 seconds, the app does without, and says so in its log. The server's next start asks
+again. A run has an empty home folder, so it can't use a tool that needs its files in yours.
+One of those is the `cargo` that `rustup` installs.
+
+Behind a proxy, set `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` for your session, and
+`NODE_USE_SYSTEM_CA=1` too if the proxy replaces certificates with its own. The server uses
+them when it talks to GitHub. Runs on this computer, whatever else uses Copilot there, and
+**List tools** don't yet. They fail if the proxy is the only way out.
+
+A link to another website opens in your browser, if it's `https` and leads to a full domain
+name on the usual port. The app ignores any other link, such as one to a device in your network.
+
+The top bar has **Back**, **Forward** and **Reload** in the app. If you have drafts,
+**Reload** shows them first. The command palette has the same commands and the ones below,
+except find on Windows, and the list of keyboard shortcuts has their keys. The app remembers the zoom.
+
+| Action | Windows and Linux | macOS |
+|---|---|---|
+| Back, forward | Alt Left, Alt Right, side buttons of the mouse | ⌘[, ⌘], side buttons of the mouse |
+| Reload | Ctrl R, F5 | ⌘R |
+| Zoom in, zoom out, actual size | Ctrl +, Ctrl −, Ctrl 0, Ctrl with the wheel | ⌘+, ⌘−, ⌘0 |
+| Find on this page | Ctrl F | ⌘F |
+| Quit | The tray or the command palette | ⌘Q |
+
+The logs are in `telemetry` in the data folder: `desktop.log` from the app and
+[`otel.ndjson`](telemetry.md) from its server. The app's log says how long the window
+and the server took to appear, whether the portal works in the window, when and why the
+server stopped and, up to a limit, when a run or job ended. It never holds titles, or paths
+and addresses from your work. The app
+keeps three older files, and starts a new one at 2 MB. If it can't write a log, it runs
+without one.
+
 | Native host | Target for the package and smoke scripts | Package | Vault key |
 |---|---|---|---|
 | Linux x64 | `x86_64-unknown-linux-gnu` | AppImage | Secret Service |
@@ -91,8 +201,115 @@ output directory, use `npm run desktop:package -- <target> <output>`.
 Staging the Node sidecar alone (`bash scripts/package-desktop-sidecar.sh --stage`)
 does not require Rust. The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
-Treat the [packager's](../scripts/package-desktop-sidecar.sh) unsigned development
-artifacts as test builds.
+What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
+treat it as a test build.
+
+The app ships its server as [a bundle](../scripts/bundle-desktop-server.mjs) of a
+few files, because loading thousands of small ones made it slow to start.
+`npm start` and the container run the compiled files. What the bundle loads as it
+runs, such as SQLite, the Copilot SDK and OpenTelemetry, stays in `node_modules`.
+Packaging fails if the server can't load with only what the app ships.
+In `licenses`, `THIRD-PARTY.txt` holds those of all other production packages,
+because their code may be in the server's bundle or in the portal. `RUST.txt` has those
+of the crates in the app, and `libvips` those of the libraries that come with sharp. In
+the server's log, errors point to lines of `desktop-sidecar.js`. It isn't minified, so you can
+read the code there.
+
+A development build (`npm run desktop:dev`) has [its own identifier](../src-tauri/app/tauri.dev.conf.json),
+so it keeps its own data folder and vault key. It can run beside the installed
+app and never opens that app's data. Its data folder starts empty, so set it up
+like a new installation. Nothing else you build does this: packages and binaries
+from a plain `cargo run` use the installed app's data.
+
+### Install, update or remove the app
+
+A package names no publisher, so your system warns about one that you downloaded:
+
+- **Windows.** If SmartScreen stops the installer, choose **More info**, then **Run anyway**.
+  With Smart App Control turned on, Windows doesn't run it.
+- **macOS.** Move the app from the disk image to **Applications** and open it. macOS says that it
+  couldn't check the app. Choose **Done**, then **Open Anyway** in **System Settings → Privacy &
+  Security**.
+- **Linux.** Make the AppImage executable. The app needs GNOME Keyring or KWallet for its key. If
+  you have no keyring yet, your desktop asks for a password for a new one.
+
+Before you **update**, choose **Quit** in the tray or in the command palette. The first versions
+don't have it, and end when you close their window. While the older version runs, a newer
+AppImage only brings the older one's window forward, and the Windows installer offers to end the
+app without asking about unsaved text. Then install the newer version over the older one, or
+replace the AppImage. The first start of the newer version
+[upgrades your data](#upgrade-or-roll-back). macOS also asks for the password of your keychain,
+because it can't tell that this is the same app. Choose **Always Allow**, or it asks at each start.
+
+To **remove** the app, turn off starting at sign-in in **Settings → Desktop** and quit. Then
+uninstall it on Windows, which asks whether to delete your data too, or delete the app or the
+AppImage. On macOS and Linux your [data](#where-the-app-keeps-its-data) stays, and so does the
+key: `dev.arolariu.softwarefactory.desktop-vault` in the keychain or keyring. Delete both if you
+don't need them any more. Without the key, nobody can read the credentials in the data folder.
+
+### Where the app keeps its data
+
+| Native host | Data folder of the installed app | Cookie that keeps you signed in |
+|---|---|---|
+| Linux | `~/.local/share/dev.arolariu.softwarefactory` | `cookies` in the data folder, which only your account can open |
+| Windows | `%LOCALAPPDATA%\dev.arolariu.softwarefactory` | In `EBWebView` in the data folder, encrypted for your Windows account |
+| macOS | `~/Library/Application Support/dev.arolariu.softwarefactory` | `~/Library/HTTPStorages/dev.arolariu.softwarefactory.binarycookies` |
+
+### Try the app by hand
+
+Tests can't see a tray or a notification, and can't restart a computer. Before a release, go
+through this list on each system, with an installed package and test data.
+
+- **Start.** The window opens within half a second, without a white flash. The portal follows
+  within two seconds. `desktop.log` has both times. Start the app again: its window comes
+  forward, also when it's minimized or another one covers it. Move the window and restart: it's
+  in the same place, except on Wayland. Restart twice more: it still has the same size.
+  Maximize it, close it and open it from the tray, then quit and start: it's maximized each time.
+  Leave it on a second screen, unplug that and start: you can still reach it.
+- **A downloaded package.** Get the package with a browser and [install](#install-update-or-remove-the-app)
+  it on a computer that never had it. Do the same with a newer version over an older one that has data.
+- **A start that fails.** Take away write access to the data folder. The start screen says
+  what's wrong, and **Try again** works once that's fixed.
+- **A server that stops.** End its `node` process. The page says at once that the factory is
+  restarting, until it's back, and text in a composer stays. Do it four times within five
+  minutes, and try all three buttons of the question.
+- **A page that crashes.** Maximize the window, then end the process that shows the page: on
+  Windows the app's `msedgewebview2.exe` with `--type=renderer` in its command line, on Linux
+  `WebKitWebProcess`, on macOS `com.apple.WebKit.WebContent`. The portal comes back by itself. On
+  Windows, end all of the app's `msedgewebview2.exe` too: a new window comes, as large as before.
+- **Sleep.** Put the computer to sleep during a session and wake it an hour later. The page
+  shows the present state, and nothing asks whether to try again.
+- **What's waiting.** Let a run wait for you while another window is in front. The
+  notification, the tray, the badge and the title show the same number, and each opens the
+  right page. Click a notification late, in the system's list. Sign out: the tray shows no
+  title any more.
+- **Closing and quitting.** Close the window with text in a composer. Open it from the tray, from
+  the Dock and by starting the app: the text is there. Quit during a local session, with a
+  draft, and with neither. No `node` process stays behind. Shut down during a session: the
+  run can be retried. After the server has stopped four times, choose **Quit** with a draft
+  open and then **Keep running**: the question about the server comes back. Choose **Quit** in
+  the tray while another app covers the window: the window comes forward with the question.
+- **Closing and quitting on macOS.** Close the window in full screen: no black screen stays
+  behind. Choose **Quit** in the Dock's menu with a draft open: the app asks first. Sign out
+  of the computer: the app doesn't get in the way.
+- **Settings.** Change everything in **Desktop** and restart. With starting at sign-in on, sign
+  in to the computer: only the tray appears. Turn it off in the settings of Windows, GNOME or
+  KDE and start the app: it's off in **Desktop** too.
+- **Tools on macOS and Linux.** Start the app from Finder or from the file manager, not from a
+  terminal. A run on this computer finds your `npm`, also one from `nvm`.
+- **Files.** Show a workspace, the data folder and the logs. Export a report from **Insights**
+  twice, and show the second file. On Windows, save an image from the page's menu to another
+  folder. Drop a file on **Plugins**, and one beside the drop zone: that one does nothing.
+  Choose a folder for **Classic Git**.
+- **Signing in.** Sign in, quit, restart the computer and open the app: you're signed in. Sign
+  out and restart: you aren't.
+- **Moving around.** Try every key in the table above, the side buttons of the mouse and a
+  touchpad. Zoom, and restart. On macOS, choose every item of the menu.
+- **Linux.** Use GNOME with and without its AppIndicator extension, and KDE, both in a Wayland
+  session, and one of them with an NVIDIA card. Start a long session and leave the computer alone
+  for 20 minutes: the screen may turn off, but the session goes on. On a system that's newer than
+  Ubuntu 22.04,
+  open a link and the data folder: the AppImage must not give its own libraries to those programs.
 
 ## Repository Sync
 
@@ -469,21 +686,26 @@ Listing a server's tools does not authorize any session to invoke them.
 
 ### Upgrade or roll back
 
-1. Stop the factory. Back up `factory.sqlite` and `credentials.sqlite`
-   together, including any WAL files. Escrow the matching vault key
-   separately. See [files and backups](architecture/data-model.md#files-and-backups)
+1. Stop the factory. On the desktop, choose **Quit** in the tray or in the command palette.
+   The first versions don't have it, and end when you close their window. Back up
+   `factory.sqlite` and `credentials.sqlite` together, including any WAL files. Escrow the
+   matching vault key separately. See [files and backups](architecture/data-model.md#files-and-backups)
    for desktop keys and other data to retain.
 2. Upgrade the installations that share an artifact branch together.
-3. Start the new version. If the schema is older, startup first copies both
+3. For a [hosted factory](#linux-container), check that the proxy keeps the `Host`
+   header. Older versions didn't need it.
+4. Start the new version. If the schema is older, startup first copies both
    databases to `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`. The vault
    key is not in that folder. Startup then upgrades old data without asking.
-   This is safe to repeat.
+   This is safe to repeat. The desktop app waits for it, however long it takes.
 
-| Old data | After the upgrade to schema v57 |
+| Old data | After the upgrade to schema v59 |
 |---|---|
 | Plans and review verdicts in the first format | Rewritten in the current one. Approvals, feedback, commits and dates stay the same. Values that were never recorded are neutral, and missing check results stay empty. |
 | Runs held only because their plan was in the first format | GitHub-managed runs resume. No other run changes state. |
 | Tool listings from the removed runner | Deleted, together with the older listings they replaced. If they were the accepted ones, use **List tools** and accept them again. |
+| Lists and small records, such as the checks of a piece, the drafts of a job run or the agents in a discussion | Moved to tables and columns of their own. The portal and published files stay the same. |
+| Times of scheduled jobs | Stored as numbers. Job files keep their readable times. |
 | Unused space in the database file | Returned to the disk. The first start can take a few seconds longer. It needs free disk space of about twice the file's size, and about as much memory as the file is large. A file with more than 256 MB of data is left as it is. |
 | Artifact branches with an older manifest or run schema | Upgraded by one metadata commit once the factory next checks the idle branch, usually within a few minutes. |
 
@@ -497,24 +719,28 @@ has upgraded the branch, and stops writing to it. Upgrade that installation,
 then choose **Recheck** in **Settings → Connections**. Do not acknowledge the
 drift from the older version: its next write could put the old format back.
 
+**`DATABASE_TOO_NEW`** means that a newer version has used the database. Nothing was changed.
+Start that version, or roll back as described below.
+
 **`UPGRADE_TOO_OLD`** means that the database is older than v56. Nothing was changed.
 Start a build of commit `a87f8565f`, the last one with v56, once. Stop it, then start this version. If there
 is nothing to keep, move the data directory away and set up the factory again.
 
-**`UPGRADE_BLOCKED`** means that some stored data breaks a rule of the new version. The
+**`UPGRADE_BLOCKED`** means that some stored data breaks a rule of the new version, such as a number where a name belongs. The
 upgrade changed nothing, and the message names the table if it is known. Keep using the
 previous version and report the table. Do not force a version change.
 
 **To roll back to the previous version:**
 
-1. Stop the factory.
+1. Stop the factory. The first versions of the desktop app have no **Desktop** tab in
+   **Settings**. Before you go back to one of them, turn off starting at sign-in there, or it
+   opens its window each time you sign in.
 2. Move the current `factory.sqlite` and `credentials.sqlite`, with their `-wal`
    and `-shm` files, to a safe place outside the data directory. Do not delete them.
 3. Copy both databases from the newest `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`
    folder whose `N` is the schema number of the version you are going back to. If
    you do not know that number, take the `N` of the first folder created since
-   that version last ran. Every blocked start adds a folder, and higher numbers
-   are partly upgraded copies. If the folder has no `credentials.sqlite`, there
+   that version last ran. Every blocked start adds a folder. If the folder has no `credentials.sqlite`, there
    was no vault at that time: copy only `factory.sqlite`, and do not put the
    current vault back.
 4. Keep the matching vault key where it is.

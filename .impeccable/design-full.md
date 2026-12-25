@@ -225,17 +225,17 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ## Layout
 
-The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail, which can collapse to 48px from 768px up, with a flexible workspace. Its [top bar](../src/web/shell/layout/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**. At 640px and below, hide "this week" in the credits label but keep it in the accessible name.
+The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail, which can collapse to 48px from 768px up, with a flexible workspace. Its [top bar](../src/web/shell/layout/TopBar.svelte) starts at 44px. In the desktop app it begins with [Back, Forward and Reload](../src/web/shell/layout/DesktopControls.svelte), three quiet icon buttons. A browser has its own, so they're absent there. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**. At 640px and below, hide "this week" in the credits label but keep it in the accessible name.
 
 In [Overview](surfaces/src-web-slices-overview-overviewpage-svelte.md), put the next decision and its evidence beside the remaining requests and work in progress. Place current stage counts and the four reporting panels below. The [Runs stage map](surfaces/src-web-slices-runs-runspage-svelte.md) shows position, not a promise that earlier checks passed.
 
 Keep each queue on one ruled sheet. [Issues](../src/web/slices/issues/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. Under the [pull request query bar](surfaces/src-web-slices-pull-requests-pullrequestspage-svelte.md), target at least 18 complete **single-line** rows at 1080 × 720 and 24 at 1440 × 900. Longer titles and [calendar dates](../src/web/shell/ui/when.ts) can wrap and reduce the visible count. Keep the action accessible without scrolling sideways.
 
-[Settings](surfaces/src-web-slices-settings-settingspage-svelte.md) has three sections: Connections, Agentic Runs and Managed Runtimes. With at least 680px inside Settings, the resizable phase index sits **beside** the model form. With less room it sits above the form. Separate GitHub and Factory within Managed Runtimes.
+[Settings](surfaces/src-web-slices-settings-settingspage-svelte.md) has three sections: Connections, Agentic Runs and Managed Runtimes. The desktop app adds a fourth, Desktop, for what only the app can do. With at least 680px inside Settings, the resizable phase index sits **beside** the model form. With less room it sits above the form. Separate GitHub and Factory within Managed Runtimes.
 
 ## Elevation & Depth
 
-Use tonal layers and one-pixel rules for lists, inline evidence and settings sheets. Use the [account menu](../src/web/shell/layout/AccountMenu.svelte) and [command palette](../src/web/shell/feedback/CommandPalette.svelte) as references for popovers and modal overlays. Float the loading message over the current page, below the top bar. Never insert a panel that moves it.
+Use tonal layers and one-pixel rules for lists, inline evidence and settings sheets. Use the [account menu](../src/web/shell/layout/AccountMenu.svelte) and [command palette](../src/web/shell/feedback/CommandPalette.svelte) as references for popovers and modal overlays. Float the loading message and the desktop app's [find bar](../src/web/shell/feedback/FindBar.svelte) over the current page, below the top bar. Never insert a panel that moves it.
 
 ### Named Rules
 

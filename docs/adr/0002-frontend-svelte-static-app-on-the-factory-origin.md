@@ -95,7 +95,7 @@ and [sitemap](../architecture/diagrams/x1-portal-sitemap.md).
   `src/shared/slices/*/schemas.ts`, a file beside it for a larger topic such as
   [brainstorms](../../src/shared/slices/issues/brainstorm.ts), or
   [`src/shared/core/`](../../src/shared/core/) for those no slice owns.
-  `src/shared/api` no longer exists.
+  `src/shared/api` no longer exists. The rest of that point stands.
 - 2026-12-24, matching the code: the portal also runs some shared code in the browser, such as
   [agent files](../../src/shared/slices/agents/format.ts), [image checks](../../src/shared/slices/artifacts/attachments.ts)
   and [cron expressions](../../src/shared/slices/jobs/cron.ts). It gives quick feedback; the server
@@ -103,3 +103,7 @@ and [sitemap](../architecture/diagrams/x1-portal-sitemap.md).
 - 2026-12-24: [run activity](../../src/web/slices/runs/activity-client.ts) and
   [brainstorms](../../src/web/slices/issues/brainstorm-api.ts) use `EventSource` today. One
   stream for the whole factory is still proposed (ADR 0020).
+- 2026-12-24: The browser loads one thing from elsewhere: the owner's profile picture, from
+  `avatars.githubusercontent.com`. The owner approved this with the design of the
+  [page policy](../architecture/threat-model.md#the-portals-headers), which allows no other
+  host. Every call to GitHub or Copilot still happens on the server.

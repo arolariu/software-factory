@@ -30,11 +30,11 @@ type WorkItemRow = {
   title: string;
   created_by_device_id: string | null;
   created_by_device_name: string | null;
-  draft_meta_json: string | null;
-  attachments_json: string;
   created_at: number;
   updated_at: number;
   remote_blob_sha: string | null;
+  draft_enhanced_with_copilot: number | null;
+  draft_visual_evidence_included: number | null;
 };
 
 type SyncedBlobRow = {
@@ -76,7 +76,12 @@ const assertMetadataPath = (repositoryPath: string): void => {
   throw new TypeError(`Unsupported metadata artifact path: "${repositoryPath}".`);
 };
 
-const toWorkItemRecord = (row: WorkItemRow): WorkItemMetadataRecord => ({
+const toDraftMeta = (row: WorkItemRow): WorkItemDraftMeta | null => row.draft_enhanced_with_copilot === null ? null : {
+  enhancedWithCopilot: row.draft_enhanced_with_copilot === 1,
+  visualEvidenceIncluded: row.draft_visual_evidence_included === 1,
+};
+
+const toWorkItemRecord = (row: WorkItemRow, attachments: WorkItemAttachmentMeta[]): WorkItemMetadataRecord => ({
   connectionId: row.connection_id,
   workItemKey: row.work_item_key,
   userId: row.user_id,
@@ -87,8 +92,8 @@ const toWorkItemRecord = (row: WorkItemRow): WorkItemMetadataRecord => ({
   title: row.title,
   createdByDeviceId: row.created_by_device_id,
   createdByDeviceName: row.created_by_device_name,
-  draftMeta: row.draft_meta_json === null ? null : (JSON.parse(row.draft_meta_json) as WorkItemDraftMeta),
-  attachments: JSON.parse(row.attachments_json) as WorkItemAttachmentMeta[],
+  draftMeta: toDraftMeta(row),
+  attachments,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
   remoteBlobSha: row.remote_blob_sha,
@@ -115,17 +120,17 @@ const toOutboxItem = (row: OutboxRow): MetadataOutboxItem => ({
   updatedAt: row.updated_at,
 });
 
-/** Creates the SQLite persistence store owning `work_item_metadata`, `synced_artifact_blobs`, and `artifact_metadata_outbox`. */
+/** Creates the SQLite persistence store owning `work_item_metadata`, `work_item_attachments`, `synced_artifact_blobs`, and `artifact_metadata_outbox`. */
 export function createMetadataStore(db: SQLite.Database, now: () => number = Date.now): MetadataStore {
   const upsertWorkItemStmt = db.prepare<[
     string, string, string, string, number, WorkItemMetadataOrigin, string, string,
-    string | null, string | null, string | null, string, number, number, string | null,
+    string | null, string | null, number, number, string | null, number | null, number | null,
     number, number, number, number, number,
   ], WorkItemRow>(
     `INSERT INTO work_item_metadata (
       connection_id, work_item_key, user_id, repo_id, created_in_factory, origin, issue_url, title,
-      created_by_device_id, created_by_device_name, draft_meta_json, attachments_json,
-      created_at, updated_at, remote_blob_sha
+      created_by_device_id, created_by_device_name,
+      created_at, updated_at, remote_blob_sha, draft_enhanced_with_copilot, draft_visual_evidence_included
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(connection_id, work_item_key) DO UPDATE SET
       user_id = excluded.user_id,
@@ -136,13 +141,29 @@ export function createMetadataStore(db: SQLite.Database, now: () => number = Dat
       title = excluded.title,
       created_by_device_id = CASE WHEN ? = 1 THEN excluded.created_by_device_id ELSE work_item_metadata.created_by_device_id END,
       created_by_device_name = CASE WHEN ? = 1 THEN excluded.created_by_device_name ELSE work_item_metadata.created_by_device_name END,
-      draft_meta_json = CASE WHEN ? = 1 THEN excluded.draft_meta_json ELSE work_item_metadata.draft_meta_json END,
-      attachments_json = CASE WHEN ? = 1 THEN excluded.attachments_json ELSE work_item_metadata.attachments_json END,
+      draft_enhanced_with_copilot = CASE WHEN ? = 1
+        THEN excluded.draft_enhanced_with_copilot ELSE work_item_metadata.draft_enhanced_with_copilot END,
+      draft_visual_evidence_included = CASE WHEN ? = 1
+        THEN excluded.draft_visual_evidence_included ELSE work_item_metadata.draft_visual_evidence_included END,
       created_at = MIN(work_item_metadata.created_at, excluded.created_at),
       updated_at = MAX(work_item_metadata.updated_at, excluded.updated_at),
       remote_blob_sha = CASE WHEN ? = 1 THEN excluded.remote_blob_sha ELSE work_item_metadata.remote_blob_sha END
     RETURNING *`,
   );
+
+  const attachmentsOfStmt = db.prepare<[string, string], WorkItemAttachmentMeta>(
+    `SELECT repository_path AS repositoryPath, commit_sha AS commitSha, mime_type AS mimeType, display_name AS displayName
+    FROM work_item_attachments WHERE connection_id = ? AND work_item_key = ? ORDER BY ordinal`,
+  );
+  const deleteAttachmentsStmt = db.prepare<[string, string]>(
+    'DELETE FROM work_item_attachments WHERE connection_id = ? AND work_item_key = ?',
+  );
+  const insertAttachmentStmt = db.prepare<[string, string, number, string, string, string, string]>(
+    `INSERT INTO work_item_attachments (
+      connection_id, work_item_key, ordinal, repository_path, commit_sha, mime_type, display_name
+    ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+  );
+  const withAttachments = (row: WorkItemRow) => toWorkItemRecord(row, attachmentsOfStmt.all(row.connection_id, row.work_item_key));
 
   const getWorkItemStmt = db.prepare<[string, string], WorkItemRow>(
     'SELECT * FROM work_item_metadata WHERE connection_id = ? AND work_item_key = ?',
@@ -234,6 +255,44 @@ export function createMetadataStore(db: SQLite.Database, now: () => number = Dat
     'SELECT COUNT(*) AS count FROM artifact_metadata_outbox WHERE connection_id = ?',
   );
 
+  const upsertWorkItemTx = db.transaction((
+    input: Parameters<MetadataStore['upsertWorkItem']>[0],
+    createdAt: number,
+    updatedAt: number,
+  ) => {
+    const { connectionId, workItemKey, draftMeta, attachments } = input;
+    const row = upsertWorkItemStmt.get(
+      connectionId,
+      workItemKey,
+      input.userId,
+      input.repoId,
+      input.createdInFactory ? 1 : 0,
+      input.origin,
+      input.issueUrl,
+      input.title,
+      input.createdByDeviceId ?? null,
+      input.createdByDeviceName ?? null,
+      createdAt,
+      updatedAt,
+      input.remoteBlobSha ?? null,
+      draftMeta ? Number(draftMeta.enhancedWithCopilot) : null,
+      draftMeta ? Number(draftMeta.visualEvidenceIncluded) : null,
+      input.createdByDeviceId !== undefined ? 1 : 0,
+      input.createdByDeviceName !== undefined ? 1 : 0,
+      draftMeta !== undefined ? 1 : 0,
+      draftMeta !== undefined ? 1 : 0,
+      input.remoteBlobSha !== undefined ? 1 : 0,
+    )!;
+    if (attachments !== undefined) {
+      deleteAttachmentsStmt.run(connectionId, workItemKey);
+      attachments.forEach((attachment, index) => insertAttachmentStmt.run(
+        connectionId, workItemKey, index + 1,
+        attachment.repositoryPath, attachment.commitSha, attachment.mimeType, attachment.displayName,
+      ));
+    }
+    return withAttachments(row);
+  }).immediate;
+
   const recordSyncedBlobsTx = db.transaction((
     connectionId: string,
     commitSha: string,
@@ -279,31 +338,7 @@ export function createMetadataStore(db: SQLite.Database, now: () => number = Dat
         }
       }
       const at = now();
-      const createdAt = input.createdAt ?? at;
-      const updatedAt = input.updatedAt ?? at;
-      const row = upsertWorkItemStmt.get(
-        input.connectionId,
-        input.workItemKey,
-        input.userId,
-        input.repoId,
-        input.createdInFactory ? 1 : 0,
-        input.origin,
-        input.issueUrl,
-        input.title,
-        input.createdByDeviceId ?? null,
-        input.createdByDeviceName ?? null,
-        input.draftMeta === undefined || input.draftMeta === null ? null : JSON.stringify(input.draftMeta),
-        input.attachments === undefined ? '[]' : JSON.stringify(input.attachments),
-        createdAt,
-        updatedAt,
-        input.remoteBlobSha ?? null,
-        input.createdByDeviceId !== undefined ? 1 : 0,
-        input.createdByDeviceName !== undefined ? 1 : 0,
-        input.draftMeta !== undefined ? 1 : 0,
-        input.attachments !== undefined ? 1 : 0,
-        input.remoteBlobSha !== undefined ? 1 : 0,
-      )!;
-      return toWorkItemRecord(row);
+      return upsertWorkItemTx(input, input.createdAt ?? at, input.updatedAt ?? at);
     },
 
     updateWorkItemRemoteBlobSha(connectionId, workItemKey, remoteBlobSha, maxUpdatedAt) {
@@ -314,12 +349,12 @@ export function createMetadataStore(db: SQLite.Database, now: () => number = Dat
 
     getWorkItem(connectionId, workItemKey) {
       const row = getWorkItemStmt.get(connectionId, workItemKey);
-      return row && toWorkItemRecord(row);
+      return row && withAttachments(row);
     },
 
     newestWorkItem(connectionId) {
       const row = newestWorkItemStmt.get(connectionId);
-      return row && toWorkItemRecord(row);
+      return row && withAttachments(row);
     },
 
     listWorkItemKeysCreatedInFactory(connectionId) {

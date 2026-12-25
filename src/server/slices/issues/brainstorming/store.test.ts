@@ -21,7 +21,7 @@ function setup() {
   const store = createBrainstormStore(db);
   const { id } = store.start(binding, input);
   const propose = (key: RoundKey) => { for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'All pages.' }); };
-  return { store, id, propose, read: () => store.read(binding, id) };
+  return { db, store, id, propose, read: () => store.read(binding, id) };
 }
 
 it('preserves formatted JSON in the seed and guidance but rejects nested credentials', () => {
@@ -274,6 +274,79 @@ it('requires all peers to agree, including after a refinement', () => {
   expect(read()).toMatchObject({ state: 'paused', previous: { version: 1 }, current: { version: 2 } });
 });
 
+type Board = ReturnType<typeof setup>;
+function finishRound({ store, id, propose, read }: Board, verdict: 'agree' | 'object') {
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
+  for (const peer of [1, 2]) store.record(key, { ...vote, peer, verdict });
+  store.record(key, { kind: 'candidate', peer: read().progress!.writer, draft, summary: 'Draft' });
+}
+function disagree(board: Board) {
+  for (let round = 1; round <= 3; round++) finishRound(board, 'object');
+}
+type OwnerCommand = { action: 'pause' | 'archive' | 'resume' } | { action: 'post'; text: string } | { action: 'rename'; name: string }
+  | { action: 'approve'; version: number };
+const act = ({ store, id, read }: Board, command: OwnerCommand) =>
+  store.command(binding, id, { ...command, requestId: command.action, expectedSequence: read().sequence });
+
+it.each<[string, (board: Board) => void, string | null]>([
+  ['is ready', board => finishRound(board, 'agree'), 'ready'],
+  ['has an unconfirmed publication', board => {
+    finishRound(board, 'agree');
+    act(board, { action: 'approve', version: 1 });
+    board.store.publication.uncertain(board.store.publication.begin(board.id));
+  }, 'uncertain'],
+  ['hit a problem', ({ store, id }) => {
+    store.record(store.beginRound(binding, id, 'context')!, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  }, 'paused'],
+  ['ended without agreement', disagree, 'paused'],
+  ['ended without agreement, then got guidance', board => {
+    disagree(board);
+    act(board, { action: 'post', text: 'All pages' });
+  }, null],
+  ['had no round left for guidance that came during the last one', board => {
+    for (let round = 1; round <= 2; round++) finishRound(board, 'object');
+    board.store.beginRound(binding, board.id, 'context');
+    act(board, { action: 'post', text: 'All pages' });
+    expect(board.store.beginRound(binding, board.id, 'context')).toBeNull();
+    act(board, { action: 'rename', name: 'Orders' });
+  }, 'paused'],
+  ['the owner paused in its last round, and then gave guidance and a name', board => {
+    for (let round = 1; round <= 2; round++) finishRound(board, 'object');
+    board.store.beginRound(binding, board.id, 'context');
+    act(board, { action: 'pause' });
+    act(board, { action: 'post', text: 'All pages' });
+    act(board, { action: 'rename', name: 'Orders' });
+  }, null],
+  ['the owner paused in its second round', board => {
+    finishRound(board, 'object');
+    board.store.beginRound(binding, board.id, 'context');
+    act(board, { action: 'pause' });
+  }, null],
+  ['the owner archived', board => { finishRound(board, 'agree'); act(board, { action: 'archive' }); }, null],
+  ['agreed, and the owner took back out of the archive', board => {
+    finishRound(board, 'agree');
+    act(board, { action: 'archive' });
+    act(board, { action: 'resume' });
+  }, null],
+  ['is still going', board => finishRound(board, 'object'), null],
+])('tells whether a discussion that %s waits for the owner', (_name, prepare, state) => {
+  const board = setup();
+  prepare(board);
+  expect(board.store.waiting('owner').map(waiting => waiting.state)).toEqual(state ? [state] : []);
+});
+
+it('names a waiting discussion as the library does, and only to its owner', () => {
+  const board = setup();
+  const { store, id, read } = board;
+  finishRound(board, 'agree');
+  const waiting = { id, connectionId: 'repo', generation: 1, title: 'Export orders', state: 'ready', since: read().updatedAt };
+  expect(store.waiting('owner')).toEqual([waiting]);
+  expect(store.waiting('someone')).toEqual([]);
+  store.command(binding, id, { action: 'rename', name: 'Orders', requestId: 'name', expectedSequence: read().sequence });
+  expect(store.waiting('owner')).toEqual([{ ...waiting, title: 'Orders', since: read().updatedAt }]);
+});
+
 it('keeps guidance submitted while drafting if the draft commits first, without replaying a round', () => {
   const { store, id, propose, read } = setup();
   const key = store.beginRound(binding, id, 'context')!;
@@ -312,6 +385,66 @@ it('recovers an interrupted discussion, leaves archives private and resumes only
   expect(recovered.read(binding, archived.id).state).toBe('archived');
   recovered.command(binding, archived.id, { action: 'resume', requestId: 'open', expectedSequence: 2 });
   expect(recovered.read(binding, archived.id)).toMatchObject({ state: 'paused', posts: [{ kind: 'idea' }] });
+});
+
+it('raises the sequence only when the missing context changes', () => {
+  const { store, id, read } = setup();
+  const notices: number[] = [];
+  store.subscribe(id, ({ sequence }) => notices.push(sequence));
+  store.setMissingContext(id);
+  expect(read().missingContext).toBeUndefined();
+  store.setMissingContext(id, ['recent_issues', 'documentation']);
+  store.setMissingContext(id, ['recent_issues', 'documentation']);
+  expect(read()).toMatchObject({ sequence: 2, missingContext: ['recent_issues', 'documentation'] });
+  store.setMissingContext(id, ['labels']);
+  expect(read()).toMatchObject({ sequence: 3, missingContext: ['labels'] });
+  store.setMissingContext(id, []);
+  expect(read().missingContext).toBeUndefined();
+  expect(notices).toEqual([2, 3, 4]);
+  store.pauseIfDiscussing(id, 'DRAFT_CANCELLED');
+  store.setMissingContext(id, ['labels']);
+  expect(read()).toMatchObject({ state: 'paused', sequence: 5 });
+  expect(read().missingContext).toBeUndefined();
+});
+
+it('counts credits for one peer, and marks usage that nobody measured', () => {
+  const { store, id, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  const other = read().roster[0];
+  for (const credits of [0.5, 0.25]) expect(store.record(key, { kind: 'usage', peer: 2, credits })).toBe(true);
+  expect(read().roster).toEqual([other, { peer: 2, model: 'claude', reasoningEffort: null, credits: 0.75, usageIncomplete: false }]);
+  expect(store.record(key, { kind: 'usage', peer: 2, credits: null })).toBe(true);
+  expect(store.record(key, { kind: 'usage', peer: 2, credits: null })).toBe(false);
+  store.record(key, { kind: 'usage', peer: 2, credits: 1 });
+  expect(read().roster[1]).toMatchObject({ credits: 1.75, usageIncomplete: true });
+  for (const peer of [0, 3]) expect(store.record(key, { kind: 'usage', peer, credits: 1 })).toBe(false);
+});
+
+it('marks only the peers that were answering when the server stopped', () => {
+  const { store, id, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  store.record(key, { kind: 'proposal', peer: 1, text: 'All pages.', credits: 1 });
+  store.record(key, { kind: 'progress', stage: 'propose', peer: 2, status: 'working' });
+  store.recoverInterrupted();
+  expect(read()).toMatchObject({ state: 'paused', roster: [{ usageIncomplete: false }, { usageIncomplete: true }],
+    progress: { steps: [{ status: 'submitted' }, { status: 'failed', problem: 'DRAFT_CANCELLED' }] } });
+});
+
+it('erases missing context with the private idea', () => {
+  const { db, store, id, propose, read } = setup();
+  store.setMissingContext(id, ['labels']);
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
+  for (const peer of [1, 2]) store.record(key, { ...vote, peer });
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
+  store.command(binding, id, { action: 'approve', requestId: 'publish', version: 1, expectedSequence: read().sequence });
+  store.publication.confirm(store.publication.begin(id), { key: '5', url: 'https://github.com/org/app/issues/5', missingLabels: [], unverified: [] });
+  expect(read()).toMatchObject({ state: 'published', missingContext: ['labels'] });
+  const { roster } = read();
+  expect(store.prunePublished(Date.now() + 1)).toBe(1);
+  expect(read().missingContext).toBeUndefined();
+  expect(db.prepare('SELECT count(*) FROM issue_brainstorm_missing_context').pluck().get()).toBe(0);
+  expect(read().roster).toEqual(roster);
 });
 
 it('rejects stale guidance, non-members and invalid commands without consuming the last round or its receipt', () => {

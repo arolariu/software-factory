@@ -26,14 +26,26 @@ export function isPreviewImage(url: string) {
     && new URL(url, location.origin).pathname === url;
 }
 
+/** What to show for an image that the page may not load: a link to it, or its description if it can't be linked or already is. */
+function insteadOfImage(image: Element): (Node | string)[] {
+  const description = image.getAttribute('alt')?.trim();
+  if (image.closest('a[href]')) return [description || 'Image'];
+  const src = image.getAttribute('src') ?? '';
+  if (!/^https?:\/\//i.test(src)) return description ? [description] : [];
+  const link = image.ownerDocument.createElement('a');
+  link.href = src;
+  link.textContent = description || 'Image';
+  return [link];
+}
+
 /** Sanitize provider content, permitting only explicitly mapped same-origin preview images. */
 export function sanitizeHtml(html: string, images?: ReadonlyMap<string, string>): string {
   const allowed = new Map([...images ?? []].filter(([, url]) => isPreviewImage(url) || localImagePattern.test(url)));
-  if (allowed.size) DOMPurify.addHook('uponSanitizeElement', (node, data) => {
+  DOMPurify.addHook('uponSanitizeElement', (node, data) => {
     if (data.tagName !== 'img' || !(node instanceof Element)) return;
     const url = allowed.get(node.getAttribute('src') ?? '');
-    if (!url) node.parentNode?.removeChild(node);
-    else node.setAttribute('src', url);
+    if (url) node.setAttribute('src', url);
+    else node.replaceWith(...insteadOfImage(node));
   });
   if (allowed.size) DOMPurify.addHook('uponSanitizeAttribute', (_node, data) => {
     if (data.attrName === 'href' && !/^https?:\/\//i.test(data.attrValue)) data.keepAttr = false;
@@ -61,7 +73,7 @@ export function sanitizeHtml(html: string, images?: ReadonlyMap<string, string>)
     }
     return container.innerHTML;
   } finally {
-    if (allowed.size) DOMPurify.removeHook('uponSanitizeElement');
+    DOMPurify.removeHook('uponSanitizeElement');
     if (allowed.size) DOMPurify.removeHook('uponSanitizeAttribute');
   }
 }
@@ -135,11 +147,20 @@ function decorate(html: string) {
 
 /** Sanitizes rendered SVG markup, stripping scripts, embedded objects, `foreignObject`, and inline event handlers. */
 export function sanitizeSvg(svg: string): string {
-  return DOMPurify.sanitize(svg, {
+  const clean = DOMPurify.sanitize(svg, {
+    RETURN_DOM_FRAGMENT: true,
     USE_PROFILES: { svg: true, svgFilters: true },
     FORBID_TAGS: ['script', 'iframe', 'object', 'embed', 'foreignObject'],
     FORBID_ATTR: ['onload', 'onerror', 'onclick', 'onmouseover', 'onfocus'],
   });
+  const container = document.createElement('div');
+  if (clean) container.append(clean);
+  // Strangers draw diagrams too. Without a target, their link would open in place of the portal.
+  for (const link of container.querySelectorAll('a')) {
+    link.setAttribute('target', '_blank');
+    link.setAttribute('rel', 'noopener noreferrer');
+  }
+  return container.innerHTML;
 }
 
 /** Parses untrusted Markdown into sanitized HTML via {@link sanitizeHtml}. */

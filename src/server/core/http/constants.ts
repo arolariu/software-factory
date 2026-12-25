@@ -3,6 +3,9 @@ import { OPAQUE_ID_SEGMENT } from '../../../shared/core/constants.js';
 /** Name of the `HttpOnly` cookie carrying the opaque portal session identifier. */
 export const SESSION_COOKIE_NAME = 'factory_session';
 
+/** Seconds (`400 days`) the desktop app's window keeps {@link SESSION_COOKIE_NAME}. No browser keeps a cookie longer. */
+export const DESKTOP_SESSION_COOKIE_MAX_AGE = 34_560_000;
+
 /** Lowercase HTTP request header name carrying the anti-CSRF token for state-changing requests. */
 export const CSRF_HEADER_NAME = 'x-csrf-token';
 
@@ -11,6 +14,15 @@ export const SESSION_ID_PATTERN = /^[A-Za-z0-9_-]{1,256}$/;
 
 /** Regex extracting {@link SESSION_COOKIE_NAME} from a raw `Cookie` header when `@fastify/cookie` has not parsed `req.cookies`. */
 export const RAW_SESSION_COOKIE_PATTERN = new RegExp(`(?:^|;\\s*)${SESSION_COOKIE_NAME}=([^;]*)`);
+
+/** The largest body that someone who hasn't signed in may send, unless a route allows more. */
+export const STRANGER_BODY_LIMIT = 16 * 1024;
+
+/** The largest body that the owner may send, unless a route sets its own limit. */
+export const OWNER_BODY_LIMIT = 1024 * 1024;
+
+/** How long a request may take to arrive. The largest upload, a plugin of 36 MiB, then needs a line with 0.4 Mbit/s. */
+export const REQUEST_ARRIVAL_LIMIT_MS = 900_000;
 
 /** Standard `256 KiB` Fastify body limit for compact JSON mutation payloads. */
 export const SMALL_JSON_BODY_LIMIT = 256 * 1024;
@@ -48,6 +60,7 @@ export const API_PROBLEMS = {
   ACCESS_DENIED: [403, 'Access denied'],
   CSRF_INVALID: [403, 'Request verification failed'],
   NOT_FOUND: [404, 'Not found'],
+  HOST_NOT_ALLOWED: [421, 'Open the factory at its public address, or set the proxy to keep the host name'],
   CAPABILITY_UNAVAILABLE: [409, 'Capability unavailable'],
   CONNECTION_ACCOUNT_CONFLICT: [409, 'Connection account conflict'],
   LOCAL_GIT_NOT_ROOT: [422, 'Choose the root folder of a Git repository'],
@@ -83,6 +96,9 @@ export const API_PROBLEMS = {
   JOB_INVALID_YAML: [422, 'Job YAML is invalid'],
   JOB_DRAFT_ALREADY_RESOLVED: [409, 'Job draft is already resolved'],
   SNAPSHOT_CHANGED: [409, 'Snapshot has changed'],
+  WORKSPACE_GONE: [409, 'The workspace is gone'],
+  WORKSPACE_ELSEWHERE: [409, 'The workspace is on another computer'],
+  WORKSPACE_NOT_READY: [409, 'The workspace is not ready yet'],
   TASK_OPERATION_PENDING: [409, 'A task operation is still pending'],
   RUN_ALREADY_ACTIVE: [409, 'A run is already active for this issue'],
   RUN_MIRRORED: [409, 'Run is active on another device'],

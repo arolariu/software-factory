@@ -1,6 +1,6 @@
 use std::{
     env, fs,
-    io::{self, BufRead, BufReader, Cursor, Write},
+    io::{self, BufRead, BufReader, Write},
     net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -9,11 +9,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+use factory_desktop_protocol::PipeMessage;
+use factory_desktop_vault_key::VaultKey;
+
 use super::{
-    Sidecar, environment_is_allowed,
+    EndedBeforeReady, Patience, Ready, START_TIMEOUT, Sidecar, describe, environment_is_allowed,
+    output::tests::{ENDED, STATUS, messages_in, status_with},
     platform::{InstanceLock, OwnedChild, RuntimePaths},
-    readiness::{read_key_request, read_ready},
-    watch_sidecar_output,
+    readiness::{StartupLine, read_startup_line},
+    sidecar_command, start_process, watch_sidecar_output,
 };
 
 #[cfg(any(unix, windows))]
@@ -42,50 +46,53 @@ fn reads_only_exact_allowlisted_readiness() {
             "Packaged portal files are missing",
         ),
         (b"error locked\n".as_slice(), "Another Factory process owns"),
+        (
+            b"error too-new\n".as_slice(),
+            "Database from a newer version",
+        ),
         (b"error too-old\n".as_slice(), "Database too old to upgrade"),
         (b"error upgrade\n".as_slice(), "Database upgrade blocked"),
         (b"error cleanup\n".as_slice(), "Credential cleanup failed"),
+        (b"error git\n".as_slice(), "Git is not available"),
         (
             b"error startup\n".as_slice(),
             "Factory sidecar could not start",
         ),
     ];
     for (frame, expected) in errors {
-        let error = read_ready(frame).unwrap_err();
+        let error = read_startup_line(frame).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Other);
         assert!(error.to_string().contains(expected));
     }
 
-    assert_eq!(read_ready(&b"ready 1\n"[..]).unwrap(), 1);
-    assert_eq!(read_ready(&b"ready 65535\n"[..]).unwrap(), 65_535);
-    for invalid in [
-        b"ready 0\n".as_slice(),
-        b"ready 01\n".as_slice(),
-        b"ready 65536\n".as_slice(),
-        b"ready 1 \n".as_slice(),
-        b"error unexpected provider text\n".as_slice(),
+    for (line, expected) in [
+        ("upgrading\n", StartupLine::Upgrading),
+        ("key\n", StartupLine::Key),
+        ("ready 1\n", StartupLine::Ready(1)),
+        ("ready 65535\n", StartupLine::Ready(65_535)),
     ] {
-        let error = read_ready(invalid).unwrap_err();
+        assert_eq!(read_startup_line(line.as_bytes()).unwrap(), expected);
+    }
+    for invalid in [
+        "upgrading 1\n",
+        "key other\n",
+        "ready 0\n",
+        "ready 01\n",
+        "ready 65536\n",
+        "ready 1 \n",
+        "error unexpected provider text\n",
+    ] {
+        let error = read_startup_line(invalid.as_bytes()).unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!error.to_string().contains("provider text"));
     }
 }
 
 #[test]
-fn only_an_explicit_preflight_can_request_a_new_key() {
-    read_key_request(b"key\n".as_slice()).unwrap();
-    assert!(read_ready(b"key\n".as_slice()).is_err());
-    assert!(read_key_request(b"ready 1234\n".as_slice()).is_err());
-    assert!(read_key_request(b"key other\n".as_slice()).is_err());
-    let error = read_key_request(b"error cleanup\n".as_slice()).unwrap_err();
-    assert!(error.to_string().contains("Credential cleanup failed"));
-}
-
-#[test]
 fn rejects_oversized_readiness() {
     let mut frame = vec![b'x'; 33];
     frame.push(b'\n');
-    let error = read_ready(frame.as_slice()).unwrap_err();
+    let error = read_startup_line(frame.as_slice()).unwrap_err();
 
     assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     assert_eq!(error.to_string(), "Invalid desktop readiness frame.");
@@ -99,6 +106,10 @@ fn node_environment_does_not_inherit_unrelated_credentials() {
         "APPDATA",
         "DBUS_SESSION_BUS_ADDRESS",
         "FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS",
+        "HTTPS_PROXY",
+        // Node uses the proxy only if this says so.
+        "NODE_USE_ENV_PROXY",
+        "NODE_USE_SYSTEM_CA",
         "NODE_ENV",
         "OTEL_SDK_DISABLED",
         "OTEL_SERVICE_NAME",
@@ -166,33 +177,49 @@ fn node_environment_does_not_inherit_unrelated_credentials() {
     }
 }
 
+/// The server passes these on to the runs on this computer, so it has to have them itself.
 #[test]
-fn notifies_on_unexpected_sidecar_exit_and_suppresses_when_stopping() {
-    let stopping = Arc::new(AtomicBool::new(false));
-    let (tx, rx) = mpsc::sync_channel(1);
-    watch_sidecar_output(
-        Cursor::new(Vec::<u8>::new()),
-        Arc::clone(&stopping),
-        Some(Box::new(move || {
-            let _ = tx.send(());
-        })),
+fn the_server_gets_every_variable_that_its_runs_need() {
+    let constants = include_str!(
+        "../../../src/server/slices/runs/runtimes/factory-managed/sessions/constants.ts"
     );
-    rx.recv_timeout(Duration::from_secs(2))
-        .expect("unexpected exit callback was not invoked");
+    let (_, list) = constants
+        .split_once("export const ALLOWED_CHILD_ENV_KEYS = [")
+        .unwrap();
+    let (list, _) = list.split_once(']').unwrap();
+    let names: Vec<_> = list
+        .split(',')
+        .map(|name| name.trim().trim_matches('\''))
+        .filter(|name| !name.is_empty())
+        .collect();
+    assert!(names.contains(&"SystemDrive"), "{names:?}");
+    for name in names {
+        assert!(environment_is_allowed(std::ffi::OsStr::new(name)), "{name}");
+    }
+}
 
-    let stopping = Arc::new(AtomicBool::new(true));
-    let (tx, rx) = mpsc::sync_channel(1);
-    watch_sidecar_output(
-        Cursor::new(Vec::<u8>::new()),
-        Arc::clone(&stopping),
-        Some(Box::new(move || {
-            let _ = tx.send(());
-        })),
-    );
-    assert_eq!(
-        rx.recv_timeout(Duration::from_millis(100)),
-        Err(mpsc::RecvTimeoutError::Disconnected)
-    );
+#[test]
+fn hands_on_every_message_and_then_reports_an_exit_that_nobody_asked_for() {
+    let everything = [
+        "status: 3 waiting, 1 in progress, 0 local sessions",
+        "ended: run failed",
+        "status: 0 waiting, 0 in progress, 0 local sessions",
+        "exit",
+    ];
+    for (stopping, expected) in [(false, &everything[..]), (true, &everything[..3])] {
+        let (report, reported) = mpsc::channel();
+        let report_exit = report.clone();
+        watch_sidecar_output(
+            io::Cursor::new(format!("{ENDED}\n{STATUS}\n")),
+            status_with("Secret title", 3),
+            Arc::new(AtomicBool::new(stopping)),
+            move |message| report.send(describe(&message)).unwrap(),
+            move || report_exit.send("exit".into()).unwrap(),
+        )
+        .unwrap();
+        // It's over once the thread has dropped both callbacks.
+        assert_eq!(reported.iter().collect::<Vec<_>>(), expected);
+    }
 }
 
 #[test]
@@ -265,10 +292,322 @@ fn rejects_linked_runtime_file() {
     assert_eq!(fs::read(outside_node).unwrap(), b"outside");
 }
 
+const SCRIPT: &str = "dist/server/core/composition/desktop-sidecar.js";
+
+/// A runtime whose files are all there, and empty.
+fn empty_runtime(stage: &Path) -> RuntimePaths {
+    let node = if cfg!(windows) {
+        "node.exe"
+    } else {
+        "bin/node"
+    };
+    for file in [node, SCRIPT].map(|file| stage.join(file)) {
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, b"").unwrap();
+    }
+    RuntimePaths::resolve(stage).unwrap()
+}
+
+#[test]
+fn each_start_gets_exactly_its_own_arguments() {
+    let stage = tempfile::tempdir().unwrap();
+    let runtime = empty_runtime(stage.path());
+    let script = dunce::canonicalize(stage.path().join(SCRIPT)).unwrap();
+    let script = script.to_str().unwrap();
+    let arguments = |client_id, preflight| -> Vec<String> {
+        sidecar_command(&runtime, Path::new("data"), client_id, preflight)
+            .get_args()
+            .map(|argument| argument.to_str().unwrap().to_owned())
+            .collect()
+    };
+
+    assert_eq!(arguments(None, false), [script, "data"]);
+    assert_eq!(arguments(Some("client"), false), [script, "data", "client"]);
+    assert_eq!(
+        arguments(None, true),
+        [script, "--vault-key-preflight", "data"]
+    );
+    assert_eq!(
+        arguments(Some("client"), true),
+        [script, "--vault-key-preflight", "data", "client"]
+    );
+}
+
+/// Git makes no clone in a folder that's named with `\\?\`, and `cmd` goes to `C:\Windows` instead.
+#[test]
+fn programs_can_work_in_the_folders_that_the_server_gets() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = empty_runtime(&root.path().join("stage"));
+    fs::create_dir(root.path().join("data")).unwrap();
+    let data = fs::canonicalize(root.path().join("data")).unwrap();
+    let server = sidecar_command(&runtime, &data, None, false);
+    let paths = [
+        server.get_program(),
+        server.get_current_dir().unwrap().as_os_str(),
+    ];
+    for path in server.get_args().chain(paths) {
+        assert!(!path.to_str().unwrap().starts_with(r"\\?\"), "{path:?}");
+    }
+    let folder = PathBuf::from(server.get_args().last().unwrap());
+    assert_eq!(fs::canonicalize(&folder).unwrap(), data);
+    let made = |program: &str, arguments: &[&str]| {
+        let mut command = Command::new(program);
+        let status = command.args(arguments).current_dir(&folder).status();
+        assert!(status.unwrap().success());
+    };
+    let clone = folder.join("clone");
+    made("git", &["init", "--quiet", "--bare", "origin"]);
+    made(
+        "git",
+        &["clone", "--quiet", "origin", clone.to_str().unwrap()],
+    );
+    assert!(clone.join(".git").is_dir());
+    if cfg!(windows) {
+        made("cmd", &["/c", "mkdir", "by-cmd"]);
+        assert!(folder.join("by-cmd").is_dir());
+    }
+}
+
+/// A channel token that is one line, so that a shell can read it.
+const TOKEN: &[u8; 32] = b"0123456789012345678901234567890\n";
+
+/// What the stand-in for the server does once it has said everything.
+#[derive(Clone, Copy, PartialEq)]
+enum Then {
+    /// After an error it takes a moment, like the real one, which still has its own record to write.
+    Ends,
+    /// It waits for its input to close. Then it leaves a file and ends.
+    Stays,
+}
+
+/// What the stand-in leaves if it could finish its work.
+const FINISHED: &str = "finished";
+
+/// Stands in for the server. It reads its token and says this. An upgrade takes it five seconds. It ends
+/// with exit code 3.
+fn fake_server(root: &Path, says: &str, then: Then) -> Command {
+    const UPGRADING: &str = "upgrading\n";
+    let (at_once, later) = match says.split_once(UPGRADING) {
+        Some((_, later)) => (UPGRADING, later),
+        None => (says, ""),
+    };
+    let (lines, last_lines) = (root.join("lines"), root.join("last-lines"));
+    fs::write(&lines, at_once).unwrap();
+    fs::write(&last_lines, later).unwrap();
+    let finished = root.join(FINISHED);
+    let is_error = says.starts_with("error");
+    let mut command;
+    if cfg!(windows) {
+        command = Command::new("cmd");
+        // A space before the first `&` would be a prompt, and end up in the output.
+        command.args(["/c", "set", "/p", "token=&type"]).arg(lines);
+        if !later.is_empty() {
+            command.args(["&ping", "-n", "6", "127.0.0.1", ">nul", "&type"]);
+            command.arg(last_lines);
+        }
+        if then == Then::Stays {
+            command.args(["&findstr", "x", ">nul", "&type", "nul", ">"]);
+            command.arg(finished);
+        } else if is_error {
+            command.args(["&ping", "-n", "2", "127.0.0.1", ">nul"]);
+        }
+        command.args(["&exit", "3"]);
+    } else {
+        let wait = match then {
+            Then::Stays => r#"cat >/dev/null; : >"$2""#,
+            Then::Ends if is_error => "sleep 1",
+            Then::Ends => ":",
+        };
+        let upgrade = r#"if [ -s "$1" ]; then sleep 5; cat "$1"; fi"#;
+        let script = format!(r#"read -r token; cat "$0"; {upgrade}; {wait}; exit 3"#);
+        command = Command::new("sh");
+        command.arg("-c").arg(script);
+        command.args([lines, last_lines, finished]);
+    }
+    command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    command
+}
+
+/// Starts it, with the vault-key check or without.
+fn start(root: &Path, says: &str, then: Then, checks_key: bool, token: &[u8]) -> io::Result<Ready> {
+    let no_upgrade = || panic!("there's nothing to upgrade");
+    let patience = Patience {
+        limit: START_TIMEOUT,
+        is_cancelled: &|| false,
+    };
+    start_within(patience, root, says, then, checks_key, token, no_upgrade)
+}
+
+fn start_within(
+    patience: Patience<'_>,
+    root: &Path,
+    says: &str,
+    then: Then,
+    checks_key: bool,
+    token: &[u8],
+    on_upgrade: impl FnMut(),
+) -> io::Result<Ready> {
+    let command = |preflight| {
+        assert_eq!(preflight, checks_key);
+        fake_server(root, says, then)
+    };
+    let load_key = |check: &mut dyn FnMut() -> io::Result<()>| {
+        if checks_key {
+            check()?;
+            // Time to end before it gets the key. If that's too short, the step after that notices.
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(VaultKey::new([2; 32]))
+    };
+    start_process(command, token, load_key, on_upgrade, patience)
+}
+
+/// What went wrong with a start.
+fn failed_start(says: &str, then: Then, checks_key: bool, token: &[u8]) -> io::Error {
+    let root = tempfile::tempdir().unwrap();
+    start(root.path(), says, then, checks_key, token)
+        .err()
+        .unwrap()
+}
+
+#[test]
+fn a_start_keeps_whatever_arrives_with_the_line_before() {
+    for (checks_key, key) in [(false, ""), (true, "key\n")] {
+        let root = tempfile::tempdir().unwrap();
+        // All of it is there when the first line is read.
+        let says = format!("{key}ready 4321\n{STATUS}\n{ENDED}\n");
+        let Ready {
+            mut child,
+            output,
+            port,
+            status,
+        } = start(root.path(), &says, Then::Stays, checks_key, TOKEN).unwrap();
+        assert_eq!(port, 4321);
+        assert!(matches!(status, PipeMessage::Status(_)));
+
+        let end = child.stop_tree(Duration::from_secs(5)).unwrap();
+        assert_eq!(end.code(), Some(3));
+        assert!(matches!(messages_in(output)[..], [PipeMessage::Ended(_)]));
+    }
+}
+
+/// The owner quits. A server that went on would keep the data folder locked, and an upgrade can take long.
+/// One that's killed at once could leave something half done.
+#[test]
+fn a_start_that_nobody_needs_any_more_ends_the_server() {
+    for says in ["", "upgrading\n"] {
+        let root = tempfile::tempdir().unwrap();
+        let began = Instant::now();
+        let patience = Patience {
+            limit: START_TIMEOUT,
+            is_cancelled: &|| began.elapsed() > Duration::from_secs(1),
+        };
+        let started = start_within(
+            patience,
+            root.path(),
+            says,
+            Then::Stays,
+            false,
+            TOKEN,
+            || {},
+        );
+        let error = started.err().unwrap();
+        assert!(error.to_string().contains("Nobody needs"), "{error}");
+        assert!(root.path().join(FINISHED).exists(), "{says:?}");
+        assert!(began.elapsed() < Duration::from_secs(20));
+    }
+}
+
+/// Cut off, an upgrade would begin again with each start, and never get to its end.
+#[test]
+fn an_upgrade_may_take_longer_than_a_start() {
+    let limit = Duration::from_secs(4);
+    let upgrades = [(false, "ready 4321"), (true, "key\nready 4321")].map(|(checks_key, says)| {
+        thread::spawn(move || {
+            let patience = Patience {
+                limit,
+                is_cancelled: &|| false,
+            };
+            let root = tempfile::tempdir().unwrap();
+            let says = format!("upgrading\n{says}\n{STATUS}\n");
+            let mut count = 0;
+            let on_upgrade = || count += 1;
+            let began = Instant::now();
+            let ready = start_within(
+                patience,
+                root.path(),
+                &says,
+                Then::Stays,
+                checks_key,
+                TOKEN,
+                on_upgrade,
+            );
+            assert_eq!(ready.unwrap().port, 4321);
+            assert!(began.elapsed() > limit);
+            assert_eq!(count, 1);
+        })
+    });
+    for upgrade in upgrades {
+        upgrade.join().unwrap();
+    }
+}
+
+#[test]
+fn a_server_that_ends_before_it_is_ready_leaves_its_exit_code() {
+    // A pipe can't hold this much, so the server ends while the app is still writing.
+    let endless = TOKEN.repeat(1 << 15);
+    let silent = "The desktop sidecar ended before it was ready";
+    let reason = "The Factory sidecar could not start";
+    for (says, checks_key, token, expected) in [
+        ("", false, TOKEN.as_slice(), silent),
+        ("", false, &endless, silent),
+        ("", true, TOKEN, silent),
+        ("key\n", true, TOKEN, silent),
+        ("ready 4321\n", false, TOKEN, silent),
+        // It ended in the middle of its first status.
+        ("ready 4321\n{\"v\":1,\"type\":\"sta", false, TOKEN, silent),
+        ("error startup\n", false, TOKEN, reason),
+        ("error startup\n", true, TOKEN, reason),
+    ] {
+        let error = failed_start(says, Then::Ends, checks_key, token);
+        let end = EndedBeforeReady::in_error(&error)
+            .unwrap_or_else(|| panic!("{says:?}, {checks_key}: {error}"));
+        assert_eq!(end.status.code(), Some(3), "{says:?}, {checks_key}");
+        // Nothing comes before it, so the vault key doesn't get the blame.
+        assert!(error.to_string().starts_with(expected), "{error}");
+    }
+}
+
+#[test]
+fn a_wrong_line_is_not_taken_for_an_end() {
+    let another_version = "ready 4321\n{\"v\":2,\"type\":\"status\",\"data\":{}}\n";
+    for (says, checks_key) in [
+        ("hello\n", false),
+        ("hello\n", true),
+        // Only a check of the vault key can ask for a new one, and it has to.
+        ("key\n", false),
+        ("ready 4321\n", true),
+        ("ready 4321\nhello\n", false),
+        (another_version, false),
+    ] {
+        // It's still there, so it can't be taken for one that ended while it got the key.
+        let error = failed_start(says, Then::Stays, checks_key, TOKEN);
+        let text = error.to_string();
+        assert!(
+            text.contains("Invalid desktop readiness"),
+            "{says:?}: {text}"
+        );
+        assert!(EndedBeforeReady::in_error(&error).is_none(), "{says:?}");
+    }
+}
+
 #[test]
 fn owned_child_terminates_descendants_on_force_stop() {
-    let mut command = test_fixture("tests::parent_with_descendant_fixture");
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut owned =
+        OwnedChild::spawn(test_fixture("tests::parent_with_descendant_fixture")).unwrap();
     let mut output = BufReader::new(owned.take_stdout().unwrap());
     let ports = read_line_marker(&mut output, "ready ");
     let mut ports = ports.split_whitespace();
@@ -282,6 +621,36 @@ fn owned_child_terminates_descendants_on_force_stop() {
     listener_closes(descendant_port);
 }
 
+#[test]
+fn child_outlives_the_thread_that_started_it() {
+    let mut child = thread::spawn(|| {
+        OwnedChild::spawn(test_fixture("tests::descendant_listener_fixture")).unwrap()
+    })
+    .join()
+    .unwrap();
+    let mut output = BufReader::new(child.take_stdout().unwrap());
+    let port = read_line_marker(&mut output, "listening ")
+        .parse::<u16>()
+        .unwrap();
+    thread::sleep(Duration::from_millis(300));
+
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+        .expect("the server ended with the thread that started it");
+    child.force_stop_tree().unwrap();
+    listener_closes(port);
+}
+
+#[test]
+fn child_that_cannot_start_reports_why() {
+    let root = tempfile::tempdir().unwrap();
+
+    let error = OwnedChild::spawn(Command::new(root.path().join("missing")))
+        .err()
+        .unwrap();
+
+    assert_eq!(error.kind(), io::ErrorKind::NotFound);
+}
+
 #[cfg(unix)]
 #[test]
 fn unix_child_restricts_file_mode_to_owner_only() {
@@ -290,7 +659,7 @@ fn unix_child_restricts_file_mode_to_owner_only() {
     let root = tempfile::tempdir().unwrap();
     let mut command = test_fixture("tests::umask_fixture");
     command.env("FACTORY_TEST_UMASK_ROOT", root.path());
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut owned = OwnedChild::spawn(command).unwrap();
     let mut output = BufReader::new(owned.take_stdout().unwrap());
     read_line_marker(&mut output, "written ");
     owned.stop_tree(Duration::from_secs(5)).unwrap();
@@ -308,13 +677,13 @@ fn stage() -> PathBuf {
         .into()
 }
 
-fn status(port: u16, native_token: Option<&str>) -> u16 {
+fn status(port: u16, path: &str, native_token: Option<&str>) -> u16 {
     let address = SocketAddrV4::new(Ipv4Addr::LOCALHOST, port);
     let mut pipe = TcpStream::connect_timeout(&address.into(), Duration::from_secs(2)).unwrap();
     pipe.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
     write!(
         pipe,
-        "GET /healthz HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n"
+        "GET {path} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\n"
     )
     .unwrap();
     if let Some(token) = native_token {
@@ -335,7 +704,9 @@ fn listener_closes(port: u16) {
     let deadline = Instant::now() + Duration::from_secs(5);
     while TcpStream::connect_timeout(&address.into(), Duration::from_millis(100)).is_ok() {
         assert!(Instant::now() < deadline, "owned process tree survived");
-        thread::sleep(Duration::from_millis(25));
+        // The fixtures never accept, and a full backlog of 128 connections looks like a closed
+        // listener. At this pace the deadline comes first.
+        thread::sleep(Duration::from_millis(100));
     }
 }
 
@@ -403,24 +774,74 @@ fn forced_supervisor_exit_kills_process_group_grandchild() {
     listener_closes(grandchild_port);
 }
 
+// The child never reads its input, so only the parent-death signal on Linux or the job object on
+// Windows can stop it. macOS has neither.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn forced_supervisor_exit_kills_a_child_that_ignores_its_input() {
+    let mut supervisor = test_fixture("tests::ended_startup_thread_fixture")
+        .spawn()
+        .expect("could not start forced-crash supervisor fixture");
+    let port = read_marker(&mut supervisor, "ready ")
+        .parse::<u16>()
+        .unwrap();
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+
+    supervisor.kill().unwrap();
+    supervisor.wait().unwrap();
+
+    listener_closes(port);
+}
+
 #[test]
 #[ignore = "requires a desktop staging directory with the packaged Node runtime"]
 fn packaged_sidecar_starts_and_stops() {
     let stage = stage();
     let data = TestDataDir::new();
-    let mut child = Sidecar::start(&stage, data.path(), None).unwrap();
+    let (report, reported) = mpsc::channel();
+    let mut child = Sidecar::start_with_handlers(
+        &stage,
+        data.path(),
+        None,
+        &|| false,
+        || panic!("a new data folder needs no upgrade"),
+        move |message| {
+            let _ = report.send(message);
+        },
+        || {},
+    )
+    .unwrap();
 
     assert!(child.port() > 0);
-    assert_eq!(status(child.port(), None), 404);
-    assert_eq!(
-        status(child.port(), Some(child.channel_token().as_str())),
-        200
+    let first = reported.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(
+        matches!(&first, PipeMessage::Status(status) if !status.signed_in),
+        "{}",
+        describe(&first)
     );
+    let token = child.channel_token();
+    assert_eq!(status(child.port(), "/healthz", None), 404);
+    assert_eq!(status(child.port(), "/healthz", Some(&token)), 200);
     assert!(child.stop().unwrap().success());
     drop(child);
 
     let mut restarted = Sidecar::start(&stage, data.path(), None).unwrap();
     assert!(restarted.stop().unwrap().success());
+}
+
+#[test]
+#[ignore = "requires a desktop staging directory with the packaged Node runtime"]
+fn packaged_server_records_telemetry() {
+    let data = TestDataDir::new();
+    let mut child = Sidecar::start(&stage(), data.path(), None).unwrap();
+    let token = child.channel_token();
+    assert_eq!(status(child.port(), "/api/build", Some(&token)), 200);
+    assert!(child.stop().unwrap().success());
+
+    let records = fs::read_to_string(data.path().join("telemetry").join("otel.ndjson")).unwrap();
+    for name in [r#""server.startup""#, r#""GET /api/build""#] {
+        assert!(records.contains(name), "{name} is missing");
+    }
 }
 
 #[test]
@@ -453,7 +874,7 @@ fn forced_supervisor_exit_kills_descendants() {
         .spawn()
         .expect("could not start forced-exit supervisor fixture");
     let sidecar_port = read_marker(&mut fixture, "ready ").parse::<u16>().unwrap();
-    assert_eq!(status(sidecar_port, None), 404);
+    assert_eq!(status(sidecar_port, "/healthz", None), 404);
 
     fixture.kill().unwrap();
     fixture.wait().unwrap();
@@ -483,10 +904,29 @@ fn forced_parent_crash_fixture() {
     }
     let mut command = test_fixture("tests::sigterm_group_cleanup_child_fixture");
     command.stdin(Stdio::piped());
-    let mut owned = OwnedChild::spawn(&mut command).unwrap();
+    let mut owned = OwnedChild::spawn(command).unwrap();
     let mut output = BufReader::new(owned.take_stdout().unwrap());
     let ports = read_line_marker(&mut output, "ready ");
     println!("ready {ports}");
+    io::stdout().flush().unwrap();
+    thread::sleep(Duration::from_secs(30));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[test]
+#[ignore = "subprocess fixture for the forced supervisor exit test"]
+fn ended_startup_thread_fixture() {
+    if env::var_os("FACTORY_TEST_FIXTURE").is_none() {
+        return;
+    }
+    let mut owned = thread::spawn(|| {
+        OwnedChild::spawn(test_fixture("tests::descendant_listener_fixture")).unwrap()
+    })
+    .join()
+    .unwrap();
+    let mut output = BufReader::new(owned.take_stdout().unwrap());
+    let port = read_line_marker(&mut output, "listening ");
+    println!("ready {port}");
     io::stdout().flush().unwrap();
     thread::sleep(Duration::from_secs(30));
 }

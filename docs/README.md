@@ -45,9 +45,9 @@ The designs below are open. They are not a feature list or a release schedule.
 | Design | State | Decision |
 |---|---|---|
 | [Enterprise and Azure DevOps connectors](superpowers/specs/2026-12-17-repo-connectors-ghe-azure-devops-design.md) | Approved and started ([plan](superpowers/plans/2026-12-17-repo-connectors-ghe-azure-devops.md)) | [ADR 0033](adr/0033-enterprise-repository-connectors.md) |
-| [SQLite data layer](superpowers/specs/2026-12-24-sqlite-data-layer-design.md) | Approved; the first of four pull requests is merged | [ADR 0038](adr/0038-one-schema-and-upgrades-from-v56.md) |
+| [SQLite data layer](superpowers/specs/2026-12-24-sqlite-data-layer-design.md) | Approved; the first of four pull requests is merged ([plan](superpowers/plans/2026-12-24-sqlite-remaining-json.md)) | [ADR 0038](adr/0038-one-schema-and-upgrades-from-v56.md) |
 | [Checking stored JSON](superpowers/specs/2026-12-22-type-consolidation-design.md) | Approved; it is the last part of the SQLite data layer | [ADR 0032](adr/0032-vertical-slice-architecture-across-shared-server-and-web.md) |
-| [Routes that are secure by default](superpowers/specs/2026-12-24-route-access-design.md) | Access levels built; headers and host check to come ([plan](superpowers/plans/2026-12-24-route-access.md)) | [ADR 0023](adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) |
+| [Standalone desktop app](superpowers/specs/2026-12-22-desktop-app-design.md) | Built | [ADR 0039](adr/0039-the-server-drives-the-desktop-app.md) |
 | [One stream for every change](superpowers/specs/2026-11-29-events-and-live-updates-design.md) | Proposed | [ADR 0020](adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) |
 | [One approval and short-lived tokens](superpowers/specs/2026-11-29-identity-and-tokens-design.md) | Proposed | [ADR 0022](adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) |
 | [Coverage at 99%](superpowers/plans/2026-12-12-coverage-to-99.md) | Proposed | [ADR 0025](adr/0025-pull-requests-run-tests-coverage-and-a-build.md) |

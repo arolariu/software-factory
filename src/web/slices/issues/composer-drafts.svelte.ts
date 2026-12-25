@@ -55,8 +55,10 @@ export function brainstormStarts(shell: ShellPorts, connection: ConnectionItemDt
   const read = () => store.read(key, (v): v is PendingStart => v instanceof PendingStart);
   return {
     pending: () => read()?.input,
+    /** Whether the draft is still the one that the pending start came from. */
+    isFrom: (origin: BrainstormOrigin | undefined) => JSON.stringify(read()?.origin?.seed) === JSON.stringify(origin?.seed),
     save(input: StartBrainstormDto, origin: BrainstormOrigin | undefined) {
-      store.put(key, new PendingStart(input, origin));
+      store.put(key, new PendingStart(input, origin), 'Issues');
     },
     settle(requestId: string, boardId?: string) {
       const attempt = read();

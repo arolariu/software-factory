@@ -40,6 +40,7 @@ import {
   type RunTakeoverIntent,
   type SessionPatch,
 } from './row-mappers.js';
+import { createRunLists } from './run-lists.js';
 import { createTelemetryAndCostsQueries } from './telemetry-costs-queries.js';
 
 export {
@@ -66,9 +67,6 @@ export {
  */
 export function createRunStore(db: SQLite.Database, now: () => number = Date.now) {
   const runById = db.prepare<[string], RunRow>('SELECT * FROM runs WHERE id=?');
-  const touchOwnedStmt = db.prepare<[string]>(
-    "UPDATE runs SET snapshot_version=snapshot_version+1 WHERE id=? AND sync_mode='owned'",
-  );
   const insertActivity = db.prepare(
     'INSERT INTO run_activity (run_id,piece_id,kind,label,occurred_at) VALUES (?,?,?,?,?)',
   );
@@ -185,13 +183,11 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   const ctx: RunStoreContext = {
     db,
     now,
+    lists: createRunLists(db),
     runInTx,
     afterCommit,
     getActivityBus: () => activityBus,
     load,
-    touchOwnedSnapshotVersion: (runId) => {
-      touchOwnedStmt.run(runId);
-    },
     insertActivityRow,
     persistProjectedActivity,
     countActivityEventsByEventId: (runId, eventId) =>

@@ -2452,7 +2452,7 @@ function localFixture(
   localPhases?: Partial<Record<'factoryPlanning' | 'factoryWatch' | 'factoryPieces' | 'factoryConflicts' | 'recoverFactoryVisual',
     (ctx: LocalPhaseContext) => Promise<void>>>,
   extra?: {
-    onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean }) => void;
+    onRunChanged?: (runId: string, change: { urgent: boolean; stateChanged: boolean }) => void;
     verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
   },
 ) {

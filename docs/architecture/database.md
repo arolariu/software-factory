@@ -14,25 +14,26 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
   files are the only definition of every table, index, trigger and view.
 - **A new database** is created from those files.
 - **An existing database** is upgraded by [migrations](../../src/server/core/persistence/migrations.ts). A
-  [test](../../src/server/core/persistence/migrations.test.ts) checks that both ways lead to the same schema.
+  [test](../../src/server/core/persistence/migrations.test.ts) checks that both ways lead to the same schema. All pending
+  migrations run in one transaction, so a failed upgrade changes nothing.
 - **Statements** are plain SQL. Each store prepares its statements once, when it is created.
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v57**. The oldest version that can be upgraded is v56.
+The current version is **v59**. The oldest version that can be upgraded is v56.
 
 ## Conventions
 
 | Topic | Rule |
 |---|---|
 | Types | Every table is `STRICT`. |
-| Time | `INTEGER` milliseconds since 1970. The code supplies the value, because tests control the clock. Job tables still store ISO text; [that changes](../superpowers/specs/2026-12-24-sqlite-data-layer-design.md#pr-3-everything-else). |
+| Time | `INTEGER` milliseconds since 1970. The code supplies the value, because tests control the clock. |
 | Yes or no | `INTEGER NOT NULL CHECK (x IN (0, 1))` |
 | Fixed choices | `TEXT` with a `CHECK` list |
 | Order | An explicit column. Never SQLite's `rowid`: `VACUUM` may renumber it. |
 | References | A foreign key within the slice. If rows of the parent can be deleted, an index on the child's column. |
 | Inserts | Always name the columns. |
-| JSON | Only for whole documents, with a `json_valid` check and a reason [below](#json-columns). |
+| JSON | Only for whole documents, in a column that ends in `_json`, with a `json_valid` check and a reason [below](#json-columns). Lists get a table with an `ordinal` that starts at 1. |
 
 Tests enforce [types, JSON checks and repeated indexes](../../src/server/core/persistence/schema-rules.test.ts).
 [Another one](../../src/server/core/composition/statements.test.ts) checks every statement the server prepares. It
@@ -83,7 +84,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 |---|---|---|
 | `repository_sources` | When the issues and pull requests of a connection were last read | Kept |
 | `repository_rows` | Issues and pull requests as the provider returned them | The next Sync replaces them |
-| `repository_sync` | Sync requests and their results. Only one can be in progress for each connection generation. | Kept |
+| `repository_sync`, `repository_sync_sources` | Sync requests, and what each one found. Only one can be in progress for each connection generation. | Kept |
 
 ### Connectors
 
@@ -104,8 +105,8 @@ must match the schema, name its columns and not read a whole large table. An ind
 | Table | What it holds | Kept until |
 |---|---|---|
 | `repository_issue_updates` | Edits to issues, recorded before they are sent | Kept |
-| `issue_brainstorms` | A private discussion: its state, idea and peers | Kept. The private text goes 30 days after publication. |
-| `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes` | What was said, checkpoints of each round, and drafts with their votes | 30 days after publication |
+| `issue_brainstorms`, `issue_brainstorm_peers` | A private discussion: its state, its idea, and its peers with the credits they used | Kept. The private text goes 30 days after publication. |
+| `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_missing_context` | What was said, checkpoints of each round, drafts with their votes, and which parts of the repository could not be read | 30 days after publication |
 | `issue_brainstorm_requests` | Commands already carried out, so that a repeated one does nothing | Kept |
 | `issue_brainstorm_publications` | The one issue a discussion may create | Kept |
 
@@ -119,7 +120,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `artifact_ownership_holds` | Files whose ownership is disputed. They block writes to the branch. | The dispute is verified as resolved |
 | `artifact_effects` | Writes to the branch, recorded before they are sent | Kept |
 | `attachment_batches` | Images uploaded for one issue | Kept |
-| `work_item_metadata` | Where an issue came from, and its attachments | Kept |
+| `work_item_metadata`, `work_item_attachments` | Where an issue came from, and its attachments | Kept |
 | `synced_artifact_blobs` | Files of the branch that were already read | Kept |
 | `artifact_metadata_outbox` | Changes waiting to be published | Published |
 
@@ -133,6 +134,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `runs` | One run: its issue, models, state, owner device and snapshot version | Kept |
 | `run_plan_revisions` | Each plan and the owner's decision. Only one can be approved. | Kept |
 | `run_pieces` | The pieces of the approved plan and their progress | Kept |
+| `run_piece_checks`, `run_piece_dependencies`, `run_piece_closed_pulls` | What a piece must achieve, the pieces it waits for and the pull requests it gave up. A dependency can name a missing piece, because another installation can publish one. | Kept |
 | `run_sessions` | Agent sessions. Only one can be active for each role. | Kept |
 | `run_review_rounds` | Reviews of a piece and their verdicts | Kept |
 | `run_conflict_stages`, `run_conflict_attempts` | Merge conflicts and the attempts to solve them | Kept |
@@ -144,6 +146,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `run_cost_checkpoints` | Measured credits by session and stage | Kept |
 | `run_workspaces` | The local clone of a factory-managed run | Kept. The folder is deleted. |
 | `run_local_turns` | One turn of a local agent: its result, errors and counts | Kept |
+| `run_local_turn_statuses`, `run_local_turn_assets` | The last 32 status changes of a turn, and the names of its skills and scripts | Kept |
 | `run_local_history` | The exact published records of a Classic Git run | Kept |
 
 When another installation publishes a newer snapshot of a mirrored run, its rows are replaced.
@@ -156,7 +159,8 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 |---|---|---|
 | `job_instance_meta` | The ID this installation uses in job files | Kept |
 | `job_branch_sync` | The last commit whose job files were read | Kept |
-| `job_records`, `job_versions`, `job_runs` | A copy of the job files on the artifact branch | The file disappears from the branch |
+| `job_records`, `job_versions`, `job_runs` | A copy of the job files on the artifact branch. The files hold times as ISO text. | The file disappears from the branch |
+| `job_run_drafts`, `job_run_draft_labels` | Issues and pull requests that a job run proposes, with their labels | As above |
 | `job_draft_publish_effects`, `job_github_launch_effects` | Issues created for a job, recorded before they are sent | Kept |
 | `job_pending_completions` | Finished job runs waiting to be written to the branch | Written |
 
@@ -169,6 +173,7 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 |---|---|---|
 | `skills`, `skill_versions`, `skill_files` | A skill, its versions and their files | The owner deletes the skill |
 | `agents`, `agent_versions` | An agent and its versions | The owner deletes the agent |
+| `agent_version_skills`, `agent_version_tools` | The skills and tools that a version of an agent names | As above |
 | `plugins`, `plugin_versions`, `plugin_files` | A plugin, its versions and their files | The owner deletes the plugin |
 | `mcp_servers`, `mcp_server_versions` | An MCP server definition and its versions | The owner deletes the server or its plugin |
 | `mcp_server_secrets` | Which vault entry holds a secret, and the address it was confirmed for | As above, or the secret is removed |
@@ -180,25 +185,37 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 |---|---|
 | `run_plan_revisions.plan_json`, `run_review_rounds.verdict_json` | Versioned documents that are also published |
 | `run_activity_events.payload_json` | Dozens of kinds of event, each with its own fields |
-| `repository_rows.payload` | A copy of the provider's response, replaced as a whole |
+| `repository_rows.payload_json` | A copy of the provider's response, replaced as a whole |
 | `job_pending_completions.run_doc_json` | A document waiting to be published |
 | `mcp_server_versions.settings_json`, `mcp_server_versions.declared_tools_json` | The shape depends on the transport. Compared as a whole. |
 | `mcp_tool_listings.tools_json` | Contains the server's own JSON Schemas |
-| `issue_brainstorms.seed`, `issue_brainstorm_versions.candidate` | Private drafts |
-| `issue_brainstorm_publications.result`, `repository_issue_updates.result_json`, `local_git_operations.result` | Receipts, returned as they were saved |
-| `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.context` | Sign-in state that lives for minutes |
-| `run_pieces.acceptance_checks`, `run_pieces.depends_on`, `run_pieces.closed_prs`, `run_local_turns.status_history_json`, `run_local_turns.agent_skills_json`, `run_local_turns.agent_scripts_json` | Lists. They [become tables](../superpowers/specs/2026-12-24-sqlite-data-layer-design.md#becoming-columns-or-tables). |
-| `job_records.skills_json`, `job_records.mcp_servers_json`, `job_versions.contract_json`, `job_runs.external_ref_json`, `job_runs.input_snapshot_json`, `job_runs.output_json`, `job_runs.drafts_json` | Parts of the job files. They become columns and tables. |
-| `agent_versions.skills_json`, `agent_versions.tools_json`, `plugin_versions.parts_json`, `repository_sync.sources`, `work_item_metadata.draft_meta_json`, `work_item_metadata.attachments_json`, `issue_brainstorms.roster` | Small lists and records. They become columns and tables. |
+| `issue_brainstorms.seed_json`, `issue_brainstorm_versions.candidate_json` | Private drafts |
+| `issue_brainstorm_publications.result_json`, `repository_issue_updates.result_json`, `local_git_operations.result_json` | Receipts, returned as they were saved |
+| `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.intent_json` | Sign-in state that lives for minutes |
 
 `run_local_history.bytes` also holds JSON, but as a blob: its exact bytes are part of a digest.
+
+## Generated columns
+
+SQLite computes these from the row, so they can't disagree with it. They are not stored. Statements that read whole
+documents name their columns, because `SELECT *` would compute these too.
+
+| Column | Why it exists |
+|---|---|
+| `runs.terminal` | Whether the run has finished. Queries and indexes use it instead of repeating the four states. |
+| `run_plan_revisions.schema_version`, `run_review_rounds.schema_version`, `run_review_rounds.has_criteria_checks` | Find plans and verdicts in an old format |
+| `run_activity_events.tool_name` | Count what a tool reported |
 
 ## Triggers and views
 
 | Name | What it does |
 |---|---|
-| `skill_versions_immutable`, `skill_files_immutable`, `agent_versions_immutable`, `plugin_versions_immutable`, `plugin_files_immutable`, `mcp_server_versions_immutable` | Refuse to edit a saved version. A change is always a new version. |
+| `skill_versions_immutable`, `skill_files_immutable`, `agent_versions_immutable`, `agent_version_skills_immutable`, `agent_version_tools_immutable`, `plugin_versions_immutable`, `plugin_files_immutable`, `mcp_server_versions_immutable` | Refuse to edit a saved version. A change is always a new version. |
+| `artifact_effects_confirmed_final`, `issue_brainstorm_publications_confirmed_final`, `job_draft_publish_effects_confirmed_final`, `job_github_launch_effects_confirmed_final`, `local_git_operations_confirmed_final`, `repository_issue_updates_confirmed_final`, `run_effects_confirmed_final` | Refuse an update that takes a confirmed write to another state, so that nothing sends it again. Deleting or replacing the row is not covered, and no code does either. A [test](../../src/server/core/persistence/ledgers.test.ts) finds a ledger without this rule. |
+| `snapshot_<table>_insert`, `snapshot_<table>_update`, `snapshot_<table>_delete` | Mark a run of this installation as changed, so that its snapshot is published again: they raise the snapshot version. A time alone is no change. On `run_plan_revisions`, `run_pieces`, `run_piece_checks`, `run_piece_dependencies`, `run_piece_closed_pulls`, `run_sessions`, `run_review_rounds`, `run_cost_checkpoints`, `run_conflict_stages`, `run_conflict_attempts`, `run_effects` and `run_activity`. |
 | `current_connections` | Connections that new work may use: neither retired nor being removed |
+
+A statement that changes `runs` itself raises the version itself. Queueing the publication stays in the code.
 
 Use a trigger only for a rule that must always hold. What a run does next is decided in the
 [engine](../../src/server/slices/runs/engine/engine.ts). A view needs at least two callers.
@@ -221,7 +238,7 @@ Use a trigger only for a rule that must always hold. What a run does next is dec
 
 - at startup, it refreshes the statistics that SQLite uses to choose indexes. If the file was created
   without incremental vacuum, it is first rewritten once. A file with more than 256 MB of data is left as it
-  is, because the desktop app waits only 15 seconds for the server;
+  is, because the desktop app waits only 60 seconds for a start without an upgrade;
 - every six hours and at shutdown, it refreshes statistics that are out of date;
 - after each hourly cleanup of activity events, it returns up to 4 MB of free space to the disk.
 
@@ -238,14 +255,17 @@ the warning `DATABASE_UPKEEP_FAILED` with a reason, and never stops the server.
    - To add a column or an index, use `ALTER TABLE … ADD COLUMN` or `CREATE INDEX`.
    - To change a column or a constraint, rebuild the table: create `new_<table>`, copy the rows with named columns,
      drop the old table, rename the new one, then create its indexes and triggers. Foreign keys are off while
-     migrations run, and are checked afterwards.
+     migrations run, and are checked after each one.
+   - To add a published column to a table of a run, also add it to that table's `snapshot_…_update` trigger. A
+     [test](../../src/server/slices/runs/store/snapshot-triggers.test.ts) fails until you do, or until you list it as unpublished.
+   - To move values out of JSON, check their JSON type. A `TEXT` column turns the number 5 into `'5'` instead of refusing it.
 3. **Never edit a merged migration.**
 4. **Name the owner** of a new table or view in `tables` of the slice's `fence.json`, and update this page if you
    added a table, JSON column, trigger or view.
 5. **Run the tests:** `npx vitest run src/server/core/persistence src/server/core/composition/statements.test.ts`.
    They start from a [frozen v56 database](../../src/server/core/persistence/fixtures/v56.sql) with rows in every table.
 
-If data breaks a new rule, the whole step is rolled back and startup reports
+If data breaks a new rule, the whole upgrade is rolled back and startup reports
 [`UPGRADE_BLOCKED`](../operations.md#upgrade-or-roll-back) with the name of the table.
 
 ## Rehearse an upgrade on real data

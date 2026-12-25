@@ -232,13 +232,13 @@ function fixture() {
   }
   const hold = (id: string, attentionCode: RunAttentionCode) =>
     store.transition(id, ['working'], 'needs_attention', { attentionCode, attentionNote: 'Parked.' });
-  // Every stored column except the two documents and the snapshot version.
+  // Every stored column except the two documents, what is computed from them and the snapshot version.
   const rest = (id: string) => ({
     run: { ...db.prepare('SELECT * FROM runs WHERE id=?').get(id) as object, snapshot_version: null },
     revisions: db.prepare('SELECT * FROM run_plan_revisions WHERE run_id=? ORDER BY revision').all(id)
-      .map((row) => ({ ...row as object, plan_json: null })),
+      .map((row) => ({ ...row as object, plan_json: null, schema_version: null })),
     rounds: db.prepare('SELECT * FROM run_review_rounds WHERE run_id=?').all(id)
-      .map((row) => ({ ...row as object, verdict_json: null })),
+      .map((row) => ({ ...row as object, verdict_json: null, schema_version: null, has_criteria_checks: null })),
     activity: db.prepare('SELECT * FROM run_activity WHERE run_id=?').all(id),
     events: db.prepare('SELECT * FROM run_activity_events WHERE run_id=?').all(id),
     history: db.prepare('SELECT * FROM run_local_history WHERE run_id=?').all(id),
@@ -247,7 +247,7 @@ function fixture() {
 }
 
 describe('upgradeStoredRuns', () => {
-  it('rewrites only the documents, raises an owned snapshot version once, and does nothing the second time', () => {
+  it('rewrites only the documents, publishes owned runs again, and does nothing the second time', () => {
     const { db, clock, store, oldRun, hold, rest, upgrade } = fixture();
     const working = oldRun();
     const parked = oldRun();
@@ -262,7 +262,7 @@ describe('upgradeStoredRuns', () => {
     clock.now += 60_000;
     expect(upgrade()).toEqual({ plans: 6, verdicts: 3, resumed: 0 });
     expect(ids.map(rest)).toEqual(before);
-    expect(ids.map((id) => store.run(id)!.snapshotVersion)).toEqual([versions[0]! + 1, versions[1]! + 1, versions[2]]);
+    expect(ids.map((id, index) => store.run(id)!.snapshotVersion > versions[index]!)).toEqual([true, true, false]);
     for (const id of ids) {
       const { parentIssueNumber } = store.run(id)!;
       expect(store.revisions(id).map(({ plan }) => plan)).toEqual(Array(2).fill(upgradePlan(v1Plan, parentIssueNumber)));
@@ -286,8 +286,8 @@ describe('upgradeStoredRuns', () => {
     const factory = oldRun({ workMode: 'factory_managed' });
     const unreadable = oldRun({}, { summary: '', pieces: [], extra: true });
     for (const id of [resumable, missingPiece, noPieces, mirrored, factory, unreadable]) hold(id, 'PLAN_INCOMPATIBLE');
-    db.prepare(`INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,acceptance_checks,depends_on,state,updated_at)
-      VALUES (?,'extra',2,'Extra','Outside the plan','[]','[]','pending',1)`).run(missingPiece);
+    db.prepare(`INSERT INTO run_pieces (run_id,piece_id,ordinal,title,scope,state,updated_at)
+      VALUES (?,'extra',2,'Extra','Outside the plan','pending',1)`).run(missingPiece);
     db.prepare('DELETE FROM run_review_rounds WHERE run_id=?').run(noPieces);
     db.prepare('DELETE FROM run_sessions WHERE run_id=?').run(noPieces);
     db.prepare('DELETE FROM run_pieces WHERE run_id=?').run(noPieces);

@@ -37,6 +37,7 @@ function setup(workerFactory?: BrainstormWorkerFactory, db = openMigratedTestDb(
     beforeContext: vi.fn(async () => {}), beforeOpen: vi.fn(async () => {}),
     access: 'valid' as 'valid' | 'denied' | 'unverified', calls: 0, signal: undefined as AbortSignal | undefined,
     writes: 0, workers: 0, stopped: 0, failStop: false, failStartup: false, pendingStop: undefined as Promise<void> | undefined,
+    grantGone: false,
     missingContext: new Array<DraftContextSource>(),
     recentIssues: new Array<string>(),
     timeoutWriter: false, timeoutStage: 'review', timeoutPeers: new Set<number>(), stages: new Array<string>(),
@@ -48,15 +49,20 @@ function setup(workerFactory?: BrainstormWorkerFactory, db = openMigratedTestDb(
       return { key: '42', url: 'https://github.com/example/app/issues/42', missingLabels: [], unverified: [] };
     },
   });
+  const readGrant = vi.fn(() => control.access);
   const service = createBrainstormService({
     store, publisher,
     connections: () => ({ items: control.connected ? [{ id: 'c', repoId: 'r', access: 'checked', state: 'connected' }] : [] }),
     identity: {
-      repositoryContext: () => !control.connected ? undefined : ({
-        id: 'c', repoId: 'r', generation: control.generation, repositoryId: '9', grantId: 'g',
-        provider: 'github', scope: 'sample', target: { host: control.host, scope: 'sample', name: 'app', project: null },
-      }),
-      readGrant: () => control.access,
+      repositoryContext: () => {
+        // The identity module throws only for a grant that is gone. After any other denial it still answers.
+        if (control.grantGone) throw new ApiFailure('ACCESS_DENIED');
+        return !control.connected ? undefined : ({
+          id: 'c', repoId: 'r', generation: control.generation, repositoryId: '9', grantId: 'g',
+          provider: 'github', scope: 'sample', target: { host: control.host, scope: 'sample', name: 'app', project: null },
+        });
+      },
+      readGrant,
       copilotAccounts: () => ({ defaultAccountId: null, items: control.enabled
         ? [{ id: 'a', accountLabel: 'Account', host: 'github.com', state: 'connected', entitlement: 'verified' }] : [] }),
       readCopilotToken: async () => 'test',
@@ -99,7 +105,7 @@ function setup(workerFactory?: BrainstormWorkerFactory, db = openMigratedTestDb(
     prepareCandidate: draft => draft,
   });
   onTestFinished(async () => { wait.resolve(); await service.close(); db.close(); });
-  return { service, control, wait, store };
+  return { service, control, wait, store, readGrant };
 }
 
 it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only the reviewed steps after a timeout (%s)', async mode => {
@@ -453,6 +459,39 @@ it('aborts a detached discussion on access loss without waiting for the peer or 
     expect(service.read(owner, 'c', id)).toMatchObject({ state: 'paused', problem: 'ACCESS_DENIED', current: null, votes: [] });
     expect((await service.options(owner, 'c')).available).toBe(20);
   } finally { vi.useRealTimers(); }
+});
+
+it('shows what waits for the owner unless access is denied or the repository was reconnected', async () => {
+  const { service, control, wait } = setup();
+  const { id } = await service.start(owner, 'c', input);
+  const { waiting, localSessions } = service.desktop;
+  expect([waiting(owner), localSessions()]).toEqual([[], 1]);
+  wait.resolve();
+  await vi.waitFor(() => expect(localSessions()).toBe(0));
+  const ready = [{ id, connectionId: 'c', title: 'Export', state: 'ready', since: service.read(owner, 'c', id).updatedAt }];
+  expect(waiting(owner)).toEqual(ready);
+  control.access = 'unverified';
+  expect(waiting(owner)).toEqual(ready);
+  control.access = 'denied';
+  expect(waiting(owner)).toEqual([]);
+  control.grantGone = true;
+  expect(waiting(owner)).toEqual([]);
+  control.grantGone = false;
+  control.access = 'valid';
+  control.generation++;
+  expect(waiting(owner)).toEqual([]);
+  control.connected = false;
+  expect(waiting(owner)).toEqual([]);
+});
+
+it('checks a repository once for all its discussions that wait', () => {
+  const { service, store, readGrant } = setup();
+  const binding = { ownerId: owner.id, connectionId: 'c', generation: 1, repositoryId: '9', provider: 'github' } as const;
+  for (const requestId of ['first', 'second']) {
+    store.pauseIfDiscussing(store.start(binding, { ...input, requestId }).id, 'DRAFT_TIMEOUT');
+  }
+  expect(service.desktop.waiting(owner)).toHaveLength(2);
+  expect(readGrant.mock.calls).toEqual([['c', owner]]);
 });
 
 it('drains a running team during shutdown without starting replacement clients', async () => {

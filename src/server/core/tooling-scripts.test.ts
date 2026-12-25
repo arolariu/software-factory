@@ -3,9 +3,9 @@ import { EventEmitter, once } from 'node:events';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // Process lifecycle tests need real deadlines.
 vi.unmock('node:timers/promises');
@@ -14,6 +14,19 @@ const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const runParallelPath = resolve(repoRoot, 'scripts/run-parallel.mjs');
 const tsLoaderUrl = pathToFileURL(resolve(repoRoot, 'scripts/ts-loader.mjs')).href;
 const runTsEntryPath = resolve(repoRoot, 'scripts/run-ts-entry.mjs');
+
+async function parallelRunner() {
+  const { runParallelTasks } = await import(pathToFileURL(runParallelPath).href) as {
+    runParallelTasks: (tasks: readonly { label: string; command: string }[], options?: {
+      cwd?: string;
+      env?: NodeJS.ProcessEnv;
+      write?: (text: string) => void;
+      signal?: AbortSignal;
+      spawnFn?: () => unknown;
+    }) => Promise<{ exitCode: number }>;
+  };
+  return runParallelTasks;
+}
 
 async function webServerLauncher() {
   const script = pathToFileURL(resolve(repoRoot, 'scripts/playwright-webserver.mjs')).href;
@@ -36,12 +49,7 @@ describe('tooling scripts', () => {
   });
 
   it('runs multiple tasks concurrently without interleaving output and exits 0 when all pass', async () => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { cwd?: string; env?: NodeJS.ProcessEnv; write?: (text: string) => void },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const chunks: string[] = [];
     const res = await runParallelTasks(
       [
@@ -59,12 +67,7 @@ describe('tooling scripts', () => {
   });
 
   it('terminates sibling tasks, prints failing output, and returns non-zero when a task fails', async () => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { write?: (text: string) => void },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const chunks: string[] = [];
     const start = Date.now();
     const res = await runParallelTasks(
@@ -236,12 +239,7 @@ describe('tooling scripts', () => {
   });
 
   it('reports non-zero exit code when a child task in run-parallel.mjs closes with code === null from a signal', async () => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { write?: (text: string) => void; spawnFn?: () => unknown },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const fakeSpawn = () => {
       const ee = new EventEmitter();
       setImmediate(() => ee.emit('close', null, 'SIGKILL'));
@@ -257,12 +255,7 @@ describe('tooling scripts', () => {
   });
 
   it('says which tasks run-parallel.mjs stopped after another one failed', async () => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options: { write: (text: string) => void },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const node = JSON.stringify(process.execPath);
     let output = '';
     const { exitCode } = await runParallelTasks([
@@ -275,12 +268,7 @@ describe('tooling scripts', () => {
 
   it('cleans up children and exits non-zero when run-parallel.mjs abort signal or SIGTERM fires', async () => {
     const { existsSync, readFileSync } = await import('node:fs');
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { write?: (text: string) => void; signal?: AbortSignal },
-      ) => Promise<{ exitCode: number }>;
-    };
+    const runParallelTasks = await parallelRunner();
     const markerDir = mkdtempSync(join(tmpdir(), 'sf-parallel-sigterm-'));
     tempDirs.push(markerDir);
     const pidFile = join(markerDir, 'child.pid');
@@ -531,5 +519,233 @@ setTimeout(() => process.exit(1), 10000);
     expect(() => buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha } }))
       .toThrow(/no SQL schema/i);
     expect(existsSync(join(fakeRoot, 'dist/build.json'))).toBe(false);
+  });
+});
+
+interface Crate {
+  name: string; id: string; version: string; license: string | null; authors: string[]; source: string | null; manifest_path: string;
+}
+/** Reads one of the texts for packages that come without their own. */
+const standardText = (name: string) =>
+  readFileSync(join(repoRoot, `scripts/licenses/${name}.txt`), 'utf8').replaceAll('\r\n', '\n').trim();
+
+interface RustLicenses {
+  shippedCrates: (metadata: { packages: Crate[]; resolve: { nodes: object[] } }, app: string) => Crate[];
+  crateLicenses: (crates: readonly Crate[]) => string;
+}
+
+describe('licenses of the Rust crates', () => {
+  let scripts: RustLicenses;
+  let root: string;
+
+  beforeAll(async () => {
+    scripts = await import(pathToFileURL(resolve(repoRoot, 'scripts/rust-licenses.mjs')).href) as RustLicenses;
+  });
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'sf-rust-licenses-')); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const crate = (name: string, files: Record<string, string> = {}, license: string | null = 'MIT'): Crate => {
+    mkdirSync(join(root, name));
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(root, name, file), text);
+    return { name, id: name, version: '1.0.0', license, authors: [], source: 'registry', manifest_path: join(root, name, 'Cargo.toml') };
+  };
+
+  it('counts what the app needs to run, directly or not', () => {
+    const packages = [
+      { ...crate('app'), source: null }, { ...crate('ours'), source: null },
+      crate('direct'), crate('indirect'), crate('for-tests'), crate('for-building'), crate('of-another-app'),
+    ];
+    const node = (id: string, needs: Record<string, (string | null)[]> = {}) => ({
+      id, deps: Object.entries(needs).map(([pkg, kinds]) => ({ pkg, dep_kinds: kinds.map((kind) => ({ kind })) })),
+    });
+    const nodes = [
+      node('app', { ours: [null], direct: [null, 'dev'], 'for-tests': ['dev'], 'for-building': ['build'] }),
+      node('ours', { indirect: [null] }), node('direct', { indirect: [null] }), node('indirect'),
+      node('for-tests'), node('for-building'), node('of-another-app'),
+    ];
+    expect(scripts.shippedCrates({ packages, resolve: { nodes } }, 'app').map(({ name }) => name)).toEqual(['direct', 'indirect']);
+  });
+
+  it('lists each text once, with every crate that has it', () => {
+    const shared = { 'LICENSE-APACHE': 'Invented Apache\r\n' };
+    const crates = [crate('two', { ...shared, 'LICENSE-MIT': 'Copyright the authors of two' }), crate('one', shared)];
+    const line = '='.repeat(80);
+    expect(scripts.crateLicenses(crates)).toBe([
+      line, 'one 1.0.0', 'two 1.0.0', line, '', 'Invented Apache', '',
+      line, 'two 1.0.0', line, '', 'Copyright the authors of two', '',
+    ].join('\n'));
+  });
+
+  it('writes the whole text of a license that a crate only names, with its authors', () => {
+    const bare = { ...crate('bare', {}, 'Invented-1.0 OR MIT'), authors: ['Ada <ada@example.test>', 'The Grace Project'] };
+    expect(scripts.crateLicenses([bare]))
+      .toContain('\nMIT License\n\nCopyright (c) Ada, The Grace Project\n\nPermission is hereby granted, free of charge,');
+    for (const license of [null, 'Invented-1.0', 'MIT AND Invented-1.0']) {
+      expect(() => scripts.crateLicenses([crate(`unclear ${license}`, {}, license)])).toThrow('unclear');
+    }
+  });
+
+  it('adds the license of what a crate brings along', () => {
+    const texts = scripts.crateLicenses([crate('webview2-com-sys')]);
+    for (const text of ['Copyright (c) the authors of webview2-com-sys\n', standardText('webview2-com-sys')]) {
+      expect(texts).toContain(text);
+    }
+  });
+});
+
+interface DesktopBundler {
+  bundleDesktopServer: (options: { input: string; outDir: string; sql: string[] }) => Promise<string[]>;
+  keepOnlyPackages: (nodeModules: string, names: readonly string[]) => void;
+  thirdPartyLicenses: (nodeModules: string, names: readonly string[]) => string;
+}
+
+describe('desktop server bundle', () => {
+  let bundleDesktopServer: DesktopBundler['bundleDesktopServer'];
+  let keepOnlyPackages: DesktopBundler['keepOnlyPackages'];
+  let thirdPartyLicenses: DesktopBundler['thirdPartyLicenses'];
+  let root: string;
+  let nodeModules: string;
+  let outDir: string;
+  let sql: string[];
+
+  beforeAll(async () => {
+    const script = pathToFileURL(resolve(repoRoot, 'scripts/bundle-desktop-server.mjs')).href;
+    ({ bundleDesktopServer, keepOnlyPackages, thirdPartyLicenses } = await import(script) as DesktopBundler);
+  });
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'sf-desktop-bundle-'));
+    nodeModules = join(root, 'node_modules');
+    outDir = join(root, 'stage');
+    sql = ['schema', 'migrations'].map((folder) => join(root, folder));
+    for (const folder of sql) {
+      mkdirSync(folder);
+      writeFileSync(join(folder, 'invented.sql'), 'CREATE TABLE invented (x INT);\n');
+    }
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const run = (file: string, args: string[]) => execFileSync(file, args, { encoding: 'utf8' });
+
+  const bundle = (entry: string) => {
+    writeFileSync(join(root, 'desktop-sidecar.js'), entry);
+    return bundleDesktopServer({ input: join(root, 'desktop-sidecar.js'), outDir, sql });
+  };
+
+  /** Installs invented packages. Each one names those it needs. */
+  function install(packages: Record<string, string[]>, kind = 'dependencies') {
+    for (const [folder, needed] of Object.entries(packages)) {
+      mkdirSync(join(nodeModules, folder), { recursive: true });
+      const name = folder.split('/node_modules/').at(-1);
+      writeFileSync(join(nodeModules, folder, 'package.json'), JSON.stringify({
+        name, version: '1.0.0', license: 'MIT', type: 'module', main: 'index.js',
+        [kind]: Object.fromEntries(needed.map((other) => [other, '1.0.0'])),
+      }));
+      writeFileSync(join(nodeModules, folder, 'index.js'), `export default () => '${name}';\n`);
+    }
+  }
+
+  const installed = () => readdirSync(nodeModules, { recursive: true, encoding: 'utf8' })
+    .map((file) => file.replaceAll('\\', '/'))
+    .filter((file) => file.endsWith('/package.json'))
+    .map(dirname)
+    .sort();
+
+  it('bundles the desktop server without starting a second one', async () => {
+    writeFileSync(join(root, 'main.js'), "if (import.meta.main) console.log('second server');\nexport const name = 'desktop';");
+    writeFileSync(join(root, 'desktop-sidecar.js'), "import { name } from './main.js';\nif (import.meta.main) console.log(name);");
+    await bundleDesktopServer({ input: join(root, 'desktop-sidecar.js'), outDir, sql });
+    expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('desktop\n');
+    for (const folder of ['schema', 'migrations']) expect(readdirSync(join(outDir, folder))).toEqual(['invented.sql']);
+  });
+
+  it('runs with only the packages that it still loads', async () => {
+    install({
+      left: ['part'], 'left/node_modules/part': [], part: [], unused: [], mermaid: [],
+      sharp: ['detect'], detect: [], koffi: [], '@fastify/otel': [], '@opentelemetry/sdk-node': [],
+    });
+    writeFileSync(join(nodeModules, 'left/index.js'), "import part from 'part';\nexport default () => `left with its ${part()}`;");
+    writeFileSync(join(root, 'package.json'), JSON.stringify({
+      type: 'module',
+      dependencies: { left: '1', unused: '1', mermaid: '1', sharp: '1', '@fastify/otel': '1', '@opentelemetry/sdk-node': '1' },
+    }));
+
+    const loaded = await bundle(`
+      import left from 'left';
+      import sharp from 'sharp';
+      import unused from 'unused';
+      const { default: koffi } = await import('koffi');
+      console.log([left(), sharp(), koffi()].join(', '));
+    `);
+    expect(loaded).toEqual(['@fastify/otel', '@opentelemetry/sdk-node', 'koffi', 'sharp']);
+
+    keepOnlyPackages(nodeModules, loaded);
+    expect(installed()).toEqual([...loaded, 'detect'].sort());
+    expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('left with its part, sharp, koffi\n');
+  });
+
+  it('still loads every package that telemetry names at run time', async () => {
+    copyFileSync(join(repoRoot, 'package.json'), join(root, 'package.json'));
+    const loaded = await bundle('console.log();');
+    const telemetry = readFileSync(join(repoRoot, 'src/server/core/telemetry/sdk.ts'), 'utf8');
+    const named = Array.from(telemetry.matchAll(/'([^']+)': typeof import\(/g), ([, name]) => name);
+    expect(named).toContain('@fastify/otel');
+    expect(loaded).toEqual(expect.arrayContaining(named));
+  });
+
+  it('fails if the app would miss an import', async () => {
+    await expect(bundle("import 'not-installed';")).rejects.toThrow("Could not resolve 'not-installed'");
+  });
+
+  it('keeps only the packages the bundled server still loads', () => {
+    install({ koffi: ['@koromix/koffi-win32-x64'], '@koromix/koffi-win32-x64': [], mermaid: ['d3'], d3: [] });
+    keepOnlyPackages(nodeModules, ['koffi']);
+    expect(installed()).toEqual(['@koromix/koffi-win32-x64', 'koffi']);
+  });
+
+  it('follows every kind of dependency to the copy that Node would load', () => {
+    install({
+      hook: ['lexer'], 'hook/node_modules/lexer': ['grammar', 'words'], 'hook/node_modules/grammar': [],
+      'hook/node_modules/unused': [], lexer: [], grammar: [], words: [], api: [],
+      '@img/this-system': [], '@mermaid/parser': [],
+    });
+    install({ sharp: ['@img/this-system', '@img/another-system'] }, 'optionalDependencies');
+    install({ otel: ['api', 'not-installed'] }, 'peerDependencies');
+    keepOnlyPackages(nodeModules, ['hook', 'sharp', 'otel']);
+    expect(installed()).toEqual([
+      '@img/this-system', 'api', 'hook', 'hook/node_modules/grammar', 'hook/node_modules/lexer', 'otel', 'sharp', 'words',
+    ]);
+    expect(readdirSync(nodeModules)).not.toContain('@mermaid');
+  });
+
+  it('deletes nothing if a package to keep is missing', () => {
+    install({ mermaid: [] });
+    expect(() => keepOnlyPackages(nodeModules, ['koffi'])).toThrow('koffi');
+    expect(installed()).toEqual(['mermaid']);
+  });
+
+  it('collects the license of every package that goes, even if the server never had it', async () => {
+    install({ left: [], mermaid: ['d3'], 'mermaid/node_modules/d3': [], sharp: ['semver'], semver: [] });
+    writeFileSync(join(nodeModules, 'left/LICENSE.md'), 'Copyright the authors of left\r\n\r\nInvented terms\r\n');
+    writeFileSync(join(nodeModules, 'left/NOTICE'), '\nIncludes invented work\n');
+    writeFileSync(join(nodeModules, 'left/license-check.mjs'), 'process.exit(1);\n');
+    writeFileSync(join(nodeModules, 'mermaid/LICENSE'), 'Copyright the authors of mermaid\n');
+    const loaded = await bundle("import left from 'left';\nimport sharp from 'sharp';\nconsole.log(left(), sharp());");
+    expect(readFileSync(join(outDir, 'desktop-sidecar.js'), 'utf8')).not.toContain('mermaid');
+
+    const line = '='.repeat(80);
+    expect(thirdPartyLicenses(nodeModules, loaded)).toBe([
+      line, 'd3 1.0.0', line, '', standardText('MIT').replace('<year> <copyright holders>', 'the authors of d3'), '',
+      line, 'left 1.0.0', line, '', 'Copyright the authors of left', '', 'Invented terms', '', 'Includes invented work', '',
+      line, 'mermaid 1.0.0', line, '', 'Copyright the authors of mermaid', '',
+    ].join('\n'));
+    keepOnlyPackages(nodeModules, loaded);
+    expect(installed()).toEqual(['semver', 'sharp']);
+  });
+
+  it('refuses a package that does not say what its license is', () => {
+    install({ mermaid: [] });
+    writeFileSync(join(nodeModules, 'mermaid/package.json'), '{"name":"mermaid","version":"1.0.0"}');
+    expect(() => thirdPartyLicenses(nodeModules, [])).toThrow('mermaid');
   });
 });

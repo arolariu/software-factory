@@ -4,10 +4,12 @@
     BrainstormCommandDto, BrainstormDetailDto, BrainstormPost, BrainstormRecoveryDto,
   } from '../../../../shared/slices/issues/brainstorm.js';
   import { BRAINSTORM_CORRECTIONS } from '../../../../shared/slices/issues/constants.js';
+  import { useShell } from '../../../shell/context.js';
   import { icons } from '../../../shell/ui/icons.js';
+
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { submitKey, tabKeys } from '../../../shell/ui/keys.js';
-  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import { disabledReason, tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import LineChanges from '../../../shell/ui/LineChanges.svelte';
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
@@ -27,6 +29,8 @@
   };
   let tab = $state(0);
   let text = $state('');
+  const shell = useShell();
+  $effect(() => shell.guardLeave?.(() => !!text.trim()));
   let pendingGuidance: Extract<BrainstormCommandDto, { text: string }> | undefined;
   let seen = $state(0);
   let refining = $state(false);
@@ -428,7 +432,8 @@
       </div>
     {/if}
     {#if active || paused || ready}
-      <button type="button" disabled={busy} onclick={() => void act('archive')}>Archive</button>
+      <button type="button" disabled={busy} onclick={() => void act('archive')}
+        {@attach disabledReason(() => text.trim() && 'Post or clear your message first.')}>Archive</button>
     {/if}
     {#if active}
       <button type="button" disabled={busy} onclick={() => void act('pause')}>Pause agents</button>

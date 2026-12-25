@@ -1,4 +1,5 @@
 import type SQLite from 'better-sqlite3';
+import { repositoryLabel } from '../../../shared/core/repository-label.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
@@ -36,11 +37,13 @@ import {
   type RunsOptions,
 } from '../../slices/runs/module.js';
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
+import { DESKTOP_SESSION_COOKIE_MAX_AGE } from '../http/constants.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubRest } from '../provider/github-rest.js';
 import { DEFAULT_GITHUB_API_ORIGIN } from './constants.js';
-import type { PortalOptions } from './types.js';
-import { createPortalWorkerContext, createPortalWorkers, type PortalWorkers } from './workers.js';
+import { createDesktopFeed } from './desktop-feed.js';
+import type { ManagementOptions, PortalOptions } from './types.js';
+import { createPortalOwnerResolver, createPortalWorkerContext, createPortalWorkers, type PortalWorkers } from './workers.js';
 
 /**
  * Composes every server vertical slice (`identity`, `artifacts`, `repositories`, `pull-requests`,
@@ -48,7 +51,12 @@ import { createPortalWorkerContext, createPortalWorkers, type PortalWorkers } fr
  */
 export function createConfiguredPortal(
   db: SQLite.Database,
-  setup: { origin: string; registry: Registry; localSelections?: ReturnType<typeof createLocalSelections> },
+  setup: {
+    origin: string;
+    registry: Registry;
+    localSelections?: ReturnType<typeof createLocalSelections>;
+    keepSignedIn?: ManagementOptions['keepSignedIn'];
+  },
   vault: CredentialVault,
   cursorKey: Buffer,
   fetcher: typeof fetch = fetch,
@@ -437,6 +445,8 @@ export function createConfiguredPortal(
 
   const portal: PortalOptions = {
     publicOrigin: setup.origin,
+    // The window's cookie lasts as long as the server's session, or the two would disagree on who is signed in.
+    cookieMaxAge: setup.keepSignedIn && DESKTOP_SESSION_COOKIE_MAX_AGE,
     slices: {
       identity: { ...identity, ...(catalog && { copilotCatalog: catalog }) },
       artifacts: {
@@ -469,6 +479,16 @@ export function createConfiguredPortal(
 
   return {
     portal,
+    desktop: createDesktopFeed({
+      owner: createPortalOwnerResolver(db),
+      signedIn: identity.hasSession,
+      repositories: (owner) => listRepositories(owner).items.map((item) => ({ id: item.id, name: repositoryLabel(item) })),
+      access: repositoryAccess,
+      runs: teamRuns?.desktop,
+      jobs: jobsModule.desktop,
+      discussions: issuesModule.brainstorms.desktop,
+    }),
+    runWorkspace: (requester: Requester, runId: string) => teamRuns?.desktop.workspace(requester, runId) ?? null,
     identity,
     localGit,
     disconnectRepository(connectionId: string, requester: Requester) {

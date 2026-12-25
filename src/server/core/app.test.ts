@@ -1,12 +1,17 @@
+import { once } from 'node:events';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { buildApp } from './app.js';
+import { onlyForHost } from './http/host.js';
+import { contentSecurityPolicy } from './http/security-headers.js';
 import { createSseSessionRegistry } from './http/sse-registry.js';
 import { migrate } from './persistence/migrations.js';
 import { openDatabase } from './persistence/open.js';
@@ -67,11 +72,10 @@ describe('Fastify foundation', () => {
         build,
         telemetry,
         isDraining: () => { throw new TypeError('healthz-canary'); },
-        allowRequest: (request) => {
+        gate: async (request) => {
           if (request.url === '/api/build' || request.url === '/api/telemetry/config') {
             throw new TypeError('token-canary cookie-canary prompt-canary');
           }
-          return true;
         },
       });
       // Excluded paths (/healthz, /api/telemetry/*) return 500 without emitting telemetry
@@ -125,9 +129,8 @@ describe('Fastify foundation', () => {
         staticRoot: directory,
         build,
         telemetry,
-        allowRequest: (request) => {
+        gate: async (request) => {
           if (request.url === '/api/build') throw thrown;
-          return true;
         },
       });
       const tracer = trace.getTracer('build-app-test');
@@ -286,7 +289,65 @@ describe('Fastify foundation', () => {
     expect(version.json()).toEqual({ version: 'first' });
     expect(version.headers['cache-control']).toContain('no-cache');
     expect(version.headers['cache-control']).not.toContain('immutable');
-    expect((await server.inject('/api/build')).json()).toEqual(build);
+    const details = await server.inject('/api/build');
+    expect(details.json()).toEqual(build);
+    expect(details.headers['cache-control']).toBe('no-store');
+  });
+
+  it('sends the security headers with every reply, and the page policy only with the page', async () => {
+    const headers = {
+      'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'cross-origin-opener-policy': 'same-origin',
+    };
+    app = await buildApp({ db, staticRoot: directory, build, gate: onlyForHost('http://localhost') });
+    const server = app;
+    for (const [url, status] of [
+      ['/api/build', 200], ['/api/me', 401], ['/api/missing', 404], ['/missing.css', 404], ['/healthz', 503],
+      ['/assets/version.json', 200], ['/%zz', 400],
+    ] as const) {
+      const reply = await server.inject(url);
+      expect(reply.statusCode, url).toBe(status);
+      expect(reply.headers, url).toMatchObject(headers);
+      expect(reply.headers, url).not.toHaveProperty('content-security-policy');
+    }
+
+    const redirect = await server.inject({ url: '/runs', headers: { accept: 'text/html', host: '127.0.0.1' } });
+    expect(redirect.statusCode).toBe(307);
+    expect(redirect.headers).toMatchObject(headers);
+
+    // The page's script changes with every build, so its policy has to follow without a restart.
+    for (const script of ['one()', 'two()']) {
+      writeFileSync(join(directory, 'index.html'), `<script>${script}</script>`);
+      const page = await server.inject({ url: '/runs', headers: { accept: 'text/html' } });
+      expect(page.body).toContain(script);
+      expect(page.headers).toMatchObject({ ...headers, 'content-security-policy': contentSecurityPolicy(page.body) });
+    }
+  });
+
+  it('sends the page that its policy was made for, even if a new build replaces it at that moment', async () => {
+    const save = (script: string) => writeFileSync(join(directory, 'index.html'), `<script>${script}</script>`);
+    save('old()');
+    app = await buildApp({ db, staticRoot: directory, build, gate: async () => { setImmediate(() => save('new()')); } });
+    const page = await app.inject({ url: '/runs', headers: { accept: 'text/html' } });
+    expect(page.headers['content-security-policy']).toBe(contentSecurityPolicy(page.body));
+  });
+
+  it.each([
+    ['GET /api/build', '127.0.0.1', 200],
+    ['GET /api/telemetry/recent', '127.0.0.1', 401],
+    ['GET /api/missing', '127.0.0.1', 404],
+    ['POST /api/build', 'evil.example', 421],
+    ['POST /%zz', '127.0.0.1', 400],
+  ])('ends an upload that nobody reads: %s for %s, which gets %i', async (target, host, status) => {
+    app = await buildApp({ db, staticRoot: directory, build, gate: onlyForHost('http://127.0.0.1') });
+    const socket = connect(Number(new URL(await app.listen({ port: 0, host: '127.0.0.1' })).port), '127.0.0.1');
+    socket.write(`${target} HTTP/1.1\r\nHost: ${host}\r\nTransfer-Encoding: chunked\r\n\r\n`);
+    expect(String(await once(socket, 'data'))).toContain(`HTTP/1.1 ${status}`);
+    const chunk = `10000\r\n${' '.repeat(65_536)}\r\n`;
+    await expect(pipeline(function* () { for (let sent = 0; sent < 160; sent += 1) yield chunk; }, socket)).rejects.toThrow();
+  });
+
+  it('gives a request fifteen minutes to arrive, so that nobody can hold connections open forever', async () => {
+    expect((await makeApp()).server.requestTimeout).toBe(900_000);
   });
 
   it('refuses to serve if the portal entry is not a file', async () => {

@@ -96,8 +96,9 @@ export function openManagementRuntime(
       throw new ManagementVaultError(NATIVE_VAULT_KEY_ERROR_MESSAGE);
     }
   })();
+  let opened: ReturnType<typeof openApplicationVault> | undefined;
   try {
-    const vault = (() => {
+    const vault = opened = (() => {
       try {
         return openApplicationVault(db, vaultPath, key);
       } catch (error) {
@@ -150,7 +151,7 @@ export function openManagementRuntime(
     const configured = githubClientId
       ? createConfiguredPortal(
           db,
-          { origin, registry, localSelections: createLocalSelections(db, dataDir) },
+          { origin, registry, localSelections: createLocalSelections(db, dataDir), keepSignedIn: options.keepSignedIn },
           vault,
           cursorKey,
           fetchWhileOpen,
@@ -209,9 +210,12 @@ export function openManagementRuntime(
       : undefined;
     return {
       origin,
+      cookieMaxAge: configured?.portal.cookieMaxAge,
       setup,
       authorization,
       portal: configured?.portal,
+      desktop: configured?.desktop,
+      runWorkspace: configured?.runWorkspace,
       localGit: configured?.localGit,
       settings,
       stores,
@@ -247,6 +251,9 @@ export function openManagementRuntime(
         }
       },
     };
+  } catch (error) {
+    opened?.close();
+    throw error;
   } finally {
     key.fill(0);
   }

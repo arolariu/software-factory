@@ -2,6 +2,7 @@
 /dist/
 /src-tauri/target/
 /src-tauri/app/gen/
+/src-tauri/app/permissions/
 /.factory-desktop-package.*/
 /test-results/
 /playwright-report/

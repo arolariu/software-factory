@@ -23,7 +23,7 @@ export const WAL_SIZE_LIMIT_BYTES = 64 * 1_024 * 1_024;
 export const UPKEEP_BUSY_TIMEOUT_MS = 250;
 
 /**
- * The most data that startup rewrites to turn on incremental vacuum. The desktop app waits 15 seconds for the server,
- * and a rewrite that is cut off would start again each time.
+ * The most data that startup rewrites to turn on incremental vacuum. Without an upgrade, the desktop app waits 60 seconds
+ * for the server, and a rewrite that is cut off would start again each time.
  */
 export const REWRITE_LIMIT_BYTES = 256 * 1_024 * 1_024;

@@ -48,6 +48,7 @@ import type {
   SessionRole,
 } from './types.js';
 import { durableUsage, totalUsage } from './usage.js';
+import { locateWorkspace } from './workspace-location.js';
 
 /** Describes why an issue cannot start a new run and links to the requester's active run when visible. */
 interface IssueRun {
@@ -277,6 +278,8 @@ export interface RunReadsDeps {
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
   connections?(requester: Requester): ConnectionsDto;
   activityBus?: ActivityEventBus;
+  /** Holds the folders where agents work. Without it, no run says whether it has one. */
+  workspacesRoot?: string;
   now?: () => number;
 }
 
@@ -393,9 +396,11 @@ export function createRunReads(deps: RunReadsDeps) {
           : store.collidingActiveRun(run.repoId, run.workItemKey, run.id);
       const visibleCollision = collision && visible(requester, collision) ? collision : undefined;
       const targetRef = deps.localTarget?.(run.connectionId, requester);
+      const workspace = deps.workspacesRoot === undefined ? null : locateWorkspace(store, deps.workspacesRoot, run);
       return {
         run: row(run, pieces, sessions, checkpoints),
         ...(targetRef && { localGit: { targetRef, checkpointPending: run.syncedSnapshotVersion < run.snapshotVersion } }),
+        ...(workspace && { workspace: 'path' in workspace ? { available: true } : { available: false, ...workspace } }),
         ownership: ownershipView(run),
         duplicateCollisionRunId: visibleCollision ? visibleCollision.id : null,
         duplicateCollisionSyncMode: visibleCollision ? visibleCollision.syncMode : null,

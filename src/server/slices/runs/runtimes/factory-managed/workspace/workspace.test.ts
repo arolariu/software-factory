@@ -266,6 +266,26 @@ describe.concurrent('createGitWorkspacePort', () => {
     expect(gitConfig).not.toContain(testAuth.token);
   });
 
+  it('clones files with paths longer than Windows takes by default', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const deep = `${'folder-with-a-long-name/'.repeat(10)}file.txt`;
+    await pushRemoteCommit(fixture, 'main', { [deep]: 'Far down\n' }, 'Add a deep file');
+    const runId = 'run_long_path_123456';
+
+    const { workspacePath } = await fixture.port.ensureWorkspace({
+      runId,
+      remoteUrl: fixture.bareRemote,
+      defaultBranch: 'main',
+      branchName: runBranchName(42, runId),
+      auth: testAuth,
+    });
+
+    expect(readFileSync(join(workspacePath, deep), 'utf8')).toBe('Far down\n');
+    // The agents run Git there too, without the server's options.
+    const config = await runGit(['config', '--local', '--get', 'core.longpaths'], { cwd: workspacePath });
+    expect(config.stdout.trim()).toBe('true');
+  });
+
   it('Review Focus #1: rejects .github/workflows/**, .git/** tampering, and symlink/junction escapes in validateChanges and readFile', async ({ onTestFinished }) => {
     const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_focus1_security_check';

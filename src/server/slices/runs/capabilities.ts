@@ -16,12 +16,11 @@ import { modelFamily, pickReviewer } from './models.js';
 import { probeGit as defaultProbeGit, type GitProbeResult } from './runtimes/factory-managed/git-exec.js';
 import type { NewRun } from './store/store.js';
 import {
-  RunAccessLost, type GitHubPort, type ModelChoice, type PieceRecord, type RunPorts, type WorkMode,
+  RunAccessLost, type ActivePiece, type GitHubPort, type ModelChoice, type RunPorts, type WorkMode,
 } from './types.js';
 
 export interface CatalogModel { id: string; name: string; supportedEfforts: string[]; enabled: boolean }
 export type RunConnection = RepositoryAccess & { identityId: string; subject?: string };
-export type ActivePiece = Pick<PieceRecord, 'runId' | 'pieceId' | 'issueNumber'>;
 
 /** Dependencies required to construct {@link createRunCapabilities}. */
 export interface CapabilityDeps {

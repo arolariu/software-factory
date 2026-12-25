@@ -364,7 +364,7 @@
       {#if rescue}
         <div>
           <CopyButton text={() => `${values.title}\n\n${values.description}`} label="Copy unsaved text" />
-          <a href="/settings" target="_blank" rel="noopener noreferrer">Open sign-in in a new tab</a>
+          <a href="/settings" target="_blank" rel="noopener noreferrer">Open sign-in{shell.desktop.platform ? '' : ' in a new tab'}</a>
         </div>
       {/if}
       {#if comparing}<p role="status">Loading latest issue…</p>

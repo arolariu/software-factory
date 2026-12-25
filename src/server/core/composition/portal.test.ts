@@ -1858,10 +1858,10 @@ it('exposes jobs port and getArtifactBranchDrift on portal and runs startup reco
       `INSERT INTO job_records (
         connection_id, user_id, job_id, blob_sha, name, description, status, current_version,
         cron, timezone, target_branch, model, reasoning_effort, runtime,
-        skills_json, mcp_servers_json, output_policy, created_at, updated_at, deleted_at
+        output_policy, created_at, updated_at, deleted_at
       ) VALUES (?, ?, 'portal-job', ?, 'Portal Job', 'Test job', 'paused', 1,
         '0 9 * * *', 'UTC', 'main', 'claude-sonnet-4.5', 'medium', 'factory_managed',
-        '[]', '[]', 'draft_issues', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', NULL)`,
+        'draft_issues', 1796860800000, 1796860800000, NULL)`,
     ).run(connection.id, principal.id, 'a'.repeat(40));
 
     transport.mockImplementation(async (href) => {
@@ -2105,30 +2105,18 @@ it('passes targetBranch as ref into documentation.index from jobs readDocumentat
       `INSERT INTO job_records (
         connection_id, user_id, job_id, blob_sha, name, description, status, current_version,
         cron, timezone, target_branch, model, reasoning_effort, runtime,
-        skills_json, mcp_servers_json, output_policy, created_at, updated_at, deleted_at
+        output_policy, created_at, updated_at, deleted_at
       ) VALUES (?, ?, 'docs-branch-job', ?, 'Docs Branch Job', 'Check release docs', 'active', 1,
         '0 9 * * *', 'UTC', 'release/v2', 'claude-sonnet-4.5', 'medium', 'factory_managed',
-        '[]', '[]', 'report_only', '2026-12-10T00:00:00.000Z', '2026-12-10T00:00:00.000Z', NULL)`,
+        'report_only', 1796860800000, 1796860800000, NULL)`,
     ).run(connection.id, principal.id, 'a'.repeat(40));
     data.prepare(
       `INSERT INTO job_versions (
-        connection_id, job_id, version, blob_sha, saved_at, note, contract_json, instructions
-      ) VALUES (?, 'docs-branch-job', 1, ?, '2026-12-10T00:00:00.000Z', '', ?, 'Review docs on release/v2.')`,
-    ).run(
-      connection.id,
-      'b'.repeat(40),
-      JSON.stringify({
-        cron: '0 9 * * *',
-        timezone: 'UTC',
-        targetBranch: 'release/v2',
-        model: 'claude-sonnet-4.5',
-        reasoningEffort: 'medium',
-        runtime: 'factory_managed',
-        skills: [],
-        mcpServers: [],
-        outputPolicy: 'report_only',
-      }),
-    );
+        connection_id, job_id, version, blob_sha, saved_at, note, cron, timezone, target_branch, model, reasoning_effort,
+        runtime, output_policy, instructions
+      ) VALUES (?, 'docs-branch-job', 1, ?, 1796860800000, '', '0 9 * * *', 'UTC', 'release/v2', 'claude-sonnet-4.5', 'medium',
+        'factory_managed', 'report_only', 'Review docs on release/v2.')`,
+    ).run(connection.id, 'b'.repeat(40));
 
     let currentHeadSha = headSha;
     const blobsByPath = new Map<string, { sha: string; bytes: Buffer }>();
@@ -2977,7 +2965,7 @@ it('hydrates cross-device runs across portal views, skips invalid sibling blobs,
       VALUES (?, 'work_items', 1, 'rev-1', ?, 0)
     `).run(connection.id, Date.now());
     data.prepare(`
-      INSERT INTO repository_rows (connection_id, source, view_state, ordinal, payload)
+      INSERT INTO repository_rows (connection_id, source, view_state, ordinal, payload_json)
       VALUES (?, 'work_items', 'open', 0, ?)
     `).run(connection.id, JSON.stringify({
       key: '88', title: 'Cross-device mirrored run', url: 'https://github.com/me/disposable/issues/88',
@@ -5568,10 +5556,11 @@ it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup back
     runStore.transition(runId, ['planning'], 'awaiting_approval');
     expect(runStore.run(runId)).toMatchObject({
       state: 'awaiting_approval',
-      snapshotVersion: 2,
       syncedSnapshotVersion: 1,
       remoteBlobSha: initialSha,
     });
+    const { snapshotVersion } = runStore.run(runId)!;
+    expect(snapshotVersion).toBeGreaterThan(1);
     expect(data.prepare('SELECT COUNT(*) AS n FROM artifact_metadata_outbox').get()).toEqual({ n: 0 });
 
     data.prepare(`
@@ -5611,12 +5600,12 @@ it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup back
       return new Response('', { status: 404 });
     });
 
-    // Startup backfill detects snapshot_version (2) > synced_snapshot_version (1) and enqueues the dirty run
+    // The startup backfill finds a version above the published one and queues the run.
     auth.start();
     const outboxRow = data.prepare(
       "SELECT target_version FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
     ).get(connection.id, runId) as { target_version: number } | undefined;
-    expect(outboxRow).toEqual({ target_version: 2 });
+    expect(outboxRow).toEqual({ target_version: snapshotVersion });
 
     data.prepare('UPDATE artifact_metadata_outbox SET next_attempt_at = 0').run();
     const flushing = auth.metadataSync.flushDueOutbox();
@@ -5637,12 +5626,12 @@ it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup back
 
     expect(committedSnapshot).toMatchObject({
       runId,
-      snapshotVersion: 2,
+      snapshotVersion,
       status: { state: 'awaiting_approval' },
     });
     expect(runStore.run(runId)).toMatchObject({
-      snapshotVersion: 2,
-      syncedSnapshotVersion: 2,
+      snapshotVersion,
+      syncedSnapshotVersion: snapshotVersion,
     });
     expect(runStore.listRunsPendingBackfill()).toEqual([]);
   } finally {

@@ -2,7 +2,7 @@
 version: 1
 slug: "portal"
 primary_target: "src/web/shell/AppShell.svelte"
-related_targets: ["src/web/shell/layout/Rail.svelte","src/web/shell/layout/TopBar.svelte","src/web/shell/layout/PageHeader.svelte","src/web/shell/feedback/ShortcutSetting.svelte","src/web/shell/feedback/ShortcutsDialog.svelte","src/web/shell/layout/ScopePicker.svelte","src/web/shell/layout/AccountMenu.svelte","src/web/shell/layout/PaneDivider.svelte","src/web/shell/feedback/CommandPalette.svelte"]
+related_targets: ["src/web/shell/layout/Rail.svelte","src/web/shell/layout/TopBar.svelte","src/web/shell/layout/PageHeader.svelte","src/web/shell/feedback/ShortcutSetting.svelte","src/web/shell/feedback/ShortcutsDialog.svelte","src/web/shell/layout/ScopePicker.svelte","src/web/shell/layout/AccountMenu.svelte","src/web/shell/layout/PaneDivider.svelte","src/web/shell/feedback/CommandPalette.svelte","src/web/shell/layout/DesktopControls.svelte","src/web/shell/feedback/FindBar.svelte"]
 ---
 
 # Software Factory portal
@@ -19,7 +19,7 @@ describe the Svelte portal. The
 
 **STORY:** See outstanding decisions across all repositories, even when scoped. Reach the exact record within two clicks, decide and return without losing context. Reading never launches work.
 
-**FIRST VIEWPORT:** At 1080 × 720 keep the 208px rail and 44px bar with scope, search, freshness, Needs you, weekly credits and account. Compact search before wrapping. Keep primary actions in reach, the summary and first decision above the fold.
+**FIRST VIEWPORT:** At 1080 × 720 keep the 208px rail and 44px bar with scope, search, freshness, Needs you, weekly credits and account. In the desktop app the bar begins with Back, Forward and Reload. Compact search before wrapping. Keep primary actions in reach, the summary and first decision above the fold.
 
 ## Work areas
 
@@ -61,6 +61,12 @@ Combine the portal, list and go-to shortcuts with the
 On, Require Alt or Off. Keep the palette and list keys available, restore
 focus on close and retain the browser preference. The account menu repeats the mode
 setting and adds list density.
+
+In a browser, nothing shows that there is a desktop app. In the app, controls that only it has
+sit where they're needed: page controls in the bar, **Show workspace** on a run and a **Desktop**
+tab in Settings. Name the file manager as the system does. The app's own pages use the
+portal's colors, and its icon is the folded factory mark. For the menu bar on macOS it is one
+color, because the system tints it.
 
 Keep the existing sign-in, setup and not-found flows. Apply the same record, spacing, keyboard and recovery conventions.
 Use real data. Verification includes long names, zoom, reduced motion,

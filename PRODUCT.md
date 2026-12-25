@@ -10,7 +10,8 @@ web
 
 Svelte 5 with static SvelteKit routing and browser-side data loading. One
 Fastify server serves the portal and same-origin API, with local SQLite stores.
-The same portal ships in the container image and Tauri desktop shell.
+The same portal ships in the container image and Tauri desktop shell. The desktop
+app keeps running in the tray when its window closes, and says when it needs the owner.
 
 ## Users
 

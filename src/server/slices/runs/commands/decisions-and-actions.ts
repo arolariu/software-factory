@@ -33,7 +33,7 @@ interface DecisionsAndActionsDeps {
   readonly onRunChanged?:
     | ((
         runId: string,
-        change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
+        change: { urgent: boolean; initial?: boolean; stateChanged?: boolean },
       ) => void)
     | undefined;
   newId(): string;
@@ -84,7 +84,6 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
   ): OperationAcceptedDto {
     let applied = false;
     let stateChanged = false;
-    let versionBumped = false;
     const outcome = store.atomic(() => {
       const run = owned(requester, runId);
       const signed = fingerprint(kind, runId, input);
@@ -92,17 +91,14 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
       if (receipt) return { operationId: receipt.operationId };
       if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
       const beforeState = run.state;
-      const beforeVersion = run.snapshotVersion;
       apply(run);
       applied = true;
-      const after = store.run(runId);
-      stateChanged = after?.state !== beforeState;
-      versionBumped = after?.snapshotVersion !== beforeVersion;
+      stateChanged = store.run(runId)?.state !== beforeState;
       store.schedule(runId, now());
       return { operationId: store.recordRequest(requester.id, input.requestId, kind, signed, runId).operationId };
     });
     if (applied) {
-      deps.onRunChanged?.(runId, { urgent: true, stateChanged, versionBumped });
+      deps.onRunChanged?.(runId, { urgent: true, stateChanged });
     }
     return outcome;
   }
@@ -449,7 +445,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
         );
         return { operationId };
       });
-      deps.onRunChanged?.(runId, { urgent: true, stateChanged: true, versionBumped: true });
+      deps.onRunChanged?.(runId, { urgent: true, stateChanged: true });
       return outcome;
     },
   };

@@ -1,7 +1,7 @@
 # SQLite data layer
 
 **Date:** 2026-12-24
-**Status:** Approved by the owner on 2026-12-24. PR 1 is built; see the [database guide](../../architecture/database.md).
+**Status:** Approved by the owner on 2026-12-24. PRs 1 to 3 are built; see the [database guide](../../architecture/database.md).
 
 One readable schema replaces 56 piled-up migrations. SQLite enforces the rules it can enforce.
 Lists stored as JSON become tables. A tested guide explains all of it.
@@ -83,7 +83,7 @@ indexes, triggers and views. These files are the current truth.
 - **A new database** is created from them in one transaction, and its `user_version` is set to the
   current version. It never runs a migration.
 - **An existing database** runs the migrations after its version, as today: timestamped files,
-  registered in order, each in its own transaction, never edited after merge.
+  registered in order, all in one transaction, never edited after merge.
 - **A test compares both.** A v56 database, upgraded, must have the same objects with the same SQL
   as a new one, ignoring whitespace, comments and quoted names. So a change needs both the schema
   file and a migration, and forgetting either fails.
@@ -190,7 +190,8 @@ A small module in `core/persistence` owns this:
 - **Once, when `auto_vacuum` is not `INCREMENTAL` yet:** set it and run `VACUUM` before the
   server reports ready (about half a second for 45 MB). It needs free disk space of about
   twice the file's size, and about as much memory as the file is large. A file with more than
-  256 MB of data is skipped, because the desktop app waits only 15 seconds for the server.
+  256 MB of data is skipped, because the desktop app waits only 60 seconds for a start
+  without an upgrade.
 
 A failure is logged with a safe code and never stops the server. The next start tries again.
 
@@ -249,15 +250,15 @@ changes nothing and names the table. The previous version keeps working.
 |---|---|
 | `run_plan_revisions.plan_json`, `run_review_rounds.verdict_json` | Versioned documents that are also published. Splitting them would create a second version of the format. |
 | `run_activity_events.payload_json` | 65 kinds of event, each with its own fields. `tool_name` becomes a generated column. |
-| `repository_rows.payload` | A cached copy of a provider response, replaced as a whole |
+| `repository_rows.payload_json` | A cached copy of a provider response, replaced as a whole |
 | `job_pending_completions.run_doc_json` | A document waiting to be published |
 | `mcp_server_versions.settings_json`, `declared_tools_json` | Two different shapes by transport, compared as a whole |
 | `mcp_tool_listings.tools_json` | Contains the server's own JSON Schemas |
-| `issue_brainstorms.seed`, `issue_brainstorm_versions.candidate` | Private drafts, read as a whole. The one part of `seed` that is updated alone, the missing context, moves to `issue_brainstorm_missing_context` in PR 3. |
-| `issue_brainstorm_publications.result`, `repository_issue_updates.result_json`, `local_git_operations.result` | Receipts, returned as they were saved |
-| `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.context` | Short-lived sign-in state. In `management_flows`, the four fields used in queries or bindings become columns (`host`, `binding`, `purpose`, `requester_id`), and the rest becomes `intent_json`. |
+| `issue_brainstorms.seed_json`, `issue_brainstorm_versions.candidate_json` | Private drafts, read as a whole. The one part of the seed that is updated alone, the missing context, is in `issue_brainstorm_missing_context`. |
+| `issue_brainstorm_publications.result_json`, `repository_issue_updates.result_json`, `local_git_operations.result_json` | Receipts, returned as they were saved |
+| `oauth_intents.intent_json`, `identity_linked_flows.intent_json`, `management_flows.intent_json` | Short-lived sign-in state. In `management_flows`, the four fields used in queries or bindings are columns: `host`, `binding`, `purpose` and `requester_id`. |
 
-PR 3 renames `payload`, `seed`, `candidate` and `result` to end in `_json`, and adds the missing
+PR 3 renamed `payload`, `seed`, `candidate` and `result` to end in `_json`, and added the missing
 `json_valid` checks to `run_doc_json` and `result_json`.
 
 `run_local_history.bytes` stays a blob, because its exact bytes are part of a digest.
@@ -291,9 +292,10 @@ working product.
 - Move the six run columns to tables. Add the generated columns, and triggers 2 and 3 for runs.
 - Remove the effect kinds that v56 retired from the `run_effects` check.
 - The upgrade creates the triggers after it copies the data, so no run gets a new snapshot version.
-- From now on an upgrade can have two steps, and the first stays when the second is blocked. The
-  `UPGRADE_BLOCKED` text in the server, the desktop app and the operations guide must then say to
-  roll back from the backup, instead of promising that nothing was changed.
+- All pending steps of an upgrade run in one transaction. A blocked upgrade therefore changes
+  nothing, also when an earlier step had succeeded, and `UPGRADE_BLOCKED` keeps its meaning.
+- Trigger 3 also covers `run_effects`. Snapshots contain these writes, but changing one didn't
+  raise the version before: each caller had to notice it.
 
 ### PR 3: everything else
 
@@ -305,6 +307,15 @@ working product.
   time with another precision, which the factory never writes, becomes milliseconds the next
   time that file is saved.
 - Add trigger 2 to the other write ledgers, and trigger 1 to the new agent tables.
+
+Four details that this design had left open:
+
+- A job file with a time that no clock can read, such as the leap second `23:59:60Z`, is an invalid
+  file. The format accepted it before, but neither JavaScript nor SQLite can read it.
+- `publishClaimedBy: null` in a draft reads back as absent. The factory never writes it.
+- A peer without `usageIncomplete`, from an old discussion, reads back as `false`. The portal treats
+  both the same.
+- An empty list of Sync results reads back as none. The factory never writes one.
 
 ### PR 4: check the JSON that stays
 

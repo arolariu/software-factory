@@ -9,6 +9,7 @@ export interface PortalRouter {
   readonly state: PortalEntry | null;
   readonly route: Route;
   readonly loading: boolean;
+  reload(): void;
   goto(url: URL, options: { replace: boolean; reset: boolean; shallow: boolean; state: PortalEntry | null }): Promise<void>;
   listen(
     before: (url: URL | null, delta?: number, scroll?: number) => boolean,
@@ -37,12 +38,18 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
   const guards = new SvelteMap<Guard, (() => void) | undefined>();
   let version = 0;
   let disposed = false;
-  let reloading = false;
+  // Set while an accepted reload may still ask whether it can leave.
+  let reloading: ReturnType<typeof setTimeout> | undefined;
+  function endReload() {
+    clearTimeout(reloading);
+    reloading = undefined;
+  }
   let visit = $state(0);
   let reentry = $state(0);
   let scrollTarget: number | null = null;
   let replay: { href: string; delta: number } | null = null;
   let intent: { href: string; replace: boolean; remount: boolean; discard: (() => void)[] } | null = null;
+  let opening = $state.raw<URL | null>(null);
   const reasons = () => [...guards.keys()].flatMap((guard) => {
     const reason = guard();
     return reason ? [reason === true ? 'Unsaved changes on this page' : reason] : [];
@@ -63,12 +70,17 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     replace ||= next.href === original;
     intent = { href: next.href, replace, remount, discard: allowed === true ? [] : discards() };
     if (remount) scrollTarget = null;
-    await router.goto(next, { replace, reset: remount, shallow, state });
+    if (!shallow) opening = next;
+    try {
+      await router.goto(next, { replace, reset: remount, shallow, state });
+    } finally {
+      if (opening === next) opening = null;
+    }
   }
 
   const stop = router.listen((next, delta, scroll) => {
     if (!next) {
-      if (reloading) { reloading = false; return true; }
+      if (reloading) { endReload(); return true; }
       return reasons().length === 0 && !hasDrafts?.();
     }
     const original = router.url;
@@ -121,10 +133,11 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     confirmLeave, go,
     pendingReasons: reasons,
     reload() {
-      if (disposed || reloading) return;
-      // Only the synchronous beforeunload of this accepted build reload is exempt.
-      reloading = true;
-      try { location.reload(); } finally { reloading = false; }
+      if (disposed) return;
+      // Only the beforeunload of this accepted reload is exempt. WebKit fires it a moment after the call.
+      endReload();
+      reloading = setTimeout(endReload, 1_000);
+      router.reload();
     },
     guardLeave(guard: Guard, onDiscard?: () => void) {
       version++;
@@ -133,6 +146,8 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     },
     get url() { return router.url; },
     get state() { return router.state; },
+    /** Whether a page is on its way, also in the few steps before Kit reports one that `go` asked for. */
+    get loading() { return router.loading || opening !== null; },
     get visit() { return visit; },
     get reentry() { return reentry; },
     get scrollTarget() { return scrollTarget; },

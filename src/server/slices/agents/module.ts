@@ -9,6 +9,7 @@ import { createAgentStore, type AgentStore } from './store.js';
 
 export { builtInAgentPackages, type BuiltInAgentPackage } from './builtins.js';
 export { createAgentGenerator } from './generation.js';
+export { GitUnavailableError } from './git-mirror.js';
 export { type AgentStore } from './store.js';
 
 /** Configuration dependencies for {@link createAgentsModule}. */

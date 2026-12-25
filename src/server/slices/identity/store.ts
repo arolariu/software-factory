@@ -3,7 +3,7 @@ import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
-import { AUTHENTICATED_SESSION_TTL_MS, PRE_AUTH_SESSION_TTL_MS } from './constants.js';
+import { AUTHENTICATED_SESSION_TTL_MS, PRE_AUTH_SESSION_TTL_MS, SESSION_NEVER_EXPIRES_AT } from './constants.js';
 import { storedProvider, type Registry } from './github-hosts.js';
 import type { VerifiedAuthorization, VerifiedRepository } from './oauth.js';
 import {
@@ -81,15 +81,19 @@ interface IdentityStoreOptions {
   db: SQLite.Database;
   registry: Registry;
   now: () => number;
+  keepSignedIn?: true | undefined;
 }
 
 /** Creates the SQLite persistence store for sessions, identities, delegated grants, and repository access state. */
-export function createIdentityStore({ db, registry, now }: IdentityStoreOptions) {
-  const liveSession = db.prepare<[string, number], Session>(`SELECT s.* FROM portal_sessions s
-    WHERE session_hash=? AND expires_at>? AND (user_id IS NULL OR EXISTS (
+export function createIdentityStore({ db, registry, now, keepSignedIn }: IdentityStoreOptions) {
+  // Until sign-in a session has no user. From then on it also ends with the owner's portal grant.
+  const liveSessions = `SELECT s.* FROM portal_sessions s
+    WHERE expires_at>? AND (user_id IS NULL OR EXISTS (
       SELECT 1 FROM delegated_grants g WHERE g.user_id=s.user_id AND g.identity_id=s.identity_id
         AND g.purpose='portal' AND g.registration_binding=s.registration_binding AND g.revoked_at IS NULL
-    ))`);
+    ))`;
+  const liveSession = db.prepare<[number, string], Session>(`${liveSessions} AND session_hash=?`);
+  const liveSessionsOf = db.prepare<[number, string], Session>(`${liveSessions} AND user_id=?`);
   const grantById = db.prepare<[string, string], Grant>('SELECT * FROM delegated_grants WHERE id = ? AND user_id = ?');
   const connectionById = db.prepare<[string, string], Connection>(`${connectionQuery} AND c.id = ?`);
   const connectionByUrl = db.prepare<[string, string, string], Connection>(
@@ -97,6 +101,9 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
   );
   const connectionsOf = db.prepare<[string], Connection>(`${connectionQuery} ORDER BY r.name,c.id`);
   const deleteExpiredSessions = db.prepare('DELETE FROM portal_sessions WHERE expires_at <= ?');
+  const deleteSessionsOf = db.prepare('DELETE FROM portal_sessions WHERE user_id=?');
+  // This database may come from a desktop app.
+  if (!keepSignedIn) db.prepare('DELETE FROM portal_sessions WHERE expires_at=?').run(SESSION_NEVER_EXPIRES_AT);
   const insertSession = db.prepare(`INSERT INTO portal_sessions
     (session_hash,csrf_token,user_id,identity_id,host_id,registration_binding,expires_at) VALUES (?,?,?,?,?,?,?)`);
   const denyConnection = db.prepare(`UPDATE connection_access SET denied_at=? WHERE connection_id=? AND user_id=? AND generation=?
@@ -133,12 +140,16 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
     VALUES (?,?,?,?,?,?,?,NULL) ON CONFLICT(connection_id)
     DO UPDATE SET grant_id=excluded.grant_id,generation=excluded.generation,access_verified_at=excluded.access_verified_at,denied_at=NULL`);
 
+  const registered = ({ host_id: host, registration_binding: binding }: Session) =>
+    !host || registry.bound(host, 'portal', binding ?? '') !== undefined;
+
   function getSessionByHash(sessionHash: string): Session | undefined {
-    const row = liveSession.get(sessionHash, now());
-    if (row?.host_id && !registry.bound(row.host_id, 'portal', row.registration_binding ?? '')) {
-      return undefined;
-    }
-    return row;
+    const row = liveSession.get(now(), sessionHash);
+    return row && registered(row) ? row : undefined;
+  }
+
+  function hasSession(owner: string): boolean {
+    return liveSessionsOf.all(now(), owner).some(registered);
   }
 
   const getSession = (id: string) => getSessionByHash(sha256Hex(id));
@@ -159,9 +170,15 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
       person,
       registration?.hostId ?? null,
       registration?.binding ?? null,
-      now() + (owner === null ? PRE_AUTH_SESSION_TTL_MS : AUTHENTICATED_SESSION_TTL_MS),
+      keepSignedIn && owner !== null
+        ? SESSION_NEVER_EXPIRES_AT
+        : now() + (owner === null ? PRE_AUTH_SESSION_TTL_MS : AUTHENTICATED_SESSION_TTL_MS),
     );
     return { sessionId: id, csrfToken };
+  }
+
+  function endSessions(owner: string): void {
+    deleteSessionsOf.run(owner);
   }
 
   function readGrant(
@@ -325,7 +342,9 @@ export function createIdentityStore({ db, registry, now }: IdentityStoreOptions)
   return {
     getSession,
     getSessionByHash,
+    hasSession,
     createSession,
+    endSessions,
     getGrant,
     getConnection,
     findConnection,

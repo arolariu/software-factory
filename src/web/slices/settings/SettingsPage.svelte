@@ -29,11 +29,12 @@
   } from './api.js';
   import AgenticSettingsTab from './components/AgenticSettingsTab.svelte';
   import ConnectionsSettingsTab, { disconnectBinding, disconnectRequest } from './components/ConnectionsSettingsTab.svelte';
+  import DesktopSettingsTab from './components/DesktopSettingsTab.svelte';
   import RuntimesSettingsTab from './components/RuntimesSettingsTab.svelte';
   import SetupClaimPanel from './components/SetupClaimPanel.svelte';
   import {
-    agenticTabSummary, ARTIFACT_POLL_INTERVAL_MS, connectionsTabSummary, DEFAULT_PHASE_PANE_WIDTH_PX, MANAGEMENT_TELEMETRY_COMPONENT,
-    MAX_ARTIFACT_POLL_ATTEMPTS, runtimesTabSummary, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
+    agenticTabSummary, ARTIFACT_POLL_INTERVAL_MS, connectionsTabSummary, DEFAULT_PHASE_PANE_WIDTH_PX, desktopTabSummary,
+    MANAGEMENT_TELEMETRY_COMPONENT, MAX_ARTIFACT_POLL_ATTEMPTS, runtimesTabSummary, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
   } from './constants.js';
   import type {
     ArtifactBranchAction, CopilotCatalogInspection, DeviceApprovalFlow,
@@ -41,6 +42,7 @@
   } from './types.js';
 
   const shell = useShell();
+  const { platform } = shell.desktop;
   const { initialHash = location.hash, onSignOut, read }: {
     initialHash?: string; onSignOut: () => Promise<void>; read: Pending<SettingsSnapshot>;
   } = $props();
@@ -116,11 +118,12 @@
       ...agenticTabSummary(runDefaultsDirty, runDefaultsStatus, plannerName) },
     { id: 'runtimes' as const, label: 'Managed Runtimes', icon: icons.host,
       ...runtimesTabSummary(teamRunsMode, settings?.deviceLabel) },
+    ...(platform ? [{ id: 'desktop' as const, label: 'Desktop', icon: icons.desktop, ...desktopTabSummary(platform) }] : []),
   ]);
 
   function followHash(hash: string) {
     const next = settingsSection(hash);
-    if (next && next !== 'shortcuts') activeTab = next;
+    activeTab = tabItems.find(({ id }) => id === next)?.id ?? activeTab;
     if (['#compute', '#team-runs'].includes(hash.toLowerCase())) runtime = 'github';
   }
 
@@ -432,6 +435,7 @@
         <RuntimesSettingsTab active={activeTab === 'runtimes'} bind:runtime bind:teamRunsMode bind:visualEvidenceEnabled
           bind:factoryManagedMaxConcurrent bind:deviceLabel {busy}
           onSelectConnectionsTab={() => selectTab('connections')} onSaveTeamRuns={() => saveTeamRuns(currentSettings)} />
+        {#if platform && activeTab === 'desktop'}<DesktopSettingsTab {platform} />{/if}
       </div>
     {/if}
   </section>
@@ -442,7 +446,7 @@
   .banner-notice { margin-block-end: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
   .instance-pill { display: inline-flex; align-items: center; gap: 6px; padding: 3px 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); font-size: var(--text-label); }
   .instance-pill code { font-family: var(--mono); color: var(--ink); font-weight: 600; }
-  .folder-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; position: relative; z-index: 2; }
+  .folder-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 4px; position: relative; z-index: 2; }
   .ftab { display: flex; flex-direction: column; align-items: stretch; gap: 3px; min-height: 0; padding: 8px 10px 9px; border: 1px solid var(--line); border-bottom: 0; border-radius: var(--radius) var(--radius) 0 0; background: var(--chrome); color: var(--muted); text-align: start; font-weight: 600; transition: background-color var(--motion), color var(--motion), border-color var(--motion); }
   .ftab:hover:not(.active) { background: var(--rail); color: var(--ink); }
   .ftab.active { background: var(--surface); color: var(--ink); border-color: var(--line); border-top: 2px solid var(--action); margin-bottom: -1px; padding-top: 7px; padding-bottom: 10px; }
@@ -460,7 +464,7 @@
     .ledger { border-radius: var(--radius); margin-top: 6px; }
   }
   @media (max-width: 560px) {
-    .folder-tabs { grid-template-columns: 1fr; }
+    .folder-tabs { grid-auto-flow: row; }
     .ftab .status { display: inline-flex; }
     .ftab-meta { display: none; }
   }

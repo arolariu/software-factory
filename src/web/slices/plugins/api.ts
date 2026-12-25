@@ -1,4 +1,4 @@
-import type { Context } from '@opentelemetry/api';
+import { context, type Context } from '@opentelemetry/api';
 import type { McpServerDetail, ToolListing } from '../../../shared/slices/mcp-servers/schemas.js';
 import type {
   AddPluginVersion,
@@ -11,7 +11,9 @@ import type {
   PluginVersionFiles,
   PluginZipPreview,
 } from '../../../shared/slices/plugins/schemas.js';
-import { readStore, sendStore } from '../../shell/http/client.js';
+import { PortalReadError, readStore, sendStore } from '../../shell/http/client.js';
+import { tracedFetch } from '../../shell/telemetry/fetch.js';
+import { triggerDownload } from '../../shell/ui/download.js';
 import { MCP_SERVERS_API_PATH } from '../mcp-servers/constants.js';
 import {
   PLUGIN_FIELD_MESSAGES,
@@ -58,10 +60,20 @@ export function estimateFileBytes(file: { text: string } | { base64: string }): 
   return Math.max(0, Math.floor((trimmed.length * 3) / 4) - padding);
 }
 
-/** Builds the download URL for `GET /api/settings/plugins/:id/export[?version=...]`. */
-export function exportPluginUrl(id: string, version?: number): string {
-  const base = `${PLUGINS_API_PATH}/${encodeURIComponent(id)}/export`;
-  return version === undefined ? base : `${base}?version=${version}`;
+/**
+ * Saves a version as a `.zip` file (`GET /api/settings/plugins/:id/export`). With a plain link, WebKit would save an
+ * error as if it were the file.
+ */
+export async function exportPlugin(
+  { id, name }: { id: string; name: string },
+  version: number,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<void> {
+  const url = `${PLUGINS_API_PATH}/${encodeURIComponent(id)}/export?version=${version}`;
+  const response = await tracedFetch(url, { signal }, traceContext ?? context.active());
+  if (!response.ok) throw await PortalReadError.from(response);
+  triggerDownload(`${name}-v${version}.zip`, 'application/zip', await response.blob());
 }
 
 /** Generates an initial set of Agent Plugins 1.0 files for a newly authored plugin. */

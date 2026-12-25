@@ -24,6 +24,9 @@ Mode: operate. Seven views share a run at `/runs/:runId` in the [portal](portal.
 - Tabs: Overview, Pieces, Plan, Files, Sessions, Activity and Cost. Keep
   revision comparison, session and piece inspection, review results and
   usage breakdowns. Honor deep links to the exact decision or session.
+- In the desktop app, a factory-managed run has **Show workspace** in the
+  header, named after the system's file manager. If there is no folder to show,
+  it is disabled and says why.
 - Files is read-only. The selected path opens from the Overview summary.
   Offer tree/list, path filter, source/diff, line numbers, wrapping,
   previous/next, viewed marks and find in file.

@@ -18,7 +18,7 @@ new record from the [template](template.md).
 | ADR | Decision | Amended by | In the code |
 |---|---|---|---|
 | [0000](0000-record-decisions-as-adrs-and-diagrams-as-code.md) | Record decisions as ADRs and draw diagrams as code | None | [Diagram index](../architecture/diagrams/README.md) |
-| [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a static Svelte portal from the factory's own origin | 0036 for routing, proposed 0032 for the folder layout | [Browser to server](../architecture/README.md#from-the-browser-to-the-server) |
+| [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a static Svelte portal from the factory's own origin | 0036 for routing, proposed 0032 for the folder layout. The owner's [profile picture](../architecture/threat-model.md#the-portals-headers) is the one thing the page loads from elsewhere | [Browser to server](../architecture/README.md#from-the-browser-to-the-server) |
 | [0003](0003-backend-one-node-process-fastify-modular-monolith.md) | Run one Node process with Fastify modules | Proposed 0032 for the folder layout | [Server components](../architecture/diagrams/c3a-factory-server-components.md) |
 | [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Store data in embedded SQLite and credentials in a separate vault | 0038 for the schema and settings, proposed 0014, 0021, 0029, 0030 and 0035 | [Data model](../architecture/data-model.md) |
 | [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner per factory, and preconditions instead of feature flags | 0026, 0037 | [Claim, connect and sync](../architecture/README.md#claim-connect-and-sync) |
@@ -26,6 +26,7 @@ new record from the [template](template.md).
 | [0036](0036-serve-a-static-sveltekit-portal-from-fastify.md) | Build the portal with static SvelteKit, still served by Fastify | None | [Portal sitemap](../architecture/diagrams/x1-portal-sitemap.md) |
 | [0037](0037-two-execution-runtimes.md) | Two runtimes, GitHub-managed and factory-managed, behind one contract | None | [Runtime matrix](../architecture/runtime-capability-matrix.md) |
 | [0038](0038-one-schema-and-upgrades-from-v56.md) | Create new databases from one schema, and upgrade existing ones from v56 | None | [Database guide](../architecture/database.md) |
+| [0039](0039-the-server-drives-the-desktop-app.md) | The server drives the desktop app, and the page gets no native permissions | None | [Desktop messages](../architecture/README.md#desktop-messages) |
 
 ## Proposed
 
@@ -40,8 +41,8 @@ new record from the [template](template.md).
 | [0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) | One state machine and one effect ledger for every run | Partly built: both runtimes share them, and the record says which rules match the code. See the [run engine](../architecture/run-engine.md) |
 | [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | Poll the platforms and push every change through one stream | Partly built: runs are polled, and activity is saved before it is streamed. There is no regular poll of issues and pull requests, no shared rate budget and no single stream |
 | [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Each table has one owner, and migrations have timestamped names | Built, except checking and rotating backups. 0038 dropped its migration ledger. See [how to change the schema](../architecture/database.md#change-the-schema) |
-| [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One approval at sign-in covers everything on GitHub | Not built: there are [separate grants](../architecture/diagrams/s1-sign-in-claim-and-grants.md). 0033 proposes linked accounts instead |
-| [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Treat agents and platform text as untrusted | Mostly built. The [threat model](../architecture/threat-model.md) lists each control and its limits |
+| [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One approval at sign-in covers everything on GitHub | Not built: there are [separate grants](../architecture/diagrams/s1-sign-in-claim-and-grants.md). 0033 proposes linked accounts instead. In the desktop app a session lasts until sign-out, as 0039 decided |
+| [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Treat agents and platform text as untrusted | Mostly built, including access levels, the host check and the [page policy](../architecture/threat-model.md#the-portals-headers). The [threat model](../architecture/threat-model.md) lists each control and its limits |
 | [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Pin SDK, runtime and protocol versions exactly | Built, except checking the version of the running Copilot runtime, its error codes and release tags |
 | [0025](0025-pull-requests-run-tests-coverage-and-a-build.md) | Every pull request runs tests, coverage and a build | Built, but `main` does not require the checks |
 | [0029](0029-scheduled-jobs-on-the-artifact-branch.md) | Keep scheduled jobs on the artifact branch and claim each slot there | Built. See [job claims](../architecture/diagrams/s15-job-claims.md) |

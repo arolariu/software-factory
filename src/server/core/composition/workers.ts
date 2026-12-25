@@ -44,7 +44,7 @@ export function createPortalWorkerContext(fetcher: typeof fetch = fetch): Portal
  * Returns a lookup of the single Factory owner principal (`management_owner`, the only user, or the only
  * user with an active portal grant) for background scheduled-job execution.
  */
-function createPortalOwnerResolver(db: SQLite.Database): () => Requester | null {
+export function createPortalOwnerResolver(db: SQLite.Database): () => Requester | null {
   const managedOwner = db.prepare<[], { provider: string; host: string; subject: string; registration_id: string }>(
     'SELECT provider, host, subject, registration_id FROM management_owner LIMIT 1',
   );

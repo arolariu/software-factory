@@ -23,6 +23,8 @@ erDiagram
   artifact_branches ||--o{ artifact_ownership_holds : has
   repo_connections ||--o{ attachment_batches : scopes
   repo_connections ||--o{ issue_brainstorms : scopes
+  issue_brainstorms ||--o{ issue_brainstorm_peers : seats
+  issue_brainstorms ||--o{ issue_brainstorm_missing_context : lacks
   issue_brainstorms ||--o{ issue_brainstorm_posts : orders
   issue_brainstorms ||--o{ issue_brainstorm_rounds : checkpoints
   issue_brainstorm_rounds ||--o{ issue_brainstorm_steps : tracks
@@ -35,19 +37,24 @@ erDiagram
   runs ||--o{ run_plan_revisions : proposes
   runs ||--o{ run_local_history : preserves
   runs ||--o{ run_pieces : schedules
+  run_pieces ||--o{ run_piece_checks : requires
+  run_pieces ||--o{ run_piece_dependencies : awaits
+  run_pieces ||--o{ run_piece_closed_pulls : abandoned
   runs ||--o{ run_sessions : records
   runs ||--o{ run_effects : reserves
   runs ||--o{ run_requests : deduplicates
   runs ||--o{ run_activity_events : orders
   runs ||--o| run_workspaces : uses
   run_sessions ||--o| run_local_turns : executes
+  run_local_turns ||--o{ run_local_turn_statuses : passes
+  run_local_turns ||--o{ run_local_turn_assets : loads
   plugins |o--o{ mcp_servers : owns
   mcp_servers ||--o{ mcp_server_versions : versions
   mcp_server_versions ||--o{ mcp_tool_listings : describes
   mcp_servers ||--o{ mcp_server_secrets : references
 ```
 
-This is a subset of `factory.sqlite` (schema `v57`). The vault
+This is a subset of `factory.sqlite`. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 [Vault cleanup](../data-model.md#retired-credentials) spans both.
 Hosted connector bindings retain profile and connection generations. No route creates

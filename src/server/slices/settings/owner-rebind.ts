@@ -110,14 +110,14 @@ export async function rebindManagedOwner(
       const anonymousFlowSessionHashes = db
         .prepare<[string], string>(
           `SELECT session_hash FROM management_flows
-           WHERE state IN ('pending','ready') AND json_extract(context,'$.host')=?`,
+           WHERE state IN ('pending','ready') AND host=?`,
         )
         .pluck()
         .all(owner.host);
       sessions.revokeSessionsForRebind(owner.registrationId, anonymousFlowSessionHashes);
       // Leave provisional credential references for the normal expiry sweep.
       db.prepare(
-        `UPDATE management_flows SET expires_at=0 WHERE state IN ('pending','ready') AND json_extract(context,'$.host')=?`,
+        `UPDATE management_flows SET expires_at=0 WHERE state IN ('pending','ready') AND host=?`,
       ).run(owner.host);
       db.prepare(`INSERT INTO management_audit (actor,action,occurred_at)
         SELECT user_id,'GITHUB_OWNER_REBOUND',? FROM identities WHERE provider=? AND issuer=? AND subject=?`).run(

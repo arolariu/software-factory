@@ -157,22 +157,20 @@ export function createReconcileHelpers(
       effects: allEffects.map((e) => [e.id, e.state, e.providerRef, e.problemCode, e.attempts]),
     });
 
-    return { state: run.state, snapshotVersion: run.snapshotVersion, milestone, routine };
+    return { state: run.state, milestone, routine };
   }
 
   function notifyIfChanged(runId: string, before: RunChangeFingerprint | null): void {
     if (!before || !state.onRunChanged) return;
     const after = captureFingerprint(runId);
     if (!after) return;
-    const versionBumped = after.snapshotVersion !== before.snapshotVersion;
     if (after.milestone !== before.milestone) {
       state.onRunChanged(runId, {
         urgent: true,
         stateChanged: after.state !== before.state,
-        versionBumped,
       });
     } else if (after.routine !== before.routine) {
-      state.onRunChanged(runId, { urgent: false, stateChanged: false, versionBumped });
+      state.onRunChanged(runId, { urgent: false, stateChanged: false });
     }
   }
 

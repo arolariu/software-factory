@@ -13,7 +13,7 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import { BRAINSTORM_PRUNE_BATCH_SIZE } from '../constants.js';
 import type { IssueDraftCoordinator } from '../drafting/coordinator.js';
-import type { DraftContext, IssueIdentityPort } from '../types.js';
+import type { DiscussionDesktopReads, DraftContext, IssueIdentityPort } from '../types.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import { discussionProblem, runDiscussion } from './discussion.js';
 import { createSdkWorkerFactory, resolveRoster, validateModels } from './peer.js';
@@ -222,7 +222,22 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     }
     pruneTimer = setTimeout(prune, delay).unref();
   }
+  const desktop: DiscussionDesktopReads = {
+    waiting(owner) {
+      const boards = store.waiting(owner.id);
+      const generations = new Map<string, number | undefined>();
+      // Once for each repository, because its boards can pile up until the owner acts.
+      for (const id of new Set(boards.map(board => board.connectionId))) {
+        // Access first, because the context throws once the grant is gone.
+        if (identity.readGrant(id, owner) !== 'denied') generations.set(id, identity.repositoryContext(id, owner)?.generation);
+      }
+      return boards.flatMap(({ generation, ...discussion }) =>
+        generations.get(discussion.connectionId) === generation ? [discussion] : []);
+    },
+    localSessions: () => active.size,
+  };
   return {
+    desktop,
     library: (owner: Requester, query: LibraryQuery) => store.library(accessible(owner), query),
     workspace(owner: Requester, id: string) {
       const origin = store.workspaceOrigin(owner.id, id);

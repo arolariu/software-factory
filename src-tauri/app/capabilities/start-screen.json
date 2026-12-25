@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "start-screen",
+  "description": "What the app's own start screen can do. The portal's page has a remote address, and no capability names one.",
+  "windows": ["main"],
+  "permissions": ["allow-retry", "allow-show-logs", "allow-quit"]
+}

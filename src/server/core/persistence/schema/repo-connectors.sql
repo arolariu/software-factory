@@ -72,8 +72,13 @@ CREATE TABLE local_git_operations (
   fingerprint TEXT NOT NULL,
   old_head TEXT,
   intended_head TEXT NOT NULL,
-  result TEXT NOT NULL CHECK (json_valid(result)),
+  result_json TEXT NOT NULL CHECK (json_valid(result_json)),
   state TEXT NOT NULL CHECK (state IN ('prepared','confirmed','failed')),
   PRIMARY KEY (user_id,request_id)
 ) STRICT;
 CREATE UNIQUE INDEX local_git_prepared ON local_git_operations(user_id,repository_id) WHERE state='prepared';
+
+-- A confirmed write is final.
+CREATE TRIGGER local_git_operations_confirmed_final BEFORE UPDATE ON local_git_operations
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;

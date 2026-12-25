@@ -24,13 +24,12 @@ import {
   MAX_LOCAL_OUTPUT_EXCERPT_CHARS,
   MAX_LOCAL_PROMPT_SUMMARY_CHARS,
   MAX_LOCAL_SIGNAL_CHARS,
-  MAX_LOCAL_TURN_HISTORY_ITEMS,
 } from './constants.js';
 import {
+  activityEventColumns,
   clip,
   clipAgentLabel,
   orderedInsightsMaterial,
-  serializeAgentList,
   toActivityEvent,
   toCostCheckpoint,
   toLocalTurn,
@@ -84,7 +83,7 @@ export function createTelemetryAndCostsQueries(
   ctx: RunStoreContext,
   insertActivityEventStmt: ReturnType<RunStoreContext['db']['prepare']>,
 ) {
-  const { db, now, touchOwnedSnapshotVersion } = ctx;
+  const { db, now, lists } = ctx;
   const insertActivityEvent = insertActivityEventStmt as ReturnType<
     typeof db.prepare<unknown[], ActivityEventRow>
   >;
@@ -160,9 +159,8 @@ export function createTelemetryAndCostsQueries(
     WHERE run_id=? AND stage=? AND run_session_id=? AND source=? AND source_id=? AND observation_marker=?`);
 
   const insertLocalTurn = db.prepare<unknown[], LocalTurnRow>(`INSERT INTO run_local_turns
-    (session_row_id,run_id,pass_kind,base_sha,status,prompt_summary,status_history_json,
-     agent_package,agent_name,agent_skills_json,agent_scripts_json,created_at,updated_at)
-    VALUES (?,?,?,?,'queued',?,?,?,?,?,?,?,?) RETURNING *`);
+    (session_row_id,run_id,pass_kind,base_sha,status,prompt_summary,agent_package,agent_name,created_at,updated_at)
+    VALUES (?,?,?,?,'queued',?,?,?,?,?) RETURNING *`);
   const localTurnRow = db.prepare<[string], LocalTurnRow>(
     'SELECT * FROM run_local_turns WHERE session_row_id=?',
   );
@@ -177,12 +175,11 @@ export function createTelemetryAndCostsQueries(
   );
   const writeLocalTurn = db.prepare(`UPDATE run_local_turns SET
     result_sha=?,status=?,error_code=?,error_note=?,failure_category=?,error_detail=?,exit_code=?,exit_signal=?,
-    retry_count=?,tool_call_count=?,failed_tool_count=?,prompt_summary=?,last_output_excerpt=?,status_history_json=?,
-    agent_package=?,agent_name=?,agent_skills_json=?,agent_scripts_json=?,
-    started_at=?,ended_at=?,heartbeat_at=?,updated_at=?
+    retry_count=?,tool_call_count=?,failed_tool_count=?,prompt_summary=?,last_output_excerpt=?,
+    agent_package=?,agent_name=?,started_at=?,ended_at=?,heartbeat_at=?,updated_at=?
     WHERE session_row_id=?`);
   const countRunFindingsRow = db.prepare<[string], { total: number }>(
-    "SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND sdk_type='supervisor.status' AND json_extract(payload_json, '$.toolName')='report_finding'",
+    "SELECT COUNT(*) AS total FROM run_activity_events WHERE run_id=? AND sdk_type='supervisor.status' AND tool_name='report_finding'",
   );
   const countActivityEventsBySessionEventStmt = db.prepare<
     [string, string, string],
@@ -195,12 +192,12 @@ export function createTelemetryAndCostsQueries(
   );
   const pendingActivityFinalizationRows = db.prepare<[number], RunRow>(`
     SELECT * FROM runs
-    WHERE activity_finalized_at IS NULL AND state IN ('completed', 'rejected', 'stopped', 'failed')
+    WHERE activity_finalized_at IS NULL AND terminal=1
     ORDER BY updated_at ASC, id ASC LIMIT ?`);
   const pruneOldActivityEventsStmt = db.prepare<[number]>(`
     DELETE FROM run_activity_events
     WHERE level >= 4 AND run_id IN (
-      SELECT id FROM runs WHERE state IN ('completed', 'rejected', 'stopped', 'failed') AND updated_at <= ?
+      SELECT id FROM runs WHERE terminal=1 AND updated_at <= ?
     )`);
 
   const upsertCostCheckpointTxn = db.transaction((checkpoint: NewRunCostCheckpoint): boolean => {
@@ -229,7 +226,6 @@ export function createTelemetryAndCostsQueries(
         checkpoint.usage.aiCredits, checkpoint.usage.premiumRequests, coverage?.aiCredits ?? null,
         coverage?.premiumRequests ?? null, marker, at, at,
       ).changes === 1;
-    if (updated) touchOwnedSnapshotVersion(checkpoint.runId);
     return updated;
   });
   const fillMissingCostCheckpointTxn = db.transaction(
@@ -244,15 +240,24 @@ export function createTelemetryAndCostsQueries(
           usage.aiCredits, usage.premiumRequests, now(), checkpoint.runId, checkpoint.stage,
           checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId, checkpoint.observationMarker,
         ).changes === 1;
-      if (updated) touchOwnedSnapshotVersion(checkpoint.runId);
       return updated;
     },
   );
+  const addLocalTurn = db.transaction((input: NewLocalTurn): LocalTurnRecord => {
+    const at = now();
+    const row = insertLocalTurn.get(
+      input.sessionRowId, input.runId, input.passKind, input.baseSha,
+      input.promptSummary == null ? null : clip(input.promptSummary, MAX_LOCAL_PROMPT_SUMMARY_CHARS),
+      clipAgentLabel(input.agentPackage), clipAgentLabel(input.agentName), at, at,
+    ) as LocalTurnRow;
+    lists.saveTurnLists(input.sessionRowId, { ...input, statusHistory: [{ status: 'queued', at }] });
+    return lists.localTurns([row])[0]!;
+  });
   const updateLocalTurn = db.transaction((sessionRowId: string, patch: LocalTurnPatch): void => {
     const row = localTurnRow.get(sessionRowId);
     if (!row) return;
-    const next = { ...toLocalTurn(row), ...patch };
-    const clippedHistory = next.statusHistory.slice(-MAX_LOCAL_TURN_HISTORY_ITEMS);
+    // The lists have tables of their own. They are saved below, if the patch contains them.
+    const next = { ...toLocalTurn(row, { statusHistory: [], agentSkills: [], agentScripts: [] }), ...patch };
     writeLocalTurn.run(
       next.resultSha, next.status, next.errorCode,
       next.errorNote === null ? null : clip(next.errorNote, MAX_LOCAL_ERROR_CHARS),
@@ -263,11 +268,10 @@ export function createTelemetryAndCostsQueries(
       next.retryCount, next.toolCallCount, next.failedToolCount,
       next.promptSummary === null ? null : clip(next.promptSummary, MAX_LOCAL_PROMPT_SUMMARY_CHARS),
       next.lastOutputExcerpt === null ? null : clip(next.lastOutputExcerpt, MAX_LOCAL_OUTPUT_EXCERPT_CHARS),
-      JSON.stringify(clippedHistory),
       clipAgentLabel(next.agentPackage), clipAgentLabel(next.agentName),
-      serializeAgentList(next.agentSkills), serializeAgentList(next.agentScripts, true),
       next.startedAt, next.endedAt, next.heartbeatAt, now(), sessionRowId,
     );
+    lists.saveTurnLists(sessionRowId, patch);
   });
 
   // The activity filters combine fixed clauses, so each combination is prepared once, when it is first used.
@@ -374,27 +378,16 @@ export function createTelemetryAndCostsQueries(
       }
       if (material) yield orderedInsightsMaterial(material);
     },
-    addLocalTurn(input: NewLocalTurn): LocalTurnRecord {
-      const at = now();
-      const summary = input.promptSummary == null ? null : clip(input.promptSummary, MAX_LOCAL_PROMPT_SUMMARY_CHARS);
-      const historyJson = JSON.stringify([{ status: 'queued', at }]);
-      return toLocalTurn(
-        insertLocalTurn.get(
-          input.sessionRowId, input.runId, input.passKind, input.baseSha, summary, historyJson,
-          clipAgentLabel(input.agentPackage), clipAgentLabel(input.agentName),
-          serializeAgentList(input.agentSkills), serializeAgentList(input.agentScripts, true), at, at,
-        ) as LocalTurnRow,
-      );
-    },
+    addLocalTurn: addLocalTurn.immediate,
     localTurn(sessionRowId: string): LocalTurnRecord | undefined {
       const row = localTurnRow.get(sessionRowId);
-      return row && toLocalTurn(row);
+      return row && lists.localTurns([row])[0];
     },
     localTurnsForRun(runId: string): LocalTurnRecord[] {
-      return localTurnsByRunRows.all(runId).map(toLocalTurn);
+      return lists.localTurns(localTurnsByRunRows.all(runId));
     },
     activeLocalTurns(runId?: string): LocalTurnRecord[] {
-      return (runId === undefined ? activeLocalTurnRows.all() : activeLocalTurnRowsByRun.all(runId)).map(toLocalTurn);
+      return lists.localTurns(runId === undefined ? activeLocalTurnRows.all() : activeLocalTurnRowsByRun.all(runId));
     },
     updateLocalTurn: updateLocalTurn.immediate,
     appendActivityEvent(input: ActivityEventInput): ActivityEventRecord | null {
@@ -438,7 +431,7 @@ export function createTelemetryAndCostsQueries(
         params.push(query.beforeSeq);
       }
       const descending = query.tail === true || (query.beforeSeq !== undefined && query.afterSeq === undefined);
-      const sql = `SELECT * FROM run_activity_events WHERE ${clauses.join(' AND ')} ORDER BY seq ${descending ? 'DESC' : 'ASC'} LIMIT ?`;
+      const sql = `SELECT ${activityEventColumns} FROM run_activity_events WHERE ${clauses.join(' AND ')} ORDER BY seq ${descending ? 'DESC' : 'ASC'} LIMIT ?`;
       params.push(limit);
       const rows = filteredStatement<ActivityEventRow>(sql).all(...params);
       return (descending ? rows.reverse() : rows).map(toActivityEvent);

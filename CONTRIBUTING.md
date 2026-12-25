@@ -27,10 +27,13 @@ npm test
 ```
 
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
-
 To use the portal, run `npm run build` and then `npm start`. It serves the compiled application and
-does not watch for changes, so build again after an edit. [First-time setup](README.md#quick-start) is
-needed only to sign in.
+does not watch for changes, so build again after an edit. In Copilot,
+[`/launch-web-app`](.github/skills/launch-web-app/SKILL.md) and
+[`/launch-desktop-app`](.github/skills/launch-desktop-app/SKILL.md) build and start the apps for you.
+They ask before they stop an older copy, and they record telemetry at full detail.
+[`/investigate-factory-telemetry`](.github/skills/investigate-factory-telemetry/SKILL.md) finds the cause of a problem in it.
+[First-time setup](README.md#quick-start) is needed only to sign in.
 
 ## Find the right code
 
@@ -74,7 +77,8 @@ Each slice has a `fence.json`. This is the one of the server's `skills`:
 ```
 
 - `exports` names the files that other slices may use, without `.ts`. So `page-loader.svelte`
-  stands for `page-loader.svelte.ts`. A file with `accessibleTo` is only for the code named there.
+  stands for `page-loader.svelte.ts`. A file with `accessibleTo` is only for the code named there:
+  the code that assembles the app, or a folder with its own fence, such as `server/runs/proofs`.
 - `imports` names the slices of the same tier that this one uses.
 - `tables` names the database tables of this slice. No other code may change them, or read them
   unless `sharedReads` in [the test](src/server/core/architecture-rules.test.ts) still allows it.
@@ -88,6 +92,7 @@ rules are points 6 to 11 of [ADR 0032](docs/adr/0032-vertical-slice-architecture
 
 - An import whose path is put together at run time, `import.meta.glob`, and `@import` in CSS.
 - In SQL, a table after a comma, keywords in small letters, and a query put together from several strings.
+  If a query fills in the whole name of its table, the check goes by the tables that the file names.
 - Which slices a test inside a slice uses, and which tables any test uses. It does see a portal test that
   uses server code, and a test in `core/` or `shell/` that uses a slice. E2E tests and tests of the code
   that assembles the app are exempt.
@@ -99,7 +104,7 @@ Search for an existing type before adding one. Each type has one definition, in 
 | Kind | Home | Example |
 |---|---|---|
 | Request or response | `src/shared/slices/<slice>/schemas.ts`, or a file beside it for a larger topic. Derived from its schema with `Static` | `RunDetailDto` |
-| Fixed set of values used in several files | One `as const` list with its derived type, in the owning slice's `constants.ts`: under `src/server/slices/` or `src/web/slices/` if only the server or only the portal uses it, otherwise under `src/shared/slices/`. `src/shared/core/constants.ts` if both use it and no slice owns it | `RUN_MERGE_METHODS`, `MergeMethod` |
+| Fixed set of values used in several files | One `as const` list with its derived type, in the owning slice's `constants.ts`: under `src/server/slices/` or `src/web/slices/` if only the server or only the portal uses it, otherwise under `src/shared/slices/`. `src/shared/core/constants.ts`, or a file beside it such as `time-windows.ts`, if both use it and no slice owns it | `RUN_MERGE_METHODS`, `MergeMethod` |
 | Server or portal type used by several files | `types.ts` of its slice; `src/server/core/` if several server slices share it | `JobBranchSyncRecord`, `FileEncoding` |
 | Database row | Private to the store that reads it | `WorkItemRow` |
 | What a module needs from another | The `types.ts` of the module that needs it | `IssueIdentityPort` |
@@ -147,7 +152,9 @@ The comment on `scanTypeViolations` lists the remaining gaps in how it reads tes
 ## Choose the checks
 
 Start with the smallest check that covers the change. Put behavior tests beside the module in
-`<module>.test.ts`, and browser flows in `*.e2e.test.ts`.
+`<module>.test.ts`, and browser flows in `*.e2e.test.ts`. Those import `test` from
+[their helper](src/web/shell/e2e.test-helper.ts), which fails if the
+[page policy](src/server/core/http/security-headers.ts) blocks something on a page.
 
 | Change | Command or guide |
 |---|---|
@@ -158,6 +165,7 @@ Start with the smallest check that covers the change. Put behavior tests beside 
 | Portal components in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
 | Coverage | `npm run coverage` for both suites, or `npm run coverage:server` and `npm run coverage:web` for one |
 | End-to-end flows | `npm run build`, then `npm run test:browser` |
+| Rust code in `src-tauri/` | `cargo +1.95.0 fmt --manifest-path src-tauri/Cargo.toml --all`, then `clippy` and `test` with `--locked --manifest-path src-tauri/Cargo.toml --all-targets`, and `-- -D warnings` after that for `clippy`. Pull requests don't run them. Start the [Desktop workflow](.github/workflows/desktop-ci.yml) on your branch for the other systems |
 | Desktop or container | [Native build and smoke checks](docs/operations.md#desktop) · [Image smoke checks](docs/operations.md#linux-container) |
 
 For quick feedback, add `-- --changed HEAD` to `npm test`, or `--changed HEAD` to the portal command. Run
@@ -202,4 +210,12 @@ both full suites before you submit, because that selection can miss files read a
    their results, and anything you did not verify.
 
 Every pull request runs the server tests, the portal tests, and a build with the E2E tests. GitHub does not
-start them while the pull request has a merge conflict. Desktop packages are built only on pushes to `main`.
+start them while the pull request has a merge conflict.
+
+The [desktop workflow](.github/workflows/desktop-ci.yml) runs on pushes to `main` and on demand. Opening a
+pull request does not start it. Before you merge a desktop change, push its branch and run
+`gh workflow run desktop-ci.yml --ref <branch>`. You need write access. The workflow builds the Windows,
+macOS and Linux packages when `checks` passes, even if `coverage` fails. That job also runs the server and
+portal tests, so look at it before you use a package. The workflow starts each package too, and waits until
+the portal works in its window. It does that for Linux and macOS on newer systems as well. If no macOS
+runner is free, run that job again.

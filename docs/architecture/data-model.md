@@ -21,6 +21,16 @@ AES-256-GCM binds each encrypted value to its reference and purpose. The marker 
 the key. Vault writes commit separately: on application failure delete the new reference;
 retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
 
+`portal_sessions` holds a hash of each session's ID, never the ID itself. A session
+lasts 15 minutes before sign-in and 8 hours after it. In the desktop app a signed-in one
+lasts until sign-out ([ADR 0039](../adr/0039-the-server-drives-the-desktop-app.md)): its
+`expires_at` is the end of the year 9999. The owner has only one there. Signing in ends
+any other and signing out ends them all. A session whose cookie is lost ends at the next
+sign-in. Until then the owner counts as signed in. A revoked portal grant, a removed
+GitHub App and a rebind end a session in both. Restoring a backup brings back the
+sessions it holds. On the desktop they don't run out, so sign in or out afterwards to end
+them.
+
 `connector_profiles` keeps immutable versions under one profile ID; an update names
 both that ID and its expected generation. `repo_connector_bindings` retains the exact
 profile generation, grant, principal and native repository for each connection generation,
@@ -59,9 +69,9 @@ with the immutable version; only one version can exist per round.
 Each board pins the owner, original
 connection generation, provider, repository and Copilot account. Reconnecting
 does not transfer access. Shared posts, immutable versions and votes are
-application records, not SDK history. The private seed JSON can also name
-unverified recent issues, documentation or labels. These read statuses are not owner input
-and are refreshed when a discussion continues. The roster records each peer's
+application records, not SDK history. A board also lists the recent issues,
+documentation or labels that could not be read. This is not owner input
+and is refreshed when a discussion continues. A row for each peer records its
 measured credits and gaps even when a turn was interrupted or its reply was
 invalid. Approval requires the completed round's unanimous verdicts and
 matching version under current guidance. Older ballots still refer to a
@@ -81,7 +91,7 @@ is uncertain. The [service](../../src/server/slices/issues/brainstorming/service
 checks on startup and hourly, pruning at most 50 boards per transaction and
 yielding between full batches. A failed sweep logs a safe error code and
 retries on the next hourly tick. After 30 days from confirmation
-it clears the seed, private title and display name, posts, votes, checkpoints,
+it clears the seed, missing context, private title and display name, posts, votes, checkpoints,
 recaps and versions, retaining the board
 identity, roster and receipts. Archives and unresolved publications do not
 expire. Protect backups separately: pruning the database does not edit them.
@@ -230,11 +240,23 @@ transaction. A verified takeover cancels the previous owner's update.
 | `workspaces/<run-id>/` | Local Git workspace. Deleted when the run ends, or 24 hours after it needs attention. Not a source for restoring run state. |
 | `agents-git/` | [Local agent Git history](../../src/server/slices/agents/git-mirror.ts). Protect it as repository content. |
 | `telemetry/otel.ndjson` | Rolling diagnostic output. Treat it as private even after sanitization. |
+| `telemetry/desktop.log` | The desktop app's own log. It says when and why the server stopped and, up to a limit, when a run or job ended. It holds no titles or tokens. |
 
 On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key store
 (including `desktop-vault.key.dpapi` on Windows), not `management-vault.key`.
 `desktop-storage.json` holds portal storage; `desktop-instance.lock` and
-`desktop-vault-key.lock` coordinate processes.
+`desktop-vault-key.lock` coordinate processes. The window's size and place are in
+`.window-state.json`, in the app's configuration folder. On macOS that's the data
+directory too. On Linux [the app keeps the size itself](../../src-tauri/app/src/place.rs), as
+`windowSize` in `desktop-settings.json`. On Windows and Linux the window's web view keeps its own files in the
+data directory, among them the
+[cookie that keeps the owner signed in](../operations.md#desktop).
+
+`desktop-settings.json` holds the app's own settings, such as its notifications and
+the zoom, and has a version of its own. The app keeps fields it doesn't know. If it
+can't read the file or use what's in it, it works with the defaults, and the log says
+why. Only starting at sign-in stays as the system has it. The owner's next change keeps
+content it can't use beside the new file, as `desktop-settings.old.json`.
 
 ## Migrations
 
@@ -244,7 +266,8 @@ from **v56**, are upgraded by migrations. An older database is refused with
 
 [Startup](../../src/server/main.ts) backs up an older database before workers start. Each
 migration runs in its own immediate transaction, including `foreign_key_check`.
-`user_version` tracks progress. A newer database is refused, and readiness requires every
+`user_version` tracks progress. A newer database is refused with
+[`DATABASE_TOO_NEW`](../operations.md#upgrade-or-roll-back), and readiness requires every
 table, index, trigger and view of the schema.
 
 To [change the schema](database.md#change-the-schema), edit the slice's schema file and add a

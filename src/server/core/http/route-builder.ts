@@ -3,10 +3,10 @@ import type { Static, TSchema } from 'typebox';
 import Compile from 'typebox/compile';
 import { EmptySchema } from '../../../shared/core/schemas.js';
 import type { MaybePromise } from '../../../shared/core/types.js';
-import { callerOf, routeAccess, type RouteAccess, type RouteCaller } from './access.js';
-import { ACCEPTED_HTTP_STATUS, JSON_CONTENT_TYPE, NO_STORE_CACHE_CONTROL } from './constants.js';
+import { callerOf, guardRoutes, type RouteAccess, type RouteCaller } from './access.js';
+import { ACCEPTED_HTTP_STATUS, JSON_CONTENT_TYPE, NO_STORE_CACHE_CONTROL, OWNER_BODY_LIMIT } from './constants.js';
 import type { HttpSessionGuards } from './guards.js';
-import { ApiFailure, sendProblem } from './problems.js';
+import { ApiFailure, problemHandler } from './problems.js';
 
 /** HTTP methods that the factory's routes use. */
 type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -46,7 +46,7 @@ interface RouteParts<
   readonly body?: B | undefined;
   /** When `true` (or when `body === EmptySchema`), coerces an omitted `undefined` body to `{}` before validation. */
   readonly optionalBody?: boolean | undefined;
-  /** Optional per-route request payload byte ceiling overriding Fastify's default limit. */
+  /** The largest body in bytes. Without it, the owner may send {@link OWNER_BODY_LIMIT}, and anyone else what the app allows. */
   readonly bodyLimit?: number | undefined;
 }
 
@@ -119,13 +119,9 @@ function sendAccepted<S extends TSchema>(
 
 const emptyBodySchema: TSchema = EmptySchema;
 
-/** Creates a {@link RouteRegistrar} bound to `app`. Only public routes work without `guards`. */
+/** Creates a {@link RouteRegistrar} for `app`, which checks who calls its routes. Only public routes work without `guards`. */
 export function createRouteRegistrar(app: FastifyInstance, guards?: HttpSessionGuards): RouteRegistrar {
-  function accessOptions(access: RouteAccess, method: RouteMethod, url: string) {
-    if (access === 'public') return routeAccess(access);
-    if (!guards) throw new Error(`${method} ${url} needs session guards.`);
-    return routeAccess(access, guards);
-  }
+  guardRoutes(app, guards);
 
   function route<
     P extends TSchema = typeof EmptySchema,
@@ -138,12 +134,12 @@ export function createRouteRegistrar(app: FastifyInstance, guards?: HttpSessionG
     parts: RouteParts<P, Q, B, A>,
     handler: RouteHandler<P, Q, B, A>,
   ): void {
-    const { access, params, querystring, body, optionalBody, bodyLimit } = parts;
+    const { access, params, querystring, body, optionalBody, bodyLimit = access === 'owner' ? OWNER_BODY_LIMIT : undefined } = parts;
     const allowEmptyBody = optionalBody ?? body === emptyBodySchema;
     app.route<{ Params: Static<P>; Querystring: Static<Q>; Body: Static<B> }>({
       method,
       url,
-      ...accessOptions(access, method, url),
+      config: { access },
       ...(method === 'GET' && { exposeHeadRoute: false }),
       schema: {
         querystring: querystring ?? EmptySchema,
@@ -157,7 +153,7 @@ export function createRouteRegistrar(app: FastifyInstance, guards?: HttpSessionG
           done();
         },
       }),
-      errorHandler: sendProblem,
+      errorHandler: problemHandler,
       async handler(request, reply) {
         return handler(request, reply, callerOf<A>(request));
       },

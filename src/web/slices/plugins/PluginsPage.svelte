@@ -33,7 +33,7 @@
   import { MAX_PLUGIN_ARCHIVE_BYTES } from '../../../shared/slices/plugins/constants.js';
   import {
     acceptPluginServerListing, addPluginVersion, archivePlugin, confirmPluginServerSecret,
-    createPlugin, deletePlugin, deletePluginServerSecret, exportPluginUrl, formatByteCount, getPluginDetail,
+    createPlugin, deletePlugin, deletePluginServerSecret, exportPlugin, formatByteCount, getPluginDetail,
     getPluginVersion, importPluginZip, listPluginServerTools, pluginFieldMessage, pluginProblemMessage,
     restorePlugin, setPluginServerSecret, starterPluginFiles,
   } from './api.js';
@@ -648,7 +648,8 @@
             <span class="chip green-chip">Ready</span>
           {/if}
           <div class="plugin-actions">
-            <a class="control-link compact-link" href={exportPluginUrl(plugin.id, currentVer.version)} download>Export .zip</a>
+            <button type="button" class="compact-btn" disabled={busy}
+              onclick={() => void perform(() => exportPlugin(plugin, currentVer.version, lifetime.signal))}>Export .zip</button>
             <button type="button" class="compact-btn" disabled={busy} onclick={handleArchiveToggle}>
               {plugin.archived ? 'Restore' : 'Archive'}
             </button>
@@ -814,7 +815,7 @@
   .plugin-title { margin: 0; font: var(--text-section)/1.3 var(--mono); font-weight: 700; }
   .plugin-hash { font-size: var(--text-label); color: var(--muted); }
   .plugin-actions { margin-inline-start: auto; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .compact-btn, .compact-link { min-block-size: 24px; padding: 0 8px; font-size: var(--text-label); }
+  .compact-btn { min-block-size: 24px; padding: 0 8px; font-size: var(--text-label); }
   .danger-solid { background: var(--danger); border-color: var(--danger); color: var(--surface); }
   .danger-solid:hover:not(:disabled) { background: var(--red-ink); }
 

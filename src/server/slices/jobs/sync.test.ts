@@ -447,6 +447,39 @@ describe('createJobSyncService', () => {
     });
   });
 
+  it('reports a file with a leap second and keeps the other jobs', async () => {
+    const store = createJobStore(open(), () => 1_765_350_000_000);
+    const cachedJob = makeJob('good-job');
+    const cachedVersion = makeVersion('good-job', 1);
+    store.replaceConnectionProjection('c1', 'u1', sha('1'), {
+      jobs: [{ blobSha: sha('a'), doc: cachedJob }], versions: [{ blobSha: sha('b'), doc: cachedVersion }], runs: [],
+    });
+    const bytes = Buffer.from(serializeJobYaml(makeJob('leap-job')).toString('utf8')
+      .replace('updatedAt: 2026-12-10T07:00:00.000Z', 'updatedAt: 2026-12-31T23:59:60Z'));
+    expect(bytes.toString('utf8')).toContain('23:59:60Z');
+    const sync = createJobSyncService({
+      artifacts: {
+        syncBranch: vi.fn().mockResolvedValue(makeBranch('c1', { lastFactoryCommitSha: sha('2'), observedHeadSha: sha('2') })),
+        listNamespaceTree: vi.fn().mockResolvedValue({
+          commitSha: sha('2'),
+          entries: [
+            { path: 'jobs/good-job/job.yaml', sha: sha('a'), size: 1 },
+            { path: 'jobs/good-job/versions/v1.yaml', sha: sha('b'), size: 1 },
+            { path: 'jobs/leap-job/job.yaml', sha: gitBlobSha(bytes), size: bytes.byteLength },
+          ],
+        }),
+        readBlobBySha: vi.fn().mockResolvedValue(bytes),
+      },
+      store,
+      listConnections: () => defaultConnections,
+    });
+    await expect(sync.syncConnection(requester, 'c1')).rejects.toMatchObject({ code: 'JOB_INVALID_YAML' });
+    expect(store.listCachedDocuments('c1')).toEqual(new Map<string, unknown>([
+      ['jobs/good-job/job.yaml', cachedJob], ['jobs/good-job/versions/v1.yaml', cachedVersion],
+    ]));
+    expect(store.getBranchSync('c1')?.syncErrorCode).toBe('JOB_INVALID_YAML');
+  });
+
   it('rejects oversized tree entries with JOB_INVALID_YAML before fetching the blob', async () => {
     const db = open();
     const store = createJobStore(db, () => 1_765_350_000_000);

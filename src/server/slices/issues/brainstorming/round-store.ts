@@ -12,8 +12,7 @@ type Checkpoint = RoundKey & {
   contextDigest: string; baseVersion: number; stage: BrainstormProgress['stage']; corrections: number;
 };
 type Step = BrainstormProgress['steps'][number] & { stage: BrainstormStage; corrected: number };
-const count = (row: BoardRow): number => JSON.parse(row.roster).length;
-const writer = (row: BoardRow) => (row.round - 1) % count(row) + 1;
+const writer = (row: BoardRow) => (row.round - 1) % row.agents + 1;
 const changed = (): never => { throw new ApiFailure('BRAINSTORM_CHANGED'); };
 
 // All mutations participate in the board transaction. Only the board publishes notices.
@@ -45,7 +44,7 @@ export function createRoundStore(db: SQLite.Database) {
     const submitted = (stage: BrainstormStage) => all.filter(s => s.stage === stage && s.status === 'submitted').length;
     const stage = round.stage;
     const peers = stage === 'complete' ? [] : stage === 'draft' ? [writer(row)] :
-      Array.from({ length: count(row) }, (_, i) => i + 1);
+      Array.from({ length: row.agents }, (_, i) => i + 1);
     return {
       stage, attempt: round.attempt, writer: writer(row), corrections: round.corrections,
       proposals: submitted('propose'), verdicts: submitted('verdict'),
@@ -66,7 +65,7 @@ export function createRoundStore(db: SQLite.Database) {
     if (!round || !recovery(row, round)) return changed();
     const context = !round.contextDigest || !verified ? 'unknown' : round.contextDigest === digest ? 'unchanged' : 'changed';
     const { attempt } = round;
-    const n = count(row);
+    const n = row.agents;
     const all = steps.all(row.id, row.round);
     const pending = (stage: BrainstormStage) => (stage === 'draft' ? [writer(row)] : Array.from({ length: n }, (_, i) => i + 1))
       .filter(peer => stage === 'verdict' && context !== 'unchanged' ||
@@ -91,8 +90,8 @@ export function createRoundStore(db: SQLite.Database) {
     VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(board_id,round,stage,peer) DO UPDATE SET
     status=excluded.status, corrected=excluded.corrected, problem=excluded.problem, post_sequence=excluded.post_sequence`);
   const setStage = db.prepare('UPDATE issue_brainstorm_rounds SET stage=? WHERE board_id=? AND round=?');
-  const versionsBefore = db.prepare<[string, number], { round: number; guidance: number; version: number; candidate: string }>(`
-    SELECT round,guidance_sequence AS guidance,version,candidate FROM issue_brainstorm_versions
+  const versionsBefore = db.prepare<[string, number], { round: number; guidance: number; version: number; candidate_json: string }>(`
+    SELECT round,guidance_sequence AS guidance,version,candidate_json FROM issue_brainstorm_versions
     WHERE board_id=? AND version<? ORDER BY version DESC LIMIT 11`);
   const verdictPosts = db.prepare<[string, number], { sequence: number }>(`SELECT s.post_sequence AS sequence
     FROM issue_brainstorm_steps s JOIN issue_brainstorm_rounds r USING(board_id,round)
@@ -120,7 +119,7 @@ export function createRoundStore(db: SQLite.Database) {
     saveStep.run(row.id, row.round, stage, peer, status, status === 'correcting' ? 1 : prior?.corrected ?? 0,
         problem, status === 'submitted' ? row.sequence : null);
     if (status === 'submitted' && (stage === 'draft' ||
-      steps.all(row.id, row.round).filter(s => s.stage === stage && s.status === 'submitted').length === count(row))) {
+      steps.all(row.id, row.round).filter(s => s.stage === stage && s.status === 'submitted').length === row.agents)) {
       setStage.run(stage === 'propose' ? 'verdict' : stage === 'verdict' ? 'draft' : 'complete', row.id, row.round);
     }
     return true;
@@ -132,7 +131,7 @@ export function createRoundStore(db: SQLite.Database) {
       items: versions.slice(0, 10).map(v => {
         const idea = checkpoint.get(id, v.round)?.stage === 'complete';
         return {
-          round: v.round, current: JSON.parse(v.candidate) as BrainstormCandidate, guidanceSequence: v.guidance,
+          round: v.round, current: JSON.parse(v.candidate_json) as BrainstormCandidate, guidanceSequence: v.guidance,
           basis: idea ? 'idea' : 'draft', votes: idea ? ballot.all(id, v.round) : oldVotes.all(id, v.version, v.guidance),
         };
       }),

@@ -358,6 +358,11 @@ it.each(['default', 'explicit'] as const)('starts the native CLI in live mode on
     expect(await (await fetch(`${server.address}/api/setup/status`)).json()).toMatchObject({
       state: 'unclaimed', pairingAvailable: true, signInAvailable: true,
     });
+    // Every server has it, but only the desktop app's entry point reads it.
+    expect(server.desktop?.status()).toEqual({ signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 0 });
+    // Only the desktop app's cookie outlives the browser.
+    expect((await fetch(`${server.address}/api/auth/csrf`)).headers.get('set-cookie'))
+      .toMatch(/^factory_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax$/);
     expect(existsSync(join(expected, 'factory.sqlite'))).toBe(true);
     if (mode === 'explicit') expect(existsSync(dataDir)).toBe(false);
   } finally {
@@ -370,8 +375,7 @@ it.each(['FACTORY_GITHUB_CLIENT_ID', 'FACTORY_GITHUB_PORTAL_CLIENT_ID'])('allows
   const port = await unusedPort();
   const before = process.listenerCount('SIGTERM');
   const server = await runCli({
-    FACTORY_DATA_DIR: dataDir, PORT: port,
-    FACTORY_PUBLIC_ORIGIN: 'https://factory.example', [key]: 'factory-client',
+    FACTORY_DATA_DIR: dataDir, PORT: port, [key]: 'factory-client',
   }, [], artifactDir);
   if (!server) throw new Error('Expected a running server');
   try {
@@ -471,10 +475,27 @@ it.each([
 });
 
 it('starts management mode without credentials', async () => {
-  const server = await startServer({ dataDir, artifactDir, port: 0, management: { publicOrigin: 'https://factory.example' } });
+  const server = await startServer({ dataDir, artifactDir, port: 0, management: { publicOrigin: 'http://127.0.0.1' } });
   try {
     const status = await fetch(`${server.address}/api/setup/status`);
     expect(await status.json()).toEqual({ state: 'unclaimed', pairingAvailable: true, paired: false, signInAvailable: false });
+  } finally {
+    await server.close();
+  }
+});
+
+it('answers only for the host in its public address', async () => {
+  const server = await startServer({ dataDir, artifactDir, port: 0, management: { publicOrigin: 'https://factory.example' } });
+  const status = (path: string, host: string) => new Promise((resolve, reject) => {
+    get(new URL(path, server.address), { headers: { host } }, (response) => {
+      response.resume();
+      resolve(response.statusCode);
+    }).on('error', reject);
+  });
+  try {
+    expect(await status('/api/setup/status', 'factory.example')).toBe(200);
+    expect(await status('/api/setup/status', 'evil.example')).toBe(421);
+    expect(await status('/healthz', '127.0.0.1')).toBe(200);
   } finally {
     await server.close();
   }
@@ -610,11 +631,14 @@ it.each([true, false])('backs up a v56 database, and its vault if there is one, 
   expect(describeFile(join(dataDir, 'factory.sqlite'))).toEqual([SCHEMA_VERSION, 2]);
 });
 
-it('refuses a database too old to upgrade without touching it or making a backup', async () => {
+it.each([
+  ['too old to upgrade', 'too-old', 'too old to upgrade'],
+  ['from a newer version', 'too-new', 'requires a newer'],
+] as const)('refuses a database %s without touching it or making a backup', async (_what, failure, message) => {
   const path = join(dataDir, 'factory.sqlite');
-  prepareUpgradeFailure(path, 'too-old');
+  prepareUpgradeFailure(path, failure);
   const before = readFileSync(path);
-  await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('too old to upgrade');
+  await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow(message);
   expect(readFileSync(path).equals(before)).toBe(true);
   expect(existsSync(join(dataDir, 'backups'))).toBe(false);
 });

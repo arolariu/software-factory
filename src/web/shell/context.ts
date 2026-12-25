@@ -1,4 +1,5 @@
 import { getContext, setContext } from 'svelte';
+import { createDesktop, type Desktop } from './desktop.js';
 import type { ToastInput, ToastNotification } from './feedback/toasts.svelte.js';
 import type { ConfirmRequest } from './feedback/confirm.svelte.js';
 import type { ShellPulse } from './shell-pulse.svelte.js';
@@ -103,6 +104,8 @@ export interface AccessProgress {
 
 /** Typed Svelte context ports exposed by `AppShell` to portal pages and widgets. */
 export interface ShellPorts {
+  /** The desktop app around the portal. In a browser its `platform` is null. */
+  readonly desktop: Desktop;
   /** Ephemeral draft and queue-position cache retired on sign-out or connection loss. */
   readonly drafts: ReturnType<typeof createDrafts>;
   /** Current owner attention from the shared summary read. */
@@ -154,7 +157,7 @@ export interface ShellPorts {
 }
 
 const key = Symbol('shell');
-const standalone: Omit<ShellPorts, 'drafts'> = {
+const standalone: Omit<ShellPorts, 'desktop' | 'drafts'> = {
   connectionsCount: null, copilotCount: null, signOut: () => Promise.resolve(),
   get url() { return new URL(location.href); }, entry: {}, replaceView() {}, scope: null, scopeName: null, setScope() {},
   accessVersion: 0, checkAccess: () => Promise.resolve(), reportFreshness() {}, notifyToast() {}, showToast() {}, navigate() {},
@@ -168,7 +171,7 @@ export function provideShell(ports: ShellPorts): void {
 
 /** Reads {@link ShellPorts} from Svelte context, falling back to standalone no-ops in isolated component mounts. */
 export function useShell(): ShellPorts {
-  return getContext<ShellPorts | undefined>(key) ?? { ...standalone, drafts: createDrafts() };
+  return getContext<ShellPorts | undefined>(key) ?? { ...standalone, desktop: createDesktop(), drafts: createDrafts() };
 }
 
 /**
@@ -215,7 +218,7 @@ export function defineQueue<T>() {
 /** Builds a Svelte `mount(..., { context })` map pre-populated with partial {@link ShellPorts} overrides for tests. */
 export function shellContext(ports: Partial<ShellPorts>): Map<unknown, unknown> {
   const defaults: ShellPorts = {
-    ...standalone, drafts: createDrafts(),
+    ...standalone, desktop: createDesktop(), drafts: createDrafts(),
     replaceView(href) { history.replaceState(history.state, '', href); },
   };
   return new Map([[key, Object.defineProperties(defaults, Object.getOwnPropertyDescriptors(ports))]]);

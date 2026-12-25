@@ -19,7 +19,7 @@ import type {
 import { registerPortalRoutes } from '../../core/composition/portal-routes.js';
 import type { PortalSlicePorts } from '../../core/composition/types.js';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { ApiFailure, sendProblem } from '../../core/http/problems.js';
+import { ApiFailure, problemHandler } from '../../core/http/problems.js';
 import type { ArtifactRoutesPort } from '../artifacts/routes.js';
 import { registerJobRoutes, type JobRoutesPort } from './routes.js';
 
@@ -303,7 +303,7 @@ async function createStandaloneJobServer(
 ): Promise<FastifyInstance> {
   app = Fastify({
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-    frameworkErrors: sendProblem,
+    frameworkErrors: problemHandler,
   });
   const guards = createSessionGuards({
     origin,
@@ -318,7 +318,7 @@ async function createStandaloneJobServer(
 async function createPortalServer(slices: PortalSlicePorts): Promise<FastifyInstance> {
   app = Fastify({
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-    frameworkErrors: sendProblem,
+    frameworkErrors: problemHandler,
   });
   registerPortalRoutes(app, { slices, publicOrigin: origin });
   await app.ready();

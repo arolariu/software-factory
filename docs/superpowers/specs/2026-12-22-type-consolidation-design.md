@@ -34,7 +34,7 @@ today stops loading.
 ## Checking stored JSON
 
 One helper, `parseStored(schema, text, source)`, replaces casts and typed assignments. `source`
-is a fixed label such as `job_versions.contract_json`. It throws `StoredDataError` with that
+is a fixed label such as `run_plan_revisions.plan_json`. It throws `StoredDataError` with that
 label and never includes the stored value.
 
 **What counts as bad.** Invalid JSON, a missing field or a wrong type. Length, pattern and count

@@ -3,6 +3,7 @@ import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { MODEL_ROLES } from '../../../shared/slices/runs/constants.js';
 import type { FlowStatus, InstanceSettings } from '../../../shared/slices/settings/schemas.js';
+import type { DesktopPlatform } from '../../shell/desktop.js';
 import type {
   RunModelsState,
   RuntimeLaneOption,
@@ -181,6 +182,16 @@ export function agenticTabSummary(
 
 export function runtimesTabSummary(mode: InstanceSettings['teamRuns'], device: string | undefined) {
   return { badge: COMPUTE_BADGES[mode], meta: device || 'This host' };
+}
+
+const DESKTOP_BADGES: Readonly<Record<DesktopPlatform, StatusBadge>> = {
+  windows: { text: 'Windows', family: 'ready' },
+  macos: { text: 'macOS', family: 'ready' },
+  linux: { text: 'Linux', family: 'ready' },
+};
+
+export function desktopTabSummary(platform: DesktopPlatform) {
+  return { badge: DESKTOP_BADGES[platform], meta: 'Notifications and this computer' };
 }
 
 /** Terminal recovery guidance displayed when a GitHub device flow ends without pending/ready state. */

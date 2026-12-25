@@ -71,7 +71,7 @@
         return { alert: `Set or confirm these secrets first: ${reasons.map(({ field }) => field).join(', ')}.`, fields: [] };
       case 'PROVIDER_ERROR':
       case 'TEMPORARILY_UNAVAILABLE':
-        return { alert: listingMessage(reasons[0]!.code), fields: [] };
+        return reasons[0] ? { alert: listingMessage(reasons[0].code), fields: [] } : explain(error, MCP_LISTING_PROBLEMS);
       case 'INVALID_SERVER':
         return {
           alert: reasons.map(({ field }) => `A secret used in header ${field.replace(/^headers\./, '')} can't be sent: set it again ` +

@@ -6,7 +6,7 @@ import type {
   OperationDto,
 } from '../../../shared/slices/repositories/schemas.js';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { sendProblem } from '../../core/http/problems.js';
+import { problemHandler } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRepositoriesModule } from './module.js';
 import {
@@ -51,7 +51,7 @@ describe('repositories slice HTTP routes and module composition', () => {
   ): Promise<FastifyInstance> {
     app = Fastify({
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
-      frameworkErrors: sendProblem,
+      frameworkErrors: problemHandler,
     });
     const guards = createSessionGuards({
       origin,

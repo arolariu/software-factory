@@ -46,7 +46,14 @@ it('gives a reason for every JSON column', () => {
 });
 
 it('explains every trigger and view', () => {
-  expect(namesIn(rowsUnder('Triggers and views'))).toEqual([...names('trigger'), ...names('view')].sort());
+  const rows = rowsUnder('Triggers and views');
+  // One row explains all triggers named snapshot_<table>_<event>, and lists the tables.
+  const isMarker = (name: string) => name.startsWith('snapshot_');
+  const [markers, others] = [rows.filter(([cell]) => cell!.includes('`snapshot_')), rows.filter(([cell]) => !cell!.includes('`snapshot_'))];
+  expect(namesIn(others)).toEqual([...names('trigger').filter((name) => !isMarker(name)), ...names('view')].sort());
+  const described = markers.flatMap(([, text]) => [...text!.matchAll(/`(\w+)`/g)].map(([, table]) => table!));
+  expect(described.flatMap((table) => ['delete', 'insert', 'update'].map((event) => `snapshot_${table}_${event}`)).sort())
+    .toEqual(names('trigger').filter(isMarker));
 });
 
 it('names the current version', () => {

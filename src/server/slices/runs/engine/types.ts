@@ -42,7 +42,6 @@ export interface OpenedRunContext {
 /** Snapshot fingerprint diffed before and after an engine tick to classify milestone vs routine changes. */
 export interface RunChangeFingerprint {
   state: RunState;
-  snapshotVersion: number;
   milestone: string;
   routine: string;
 }
@@ -72,7 +71,7 @@ export interface RunEngineDeps {
   local?: LocalEngineDeps;
   onRunChanged?: (
     runId: string,
-    change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean },
+    change: { urgent: boolean; stateChanged: boolean },
   ) => void;
   verifyOwnershipBeforeWrite?: (
     run: RunRecord,

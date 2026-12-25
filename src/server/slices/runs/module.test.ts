@@ -250,6 +250,10 @@ it('takes a factory-managed run from planning to awaiting approval, cleans works
   expect(await runs.port.overview!(alice, {})).toMatchObject({
     runs: [{ runId, state: 'awaiting_approval' }], summary: { runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: true },
   });
+  expect(runs.desktop.active(alice)).toMatchObject([{ runId, pending: { label: 'Plan approval' } }]);
+  world.state.access = 'denied';
+  expect(runs.desktop.active(alice)).toEqual([]);
+  world.state.access = 'valid';
 
   await runs.port.decide(alice, runId, { requestId: 'reject-1', revision: 1, decision: 'reject' });
   await vi.waitFor(() => expect(cleanedPaths).toContain(join(workspacesRoot, runId)));
@@ -1082,10 +1086,13 @@ it('records owner device on start, publishes urgent milestones, skips no-op tick
   enqueued.length = 0;
   await runs.port.stop(alice, started.runId);
   expect(enqueued).toEqual([
-    expect.objectContaining({ runId: started.runId, snapshotVersion: 2, urgent: true }),
+    expect.objectContaining({ runId: started.runId, snapshotVersion: store.run(started.runId)!.snapshotVersion, urgent: true }),
   ]);
+  const stopping = enqueued[0]!.snapshotVersion;
+  expect(stopping).toBeGreaterThan(1);
   await runs.runNext(); // stopping -> stopped
-  expect(enqueued.at(-1)).toMatchObject({ runId: started.runId, snapshotVersion: 3, urgent: true });
+  expect(enqueued.at(-1)).toMatchObject({ runId: started.runId, urgent: true });
+  expect(enqueued.at(-1)!.snapshotVersion).toBeGreaterThan(stopping);
   expect(store.run(started.runId)?.state).toBe('stopped');
 
   // 4. GitHub-managed run: planner start -> no-op poll -> plan revision -> decide -> working.
@@ -1220,15 +1227,17 @@ it('upgrades old runs before it returns, and publishes them without text hidden 
   clock.now += 5_000;
   const runs = start();
   expect(store.run(parked)).toMatchObject({
-    state: 'needs_attention', attentionCode: 'PIECES_BLOCKED', snapshotVersion: snapshotVersion + 1, legacyFreeTextRedacted: true,
+    state: 'needs_attention', attentionCode: 'PIECES_BLOCKED', legacyFreeTextRedacted: true,
   });
+  const upgraded = store.run(parked)!.snapshotVersion;
+  expect(upgraded).toBeGreaterThan(snapshotVersion);
   // A resumed run is announced at once, as any other state change.
   expect(store.run(incompatible)).toMatchObject({ state: 'working', attentionCode: null, nextPollAt: clock.now });
   expect(enqueued).toMatchObject([{ runId: incompatible, urgent: true, snapshotVersion: store.run(incompatible)!.snapshotVersion }]);
   expect(workItemRunChanges).toEqual([{ connectionId: 'conn', userId: 'alice', workItemKey: '43' }]);
 
   expect(runs.enqueueStartupBackfill()).toBe(2);
-  expect(metadataSync.enqueueRunSnapshot).toHaveBeenCalledWith('conn', 'alice', parked, snapshotVersion + 1, { urgent: false });
+  expect(metadataSync.enqueueRunSnapshot).toHaveBeenCalledWith('conn', 'alice', parked, upgraded, { urgent: false });
   for (const id of [parked, incompatible]) {
     const { snapshot, bytes } = runs.serializeRunForBranch(id)!;
     expect(snapshot.revisions.map((rev) => rev.plan.schemaVersion)).toEqual([2, 2]);
@@ -1413,7 +1422,7 @@ it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced
   store.markSnapshotSynced(syncedB, 'a'.repeat(40));
   clock.now += 100;
   const pendingC = makeLocal(44);
-  store.bumpSnapshotVersion(pendingC);
+  store.addActivity(pendingC, 'note', 'Changed');
 
   // Hydrate a mirrored run (must NEVER be backfilled or serialized as owned).
   store.hydrateMirroredRun({
@@ -2208,6 +2217,29 @@ it('finds the newest run this instance owns for a connection', () => {
   expect(runs.newestOwnedRun('conn', 'bob')).toBeUndefined();
 });
 
+it('publishes only what changed', async () => {
+  const { runs, store, db, clock, enqueued, workItemRunChanges } = syncFixture();
+  const { runId } = await runs.port.start(alice, 'conn', startRun());
+  const synced = () => { store.markSnapshotSynced(runId, 'a'.repeat(40)); enqueued.length = 0; };
+  synced();
+  expect(runs.enqueueStartupBackfill()).toBe(0);
+  createRunEffects(db, () => clock.now).reserve({ runId, pieceId: null, kind: 'assign_copilot', subject: 'assign:test', generation: 1 });
+  expect(runs.enqueueStartupBackfill()).toBe(1);
+
+  synced();
+  await runs.port.stop(alice, runId);
+  expect(enqueued).toMatchObject([{ runId, snapshotVersion: store.run(runId)!.snapshotVersion }]);
+
+  // Another writer publishes the change before this one is announced.
+  const raced = seedRun(db, store).id;
+  db.exec('CREATE TEMP TRIGGER published AFTER INSERT ON run_requests BEGIN UPDATE runs SET synced_snapshot_version=snapshot_version; END');
+  enqueued.length = 0;
+  workItemRunChanges.length = 0;
+  await runs.port.stop(alice, raced);
+  expect(enqueued).toEqual([]);
+  expect(workItemRunChanges).toHaveLength(1);
+});
+
 it('reports a run published only while its current version is on the branch', () => {
   const { runs, db, clock } = fixture();
   const store = createRunStore(db, () => clock.now);
@@ -2216,7 +2248,7 @@ it('reports a run published only while its current version is on the branch', ()
   expect(runs.isRunPublished(id)).toBe(false);
   runs.markSnapshotSynced(id, 'a'.repeat(40), snapshotVersion);
   expect(runs.isRunPublished(id)).toBe(true);
-  store.bumpSnapshotVersion(id);
+  store.addActivity(id, 'note', 'Changed');
   expect(runs.isRunPublished(id)).toBe(false);
 });
 

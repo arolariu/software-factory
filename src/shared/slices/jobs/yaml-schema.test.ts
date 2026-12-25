@@ -308,6 +308,26 @@ describe('jobs slice YAML schemas and integrity validators', () => {
     expect(parseJobRunYaml(serializeJobRunYaml(validManualRun))).toEqual(validManualRun);
   });
 
+  const leapSecond = '2026-12-31T23:59:60Z';
+  const draft = makeRunDoc().drafts[0]!;
+  const published = { ...draft, status: 'published' as const, publishedUrl: 'https://github.com/org/repo/issues/1', publishedNumber: 1 };
+  it.each([
+    ['createdAt of a job', () => serializeJobYaml(makeJobDoc({ createdAt: leapSecond }))],
+    ['updatedAt of a job', () => serializeJobYaml(makeJobDoc({ updatedAt: leapSecond }))],
+    ['deletedAt of a job', () => serializeJobYaml(makeJobDoc({ status: 'deleted', deletedAt: leapSecond }))],
+    ['savedAt of a version', () => serializeJobVersionYaml(makeVersionDoc({ savedAt: leapSecond }))],
+    ['scheduledSlot of a run', () => serializeJobRunYaml(makeRunDoc({ scheduledSlot: leapSecond }))],
+    ['leaseExpiresAt of a run', () => serializeJobRunYaml(makeRunDoc({ leaseExpiresAt: leapSecond }))],
+    ['startedAt of a run', () => serializeJobRunYaml(makeRunDoc({ startedAt: leapSecond }))],
+    ['finishedAt of a run', () => serializeJobRunYaml(makeRunDoc({ finishedAt: leapSecond }))],
+    ['publishedAt of a draft', () => serializeJobRunYaml(makeRunDoc({ drafts: [{ ...published, publishedAt: leapSecond }] }))],
+    ['publishClaimExpiresAt of a draft', () => serializeJobRunYaml(makeRunDoc({
+      drafts: [{ ...draft, status: 'publishing', publishClaimedBy: 'inst-7f4c9a12', publishClaimExpiresAt: leapSecond }],
+    }))],
+  ])('rejects a time that no clock can read: %s', (_, write) => {
+    expect(write).toThrow('Unreadable time');
+  });
+
   it('validates artifact path-to-document consistency via validateJobArtifactFile', () => {
     const jobBytes = serializeJobYaml(makeJobDoc());
     expect(validateJobArtifactFile('jobs/other-job/job.yaml', jobBytes)).toEqual({
