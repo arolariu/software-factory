@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-slices-skills-skillspage-svelte"
 primary_target: "src/web/slices/skills/SkillsPage.svelte"
-related_targets: ["src/web/slices/skills/SkillDetail.svelte","src/web/slices/skills/SkillEditor.svelte","src/web/slices/skills/infographic.ts","src/web/slices/skills/inspection.ts"]
+related_targets: ["src/web/slices/skills/SkillDetail.svelte","src/web/slices/skills/SkillEditor.svelte","src/web/slices/skills/infographic.ts","src/web/slices/skills/inspection.ts","src/web/slices/skills/components/SkillFileBrowser.svelte","src/web/slices/skills/components/SkillInfographicPanel.svelte","src/web/slices/skills/components/SkillVersionDiff.svelte"]
 ---
 
 # Skills
@@ -18,16 +18,17 @@ companion file and edit it without losing the main document. A one-file
 skill should be just as easy to read.
 
 **OWN-WORLD:** Follow the [portal](portal.md). Retain the Annotated playbook
-list items: name, version, short description, origin, role and any inspection
-decision. Keep paths, hashes and source in monospace. No four-card banner.
+list items: name, version, short description, a built-in mark, the last update
+and any hidden-character flag. Keep paths, hashes and source in monospace.
 
 **STORY:** Write, generate or import a skill. Follow local links from
 `SKILL.md` into `references/`, `docs/` or `scripts/`. Edit each text
 file independently, inspect the proposed changes and save one bundle version.
 
 **FIRST VIEWPORT:** Keep uploads, creation and filters above the skill list.
-The selected version opens in a resizable explorer with tree/list switching,
-the file editor and version controls. Skip the tree for a single file.
+A selected skill opens on its Playbook, with version controls in the header.
+Bundle files has a resizable explorer with tree/list switching and the file
+editor. Skip the tree for a single file.
 
 ## Surface specifics
 
@@ -35,7 +36,7 @@ the file editor and version controls. Skip the tree for a single file.
   version files on demand.
 - Preserve CSRF protection, version conflict comparison, generation cancel and
   undo, folder filtering, hidden-character warnings and delete focus restoration.
-- Keep Playbook, Bundle files, References, History & diffs, Raw SKILL.md,
+- Keep Playbook, Bundle files, References, History & Diffs, Raw SKILL.md,
   Inspection and Edit distinct. Share per-path drafts and selection across
   Bundle files and Edit. Keep quick tabs, wrap, type size, focus view and
   per-file revert. Never execute a script. Built-ins remain read-only;

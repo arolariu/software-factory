@@ -4,9 +4,6 @@ export const PLUGINS_API_PATH = '/api/settings/plugins';
 /** API endpoint for previewing or installing a `.zip` plugin archive. */
 export const PLUGINS_IMPORT_ZIP_API_PATH = `${PLUGINS_API_PATH}/import-zip`;
 
-/** Chunk size in bytes used when converting `Uint8Array` buffers into base64 strings. */
-export const BASE64_ENCODE_CHUNK_BYTES = 0x8000;
-
 /** User-facing problem messages mapped from top-level API problem codes on plugin actions. */
 export const PLUGIN_PROBLEM_MESSAGES: Record<string, string> = {
   AUTH_REQUIRED: 'Signed out. Use Settings to sign in.',

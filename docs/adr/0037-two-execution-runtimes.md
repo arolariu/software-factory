@@ -78,6 +78,6 @@ of execution. Managing a definition is not permission to run it.
 
 ## References
 
-- [Two-runtime design](../superpowers/specs/2026-12-21-two-runtime-execution-design.md)
+- [Two-runtime design](https://github.com/arolariu/software-factory/blob/a87f8565f26feeb97c33f5b6bf5a3583f12ef514/docs/superpowers/specs/2026-12-21-two-runtime-execution-design.md)
 - [Runtime comparison](../architecture/runtime-capability-matrix.md)
 - [Storage and upgrades](../architecture/data-model.md#migrations)

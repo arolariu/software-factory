@@ -19,10 +19,10 @@ sequenceDiagram
   Factory->>GitHub: Poll and verify identity
   Portal->>Factory: Complete flow
   Factory-->>Portal: Owner session
-  opt Repository access
-    Owner->>Portal: Authorize repositories
-    Portal->>Factory: Separate repository flow
-    Factory->>GitHub: Obtain repository grant
+  opt Connect a repository
+    Owner->>Portal: Enter its URL
+    Portal->>Factory: Separate device flow for that repository
+    Factory->>GitHub: Verify access and obtain the repository grant
   end
   opt Copilot access
     Owner->>Portal: Link Copilot
@@ -32,7 +32,7 @@ sequenceDiagram
 ```
 
 The operator code expires after ten minutes; it is not a GitHub device code.
-The [managed routes](../../../src/server/core/composition/management-routes.ts) and
+The [flow routes](../../../src/server/slices/settings/routes.ts) and
 [authorization service](../../../src/server/slices/settings/authorization.ts) distinguish
 these flows. [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
 proposes a single owner grant.

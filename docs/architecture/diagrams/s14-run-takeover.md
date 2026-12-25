@@ -19,7 +19,7 @@ sequenceDiagram
     Owner->>B: Confirm previous factory stopped and choose recovery or retirement
   end
   B-->>Owner: Present state and provenance
-  Owner->>B: Confirm with request ID, epoch and reviewed blob for resume
+  Owner->>B: Confirm with request ID, epoch and reviewed blob
   B->>GH: Re-read run
   alt Stale, terminal or conflicting runtime
     B-->>Owner: Refuse takeover and refresh
@@ -49,4 +49,6 @@ See [sync and ownership](../data-model.md#sync-and-ownership).
 For [Classic Git](../../operations.md#move-or-recover-a-classic-git-repository), the
 claim also checks the tracker head, checkpoint blob, target and run refs. Copies
 do not coordinate. An ownership change does not stop a separate installation.
+On GitHub, the previous installation still writes if the branch or provider is
+unavailable during its ownership check; recorded drift or an unverified change stops it.
 See the [archived sync design](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-10-branch-metadata-sync-design.md).

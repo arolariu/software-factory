@@ -89,7 +89,7 @@ export function startRun(
 }
 
 /** Validates that `runId` is a syntactically safe opaque identifier segment. */
-export function safeRunId(runId: unknown): string | null {
+function safeRunId(runId: unknown): string | null {
   return typeof runId === 'string' && cleanRunId.test(runId) ? runId : null;
 }
 

@@ -8,8 +8,9 @@ import type {
 import AppShell from '../../routes/Portal.test-helper.svelte';
 import { load } from '../../routes/plugins/+page.js';
 import { shellContext } from '../../shell/context.js';
+import { bytesToBase64 } from '../../shell/ui/base64.js';
 import {
-  acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
+  acceptPluginServerListing, addPluginVersion, archivePlugin, confirmPluginServerSecret,
   createPlugin, deletePlugin, deletePluginServerSecret, estimateFileBytes, formatByteCount,
   getPluginDetail, getPluginVersion, importPluginZip, listPlugins, listPluginServerTools, pluginFieldMessage,
   pluginProblemMessage, restorePlugin, setPluginServerSecret, starterFileStub, starterPluginFiles,

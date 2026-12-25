@@ -22,8 +22,6 @@ import {
   type ActivityLevel,
 } from './types.js';
 
-export { DEFAULT_ACTIVITY_TIER_CAPS };
-
 type CappedActivityLevel = 3 | 4 | 5;
 type CappedActivityLevelName = 'info' | 'debug' | 'trace';
 

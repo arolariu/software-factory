@@ -40,7 +40,7 @@ const connectionFields = {
 };
 
 /** Local connections link to the portal's repository scope, never a host path. */
-export const ConnectionItemSchema = Type.Union([
+const ConnectionItemSchema = Type.Union([
   strictObject({ ...connectionFields, provider, host: nonempty, repositoryUrl: urlSchema }),
   strictObject({
     ...connectionFields, provider: Type.Literal('local_git'), host: Type.Literal('local'),
@@ -58,7 +58,7 @@ export const AccessCheckRequest = strictObject({
   connectionId: Type.Optional(id),
 });
 
-/** Explicit owner confirmation body schema for destructive commands such as `POST /api/connections/:id/remove`. */
+/** Explicit owner confirmation body schema for commands such as `POST /api/runs/:id/stop`. */
 export const ConfirmedRequest = strictObject({
   confirmed: Type.Literal(true),
 });
@@ -69,7 +69,7 @@ export const OperationAcceptedResponse = strictObject({
 });
 
 /** Wire schema for a single repository sync source outcome inside an `OperationResponse`. */
-export const OperationSourceSchema = strictObject({
+const OperationSourceSchema = strictObject({
   name: names(...REPOSITORY_SYNC_SOURCE_NAMES),
   state: names(...REPOSITORY_SYNC_SOURCE_STATES),
 });
@@ -82,16 +82,6 @@ export const OperationResponse = strictObject({
   problemCode: nullable(reasonCodeSchema),
   sources: Type.Optional(Type.Array(OperationSourceSchema)),
 });
-
-/** Map of all `repositories` slice TypeBox wire schemas. */
-export const RepositorySchemas = {
-  syncRequest: SyncRequestSchema,
-  connections: ConnectionsResponse,
-  accessCheck: AccessCheckRequest,
-  confirmed: ConfirmedRequest,
-  operationAccepted: OperationAcceptedResponse,
-  operation: OperationResponse,
-} as const;
 
 /** Static wire type for a single connected repository summary item. */
 export type ConnectionItemDto = Static<typeof ConnectionItemSchema>;

@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-slices-runs-rundetailpage-svelte"
 primary_target: "src/web/slices/runs/RunDetailPage.svelte"
-related_targets: ["src/web/slices/runs/components/RunOverview.svelte","src/web/slices/runs/components/RunFiles.svelte","src/web/slices/runs/components/RunActivityTab.svelte","src/web/slices/runs/model.ts"]
+related_targets: ["src/web/slices/runs/components/RunOverview.svelte","src/web/slices/runs/components/RunFiles.svelte","src/web/slices/runs/components/RunActivityTab.svelte","src/web/slices/runs/model.ts","src/web/slices/runs/components/RunHeader.svelte","src/web/slices/runs/components/RunPendingStack.svelte","src/web/slices/runs/components/RunMergeDialog.svelte","src/web/slices/runs/components/RunOverviewCards.svelte"]
 ---
 
 # Individual run: Evidence ledger
@@ -28,7 +28,8 @@ Mode: operate. Seven views share a run at `/runs/:runId` in the [portal](portal.
   header, named after the system's file manager. If there is no folder to show,
   it is disabled and says why.
 - Files is read-only. The selected path opens from the Overview summary.
-  Offer tree/list, source/diff, line numbers, wrapping and previous/next.
+  Offer tree/list, path filter, source/diff, line numbers, wrapping,
+  previous/next, viewed marks and find in file.
   The [file read](../../src/server/slices/runs/pull-file.ts) resolves a listed
   file ID at the reviewed head. Keep provider patch and source separate,
   with a 256 KiB limit each, and show 500 lines at a time. Distinguish
@@ -37,5 +38,5 @@ Mode: operate. Seven views share a run at `/runs/:runId` in the [portal](portal.
   Only successful checks count as passed. Show skips and neutral results
   separately, and never present a settled piece as in progress.
 - Activity uses a collapsible filter rail with level counts, multi-select
-  event types, session and piece selectors, reset, Timeline / Raw log and
-  jump to latest. Keep filters when collapsed and preserve stream recovery.
+  event types, session and piece selectors, reset, search, Freeze view,
+  Timeline / Raw log and jump to latest. Keep filters when collapsed and preserve stream recovery.

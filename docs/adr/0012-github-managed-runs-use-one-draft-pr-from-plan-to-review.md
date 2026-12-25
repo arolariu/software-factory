@@ -9,16 +9,24 @@ amended_by: ["0026"]
 
 # GitHub-managed runs use one draft pull request, from plan to review
 
-> **Implementation scope.** The [document validators](../superpowers/specs/2026-11-29-run-engine-design.md#plan-and-review-documents)
-> expect `docs/plans/issue-<number>/plan.md` and `adr.md`. The flexible
-> locations and probe codes below are proposals, not the current contract.
+> **Implementation scope.** Rules 1–6, 8, 9, 12, 14, 16, 17, 20 and 21 describe the code. These differ:
+>
+> - Rule 7: the [validators](../architecture/run-engine.md#plan-and-review-documents)
+>   expect `docs/plans/issue-<number>/plan.md` and `adr.md`.
+> - Rule 10: see the [current reason codes](../../src/server/slices/runs/capabilities.ts).
+> - Rule 11: the factory unassigns Copilot and assigns it again instead of refusing.
+> - Rule 13: Reject only ends the run. It writes nothing to GitHub.
+> - Rules 15, 18 and 19: there are no review topics, steering or answers from the portal. A waiting
+>   task links to GitHub.
+> - Rule 22: see the [current effect kinds](../../src/server/slices/runs/constants.ts).
+> - Rule 23: after a restart the factory looks for evidence of each interrupted write, not for everything at once.
 
 A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud agent opens. The factory assigns the issue to Copilot with instructions to write the plan only; Copilot commits the plan files first and stops, and the owner approves the plan in the portal or asks for changes. An `@copilot` comment then has Copilot implement on the same pull request. Review starts with an `@copilot` mention; only an explicit clean verdict triggers a native Copilot code review through GitHub's API. Findings from either mechanism use the existing `@copilot` fix pass and re-enter mention review, for up to 2 fix rounds. The factory polls, writes only through the effect ledger, and never merges without an explicit owner action.
 
 ## Context
 
 - [ADR 0037](0037-two-execution-runtimes.md) requires GitHub-managed execution through GitHub APIs, with one run contract and explicit owner confirmation for merge.
-- PRs #17 and #22 built an earlier design ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md), superseded) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0037 rule 4 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
+- PRs #17 and #22 built an earlier design (retired ADR 0001) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0037 rule 4 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
 - The [GitHub-managed phases](../../src/server/slices/runs/runtimes/github-managed/) use issue
   assignment for planning and mentions for later work. Assignment and visibility
   of a task do not guarantee a usable PR, approved workflows or a valid verdict.
@@ -121,5 +129,5 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 
 ## References
 
-- [Runtime contract spec](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
+- [Run engine](../architecture/run-engine.md) · [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Glossary](../../GLOSSARY.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [issue runs](../architecture/README.md#plan-implement-review-and-merge)
 - GitHub, checked 29 November 2026: [Copilot cloud agent through the API](https://docs.github.com/en/copilot/how-tos/use-copilot-agents/cloud-agent/use-cloud-agent-via-the-api) · [Copilot code review REST API](https://docs.github.com/en/rest/pulls/copilot-code-review) · [Ask Copilot to make changes to any pull request](https://github.blog/changelog/2026-03-24-ask-copilot-to-make-changes-to-any-pull-request/)

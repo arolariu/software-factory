@@ -3,7 +3,8 @@ import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-tr
 import { expect, it, vi } from 'vitest';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
 import { createRepositoryProvider } from './adapters.js';
-import { classifyIssueView, type RepositoryAccess } from './provider.js';
+import { classifyIssueView } from './provider.js';
+import type { RepositoryAccess } from './types.js';
 
 const date = '2026-11-27T01:00:00Z';
 const github: RepositoryAccess = {

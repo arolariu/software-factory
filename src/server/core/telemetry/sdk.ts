@@ -105,13 +105,13 @@ import {
   type TelemetryStdoutStream,
 } from './sink.js';
 
-export { isTelemetryExcludedPath, isTelemetryExcludedPath as isIgnoredTelemetryPath } from './fastify.js';
+export { isTelemetryExcludedPath as isIgnoredTelemetryPath } from './fastify.js';
 
 /**
  * Extract-only W3C Trace Context propagator (ADR 0023): extracts incoming same-origin `traceparent`
  * while never injecting factory trace context onto outbound provider or MCP requests.
  */
-export const extractOnlyW3cPropagator: TextMapPropagator = {
+const extractOnlyW3cPropagator: TextMapPropagator = {
   inject(): void {
     // Intentionally no-op: outbound provider/MCP calls must not receive factory traceparent.
   },

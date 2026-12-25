@@ -28,7 +28,8 @@ sense when opened directly.
 **FIRST VIEWPORT:** At 1080 x 720 the owner decision and evidence chain lead
 into the full map. Below it keep all three report headers and the selected
 record in view, with the explanation and evidence beside the field values.
-The full comparison follows, with field filters and exact descriptions.
+The full comparison follows, with field filters and exact descriptions. The header
+searches records and switches to short descriptions, which hide field notes and evidence.
 
 ## Surface specifics
 

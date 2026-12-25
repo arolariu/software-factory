@@ -13,12 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, type OnTestFinishedHandler, vi } from 'vitest';
 import { nullHooksPath, runGit, type GitAuth, type GitRunner } from '../git-exec.js';
-import {
-  assertValidRemoteUrl,
-  createGitWorkspacePort,
-  runBranchName,
-  type GitWorkspacePort,
-} from './workspace.js';
+import { assertValidRemoteUrl } from './git-ops.js';
+import { createGitWorkspacePort, runBranchName, type GitWorkspacePort } from './workspace.js';
 
 // Each test starts many Git processes, which is slow on Windows.
 vi.setConfig({ testTimeout: 300_000 });

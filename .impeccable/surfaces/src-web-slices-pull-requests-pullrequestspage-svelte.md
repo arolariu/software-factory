@@ -18,7 +18,7 @@ filters repository snapshots and enriches them with the associated run.
 
 **STORY:** Combine repository, origin, GitHub state, run and check conditions. Clear one condition or all. Expand the selected record to inspect its branch and run evidence. Open the linked run or review the PR on GitHub as distinct operations.
 
-**FIRST VIEWPORT:** Keep the query bar beside the title, count and Sync. Rows combine PR, title, repository, GitHub state, run, pending action, pieces, checks, credits and age. Target 30px for [single-line rows](../design-full.md#layout). Allow full dates to wrap without lateral scrolling.
+**FIRST VIEWPORT:** Keep the query bar beside the title, count and Sync. Rows combine PR, title, repository, origin, GitHub state, run with its next pending action, pieces, recorded checks, credits and run age. Target 30px for [single-line rows](../design-full.md#layout). Allow full dates to wrap without lateral scrolling.
 
 ## Keep
 

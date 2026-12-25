@@ -76,6 +76,3 @@ export const RUNTIME_COLORS: Readonly<Record<string, string>> = {
 
 /** Cycling chart color palette for attributed models. */
 export const MODEL_COLOR_PALETTE = ['#413a9d', '#2f5fa7', '#5a6a8a', '#2f7d4a', '#7c74d6'] as const;
-
-/** USD conversion factor per AI credit (`1` credit ≈ `$0.01` USD). */
-export const USD_PER_AI_CREDIT = 0.01;

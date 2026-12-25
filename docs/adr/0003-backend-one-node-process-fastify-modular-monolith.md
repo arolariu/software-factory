@@ -16,7 +16,7 @@ The factory server is one Node.js 24 process written in strict TypeScript.
 - A durable, in-process operation loop carries out every external effect.
 - The only process the server starts itself is the Copilot SDK runtime, which it runs as a child when it needs one.
 
-**Why one process.** The factory coordinates work rather than executing it: GitHub-hosted Copilot runs the agents ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md)). So the server's job is identity, decisions, evidence and recovery for a single instance. Splitting that into an API, workers and a queue would add deployment units and credential hand-offs long before there is load to spread.
+**Why one process.** The factory coordinates work rather than executing it: GitHub-hosted Copilot runs the agents ([ADR 0001](https://github.com/arolariu/software-factory/blob/59739383e9ee037070380f1a4a4a7dbc7623c9e7/docs/adr/0001-github-runs-github-managed-or-factory-managed.md)). So the server's job is identity, decisions, evidence and recovery for a single instance. Splitting that into an API, workers and a queue would add deployment units and credential hand-offs long before there is load to spread.
 
 **Why Node.js and TypeScript.** The Copilot SDK is a Node package. One language across the server, the portal and the wire schemas means no type is ever copied by hand from one side to the other.
 
@@ -91,7 +91,7 @@ The decision covers:
 
 ## Amendments
 
-- 2026-12-14, implementation reference: [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
+- 2026-12-14, implementation reference: [ADR 0037](0037-two-execution-runtimes.md)
   replaced the original GitHub-only execution assumption. See the [current module map](../architecture/README.md#building-blocks),
   [portal routes](../../src/server/core/composition/portal-routes.ts), [container image](../../Containerfile) and
   [process diagram](../architecture/diagrams/c2-containers.md)
@@ -100,3 +100,12 @@ The decision covers:
   reorganizes the in-process Fastify monolith into `src/server/core/` (HTTP, persistence,
   security, telemetry and `composition/`) and `src/server/slices/<slice>/` vertical slices
   with automated dependency and file-size enforcement.
+- 2026-12-24, matching the code:
+  - **Operation loop.** Sync, starting a run, plan decisions, run actions, Stop and brainstorm
+    commands answer `202` with a `Location`. Creating and editing GitHub issues, attachments,
+    artifact branch setup, job runs, takeovers and merges write inside the request. A plain new
+    issue has no reserved effect.
+  - **Copilot SDK runtime.** Each factory-managed turn starts its own runtime in a fresh home and
+    stops it afterwards ([turn runner](../../src/server/slices/runs/runtimes/factory-managed/sessions/turn-runner.ts)).
+    The development trials are gone.
+  - The server also starts `git`.

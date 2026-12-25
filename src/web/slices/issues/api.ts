@@ -40,7 +40,6 @@ import {
   type TruncatedSnapshot,
 } from '../../shell/queue/scope-sync.js';
 import {
-  BASE64_ENCODE_CHUNK_BYTES,
   COMPOSER_PROMPT_MAX_LENGTH,
   COMPOSER_WHOLE_DRAFT_MAX_LABELS,
 } from './constants.js';
@@ -52,15 +51,6 @@ import type {
   LocalCreateRequestId,
   PendingRunStart,
 } from './types.js';
-
-/** Encodes a `Uint8Array` into a base64 string in 32 KiB chunks without call-stack overflow. */
-export function encodeBytesBase64(bytes: Uint8Array): string {
-  let binary = '';
-  for (let offset = 0; offset < bytes.length; offset += BASE64_ENCODE_CHUNK_BYTES) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + BASE64_ENCODE_CHUNK_BYTES));
-  }
-  return btoa(binary);
-}
 
 /** Reads `GET /api/connections/:id/issues/:key` with optional query suffix (such as `?limit=1`). */
 export function fetchIssueDetail(
@@ -112,7 +102,7 @@ export async function changeLocalIssue(
 }
 
 /** Posts a whole-work-item AI draft request to `POST /api/connections/:id/issues/draft`. */
-export function postIssueDraftWithCsrf(
+function postIssueDraftWithCsrf(
   connectionId: string,
   csrfToken: string,
   payload: DraftIssueDto,
@@ -132,7 +122,7 @@ export function postIssueDraftWithCsrf(
 }
 
 /** Posts a single-field AI draft request to `POST /api/connections/:id/issues/draft-field`. */
-export function postIssueFieldDraftWithCsrf(
+function postIssueFieldDraftWithCsrf(
   connectionId: string,
   csrfToken: string,
   payload: DraftIssueFieldDto,
@@ -152,7 +142,7 @@ export function postIssueFieldDraftWithCsrf(
 }
 
 /** Publishes a new work item via `POST /api/connections/:id/issues`. */
-export async function postCreateIssue(
+async function postCreateIssue(
   connectionId: string,
   payload: CreateIssueDto,
   signal: AbortSignal,
@@ -239,7 +229,7 @@ export async function postAttachmentCancelWithCsrf(
 }
 
 /** Abandons an unpublished composer attachment batch via `POST /api/connections/:id/attachments/batches/:key/abandon`. */
-export async function postAbandonAttachmentBatch(
+async function postAbandonAttachmentBatch(
   connectionId: string,
   batchId: string,
   signal: AbortSignal,

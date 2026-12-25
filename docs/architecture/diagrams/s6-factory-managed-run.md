@@ -37,8 +37,11 @@ sequenceDiagram
   loop Pieces in dependency order
     Engine->>SDK: Implement, test and gather requested evidence
     SDK->>Workspace: Edit files and run commands
+    opt Screenshots staged
+      Engine->>Repo: Publish evidence and link it in the draft PR
+    end
     Engine->>Workspace: Verify changes and commit
-    Engine->>Repo: Publish changes and evidence if present
+    Engine->>Repo: Publish changes
     Engine->>SDK: Review or address findings
     Engine->>Workspace: Validate review and changes
     Engine->>Repo: Publish review document and check results
@@ -65,7 +68,7 @@ sequenceDiagram
 The supervisor permits one active turn per run. The instance defaults to two slots
 and can be configured for one to eight. Local shell commands run as the factory OS
 user; the workspace is **not** a sandbox. The resolver cannot authorize the final
-merge. The [runtime matrix](../runtime-capability-matrix.md) covers limits and recovery.
+merge. The [runtime matrix](../runtime-capability-matrix.md#limits-and-recovery) covers limits and recovery.
 
 [Local phases](../../../src/server/slices/runs/runtimes/factory-managed/) · [Bundled packages](../../../agents/) ·
 [ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md) · [Stop and restart](s11-stop-and-recovery.md)

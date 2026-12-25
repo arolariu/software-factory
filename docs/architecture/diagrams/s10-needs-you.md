@@ -62,4 +62,4 @@ original request for the same attempt. A failed write can offer a local copy of 
 retrying the command. Confirmed sign-out or loss of access retires those copies.
 
 [Action availability](../../../src/server/slices/runs/states.ts) · [Commands](../../../src/server/slices/runs/commands/commands.ts) ·
-[Engine](../../superpowers/specs/2026-11-29-run-engine-design.md#owner-commands)
+[Engine](../run-engine.md#owner-commands)

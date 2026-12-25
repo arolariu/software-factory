@@ -25,27 +25,10 @@ import type {
 } from '../../../shared/slices/issues/schemas.js';
 import {
   createIssueDraftCoordinator,
-  type IssueDraftCoordinator,
   type IssueDraftCoordinatorDeps,
 } from './drafting/coordinator.js';
+import { createWorkItemDrafter, createWorkItemFieldDrafter } from './drafting/drafter.js';
 import {
-  buildDraftPrompt,
-  buildFieldDraftPrompt,
-  createSdkWorkItemDrafter,
-  createSdkWorkItemFieldDrafter,
-  createWorkItemDrafter,
-  createWorkItemFieldDrafter,
-  DraftExecutionError,
-  DraftResponseError,
-  draftWorkItemFieldWithClient,
-  draftWorkItemFieldWithSdk,
-  draftWorkItemWithClient,
-  draftWorkItemWithSdk,
-  parseDraftResponse,
-  parseFieldDraftResponse,
-} from './drafting/drafter.js';
-import {
-  createBatchPublishLock,
   createIssueMutations,
   prepareIssueCandidate,
   type IssueMutations,
@@ -59,73 +42,18 @@ import {
 import type { IssueRoutesPort } from './routes.js';
 import type {
   ArtifactAttachmentPort,
-  DraftAttemptOptions,
-  DraftContext,
-  DraftFailureDiagnostics,
-  DraftResponseProblem,
-  DraftResponseResult,
-  FieldDraftContext,
-  FieldDraftResult,
   IssueAttachmentEffectsPort,
   IssueIdentityPort,
   IssueMetadataSyncPort,
   IssueUpdatesPort,
-  OfflineDraftClient,
-  OfflineDraftSession,
   RepositoryDocumentationPort,
   RepositoryIssuesPort,
-  StartedIssueUpdate,
   WorkItemDrafter,
   WorkItemFieldDrafter,
 } from './types.js';
-import { createIssueUpdates, issueUpdateFingerprint } from './updates-store.js';
+import { createIssueUpdates } from './updates-store.js';
 
-export {
-  buildDraftPrompt,
-  buildFieldDraftPrompt,
-  createBatchPublishLock,
-  createIssueCreateOptionsReader,
-  createIssueDraftCoordinator,
-  createIssueMutations,
-  createIssueUpdates,
-  createSdkWorkItemDrafter,
-  createSdkWorkItemFieldDrafter,
-  createWorkItemDrafter,
-  createWorkItemFieldDrafter,
-  DraftExecutionError,
-  DraftResponseError,
-  draftWorkItemFieldWithClient,
-  draftWorkItemFieldWithSdk,
-  draftWorkItemWithClient,
-  draftWorkItemWithSdk,
-  issueUpdateFingerprint,
-  parseDraftResponse,
-  parseFieldDraftResponse,
-  untilAborted,
-  type ArtifactAttachmentPort,
-  type DraftAttemptOptions,
-  type DraftContext,
-  type DraftFailureDiagnostics,
-  type DraftResponseProblem,
-  type DraftResponseResult,
-  type FieldDraftContext,
-  type FieldDraftResult,
-  type IssueAttachmentEffectsPort,
-  type IssueCreateOptionsReader,
-  type IssueDraftCoordinator,
-  type IssueDraftCoordinatorDeps,
-  type IssueIdentityPort,
-  type IssueMetadataSyncPort,
-  type IssueMutations,
-  type IssueMutationsDeps,
-  type OfflineDraftClient,
-  type OfflineDraftSession,
-  type RepositoryDocumentationPort,
-  type RepositoryIssuesPort,
-  type StartedIssueUpdate,
-  type WorkItemDrafter,
-  type WorkItemFieldDrafter,
-};
+export { createIssueUpdates, untilAborted, type WorkItemDrafter, type WorkItemFieldDrafter };
 
 /** Configuration dependencies required to construct {@link createIssuesModule}. */
 interface IssuesModuleOptions {

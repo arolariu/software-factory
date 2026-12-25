@@ -11,7 +11,7 @@ amended_by: []
 
 SvelteKit builds the Svelte 5 portal as static files and manages routing and page
 reads in the browser. The factory keeps one Fastify application server for those
-files, authentication, the JSON API, event streams and workers. This proposal
+files, authentication, the JSON API, event streams and workers. This decision
 changes the frontend framework, not deployment or ownership of the data.
 
 ## Context
@@ -51,7 +51,7 @@ desktop use the same portal and do not need separate backends.
 
 - **Custom SPA plus a smaller read.** Less migration work, but leaves the
   navigation and data-loading conventions in application code.
-- **Static SvelteKit plus Fastify.** Chosen for this proposal. Standard page
+- **Static SvelteKit plus Fastify.** Chosen. Standard page
   composition without a second application server.
 - **Server-rendered Kit handler or separate frontend backend.** May improve
   first render or support different clients, but introduces another request
@@ -71,7 +71,7 @@ packaging and desktop entry points; a static build alone is not proof of parity.
   [ADR 0000, rule 12](0000-record-decisions-as-adrs-and-diagrams-as-code.md#lifecycle)
   because [work-item brainstorming](0035-work-item-brainstorms-use-a-private-message-board.md)
   merged first. The decision is unchanged.
-- [Design and acceptance criteria](../superpowers/specs/2026-12-18-sveltekit-static-portal-design.md)
+- [Design and acceptance criteria](https://github.com/arolariu/software-factory/blob/a87f8565f26feeb97c33f5b6bf5a3583f12ef514/docs/superpowers/specs/2026-12-18-sveltekit-static-portal-design.md)
 - [ADR 0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) and
   [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
 - [Static SPA](https://svelte.dev/docs/kit/single-page-apps),

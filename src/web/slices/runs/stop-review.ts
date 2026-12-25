@@ -28,7 +28,7 @@ type CollisionChoice = {
   keepDevice?: string;
 };
 
-export function collisionPrompt(c: CollisionChoice): ConfirmRequest {
+function collisionPrompt(c: CollisionChoice): ConfirmRequest {
   const label = c.remote ? 'Stop remote run' : 'Stop local run';
   // Use the same window of each ID, including the first difference even for a long shared prefix.
   let common = 0;

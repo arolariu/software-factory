@@ -40,7 +40,7 @@ const TelemetryAttrValueSchema = Type.Union([
 ]);
 
 /** Sanitized scalar attribute map stored on canonical telemetry sink records. */
-export const TelemetryAttrsSchema = Type.Record(
+const TelemetryAttrsSchema = Type.Record(
   Type.String({ minLength: 1, maxLength: MAX_TELEMETRY_ATTR_KEY_LENGTH }),
   TelemetryAttrValueSchema,
 );
@@ -112,7 +112,7 @@ const telemetryRecordBaseProperties = {
 };
 
 /** Canonical sink schema for a completed span (`signal: 'trace'`). */
-export const TraceTelemetryRecordSchema = strictObject({
+const TraceTelemetryRecordSchema = strictObject({
   ...telemetryRecordBaseProperties,
   signal: Type.Literal('trace'),
   name: Type.String({ minLength: 1, maxLength: MAX_TELEMETRY_SIGNAL_NAME_LENGTH }),
@@ -129,7 +129,7 @@ export const TraceTelemetryRecordSchema = strictObject({
 export type TraceTelemetryRecord = Static<typeof TraceTelemetryRecordSchema>;
 
 /** Canonical sink schema for an aggregated metric data point (`signal: 'metric'`). */
-export const MetricTelemetryRecordSchema = strictObject({
+const MetricTelemetryRecordSchema = strictObject({
   ...telemetryRecordBaseProperties,
   signal: Type.Literal('metric'),
   name: Type.String({ minLength: 1, maxLength: MAX_TELEMETRY_SIGNAL_NAME_LENGTH }),
@@ -150,7 +150,7 @@ export const MetricTelemetryRecordSchema = strictObject({
 export type MetricTelemetryRecord = Static<typeof MetricTelemetryRecordSchema>;
 
 /** Canonical sink schema for a structured log event (`signal: 'log'`). */
-export const LogTelemetryRecordSchema = strictObject({
+const LogTelemetryRecordSchema = strictObject({
   ...telemetryRecordBaseProperties,
   signal: Type.Literal('log'),
   level: LogLevelSchema,
@@ -173,7 +173,7 @@ export const TelemetryRecordSchema = Type.Union([
 export type TelemetryRecord = Static<typeof TelemetryRecordSchema>;
 
 /** Browser ingest schema for a client-side trace span before server-side sanitization. */
-export const BrowserIngestTraceRecordSchema = strictObject({
+const BrowserIngestTraceRecordSchema = strictObject({
   signal: Type.Literal('trace'),
   ts: Type.Optional(at),
   startTimeUnixNano: unixNanoSchema,
@@ -192,7 +192,7 @@ export const BrowserIngestTraceRecordSchema = strictObject({
 });
 
 /** Browser ingest schema for a client-side metric data point before server-side sanitization. */
-export const BrowserIngestMetricRecordSchema = strictObject({
+const BrowserIngestMetricRecordSchema = strictObject({
   signal: Type.Literal('metric'),
   ts: Type.Optional(at),
   timeUnixNano: Type.Optional(unixNanoSchema),
@@ -211,7 +211,7 @@ export const BrowserIngestMetricRecordSchema = strictObject({
 });
 
 /** Browser ingest schema for a client-side structured log event before server-side sanitization. */
-export const BrowserIngestLogRecordSchema = strictObject({
+const BrowserIngestLogRecordSchema = strictObject({
   signal: Type.Literal('log'),
   ts: Type.Optional(at),
   timeUnixNano: Type.Optional(unixNanoSchema),

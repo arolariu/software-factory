@@ -9,11 +9,7 @@ import {
 } from './constants.js';
 import { assertArtifactPath } from './manifest.js';
 
-export {
-  ATTACHMENT_DIRECTORY,
-  ATTACHMENT_MAX_BYTES,
-  ATTACHMENT_MAX_DISPLAY_NAME,
-};
+export { ATTACHMENT_DIRECTORY, ATTACHMENT_MAX_BYTES };
 
 /** Supported raster image MIME types accepted for uploaded attachments. */
 export const attachmentMimeTypes = ATTACHMENT_MIME_TYPES;

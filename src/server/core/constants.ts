@@ -7,12 +7,6 @@ export const DEFAULT_GITHUB_CLIENT_ID = 'Iv23liltv4OpmsNxSuQU';
 /** Default TCP port bound by the HTTP server when `PORT` is unset. */
 export const DEFAULT_HTTP_PORT = 3000;
 
-/** Minimum valid non-ephemeral TCP/UDP port number. */
-export const MIN_TCP_PORT = 1;
-
-/** Maximum valid TCP/UDP port number (`2^16 - 1`). */
-export const MAX_TCP_PORT = 65_535;
-
 /** Anchored pattern matching the 64-hex-character native desktop channel token. */
 export const DESKTOP_CHANNEL_TOKEN_PATTERN = /^[a-f0-9]{64}$/;
 

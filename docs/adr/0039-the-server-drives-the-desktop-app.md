@@ -48,8 +48,7 @@ desktop, the owner stays signed in until they sign out.
   isn't saved, so each restart of the app needs a new GitHub sign-in.
   [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) proposes
   3 days idle or 14 days in all.
-- On 23 December 2026 the owner approved the
-  [design](../superpowers/specs/2026-12-22-desktop-app-design.md). In it the owner chose
+- On 23 December 2026 the owner approved the design, linked under References. In it the owner chose
   that the server tells the app what's happening, that a desktop session lasts until
   sign-out, and that messages have a version and can grow. The owner accepted this record
   on 25 December 2026, in [#192](https://github.com/arolariu/software-factory/pull/192).
@@ -133,8 +132,50 @@ desktop, the owner stays signed in until they sign out.
 - **Follow-ups:** tests can't see a tray or a notification. Before a release, somebody has to
   [try the app by hand](../operations.md#try-the-app-by-hand) on each system.
 
+## Amendments
+
+- 2026-12-25: The design this record grew out of leaves the repository. Its full text stays in git
+  history (see References). The guides tell what the app does. This entry adds what neither the
+  Decision nor the guides say. No rule of the Decision changes.
+  - **Close hides the window.** The option was that closing quits, as the app first did. It lost:
+    WebView2 never fires `beforeunload` when a window closes, so the page can't warn of unsaved drafts,
+    and stopping the server aborts local sessions. Now the window hides and the page stays alive, so
+    drafts survive. **Quit** asks first.
+  - **Point 3 depends on a build setting.** Its test reads the permission files only. Tauri's
+    `dynamic-acl` feature is on by default and lets permissions be added while the app runs, where that
+    test can't see them. [The workspace](../../src-tauri/Cargo.toml) lists Tauri's features one by one,
+    and `dynamic-acl` MUST stay out of the list.
+  - **The bundle is a packaging step.** The desktop server ships as a few bundled files, because
+    loading thousands of small ones took about 3 s of a 3.5 s start. Only
+    [the packaging script](../../scripts/package-desktop-sidecar.sh) bundles. `npm start` and the
+    container run the compiled files, so code that finds a file relative to itself, such as telemetry's
+    version lookup or the built-in skills, can work in one and break in the other.
+  - **The check on a package stays small.** The workflow starts each package once and waits for one
+    line in its log. The installed-app tests and evidence scripts removed in December aren't rebuilt,
+    because scripts had outgrown the app. That line caught a window that stayed empty on macOS, which
+    nothing else would have noticed.
+  - **Not built, and not settled by the owner: getting the app to people.** There is no code-signing
+    certificate (macOS packages are signed ad hoc), no notarization, no auto-update and no releases, so
+    an update is [a manual install](../operations.md#install-update-or-remove-the-app). Only the three
+    targets of [the operations table](../operations.md#desktop) are built: no Intel Mac, and no Windows
+    or Linux on arm64. Certificates cost money and take time to get. Phones are out, because the Node
+    server can't run on one.
+  - **Not built, though the owner saw each one.** A run in its own window: windows would share the six
+    live connections that [ADR 0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)
+    counts. A system-wide shortcut: it can clash with other apps, and some Linux desktops don't support
+    one. Links that open the app: GitHub removes them from comments. Opening a workspace in an editor:
+    it needs a setting for which one.
+  - **Limits of the platforms.** Dropping a file on the page can't work on Linux yet, because WebKitGTK
+    gives pages no dropped files ([WebKit bug 323277](https://bugs.webkit.org/show_bug.cgi?id=323277),
+    still open when checked on 25 December 2026). Choosing the file with the button works. Full screen
+    and the link to GitHub are only in the macOS menu, and on Windows find has only its key. That is
+    less than the approved design asked for.
+  - **Open: the counts differ.** The tray, the badge and the window's title count runs, job drafts and
+    discussions. The portal's own "need you" button counts runs only, so it can show less. Making them
+    agree would change the hosted portal too, so it's the owner's call.
+
 ## References
 
-- [Design](../superpowers/specs/2026-12-22-desktop-app-design.md) ·
+- [The design, as of 25 December 2026, in git history](https://github.com/arolariu/software-factory/blob/f3da50ef751043164c1b377038885d484baf1171/docs/superpowers/specs/2026-12-22-desktop-app-design.md) ·
   [How to add a message](../architecture/README.md#desktop-messages) ·
   [Samples](../../src/shared/core/desktop.samples.test.json) · [Glossary](../../GLOSSARY.md)

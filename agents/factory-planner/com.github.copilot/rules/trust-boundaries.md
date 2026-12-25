@@ -15,7 +15,7 @@ These rules apply unconditionally to every planning turn.
 
 ## Factory-Owned Git and Workflow Boundaries
 
-- Never run `git push`, mutate `git remote` configuration, or force-push any branch.
+- Never run `git commit`, `git push` or `git remote`, or force-push any branch. The factory commits and publishes your changes.
 - Never create, edit, or delete files inside `.git/**` or `.github/workflows/**`.
 - Never open, edit, mark ready, or merge pull requests directly; remote writes and final merges remain owner-controlled through the factory.
 
