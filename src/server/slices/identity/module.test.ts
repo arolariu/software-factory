@@ -134,6 +134,16 @@ it('keeps a desktop session until sign-out, and a hosted one for eight hours', a
   expect(desktop.resolveRequester(kept.session)).toBeNull();
 });
 
+it('ends a session that lasts until sign-out once its database belongs to a hosted factory', async () => {
+  const desktop = service([github], true);
+  const { requester, session } = await signIn(desktop);
+  expect(service([github], true).resolveRequester(session)).toEqual(requester);
+  const hosted = service([github]);
+  expect(hosted.resolveRequester(session)).toBeNull();
+  const own = await signIn(hosted);
+  expect(service([github]).resolveRequester(own.session)).toEqual(own.requester);
+});
+
 it('leaves the owner one session on the desktop, and as many as they opened when hosted', async () => {
   const [desktop, hosted] = [service([github], true), service([github])];
   const lost = await signIn(desktop);

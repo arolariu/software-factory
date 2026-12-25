@@ -102,6 +102,8 @@ export function createIdentityStore({ db, registry, now, keepSignedIn }: Identit
   const connectionsOf = db.prepare<[string], Connection>(`${connectionQuery} ORDER BY r.name,c.id`);
   const deleteExpiredSessions = db.prepare('DELETE FROM portal_sessions WHERE expires_at <= ?');
   const deleteSessionsOf = db.prepare('DELETE FROM portal_sessions WHERE user_id=?');
+  // This database may come from a desktop app.
+  if (!keepSignedIn) db.prepare('DELETE FROM portal_sessions WHERE expires_at=?').run(SESSION_NEVER_EXPIRES_AT);
   const insertSession = db.prepare(`INSERT INTO portal_sessions
     (session_hash,csrf_token,user_id,identity_id,host_id,registration_binding,expires_at) VALUES (?,?,?,?,?,?,?)`);
   const denyConnection = db.prepare(`UPDATE connection_access SET denied_at=? WHERE connection_id=? AND user_id=? AND generation=?
