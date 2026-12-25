@@ -138,10 +138,12 @@ Closing that question tries again, so text you haven't saved stays on the page. 
 aren't looking at the window, a notification says that the app has stopped working, and the
 question comes once you do.
 
-Runs on this computer use the tools you have, such as `npm` and `cargo`. On macOS, an app
-that you start from Finder or the Dock isn't told where they are. So it runs your shell once,
-with your shell's start-up files, and takes the `PATH` from there. If the shell needs more
-than 10 seconds, the app does without, and says so in its log. The server's next start asks again.
+Runs on this computer use the tools you have, such as `npm` and `dotnet`. On macOS and Linux,
+an app that you don't start from a terminal isn't told where all of them are. So it runs your
+shell once, with your shell's start-up files, and takes the `PATH` from there. If the shell needs
+more than 10 seconds, the app does without, and says so in its log. The server's next start asks
+again. A run has an empty home folder, so it can't use a tool that needs its files in yours.
+One of those is the `cargo` that `rustup` installs.
 
 A link to another website opens in your browser, if it's `https` and leads to a full domain
 name on the usual port. The app ignores any other link, such as one to a device in your network.
@@ -244,7 +246,8 @@ through this list on each system, with an installed package and test data.
 - **Settings.** Change everything in **Desktop** and restart. With starting at sign-in on, sign
   in to the computer: only the tray appears. Turn it off in the settings of Windows, GNOME or
   KDE and start the app: it's off in **Desktop** too.
-- **Tools on macOS.** Start the app from Finder. A run on this computer finds your `npm`.
+- **Tools on macOS and Linux.** Start the app from Finder or from the file manager, not from a
+  terminal. A run on this computer finds your `npm`, also one from `nvm`.
 - **Files.** Show a workspace, the data folder and the logs. Export a report from **Insights**
   twice, and show the second file. On Windows, save an image from the page's menu to another
   folder. Drop a file on **Plugins**, and one beside the drop zone: that one does nothing.

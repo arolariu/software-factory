@@ -1,6 +1,6 @@
 use std::{
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fmt::{self, Write as _},
     io::{self, BufRead, BufReader, Write},
     mem,
@@ -28,8 +28,7 @@ use readiness::{no_status_error, read_first_status, read_key_request, read_ready
 mod output;
 mod platform;
 mod readiness;
-// Linux builds it only in its tests, so that a mistake shows before anyone gets to a Mac.
-#[cfg(any(target_os = "macos", all(test, unix)))]
+#[cfg(unix)]
 mod shell_path;
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -247,13 +246,8 @@ fn sidecar_command(
     preflight: bool,
 ) -> Command {
     let mut command = Command::new(runtime.node());
-    command.env_clear();
-    for (name, value) in env::vars_os() {
-        if environment_is_allowed(&name) {
-            command.env(name, value);
-        }
-    }
-    #[cfg(target_os = "macos")]
+    command.env_clear().envs(allowed_environment());
+    #[cfg(unix)]
     if let Some(path) = shell_path::of_the_owner() {
         command.env("PATH", path);
     }
@@ -326,6 +320,11 @@ fn watch_sidecar_output(
             }
         })?;
     Ok(())
+}
+
+/// What the server may know of the app's own environment.
+fn allowed_environment() -> impl Iterator<Item = (OsString, OsString)> {
+    env::vars_os().filter(|(name, _)| environment_is_allowed(name))
 }
 
 pub(crate) fn environment_is_allowed(name: &OsStr) -> bool {

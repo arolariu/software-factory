@@ -1,10 +1,9 @@
-//! Where the owner's tools are on macOS. An app that starts from Finder or the Dock only gets the
-//! system's folders. The others, such as the ones with npm and cargo, are set up in the files that the
-//! owner's shell reads.
+//! Where the owner's tools are on macOS and Linux. An app that starts from the desktop gets the system's
+//! folders, and on Linux those from the owner's `.profile`. The others, such as the ones with npm and
+//! cargo, are often set up in files that only a shell in a terminal reads.
 
-#[cfg(target_os = "macos")]
-use std::env;
 use std::{
+    env,
     ffi::OsString,
     io::Read as _,
     process::{Command, Stdio},
@@ -13,32 +12,54 @@ use std::{
     time::Duration,
 };
 
-use crate::platform::OwnedChild;
+use crate::{allowed_environment, platform::OwnedChild};
 
 /// Stands before and after the answer, because the owner's files can print something too.
 const MARK: &str = "factory-desktop-path";
 
-/// The `PATH` that the owner's shell has. None if the app has more than the system's folders already,
-/// or if the shell doesn't say.
-#[cfg(target_os = "macos")]
+/// The `PATH` that the owner's shell has. None if the app started from a terminal and has it already, or
+/// if the shell doesn't say.
 pub(crate) fn of_the_owner() -> Option<OsString> {
-    /// What macOS gives to an app that nobody started from a terminal.
-    const BARE: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
     /// The owner's files can start programs of their own, and everything is slow right after sign-in.
     const PATIENCE: Duration = Duration::from_secs(10);
+    const USUAL: &str = if cfg!(target_os = "macos") {
+        "/bin/zsh"
+    } else {
+        "/bin/sh"
+    };
     static PATH: OnceLock<OsString> = OnceLock::new();
 
-    if env::var_os("PATH").is_some_and(|path| path != BARE) {
+    if is_from_a_terminal() {
         return None;
     }
     let path = once_known(&PATH, || {
-        let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
-        ask(Command::new(shell), PATIENCE)
+        let mut shell = Command::new(env::var_os("SHELL").unwrap_or_else(|| USUAL.into()));
+        // An AppImage adds variables that keep the owner's programs from starting.
+        shell.env_clear().envs(allowed_environment());
+        for name in ["USER", "LOGNAME", "SHELL"] {
+            shell.envs(env::var_os(name).map(|value| (name, value)));
+        }
+        ask(shell, PATIENCE)
     });
     if path.is_none() {
         log::warn!("The owner's shell doesn't say where their tools are.");
     }
     path
+}
+
+#[cfg(target_os = "macos")]
+fn is_from_a_terminal() -> bool {
+    /// What macOS gives to an app that nobody started from a terminal.
+    const BARE: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
+
+    env::var_os("PATH").is_some_and(|path| path != BARE)
+}
+
+#[cfg(target_os = "linux")]
+fn is_from_a_terminal() -> bool {
+    use std::io::{IsTerminal as _, stderr};
+
+    stderr().is_terminal()
 }
 
 /// Remembers the answer. If there's none, the server's next start asks again.
@@ -54,14 +75,16 @@ fn once_known(
     known.get().cloned()
 }
 
-/// Asks a shell that reads all of the owner's files, as one in a new terminal does.
+/// Asks a shell that reads the same files as one in a new terminal. On macOS that's a login shell. On
+/// Linux it isn't, and the owner's session has read the files for one already.
 fn ask(mut shell: Command, patience: Duration) -> Option<OsString> {
     // Every shell runs a single command like this alike.
     let question = format!(r#"/bin/sh -c 'printf "{MARK}%s{MARK}" "$PATH"'"#);
     // The C shell takes `-l` only by itself. Without it, that one skips just `.login`.
     let is_c_shell = shell.get_program().to_string_lossy().ends_with("csh");
+    let is_login_shell = cfg!(target_os = "macos") && !is_c_shell;
     shell
-        .args([if is_c_shell { "-ic" } else { "-ilc" }, &question])
+        .args([if is_login_shell { "-ilc" } else { "-ic" }, &question])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -101,6 +124,13 @@ mod tests {
 
     use super::*;
 
+    /// Where a shell in a new terminal looks.
+    const BASH_FILE: &str = if cfg!(target_os = "macos") {
+        ".bash_profile"
+    } else {
+        ".bashrc"
+    };
+
     /// Asks this shell, whose owner has this in one of their files.
     fn ask_one(shell: &str, file: &str, content: &str, patience: Duration) -> Option<String> {
         let home = tempfile::tempdir().unwrap();
@@ -111,7 +141,7 @@ mod tests {
     }
 
     fn ask_with(files: &str, patience: Duration) -> Option<String> {
-        ask_one("/bin/bash", ".bash_profile", files, patience)
+        ask_one("/bin/bash", BASH_FILE, files, patience)
     }
 
     #[test]
@@ -122,7 +152,7 @@ mod tests {
         let setenv = format!("echo Welcome back\nsleep 60 &\nsetenv PATH \"{FOLDERS}\"\n");
         // macOS has all three. Elsewhere there may only be the first.
         for (shell, file, content) in [
-            ("/bin/bash", ".bash_profile", &export),
+            ("/bin/bash", BASH_FILE, &export),
             ("/bin/zsh", ".zshrc", &export),
             ("/bin/tcsh", ".cshrc", &setenv),
         ] {
