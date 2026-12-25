@@ -1769,6 +1769,17 @@ it('triggers Run now, displays live running tile, polls GET /api/jobs every 5s u
   expect(calls.filter((c) => c.method === 'POST' && c.url.endsWith('/run')).length).toBe(3);
 });
 
+it('leaves Diff when deleting a job selects one with no prior version', async () => {
+  const jobs = makeSeededJobs().slice(0, 2);
+  installMockApi({ jobs, repositories: [makeRepo()] });
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('tab', { name: /Diff v1/ }).click();
+  await page.getByRole('button', { name: 'Delete' }).click();
+  await page.getByRole('button', { name: 'Confirm delete' }).click();
+  await expect.element(page.getByRole('tab', { name: 'Instructions (v1)' })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByRole('tab', { name: 'Diff' })).toBeDisabled();
+});
+
 it('loads drift diffs on Review drift and enables Acknowledge drift only when valid === true', async () => {
   const driftedRepo = makeRepo({
     connectionId: 'conn-drift',

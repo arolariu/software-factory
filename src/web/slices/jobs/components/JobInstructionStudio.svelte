@@ -58,6 +58,9 @@
 
   const latest = $derived(job.versions.at(-1) ?? null);
   const latestVersion = $derived(latest?.version ?? 0);
+  $effect(() => {
+    if (studioTab === 'diff' && !diffPair) studioTab = 'instructions';
+  });
   const diffPair = $derived.by(() => {
     if (job.versions.length < 2) return null;
     return {
@@ -178,8 +181,8 @@
         </div>
       </div>
     </div>
-  {:else if studioTab === 'diff'}
-    {@const diff = diffPair!}
+  {:else if studioTab === 'diff' && diffPair}
+    {@const diff = diffPair}
     {@const lines = lineDiff(diff.from.instructions, diff.to.instructions)}
     <div class="studio-body">
       <div class="diff-head">
