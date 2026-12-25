@@ -29,6 +29,412 @@ afterEach(async () => {
   target.remove();
 });
 
+it('rechecks a draft PR after navigation without storing private fields or posting a fresh request', async () => {
+  const writes: { requestId: string }[] = [];
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/branches')) {
+      if (++reads === 1) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+      return Response.json({ sources: ['topic', 'other'], target: 'trunk', generation: 3, complete: false });
+    }
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/pull-requests') || url.endsWith('/recheck')) {
+      writes.push(JSON.parse(String(init?.body)));
+      if (writes.length === 1) return Response.json({ code: 'PULL_WRITE_UNCERTAIN' }, { status: 409 });
+      if (writes.length === 2) return Response.json({ code: 'PROVIDER_ERROR' }, { status: 503 });
+      return Response.json({ key: '7' });
+    }
+    if (url.endsWith('/sync')) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+    return Response.json({ runs: [] });
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  async function openComposer() {
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    await button('New pull request').click();
+  }
+  await openComposer();
+  await button('Retry branches').click();
+  await expect.element(page.getByText(/first 1,000 branches/)).toBeVisible();
+  await page.getByRole('combobox', { name: 'Source branch' }).selectOptions('topic');
+  await page.getByLabelText('PR title').fill('Private title');
+  await page.getByLabelText('Description (Markdown)').fill('Private description');
+  await page.getByLabelText('Create as draft').click();
+  await button('Create pull request').click();
+  await expect.element(button('Recheck request')).toBeVisible();
+  await unmount(instance!);
+  instance = undefined;
+  await openComposer();
+  expect(JSON.stringify(sessionStorage)).not.toMatch(/Private title|Private description/);
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Could not verify/)).toBeVisible();
+  await expect.element(button('Cancel')).toBeEnabled();
+  await expect.element(page.getByRole('combobox', { name: 'Repository', exact: true })).toBeEnabled();
+  const source = page.getByRole('combobox', { name: 'Source branch' });
+  await source.selectOptions('other');
+  await page.getByLabelText('PR title').fill('Separate PR');
+  await expect.element(button('Create pull request')).toBeEnabled();
+  await source.selectOptions('topic');
+  await expect.element(button('Create pull request')).toBeDisabled();
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Created pull request #7/)).toBeVisible();
+  expect(writes[0]).toMatchObject({ title: 'Private title', draft: true, source: 'topic', target: 'trunk' });
+  const evidence = { generation: 3, requestId: writes[0]!.requestId };
+  expect(writes.slice(1)).toEqual([evidence, evidence]);
+});
+
+it('does not discard a linked edit outside the snapshot on a tab switch', async () => {
+  const previous = location.href;
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/pull-requests/90')) return Response.json({ key: '90', title: 'Change', source: 'topic',
+      target: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), state: 'open', complete: true, body: '', diff: '+history' });
+    return Response.json({ runs: [] });
+  });
+  const confirm = vi.fn(async () => false);
+  try {
+    history.replaceState(null, '', '/pull-requests?repo=r1&pull=90');
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ confirm }) });
+    await page.getByRole('button', { name: 'Edit pull request' }).click();
+    await page.getByLabelText('PR title').fill('Unfinished');
+    await page.getByRole('button', { name: 'Closed', exact: true }).click();
+    expect(confirm).toHaveBeenCalledOnce();
+    await expect.element(page.getByLabelText('PR title')).toHaveValue('Unfinished');
+  } finally { history.replaceState(null, '', previous); }
+});
+
+it('loads a linked closed local PR outside the active snapshot', async () => {
+  const previous = location.href;
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/pull-requests/90')) return Response.json({ key: '90', title: 'Older changes', source: 'topic',
+      target: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), state: 'closed', complete: true, diff: '+history' });
+    return Response.json({ runs: [] });
+  });
+  try {
+    history.replaceState(null, '', '/pull-requests?repo=r1&pull=90');
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    await expect.element(page.getByText('+history')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Reopen pull request' })).toBeVisible();
+  } finally { history.replaceState(null, '', previous); }
+});
+
+it('keeps a missing merge reply recoverable and requires fresh intent after a proven refusal', async () => {
+  const pull = { ...samplePull, sourceBranch: 'topic', session: null, origin: 'mine', draft: false };
+  const review = { ...pull, source: 'topic', target: 'main', revision: 'r1', generation: 1, state: 'open',
+    body: '', head: 'a'.repeat(40), base: 'b'.repeat(40), diff: 'Partial', complete: false };
+  const refused = ['PULL_SOURCE_RETENTION_REQUIRED', 'INVALID_REQUEST', 'REQUEST_ID_REUSED'];
+  let attempts = 0;
+  let checks = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [pull], nextCursor: null });
+    if (url.endsWith('/pull-requests/84')) return Response.json(review);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/recheck')) {
+      if (!checks++) return Response.json({ code: 'PULL_NOT_SENT' }, { status: 409 });
+      review.state = 'merged';
+      return Response.json({ key: '84' });
+    }
+    if (url.endsWith('/pull-requests')) {
+      attempts++;
+      if (refused.length) return Response.json({ code: refused.shift() }, { status: 409 });
+      if (attempts === 4) throw new TypeError('Disconnected');
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button(pull.title).click();
+  await button('Review changes').click();
+  await expect.element(page.getByText(/remaining files on GitHub/)).toBeVisible();
+  review.complete = true;
+  await button('Refresh review').click();
+  async function merge() {
+    await button('Merge pull request').click();
+    await button('Confirm merge').click();
+  }
+  for (const message of [/automatic source branch deletion/, /GitHub refused/, /different change/]) {
+    await merge();
+    await expect.element(page.getByText(message)).toBeVisible();
+    await expect.element(button('Recheck request')).not.toBeInTheDocument();
+  }
+  await merge();
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/No pending change/)).toBeVisible();
+  await button('Refresh review').click();
+  await merge();
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Updated pull request #84/)).toBeVisible();
+  expect(attempts).toBe(5);
+  expect(checks).toBe(2);
+});
+
+it('recovers from empty sources and cancels without writing', async () => {
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'org/other' };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0], other] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/branches')) return Response.json({
+      sources: url.includes('/c2/') ? ['second'] : [], target: 'main', generation: 1, complete: true,
+    });
+    return Response.json({ runs: [] });
+  });
+  const release = vi.fn();
+  const guardLeave = vi.fn((_unsafe: () => boolean | string) => release);
+  const confirm = vi.fn(async () => false);
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ guardLeave, confirm }) });
+  await page.getByRole('button', { name: 'New pull request' }).click();
+  await expect.element(page.getByText(/Create a source branch/)).toBeVisible();
+  await page.getByRole('combobox', { name: 'Repository', exact: true }).selectOptions('c2');
+  await page.getByRole('combobox', { name: 'Source branch' }).selectOptions('second');
+  await expect.element(page.getByRole('button', { name: 'Create pull request' })).toBeDisabled();
+  await page.getByLabelText('PR title').fill('Not finished');
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Not finished');
+  expect(guardLeave.mock.calls.at(-1)?.[0]()).toBeTruthy();
+  expect(confirm).toHaveBeenCalledOnce();
+  await page.getByRole('button', { name: 'New pull request' }).click();
+  expect(confirm).toHaveBeenCalledTimes(2);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.element(page.getByRole('combobox', { name: 'Source branch' })).not.toBeInTheDocument();
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it('protects an untitled local draft and replays the same tracker operation after a lost reply', async () => {
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const writes: { requestId: string }[] = [];
+  const refreshes: unknown[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.includes('/pull-requests?')) {
+      const items = refreshes.length ? [{ ...samplePull, key: '8', title: 'New topic', session: null,
+        url: '/pull-requests?repo=r1&pull=8', sourceBranch: 'topic', author: null }] : [];
+      return Response.json({ freshness: 'current', items, nextCursor: null });
+    }
+    if (url.endsWith('/sync')) {
+      refreshes.push(JSON.parse(String(init?.body)));
+      return Response.json({ operationId: 'refresh' });
+    }
+    if (url.endsWith('/operations/refresh')) return Response.json({ state: 'completed', problemCode: null });
+    if (url.endsWith('/branches')) return Response.json({ sources: ['topic'], target: 'main', generation: 1, complete: true });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/pull-requests')) {
+      writes.push(JSON.parse(String(init?.body)));
+      if (writes.length === 1) return new Response(null, { status: 204 });
+      return Response.json({ key: '8' });
+    }
+    return Response.json({ runs: [] });
+  });
+  const guardLeave = vi.fn((_dirty: () => boolean | string) => () => {});
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ guardLeave }) });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('New pull request').click();
+  const dirty = guardLeave.mock.calls.at(-1)![0];
+  expect(dirty()).toBe(false);
+  await page.getByLabelText('Create as draft').click();
+  expect(dirty()).toBe(true);
+  await page.getByLabelText('Create as draft').click();
+  await page.getByLabelText('Description (Markdown)').fill('Not titled yet');
+  expect(dirty()).toBe(true);
+  await page.getByLabelText('Description (Markdown)').fill('');
+  await page.getByRole('combobox', { name: 'Source branch' }).selectOptions('topic');
+  expect(dirty()).toBe(true);
+  await page.getByLabelText('PR title').fill('New topic');
+  await button('Create pull request').click();
+  await expect.element(button('Recheck request')).toBeVisible();
+  expect(dirty()).toBe(true);
+  await expect.element(button('Create pull request')).toBeDisabled();
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Created pull request #8/)).toBeVisible();
+  await button('New topic').click();
+  await expect.element(page.getByText(/Author:.*Unknown/)).toBeVisible();
+  expect(refreshes).toEqual([{ trigger: 'automatic' }]);
+  await expect.element(page.getByText(/Sync the queue again/)).not.toBeInTheDocument();
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toMatchObject({ action: 'create', source: 'topic', requestId: expect.any(String) });
+  expect(writes[1]).toEqual(writes[0]);
+});
+
+it('keeps two unresolved hosted creations separate when one is confirmed', async () => {
+  const calls: { requestId: string }[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/branches')) return Response.json({ sources: ['one', 'two'], target: 'main', generation: 7, complete: true });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/pull-requests') || url.endsWith('/recheck')) {
+      calls.push(JSON.parse(String(init?.body)));
+      if (url.endsWith('/recheck')) return Response.json({ key: calls.length === 3 ? '10' : '11' });
+      return Response.json({ code: 'PULL_WRITE_UNCERTAIN' }, { status: 409 });
+    }
+    return Response.json({ runs: [] });
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await button('New pull request').click();
+  const source = page.getByRole('combobox', { name: 'Source branch' });
+  for (const branch of ['one', 'two']) {
+    await source.selectOptions(branch);
+    await page.getByLabelText('PR title').fill(branch);
+    await button('Create pull request').click();
+    await expect.element(button('Recheck request')).toBeVisible();
+  }
+  await source.selectOptions('one');
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Created pull request #10/)).toBeVisible();
+  await button('New pull request').click();
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Created pull request #11/)).toBeVisible();
+  expect(calls[0]!.requestId).not.toBe(calls[1]!.requestId);
+  expect(calls.slice(2)).toEqual(calls.slice(0, 2).map(({ requestId }) => ({ requestId, generation: 7 })));
+});
+
+it('keeps standalone and Factory PRs distinct through filtering and shows both closed outcomes', async () => {
+  const mine = { ...samplePull, key: '85', title: 'My change', origin: 'mine', sourceBranch: 'topic', draft: false, session: null };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    const items = url.includes('state=closed')
+      ? [{ ...samplePull, state: 'closed' }, { ...mine, state: 'merged' }] : [samplePull, mine];
+    return Response.json({ items, freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Active').click();
+  for (const [label, shown, hidden] of [['Mine', mine.title, samplePull.title], ['Factory', samplePull.title, mine.title],
+    ['Draft', samplePull.title, mine.title]] as const) {
+    await button(label).click();
+    await expect.element(button(shown)).toBeVisible();
+    await expect.element(button(hidden)).not.toBeInTheDocument();
+    await button(label).click();
+    await expect.element(button(hidden)).toBeVisible();
+  }
+  await button('Closed').click();
+  const row = (title: string) => page.getByRole('row').filter({ hasText: title });
+  await expect.element(row(mine.title).getByText('Merged', { exact: true })).toBeVisible();
+  await expect.element(row(samplePull.title).getByText('Closed', { exact: true })).toBeVisible();
+  await button('Filters').click();
+  await page.getByLabelText('PR status').selectOptions('Merged');
+  await expect.element(button(samplePull.title)).not.toBeInTheDocument();
+  await expect.element(button(mine.title)).toBeVisible();
+  await button('Active').click();
+  await expect.element(page.getByLabelText('PR status')).toHaveValue('');
+  await expect.element(button(samplePull.title)).toBeVisible();
+});
+
+it('opens a linked standalone local PR and blocks a stale or incomplete merge', async () => {
+  const previous = location.href;
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const pull = { ...samplePull, sourceBranch: 'topic', session: null, url: '/pull-requests?repo=r1&pull=84' };
+  const review = { ...pull, source: 'topic', target: 'main', revision: '1', generation: 1, state: 'open',
+    body: '', head: 'a'.repeat(40), base: 'b'.repeat(40), diff: '', complete: false };
+  const errors = ['LOCAL_GIT_CHECKED_OUT', 'PULL_HEAD_CHANGED', 'ACTION_UNAVAILABLE'];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.endsWith('/branches')) return Response.json({ sources: ['topic'], target: 'main', generation: 1, complete: true });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [pull], nextCursor: null });
+    if (url.endsWith('/pull-requests/84')) return Response.json(review);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/pull-requests')) {
+      if (!review.draft && errors.length) return Response.json({ code: errors.shift() }, { status: 409 });
+      if (!review.draft) review.state = 'merged';
+      review.draft = false;
+      return Response.json({ key: '84' });
+    }
+    return Response.json({ runs: [] });
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  try {
+    history.replaceState(null, '', pull.url);
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    await button('Review changes').click();
+    await button('Edit pull request').click();
+    await button('Cancel').click();
+    await button('New pull request').click();
+    await page.getByLabelText('PR title').fill('Independent draft');
+    await button('Mark ready').click();
+    await expect.element(button('Merge pull request')).toBeDisabled();
+    await expect.element(page.getByLabelText('PR title')).toHaveValue('Independent draft');
+    await button('Cancel').click();
+    review.complete = true;
+    await button('Refresh review').click();
+    await button('Merge pull request').click();
+    await button('Cancel').click();
+    for (const text of [/Switch every checkout/, /branch changed/, /Check for conflicts/]) {
+      await button('Merge pull request').click();
+      await button('Confirm merge').click();
+      await expect.element(page.getByText(text)).toBeVisible();
+      await button('Refresh review').click();
+    }
+    await button('Merge pull request').click();
+    await button('Confirm merge').click();
+    await expect.element(page.getByText(/Merged pull request #84/)).toBeVisible();
+    await expect.element(button('Merge pull request')).not.toBeInTheDocument();
+  } finally { history.replaceState(null, '', previous); }
+});
+
+it('shows the actual diff and requires a fresh confirmation before merging reviewed commits', async () => {
+  const pull = { ...samplePull, sourceBranch: 'topic', session: null, origin: 'mine', draft: false };
+  const review = { ...pull, source: 'topic', target: 'main', revision: 'r1', generation: 1, state: 'open',
+    body: 'Details', head: 'a'.repeat(40), base: 'b'.repeat(40), diff: '+added', complete: true };
+  const writes: object[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [pull], nextCursor: null });
+    if (url.endsWith('/pull-requests/84')) return Response.json(review);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/pull-requests') && init?.method === 'POST') {
+      const command = JSON.parse(String(init.body));
+      writes.push(command);
+      if (command.action === 'merge') review.state = 'merged';
+      if (command.action === 'edit') review.title = command.title;
+      if (command.action === 'close') review.state = 'closed';
+      if (command.action === 'reopen') review.state = 'open';
+      return Response.json({ key: '84' });
+    }
+    return Response.json({ runs: [] });
+  });
+  const confirm = vi.fn(async () => false);
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ confirm }) });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button(pull.title).click();
+  await button('Review changes').click();
+  await expect.element(page.getByText('+added')).toBeVisible();
+  await button('Edit pull request').click();
+  await page.getByLabelText('PR title').fill('Change');
+  await button(pull.title).click();
+  expect(confirm).toHaveBeenCalledOnce();
+  await button('Closed').click();
+  expect(confirm).toHaveBeenCalledTimes(2);
+  const search = page.getByRole('searchbox', { name: 'Search pull requests' });
+  await search.fill('something unrelated');
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Change');
+  await search.fill('');
+  await button('Sync').click();
+  await expect.element(button('Sync')).toBeEnabled();
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Change');
+  await button('Save changes').click();
+  await button('Close pull request').click();
+  await button('Confirm close').click();
+  await button('Reopen pull request').click();
+  await button('Confirm reopen').click();
+  await button('Merge pull request').click();
+  expect(writes).toHaveLength(3);
+  review.head = 'c'.repeat(40);
+  await button('Refresh review').click();
+  await expect.element(button('Confirm merge')).not.toBeInTheDocument();
+  await button('Merge pull request').click();
+  await button('Confirm merge').click();
+  await expect.poll(() => writes[3]).toMatchObject({ action: 'merge', confirmed: true, head: review.head, base: review.base });
+});
+
 it('routes both Classic Git PR links to the review in this portal without reporting hosted checks', async () => {
   const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
   const pull = { ...samplePull, session: null, url: '/runs/local-run' };
@@ -255,12 +661,18 @@ it('separates no run, awaiting approval, passed and missing checks when cross-fi
   const status = page.getByLabelText('PR status');
   const checks = page.getByRole('combobox', { name: 'Recorded checks' });
   await association.selectOptions('pending');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Remove Run: Needs you' })).toBeVisible();
+  await page.getByRole('button', { name: 'Filters (1)' }).click();
   await status.selectOptions('Draft');
   await page.getByRole('button', { name: 'Needs approval' }).click();
   await expect.element(page.getByText('Plan: Review revision two')).toBeVisible();
   await expect.element(page.getByText('Recorded piece checks: Pending')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open run', exact: true })).toHaveAttribute('href', '/runs/run-101');
   await association.selectOptions('linked');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Remove Run: Linked' })).toBeVisible();
+  await page.getByRole('button', { name: 'Filters (2)' }).click();
   await status.selectOptions('Open');
   await checks.selectOptions('Passed');
   await expect.element(page.getByRole('button', { name: 'Passed', exact: true })).toBeVisible();

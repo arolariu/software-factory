@@ -5,13 +5,13 @@ import type { Requester } from '../../../../shared/core/types.js';
 import {
   matchesRunRuntime,
   parseRunBranchSnapshot,
-  RUN_SNAPSHOT_MAX_ACTIVITY,
   RUN_SNAPSHOT_MAX_BYTES,
   type RunBranchSnapshot,
 } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { runSnapshotPath } from '../../../../shared/slices/artifacts/manifest.js';
-import type { LocalCheckpoint, LocalRunArchive } from '../../../../shared/slices/artifacts/local-records.js';
+import type { LocalCheckpoint } from '../../../../shared/slices/artifacts/local-records.js';
 import { ApiFailure } from '../../../core/http/problems.js';
+import { logEvent } from '../../../core/telemetry/logger.js';
 import type {
   ArtifactGitHubService,
   FileCommitProvenanceReason,
@@ -23,31 +23,24 @@ import type { FactoryInstanceIdentity } from '../../settings/types.js';
 import type { AccessIdentity } from '../access.js';
 import type { RunConnection } from '../capabilities.js';
 import { neutralizeGitHubText } from '../instructions/shared-instructions.js';
-import { compactRunBranchSnapshot } from '../snapshot-codec.js';
-import { encodeCheckpoint } from '../local-checkpoint.js';
-import { isTerminal } from '../states.js';
-import { RESUMABLE_RUN_STATES } from '../store/constants.js';
+import { check, isTerminal } from '../states.js';
 import type { RequestKind, RunStore, RunTakeoverIntent } from '../store/store.js';
 import type { RunRecord, RunState } from '../types.js';
 import {
   LIVE_HEARTBEAT_WINDOW_MS,
-  MAX_TAKEOVER_ACTIVITY_LABEL_CHARS,
-  MAX_TAKEOVER_DEVICE_ID_CHARS,
   MAX_TAKEOVER_DEVICE_NAME_CHARS,
   MAX_TAKEOVER_GUIDANCE_CHARS,
   MAX_TAKEOVER_PIECE_TITLE_CHARS,
   MAX_TAKEOVER_PREVIEW_PIECES,
   PROVENANCE_REASON_CODES,
 } from './constants.js';
-
-/** Remote run snapshot blob and commit metadata read from the repository artifact branch. */
-type LocalProof = NonNullable<TakeoverPreviewDto['local']>;
-type RemoteRunSnapshot = {
-  snapshot: RunBranchSnapshot;
-  blobSha: string;
-  headSha: string;
-  local?: never;
-} | (LocalRunArchive & { local: LocalProof });
+import {
+  buildTakeoverSnapshot,
+  clipUtf16,
+  type LocalProof,
+  type RemoteRunSnapshot,
+  type TakeoverSnapshot,
+} from './takeover-snapshot.js';
 
 /** Port abstracting artifact-branch snapshot reads, provenance verification, and CAS commits during takeover. */
 export interface RunTakeoverPort {
@@ -251,31 +244,97 @@ export function createArtifactTakeoverPort(deps: ArtifactTakeoverPortDeps): RunT
   };
 }
 
-function clipUtf16(text: string, maxLength: number): string {
-  if (text.length <= maxLength) return text;
-  let clipped = '';
-  for (const ch of text) {
-    if (clipped.length + ch.length > maxLength) break;
-    clipped += ch;
-  }
-  return clipped;
-}
-
 function sanitizeNullableNonEmpty(raw: string | null | undefined, maxLength: number): string | null {
   if (raw === null || raw === undefined) return null;
   const cleaned = clipUtf16(neutralizeGitHubText(raw.replace(/\0/g, '')), maxLength);
   return cleaned.trim().length === 0 ? null : cleaned;
 }
 
-function encodeTakeoverSnapshot(
-  candidate: RunBranchSnapshot,
-  expected: { repositoryId: string; runId: string },
-): { snapshot: RunBranchSnapshot; bytes: Buffer } {
-  try {
-    return compactRunBranchSnapshot(candidate, expected);
-  } catch {
-    throw new ApiFailure('INTERNAL_ERROR');
-  }
+/** What a takeover request asks for, with its defaults. */
+type TakeoverChoice = ReturnType<typeof readTakeoverRequest>;
+/** The commit that published a takeover. */
+type PublishedTakeover = Awaited<ReturnType<RunTakeoverPort['commitSnapshot']>>;
+
+/** A takeover request that this device can try, and what it read to try it. */
+interface TakeoverAttempt {
+  readonly requester: Requester;
+  readonly run: RunRecord;
+  readonly port: RunTakeoverPort;
+  readonly device: FactoryInstanceIdentity;
+  readonly input: TakeoverRunDto;
+  readonly choice: TakeoverChoice;
+  readonly signed: string;
+  readonly connectionGeneration: number;
+  readonly remote: RemoteRunSnapshot;
+}
+
+/** Reads what the request asks for. Resuming needs the snapshot that the owner saw. */
+function readTakeoverRequest(input: TakeoverRunDto) {
+  const intent: 'resume' | 'stop' = input.intent === 'stop' ? 'stop' : 'resume';
+  if (intent === 'resume' && !input.expectedBlobSha) throw new ApiFailure('INVALID_REQUEST');
+  return { intent, clearGuidance: input.clearGuidance === true, copilotAccountId: input.copilotAccountId ?? '' };
+}
+
+/** What the request signs. Stored receipts and intents are compared with its fingerprint, so its keys keep their order. */
+function signedTakeover(input: TakeoverRunDto, { intent, clearGuidance, copilotAccountId }: TakeoverChoice) {
+  return {
+    expectedEpoch: input.expectedEpoch,
+    expectedBlobSha: input.expectedBlobSha ?? null,
+    copilotAccountId,
+    intent,
+    clearGuidance,
+    ...(input.local && { local: input.local }),
+  };
+}
+
+/**
+ * What makes the request impossible for `run`, or `null`. The run must be mirrored and unfinished. A Classic Git takeover
+ * carries the claim that the owner confirmed and the snapshot they saw, and only stopping one needs no account.
+ */
+function requestProblem(
+  run: RunRecord,
+  local: boolean,
+  input: TakeoverRunDto,
+  { intent, copilotAccountId }: TakeoverChoice,
+): 'TAKEOVER_UNAVAILABLE' | 'INVALID_REQUEST' | null {
+  if (run.syncMode !== 'mirrored' || isTerminal(run.state)) return 'TAKEOVER_UNAVAILABLE';
+  const unconfirmed = local ? !input.local?.confirmed || !input.expectedBlobSha : input.local !== undefined;
+  const accountMissing = !copilotAccountId && (!local || intent !== 'stop');
+  return unconfirmed || accountMissing ? 'INVALID_REQUEST' : null;
+}
+
+/** Whether this device's takeover `intent` arrived: the run shows its epoch and snapshot, owned by `device`. */
+function arrived(remote: RemoteRunSnapshot, intent: RunTakeoverIntent, device: FactoryInstanceIdentity): boolean {
+  return remote.snapshot.ownership.deviceId === device.instanceId &&
+    remote.snapshot.ownership.epoch === intent.targetEpoch &&
+    remote.blobSha === intent.targetBlobSha;
+}
+
+/** Whether the request asks for the same takeover as the earlier `intent`, and can finish with it. */
+function asksTheSame({ input, choice }: TakeoverAttempt, intent: RunTakeoverIntent): boolean {
+  return input.expectedEpoch === intent.expectedEpoch &&
+    (input.expectedBlobSha ?? null) === intent.expectedBlobSha &&
+    choice.intent === intent.intent &&
+    choice.clearGuidance === intent.clearGuidance &&
+    choice.copilotAccountId === intent.copilotAccountId;
+}
+
+/** Which branch of a Classic Git run moved since the owner confirmed where it stood, or `null`. */
+function movedBranchReason(remote: RemoteRunSnapshot, claim: TakeoverRunDto['local']): string | null {
+  if (!remote.local) return null;
+  return check(claim?.artifactHead === remote.headSha, 'ARTIFACT_BRANCH_MOVED')
+    ?? check(claim?.targetSha === remote.local.targetSha, 'TARGET_BRANCH_MOVED')
+    ?? check(claim?.runSha === remote.local.runSha, 'RUN_BRANCH_MOVED');
+}
+
+/** What changed in the run since the owner saw it, or `null` when it is still what they saw. */
+function changedReason({ remote, input, device }: TakeoverAttempt): string | null {
+  const { ownership, status } = remote.snapshot;
+  return check(!isTerminal(status.state as RunState), 'RUN_FINISHED')
+    ?? movedBranchReason(remote, input.local)
+    ?? check(ownership.epoch === input.expectedEpoch, 'EPOCH_CHANGED')
+    ?? check(ownership.deviceId !== device.instanceId, 'ALREADY_OWNED_HERE')
+    ?? check(input.expectedBlobSha === undefined || remote.blobSha === input.expectedBlobSha, 'SNAPSHOT_CHANGED');
 }
 
 /** Dependencies required to construct `takeoverPreview` and `takeover` command handlers. */
@@ -378,6 +437,125 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
     }
   }
 
+  /** Refuses to resume a run while a run that this device owns works on the same issue. */
+  function refuseIfIssueActive(run: RunRecord, choice: TakeoverChoice): void {
+    if (choice.intent === 'resume' && store.collidingActiveRun(run.repoId, run.workItemKey, run.id)?.syncMode === 'owned') {
+      throw new ApiFailure('RUN_ALREADY_ACTIVE');
+    }
+  }
+
+  /**
+   * Finishes or drops an earlier takeover of this device that was saved but not recorded. Returns `true` when the request
+   * asks for the same takeover, which is then done. Throws when the request asks for another, or the run moved past it.
+   */
+  function settleEarlierTakeover(attempt: TakeoverAttempt, earlier: RunTakeoverIntent): boolean {
+    const { requester, run, port, device, input, signed, remote } = attempt;
+    if (arrived(remote, earlier, device)) {
+      if (input.requestId === earlier.requestId && signed !== earlier.fingerprint) throw new ApiFailure('REQUEST_ID_REUSED');
+      const same = asksTheSame(attempt, earlier);
+      const receipt = same && input.requestId !== earlier.requestId
+        ? { requesterId: requester.id, requestId: input.requestId, fingerprint: signed }
+        : undefined;
+      reconcilePendingTakeover(port, requester, run, device, remote, earlier, receipt);
+      if (same) return true;
+      throw new ApiFailure('RUN_STATE_CHANGED');
+    }
+    if (remote.snapshot.ownership.epoch < earlier.targetEpoch) return false;
+    store.deleteTakeoverIntent(run.id);
+    port.hydrateRemote(requester, run, remote);
+    throw new ApiFailure('RUN_STATE_CHANGED');
+  }
+
+  /** Refuses a run that is no longer what the owner saw: logs what changed, and shows them the run as it is now. */
+  function refuseIfChanged(attempt: TakeoverAttempt): void {
+    const reason = changedReason(attempt);
+    if (reason === null) return;
+    logEvent('warn', 'RUN_TAKEOVER_REFUSED', { 'run.id': attempt.run.id, 'reason.code': reason });
+    attempt.port.hydrateRemote(attempt.requester, attempt.run, attempt.remote);
+    throw new ApiFailure('RUN_STATE_CHANGED');
+  }
+
+  /**
+   * After the run moved during the commit, reads it again. When it shows the commit of `savedIntent`, records the takeover
+   * from it and returns `true`. Otherwise drops the intent, if the run could be read.
+   */
+  async function settleMovedCommit({ requester, run, port, device }: TakeoverAttempt, savedIntent: RunTakeoverIntent) {
+    const afterError = await readTakeoverSnapshot(port, requester, run).catch(() => null);
+    if (afterError && arrived(afterError, savedIntent, device)) {
+      reconcilePendingTakeover(port, requester, run, device, afterError, savedIntent);
+      return true;
+    }
+    if (afterError) store.deleteTakeoverIntent(run.id);
+    return false;
+  }
+
+  /**
+   * Saves the intent before it publishes `next`, so that a crash in between can be repaired. Records the takeover as soon
+   * as the commit returns, before any other request runs, so that none sees the run published here but not owned here.
+   * When the run moved during the commit but shows it after all, the takeover is recorded from the intent instead.
+   */
+  async function publishTakeover(attempt: TakeoverAttempt, next: TakeoverSnapshot): Promise<void> {
+    const { requester, run, port, device, input, choice, signed, remote } = attempt;
+    const savedIntent = store.saveTakeoverIntent({
+      runId: run.id, requesterId: requester.id, requestId: input.requestId, fingerprint: signed,
+      expectedEpoch: input.expectedEpoch, targetEpoch: next.nextEpoch, expectedBlobSha: input.expectedBlobSha ?? null,
+      targetBlobSha: createHash('sha1').update(`blob ${next.bytes.length}\0`).update(next.bytes).digest('hex'),
+      copilotAccountId: choice.copilotAccountId, connectionGeneration: attempt.connectionGeneration, intent: choice.intent,
+      clearGuidance: choice.clearGuidance, factoryManagedTransfer: next.factoryManagedTransfer,
+    });
+    const commitMessage = choice.intent === 'stop'
+      ? `Stop run ${run.id} from ${device.deviceLabel} (epoch ${next.nextEpoch})`
+      : `Take over run ${run.id} on ${device.deviceLabel} (epoch ${next.nextEpoch})`;
+    let committed: PublishedTakeover;
+    try {
+      committed = await port.commitSnapshot(requester, run, {
+        snapshot: next.snapshot,
+        ...(remote.local && { local: remote.local }),
+        bytes: next.bytes,
+        commitMessage,
+        expectedHeadSha: remote.headSha,
+      });
+    } catch (error) {
+      const moved = error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED';
+      if (moved && await settleMovedCommit(attempt, savedIntent)) return;
+      throw error;
+    }
+    await recordTakeover(attempt, next, committed);
+  }
+
+  /** Records the takeover in one transaction, unless the same request finished while this one waited for the commit. */
+  async function recordTakeover(attempt: TakeoverAttempt, next: TakeoverSnapshot, committed: PublishedTakeover) {
+    const { requester, run, port, device, input, choice, signed } = attempt;
+    let applied = false;
+    store.atomic(() => {
+      if (store.receipt(requester.id, input.requestId, 'takeover', signed)) return;
+      port.hydrateRemote(requester, run, attempt.remote);
+      store.claimTakeover(run.id, {
+        ownerDeviceId: device.instanceId,
+        ownerDeviceName: device.deviceLabel,
+        expectedEpoch: input.expectedEpoch,
+        ownershipEpoch: next.nextEpoch,
+        snapshotVersion: next.nextSnapshotVersion,
+        copilotAccountId: choice.copilotAccountId,
+        connectionGeneration: attempt.connectionGeneration,
+        remoteBlobSha: committed.blobSha,
+        intent: choice.intent,
+        clearGuidance: choice.clearGuidance,
+        factoryManagedTransfer: next.factoryManagedTransfer,
+      });
+      store.recordRequest(requester.id, input.requestId, 'takeover', signed, run.id);
+      applied = true;
+    });
+    if (applied) {
+      port.recordCommitted(run, {
+        commitSha: committed.commitSha,
+        blobSha: committed.blobSha,
+        stateChanged: choice.intent === 'stop' || next.factoryManagedTransfer,
+      });
+    }
+    await committed.hydrateHead?.();
+  }
+
   return {
     async takeoverPreview(requester: Requester, runId: string): Promise<TakeoverPreviewDto> {
       const run = owned(requester, runId);
@@ -465,311 +643,31 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
       };
     },
     async takeover(requester: Requester, runId: string, input: TakeoverRunDto): Promise<void> {
-      const intent: 'resume' | 'stop' = input.intent === 'stop' ? 'stop' : 'resume';
-      const clearGuidance = input.clearGuidance === true;
-      const copilotAccountId = input.copilotAccountId ?? '';
-      if (intent === 'resume' && !input.expectedBlobSha) {
-        throw new ApiFailure('INVALID_REQUEST');
-      }
-      const signed = fingerprint('takeover', runId, {
-        expectedEpoch: input.expectedEpoch,
-        expectedBlobSha: input.expectedBlobSha ?? null,
-        copilotAccountId,
-        intent,
-        clearGuidance,
-        ...(input.local && { local: input.local }),
-      });
+      const choice = readTakeoverRequest(input);
+      const signed = fingerprint('takeover', runId, signedTakeover(input, choice));
       const initial = owned(requester, runId);
-      if (store.receipt(requester.id, input.requestId, 'takeover', signed)) return;
+      const replayed = () => store.receipt(requester.id, input.requestId, 'takeover', signed);
+      if (replayed()) return;
       const local = deps.localTakeover?.(requester, initial);
-      const takeoverPort = local ?? deps.takeover;
-      if (initial.syncMode !== 'mirrored' || isTerminal(initial.state) || !takeoverPort || !deps.instance) {
-        throw new ApiFailure('TAKEOVER_UNAVAILABLE');
-      }
-      if ((local ? !input.local?.confirmed || !input.expectedBlobSha : input.local !== undefined) ||
-        (!copilotAccountId && (!local || intent !== 'stop'))) {
-        throw new ApiFailure('INVALID_REQUEST');
-      }
-      const { connectionGeneration } = await takeoverPort.validateAccount(
-        requester,
-        initial,
-        copilotAccountId,
-        intent,
-      );
-      if (intent === 'resume') {
-        const colliding = store.collidingActiveRun(initial.repoId, initial.workItemKey, initial.id);
-        if (colliding && colliding.syncMode === 'owned') {
-          throw new ApiFailure('RUN_ALREADY_ACTIVE');
-        }
-      }
-      const existingIntent = store.getTakeoverIntent(runId);
-      const remote = await readTakeoverSnapshot(takeoverPort, requester, initial);
-      if (store.receipt(requester.id, input.requestId, 'takeover', signed)) return;
-      const localInstance = deps.instance.get();
-      if (existingIntent) {
-        const matchesPending =
-          remote.snapshot.ownership.deviceId === localInstance.instanceId &&
-          remote.snapshot.ownership.epoch === existingIntent.targetEpoch &&
-          remote.blobSha === existingIntent.targetBlobSha;
-        if (matchesPending) {
-          if (input.requestId === existingIntent.requestId && signed !== existingIntent.fingerprint) {
-            throw new ApiFailure('REQUEST_ID_REUSED');
-          }
-          const sameTakeover =
-            input.expectedEpoch === existingIntent.expectedEpoch &&
-            (input.expectedBlobSha ?? null) === existingIntent.expectedBlobSha &&
-            intent === existingIntent.intent &&
-            clearGuidance === existingIntent.clearGuidance &&
-            copilotAccountId === existingIntent.copilotAccountId;
-          reconcilePendingTakeover(
-            takeoverPort,
-            requester,
-            initial,
-            localInstance,
-            remote,
-            existingIntent,
-            sameTakeover && input.requestId !== existingIntent.requestId
-              ? { requesterId: requester.id, requestId: input.requestId, fingerprint: signed }
-              : undefined,
-          );
-          if (sameTakeover) return;
-          throw new ApiFailure('RUN_STATE_CHANGED');
-        }
-        if (remote.snapshot.ownership.epoch >= existingIntent.targetEpoch) {
-          store.deleteTakeoverIntent(runId);
-          takeoverPort.hydrateRemote(requester, initial, remote);
-          throw new ApiFailure('RUN_STATE_CHANGED');
-        }
-      }
-      const remoteState = remote.snapshot.status.state as RunState;
-      if (
-        isTerminal(remoteState) ||
-        (remote.local && (input.local?.artifactHead !== remote.headSha ||
-          input.local.targetSha !== remote.local.targetSha || input.local.runSha !== remote.local.runSha)) ||
-        remote.snapshot.ownership.epoch !== input.expectedEpoch ||
-        remote.snapshot.ownership.deviceId === localInstance.instanceId ||
-        (input.expectedBlobSha !== undefined && remote.blobSha !== input.expectedBlobSha)
-      ) {
-        takeoverPort.hydrateRemote(requester, initial, remote);
-        throw new ApiFailure('RUN_STATE_CHANGED');
-      }
-
-      const at = now();
-      const isoNow = new Date(at).toISOString();
-      const nextEpoch = input.expectedEpoch + 1;
-      const nextSnapshotVersion = remote.snapshot.snapshotVersion + 1;
-      const factoryManagedTransfer = intent === 'resume' && remote.snapshot.config.workMode === 'factory_managed';
-      const nextStatus = {
-        pendingFeedback: clearGuidance ? null : remote.snapshot.status.pendingFeedback,
-        ...(intent === 'stop'
-          ? { state: 'stopping' as const, resumeState: null }
-          : factoryManagedTransfer
-            ? {
-                state: 'needs_attention' as const,
-                attentionCode: 'LOCAL_SESSION_TRANSFERRED',
-                attentionNote: null,
-                resumeState: RESUMABLE_RUN_STATES.includes(remoteState)
-                  ? remoteState
-                  : remote.snapshot.status.resumeState,
-              }
-            : {}),
-      };
-
-      const deactivatedImplementerPieces = new Set<string>();
-      const deactivatedReviewerPieces = new Set<string>();
-      if (factoryManagedTransfer) {
-        for (const session of remote.snapshot.sessions) {
-          if (session.workMode === 'factory_managed' && session.active && session.pieceId !== null) {
-            if (session.role === 'implementer') deactivatedImplementerPieces.add(session.pieceId);
-            else if (session.role === 'reviewer') deactivatedReviewerPieces.add(session.pieceId);
-          }
-        }
-      }
-
-      const nextSessions =
-        remote.snapshot.config.workMode === 'factory_managed'
-          ? remote.snapshot.sessions.map((session) =>
-              session.workMode === 'factory_managed' && session.active
-                ? { ...session, active: false, updatedAt: isoNow }
-                : session,
-            )
-          : remote.snapshot.sessions;
-
-      const remainingActiveImplementer = new Set(
-        nextSessions
-          .filter((s) => s.active && s.role === 'implementer' && s.pieceId !== null)
-          .map((s) => s.pieceId!),
-      );
-      const remainingActiveReviewer = new Set(
-        nextSessions
-          .filter((s) => s.active && s.role === 'reviewer' && s.pieceId !== null)
-          .map((s) => s.pieceId!),
-      );
-
-      const nextPieces = remote.snapshot.pieces.map((piece) => {
-        let nextBlocker = piece.blocker;
-        let blockerChanged = false;
-        if (factoryManagedTransfer && (piece.blocker === null || piece.blocker === 'agent_waiting')) {
-          if (
-            piece.state === 'in_review' &&
-            (deactivatedReviewerPieces.has(piece.pieceId) || !remainingActiveReviewer.has(piece.pieceId))
-          ) {
-            nextBlocker = 'reviewer_failed';
-            blockerChanged = true;
-          } else if (
-            (piece.state === 'implementing' || piece.state === 'revising') &&
-            (deactivatedImplementerPieces.has(piece.pieceId) || !remainingActiveImplementer.has(piece.pieceId))
-          ) {
-            nextBlocker = 'implementer_failed';
-            blockerChanged = true;
-          } else if (deactivatedImplementerPieces.has(piece.pieceId)) {
-            nextBlocker = 'implementer_failed';
-            blockerChanged = true;
-          } else if (deactivatedReviewerPieces.has(piece.pieceId)) {
-            nextBlocker = 'reviewer_failed';
-            blockerChanged = true;
-          }
-        }
-        return {
-          ...piece,
-          ...(clearGuidance && { retryGuidance: null }),
-          ...(blockerChanged && { blocker: nextBlocker, updatedAt: isoNow }),
-        };
+      const port = local ?? deps.takeover;
+      if (!port || !deps.instance) throw new ApiFailure('TAKEOVER_UNAVAILABLE');
+      const problem = requestProblem(initial, local !== undefined, input, choice);
+      if (problem) throw new ApiFailure(problem);
+      // The active-run check, the intent and the start of the read run in the turn in which the account check answers.
+      const { connectionGeneration } = await port.validateAccount(requester, initial, choice.copilotAccountId, choice.intent);
+      refuseIfIssueActive(initial, choice);
+      const earlier = store.getTakeoverIntent(runId);
+      const remote = await readTakeoverSnapshot(port, requester, initial);
+      if (replayed()) return;
+      const device = deps.instance.get();
+      const attempt = { requester, run: initial, port, device, input, choice, signed, connectionGeneration, remote };
+      if (earlier && settleEarlierTakeover(attempt, earlier)) return;
+      refuseIfChanged(attempt);
+      const next = buildTakeoverSnapshot({
+        remote, run: initial, device, intent: choice.intent, clearGuidance: choice.clearGuidance,
+        expectedEpoch: input.expectedEpoch, at: now(),
       });
-
-      const deviceName = remote.local ? 'Local factory' : localInstance.deviceLabel;
-      const nextActivity: RunBranchSnapshot['activity'] = [
-        ...remote.snapshot.activity,
-        {
-          pieceId: null,
-          kind: 'note' as const,
-          label: clipUtf16(
-            `Taken over by ${deviceName} (epoch ${nextEpoch})`,
-            MAX_TAKEOVER_ACTIVITY_LABEL_CHARS,
-          ),
-          occurredAt: isoNow,
-        },
-      ].slice(-RUN_SNAPSHOT_MAX_ACTIVITY);
-
-      const changes = {
-        ownership: {
-          deviceId: clipUtf16(localInstance.instanceId, MAX_TAKEOVER_DEVICE_ID_CHARS),
-          deviceName: clipUtf16(deviceName, MAX_TAKEOVER_DEVICE_NAME_CHARS),
-          epoch: nextEpoch,
-          claimedAt: isoNow,
-          lastHeartbeatAt: isoNow,
-        },
-        snapshotVersion: nextSnapshotVersion,
-        updatedAt: isoNow,
-        pieces: nextPieces,
-        sessions: nextSessions,
-        conflictAttempts: clearGuidance
-          ? remote.snapshot.conflictAttempts.map((attempt) => ({ ...attempt, guidance: null }))
-          : remote.snapshot.conflictAttempts,
-        effects: remote.snapshot.effects.map((effect) =>
-          effect.state === 'in_flight'
-            ? { ...effect, state: 'uncertain' as const, updatedAt: isoNow }
-            : effect,
-        ),
-        activity: nextActivity,
-      };
-
-      const customInstructions = clearGuidance ? null : remote.snapshot.config.customInstructions;
-      const encode = () => {
-        if (remote.local) {
-          const snapshot: LocalCheckpoint = {
-            ...remote.snapshot, ...changes, status: { ...remote.snapshot.status, ...nextStatus },
-            config: { ...remote.snapshot.config, customInstructions },
-          };
-          return { snapshot, bytes: encodeCheckpoint(snapshot) };
-        }
-        return encodeTakeoverSnapshot({
-          ...remote.snapshot, ...changes, status: { ...remote.snapshot.status, ...nextStatus },
-          config: { ...remote.snapshot.config, customInstructions },
-        }, { repositoryId: initial.providerRepoId, runId: initial.id });
-      };
-      const encoded = encode();
-      const targetBlobSha = createHash('sha1')
-        .update(`blob ${encoded.bytes.length}\0`)
-        .update(encoded.bytes)
-        .digest('hex');
-      const savedIntent = store.saveTakeoverIntent({
-        runId,
-        requesterId: requester.id,
-        requestId: input.requestId,
-        fingerprint: signed,
-        expectedEpoch: input.expectedEpoch,
-        targetEpoch: nextEpoch,
-        expectedBlobSha: input.expectedBlobSha ?? null,
-        targetBlobSha,
-        copilotAccountId,
-        connectionGeneration,
-        intent,
-        clearGuidance,
-        factoryManagedTransfer,
-      });
-
-      const commitMessage =
-        intent === 'stop'
-          ? `Stop run ${initial.id} from ${localInstance.deviceLabel} (epoch ${nextEpoch})`
-          : `Take over run ${initial.id} on ${localInstance.deviceLabel} (epoch ${nextEpoch})`;
-      let committed: Awaited<ReturnType<RunTakeoverPort['commitSnapshot']>>;
-      try {
-        committed = await takeoverPort.commitSnapshot(requester, initial, {
-          snapshot: encoded.snapshot,
-          ...(remote.local && { local: remote.local }),
-          bytes: encoded.bytes,
-          commitMessage,
-          expectedHeadSha: remote.headSha,
-        });
-      } catch (error) {
-        if (error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED') {
-          const afterError = await readTakeoverSnapshot(takeoverPort, requester, initial).catch(() => null);
-          if (
-            afterError &&
-            afterError.snapshot.ownership.deviceId === localInstance.instanceId &&
-            afterError.snapshot.ownership.epoch === nextEpoch &&
-            afterError.blobSha === targetBlobSha
-          ) {
-            reconcilePendingTakeover(takeoverPort, requester, initial, localInstance, afterError, savedIntent);
-            return;
-          }
-          if (afterError) {
-            store.deleteTakeoverIntent(runId);
-          }
-        }
-        throw error;
-      }
-
-      let applied = false;
-      store.atomic(() => {
-        if (store.receipt(requester.id, input.requestId, 'takeover', signed)) return;
-        takeoverPort.hydrateRemote(requester, initial, remote);
-        store.claimTakeover(runId, {
-          ownerDeviceId: localInstance.instanceId,
-          ownerDeviceName: localInstance.deviceLabel,
-          expectedEpoch: input.expectedEpoch,
-          ownershipEpoch: nextEpoch,
-          snapshotVersion: nextSnapshotVersion,
-          copilotAccountId,
-          connectionGeneration,
-          remoteBlobSha: committed.blobSha,
-          intent,
-          clearGuidance,
-          factoryManagedTransfer,
-        });
-        store.recordRequest(requester.id, input.requestId, 'takeover', signed, runId);
-        applied = true;
-      });
-
-      if (applied) {
-        takeoverPort.recordCommitted(initial, {
-          commitSha: committed.commitSha,
-          blobSha: committed.blobSha,
-          stateChanged: intent === 'stop' || factoryManagedTransfer,
-        });
-      }
-      await committed.hydrateHead?.();
+      await publishTakeover(attempt, next);
     },
   };
 }

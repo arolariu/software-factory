@@ -60,6 +60,8 @@ interface GitHubRestOptions {
   readonly token: string;
   /** Fetch implementation used for HTTP transport. */
   readonly fetcher: typeof fetch;
+  /** Final write guard after pacing and before starting the request timeout. */
+  readonly beforeWrite?: () => Promise<void>;
   /** Base GitHub API origin (defaults to `https://api.github.com`). */
   readonly origin?: string;
   /** Monotonic/epoch millisecond clock override for deterministic tests. */
@@ -161,6 +163,7 @@ function graphqlFailure(errors: readonly unknown[]): ApiFailure {
 export function createGitHubRest({
   token,
   fetcher,
+  beforeWrite,
   origin = DEFAULT_GITHUB_API_ORIGIN,
   now = Date.now,
   sleep = delay,
@@ -218,6 +221,7 @@ export function createGitHubRest({
     const operation = classifyProviderOperation(method, url.pathname);
     return domainOperation('provider.github.request', {}, async () => {
       let response: Response;
+      if (method !== 'GET' && beforeWrite) await beforeWrite();
       try {
         response = await fetcher(url.href, {
           method,

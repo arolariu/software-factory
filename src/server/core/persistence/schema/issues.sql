@@ -14,8 +14,19 @@ CREATE TABLE repository_issue_updates (
   problem_code TEXT CHECK (problem_code IS NULL OR length(problem_code) BETWEEN 1 AND 80),
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
+  dispatched INTEGER NOT NULL DEFAULT 1 CHECK (dispatched IN (0,1)),
   UNIQUE (requester_id, request_id),
   CHECK ((state = 'confirmed') = (provider_ref IS NOT NULL AND result_json IS NOT NULL))
+) STRICT;
+
+CREATE INDEX repository_issue_updates_pending ON repository_issue_updates(requester_id,connection_id,work_item_key,request_hash)
+  WHERE state <> 'confirmed';
+
+CREATE TABLE issue_creation_aliases (
+  requester_id TEXT NOT NULL,
+  request_id TEXT NOT NULL,
+  receipt_id TEXT NOT NULL REFERENCES repository_issue_updates(id) ON DELETE CASCADE,
+  PRIMARY KEY (requester_id, request_id)
 ) STRICT;
 
 CREATE TABLE issue_brainstorms (

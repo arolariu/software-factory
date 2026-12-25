@@ -128,7 +128,16 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
           return options.localProvider(connection.id, requester);
         }
         const accessToken = await options.readAccessToken(connection.grantId, requester);
-        return createRepositoryProvider(connection, accessToken, fetcher);
+        return createRepositoryProvider(connection, accessToken, async (url, init) => {
+          if (init?.method === 'PATCH') {
+            const current = options.access.resolve(connection.id, requester);
+            if (!current || current.generation !== connection.generation || current.grantId !== connection.grantId ||
+              current.repositoryId !== connection.repositoryId || options.access.readGrant(connection.id, requester) === 'denied') {
+              throw new ApiFailure('ACCESS_UNVERIFIED');
+            }
+          }
+          return fetcher(url, init);
+        });
       }),
     artifactBranchHooks: options.artifactBranchHooks,
     metadata: options.metadata,

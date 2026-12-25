@@ -62,6 +62,19 @@ sequenceDiagram
       end
     end
   end
+  opt Owner reviews a standalone pull request
+    Portal->>Factory: Read live record and changed files
+    Factory->>Repo: Check identity, target and same-repository source
+    Factory-->>Portal: Diff, revision and both commits
+    opt Owner confirms merge
+      Portal->>Factory: Send reviewed commits, revision and request ID
+      alt Classic Git
+        Factory->>Repo: Verify source and move unoccupied target and tracker atomically
+      else GitHub
+        Factory->>Repo: Recheck tips, reserve receipt and merge with expected head
+      end
+    end
+  end
   opt Owner chooses Disconnect in Settings
     Portal-->>Owner: Name the repository and warn about access and unsaved drafts
     opt Owner confirms

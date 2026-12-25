@@ -1,10 +1,9 @@
-import type { MaybePromise, Requester } from '../../../shared/core/types.js';
+import type { Requester } from '../../../shared/core/types.js';
 import type { BrainstormPublication } from '../../../shared/slices/issues/brainstorm.js';
+import { ISSUE_BODY_MAX_LENGTH } from '../../../shared/slices/issues/constants.js';
 import type {
-  CloseIssueDto,
   CreateIssueDto,
   DraftedIssueDto,
-  IssueClosedDto,
   IssueCreatedDto,
   IssueRowDto,
   IssueUpdatedDto,
@@ -16,6 +15,7 @@ import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
 import type { PublicationIntent } from './brainstorming/publication-store.js';
 import type { BoardBinding } from './brainstorming/store.js';
+import { issueUpdateFingerprint } from './updates-store.js';
 import { appendVisualEvidenceBonus as defaultAppendVisualEvidenceBonus } from '../runs/module.js';
 import {
   validateIssueAttachments,
@@ -30,6 +30,7 @@ import type {
   IssueAttachmentEffectsPort,
   IssueIdentityPort,
   IssueMetadataSyncPort,
+  IssueUpdatesPort,
   RepositoryAccess,
   RepositoryIssuesPort,
 } from './types.js';
@@ -102,7 +103,7 @@ function createBatchPublishLock(): <T>(
 /** Dependencies required to construct {@link createIssueMutations}. */
 export interface IssueMutationsDeps {
   readonly identity: Pick<IssueIdentityPort, 'repositoryContext' | 'readGrant' | 'readTokens'>;
-  readonly repositories: Pick<RepositoryIssuesPort, 'updateIssue' | 'sync'>;
+  readonly repositories: Pick<RepositoryIssuesPort, 'updateIssue' | 'sync'> & Partial<Pick<RepositoryIssuesPort, 'issue'>>;
   readonly artifactEffects: IssueAttachmentEffectsPort;
   readonly metadataSync: IssueMetadataSyncPort;
   readonly fetcher?: typeof fetch | undefined;
@@ -111,14 +112,7 @@ export interface IssueMutationsDeps {
   readonly decorateCreatedRow?:
     | ((requester: Requester, connectionId: string, row: IssueRowDto) => IssueRowDto)
     | undefined;
-  readonly closeIssue?:
-    | ((
-        requester: Requester,
-        connectionId: string,
-        workItemKey: string,
-        input: CloseIssueDto,
-      ) => MaybePromise<IssueClosedDto>)
-    | undefined;
+  readonly updates?: IssueUpdatesPort;
 }
 
 /** Mutation command surface returned by {@link createIssueMutations}. */
@@ -137,16 +131,11 @@ export interface IssueMutations {
     workItemKey: string,
     input: UpdateIssueDto,
   ): Promise<IssueUpdatedDto>;
-  closeIssue(
-    requester: Requester,
-    connectionId: string,
-    workItemKey: string,
-    input: CloseIssueDto,
-  ): MaybePromise<IssueClosedDto>;
   withBatchPublishLock<T>(key: string, operation: () => Promise<T>): Promise<T>;
 }
 
 interface RawGitHubIssue {
+  state?: string;
   number?: number;
   title?: string;
   body?: string | null;
@@ -160,6 +149,7 @@ interface RawGitHubIssue {
 }
 
 interface HostedPublication {
+  composer?: boolean;
   binding: BoardBinding;
   marker: string;
   recheck: boolean;
@@ -170,7 +160,7 @@ interface HostedPublication {
 
 /**
  * Constructs work-item mutation handlers (`createIssue` with attachment-batch reconciliation,
- * `updateIssue`, and `closeIssue`).
+ * and `updateIssue`).
  */
 export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
   const {
@@ -183,7 +173,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
   } = deps;
   const withBatchPublishLock = createBatchPublishLock();
 
-  async function createIssue(
+  async function publish(
     requester: Requester,
     connectionId: string,
     input: CreateIssueDto,
@@ -194,7 +184,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
       if (!connection) throw new ApiFailure('NOT_FOUND');
       if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       if (publication && (connection.generation !== publication.binding.generation ||
-        connection.repositoryId !== publication.binding.repositoryId || connection.target.host !== 'github.com')) {
+        connection.repositoryId !== publication.binding.repositoryId || (!publication.composer && connection.target.host !== 'github.com'))) {
         throw new ApiFailure('ACCESS_UNVERIFIED');
       }
       const access = identity.readGrant(connectionId, requester);
@@ -207,10 +197,13 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
       const { title, body: preparedBody, neutralizedBody } = prepareHostedFields(
         input, deps.isVisualEvidenceEnabled?.() === true, appendVisualEvidenceBonus,
       );
-      if (publication && !publication.recheck && (title !== input.title || preparedBody !== input.body)) {
+      if (publication && !publication.composer && !publication.recheck && (title !== input.title || preparedBody !== input.body)) {
         throw new ApiFailure('BRAINSTORM_CHANGED');
       }
-      const body = publication ? `${preparedBody}\n\n${publication.marker}` : preparedBody;
+      const body = publication ? `${preparedBody ?? ''}\n\n${publication.marker}` : preparedBody;
+      if (!publication?.recheck && body && Array.from(body).length > ISSUE_BODY_MAX_LENGTH) {
+        throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'body', code: 'TOO_LONG' }]);
+      }
       const batchId = input.attachmentBatchId;
       const existingBatch =
         batchId !== undefined
@@ -219,7 +212,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
       if (
         batchId !== undefined &&
         (!existingBatch ||
-          existingBatch.state === 'published' ||
+          (existingBatch.state === 'published' && !publication?.recheck) ||
           existingBatch.state === 'abandoned')
       ) {
         throw new ApiFailure('INVALID_REQUEST');
@@ -297,7 +290,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         const issueUrl = `https://${capturedConnection.target.host}/${owner}/${repo}/issues/${key}`;
         let confirmedAttachments: WorkItemMetadataRecord['attachments'] = [];
         if (batchId !== undefined) {
-          artifactEffects.completeAttachmentBatchPublish(
+          if (existingBatch?.state !== 'published') artifactEffects.completeAttachmentBatchPublish(
             requester.id,
             connectionId,
             batchId,
@@ -341,7 +334,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
           key,
           title: raw.title,
           url: issueUrl,
-          state: 'open',
+          state: raw.state === 'closed' ? 'closed' : 'open',
           author:
             raw.user && raw.user.id !== undefined && raw.user.login
               ? { id: String(raw.user.id), displayName: raw.user.login }
@@ -355,14 +348,15 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
           launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
           createdInFactory: true,
         };
-        const issue = !publication && deps.decorateCreatedRow
+        const issue = (!publication || publication.composer) && deps.decorateCreatedRow
           ? deps.decorateCreatedRow(requester, connectionId, baseRow)
           : baseRow;
         void Promise.resolve()
           .then(() => repositories.sync(requester, connectionId, { provisionArtifactBranch: false }))
           .catch(() => {});
         const description = raw.body === undefined ? (body ?? '') : (raw.body ?? '');
-        return { issue, description: { format: 'markdown', content: description } };
+        const content = publication?.composer ? description.replace(`\n\n${publication.marker}`, '') : description;
+        return { issue, description: { format: 'markdown', content } };
       };
 
       if (publication?.recheck) {
@@ -373,10 +367,17 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         const matches = items.filter(item => !item.pull_request && capturedConnection.subject &&
           String(item.user?.id) === capturedConnection.subject && item.body?.includes(publication.marker));
         if (!complete || matches.length !== 1) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+        const latest = identity.repositoryContext(connectionId, requester);
+        if (!latest || latest.grantId === null || !sameConnection(capturedConnection, latest) || identity.readGrant(connectionId, requester) !== 'valid') {
+          throw new ApiFailure('ACCESS_UNVERIFIED');
+        }
         return toIssueResult(matches[0]!);
       }
 
       if (batchId !== undefined && existingBatch?.state === 'publishing') {
+        if (publication?.composer || deps.updates?.pendingCreation(requester, connectionId, `create:${batchId}`)) {
+          throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+        }
         const expectedBody = body ?? '';
         let recent: RawGitHubIssue[];
         try {
@@ -474,11 +475,60 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
     return repositories.updateIssue(requester, connectionId, workItemKey, input);
   }
 
-  const closeIssue =
-    deps.closeIssue ??
-    ((): never => {
-      throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+  function composerBinding(requester: Requester, connectionId: string) {
+    const connection = identity.repositoryContext(connectionId, requester);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const access = identity.readGrant(connectionId, requester);
+    if (access !== 'valid') throw new ApiFailure(access === 'denied' ? 'ACCESS_DENIED' : 'ACCESS_UNVERIFIED');
+    const { generation, repositoryId, subject } = connection;
+    return { generation, repositoryId, subject, ownerId: requester.id, connectionId, provider: connection.provider };
+  }
+
+  function reservation(requester: Requester, connectionId: string, requestId: string, fields: CreateIssueDto) {
+    const { updates } = deps;
+    if (!updates) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const binding = composerBinding(requester, connectionId);
+    const fingerprint = issueUpdateFingerprint({ binding, fields });
+    const workItemKey = `create:${fields.attachmentBatchId ?? ''}`;
+    const receipt = updates.begin(requester, {
+      connectionId, connectionGeneration: binding.generation, workItemKey, requestId, fingerprint,
     });
+    return { receipt, binding, updates, requestId, fingerprint };
+  }
+
+  async function createIssue(requester: Requester, connectionId: string, input: CreateIssueDto): Promise<IssueCreatedDto> {
+    const { requestId: submitted, ...fields } = input;
+    if (!submitted) return publish(requester, connectionId, input);
+    const { receipt, binding, updates, requestId, fingerprint } = reservation(requester, connectionId, submitted, fields);
+    if (receipt.state === 'failed') throw new ApiFailure(receipt.code);
+    if (receipt.state === 'pending') throw new ApiFailure('ISSUE_UPDATE_PENDING');
+    if (receipt.state === 'confirmed') {
+      if (!repositories.issue) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const { issue, description } = await repositories.issue(requester, connectionId, receipt.result.issue.key, {});
+      return { issue, description, recovered: true };
+    }
+    const intent = updates.existing(requester, requestId, fingerprint)!;
+    const recheck = receipt.state === 'uncertain';
+    let sent = false;
+    try {
+      const result = await publish(requester, connectionId, input, {
+        composer: true, binding, recheck, since: intent.createdAt, marker: `<!-- software-factory:issue:${intent.id} -->`,
+        beforeDispatch() { updates.dispatchCreation(intent.id); sent = true; },
+      });
+      updates.confirm(intent.id, result.issue.key, { issue: result.issue });
+      return recheck ? { ...result, recovered: true } : result;
+    } catch (error) {
+      if (recheck) throw error;
+      const code = error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR';
+      if (!sent || (error instanceof ApiFailure && error.effectState === 'failed')) {
+        updates.fail(intent.id, code);
+        throw error;
+      }
+      updates.uncertain(intent.id, code);
+      throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+    }
+  }
 
   return {
     createIssue,
@@ -486,7 +536,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
       const proof: HostedPublication = {
         binding, recheck, beforeDispatch, since: intent.createdAt, marker: `<!-- software-factory:brainstorm:${intent.effectId} -->`,
       };
-      const { issue } = await createIssue({ id: binding.ownerId }, binding.connectionId, draft, proof);
+      const { issue } = await publish({ id: binding.ownerId }, binding.connectionId, draft, proof);
       const raw = proof.confirmed!;
       const unverified: BrainstormPublication['unverified'] = [];
       if (raw.title !== draft.title) unverified.push('title');
@@ -501,7 +551,6 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
       };
     },
     updateIssue,
-    closeIssue,
     withBatchPublishLock,
   };
 }

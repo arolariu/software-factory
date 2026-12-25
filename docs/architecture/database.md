@@ -20,7 +20,11 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v59**. The oldest version that can be upgraded is v56.
+The current version is **v61**. The oldest version that can be upgraded is v56.
+Version 60 adds recovery aliases and a partial index for pending issue receipts. Re-entering an unchanged
+submission after a reload can find its unresolved write without storing the draft body.
+Version 61 adds receipts for standalone GitHub pull request writes and a unique index
+that prevents overlapping pending writes for the same scoped source or pull request.
 
 ## Conventions
 
@@ -97,6 +101,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `local_git_selections` | A local folder offered for connection | Used, or 10 minutes |
 | `local_git_bindings` | The folder, branch and last commit of a Classic Git connection | Kept |
 | `local_git_operations` | A local Git write, recorded before it happens. Only one can be prepared for each repository. | Kept |
+| `pull_request_writes` | Standalone GitHub commands by owner and request ID. The scope binds the connection, repository, target and generation. One pending write per scoped source or PR. The action, subject, reviewed tips, edit digest and marker support read-only reconciliation without storing drafts. | Kept until its connection or owner is deleted |
 
 ### Issues
 
@@ -104,7 +109,8 @@ must match the schema, name its columns and not read a whole large table. An ind
 
 | Table | What it holds | Kept until |
 |---|---|---|
-| `repository_issue_updates` | Edits to issues, recorded before they are sent | Kept |
+| `repository_issue_updates` | GitHub composer creates (`work_item_key` starts with `create:`), edits, closes and reopens. On restart only undispatched creates (`dispatched=0`) can retry without reconciliation. | Kept |
+| `issue_creation_aliases` | A new request ID submitted after a reload refers to the original unresolved creation | Deleted with its receipt |
 | `issue_brainstorms`, `issue_brainstorm_peers` | A private discussion: its state, its idea, and its peers with the credits they used | Kept. The private text goes 30 days after publication. |
 | `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_missing_context` | What was said, checkpoints of each round, drafts with their votes, and which parts of the repository could not be read | 30 days after publication |
 | `issue_brainstorm_requests` | Commands already carried out, so that a repeated one does nothing | Kept |
@@ -211,7 +217,7 @@ documents name their columns, because `SELECT *` would compute these too.
 | Name | What it does |
 |---|---|
 | `skill_versions_immutable`, `skill_files_immutable`, `agent_versions_immutable`, `agent_version_skills_immutable`, `agent_version_tools_immutable`, `plugin_versions_immutable`, `plugin_files_immutable`, `mcp_server_versions_immutable` | Refuse to edit a saved version. A change is always a new version. |
-| `artifact_effects_confirmed_final`, `issue_brainstorm_publications_confirmed_final`, `job_draft_publish_effects_confirmed_final`, `job_github_launch_effects_confirmed_final`, `local_git_operations_confirmed_final`, `repository_issue_updates_confirmed_final`, `run_effects_confirmed_final` | Refuse an update that takes a confirmed write to another state, so that nothing sends it again. Deleting or replacing the row is not covered, and no code does either. A [test](../../src/server/core/persistence/ledgers.test.ts) finds a ledger without this rule. |
+| `artifact_effects_confirmed_final`, `issue_brainstorm_publications_confirmed_final`, `job_draft_publish_effects_confirmed_final`, `job_github_launch_effects_confirmed_final`, `local_git_operations_confirmed_final`, `pull_request_writes_confirmed_final`, `repository_issue_updates_confirmed_final`, `run_effects_confirmed_final` | Refuse an update that takes a confirmed write to another state, so that nothing sends it again. A [test](../../src/server/core/persistence/ledgers.test.ts) finds a ledger without this rule. |
 | `snapshot_<table>_insert`, `snapshot_<table>_update`, `snapshot_<table>_delete` | Mark a run of this installation as changed, so that its snapshot is published again: they raise the snapshot version. A time alone is no change. On `run_plan_revisions`, `run_pieces`, `run_piece_checks`, `run_piece_dependencies`, `run_piece_closed_pulls`, `run_sessions`, `run_review_rounds`, `run_cost_checkpoints`, `run_conflict_stages`, `run_conflict_attempts`, `run_effects` and `run_activity`. |
 | `current_connections` | Connections that new work may use: neither retired nor being removed |
 

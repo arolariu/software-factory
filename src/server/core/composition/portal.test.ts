@@ -103,7 +103,7 @@ it('signs in, connects and syncs through the app', async () => {
       method: 'POST', url: `/api/connections/${repoId}/${action}`, headers, payload: { confirmed: true },
     })).json().code;
     expect(await gated('unknown', 'issues/42/close')).toBe('NOT_FOUND');
-    expect(await gated(repo.id, 'issues/42/close')).toBe('CAPABILITY_UNAVAILABLE');
+    expect(await gated(repo.id, 'issues/42/close')).toBe('INVALID_REQUEST');
     const issues = await server.inject({ url: `/api/connections/${repo.id}/issues?state=open`, headers });
     expect(issues.json().freshness).toBe('not_synced');
     const accepted = await server.inject({ method: 'POST', url: `/api/connections/${repo.id}/sync`, headers });
@@ -233,6 +233,37 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     },
   };
 }
+
+it('withholds a standalone PR review when repository access expires during the file read', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'off' }));
+  const { server, connection, headers, transport, data } = world;
+  try {
+    const read = async (id: string) => (await server.inject({ headers, url: `/api/connections/${id}/pull-requests/8` })).json();
+    const ref = { sha: 'a'.repeat(40), repo: { id: 91 } };
+    let expire = false;
+    transport.mockImplementation(async url => {
+      const path = new URL(String(url)).pathname;
+      if (path === '/repos/me/disposable') return Response.json({ id: 91, default_branch: 'main' });
+      if (path.endsWith('/pulls/8')) return Response.json({
+        number: 8, title: 'Topic', body: null, state: 'open', merged: false, draft: false,
+        head: { ...ref, ref: 'topic' }, base: { ...ref, ref: 'main', sha: 'b'.repeat(40) },
+        updated_at: '2026-12-25T00:00:00Z', changed_files: 1,
+      });
+      if (path.endsWith('/pulls/8/files')) {
+        if (expire) data.prepare('UPDATE connection_access SET access_verified_at=0 WHERE connection_id=?').run(connection.id);
+        return Response.json([{ filename: 'a', patch: '+line', additions: 1, deletions: 0 }]);
+      }
+      return new Response(null, { status: 404 });
+    });
+    expect(await read('missing')).toMatchObject({ code: 'NOT_FOUND' });
+    expect(await read(connection.id)).toMatchObject({ key: '8', complete: true, body: '', diff: 'a\n+line\n' });
+    expire = true;
+    expect(await read(connection.id)).toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+    transport.mockClear();
+    expect(await read(connection.id)).toMatchObject({ code: 'ACCESS_UNVERIFIED' });
+    expect(transport).not.toHaveBeenCalled();
+  } finally { await world.close(); }
+});
 
 it('sends selected ADR context to the offline turn and falls back when documentation is missing or unavailable', async () => {
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => ({
@@ -937,6 +968,15 @@ it('revalidates connection generation and authorization at issue write dispatch 
     expect(recoveredAbsent.statusCode).toBe(201);
     expect(data.prepare("SELECT state FROM attachment_batches WHERE batch_id = 'batch-absent'").get())
       .toEqual({ state: 'published' });
+
+    data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+      VALUES (?, ?, 'batch-marked', 'active', NULL, 1, 1)`).run(row.user_id, connection.id);
+    failFirstIssueWith502 = true;
+    const marked = { title: 'Marked', attachmentBatchId: 'batch-marked', attachmentReceiptIds: [] };
+    for (const payload of [{ ...marked, requestId: 'marked' }, marked]) {
+      const response = await server.inject({ method: 'POST', url: `/api/connections/${connection.id}/issues`, headers, payload });
+      expect(response.json().code).toBe('ISSUE_UPDATE_UNCERTAIN');
+    }
 
     // Case 2: uncertain 502 where issue DID land on GitHub -> retry reconciles and returns existing issue with NO duplicate POST.
     data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)

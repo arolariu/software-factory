@@ -5,7 +5,7 @@
   import { classifyDraftFailure, draftFailureMessage } from '../../../../shared/slices/issues/draft.js';
   import type { ConnectionItemDto } from '../../../../shared/slices/repositories/schemas.js';
   import type { RunLaunch as RunLaunchInput } from '../../runs/api.js';
-  import { accessProblem, problemCode } from '../../../shell/http/client.js';
+  import { accessProblem, problemCode, problemFields } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
   import { submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
@@ -367,7 +367,7 @@
     try {
       await runTracedIssueCreate({
         connectionId: conn.id, title, body: composer.body, labels: composer.labels,
-        ...(local && { localCreateRequestId }),
+        localCreateRequestId,
         ...(referencedReceipts.length > 0 && {
           attachmentBatchId: composer.batch,
           attachmentReceiptIds: referencedReceipts.map((r) => r.id),
@@ -375,17 +375,27 @@
         launch, shouldStart, signal: lifetime,
         onCreateFailed: (error) => {
           if (signedOut || lifetime.aborted) return;
+          if (problemCode(error) === 'REQUEST_ID_REUSED') {
+            composer.createError = 'A previous submission has different fields. Check the repository, then discard this draft to start a new submission.';
+            return;
+          }
+          if (problemFields(error).some(field => field.field === 'body' && field.code === 'TOO_LONG')) {
+            composer.createError = 'Shorten the description to leave room for the GitHub publication marker and any evidence instructions.';
+            return;
+          }
           const rescue = accessProblem(error) === 'AUTH_REQUIRED' || error instanceof TypeError;
           if (rescue) shell.pulse?.reportAuthWriteBlocked(`${title}\n\n${composer.body}`);
           composer.createError = local
             ? 'Could not confirm the local issue. Check the tracker branch, then retry this draft.'
+            : ['ISSUE_UPDATE_UNCERTAIN', 'ISSUE_UPDATE_PENDING'].includes(problemCode(error) ?? '')
+              ? 'Creation is unconfirmed. Submit the unchanged draft to recheck GitHub without publishing again. Editing it starts a new request.'
             : rescue ? 'Creation was not confirmed. Check the repository before publishing again.'
               : 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
         },
         onCreated: async (created, ctx) => {
           if (signedOut || lifetime.aborted) return;
           await onIssueCreated(
-            { connection: conn, issue: created.issue, description: created.description, requestId, launch },
+            { connection: conn, ...created, requestId: created.recovered ? null : requestId, launch },
             ctx,
           );
         },

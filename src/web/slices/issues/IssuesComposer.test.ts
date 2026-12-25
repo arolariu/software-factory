@@ -222,6 +222,72 @@ async function openDraft(context: Map<unknown, unknown>, writes: string[], uploa
   return items;
 }
 
+it('rechecks an uncertain GitHub publication with the original request ID', async () => {
+  await openDraft(shellContext({}), []);
+  const ids: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/issues')) ids.push(JSON.parse(String(init?.body)).requestId);
+    return Response.json({ code: 'ISSUE_UPDATE_UNCERTAIN' }, { status: 409 });
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Check outcome');
+  await button('Create work item').click();
+  await expect.poll(() => ids.length).toBe(1);
+  expect(ids[0]).toEqual(expect.any(String));
+  await expect.element(page.getByText(/recheck/i)).toBeVisible();
+  await button('Create work item').click();
+  await expect.poll(() => ids).toEqual([ids[0], ids[0]]);
+  const transport = globalThis.fetch;
+  await unmount(instance!);
+  await openDraft(shellContext({}), []);
+  vi.stubGlobal('fetch', transport);
+  await page.getByLabelText('Title', { exact: true }).fill('Check outcome');
+  await button('Create work item').click();
+  await expect.poll(() => ids.length).toBe(3);
+  expect(ids[2]).toBe(ids[0]);
+  expect(JSON.stringify(sessionStorage)).not.toContain('Check outcome');
+});
+
+it('shows how to correct a refused publication and keeps the draft intact', async () => {
+  await openDraft(shellContext({}), []);
+  const failures = [
+    { code: 'REQUEST_ID_REUSED' },
+    { code: 'INVALID_REQUEST', fields: [{ field: 'body', code: 'TOO_LONG' }] },
+  ];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/issues')) return Response.json(failures.shift(), { status: 400 });
+    return new Response(null, { status: 404 });
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  const body = page.getByLabelText('Description (Markdown)');
+  await title.fill('Check outcome');
+  await button('Create work item').click();
+  await expect.element(page.getByText(/previous submission has different fields/i)).toBeVisible();
+  await body.fill('Revised description');
+  await button('Create work item').click();
+  await expect.element(page.getByText(/shorten the description/i)).toBeVisible();
+  await expect.element(title).toHaveValue('Check outcome');
+  await expect.element(body).toHaveValue('Revised description');
+});
+
+it('confirms a recovered issue without starting a paid run even with Create and start', async () => {
+  await openDraft(shellContext({}), []);
+  const posts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(url);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/issues')) return Response.json({
+      issue: { ...sampleIssue, run: null }, description: { format: 'markdown', content: '' }, recovered: true,
+    });
+    return new Response(null, { status: 404 });
+  });
+  await page.getByLabelText('Title', { exact: true }).fill(sampleIssue.title);
+  await button('Create work item and start agentic run').click();
+  await expect.element(page.getByText(/Confirmed work item #42.*No run was started/)).toBeVisible();
+  expect(posts).toEqual(['/api/connections/c1/issues']);
+});
+
 it('minimize retains a draft; discard requires consent', async () => {
   const ask = vi.fn().mockResolvedValue(false);
   const writes: string[] = [];

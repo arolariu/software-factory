@@ -83,14 +83,6 @@ interface IssuesModuleOptions {
   readonly authorizeClose?:
     | ((requester: Requester, connectionId: string, workItemKey: string) => MaybePromise<void>)
     | undefined;
-  readonly closeIssue?:
-    | ((
-        requester: Requester,
-        connectionId: string,
-        workItemKey: string,
-        input: CloseIssueDto,
-      ) => MaybePromise<IssueClosedDto>)
-    | undefined;
 }
 
 /** Composed `issues` vertical slice module surface. */
@@ -202,7 +194,7 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
     isVisualEvidenceEnabled: options.isVisualEvidenceEnabled,
     appendVisualEvidenceBonus: options.appendVisualEvidenceBonus,
     decorateCreatedRow: options.decorateIssueRow,
-    closeIssue: options.closeIssue,
+    updates,
   });
 
   function issues(
@@ -244,13 +236,24 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
     repositories.sync(requester, id);
     return { issue };
   };
-  const closeIssue: IssueMutations['closeIssue'] = (requester, id, key, input) => {
+  async function transition(requester: Requester, id: string, key: string, input: CloseIssueDto, state: 'open' | 'closed') {
+    const { requestId, expectedRevision } = input;
+    if (!requestId || !expectedRevision || !input.confirmed) throw new ApiFailure('INVALID_REQUEST');
     const local = options.localItems?.(id, requester);
-    if (!local) return mutations.closeIssue(requester, id, key, input);
+    if (!local) {
+      if (!repositories.updateIssue) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return repositories.updateIssue(requester, id, key, { requestId, expectedRevision, changes: { state } });
+    }
+    const change = state === 'open' ? local.reopen : local.close;
+    const issue = await change(key, expectedRevision, requestId);
+    repositories.sync(requester, id);
+    return { issue };
+  }
+  const closeIssue: IssuesModule['closeIssue'] = (requester, id, key, input) => {
     if (!input.requestId || !input.expectedRevision) throw new ApiFailure('INVALID_REQUEST');
-    return local.close(key, input.expectedRevision, input.requestId).then((issue) => {
-      repositories.sync(requester, id);
-      return { issue: { ...issue, state: 'closed' as const } };
+    return transition(requester, id, key, input, 'closed').then(({ issue }) => {
+      if (issue.state !== 'closed') throw new ApiFailure('PROVIDER_ERROR');
+      return { issue: { ...issue, state: issue.state } };
     });
   };
   const boardStore = createBrainstormStore(db, now, options.cursorKey);
@@ -276,6 +279,7 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
       if (!options.localItems?.(id, requester)) return options.authorizeClose?.(requester, id, key);
     },
     closeIssue,
+    reopenIssue: (requester, id, key, input) => transition(requester, id, key, input, 'open'),
     async comment(requester, id, key, input) {
       const local = options.localItems?.(id, requester);
       if (!local) throw new ApiFailure('CAPABILITY_UNAVAILABLE');

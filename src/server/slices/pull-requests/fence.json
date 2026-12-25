@@ -1,4 +1,6 @@
 {
   "tags": ["server/pull-requests"],
+  "tables": ["pull_request_writes"],
+  "imports": ["server/runs"],
   "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }]
 }

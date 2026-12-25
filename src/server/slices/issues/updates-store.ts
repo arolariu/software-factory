@@ -7,6 +7,7 @@ import type { IssueUpdatesPort, StartedIssueUpdate } from './types.js';
 
 interface UpdateRow {
   id: string;
+  created_at: number;
   connection_id: string;
   work_item_key: string;
   request_id: string;
@@ -40,20 +41,33 @@ export function createIssueUpdates(
   db: SQLite.Database,
   now: () => number = Date.now,
 ): IssueUpdatesPort {
-  const find = db.prepare<[string, string], UpdateRow>(
-    'SELECT * FROM repository_issue_updates WHERE requester_id=? AND request_id=?',
-  );
+  const lookup = db.prepare<{ owner: string; request: string }, UpdateRow>(`SELECT * FROM repository_issue_updates
+    WHERE requester_id=@owner AND id=coalesce(
+      (SELECT receipt_id FROM issue_creation_aliases WHERE requester_id=@owner AND request_id=@request),
+      (SELECT id FROM repository_issue_updates WHERE requester_id=@owner AND request_id=@request))`);
+  const find = (owner: string, request: string) => lookup.get({ owner, request });
+  const alias = db.prepare(`INSERT INTO issue_creation_aliases(requester_id, request_id, receipt_id) VALUES (?,?,?)
+    ON CONFLICT(requester_id, request_id) DO UPDATE SET receipt_id=excluded.receipt_id`);
+  const unfinished = db.prepare<[string, string, string, string], UpdateRow>(`SELECT * FROM repository_issue_updates
+    WHERE requester_id=? AND connection_id=? AND work_item_key=? AND request_hash=? AND state <> 'confirmed' LIMIT 1`);
   const insert = db.prepare(`INSERT INTO repository_issue_updates
     (id,requester_id,connection_id,work_item_key,request_id,request_hash,connection_generation,state,
-      created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,'in_flight',?,?) ON CONFLICT(requester_id,request_id) DO NOTHING`);
+      created_at,updated_at,dispatched)
+    VALUES (?,?,?,?,?,?,?,'in_flight',?,?,?) ON CONFLICT(requester_id,request_id) DO NOTHING`);
   const confirm = db.prepare(`UPDATE repository_issue_updates
     SET state='confirmed',provider_ref=?,result_json=?,problem_code=NULL,updated_at=?
     WHERE id=? AND state IN ('in_flight','uncertain')`);
   const settle = db.prepare(`UPDATE repository_issue_updates SET state=?,problem_code=?,updated_at=?
     WHERE id=? AND state='in_flight'`);
+  const dispatch = db.prepare(`UPDATE repository_issue_updates SET dispatched=1 WHERE id=? AND state='in_flight' AND dispatched=0`);
   const interrupted = db.prepare(`UPDATE repository_issue_updates
-    SET state='uncertain',problem_code='PROVIDER_ERROR',updated_at=? WHERE state='in_flight'`);
+    SET state=CASE WHEN dispatched=0 THEN 'failed' ELSE 'uncertain' END,
+      problem_code='PROVIDER_ERROR',updated_at=? WHERE state='in_flight'`);
+  const retry = db.prepare(`UPDATE repository_issue_updates SET state='in_flight',dispatched=0,problem_code=NULL,updated_at=?
+    WHERE id=? AND state='failed'`);
+  const pending = db.prepare<[string, string, string, string | null], UpdateRow>(`SELECT * FROM repository_issue_updates
+    WHERE requester_id=? AND connection_id=? AND work_item_key=? AND state <> 'confirmed' AND state <> 'failed'
+    AND request_hash=coalesce(?,request_hash) LIMIT 1`);
 
   function result(row: UpdateRow): StartedIssueUpdate {
     if (row.state === 'confirmed' && row.result_json) {
@@ -70,6 +84,12 @@ export function createIssueUpdates(
   }
 
   return {
+    dispatchCreation(id) {
+      if (!dispatch.run(id).changes) throw new ApiFailure('ISSUE_UPDATE_PENDING');
+    },
+    pendingCreation(requester, connectionId, workItemKey, fingerprint) {
+      return pending.get(requester.id, connectionId, workItemKey, fingerprint ?? null)?.request_id;
+    },
     begin: db.transaction(
       (
         requester: Requester,
@@ -81,10 +101,21 @@ export function createIssueUpdates(
           fingerprint: string;
         },
       ): StartedIssueUpdate => {
-        const existing = find.get(requester.id, input.requestId);
+        let existing = find(requester.id, input.requestId);
         if (existing) {
           checked(existing, input.fingerprint);
-          return result(existing);
+          if (existing.state !== 'failed' || !existing.work_item_key.startsWith('create:')) return result(existing);
+        }
+        if (input.workItemKey.startsWith('create:')) {
+          const scope = [requester.id, input.connectionId, input.workItemKey, input.fingerprint] as const;
+          const original = unfinished.get(...scope);
+          if (original && !existing) alias.run(requester.id, input.requestId, original.id);
+          if (original && original.state !== 'failed') return result(original);
+          existing ??= original;
+        }
+        if (existing) {
+          retry.run(now(), existing.id);
+          return { state: 'perform', id: existing.id };
         }
         const at = now();
         const id = randomUUID();
@@ -98,8 +129,9 @@ export function createIssueUpdates(
           input.connectionGeneration,
           at,
           at,
+          Number(!input.workItemKey.startsWith('create:')),
         );
-        const started = find.get(requester.id, input.requestId) as UpdateRow;
+        const started = find(requester.id, input.requestId)!;
         checked(started, input.fingerprint);
         return started.id === id ? { state: 'perform', id } : result(started);
       },
@@ -108,12 +140,12 @@ export function createIssueUpdates(
       requester: Requester,
       requestId: string,
       fingerprint: string,
-    ): { id: string; state: StartedIssueUpdate['state']; result: StartedIssueUpdate } | undefined {
-      const row = find.get(requester.id, requestId);
+    ) {
+      const row = find(requester.id, requestId);
       if (!row) return undefined;
       checked(row, fingerprint);
       const current = result(row);
-      return { id: row.id, state: current.state, result: current };
+      return { id: row.id, createdAt: row.created_at, state: current.state, result: current };
     },
     confirm(id: string, providerRef: string, value: IssueUpdatedDto) {
       confirm.run(providerRef, JSON.stringify(value), now(), id);

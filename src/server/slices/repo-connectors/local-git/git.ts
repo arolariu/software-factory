@@ -6,10 +6,12 @@ const nullFile = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
 export class LocalGitFailure extends ApiFailure {
   readonly exitCode: number | undefined;
+  readonly exceededLimit: boolean;
 
   constructor(code: unknown) {
     super('LOCAL_GIT_UNAVAILABLE');
     this.exitCode = typeof code === 'number' ? code : undefined;
+    this.exceededLimit = code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
   }
 }
 

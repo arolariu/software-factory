@@ -4,7 +4,7 @@ date: 2026-12-03
 supersedes: []
 superseded_by: []
 amends: ["0011", "0012"]
-amended_by: ["0034"]
+amended_by: ["0034", "0041"]
 ---
 
 # Owner-initiated in-portal pull request merge

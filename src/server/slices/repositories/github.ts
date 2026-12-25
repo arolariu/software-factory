@@ -1,4 +1,5 @@
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+import { ISSUE_BODY_MAX_LENGTH } from '../../../shared/slices/issues/constants.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { record } from '../../core/provider/http.js';
@@ -25,6 +26,20 @@ import type {
   RepositoryAccess,
   RepositoryProvider,
 } from './types.js';
+
+const receiptSuffix = /\r?\n\r?\n<!-- software-factory:(?:issue|brainstorm):[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12} -->\s*$/;
+
+function description(data: RecordValue) {
+  return optionalText(data['body']).replace(receiptSuffix, '');
+}
+
+function editedDescription(data: RecordValue, content: string) {
+  const body = content + (optionalText(data['body']).match(receiptSuffix)?.[0] ?? '');
+  if (Array.from(body).length > ISSUE_BODY_MAX_LENGTH) {
+    throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'body', code: 'TOO_LONG' }]);
+  }
+  return body;
+}
 
 function listFailure(error: unknown): never {
   if (error instanceof ApiFailure && error.code === 'NOT_FOUND') {
@@ -126,7 +141,7 @@ export function createGitHubProvider(
         name: 'description',
         required: false,
         generation: 'available',
-        value: { format: 'markdown', content: optionalText(data['body']) },
+        value: { format: 'markdown', content: description(data) },
       },
     ];
     if (labelPage) {
@@ -154,12 +169,20 @@ export function createGitHubProvider(
     };
   }
 
+  async function changeState(path: string, current: IssueRowDto, state: 'open' | 'closed') {
+    if (current.state === state) throw new ApiFailure('ISSUE_CHANGED');
+    const saved = issueRow(record((await client.request(path, { method: 'PATCH', body: { state }, conflictIsChanged: true })).data));
+    if (saved.key !== current.key || saved.state !== state) throw new ApiFailure('PROVIDER_ERROR');
+    return saved;
+  }
+
   function matches(changes: IssueChanges, data: RecordValue): boolean {
     const canonical = normalizeWorkItemChanges(changes);
     const issue = issueRow(data);
+    if (changes.state) return issue.state === changes.state;
     if (issue.state !== 'open') return false;
     if (canonical.title !== undefined && canonical.title !== issue.title) return false;
-    if (canonical.body !== undefined && canonical.body !== optionalText(data['body'])) return false;
+    if (canonical.body !== undefined && canonical.body !== description(data)) return false;
     if (canonical.labels !== undefined) {
       const current = labels(data);
       if (
@@ -220,7 +243,7 @@ export function createGitHubProvider(
       ]);
       return {
         issue,
-        description: { format: 'markdown', content: optionalText(data['body']) },
+        description: { format: 'markdown', content: description(data) },
         edit,
         fields: [],
         related: [],
@@ -246,9 +269,11 @@ export function createGitHubProvider(
       const path = `${git}/issues/${key}`;
       const current = record((await client.get(path)).data);
       const currentIssue = issueRow(current);
-      if (currentIssue.state !== 'open' || currentIssue.revision !== expectedRevision) {
+      if (currentIssue.key !== key || currentIssue.revision !== expectedRevision) {
         throw new ApiFailure('ISSUE_CHANGED');
       }
+      if (changes.state) return changeState(path, currentIssue, changes.state);
+      if (currentIssue.state !== 'open') throw new ApiFailure('ISSUE_CHANGED');
       const edit = await issueEditFrom(current);
       if (!edit.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const labelNames = edit.fields.find((field) => field.name === 'labels');
@@ -274,7 +299,7 @@ export function createGitHubProvider(
       }
       const body: Record<string, unknown> = {};
       if (canonical.title !== undefined) body['title'] = canonical.title;
-      if (canonical.body !== undefined) body['body'] = canonical.body;
+      if (canonical.body !== undefined) body['body'] = editedDescription(current, canonical.body);
       if (canonical.labels !== undefined) body['labels'] = canonical.labels;
       if (canonical.assignees !== undefined) {
         body['assignees'] = canonical.assignees.map((selected) => {
@@ -298,7 +323,7 @@ export function createGitHubProvider(
     async findUpdatedWorkItem(key, changes) {
       numeric(key);
       const current = record((await client.get(`${git}/issues/${key}`)).data);
-      return matches(changes, current) ? issueRow(current) : null;
+      return matches(changes, current) && issueRow(current).key === key ? issueRow(current) : null;
     },
   };
 }

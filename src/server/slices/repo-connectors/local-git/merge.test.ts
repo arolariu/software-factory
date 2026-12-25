@@ -12,6 +12,136 @@ import { jsonEntry } from './tracker.js';
 // Each test starts many Git processes, which is slow on Windows.
 vi.setConfig({ testTimeout: 300_000 });
 
+it('reviews and merges a standalone tracker PR exactly once without a run or checkout edits', async () => {
+  const { connector, binding, initial, git, root, connectionId, owner } = await connectedFixture();
+  git('checkout', '-qb', 'topic');
+  writeFileSync(join(root, 'README.md'), 'reviewed\n');
+  git('commit', '-qam', 'standalone');
+  const head = git('rev-parse', 'HEAD');
+  git('checkout', '-q', 'main');
+  const pulls = connector.standalone(binding);
+  const options = await pulls.branches();
+  expect(options.sources).toEqual(['topic']);
+  const create = { action: 'create', requestId: 'one', generation: binding.generation, target: 'main',
+    source: 'topic', title: 'Review topic', body: 'Details', draft: true } as const;
+  await expect(pulls.write({ ...create, source: binding.artifactBranch })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  expect(await pulls.write(create)).toEqual({ key: '1' });
+  expect(await pulls.write(create)).toEqual({ key: '1' });
+  await expect(pulls.write({ ...create, requestId: 'two' })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  const review = await pulls.detail('1');
+  expect(review.diff).toContain('+reviewed');
+  expect(review).toMatchObject({ head, base: initial, state: 'open', draft: true });
+  const pin = { generation: binding.generation, key: '1', head, base: initial, confirmed: true } as const;
+  for (const action of ['ready', 'close', 'reopen', 'edit'] as const) {
+    const { revision } = await pulls.detail('1');
+    const command = { ...pin, action, requestId: action, revision, title: 'Revised', body: 'Updated' };
+    await pulls.write(command);
+    expect((await pulls.detail('1')).state).toBe(action === 'close' ? 'closed' : 'open');
+  }
+  const current = await pulls.detail('1');
+  expect(current).toMatchObject({ title: 'Revised', draft: false });
+  const merge = { ...pin, requestId: 'merge', action: 'merge', revision: current.revision } as const;
+  await expect(pulls.write({ ...merge, head: initial })).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  await expect(pulls.write({ ...merge, base: head })).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  await expect(pulls.write(merge)).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  expect(git('rev-parse', 'main')).toBe(initial);
+  git('checkout', '-q', 'topic');
+  writeFileSync(join(root, 'README.md'), 'uncommitted\n');
+  await pulls.write(merge);
+  const merged = git('rev-parse', 'main');
+  await pulls.write(merge);
+  expect(git('rev-list', '--parents', '-1', 'main')).toBe(`${merged} ${initial} ${head}`);
+  expect(git('rev-parse', 'topic')).toBe(head);
+  expect(readFileSync(join(root, 'README.md'), 'utf8')).toBe('uncommitted\n');
+  expect((await pulls.detail('1')).state).toBe('merged');
+  expect(await connector.workItems(connectionId, owner).pullRequests()).toMatchObject([{ key: '1', state: 'merged' }]);
+  expect(await connector.checkpoints(binding).readAll(git('rev-parse', binding.artifactBranch))).toEqual([]);
+  const path = 'pull-requests/1.json';
+  const record = JSON.parse(git('show', `${binding.artifactBranch}:${path}`));
+  await connector.tracker(binding).publish(git('rev-parse', binding.artifactBranch), 'fake-merge',
+    [jsonEntry(path, { ...record, mergedSha: initial })]);
+  await expect(connector.checkpoints(binding).readAll(git('rev-parse', binding.artifactBranch)))
+    .rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+});
+
+it('can close but not merge after a source is replaced with unrelated history', async () => {
+  const { connector, binding, git, initial } = await connectedFixture();
+  git('checkout', '-qb', 'replace');
+  git('commit', '--allow-empty', '-qm', 'Change');
+  const pulls = connector.standalone(binding);
+  const { generation } = binding;
+  await pulls.write({ action: 'create', generation, requestId: 'new', title: 'Change', source: 'replace',
+    target: 'main', body: '', draft: false });
+  git('checkout', '-q', 'main');
+  const unrelated = git('commit-tree', git('rev-parse', 'HEAD^{tree}'), '-m', 'Unrelated');
+  git('branch', '-f', 'replace', unrelated);
+  expect(await pulls.detail('1')).toMatchObject({ complete: false, head: unrelated });
+  const pins = { key: '1', generation, head: unrelated, base: initial, revision: '1', confirmed: true } as const;
+  await expect(pulls.write({ ...pins, action: 'merge', requestId: 'merge' })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  await pulls.write({ ...pins, action: 'close', requestId: 'close' });
+  expect((await pulls.detail('1')).state).toBe('closed');
+  expect(git('rev-parse', 'main')).toBe(initial);
+});
+
+it('shows gitlink changes even when the local diff configuration hides submodules', async () => {
+  const { connector, binding, git, initial } = await connectedFixture();
+  git('config', 'diff.ignoreSubmodules', 'all');
+  git('checkout', '-qb', 'modules');
+  git('update-index', '--add', '--cacheinfo', `160000,${initial},vendor`);
+  git('commit', '-qm', 'Link dependency');
+  const pulls = connector.standalone(binding);
+  await pulls.write({ action: 'create', generation: binding.generation, requestId: 'link', title: 'Link',
+    source: 'modules', target: 'main', body: '', draft: false });
+  expect((await pulls.detail('1')).diff).toContain(`Subproject commit ${initial}`);
+});
+
+it('closes a local PR after source deletion without accepting stale merges or recreating the source', async () => {
+  const { connector, binding, git, initial, root } = await connectedFixture();
+  git('checkout', '-qb', 'gone');
+  writeFileSync(join(root, 'README.md'), Buffer.from([0xe9, 0x0a]));
+  git('commit', '-qam', 'Change');
+  const pulls = connector.standalone(binding);
+  const { generation } = binding;
+  await pulls.write({ action: 'create', generation, requestId: 'new', title: 'Change', source: 'gone',
+    target: 'main', body: '', draft: false });
+  const { head, base, revision, complete } = await pulls.detail('1');
+  expect.soft(complete).toBe(false);
+  git('checkout', '-q', 'main');
+  git('branch', '-D', 'gone');
+  git('reflog', 'expire', '--expire=now', '--all');
+  git('prune', '--expire=now');
+  expect(await pulls.detail('1')).toMatchObject({ complete: false, head, base });
+  const pins = { key: '1', generation, head, base, revision, confirmed: true } as const;
+  await expect(pulls.write({ ...pins, action: 'merge', requestId: 'merge' })).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  await pulls.write({ ...pins, action: 'close', requestId: 'close' });
+  expect(await pulls.detail('1')).toMatchObject({ state: 'closed', revision: '2', head, base });
+  expect(git('rev-parse', 'main')).toBe(initial);
+  expect((await pulls.branches()).sources).toEqual([]);
+});
+
+it('can close an oversized local pull without merging an incomplete diff', async () => {
+  const { connector, binding, git, root, initial } = await connectedFixture();
+  git('checkout', '-qb', 'large');
+  writeFileSync(join(root, 'README.md'), 'line\n'.repeat(220_000));
+  git('commit', '-qam', 'large');
+  const pulls = connector.standalone(binding);
+  const { generation } = binding;
+  await pulls.write({ action: 'create', generation, requestId: 'new', title: 'Large', source: 'large',
+    target: 'main', body: '', draft: false });
+  const { complete, head, base, revision } = await pulls.detail('1');
+  expect(complete).toBe(false);
+  const command = { generation, head, base, revision, key: '1', confirmed: true } as const;
+  await expect(pulls.write({ ...command, action: 'merge', requestId: 'merge' })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  await pulls.write({ ...command, action: 'close', requestId: 'close' });
+  expect(git('rev-parse', 'main')).toBe(initial);
+  expect((await pulls.detail('1')).state).toBe('closed');
+  git('checkout', '-q', 'main');
+  git('branch', '-D', 'large');
+  expect(await pulls.detail('1')).toMatchObject({ state: 'closed', head, base });
+  await expect(pulls.write({ ...command, revision: '2', action: 'reopen', requestId: 'reopen' }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+});
+
 async function ready(conflict = false) {
   const fixture = await connectedFixture();
   const { initial, git, binding, connector } = fixture;
