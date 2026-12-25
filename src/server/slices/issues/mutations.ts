@@ -102,7 +102,7 @@ function createBatchPublishLock(): <T>(
 /** Dependencies required to construct {@link createIssueMutations}. */
 export interface IssueMutationsDeps {
   readonly identity: Pick<IssueIdentityPort, 'repositoryContext' | 'readGrant' | 'readTokens'>;
-  readonly repositories: Pick<RepositoryIssuesPort, 'updateIssue' | 'sync'>;
+  readonly repositories: Pick<RepositoryIssuesPort, 'updateIssue' | 'sync'> & Partial<Pick<RepositoryIssuesPort, 'issue'>>;
   readonly artifactEffects: IssueAttachmentEffectsPort;
   readonly metadataSync: IssueMetadataSyncPort;
   readonly fetcher?: typeof fetch | undefined;
@@ -492,7 +492,9 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
     if (receipt.state === 'failed') throw new ApiFailure(receipt.code);
     if (receipt.state === 'pending') throw new ApiFailure('ISSUE_UPDATE_PENDING');
     if (receipt.state === 'confirmed') {
-      return { ...receipt.result, description: { format: 'markdown', content: neutralizeGitHubText(input.body ?? '') }, recovered: true };
+      if (!repositories.issue) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const { issue, description } = await repositories.issue(requester, connectionId, receipt.result.issue.key, {});
+      return { issue, description, recovered: true };
     }
     const intent = updates.existing(requester, requestId, fingerprint)!;
     const recheck = receipt.state === 'uncertain';

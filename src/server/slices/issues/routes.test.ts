@@ -596,7 +596,9 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         },
         repositories: {
           issues: () => sampleSnapshot,
-          issue: async () => sampleDetail,
+          issue: async (_owner, _id, key) => key === '78'
+            ? { ...sampleDetail, issue: { ...sampleIssue, key }, description: { format: 'markdown', content: 'Authoritative' } }
+            : sampleDetail,
           updateIssue: async () => ({ issue: sampleIssue }),
           sync: () => ({ operationId: 'op-1' }),
         },
@@ -659,7 +661,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
       const recovered = await module.createIssue(requester, 'c1', attempt);
       expect(recovered).toMatchObject({ issue: { key: '78' }, recovered: true });
-      expect((await module.createIssue(requester, 'c1', attempt)).issue.key).toBe('78');
+      expect((await module.createIssue(requester, 'c1', attempt)).description.content).toBe('Authoritative');
       connection.generation++;
       await expect(module.createIssue(requester, 'c1', attempt)).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
       connection.generation--;
