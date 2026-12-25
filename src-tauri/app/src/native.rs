@@ -6,7 +6,7 @@ use tauri_plugin_dialog::DialogExt as _;
 
 use crate::{
     actions::{self, ActionError, System},
-    login, quit, window,
+    external, login, quit, window,
 };
 
 /// What the proxy may ask the app to do. Tests use a fake.
@@ -61,11 +61,12 @@ impl<R: Runtime> Native for AppNative<R> {
 
 impl<R: Runtime> System for AppNative<R> {
     fn open_folder(&self, folder: &Path) -> bool {
-        in_files(tauri_plugin_opener::open_path(folder, None::<&str>))
+        in_files(external::open_folder(folder))
     }
 
     fn show_file(&self, file: &Path) -> bool {
-        in_files(tauri_plugin_opener::reveal_item_in_dir(file))
+        // On Linux this asks the file manager itself, which has the right environment.
+        in_files(tauri_plugin_opener::reveal_item_in_dir(file).is_ok())
     }
 
     fn start_at_login(&self, wanted: bool) -> bool {
@@ -73,10 +74,10 @@ impl<R: Runtime> System for AppNative<R> {
     }
 }
 
-fn in_files(shown: Result<(), tauri_plugin_opener::Error>) -> bool {
-    if shown.is_err() {
-        // The error itself can name the place.
+fn in_files(is_shown: bool) -> bool {
+    if !is_shown {
+        // Not which one, or why: the error can name it.
         log::warn!("The file manager can't show a file or a folder.");
     }
-    shown.is_ok()
+    is_shown
 }

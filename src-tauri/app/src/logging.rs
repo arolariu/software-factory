@@ -11,19 +11,20 @@ use log::{LevelFilter, Log, Metadata, Record};
 use tauri::{AppHandle, Manager as _, Runtime, plugin::TauriPlugin};
 use tauri_plugin_log::{RotationStrategy, Target, TargetKind};
 
-use crate::adapter;
+use crate::{adapter, external};
 
 /// Where the app and its server say what went wrong, in `desktop.log` and `otel.ndjson`.
 fn log_folder(data: &Path) -> PathBuf {
     data.join("telemetry")
 }
 
-/// Opens that folder. If it can't, it stays quiet, because the owner is already reading an error.
+/// Opens that folder. If it can't, it stays quiet, because the owner is already reading an error. Never
+/// call this on the main thread.
 pub fn show_logs<R: Runtime>(app: &AppHandle<R>) {
     if let Ok(data) = app.path().app_local_data_dir()
         && let Some(folder) = folder_to_show(&data)
     {
-        let _ = tauri_plugin_opener::open_path(folder, None::<&str>);
+        external::open_folder(&folder);
     }
 }
 

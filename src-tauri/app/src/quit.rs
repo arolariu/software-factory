@@ -18,6 +18,7 @@ use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind, MessageDialog
 
 use crate::{
     adapter::DesktopAdapter,
+    external,
     questions::{self, Question},
     start_screen::StartScreen,
     status::StatusBoard,
@@ -138,7 +139,9 @@ impl Quitting {
             && let Ok(program) = tauri::process::current_binary(env)
         {
             // Not with this app's arguments: the owner wants to see a window.
-            let _ = Command::new(program).spawn();
+            let mut command = Command::new(program);
+            external::leave_app(&mut command);
+            let _ = command.spawn();
         }
     }
 }
