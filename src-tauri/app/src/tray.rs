@@ -3,16 +3,17 @@
 use std::sync::Arc;
 
 use factory_desktop_protocol::PortalPath;
-#[cfg(not(target_os = "macos"))]
-use tauri::image::Image;
 use tauri::{
     AppHandle, Manager as _, Runtime, WebviewWindow,
+    image::Image,
     menu::{Menu, MenuBuilder, MenuItemBuilder, SubmenuBuilder},
     tray::{TrayIcon, TrayIconBuilder},
 };
 
 #[cfg(not(target_os = "macos"))]
 use crate::badge;
+#[cfg(target_os = "macos")]
+use crate::dock;
 use crate::{
     awake, quit,
     status::{StatusBoard, TrayItem, TrayView},
@@ -24,10 +25,23 @@ const TRAY: &str = "tray";
 const OPEN: &str = "open";
 const SETTINGS: &str = "open:/settings";
 const QUIT: &str = "quit";
+/// The system gives it the color of the menu bar, so a dot would have none of its own.
+#[cfg(target_os = "macos")]
+const TEMPLATE: Image<'_> = tauri::include_image!("icons/tray-template.png");
 
 /// Creates the tray icon. The app runs without one too: on Linux that takes a D-Bus session.
 pub fn create<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(error) = build(app) {
+        log::warn!("There's no tray icon: {error}.");
+    }
+}
+
+/// The icon is complete from the start. If Windows has no taskbar yet, as happens at sign-in, it shows
+/// the icon later the way it was made.
+fn build<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<TrayIcon<R>> {
+    let view = app.state::<Arc<StatusBoard>>().view();
     let tray = TrayIconBuilder::<R>::with_id(TRAY)
+        .menu(&menu(app, &view)?)
         // Windows and KDE show the window. GNOME always opens the menu.
         .show_menu_on_left_click(cfg!(target_os = "macos"))
         .on_menu_event(|app, event| match chosen(event.id().as_ref()) {
@@ -35,23 +49,25 @@ pub fn create<R: Runtime>(app: &AppHandle<R>) {
             Some(Choice::Quit) => quit::request_quit(app),
             None => {}
         });
+    #[cfg(target_os = "macos")]
+    let tray = tray.icon_templated(TEMPLATE);
     #[cfg(not(target_os = "macos"))]
-    let tray = tray.on_tray_icon_event(|tray, event| {
-        use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
+    let tray = tray
+        .icon(icon(&view))
+        .tooltip(&view.tooltip)
+        .on_tray_icon_event(|tray, event| {
+            use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 
-        if let TrayIconEvent::Click {
-            button: MouseButton::Left,
-            button_state: MouseButtonState::Up,
-            ..
-        } = event
-        {
-            window::show(tray.app_handle(), None);
-        }
-    });
-    let view = app.state::<Arc<StatusBoard>>().view();
-    if let Err(error) = tray.build(app).and_then(|tray| draw(app, &tray, &view)) {
-        log::warn!("There's no tray icon: {error}.");
-    }
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                window::show(tray.app_handle(), None);
+            }
+        });
+    tray.build(app)
 }
 
 /// Whether the owner can bring back a hidden window from the tray. On Linux that takes a desktop that
@@ -92,7 +108,11 @@ pub fn tell<R: Runtime>(app: &AppHandle<R>, change: impl FnOnce(&StatusBoard)) {
             && let Err(error) = draw(&handle, &tray, &view)
         {
             log::warn!("The tray doesn't show what's new: {error}.");
+            // The next status tries again, even if nothing has changed by then.
+            board.forget_shown();
         }
+        #[cfg(target_os = "macos")]
+        dock::show_count(view.waiting);
         if let Some(window) = handle.get_webview_window(MAIN) {
             mark(&window, &view);
         }
@@ -100,7 +120,7 @@ pub fn tell<R: Runtime>(app: &AppHandle<R>, change: impl FnOnce(&StatusBoard)) {
 }
 
 /// Puts the count on the window's title and on its taskbar button. Call it again once the window
-/// shows, because on Windows a new button has no badge.
+/// shows, because on Windows a new button has no badge. On macOS the app's icon in the Dock has it.
 pub fn mark<R: Runtime>(window: &WebviewWindow<R>, view: &TrayView) {
     if let Ok(title) = window.title() {
         let _ = window.set_title(&window::window_title(&title, view.waiting));
@@ -111,7 +131,7 @@ pub fn mark<R: Runtime>(window: &WebviewWindow<R>, view: &TrayView) {
         let badge = (view.waiting > 0).then(|| Image::new_owned(rgba, width, height));
         let _ = window.set_overlay_icon(badge);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
     let _ = window.set_badge_count((view.waiting > 0).then_some(view.waiting.into()));
 }
 
@@ -119,8 +139,6 @@ fn draw<R: Runtime>(app: &AppHandle<R>, tray: &TrayIcon<R>, view: &TrayView) -> 
     tray.set_menu(Some(menu(app, view)?))?;
     #[cfg(target_os = "macos")]
     {
-        // The system gives it the color of the menu bar, so a dot would have none of its own.
-        tray.set_icon_templated(Some(tauri::include_image!("icons/tray-template.png")))?;
         tray.set_title((view.waiting > 0).then(|| view.waiting.to_string()))
     }
     #[cfg(not(target_os = "macos"))]

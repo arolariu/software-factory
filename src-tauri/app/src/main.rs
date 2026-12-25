@@ -138,6 +138,9 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         });
     #[cfg(not(windows))]
     let builder = builder.plugin(notify::plugin());
+    // At sign-in the owner may be at work elsewhere already.
+    #[cfg(target_os = "macos")]
+    let builder = builder.activate_ignoring_other_apps(!at_sign_in);
     let app = builder
         .build(context())
         .map_err(|_| StartupFailure::Builder)?;
@@ -407,12 +410,12 @@ fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
         RunEvent::ExitRequested {
             code: None, api, ..
         } if !app.state::<Arc<DesktopAdapter>>().is_stopped() => api.prevent_exit(),
-        // A click on the app in the Dock.
+        // A click on the app in the Dock, or another start.
         #[cfg(target_os = "macos")]
         RunEvent::Reopen {
             has_visible_windows: false,
             ..
-        } => window::show(app, None),
+        } => quit::launched_again(app),
         RunEvent::Exit | RunEvent::ExitRequested { .. } => stop(app),
         _ => {}
     }

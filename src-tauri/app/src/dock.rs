@@ -1,5 +1,6 @@
-//! **Quit** in the Dock's menu on macOS. That ends an app on the spot, unless the app's delegate objects.
-//! The runtime's delegate doesn't, so this adds the answer to it.
+//! The Dock on macOS: the count on the app's icon, and **Quit** in its menu. That ends an app on the
+//! spot, unless the app's delegate objects. The runtime's delegate doesn't, so this adds the answer to
+//! it.
 
 use std::{
     mem, ptr,
@@ -15,7 +16,7 @@ use objc2::{
     sel,
 };
 use objc2_app_kit::{NSApplication, NSApplicationTerminateReply};
-use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager};
+use objc2_foundation::{NSAppleEventDescriptor, NSAppleEventManager, NSString};
 use tauri::{AppHandle, Manager as _, Runtime};
 
 use crate::{adapter::DesktopAdapter, quit};
@@ -24,6 +25,16 @@ use crate::{adapter::DesktopAdapter, quit};
 static TAKE_OVER: OnceLock<Box<dyn Fn() -> bool + Send + Sync>> = OnceLock::new();
 /// Says why an app has to quit, if the system wants it to (`kAEQuitReason`).
 const QUIT_REASON: u32 = u32::from_be_bytes(*b"why?");
+
+/// Shows on the app's icon how much waits. A window could do that too, but the app may not have one.
+/// Call this on the main thread.
+pub fn show_count(waiting: u32) {
+    if let Some(main_thread) = MainThreadMarker::new() {
+        let label = (waiting > 0).then(|| NSString::from_str(&waiting.to_string()));
+        let app = NSApplication::sharedApplication(main_thread);
+        app.dockTile().setBadgeLabel(label.as_deref());
+    }
+}
 
 type ShouldTerminate =
     extern "C-unwind" fn(&AnyObject, Sel, Option<&AnyObject>) -> NSApplicationTerminateReply;

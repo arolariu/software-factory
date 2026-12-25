@@ -157,6 +157,11 @@ impl StatusBoard {
         (board.shown.as_ref() != Some(&view)).then(|| board.shown.insert(view).clone())
     }
 
+    /// The last view didn't get onto the screen, so [`news`](Self::news) hands it out once more.
+    pub fn forget_shown(&self) {
+        self.board().shown = None;
+    }
+
     fn board(&self) -> MutexGuard<'_, Board> {
         // Nothing panics while it holds the lock.
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
@@ -339,5 +344,9 @@ pub mod tests {
         assert!(board.news().is_none());
         board.set_status(waiting_titled("Another title"));
         assert!(board.news().is_some());
+        // The taskbar may not have been ready for it.
+        board.forget_shown();
+        assert!(board.news().is_some());
+        assert!(board.news().is_none());
     }
 }

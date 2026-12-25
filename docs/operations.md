@@ -115,7 +115,8 @@ things need you at once, you get one notification.
 **Settings** has a **Desktop** tab in the app. There you choose which notifications come. The
 one for a run or job that finishes is off at first. You can also let the app start when you
 sign in to your computer. It then waits in the tray without opening its window. If you turn
-that off in Windows' own startup settings, the app goes by it from its next start. While a
+that off in the startup settings of Windows or of your Linux desktop, the app goes by it
+from its next start. While a
 session runs on this computer, the app keeps it awake, unless you turn that off. The screen
 can still turn off, and closing the lid still sends it to sleep. The tab shows the app's
 version too, and opens the data folder and the logs.
@@ -131,8 +132,9 @@ has a button to show it.
 If the server stops by itself, the app starts it again after 1, 5 and then 15
 seconds. The page stays open and says that the factory is restarting. The fourth
 time within five minutes, the app asks whether to try again, show the logs or quit.
-Closing that question tries again, so text you haven't saved stays on the page. If the
-window is closed, a notification says that the app has stopped working.
+Closing that question tries again, so text you haven't saved stays on the page. If you
+aren't looking at the window, a notification says that the app has stopped working, and the
+question comes once you do.
 
 The top bar has **Back**, **Forward** and **Reload** in the app. If you have drafts,
 **Reload** shows them first. The command palette has the same commands and the ones below,
