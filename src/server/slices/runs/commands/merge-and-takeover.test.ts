@@ -502,4 +502,15 @@ it('drops the intent when the run moved, unless the commit that moved it is ours
     expect(store.getTakeoverIntent('run-1')).toBeUndefined();
     expect(store.run('run-1')).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 1 });
   }
+
+  const { db, store, calls, state, commands } = world();
+  state.onCommit = (input) => {
+    state.remote = { snapshot: input.snapshot as RunBranchSnapshot, blobSha: gitBlobSha(input.bytes), headSha: sha('d') };
+    throw new ApiFailure('RUN_STATE_CHANGED');
+  };
+  await commands.takeover(alice, 'run-1', resume());
+  expect(calls).toEqual(['validate', 'read', 'commit', 'read', 'hydrate', 'recorded']);
+  expect(receipts(db)).toEqual(['req-1']);
+  expect(store.getTakeoverIntent('run-1')).toBeUndefined();
+  expect(store.run('run-1')).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
 });
