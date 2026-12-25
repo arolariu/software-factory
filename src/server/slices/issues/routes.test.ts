@@ -657,11 +657,19 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       offline = false;
       expect((await module.createIssue(requester, 'c1', retry)).issue.key).toBe('77');
       const attempt = { title: 'Lost', requestId: 'intent' };
+      const refused = { ...attempt, requestId: 'refused' };
+      offline = true;
+      await expect(module.createIssue(requester, 'c1', refused)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+      offline = false;
       await expect(module.createIssue(requester, 'c1', attempt)).rejects.toMatchObject({ code: 'ISSUE_UPDATE_UNCERTAIN' });
       expect(lost?.body).toContain('<!-- software-factory:issue:');
       await expect(module.createIssue(requester, 'c1', { ...attempt, title: 'Other' }))
         .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
-      const recovered = await module.createIssue(requester, 'c1', { ...attempt, requestId: 'after-reload' });
+      offline = true;
+      await expect(module.createIssue(requester, 'c1', { ...attempt, requestId: 'after-reload' })).rejects.toThrow();
+      offline = false;
+      const recovered = await module.createIssue(requester, 'c1', refused);
+      expect(await module.createIssue(requester, 'c1', refused)).toMatchObject({ issue: { key: '78' }, recovered: true });
       expect(recovered).toMatchObject({ issue: { key: '78' }, recovered: true });
       expect(await module.createIssue(requester, 'c1', { ...attempt, requestId: 'after-reload' }))
         .toMatchObject({ issue: { key: '78' }, recovered: true });
