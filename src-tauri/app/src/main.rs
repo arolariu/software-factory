@@ -70,7 +70,7 @@ use settings::SettingsStore;
 use start_screen::StartScreen;
 use status::{Phase, StatusBoard};
 use update::{
-    Updates,
+    InstallNote, Updates,
     plugin::{PluginSource, SystemMachine},
 };
 
@@ -172,17 +172,16 @@ fn context<R: Runtime>() -> Context<R> {
 fn set_up(app: &AppHandle, launched: Instant, at_sign_in: bool) {
     #[cfg(not(windows))]
     notify::follow_clicks(app);
-    app.manage(Arc::new({
-        let updates = Updates::new(
-            Box::new(PluginSource::new(app.clone(), SystemMachine::of(app))),
-            Box::new(SystemMachine::of(app)),
-        );
-        if update::follows_failed_install(std::env::args()) {
-            updates.after_failed_install()
-        } else {
-            updates
-        }
-    }));
+    let (updates, after_install) = Updates::starting(
+        Box::new(PluginSource::new(app.clone(), SystemMachine::of(app))),
+        Box::new(SystemMachine::of(app)),
+        InstallNote::in_folder(app.path().app_local_data_dir().ok()),
+        &app.package_info().version.to_string(),
+    );
+    app.manage(Arc::new(updates));
+    // The owner asked for this start, and waits for the window. On Windows the installer starts the
+    // app with the old one's arguments, so they can say that it's at sign-in.
+    let at_sign_in = at_sign_in && !after_install;
     if at_sign_in {
         // First, so that it can say why there's no tray.
         logging::open_log(app);

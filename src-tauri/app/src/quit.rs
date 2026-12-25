@@ -23,7 +23,6 @@ use crate::{
     start_screen::StartScreen,
     status::StatusBoard,
     stopped,
-    update::AFTER_FAILED_INSTALL,
     window::{self, MAIN},
 };
 
@@ -152,8 +151,6 @@ pub struct Quitting {
     ends: AtomicBool,
     /// The owner started the app again while it was stopping.
     starts_again: AtomicBool,
-    /// The update didn't install, and the app that starts again is the old one.
-    install_failed: AtomicBool,
 }
 
 impl Quitting {
@@ -165,16 +162,6 @@ impl Quitting {
         self.ends.load(Ordering::Relaxed)
     }
 
-    /// What the app that starts again is told. After an install that failed it says so, because the
-    /// old app would otherwise offer the update again with no word about what happened.
-    pub fn restart_arguments(&self) -> Vec<&'static str> {
-        if self.install_failed.load(Ordering::Relaxed) {
-            vec![AFTER_FAILED_INSTALL]
-        } else {
-            Vec::new()
-        }
-    }
-
     /// Starts the app once more, if the owner asked for that too late for this one. Only call it once
     /// the app has ended, because two copies can't run.
     pub fn finish(&self, env: &Env) {
@@ -183,7 +170,6 @@ impl Quitting {
         {
             // Not with this app's arguments: the owner wants to see a window.
             let mut command = Command::new(program);
-            command.args(self.restart_arguments());
             external::leave_app(&mut command);
             let _ = command.spawn();
         }
@@ -241,12 +227,12 @@ fn quit_if_agreed<R: Runtime>(app: &AppHandle<R>, agreed: Loss) {
     });
 }
 
-/// Installs an update with `install`, which says whether it worked, and starts the app again. It asks
-/// first if that interrupts something. If the app is quitting, or is asking the owner something else,
-/// it calls `declined` without asking. Any thread can call it, because it never waits.
+/// Installs an update with `install`, and starts the app again. It asks first if that interrupts
+/// something. If the app is quitting, or is asking the owner something else, it calls `declined`
+/// without asking. Any thread can call it, because it never waits.
 pub fn request_update<R: Runtime>(
     app: &AppHandle<R>,
-    install: impl FnOnce(&AppHandle<R>) -> bool + Send + 'static,
+    install: impl FnOnce(&AppHandle<R>) + Send + 'static,
     declined: impl FnOnce() + Send + 'static,
 ) {
     let quitting = app.state::<Arc<Quitting>>();
@@ -262,7 +248,7 @@ pub fn request_update<R: Runtime>(
 fn update_if_agreed<R: Runtime>(
     app: &AppHandle<R>,
     agreed: Loss,
-    install: impl FnOnce(&AppHandle<R>) -> bool + Send + 'static,
+    install: impl FnOnce(&AppHandle<R>) + Send + 'static,
     declined: impl FnOnce() + Send + 'static,
 ) {
     let loss = Loss::now(app);
@@ -291,19 +277,15 @@ fn update_if_agreed<R: Runtime>(
 }
 
 /// Ends the app, installs, and starts it again. If the install didn't work, the app that starts is
-/// the old one, because the server is already stopped, and it is told so.
-fn install_and_restart<R: Runtime>(
-    app: &AppHandle<R>,
-    install: impl FnOnce(&AppHandle<R>) -> bool,
-) {
+/// the old one, because the server is already stopped.
+fn install_and_restart<R: Runtime>(app: &AppHandle<R>, install: impl FnOnce(&AppHandle<R>)) {
     let quitting = app.state::<Arc<Quitting>>();
     quitting.ends.store(true, Ordering::Relaxed);
     if let Some(window) = app.get_webview_window(MAIN) {
         window::hide(&window);
     }
     crate::stop(app);
-    let works = install(app);
-    quitting.install_failed.store(!works, Ordering::Relaxed);
+    install(app);
     quitting.starts_again.store(true, Ordering::Relaxed);
     app.exit(0);
 }
@@ -489,18 +471,12 @@ mod tests {
     }
 
     fn request(app: &App<MockRuntime>) -> Arc<Updated> {
-        request_installing(app, true)
-    }
-
-    /// `works` is what the install says: whether the update is installed.
-    fn request_installing(app: &App<MockRuntime>, works: bool) -> Arc<Updated> {
         let updated = Arc::new(Updated::default());
         let (installing, declining) = (Arc::clone(&updated), Arc::clone(&updated));
         request_update(
             app.handle(),
             move |_| {
                 installing.installed.fetch_add(1, Ordering::SeqCst);
-                works
             },
             move || {
                 declining.declined.fetch_add(1, Ordering::SeqCst);
@@ -587,20 +563,6 @@ mod tests {
         assert!(quitting.ends());
         assert!(asked(&app).is_empty());
         std::fs::remove_dir_all(data).unwrap();
-    }
-
-    #[test]
-    fn the_app_that_starts_after_an_update_says_so_only_when_the_install_failed() {
-        for (works, arguments) in [(true, Vec::new()), (false, vec![AFTER_FAILED_INSTALL])] {
-            let (app, data) = mock_app("update-restart-arguments");
-            let quitting = app.state::<Arc<Quitting>>();
-            assert!(quitting.restart_arguments().is_empty());
-            let updated = request_installing(&app, works);
-            wait_until(|| quitting.starts_again.load(Ordering::Relaxed));
-            assert_eq!(updated.installed(), 1);
-            assert_eq!(quitting.restart_arguments(), arguments);
-            std::fs::remove_dir_all(data).unwrap();
-        }
     }
 
     #[test]

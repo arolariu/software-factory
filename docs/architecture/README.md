@@ -437,8 +437,10 @@ nothing. The app uses Tauri's updater only from Rust, in
 [`update/plugin.rs`](../../src-tauri/app/src/update/plugin.rs), so no permission file names it
 ([B13.3](threat-model.md#threats-per-boundary)). While the update is under way, the banner asks
 again every second. When the app has stopped the server to install, it keeps the last answer
-until the server is back. If the installer can't start, the app starts again as the old version
-with `--after-failed-install`, so that its banner says that the update couldn't be installed.
+until the server is back. Before the installer runs, the app notes the version in its data folder,
+and the next app to start reads that note and removes it: the installer on Windows passes on the old
+app's arguments, so only the note can say what happened. That app opens its window even at sign-in.
+If it is still the old version, its banner says that the update couldn't be installed.
 [S16](diagrams/s16-update-the-desktop-app.md) shows the whole path.
 
 **From the portal to its window.** Zoom and quitting have to work before sign-in and while the

@@ -41,7 +41,8 @@ sequenceDiagram
       Owner-->>App: Install and restart, or Not now
     end
     App->>Server: Stop it, as Quit does
-    App->>App: Run the installer, then start the app again
+    App->>App: Note the version in the data folder, run the installer, then start the app again
+    App->>App: Read and remove the note, and open the window even at sign-in
     App->>Server: Start the new version, which upgrades its data after a backup
   end
 ```
@@ -51,8 +52,9 @@ that the install would interrupt. Once the installer has started, the app can't 
 fails partway, the owner installs the release by hand over the app, and the data and the
 vault key, which are outside the app's folder, are untouched. If the install fails before it
 replaces anything, the old version starts again, and its banner says that the update couldn't be
-installed: the app tells the new process with `--after-failed-install`, because the server stopped
-first. The page never calls the updater, and no permission file names it.
+installed, because the note names another version. The note is the only way to tell: the installer
+on Windows starts the app with the old one's arguments. The page never calls the updater, and no
+permission file names it.
 
 A web checkout shows `bash scripts/update.sh vX.Y.Z` instead of the download, and a container
 shows only the notice. How a release gets its signed packages and its `latest.json` is in

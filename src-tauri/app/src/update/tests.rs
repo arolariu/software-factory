@@ -164,6 +164,7 @@ pub(crate) fn offering(version: &str) -> Updates {
     Updates::new(
         Box::new(FakeSource { found, ..source() }),
         Box::new(machine()),
+        InstallNote::in_folder(None),
     )
 }
 
@@ -190,13 +191,19 @@ impl Rig {
     fn idle(name: &str, source: FakeSource, machine: FakeMachine) -> Self {
         let (app, data) = mock_app(name);
         let calls = Arc::clone(&source.calls);
-        let updates = Arc::new(Updates::new(Box::new(source), Box::new(machine)));
+        let note = InstallNote::in_folder(Some(data.clone()));
+        let updates = Arc::new(Updates::new(Box::new(source), Box::new(machine), note));
         Self {
             app,
             data,
             updates,
             calls,
         }
+    }
+
+    /// The note in this app's data folder, as the app that starts next opens it.
+    fn note(&self) -> InstallNote {
+        InstallNote::in_folder(Some(self.data.clone()))
     }
 
     fn start(&self, version: &str) -> UpdateView {
@@ -478,9 +485,8 @@ fn the_owner_agreeing_installs_once_and_reports_installing() {
     assert_eq!(rig.installs(), 0);
     question.answer(INSTALL);
 
-    wait_until(|| rig.updates.view().state == UpdateState::Installing);
+    wait_until(|| rig.installs() == 1);
     assert_eq!(rig.updates.view(), view(UpdateState::Installing, 100, None));
-    assert_eq!(rig.installs(), 1);
     assert!(rig.app.state::<Arc<Quitting>>().ends());
     // Nothing starts it again, and nothing asks again.
     assert_eq!(rig.start(OFFERED), view(UpdateState::Installing, 100, None));
@@ -492,8 +498,8 @@ fn the_owner_agreeing_installs_once_and_reports_installing() {
 fn installs_without_a_question_when_nothing_is_interrupted() {
     let rig = Rig::idle("update-quiet", source(), machine());
     rig.start(OFFERED);
-    wait_until(|| rig.updates.view().state == UpdateState::Installing);
-    assert_eq!(rig.installs(), 1);
+    wait_until(|| rig.installs() == 1);
+    assert_eq!(rig.updates.view().state, UpdateState::Installing);
     assert!(asked(&rig.app).is_empty());
 }
 
@@ -538,35 +544,53 @@ fn an_install_that_fails_says_so() {
     rig.start(OFFERED);
     wait_until(|| rig.updates.view() == failed(UpdateReason::Install));
     assert_eq!(rig.installs(), 1);
-    // The app starts again as it was, and the page there would show the update with no word about it
-    // if the new app didn't hear.
-    let quitting = rig.app.state::<Arc<Quitting>>();
-    wait_until(|| !quitting.restart_arguments().is_empty());
-    assert_eq!(quitting.restart_arguments(), [AFTER_FAILED_INSTALL]);
+}
+
+/// After an install that failed the old app starts again, and after one that worked the new one.
+/// On Windows the installer starts it with the old app's arguments, so only the note in the data
+/// folder can say that the owner asked for this start, and how the install went.
+#[test]
+fn the_app_that_starts_after_an_install_hears_once_how_it_went() {
+    for (installed, running, shown) in [
+        (Ok(()), OFFERED, idle()),
+        // The page there would show the update with no word about it if the app didn't hear.
+        (
+            Err(Failure::Install),
+            "0.3.0",
+            failed(UpdateReason::Install),
+        ),
+    ] {
+        let installing = FakeSource {
+            installed,
+            ..source()
+        };
+        let rig = Rig::idle(&format!("update-note-{running}"), installing, machine());
+        rig.start(OFFERED);
+        wait_until(|| rig.installs() == 1);
+        let start =
+            || Updates::starting(Box::new(source()), Box::new(machine()), rig.note(), running);
+        let (updates, after_install) = start();
+        assert!(after_install);
+        assert_eq!(updates.view(), shown);
+        let (updates, after_install) = start();
+        assert!(!after_install);
+        assert_eq!(updates.view(), idle());
+    }
 }
 
 #[test]
-fn an_app_that_starts_after_a_failed_install_says_so_and_can_try_again() {
-    let arguments = |extra: &[&str]| {
-        ["software-factory"]
-            .into_iter()
-            .chain(extra.iter().copied())
-            .map(String::from)
-            .collect::<Vec<_>>()
-    };
-    assert!(!follows_failed_install(arguments(&[])));
-    assert!(!follows_failed_install(arguments(&["--at-sign-in"])));
-    assert!(follows_failed_install(arguments(&[AFTER_FAILED_INSTALL])));
-
+fn an_app_that_starts_after_a_failed_install_can_try_again() {
     let (app, data) = mock_app("update-after-failed-install");
+    let note = InstallNote::in_folder(Some(data.clone()));
+    note.write(OFFERED);
     let calls = Arc::new(Calls::default());
     let source = FakeSource {
         found: Ok(None),
         calls: Arc::clone(&calls),
         ..source()
     };
-    let updates =
-        Arc::new(Updates::new(Box::new(source), Box::new(machine())).after_failed_install());
+    let (updates, _) = Updates::starting(Box::new(source), Box::new(machine()), note, "0.3.0");
+    let updates = Arc::new(updates);
     assert_eq!(updates.view(), failed(UpdateReason::Install));
     // The owner can ask again, as after any other failure.
     assert_eq!(
@@ -592,7 +616,8 @@ fn the_proof_hook_does_nothing_without_the_feature() {
 fn the_proof_hook_starts_the_update_it_is_asked_for_once() {
     let rig = Rig::idle("proof-on", source(), machine());
     proof::start_requested(&rig.updates, rig.app.handle(), Some(OFFERED.into()));
-    wait_until(|| rig.updates.view().state == UpdateState::Installing);
+    wait_until(|| rig.installs() == 1);
+    assert_eq!(rig.updates.view().state, UpdateState::Installing);
     // Asked again, it starts nothing while the first is under way.
     proof::start_requested(&rig.updates, rig.app.handle(), Some(OFFERED.into()));
     assert_eq!((rig.finds(), rig.installs()), (1, 1));

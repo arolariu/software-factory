@@ -2,7 +2,7 @@
 //! and installs it. Until the install, it touches nothing on disk that the installed app uses.
 
 use std::{
-    mem,
+    fs, mem,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
@@ -16,14 +16,36 @@ use crate::quit;
 pub mod plugin;
 pub mod proof;
 
-/// The app starts itself with this argument after an update that didn't install, and the old one runs
-/// again. Whoever starts the app by hand has no reason to give it.
-pub const AFTER_FAILED_INSTALL: &str = "--after-failed-install";
+/// The file in the data folder that names the version that is installing.
+const INSTALL_NOTE: &str = "update-installing";
 
-pub fn follows_failed_install(arguments: impl IntoIterator<Item = String>) -> bool {
-    arguments
-        .into_iter()
-        .any(|argument| argument == AFTER_FAILED_INSTALL)
+/// A note in the data folder for the app that starts after an install. Its arguments can't say
+/// anything, because the installer on Windows starts it with the old app's.
+pub struct InstallNote(Option<PathBuf>);
+
+impl InstallNote {
+    /// The note in this data folder, or none if the system can't say where that is.
+    pub fn in_folder(data: Option<PathBuf>) -> Self {
+        Self(data.map(|data| data.join(INSTALL_NOTE)))
+    }
+
+    fn write(&self, version: &str) {
+        if let Some(path) = &self.0
+            && fs::write(path, version).is_ok()
+        {
+            return;
+        }
+        log::warn!("The install isn't noted, so the app that starts next won't know of it.");
+    }
+
+    /// The version that was installing. It counts only once it is removed, or every later start
+    /// would follow an install too.
+    fn take(&self) -> Option<String> {
+        let path = self.0.as_ref()?;
+        let version = fs::read_to_string(path).ok()?;
+        fs::remove_file(path).ok()?;
+        Some(version)
+    }
 }
 
 /// The package is downloaded, unpacked and installed while the old copy stays, so it needs this many
@@ -110,25 +132,38 @@ enum Phase {
 pub struct Updates {
     source: Box<dyn Source>,
     machine: Box<dyn Machine>,
+    note: InstallNote,
     phase: Mutex<Phase>,
 }
 
 impl Updates {
-    pub fn new(source: Box<dyn Source>, machine: Box<dyn Machine>) -> Self {
+    pub fn new(source: Box<dyn Source>, machine: Box<dyn Machine>, note: InstallNote) -> Self {
         Self {
             source,
             machine,
+            note,
             phase: Mutex::new(Phase::Idle),
         }
     }
 
-    /// The app that starts again after an update that didn't install. It says so, because the owner
-    /// would otherwise see the update offered again with no word about what happened.
-    pub fn after_failed_install(self) -> Self {
-        Self {
-            phase: Mutex::new(Phase::Failed(UpdateReason::Install)),
-            ..self
+    /// The updater of the app that starts now, and whether it starts after an install. If that
+    /// install was of another version, it failed, and this says so: the owner would otherwise see
+    /// the update offered again with no word about what happened.
+    pub fn starting(
+        source: Box<dyn Source>,
+        machine: Box<dyn Machine>,
+        note: InstallNote,
+        running: &str,
+    ) -> (Self, bool) {
+        let installed = note.take();
+        let updates = Self::new(source, machine, note);
+        if installed
+            .as_deref()
+            .is_some_and(|version| version != running)
+        {
+            *updates.lock() = Phase::Failed(UpdateReason::Install);
         }
+        (updates, installed.is_some())
     }
 
     /// Where the update is. It never waits for the network, and the disk is asked only when nothing
@@ -205,22 +240,19 @@ impl Updates {
     }
 
     /// Replaces the app. By now the server has stopped and the window is gone. If this works, the app
-    /// starts again as the new version. If not, it starts again as it was, and says why. Returns
-    /// whether the update is installed.
-    fn install(&self) -> bool {
+    /// starts again as the new version. If not, it starts again as it was, and the note says why.
+    fn install(&self) {
         let taken = mem::replace(&mut *self.lock(), Phase::Installing);
         let Phase::Asking(mut candidate) = taken else {
             *self.lock() = taken;
-            return false;
+            return;
         };
         log::info!("The update to {} is installing.", candidate.version());
-        match candidate.install() {
-            Ok(()) => true,
-            Err(failure) => {
-                log::warn!("The update didn't install: {failure:?}.");
-                *self.lock() = Phase::Failed(failure.into());
-                false
-            }
+        // First, because the installer on Windows ends this app.
+        self.note.write(candidate.version());
+        if let Err(failure) = candidate.install() {
+            log::warn!("The update didn't install: {failure:?}.");
+            *self.lock() = Phase::Failed(failure.into());
         }
     }
 
