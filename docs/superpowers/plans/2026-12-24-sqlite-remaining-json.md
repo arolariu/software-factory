@@ -76,13 +76,10 @@
   - `yaml-schema.test.ts`, `rejects a time that no clock can read`, for each time field of the three documents.
   - `sync.test.ts`, `reports a file with a leap second and keeps the other jobs`.
 - [ ] **Step 3: Run them.** Expected: they fail with missing tables or columns, and the leap second is accepted.
-- [ ] **Step 4: Write the schema and the migration.** Rebuild `job_records`, `job_versions`, `job_runs` and `job_pending_completions`. Read a time with
-
-  ```sql
-  CAST(round(unixepoch(started_at, 'subsec') * 1000) AS INTEGER)
-  ```
-
-  It is empty for text that isn't a time, so `NOT NULL` stops the upgrade. For a column that may be empty, add a value that breaks a check if the text is set but unreadable.
+- [ ] **Step 4: Write the schema and the migration.** Rebuild `job_records`, `job_versions`, `job_runs` and `job_pending_completions`. Convert all times in one place, the temporary table `job_times`:
+  - Only text in the form of the file format is a time. SQLite would also read `now` or a plain number.
+  - Cut the decimals to three before `unixepoch(…, 'subsec')` reads the text. SQLite rounds further decimals, and `Date.parse` cuts them off.
+  - A text without an entry stops the upgrade, also in a column that may be empty.
 - [ ] **Step 5: Change the store and the file check.** The check compares each time with `Number.isNaN(Date.parse(value))`. Replace the two `LIKE` conditions with `EXISTS` on `job_run_drafts`.
 - [ ] **Step 6: Empty the `uncheckedJson` list** in `schema-rules.test.ts`, except `repository_issue_updates.result_json`, which Task 3 handles.
 - [ ] **Step 7: Run** `npx vitest run src/server/core src/server/slices/jobs src/shared` and `npm run check`. Expected: pass.
