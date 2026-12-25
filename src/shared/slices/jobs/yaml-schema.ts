@@ -20,9 +20,10 @@ import {
   JOB_RUNTIMES,
   JOB_STATUSES,
   JOB_YAML_MAX_BYTES,
+  MAX_CRON_LENGTH,
   RUN_KEY_PATTERN,
 } from './constants.js';
-import { parseCron, validateTimezone } from './cron.js';
+import { isValidCron, validateTimezone } from './cron.js';
 
 export {
   JOB_DRAFT_BODY_MAX_BYTES,
@@ -74,7 +75,7 @@ export const jobRunTriggers = JOB_RUN_TRIGGERS;
 
 /** TypeBox schema for a scheduled job's execution contract. */
 export const JobContractSchema = strictObject({
-  cron: noControlString(128, 1),
+  cron: noControlString(MAX_CRON_LENGTH, 1),
   timezone: noControlString(128, 1),
   targetBranch: noControlString(255, 1),
   model: noControlString(128, 0),
@@ -270,11 +271,11 @@ function parseStrictYaml(bytes: Buffer, maxBytes: number): unknown {
 }
 
 function assertValidContract(contract: JobContractDocument): void {
-  if (!parseCron(contract.cron)) {
-    throw new Error(`Invalid cron expression: "${contract.cron}".`);
+  if (!isValidCron(contract.cron)) {
+    throw new Error('Invalid cron expression.');
   }
   if (!validateTimezone(contract.timezone)) {
-    throw new Error(`Invalid IANA timezone: "${contract.timezone}".`);
+    throw new Error('Invalid IANA timezone.');
   }
 }
 

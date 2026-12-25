@@ -95,6 +95,11 @@ describe('skills shared schemas', () => {
       frontmatter: { name: 'pdf-tools', description: 'D.', license: 'MIT', metadata: { author: 'me' } },
     };
     expect(Value.Check(SkillVersionFiles, version)).toBe(true);
+    const repair = { ...version, frontmatter: null, frontmatterProblem: 'SKILL_NEEDS_REPAIR' };
+    expect(Value.Check(SkillVersionFiles, repair)).toBe(true);
+    expect(Value.Check(SkillVersionFiles, { ...version, frontmatter: null })).toBe(false);
+    expect(Value.Check(SkillVersionFiles, { ...repair, frontmatter: version.frontmatter })).toBe(false);
+    expect(Value.Check(SkillVersionFiles, { ...repair, frontmatterProblem: 'UNRECOGNIZED' })).toBe(false);
     expect(Value.Check(SkillVersionFiles, { ...version, frontmatter: { ...version.frontmatter, metadata: { author: 1 } } })).toBe(false);
     expect(Value.Check(SkillVersionFiles, { ...version, frontmatter: { ...version.frontmatter, extra: 'x' } })).toBe(false);
 

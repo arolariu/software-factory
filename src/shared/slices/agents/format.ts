@@ -1,12 +1,11 @@
 import { parseDocument, stringify, visit } from 'yaml';
-import { countHiddenCharacters } from '../../core/hidden-characters.js';
+import { countHiddenCharacters, textInvalid } from '../../core/hidden-characters.js';
 import { SKILL_NAME_PATTERN } from '../skills/skill-name.js';
 import {
   AGENT_GIT_BRANCH,
   AGENT_ITEM_REGEX,
   AGENT_MODEL_REGEX,
   AGENT_PHASES,
-  DISALLOWED_C0_CONTROL_REGEX,
   INHERITED_AGENT_MODELS,
   MAX_AGENT_DESCRIPTION_LENGTH,
   MAX_AGENT_ITEM_LENGTH,
@@ -53,10 +52,6 @@ const phaseSet = new Set<string>(AGENT_PHASES);
 const inheritedModels = new Set<string>(INHERITED_AGENT_MODELS);
 const withoutBom = (text: string) => text.replace(/^\uFEFF/, '');
 const utf8Bytes = (text: string) => new TextEncoder().encode(text).length;
-
-/** Returns `true` when `text` contains lone UTF-16 surrogates or disallowed C0 control bytes. */
-export const textInvalid = (text: string): boolean =>
-  !text.isWellFormed() || DISALLOWED_C0_CONTROL_REGEX.test(text);
 
 /** Computes the canonical Git mirror path for a built-in or owner-authored `.agent.md` definition. */
 export function agentGitPath(name: string, origin: 'builtin' | 'owner'): string {

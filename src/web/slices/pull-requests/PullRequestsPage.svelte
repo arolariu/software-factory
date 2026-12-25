@@ -21,6 +21,7 @@
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { useShell } from '../../shell/context.js';
   import { requestVersion } from '../../shell/http/client.js';
+  import { createContinuation } from '../../shell/queue/continuation.svelte.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
@@ -75,13 +76,12 @@
   const syncView = $derived({ scope: shell.scope, stateFilter, version: shell.accessVersion });
   let lastView = $state.raw<typeof syncView>();
   let lastSync = $state.raw<SyncConnectionsResult>();
-  let loadingMore = $state(false);
   let rowsOverride = $state<ScopedPull[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
   let runs = $state<ControlRoomRunDto[]>([]);
   let runsRead: Promise<void> | null = null;
   let lookup: AbortController | undefined;
-  const pages = requestVersion();
+  const continuation = createContinuation();
 
   let expandedKey = $state<string | null>(saved?.expandedKey ?? null);
 
@@ -120,14 +120,14 @@
     {
       watchScope: true,
       pollMs: PULL_REQUESTS_POLL_MS,
-      pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
+      pollWhile: (d) => !continuation.state.loading && !syncing &&
+        (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0),
       onData: () => {
         rowsOverride = null;
         remainingTruncated = null;
       },
       onBeforeLoad: (cause) => {
-        pages.next();
-        loadingMore = false;
+        continuation.reset();
         if (cause === 'poll') return;
         if (cause === 'scope' || cause === 'access') {
           lookup?.abort();
@@ -186,21 +186,15 @@
     if (loader.data && repository && !scopeParts.checked.some((connection) => connection.id === repository)) repository = '';
   });
 
-  async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedPull[]) {
-    const ticket = pages.next(), snapshot = loader.data;
-    loadingMore = true;
-    try {
-      const more = await loadMoreSnapshotPages<PullRequestRowDto>(
-        list,
-        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
-        loader.signal,
-      );
-      if (!pages.current(ticket) || loader.signal.aborted || snapshot !== loader.data) return;
+  function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedPull[]) {
+    return continuation.load(loader, (signal) => loadMoreSnapshotPages<PullRequestRowDto>(
+      list,
+      (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
+      signal,
+    ), (more) => {
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       remainingTruncated = more.truncated;
-    } finally {
-      if (pages.current(ticket)) loadingMore = false;
-    }
+    });
   }
 
   let searchInput = $state<HTMLInputElement>();
@@ -351,6 +345,8 @@
     {/if}
 
     {#if truncatedRepos.length > 0}
+      {@const loadingMore = loader.pending || continuation.state.loading}
+      {#if continuation.state.failed}<p class="sheet notice" role="alert">Could not load more pull requests. Try Load more again.</p>{/if}
       <p class="sheet notice sync-banner" role="status">
         {`Showing partial results for ${truncatedRepos.map((t) => t.connection.name).join(', ')}.`}
         <button type="button" class="quiet-action" onclick={() => void loadMore(truncatedRepos, rows)} disabled={loadingMore}>

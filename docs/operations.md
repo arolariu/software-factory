@@ -5,6 +5,27 @@ server must be running to advance runs and scheduled jobs. If it wasn't when a j
 was due, or the computer slept, the job still runs up to ten minutes later. After
 that it waits for its next time. Never share a live SQLite directory between installations.
 
+## Upgrade job calendars
+
+Croner applies to **existing and new jobs**. Before upgrading, review and pause
+affected jobs. With both day fields restricted, either now matches: `0 9 1 * 1`
+runs on the first and every Monday (63 dates in 2026, previously one). To
+require both, save `0 9 1 * +MON` after upgrading. A fixed time in a spring
+gap moves to the first valid minute on that local date. If the gap ends at
+midnight, the occurrence is skipped. Fixed times run only once in a repeated hour.
+Intervals skip missing minutes and can run twice at different UTC offsets.
+Numeric steps such as `15/20` keep their old meaning without rewriting files.
+
+Stop every old scheduler sharing the artifact branch, upgrade them together
+and refresh portal tabs. Do not mix versions. The first tick can start paid
+work for the latest eligible minute in the preceding ten minutes, no earlier
+than job creation. Check the preview and offsets before resuming. No dates
+in the 366-day preview can be normal for sparse schedules.
+
+Before rolling back, stop all schedulers and verify the older build can read
+every definition and immutable version and run snapshot. If it cannot, fix
+forward. Never rewrite historical files to make a downgrade work.
+
 ## Local server
 
 Follow the [quick start](../README.md#quick-start). `npm start` runs the compiled
@@ -673,7 +694,12 @@ Listing a server's tools does not authorize any session to invoke them.
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,
   metadata, paths, encoding and local links without executing anything. The
-  server validates on save.
+  server validates on save. Skill headers use YAML 1.2 with text scalars and
+  flat metadata. Remove duplicate keys, directives, tags, anchors, aliases and
+  merges, including in unused fields. If a version says **needs repair**, inspect
+  its original files. Correct the latest owner version and save a new version
+  before duplicating. A built-in needs a corrected release. Check that an older
+  build can read newly saved YAML before rolling back.
 - For MCP, import `mcpServers`
   (Copilot) or `servers` (VS Code). Review which literal environment and header
   values will become secrets before saving.

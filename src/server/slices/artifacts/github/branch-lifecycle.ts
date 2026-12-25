@@ -500,10 +500,10 @@ export function createArtifactBranchLifecycle(deps: {
         access.invalidateVerifiedRepo(connection);
         repo = await api.verifyRepository();
       }
-      if (refCheck !== null) {
-        access.cacheVerifiedRepo(connection, repo);
-      } else {
+      if (refCheck === null) {
         access.invalidateVerifiedRepo(connection);
+      } else if (cachedRepo === null || refCheck !== 'not_modified') {
+        access.cacheVerifiedRepo(connection, repo);
       }
     } catch (error) {
       if (

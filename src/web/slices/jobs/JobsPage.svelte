@@ -30,7 +30,7 @@
   import {
     canInitializeRepoBranch, cloneContract, computeTotalMeasuredCredits, contractChanges, contractsEqual,
     createInitialNewJobForm, filterJobsList, hasRunningExecution, isRepoReadyForJobs, jobInstructionDraftKey, jobKey, jobRevisionKey,
-    loadFactoryCatalogs, nextScheduledRuns, parkInstructionDraft, parkJobDrafts,
+    loadFactoryCatalogs, parkInstructionDraft, parkJobDrafts, previewSchedule,
     pendingDraftCount, readSavedInstructionDraft, reconcileParkedContract, refreshedJobTarget, restoreJobDrafts,
     starterTemplates, type DriftReviewState, type FactoryCatalogs, type FilterMode, type JobDraftStore,
     type JobTemplate, type LedgerFilter, type NewJobFormState, type RailMode, type StudioTab,
@@ -349,12 +349,12 @@
   }
   function handleAcknowledgeDrift(review: DriftReviewState) {
     return runAction(`Could not acknowledge drift for ${review.repoName}.`, async () => {
-      const synced = await runAcknowledgeDriftAction(review.connectionId);
-      driftReview = null; applySnapshot(synced);
+      driftReview = null;
+      if (!review.drift.headSha) throw new Error('Recheck the branch and review drift again.');
+      applySnapshot(await runAcknowledgeDriftAction(review.connectionId, review.drift.headSha));
       statusNotice = `Acknowledged artifact branch drift for ${review.repoName}.`;
     });
   }
-
   function onWindowKeydown(event: KeyboardEvent) {
     if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || busy) return;
     if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
@@ -438,8 +438,8 @@
       {:else if selectedJob && draftContract}
         {@const job = selectedJob}
         {@const contract = draftContract}
-        <JobContractPane mode="header" {uid} busy={busy || syncing} {job} {selectedJobRepo}
-          nextUpcomingRun={nextScheduledRuns(contract.cron, contract.timezone)[0]} bind:confirmingDelete
+        {@const preview = previewSchedule(contract.cron, contract.timezone, new Date())}
+        <JobContractPane mode="header" {uid} busy={busy || syncing} {job} {selectedJobRepo} {contract} {preview} bind:confirmingDelete
           onRunNow={() => handleRunNow(job)} onTogglePause={() => void togglePause(job)}
           onConfirmDelete={() => void deleteSelectedJob(job)} />
 
@@ -447,7 +447,7 @@
           style:grid-template-columns={contractSplit ? `${contractWidth}px 8px minmax(0, 1fr)` : undefined}>
           {#if !editorExpanded}
             <JobContractPane mode="edit" {uid} {busy} split={contractSplit}
-              {modelCatalog} {job} {selectedJobRepo} bind:contract={draftContract} {contractDirty} {savedChanges}
+              {modelCatalog} {job} {selectedJobRepo} bind:contract={draftContract} {preview} {contractDirty} {savedChanges}
               onKeepContract={() => { syncedContract = cloneContract(job.contract); }}
               onRevertContract={() => { syncContractFromJob(job); statusNotice = 'Reverted unsaved contract changes.'; errorNotice = ''; }}
               onSaveContract={() => void saveContract(job, contract)} />

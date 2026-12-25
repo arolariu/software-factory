@@ -2184,19 +2184,15 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await vi.waitFor(() => expect(page.getByRole('button', { name: 'Syncing…' }).element()).toBeDisabled());
   await unmount(instance);
 
-  // Non-SNAPSHOT_CHANGED error during Load more rethrows and resets loadingMore
+  // Keep partial results and offer a retry after an HTTP 500.
   loadMoreFail = true;
   instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
-  const unhandled = vi.fn();
-  const onRejection = (event: PromiseRejectionEvent) => { event.preventDefault(); unhandled(event.reason); };
-  window.addEventListener('unhandledrejection', onRejection);
-  try {
-    await page.getByRole('button', { name: 'Load more', exact: true }).click();
-    await vi.waitFor(() => expect(unhandled).toHaveBeenCalled());
-  } finally {
-    window.removeEventListener('unhandledrejection', onRejection);
-  }
+  const retry = page.getByRole('button', { name: 'Load more', exact: true });
+  await retry.click();
+  await expect.element(page.getByText('Could not load more issues. Try Load more again.')).toBeVisible();
+  await expect.element(retry).toBeEnabled();
+  await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
 });
 
 function issueCollision() {

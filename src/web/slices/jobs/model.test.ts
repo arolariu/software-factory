@@ -3,7 +3,7 @@ import type { JobDto, JobExecutionDto, JobRepositoryStatusDto } from '../../../s
 import type { ArtifactBranchDriftResponse } from '../../../shared/slices/artifacts/schemas.js';
 import * as jobsModel from './model.js';
 import { jobGuidance, scheduleProblem } from './contract-guidance.js';
-import { parseCron } from '../../../shared/slices/jobs/cron.js';
+import { formatPreview, isValidCron } from '../../../shared/slices/jobs/cron.js';
 import {
   averageCredits,
   buildTemplateCreateInput,
@@ -20,6 +20,7 @@ import {
   nextAvailableJobSlug,
   nextScheduledRuns,
   passRate,
+  previewSchedule,
   repoBranchLabel,
   repoBranchTone,
   runPendingDraftCount,
@@ -142,7 +143,8 @@ describe('jobs-model', () => {
     expect(describeCron('0 9 * * 1')).toEqual({ valid: true, text: 'Every Mon at 09:00' });
     expect(describeCron('0 */6 * * *')).toEqual({ valid: true, text: 'Every 6 hours at :00' });
     expect(describeCron('invalid cron').valid).toBe(false);
-    expect(parseCron('70 8 * * *')).toBeNull();
+    expect(isValidCron('70 8 * * *')).toBe(false);
+    expect(isValidCron('0 9 1 * +MON')).toBe(true);
     expect(validateTimezone('America/New_York')).toBe(true);
     expect(validateTimezone('Mars/Olympus')).toBe(false);
 
@@ -155,6 +157,34 @@ describe('jobs-model', () => {
     expect(nextScheduledRuns('0 9 * * *', 'UTC', anchor, 1)).toEqual(['Thu Dec 10 09:00']);
     expect(nextScheduledRuns('0 9 * * *', 'Europe/Bucharest', anchor, 1)).toEqual(['Thu Dec 10 09:00 Bucharest']);
     expect(nextScheduledRuns('bad', 'UTC', anchor, 3)).toEqual([]);
+  });
+
+  it('disambiguates only colliding labels and reformats the same instants for other zones', () => {
+    const ny = 'America/New_York';
+    const result = previewSchedule('*/30 1 * * *', ny, new Date('2026-11-01T04:59Z'));
+    expect(result.instants).toHaveLength(3);
+    expect(formatPreview(result.instants, ny)).toEqual([
+      'Sun Nov 1 01:00 New_York (UTC-04:00)', 'Sun Nov 1 01:30 New_York', 'Sun Nov 1 01:00 New_York (UTC-05:00)',
+    ]);
+    expect(formatPreview(result.instants, 'UTC')).toEqual(['Sun Nov 1 05:00', 'Sun Nov 1 05:30', 'Sun Nov 1 06:00']);
+    expect(formatPreview(result.instants, 'Mars/Olympus')).toEqual([]);
+  });
+
+  it('distinguishes repeated next-fire hours even in separate previews', () => {
+    const zone = 'America/New_York';
+    const header = (time: string) => jobsModel.healthMetaText(makeJob(),
+      previewSchedule('*/15 1 * * *', zone, new Date(`2026-11-01T${time}Z`)), zone);
+    expect(header('04:59')).toBe('Next fire: Sun Nov 1 01:00 New_York (UTC-04:00)');
+    expect(header('05:59')).toBe('Next fire: Sun Nov 1 01:00 New_York (UTC-05:00)');
+  });
+
+  it('keeps valid sparse schedules distinct from invalid previews', () => {
+    const now = new Date('2026-04-01T00:00Z');
+    expect(previewSchedule('0 9 29 2 *', 'UTC', now)).toEqual({ valid: true, instants: [] });
+    expect(previewSchedule('bad', 'UTC', now)).toEqual({ valid: false, instants: [] });
+    expect(previewSchedule('0 9 * * *', 'Mars/Olympus', now)).toEqual({ valid: false, instants: [] });
+    const draft = { ...jobsModel.createInitialNewJobForm(), name: 'daily-report', timezone: 'Mars/Olympus' };
+    expect(jobsModel.buildBlankJobCreateInput(draft, [])).toEqual({ ok: false, error: 'Choose a valid timezone.' });
   });
 
   it('keeps all starterTemplates repo-scoped and builds clean create payloads', () => {
@@ -343,9 +373,11 @@ describe('jobs-model', () => {
     expect(jobsModel.jobMetricsText(makeJob())).toBe('Not run yet');
     expect(jobsModel.jobMetricsText(makeJob({ executions: [{ ...baseRun, outcome: 'succeeded', credits: null }] }))).toBe('100% ok');
     expect(jobsModel.jobMetricsText(makeJob({ executions: [{ ...baseRun, outcome: 'succeeded', credits: 1.2 }] }))).toBe('100% ok · 1.2 cr avg');
-    expect(jobsModel.healthMetaText(makeJob(), 'Thu 07:30')).toBe('Next fire: Thu 07:30');
-    expect(jobsModel.healthMetaText(makeJob({ status: 'paused' }), 'Thu 07:30')).toBe('Schedule paused');
-    expect(jobsModel.healthMetaText(makeJob(), undefined)).toBe('Check cron syntax');
+    const schedule = { valid: true, instants: [Date.parse('2026-12-10T07:30Z')] };
+    expect(jobsModel.healthMetaText(makeJob(), schedule, 'UTC')).toBe('Next fire: Thu Dec 10 07:30');
+    expect(jobsModel.healthMetaText(makeJob({ status: 'paused' }), schedule, 'UTC')).toBe('Schedule paused');
+    expect(jobsModel.healthMetaText(makeJob(), { valid: false, instants: [] }, 'UTC')).toBe('Check cron syntax');
+    expect(jobsModel.healthMetaText(makeJob(), { valid: true, instants: [] }, 'UTC')).toBe('Next fire: none in the preview window');
     expect(jobsModel.runAriaLabel(baseRun)).toContain('Execution #3');
     expect(jobsModel.runNowTitle(true, true)).toContain('already active');
     expect(jobsModel.runNowTitle(false, false)).toContain('artifact branch');
@@ -475,7 +507,17 @@ describe('jobs-model', () => {
     expect(canAcknowledgeDrift({ ...baseDrift, hasMore: true })).toBe(false);
     expect(hasUnloadedDriftFiles({ ...baseDrift, truncated: true, omittedCount: 2 })).toBe(true);
     expect(canAcknowledgeDrift({ ...baseDrift, truncated: true, omittedCount: 2 })).toBe(false);
-    expect(canAcknowledgeDrift({ ...baseDrift, truncated: true, omittedCount: 0 })).toBe(true);
+    const incomplete = { ...baseDrift, truncated: true, omittedCount: 0 };
+    expect(canAcknowledgeDrift(incomplete)).toBe(false);
+    expect(canAcknowledgeDrift(incomplete, true)).toBe(false);
+    expect(canAcknowledgeDrift({ ...incomplete, reviewUrl: 'https://github.com/org/repo/compare/a..b' }, true)).toBe(true);
+    const file = { path: 'jobs/example/job.yaml', status: 'modified' as const, valid: true, validationError: null, patch: null };
+    const unavailable = { ...baseDrift, files: [file], totalFiles: 1 };
+    expect(canAcknowledgeDrift(unavailable)).toBe(false);
+    expect(canAcknowledgeDrift(unavailable, true)).toBe(false);
+    expect(canAcknowledgeDrift({ ...unavailable, files: [{ ...file, patch: '' }] })).toBe(true);
+    expect(canAcknowledgeDrift({ ...unavailable, valid: false }, true)).toBe(false);
+    expect(canAcknowledgeDrift({ ...unavailable, hasMore: true }, true)).toBe(false);
 
     const draft = {
       id: 'd1', kind: 'issue' as const, title: 'T', summary: 'S', body: 'B', labels: [],
