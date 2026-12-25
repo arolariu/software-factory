@@ -38,7 +38,7 @@ export function registerSettingsRoutes(app: FastifyInstance, options: SettingsRo
       const session = setup.preSession(sid);
       if (session.sessionId !== undefined) {
         sid = session.sessionId;
-        writeSessionCookie(reply, sid, secureCookie);
+        writeSessionCookie(reply, sid, secureCookie, options.cookieMaxAge);
       }
       setup.grantNativeClaim(sid!);
     }

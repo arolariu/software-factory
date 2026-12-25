@@ -20,6 +20,7 @@ export { logDraftFailure };
 export function createPortalGuards(options?: PortalOptions): HttpSessionGuards {
   return createSessionGuards({
     origin: options?.publicOrigin ?? UNCONFIGURED_PORTAL_ORIGIN,
+    cookieMaxAge: options?.cookieMaxAge,
     resolveRequester: (sid) => options?.slices.identity.resolveRequester(sid) ?? null,
     verifyCsrf: (sid, token) => options?.slices.identity.verifyCsrf(sid, token) ?? false,
   });

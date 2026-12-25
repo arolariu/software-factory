@@ -26,6 +26,9 @@ export const migrations: readonly Migration[] = [
 /** Current SQLite `user_version` schema revision. */
 export const SCHEMA_VERSION = OLDEST_UPGRADABLE_VERSION + migrations.length;
 
+/** A newer version has used the database. */
+export class DatabaseTooNewError extends Error {}
+
 /** The database is older than {@link OLDEST_UPGRADABLE_VERSION}. */
 export class UpgradeTooOldError extends Error {
   readonly version: number;
@@ -62,7 +65,7 @@ export function hasCurrentSchema(db: SQLite.Database): boolean {
 /** Throws for a database that this build can neither open nor upgrade. Changes nothing. */
 export function assertUpgradable(db: SQLite.Database, current = SCHEMA_VERSION): void {
   const version = versionOf(db);
-  if (version > current) throw new Error('The database requires a newer image.');
+  if (version > current) throw new DatabaseTooNewError('The database requires a newer image.');
   if (version === 0 && describeSchema(db).size > 0) throw new Error(INVALID_SCHEMA_MESSAGE);
   if (version > 0 && version < OLDEST_UPGRADABLE_VERSION) throw new UpgradeTooOldError(version);
 }

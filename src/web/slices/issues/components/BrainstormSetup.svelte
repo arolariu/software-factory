@@ -38,6 +38,9 @@
   let otherEffort = $state('');
   let cross = $state(false);
   let attempt: { input: string; requestId: string } | undefined;
+  // Once it's sent, the request keeps the idea.
+  let isSent = false;
+  $effect(() => shell.guardLeave?.(() => !isSent && !revoked && idea.trim() !== (seed.prompt ?? '').trim()));
 
   const main = $derived(options?.models.find(m => m.id === mainId));
   const otherModels = $derived(options?.models.filter(m => main?.family && m.family && m.family !== main.family) ?? []);
@@ -100,6 +103,7 @@
     if (attempt?.input !== fingerprint) attempt = { input: fingerprint, requestId: crypto.randomUUID() };
     const request = { ...config, requestId: attempt.requestId };
     starts.save(request, origin);
+    isSent = true;
     await submit(request);
   }
 
@@ -116,6 +120,7 @@
       if (commandRejected(problem)) {
         starts.settle(input.requestId);
         pending = undefined;
+        isSent = false;
       } else pending = input;
       fail(problem);
       if (!pending && !options && !revoked) await load(error);
@@ -132,12 +137,15 @@
     if (!confirmed || signal.aborted || busy || pending !== input) return;
     starts.settle(input.requestId);
     pending = undefined;
+    isSent = false;
     attempt = undefined;
     await load();
   }
 
   onMount(() => {
-    idea = seed.prompt ?? '';
+    // The unconfirmed request has the newest idea, unless the draft was changed since. Either can be empty.
+    idea = (pending && (!origin || starts.isFrom(origin)) ? pending.seed : seed).prompt ?? '';
+    isSent = !!pending;
     if (!pending) void load();
     return () => { controller.abort(); };
   });

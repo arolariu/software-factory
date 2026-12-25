@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { desktopMessage } from '../../shared/core/desktop.js';
 import { buildArtifactManifest } from '../../shared/slices/artifacts/manifest.js';
 import type { RunDetailDto } from '../../shared/slices/runs/schemas.js';
 import { buildApp } from '../../server/core/app.js';
@@ -212,6 +213,20 @@ test('guards Settings reentry after a shallow tab change', async ({ page }) => {
   await expect(page).toHaveURL(/\/settings$/);
   await expect(page.getByRole('tab', { name: 'Connections' })).toHaveAttribute('aria-selected', 'true');
   await expect(name).toHaveValue('Factory');
+});
+
+test('opens the page the desktop app asked for before the portal had started', async ({ page }) => {
+  await connectedSettings(page);
+  // The app's start-up script leaves its events here. The portal reads them when it starts.
+  await page.addInitScript((events) => { window.__factoryDesktop = { events, drafts: null }; }, [
+    desktopMessage('page', 'host', { platform: 'windows' }),
+    desktopMessage('page', 'open', { href: '/settings' }),
+  ]);
+  await page.goto('/overview');
+  await expect(page.getByRole('heading', { level: 1, name: 'Settings', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/\/settings$/);
+  await page.goBack();
+  await expect(page.getByRole('heading', { level: 1, name: 'Overview', exact: true })).toBeVisible();
 });
 
 test('returning to Settings does not restore an acknowledged branch warning', async ({ page }) => {

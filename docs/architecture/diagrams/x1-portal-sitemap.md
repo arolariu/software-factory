@@ -5,7 +5,7 @@ Which pages appear in the rail and which keep the selected repository scope?
 ```mermaid
 flowchart LR
   Router["SvelteKit · browser routes"] --> Shell["Root layout · persistent shell"]
-  Shell --> Work["Work · optional ?repo="]
+  Shell --> Work["Work · optional ?repo= · ?repo=* for all repositories"]
   Work --> O["Overview · /overview"]
   Work --> R["Runs · /runs"]
   Work --> I["Issues · /issues"]
@@ -39,14 +39,14 @@ flowchart LR
   Away --> Detail
   Shell --> Banners["Banners · unconfirmed write, connection health, build update"]
   Banners --> Build["Reload when ready"]
-  Banners -->|Open sign-in in a new tab| Settings
+  Banners -->|Open sign-in| Settings
   Build -->|Unsaved work| Drafts["Review drafts · dialog"]
   Drafts -->|Stay| Shell
   Drafts -->|Reload and lose drafts| Reload["Reload portal"]
   Build -->|No unsaved work| Reload
   Shell --> Factory["Factory · unscoped"]
   Factory --> Info["Information · /information · optional record and short"]
-  Factory --> Jobs["Jobs · /jobs"]
+  Factory --> Jobs["Jobs · /jobs · optional ?job="]
   Jobs --> JobCompare["Compare a pinned execution with the latest"]
   Factory --> Agents["Agents · /settings/agents"]
   Factory --> Plugins["Plugins · /plugins"]
@@ -61,6 +61,7 @@ flowchart LR
   Settings --> Phases["Agentic Runs · Planner / Implementer / Reviewer / Merger"]
   Phases --> Defaults["Review runtime and model defaults"]
   Settings --> Managed["Managed Runtimes · GitHub / Factory"]
+  Settings --> Desktop["Desktop · only in the desktop app"]
   Shell --> Missing["Unknown portal page · Page not found"]
 ```
 
@@ -90,6 +91,8 @@ links and reloads do not start model work. Both sign-out controls and
 user-initiated scope changes on scoped pages consult the active
 editor's leave guard before changing the session or scope. Review drafts links
 to affected areas without leaving a guarded edit. Revoked access does not wait
-for confirmation. See [AppShell](../../../src/web/shell/AppShell.svelte),
+for confirmation. **Open sign-in** uses a new tab in a browser and
+[the same window in the desktop app](../README.md#desktop-messages).
+See [AppShell](../../../src/web/shell/AppShell.svelte),
 [ADR 0002](../../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md) and
 [ADR 0036](../../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md).

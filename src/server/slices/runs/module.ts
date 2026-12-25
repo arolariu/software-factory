@@ -24,6 +24,7 @@ import {
   type RunTakeoverPort,
 } from './commands/commands.js';
 import { RUN_REQUEST_KEY_DOMAIN } from './constants.js';
+import { createRunDesktopReads } from './desktop-reads.js';
 import { createRunEngine } from './engine/engine.js';
 import { isCopilotLogin } from './evidence.js';
 import { createAgentTasks } from './github/agent-tasks.js';
@@ -292,6 +293,7 @@ export function createRuns(deps: CreateRunsDeps) {
     access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
     activityBus,
+    workspacesRoot: workspacesRoot ?? '',
     now,
   });
 
@@ -369,6 +371,7 @@ export function createRuns(deps: CreateRunsDeps) {
 
   return {
     port,
+    desktop: createRunDesktopReads({ store, access: identity.readGrant, workspacesRoot: workspacesRoot ?? '' }),
     insightsSource,
     localCheckpointWriter,
     syncLocal: recovery?.sync,

@@ -1,8 +1,9 @@
 import { mount, tick, unmount } from 'svelte';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import type { BrainstormPost } from '../../../shared/slices/issues/brainstorm.js';
 import Portal from '../../routes/Portal.test-helper.svelte';
+import { fakeDesktop } from '../../shell/desktop.test-helper.js';
 import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { connections, sampleIssue } from './work-pages.test-helper.js';
 import '../../portal.css';
@@ -299,6 +300,61 @@ it('attributes the initial idea to the owner and submits keyboard guidance witho
   await send();
   await expect.element(field).toHaveValue('');
   expect(writes[1]?.input).toMatchObject({ action: 'refine', text: 'Keep the sort order' });
+});
+
+it('asks before an unsent message to the agents is lost', async () => {
+  const { writes } = await open();
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  const field = page.getByLabelText('Message the agents');
+  await field.fill('Include every match');
+  await backToIssues();
+  const question = page.getByRole('dialog', { name: 'Discard unsaved changes?' });
+  await expect.element(question).toBeVisible();
+  await button('Keep editing').click();
+  await expect.element(field).toHaveValue('Include every match');
+  // The field would go, but not its text.
+  await expect.element(button('Archive')).toHaveAttribute('aria-disabled', 'true');
+  await expect.element(button('Archive')).toHaveAccessibleDescription('Post or clear your message first.');
+  await button('Post message').click();
+  await expect.element(field).toHaveValue('');
+  await expect.element(button('Archive')).not.toHaveAttribute('aria-disabled');
+  expect(writes).toHaveLength(1);
+  await backToIssues();
+  await expect.element(button('Generate with AI')).toBeVisible();
+});
+
+it('asks before an idea for a new discussion is lost, but not once the discussion starts', async () => {
+  await open();
+  await button('Brainstorm with AI').click();
+  const idea = page.getByLabelText('What are you exploring?');
+  await idea.fill('Export orders');
+  await backToIssues();
+  await expect.element(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toBeVisible();
+  await button('Keep editing').click();
+  await expect.element(idea).toHaveValue('Export orders');
+  await button('Start brainstorming').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+});
+
+it('tells the app of an idea whose start is not confirmed', async () => {
+  const desktop = fakeDesktop('windows');
+  onTestFinished(() => { delete window.__factoryDesktop; });
+  const { control } = await open();
+  const unsaved = () => (JSON.parse(desktop.drafts!()) as { data: { unsaved: boolean } }).data.unsaved;
+  control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'
+    ? Promise.reject(new TypeError('Response lost')) : undefined;
+  await button('Brainstorm with AI').click();
+  expect(unsaved()).toBe(false);
+  await page.getByLabelText('What are you exploring?').fill('Export orders');
+  expect(unsaved()).toBe(true);
+  await button('Start brainstorming').click();
+  await expect.element(button('Retry start')).toBeEnabled();
+  expect(unsaved()).toBe(true);
+  control.respond = undefined;
+  await button('Retry start').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  expect(unsaved()).toBe(false);
 });
 
 it('moves committed posts into the disk without replaying a historical selection as new activity', async () => {
@@ -857,6 +913,60 @@ it('keeps an ambiguous start across navigation and explains a definitive retry r
   await expect.element(button('Start brainstorming')).toBeEnabled();
   expect(writes).toHaveLength(2);
   expect(writes[1]).toEqual(writes[0]);
+});
+
+it('starts over with the idea of an unconfirmed start after leaving the page', async () => {
+  const { control } = await open();
+  control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'
+    ? Promise.reject(new TypeError('Response lost')) : undefined;
+  await button('Brainstorm with AI').click();
+  await page.getByLabelText('What are you exploring?').fill('Export orders');
+  await button('Start brainstorming').click();
+  await expect.element(button('Retry start')).toBeEnabled();
+  await backToIssues();
+  await button('Brainstorm with AI').click();
+  await button('Start over').click();
+  await button('Abandon request').click();
+  await expect.element(page.getByLabelText('What are you exploring?')).toHaveValue('Export orders');
+  // Now it's only here.
+  await backToIssues();
+  await expect.element(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toBeVisible();
+});
+
+it('asks before the idea from the composer comes back after it was cleared', async () => {
+  await open();
+  await page.getByLabelText(/^Idea or enhancement prompt/).fill('Export orders');
+  await button('Brainstorm with AI').click();
+  await page.getByLabelText('What are you exploring?').fill('');
+  await backToIssues();
+  await expect.element(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toBeVisible();
+});
+
+it.each([
+  ['the edited idea', 'Export orders as CSV', undefined, 'Export orders as CSV'],
+  ['no idea if that was cleared', '', undefined, ''],
+  ['the draft that was changed since', 'Export orders as CSV', 'Import orders', 'Import orders'],
+  ['no idea if the draft was cleared since', 'Export orders as CSV', '', ''],
+])('after an unconfirmed start, starts over with %s', async (_what, sent, changed, expected) => {
+  const { control } = await open();
+  control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'
+    ? Promise.reject(new TypeError('Response lost')) : undefined;
+  const prompt = page.getByLabelText(/^Idea or enhancement prompt/);
+  const idea = page.getByLabelText('What are you exploring?');
+  // A draft with a title can go without an idea.
+  await page.getByLabelText('Title', { exact: true }).fill('Orders');
+  await prompt.fill('Export orders');
+  await button('Brainstorm with AI').click();
+  await expect.element(idea).toHaveValue('Export orders');
+  await idea.fill(sent);
+  await button('Start brainstorming').click();
+  await expect.element(button('Retry start')).toBeEnabled();
+  await button('Cancel').click();
+  if (changed !== undefined) await prompt.fill(changed);
+  await button('Brainstorm with AI').click();
+  await button('Start over').click();
+  await button('Abandon request').click();
+  await expect.element(idea).toHaveValue(expected);
 });
 
 it('requires confirmation to abandon an uncertain start before using a newer composer draft', async () => {

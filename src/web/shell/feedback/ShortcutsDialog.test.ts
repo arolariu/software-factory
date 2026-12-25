@@ -1,6 +1,8 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { shellContext } from '../context.js';
+import { fakeDesktop } from '../desktop.test-helper.js';
 import { routeOf } from '../routing/routes.js';
 import { shortcuts, shortcutStorageKey } from '../ui/preferences.svelte.js';
 import ShortcutsDialog from './ShortcutsDialog.svelte';
@@ -20,6 +22,7 @@ afterEach(async () => {
   app = undefined;
   shortcuts.set('on');
   localStorage.removeItem(shortcutStorageKey);
+  delete window.__factoryDesktop;
   target.remove();
 });
 
@@ -35,6 +38,20 @@ function bindings(section: Element) {
   return Object.fromEntries([...section.querySelectorAll('dt')].map((term) =>
     [term.textContent, term.nextElementSibling?.textContent?.trim()]));
 }
+
+it('lists the keys of the desktop app only in that app', async () => {
+  fakeDesktop('windows');
+  app = mount(ShortcutsDialog, { target, props: { open: true }, context: shellContext({}) });
+  const heading = page.getByRole('heading', { name: 'In the app' });
+  await expect.element(heading).toBeVisible();
+  expect(bindings(heading.element().parentElement!)).toEqual({
+    Back: 'Alt ←', Forward: 'Alt →', Reload: 'Ctrl R', 'Find on this page': 'Ctrl F', 'Zoom in': 'Ctrl +', 'Zoom out': 'Ctrl −', 'Actual size': 'Ctrl 0',
+  });
+  await unmount(app);
+  delete window.__factoryDesktop;
+  await show('/settings');
+  await expect.element(heading).not.toBeInTheDocument();
+});
 
 it('shortcuts describe the active page', async () => {
   const dialog = await show('/runs/run-42#files');

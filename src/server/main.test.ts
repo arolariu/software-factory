@@ -358,6 +358,11 @@ it.each(['default', 'explicit'] as const)('starts the native CLI in live mode on
     expect(await (await fetch(`${server.address}/api/setup/status`)).json()).toMatchObject({
       state: 'unclaimed', pairingAvailable: true, signInAvailable: true,
     });
+    // Every server has it, but only the desktop app's entry point reads it.
+    expect(server.desktop?.status()).toEqual({ signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 0 });
+    // Only the desktop app's cookie outlives the browser.
+    expect((await fetch(`${server.address}/api/auth/csrf`)).headers.get('set-cookie'))
+      .toMatch(/^factory_session=[^;]+; Path=\/; HttpOnly; SameSite=Lax$/);
     expect(existsSync(join(expected, 'factory.sqlite'))).toBe(true);
     if (mode === 'explicit') expect(existsSync(dataDir)).toBe(false);
   } finally {
@@ -626,11 +631,14 @@ it.each([true, false])('backs up a v56 database, and its vault if there is one, 
   expect(describeFile(join(dataDir, 'factory.sqlite'))).toEqual([SCHEMA_VERSION, 2]);
 });
 
-it('refuses a database too old to upgrade without touching it or making a backup', async () => {
+it.each([
+  ['too old to upgrade', 'too-old', 'too old to upgrade'],
+  ['from a newer version', 'too-new', 'requires a newer'],
+] as const)('refuses a database %s without touching it or making a backup', async (_what, failure, message) => {
   const path = join(dataDir, 'factory.sqlite');
-  prepareUpgradeFailure(path, 'too-old');
+  prepareUpgradeFailure(path, failure);
   const before = readFileSync(path);
-  await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow('too old to upgrade');
+  await expect(startServer({ dataDir, artifactDir, port: 0 })).rejects.toThrow(message);
   expect(readFileSync(path).equals(before)).toBe(true);
   expect(existsSync(join(dataDir, 'backups'))).toBe(false);
 });

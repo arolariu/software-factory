@@ -9,6 +9,8 @@
     "typescript/await-thenable": "error",
     "typescript/switch-exhaustiveness-check": ["error", { "considerDefaultExhaustiveForUnions": true }],
     "typescript/no-explicit-any": "error",
+    // In the desktop app, `confirm` returns a promise, which always counts as yes. Use the dialogs in the shell.
+    "no-alert": "error",
     // Modules here are objects of functions that don't use `this`, so taking a function out is safe.
     "typescript/unbound-method": "off",
     // We look for control characters on purpose, to refuse or remove them.

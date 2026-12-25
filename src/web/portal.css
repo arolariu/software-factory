@@ -67,6 +67,8 @@
 *, *::before, *::after { box-sizing: border-box; }
 body { margin: 0; }
 ::selection { color: var(--ink); background: var(--selection); }
+::highlight(find) { color: var(--ink); background-color: var(--selection); }
+::highlight(find-current) { color: var(--surface); background-color: var(--action); }
 a { color: var(--link); text-underline-offset: .18em; }
 a:hover { text-decoration-thickness: 2px; }
 a[data-external='true']::after {

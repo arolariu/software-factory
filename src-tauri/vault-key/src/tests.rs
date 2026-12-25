@@ -212,10 +212,8 @@ fn concurrent_initialization_returns_one_key() {
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix {
-    use keyring::{Entry, Error as KeyringError};
-
     use super::*;
-    use crate::unix::{UnixKeyStore, entry_for_test};
+    use crate::unix::{Entry, KeyringError, UnixKeyStore, entry_for_test};
 
     struct CredentialCleanup {
         entry: Option<Entry>,
@@ -243,11 +241,26 @@ mod unix {
         }
     }
 
+    /// The owner unlocks it, or starts one, and tries again without starting the app again.
+    #[cfg(target_os = "linux")]
+    fn finds_a_keyring_that_comes_later(identity: &KeyIdentity) {
+        const BUS: &str = "DBUS_SESSION_BUS_ADDRESS";
+        let bus = std::env::var_os(BUS).unwrap();
+        // SAFETY: This is the only test that runs with `--ignored`, and nothing else reads it meanwhile.
+        unsafe { std::env::set_var(BUS, "unix:path=/no/such/bus") };
+        assert!(UnixKeyStore.load(identity).is_err());
+        // SAFETY: As above.
+        unsafe { std::env::set_var(BUS, bus) };
+        assert!(UnixKeyStore.load(identity).unwrap().is_none());
+    }
+
     #[test]
     #[ignore = "requires an isolated native Secret Service or Keychain session"]
     fn native_keyring_creates_reloads_and_cleans_up() {
         let data = tempdir().unwrap();
         let identity = KeyIdentity::from_data_dir(data.path()).unwrap();
+        #[cfg(target_os = "linux")]
+        finds_a_keyring_that_comes_later(&identity);
         let entry = entry_for_test(&identity).unwrap();
         let mut cleanup = CredentialCleanup::new(entry);
 

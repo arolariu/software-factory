@@ -7,6 +7,9 @@ fn main() {
         (Ok("linux"), Ok("x86_64")) | (Ok("windows"), Ok("x86_64")) | (Ok("macos"), Ok("aarch64"))
     );
     if supported {
-        tauri_build::build();
+        // Without this list, Tauri would let every page that comes with the app call every command.
+        let commands = tauri_build::AppManifest::new().commands(&["retry", "show_logs", "quit"]);
+        tauri_build::try_build(tauri_build::Attributes::new().app_manifest(commands))
+            .expect("Tauri couldn't prepare the build");
     }
 }

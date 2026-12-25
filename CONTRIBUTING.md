@@ -160,6 +160,7 @@ if the [page policy](src/server/core/http/security-headers.ts) blocks something 
 | Portal components in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
 | Coverage | `npm run coverage` for both suites, or `npm run coverage:server` and `npm run coverage:web` for one |
 | End-to-end flows | `npm run build` then `npm run test:browser` |
+| Rust code in `src-tauri/` | `cargo +1.95.0 fmt --manifest-path src-tauri/Cargo.toml --all`, then `clippy` and `test` with `--locked --manifest-path src-tauri/Cargo.toml --all-targets`, and `-- -D warnings` after that for `clippy`. Pull requests don't run them. Start the [Desktop workflow](.github/workflows/desktop-ci.yml) on your branch for the other systems |
 | Desktop or container | [Native build and smoke checks](docs/operations.md#desktop) · [Image smoke checks](docs/operations.md#linux-container) |
 
 The [server/shared](vitest.config.ts) and [portal](vitest.ui.config.ts) suites
@@ -221,4 +222,13 @@ Use an imperative title and the [pull request template](.github/PULL_REQUEST_TEM
 Open the PR against `main`, name affected decisions, and include commands actually
 run and their outcomes and anything unverified. Every PR runs the server tests,
 the portal tests, and a build with the E2E tests. GitHub doesn't start them while
-the PR has a merge conflict. Desktop packages are built only on pushes to `main`.
+the PR has a merge conflict.
+
+The [desktop workflow](.github/workflows/desktop-ci.yml) runs on pushes to `main`
+and on demand. Opening a PR doesn't start it. Before you merge a desktop change,
+push its branch and run `gh workflow run desktop-ci.yml --ref <branch>`. You need
+write access. The workflow builds the Windows, macOS and Linux packages when
+`checks` passes, even if `coverage` fails. That job also runs the server and portal
+tests, so look at it before you use a package. The workflow starts each package too,
+and waits until the portal works in its window. It does that for Linux and macOS on
+newer systems as well. If no macOS runner is free, run that job again.

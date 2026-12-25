@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, untrack, type Snippet } from 'svelte';
+  import { onMount, tick, untrack, type Snippet } from 'svelte';
   import type { BuildDto } from '../../shared/core/schemas.js';
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
   import type { ConnectionItemDto } from '../../shared/slices/repositories/schemas.js';
@@ -10,6 +10,7 @@
     WIDE_SHELL_MEDIA_QUERY,
   } from './constants.js';
   import { createDrafts, provideShell, type AccessProgress, type PortalEntry } from './context.js';
+  import { createDesktop, fileManager, revealInFiles } from './desktop.js';
   import { createConfirmController } from './feedback/confirm.svelte.js';
   import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
@@ -39,6 +40,7 @@
   import { tooltip } from './ui/tooltip.svelte.js';
   import TooltipHost from './ui/TooltipHost.svelte';
   import { createShellPulse } from './shell-pulse.svelte.js';
+  import DesktopControls from './layout/DesktopControls.svelte';
   import ShellActivity from './layout/ShellActivity.svelte';
   import ShellBanners, { type ReloadWork } from './layout/ShellBanners.svelte';
   import ErrorBoundary from './ui/ErrorBoundary.svelte';
@@ -58,6 +60,11 @@
   }), () => drafts.queues, () => drafts.areas().length > 0);
   const toasts = createToastQueue();
   const pulse = createShellPulse(isRunTerminal);
+  const desktop = createDesktop();
+  let controls = $state<ReturnType<typeof DesktopControls>>();
+  let banners = $state<ReturnType<typeof ShellBanners>>();
+  let FindBar = $state<typeof import('./feedback/FindBar.svelte').default | null>(null);
+  let findBar = $state<ReturnType<typeof import('./feedback/FindBar.svelte').default>>();
   const route = $derived(router.route);
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
@@ -83,6 +90,8 @@
   const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${bookmark}:${workspaceVersion}:${navigation.reentry}`);
   // A live editor can load before the owner is known. It cannot park work yet.
   navigation.guardLeave(() => !me && drafts.hasLiveEdits());
+  // In the app, sign-in replaces this page, and an expired session then retires parked drafts. The text is only here.
+  navigation.guardLeave(() => desktop.platform !== null && !!pulse.authRescue?.unsavedText);
   function retireDrafts() {
     review = null;
     deviceLabel = '';
@@ -131,7 +140,8 @@
   const completed = $derived(confirmed.length + unconfirmed.length);
   let freshness = $state<FreshnessState | null>(null);
   const commands = $derived(buildCommands({ hrefs, connections, scope, mode: shortcuts.mode, activeRuns: pulse.activeRuns,
-    nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed }));
+    nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed,
+    platform: desktop.platform }));
   const toggleRail = () => preferences.setRailCollapsed(!preferences.railCollapsed);
   const summary = $derived.by(() => {
     if (connections === null) return null;
@@ -304,6 +314,7 @@
   });
 
   provideShell({
+    desktop,
     pulse,
     reportDeviceLabel(label) { deviceLabel = label; },
     get drafts() { return drafts; },
@@ -483,7 +494,16 @@
       case 'check-access': return performCheckAccess(command.action.connectionId);
       case 'shortcuts': shortcutsOpen = true; break;
       case 'toggle-rail': toggleRail(); break;
+      case 'desktop': controls?.run(command.action.command); break;
     }
+  }
+
+  async function find() {
+    // The palette may still be closing. Nothing outside an open dialog can be used.
+    await tick();
+    if (document.querySelector('dialog:modal')) return;
+    if (findBar) findBar.focus();
+    else FindBar = (await import('./feedback/FindBar.svelte')).default;
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
@@ -583,7 +603,7 @@
   // After the effect above, so a remounting link to an unknown repository still says so.
   $effect(() => {
     // A shallow goto during a Kit transition would supersede its commit and discard callbacks.
-    if (router.loading) return;
+    if (navigation.loading) return;
     const state: PortalEntry = {};
     if (recorded !== undefined) state.scope = recorded;
     let canonical: URL | null = null;
@@ -614,7 +634,32 @@
     const summaryTimer = setInterval(() => {
       if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal, true);
     }, SUMMARY_POLL_MS);
+    const stopListening = desktop.listen({
+      open: (href) => {
+        // The page would come up behind them. An open question counts as refused.
+        paletteOpen = shortcutsOpen = scopeOpen = false;
+        review = null;
+        confirmation.resolve(false);
+        void navigation.go(href);
+      },
+      command: (name) => controls?.run(name),
+      saved: ({ id, name, folder }) => {
+        const files = fileManager[desktop.platform!];
+        toasts.push({
+          tone: 'success', message: `${name} saved to ${folder}`,
+          action: { label: `Show in ${files}`, onAction: () => {
+            revealInFiles({ target: 'saved', id }, AbortSignal.timeout(30_000))
+              .catch(() => { toasts.push({ tone: 'error', message: `Could not show ${name} in ${files}.` }); });
+          } },
+        });
+      },
+      saveFailed: (name) => { toasts.push({ tone: 'error', message: `${name} could not be saved.` }); },
+      server: () => { void pulse.checkHealth(); },
+    });
+    const stopAnswering = desktop.answerDrafts(() => drafts.areas().length > 0 || navigation.pendingReasons().length > 0);
     return () => {
+      stopListening();
+      stopAnswering();
       clearInterval(summaryTimer);
       pulse.dispose();
       wide.removeEventListener('change', syncWide);
@@ -641,6 +686,9 @@
     onShortcuts={() => { if (railOpen) closeRail(); shortcutsOpen = true; }} />
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
+      {#if desktop.platform}
+        <DesktopControls bind:this={controls} platform={desktop.platform} {toasts} onReload={() => banners?.requestReload()} onFind={() => void find()} />
+      {/if}
       <ScopePicker {connections} {scope} repoCounts={pulse.repoCounts} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
         shortcut={shortcutLabel('R', shortcuts.mode)} />
       <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-label="Go to a page or repository" aria-keyshortcuts="Control+K Meta+K"
@@ -657,7 +705,7 @@
         <ShellActivity summary={runsSummary} unchecked={pulse.unchecked} insights={hrefs.insights}
           creditsLabel={`${formatCreditsCompact(runsSummary.credits)} AI credits`} onAttention={openNeedsYou} />
       {/if}
-      <AccountMenu {me} {copilot} {deviceLabel} onSignOut={signOut} />
+      <AccountMenu {me} {copilot} {deviceLabel} desktop={desktop.platform !== null} onSignOut={signOut} />
     {/snippet}
   </TopBar>
   {#if guide}
@@ -670,9 +718,10 @@
   {/if}
   <ConfirmDialog controller={confirmation} />
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
+  {#if FindBar}<FindBar bind:this={findBar} root={() => main} onClose={() => { FindBar = null; }} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} route={me ? route : undefined} hash={navigation.url.hash} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
-    <ShellBanners {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
+    <ShellBanners bind:this={banners} {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />
     <div class="loading" aria-live="polite">{#if loadingView}<div class="sheet">Loading view…</div>{/if}</div>
     {#if signOutError}

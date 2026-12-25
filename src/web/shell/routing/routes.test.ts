@@ -6,6 +6,7 @@ it('routes old settings links to the current configuration or shortcut dialog', 
   for (const hash of ['#crew', '#agentic']) expect(settingsSection(hash)).toBe('agentic');
   for (const hash of ['#compute', '#team-runs', '#runtimes']) expect(settingsSection(hash)).toBe('runtimes');
   for (const hash of ['#preferences', '#keyboard-shortcuts']) expect(settingsSection(hash)).toBe('shortcuts');
+  expect(settingsSection('#desktop')).toBe('desktop');
   expect(settingsSection('#unknown')).toBeNull();
 });
 

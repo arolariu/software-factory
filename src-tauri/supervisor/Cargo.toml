@@ -5,8 +5,11 @@ edition = "2024"
 publish = false
 
 [dependencies]
+dunce = "=1.0.5"
+factory-desktop-protocol.workspace = true
 factory-desktop-vault-key = { path = "../vault-key" }
 getrandom = "=0.3.4"
+log.workspace = true
 zeroize = "=1.8.2"
 
 [target.'cfg(unix)'.dependencies]

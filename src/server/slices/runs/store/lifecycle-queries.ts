@@ -53,6 +53,9 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       AND (@connectionId IS NULL OR connection_id=@connectionId) AND (@active=0 OR ${NONTERMINAL_RUN_SQL})
     ORDER BY created_at DESC,id`,
   );
+  // Nothing deletes a run, so this counts them. A run of another computer has an older date than its row.
+  const lastRow = db.prepare<[], number>('SELECT coalesce(max(rowid),0) FROM runs').pluck();
+  const added = db.prepare<[string, number], string>('SELECT id FROM runs WHERE requester_id=? AND rowid>? ORDER BY rowid').pluck();
   const due = db.prepare<[number, number], RunRow>(
     `SELECT * FROM runs WHERE sync_mode='owned' AND ${NONTERMINAL_RUN_SQL}
       AND (
@@ -327,6 +330,8 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
         })
         .map(toRun);
     },
+    known: (): number => lastRow.get()!,
+    addedSince: (requesterId: string, known: number): string[] => added.all(requesterId, known),
     nextDue(at: number): RunRecord | undefined {
       const row = due.get(at, at);
       return row && toRun(row);

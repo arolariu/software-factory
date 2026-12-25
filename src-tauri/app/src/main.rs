@@ -8,156 +8,73 @@ compile_error!(
     "The Software Factory desktop application supports Linux x64, Windows x64 and macOS Apple Silicon."
 );
 
+mod actions;
 pub mod adapter;
+mod awake;
+#[cfg(any(not(target_os = "macos"), test))]
+mod badge;
+mod crash;
+#[cfg(target_os = "macos")]
+mod dock;
 mod external;
+mod issue;
+mod logging;
+mod login;
+// Windows builds it only in its tests, so that a mistake shows before anyone gets to a Mac.
+#[cfg(any(target_os = "macos", all(test, windows)))]
+mod menu;
+mod native;
+mod notify;
+#[cfg(windows)]
+mod notify_windows;
+mod page;
+// GTK has no windows for the tests.
+#[cfg(all(target_os = "linux", not(test)))]
+mod place;
 mod proxy;
+mod questions;
+mod quit;
+mod reach;
+mod saved;
+mod server;
+mod settings;
+mod start_screen;
+mod status;
+mod stopped;
 mod storage;
+mod tray;
+mod window;
 
 use std::{
-    path::PathBuf,
-    sync::{Arc, Mutex},
+    error::Error,
+    io,
+    sync::{Arc, Mutex, PoisonError},
     thread,
+    time::Instant,
 };
 
+use factory_desktop_protocol::{PageEvent, PipeMessage};
+use tauri::{AppHandle, Context, Manager as _, RunEvent, Runtime, WindowEvent, Wry};
+
+use adapter::DesktopAdapter;
+use crash::Crashes;
+use issue::{StartupFailure, StartupIssue};
+use notify::{Notices, Notifier};
+use page::PageEvents;
+use questions::Questions;
+use quit::Quitting;
+use saved::SavedFiles;
+use server::{RestartPolicy, ServerEvent, ServerKeeper};
+use settings::SettingsStore;
+use start_screen::StartScreen;
+use status::{Phase, StatusBoard};
+
 const STARTUP_EXIT_CODE: i32 = 1;
-const RUNTIME_EXIT_CODE: i32 = 2;
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum StartupIssue {
-    AlreadyRunning,
-    DataDirectory,
-    Owner,
-    Vault,
-    UpgradeTooOld,
-    UpgradeBlocked,
-    CredentialCleanup,
-    Runtime,
-    RuntimeExited,
-    Unknown,
-}
-
-impl StartupIssue {
-    fn from_error(error: &(dyn std::error::Error + 'static)) -> Self {
-        let mut error = Some(error);
-        while let Some(current) = error {
-            let text = current.to_string();
-            let kind = current
-                .downcast_ref::<std::io::Error>()
-                .map(std::io::Error::kind);
-            if text.contains("Another Factory process owns this data directory") {
-                return Self::AlreadyRunning;
-            }
-            if text.contains("Desktop instance lock") {
-                return if kind == Some(std::io::ErrorKind::WouldBlock) {
-                    Self::AlreadyRunning
-                } else {
-                    Self::DataDirectory
-                };
-            }
-            if text.contains("Desktop data directory")
-                || text.contains("data directory is not writable")
-            {
-                return Self::DataDirectory;
-            }
-            if text.contains("GitHub App does not match the Factory owner") {
-                return Self::Owner;
-            }
-            if text.contains("Database too old to upgrade") {
-                return Self::UpgradeTooOld;
-            }
-            if text.contains("Database upgrade blocked") {
-                return Self::UpgradeBlocked;
-            }
-            if text.contains("Credential cleanup failed") {
-                return Self::CredentialCleanup;
-            }
-            if text.contains("Desktop vault key")
-                || text.contains("credential vault")
-                || text.contains("native credential vault")
-            {
-                return Self::Vault;
-            }
-            if text.contains("Desktop runtime paths")
-                || text.contains("Desktop sidecar launch")
-                || text.contains("Packaged portal files")
-                || text.contains("Invalid desktop readiness")
-            {
-                return Self::Runtime;
-            }
-            if kind == Some(std::io::ErrorKind::PermissionDenied) {
-                return Self::DataDirectory;
-            }
-            error = current.source();
-        }
-        Self::Unknown
-    }
-
-    fn message(self) -> &'static str {
-        match self {
-            Self::AlreadyRunning => {
-                "Another Software Factory instance is already using its data directory. Close that instance and try again."
-            }
-            Self::DataDirectory => {
-                "Software Factory cannot access its data directory. Check that the folder is writable and that the operating system allows the app to use it."
-            }
-            Self::Owner => {
-                "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again."
-            }
-            Self::Vault => {
-                "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
-            }
-            Self::UpgradeTooOld => {
-                "Software Factory can't upgrade this database, because it is from a much older version. Start a build of commit a87f8565f once, then start this one. Nothing was changed."
-            }
-            Self::UpgradeBlocked => {
-                "Some stored data doesn't fit this version, so nothing was changed. Keep using the previous version."
-            }
-            Self::CredentialCleanup => {
-                "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
-            }
-            Self::Runtime => {
-                "The Software Factory installation is incomplete. Repair or reinstall the application, then try again."
-            }
-            Self::RuntimeExited => {
-                "The Software Factory background service stopped unexpectedly. Restart the application to continue."
-            }
-            Self::Unknown => {
-                "Software Factory could not start. Verify the installation and data directory, then try again."
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum StartupFailure {
-    Builder,
-    Setup(StartupIssue),
-    Run(i32),
-    Runtime(i32),
-}
-
-impl std::fmt::Display for StartupFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Builder => formatter.write_str("the desktop application could not be built"),
-            Self::Setup(issue) => {
-                write!(formatter, "desktop startup failed: {}", issue.message())
-            }
-            Self::Run(code) => {
-                write!(formatter, "the desktop application exited with code {code}")
-            }
-            Self::Runtime(code) => {
-                write!(
-                    formatter,
-                    "the desktop runtime exited unexpectedly with code {code}"
-                )
-            }
-        }
-    }
-}
 
 fn main() {
-    let adapter = Arc::new(adapter::DesktopAdapter::default());
+    #[cfg(target_os = "linux")]
+    external::avoid_driver_crash();
+    let adapter = Arc::new(DesktopAdapter::default());
     let exit_code = finish_startup(
         run(Arc::clone(&adapter)),
         || adapter.stop(),
@@ -173,183 +90,389 @@ fn finish_startup(
     stop: impl FnOnce(),
     show_error: impl FnOnce(StartupIssue),
 ) -> i32 {
-    match result {
-        Ok(()) => 0,
-        Err(failure) => {
-            let (exit_code, issue) = match failure {
-                StartupFailure::Setup(issue) => (STARTUP_EXIT_CODE, issue),
-                StartupFailure::Runtime(_) => (RUNTIME_EXIT_CODE, StartupIssue::RuntimeExited),
-                StartupFailure::Builder | StartupFailure::Run(_) => {
-                    (STARTUP_EXIT_CODE, StartupIssue::Unknown)
-                }
-            };
-            stop();
-            eprintln!("Software Factory stopped: {failure}");
-            show_error(issue);
-            exit_code
-        }
-    }
-}
-
-fn run(adapter: Arc<adapter::DesktopAdapter>) -> Result<(), StartupFailure> {
-    use tauri::{Manager as _, RunEvent};
-
-    let setup_failure = Arc::new(Mutex::new(None));
-    let setup_failure_for_hook = Arc::clone(&setup_failure);
-    let builder = tauri::Builder::default().manage(adapter);
-
-    let app = builder
-        .setup(move |app| {
-            let paths = (|| -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
-                Ok((
-                    app.path().resource_dir()?.join("runtime"),
-                    app.path().app_local_data_dir()?,
-                ))
-            })();
-            let (stage_dir, data_dir) = match paths {
-                Ok(paths) => paths,
-                Err(error) => {
-                    record_setup_failure(app.handle(), &setup_failure_for_hook, error.as_ref());
-                    return Ok(());
-                }
-            };
-            let handle = app.handle().clone();
-            let failure_slot = Arc::clone(&setup_failure_for_hook);
-            let spawn_result = thread::Builder::new()
-                .name("factory-desktop-startup".into())
-                .spawn(move || {
-                    let github_client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
-                    let exit_handle = handle.clone();
-                    let adapter = handle.state::<Arc<adapter::DesktopAdapter>>();
-                    match adapter.start(
-                        &stage_dir,
-                        &data_dir,
-                        github_client_id.as_deref(),
-                        move || {
-                            exit_handle.exit(RUNTIME_EXIT_CODE);
-                        },
-                    ) {
-                        Ok(binding) => {
-                            let window_handle = handle.clone();
-                            let window_failure = Arc::clone(&failure_slot);
-                            if handle
-                                .run_on_main_thread(move || {
-                                    if window_handle
-                                        .state::<Arc<adapter::DesktopAdapter>>()
-                                        .is_stopped()
-                                    {
-                                        return;
-                                    }
-                                    if let Err(error) = open_window(&window_handle, binding) {
-                                        record_setup_failure(
-                                            &window_handle,
-                                            &window_failure,
-                                            error.as_ref(),
-                                        );
-                                    }
-                                })
-                                .is_err()
-                            {
-                                adapter.stop();
-                            }
-                        }
-                        Err(error) => {
-                            if !adapter.is_stopped() {
-                                record_setup_failure(&handle, &failure_slot, &error);
-                            }
-                        }
-                    }
-                });
-            if let Err(error) = spawn_result {
-                record_setup_failure(app.handle(), &setup_failure_for_hook, &error);
-            }
-            Ok(())
-        })
-        .build(tauri::generate_context!())
-        .map_err(|_| StartupFailure::Builder)?;
-    let exit_code = app.run_return(move |app, event| {
-        let stop = match event {
-            RunEvent::Exit | RunEvent::ExitRequested { .. } => true,
-            RunEvent::WindowEvent {
-                label,
-                event: tauri::WindowEvent::CloseRequested { .. },
-                ..
-            } => label == "main",
-            _ => false,
-        };
-        if stop {
-            app.state::<Arc<adapter::DesktopAdapter>>().stop();
-        }
-    });
-    if let Some(issue) = setup_failure.lock().ok().and_then(|failure| *failure) {
-        Err(StartupFailure::Setup(issue))
-    } else if exit_code == 0 {
-        Ok(())
-    } else if exit_code == RUNTIME_EXIT_CODE {
-        Err(StartupFailure::Runtime(exit_code))
-    } else {
-        Err(StartupFailure::Run(exit_code))
-    }
-}
-
-fn record_setup_failure<R: tauri::Runtime>(
-    handle: &tauri::AppHandle<R>,
-    slot: &Mutex<Option<StartupIssue>>,
-    error: &(dyn std::error::Error + 'static),
-) {
-    use tauri::Manager as _;
-
-    let issue = StartupIssue::from_error(error);
-    eprintln!(
-        "Software Factory desktop startup failed: {}",
-        issue.message()
-    );
-    handle.state::<Arc<adapter::DesktopAdapter>>().stop();
-    if let Ok(mut failure) = slot.lock() {
-        *failure = Some(issue);
-    }
-    handle.exit(STARTUP_EXIT_CODE);
-}
-
-fn open_window<R: tauri::Runtime>(
-    handle: &tauri::AppHandle<R>,
-    binding: adapter::WindowBinding,
-) -> Result<(), Box<dyn std::error::Error>> {
-    use tauri::{
-        WebviewUrl,
-        webview::{NewWindowResponse, WebviewWindowBuilder},
+    let Err(failure) = result else {
+        return 0;
     };
+    stop();
+    eprintln!("Software Factory stopped: {failure}");
+    // Once the app runs, it shows its errors itself.
+    if failure == StartupFailure::Builder {
+        show_error(StartupIssue::Unknown);
+    }
+    STARTUP_EXIT_CODE
+}
 
-    let origin = binding.origin;
-    let navigation_origin = origin.clone();
-    let new_window_origin = origin.clone();
-    let window_builder =
-        WebviewWindowBuilder::new(handle, "main", WebviewUrl::External("about:blank".parse()?))
-            .title("Software Factory")
-            .inner_size(1280.0, 840.0)
-            .min_inner_size(960.0, 640.0)
-            .visible(false)
-            .initialization_script(&binding.init_script)
-            .on_navigation(move |url| {
-                if url.as_str() == "about:blank" || navigation_origin.allows_navigation(url) {
-                    return true;
-                }
-                open_external(url);
-                false
-            })
-            .on_new_window(move |url, _| {
-                if !new_window_origin.allows_navigation(&url) {
-                    open_external(&url);
-                }
-                NewWindowResponse::Deny
-            });
-    let window = window_builder.build()?;
-    window.set_cookie(binding.proof)?;
-    window.navigate(origin.as_url().clone())?;
-    window.show()?;
+fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
+    let launched = Instant::now();
+    let at_sign_in = login::is_at_sign_in(std::env::args());
+    let builder = tauri::Builder::default()
+        // Keep this first: a second copy has to end before it touches anything.
+        .plugin(tauri_plugin_single_instance::init(|app, arguments, _| {
+            // Nobody asked for a window at sign-in.
+            if !login::is_at_sign_in(arguments) {
+                quit::launched_again(app);
+            }
+        }))
+        .plugin(login::plugin())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(window::plugin())
+        .manage(adapter)
+        .manage(Arc::new(PageEvents::default()))
+        .manage(Arc::new(Crashes::default()))
+        .manage(Arc::new(StartScreen::default()))
+        .manage(Arc::new(StatusBoard::default()))
+        .manage(Arc::new(Quitting::default()))
+        .manage(Questions::<Wry>::default())
+        .manage(Notices::<Wry>::default())
+        .manage(Arc::new(SavedFiles::default()))
+        .invoke_handler(start_screen::only_here(tauri::generate_handler![
+            start_screen::retry,
+            start_screen::show_logs,
+            start_screen::quit
+        ]))
+        .setup(move |app| {
+            set_up(app.handle(), launched, at_sign_in);
+            Ok(())
+        });
+    #[cfg(all(target_os = "linux", not(test)))]
+    let builder = builder.manage(Arc::new(place::Place::default()));
+    #[cfg(not(windows))]
+    let builder = builder.plugin(notify::plugin());
+    // At sign-in the owner may be at work elsewhere already.
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .activate_ignoring_other_apps(!at_sign_in)
+        .on_web_content_process_terminate(|webview| {
+            crash::recover(webview.app_handle(), crash::Lost::Page);
+        });
+    let app = builder
+        .build(context())
+        .map_err(|_| StartupFailure::Builder)?;
+    let (env, quitting) = (app.env(), Arc::clone(&app.state::<Arc<Quitting>>()));
+    let exit_code = app.run_return(follow_app);
+    quitting.finish(&env);
+    match exit_code {
+        0 => Ok(()),
+        exit_code => Err(StartupFailure::Run(exit_code)),
+    }
+}
+
+/// The app's configuration, permissions and pages. On macOS a program can hold only one copy of what
+/// this macro makes, so the tests come here too.
+fn context<R: Runtime>() -> Context<R> {
+    tauri::generate_context!()
+}
+
+fn set_up(app: &AppHandle, launched: Instant, at_sign_in: bool) {
+    #[cfg(not(windows))]
+    notify::follow_clicks(app);
+    if at_sign_in {
+        // First, so that it can say why there's no tray.
+        logging::open_log(app);
+        tray::create(app);
+    }
+    match start(app, at_sign_in) {
+        Ok(Some(opened)) => log::info!(
+            "The window opened {:.1?} after the app started.",
+            opened - launched
+        ),
+        Ok(None) => log::info!("The app started in the tray."),
+        Err(error) => fail_without_window(app, &error),
+    }
+    app.state::<Arc<StartScreen>>().set_up();
+    #[cfg(target_os = "macos")]
+    {
+        if let Err(error) = menu::create(app) {
+            log::warn!("The app keeps the system's own menu: {error}.");
+        }
+        dock::ask_before_quitting(app);
+    }
+    if !at_sign_in {
+        // After the window, which the owner is waiting for.
+        tray::create(app);
+    }
+    login::renew(app);
+}
+
+/// Opens the window and starts the server. Only what the window needs comes before it. If that fails,
+/// the window opens all the same, and says so. Returns the time when it was open.
+///
+/// At sign-in nobody is waiting for the window, so the tray is enough. Without one, the window starts
+/// out minimized.
+fn start<R: Runtime>(app: &AppHandle<R>, at_sign_in: bool) -> tauri::Result<Option<Instant>> {
+    let had_portal = app.state::<Arc<DesktopAdapter>>().binding().is_ok();
+    let portal = open_portal(app);
+    // After the data folder. Without one, nobody can tell whether there are settings.
+    open_settings(app);
+    if portal.is_ok() && !had_portal {
+        // If there's a window already, it was made without the portal's address.
+        window::close_to_reopen(app)?;
+    }
+    let opened = if at_sign_in && tray::is_available(app) {
+        None
+    } else {
+        window::open(app)?;
+        Some(Instant::now())
+    };
+    if at_sign_in && let Some(window) = app.get_webview_window(window::MAIN) {
+        let _ = window.minimize();
+    }
+    logging::open_log(app);
+    let settings = app.try_state::<Arc<SettingsStore>>();
+    if let Some(problem) = settings.and_then(|settings| settings.problem()) {
+        log::warn!("The defaults apply for now, because the settings file {problem}.");
+    }
+    if let Err(issue) = portal.and_then(|()| start_server(app, at_sign_in)) {
+        set_phase(app, Phase::Stopped);
+        if at_sign_in {
+            stopped::say(app, issue);
+        } else if !app.state::<Arc<DesktopAdapter>>().is_stopped() {
+            // The owner has just opened the window, or pressed a button in it, and sees it there.
+            start_screen::show(app, Some(issue));
+        }
+    }
+    Ok(opened)
+}
+
+/// Opens the app's own settings, or gives a file that couldn't be used another chance. If the system
+/// can't say where the data folder is, the window opens without them and says what's wrong.
+fn open_settings<R: Runtime>(app: &AppHandle<R>) {
+    if let Some(settings) = app.try_state::<Arc<SettingsStore>>() {
+        settings.read_again();
+    } else if let Ok(data) = app.path().app_local_data_dir() {
+        app.manage(Arc::new(SettingsStore::open(&data)));
+    }
+}
+
+/// Opens the data folder, with the page's saved storage, and takes the portal's address.
+fn open_portal<R: Runtime>(app: &AppHandle<R>) -> Result<(), StartupIssue> {
+    let data = app.path().app_local_data_dir();
+    data.map_err(io::Error::other)
+        .and_then(|data| {
+            let native = native::AppNative::new(app.clone());
+            app.state::<Arc<DesktopAdapter>>()
+                .open(&data, Arc::new(native))
+        })
+        .map_err(|error| StartupIssue::from_error(&error))
+}
+
+fn start_server<R: Runtime>(app: &AppHandle<R>, at_sign_in: bool) -> Result<(), StartupIssue> {
+    // On macOS this fails if the folder isn't there.
+    let resources = app.path().resource_dir();
+    let resources = resources.map_err(|_| StartupIssue::Runtime)?;
+    let spawn = || -> Result<_, Box<dyn Error>> {
+        let data = app.path().app_local_data_dir()?;
+        let client_id = std::env::var("FACTORY_GITHUB_CLIENT_ID").ok();
+        Ok(ServerKeeper::spawn(
+            server::packaged_server(resources.join("runtime"), data, client_id),
+            RestartPolicy::default(),
+            follow_server(app.clone(), Notifier::new(at_sign_in)),
+        )?)
+    };
+    let server = spawn().map_err(|error| StartupIssue::from_error(error.as_ref()))?;
+    app.manage(Arc::new(server));
     Ok(())
 }
 
+/// Does once more what didn't work. It waits for the window, so never call it on the main thread.
+fn try_again<R: Runtime>(app: &AppHandle<R>) {
+    let start_screen = app.state::<Arc<StartScreen>>();
+    let Some(_alone) = start_screen.try_alone() else {
+        return;
+    };
+    start_screen::show(app, None);
+    open_settings(app);
+    if app.state::<Arc<DesktopAdapter>>().has_server() {
+        enter_portal(app);
+        return;
+    }
+    set_phase(app, Phase::Starting);
+    if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
+        server.retry();
+    } else {
+        let turn = start_screen.turn();
+        let started = start(app, false);
+        drop(turn);
+        if let Err(error) = started {
+            fail_without_window(app, &error);
+        }
+    }
+}
+
+/// Lets the tray say how the server is. Until it reports again, nothing else does.
+fn set_phase<R: Runtime>(app: &AppHandle<R>, phase: Phase) {
+    tray::tell(app, |board| board.set_phase(phase));
+}
+
+/// Connects the portal to whichever server runs, and takes what the server says. This is called on the
+/// server's thread, so nothing here may wait for the owner or the window, or for a lock that the
+/// window's thread can hold for long.
+fn follow_server<R: Runtime>(
+    app: AppHandle<R>,
+    notifier: Notifier,
+) -> impl Fn(ServerEvent) + Send + 'static {
+    let notifier = Mutex::new(notifier);
+    let notify = move |app: &AppHandle<R>, message: &PipeMessage| {
+        let settings = app.try_state::<Arc<SettingsStore>>();
+        let settings = settings.map(|settings| settings.get()).unwrap_or_default();
+        let in_front = app.state::<Arc<PageEvents>>().is_in_front();
+        let mut notifier = notifier.lock().unwrap_or_else(PoisonError::into_inner);
+        let notice = match message {
+            PipeMessage::Status(status) => notifier.on_status(status, &settings, in_front),
+            PipeMessage::Ended(ended) => notifier.on_ended(ended, &settings, in_front),
+        };
+        if let Some(notice) = notice {
+            notify::show(app, &notice);
+        }
+    };
+    let stopped = move |app: &AppHandle<R>, issue: StartupIssue| {
+        set_phase(app, Phase::Stopped);
+        let handle = app.clone();
+        // That's where the window says whether the owner looks at it.
+        let _ = app.run_on_main_thread(move || stopped::say(&handle, issue));
+    };
+    move |event| {
+        let adapter = app.state::<Arc<DesktopAdapter>>();
+        match event {
+            ServerEvent::Upgrading => start_screen::show_upgrade(&app),
+            ServerEvent::Ready { port, channel } => {
+                open_settings(&app);
+                // Whatever kept the app from starting is over.
+                start_screen::show(&app, None);
+                adapter.attach(port, channel);
+                set_phase(&app, Phase::Running);
+                tell_page(&app);
+                let app = app.clone();
+                thread::spawn(move || enter_portal(&app));
+            }
+            ServerEvent::Message(message) => {
+                notify(&app, &message);
+                if let PipeMessage::Status(status) = message {
+                    tray::tell(&app, |board| board.set_status(status));
+                }
+            }
+            ServerEvent::Restarting => {
+                adapter.detach();
+                set_phase(&app, Phase::Restarting);
+                tell_page(&app);
+            }
+            ServerEvent::Failed(issue) => stopped(&app, issue),
+            ServerEvent::GaveUp(issue) => {
+                adapter.detach();
+                stopped(&app, issue);
+                tell_page(&app);
+            }
+        }
+    }
+}
+
+/// Lets the portal look how the server is. It would only notice with its next request otherwise.
+fn tell_page<R: Runtime>(app: &AppHandle<R>) {
+    if app.state::<Arc<StartScreen>>().has_portal() {
+        window::send(app, &PageEvent::Server {});
+    }
+}
+
+/// Sends the window to the portal. If that fails, the start screen says so.
+fn enter_portal<R: Runtime>(app: &AppHandle<R>) {
+    if let Err(error) = window::show_portal(app)
+        && !app.state::<Arc<DesktopAdapter>>().is_stopped()
+    {
+        start_screen::show_portal_problem(app, &error);
+    }
+}
+
+/// Remembers whether the owner is looking at the window. If something was waiting for that, it's next.
+fn follow_focus<R: Runtime>(app: &AppHandle<R>, event: &WindowEvent) {
+    let in_front = match event {
+        WindowEvent::Focused(focused) => *focused,
+        WindowEvent::Destroyed => false,
+        _ => return,
+    };
+    app.state::<Arc<PageEvents>>().set_in_front(in_front);
+    if in_front && let Some(window) = app.get_webview_window(window::MAIN) {
+        // Windows makes a new taskbar button shortly after a hidden window shows.
+        tray::mark(&window, &app.state::<Arc<StatusBoard>>().view());
+        stopped::ask(app);
+    }
+}
+
+/// Follows the app to its end, and stops what it started.
+fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
+    match event {
+        RunEvent::WindowEvent {
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } => {
+            let has_server = app.state::<Arc<DesktopAdapter>>().has_server();
+            if app.state::<Arc<StartScreen>>().shows_problem() && !has_server {
+                // The app can't start, so nothing is lost with the window.
+                stop(app);
+            } else {
+                api.prevent_close();
+                let app = app.clone();
+                thread::spawn(move || window::put_away(&app));
+            }
+        }
+        #[cfg(all(target_os = "linux", not(test)))]
+        RunEvent::WindowEvent {
+            event: WindowEvent::Resized(_),
+            ..
+        } => place::follow(app),
+        RunEvent::WindowEvent { event, .. } => follow_focus(app, &event),
+        // The last window is gone. The app lives on in the tray.
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } if !app.state::<Arc<DesktopAdapter>>().is_stopped() => api.prevent_exit(),
+        // A click on the app in the Dock, or another start. The window can still be there while the app
+        // ends, because it leaves full screen first.
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } if !has_visible_windows || app.state::<Arc<Quitting>>().ends() => {
+            quit::launched_again(app);
+        }
+        RunEvent::ExitRequested { .. } => stop(app),
+        RunEvent::Exit => {
+            stop(app);
+            #[cfg(all(target_os = "linux", not(test)))]
+            place::correct(app);
+        }
+        _ => {}
+    }
+}
+
+/// Stops the server, and what connects the window to it. Waits for that, up to 10 seconds.
+fn stop<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(all(target_os = "linux", not(test)))]
+    place::keep(app);
+    app.state::<Arc<DesktopAdapter>>().stop();
+    if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
+        server.stop();
+    }
+}
+
+/// Without a window there's no start screen either, so a plain dialog says that the app can't start.
+fn fail_without_window<R: Runtime>(app: &AppHandle<R>, error: &tauri::Error) {
+    if app.state::<Arc<DesktopAdapter>>().is_stopped() {
+        return;
+    }
+    logging::open_log(app);
+    log::error!("The app can't open its window: {error}.");
+    let handle = app.clone();
+    questions::tell(app, StartupIssue::Unknown, move || {
+        handle.exit(STARTUP_EXIT_CODE)
+    });
+}
+
+/// Says that the app couldn't be built. Without a running app, `rfd` would wait for GTK forever.
+#[cfg(target_os = "linux")]
+fn show_startup_error(issue: StartupIssue) {
+    eprintln!("{}", issue.message());
+}
+
+#[cfg(not(target_os = "linux"))]
 fn show_startup_error(issue: StartupIssue) {
     let _ = rfd::MessageDialog::new()
         .set_title("Software Factory")
@@ -357,12 +480,6 @@ fn show_startup_error(issue: StartupIssue) {
         .set_level(rfd::MessageLevel::Error)
         .set_buttons(rfd::MessageButtons::Ok)
         .show();
-}
-
-fn open_external(url: &url::Url) {
-    if external::should_open_externally(url) {
-        let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
-    }
 }
 
 #[cfg(test)]

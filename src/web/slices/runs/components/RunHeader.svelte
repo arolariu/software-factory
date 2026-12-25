@@ -3,8 +3,10 @@
   import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import { icons } from '../../../shell/ui/icons.js';
   import { useShell } from '../../../shell/context.js';
+  import { fileManager, revealInFiles } from '../../../shell/desktop.js';
+  import { problemCode } from '../../../shell/http/client.js';
   import PageHeader from '../../../shell/layout/PageHeader.svelte';
-  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import { disabledReason, tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import TriageStepperBar from './TriageStepperBar.svelte';
   import { runStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
@@ -14,7 +16,7 @@
     isMirroredRun,
     mirroredDeviceLabel,
   } from '../control-room-client.js';
-  import { workModeText } from '../labels.js';
+  import { reasonText, workModeText } from '../labels.js';
   import { REVIEW_DUPLICATES, collisionReview, detailCollision, type CollisionGuard } from '../stop-review.js';
   import {
     pullDiffStats,
@@ -66,6 +68,7 @@
   const ownership = $derived(detail.ownership ?? run.ownership);
   const mirrored = $derived(ownership?.syncMode === 'mirrored');
   const mirroredActive = $derived(isMirroredRun(ownership, run.state));
+  const files = shell.desktop.platform && fileManager[shell.desktop.platform];
   const headerChip = $derived(
     runStatus(run.state, { attention: detail.attention, pieces: detail.pieces }),
   );
@@ -76,6 +79,14 @@
   let pending = $state.raw<ReturnType<typeof collisionReview>>();
   $effect.pre(() => { if (pending && !pending.current()) pending.expire(); });
   onDestroy(() => { pending?.expire(); pending = undefined; });
+
+  async function showWorkspace() {
+    try {
+      await revealInFiles({ target: 'workspace', runId: run.runId }, AbortSignal.timeout(30_000));
+    } catch (error) {
+      shell.notifyToast({ kind: 'error', message: reasonText(problemCode(error) ?? '', `Could not show the workspace in ${files}.`) });
+    }
+  }
 
   async function reviewCollision(stopId: string) {
     if (pending || busy) return;
@@ -168,6 +179,11 @@
         Open PR
         <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
       </a>
+    {/if}
+    {#if files && detail.workspace}
+      {@const { workspace } = detail}
+      <button type="button" onclick={() => void showWorkspace()}
+        {@attach disabledReason(() => workspace.available ? null : reasonText(workspace.reasonCode))}>Show workspace in {files}</button>
     {/if}
     <button type="button" bind:this={refreshButton} onclick={onCheckGitHubNow} disabled={busy}>
       {run.workMode === 'factory_managed' ? 'Refresh run' : 'Check GitHub status'}

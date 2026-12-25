@@ -1,7 +1,9 @@
+import { repositoryLabel } from '../../../shared/core/repository-label.js';
 import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { railEntries, type RailId } from './routes.js';
-import { repositoryLabel } from './scope.js';
 import type { PulseRunItem } from '../shell-pulse.svelte.js';
+import type { DesktopPlatform } from '../desktop.js';
+import { desktopCommands, type DesktopCommand } from '../ui/desktop-keys.js';
 import { goTargets, singleKeyLabel } from '../ui/keys.js';
 import type { ShortcutMode } from '../ui/preferences.svelte.js';
 
@@ -11,7 +13,8 @@ type CommandAction =
   | { kind: 'scope'; repoId: string | null }
   | { kind: 'check-access'; connectionId: string }
   | { kind: 'toggle-rail' }
-  | { kind: 'shortcuts' };
+  | { kind: 'shortcuts' }
+  | { kind: 'desktop'; command: DesktopCommand };
 
 /** Searchable command entry displayed inside `CommandPalette`. */
 export interface Command {
@@ -33,8 +36,12 @@ const pageKeywords: Partial<Record<RailId, string>> = {
   settings: 'setup connections copilot account',
 };
 
+const desktopKeywords: Partial<Record<DesktopCommand, string>> = {
+  reload: 'refresh', find: 'search', 'zoom-in': 'larger bigger', 'zoom-out': 'smaller', 'zoom-reset': 'zoom 100%', quit: 'exit close',
+};
+
 /** Builds the ordered list of page, repository-scope, and action commands for the command palette. */
-export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecision, railCollapsed, mode = 'on' }: {
+export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecision, railCollapsed, mode = 'on', platform = null }: {
   hrefs: Record<RailId, string>;
   connections: readonly ConnectionItemDto[] | null;
   scope: string | null;
@@ -42,6 +49,8 @@ export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecis
   nextDecision?: PulseRunItem | undefined;
   railCollapsed?: boolean | undefined;
   mode?: ShortcutMode;
+  /** The system of the desktop app, or null in a browser. */
+  platform?: DesktopPlatform | null;
 }): Command[] {
   const keycaps = new Map(Object.entries(goTargets).map(([code, id]) =>
     [id, `${singleKeyLabel('G', mode)} ${singleKeyLabel(code.slice(3), mode)}`]));
@@ -119,6 +128,15 @@ export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecis
     add('connections', 'Connections', '/settings#connections', 'Settings sections');
     add('agentic', 'Agentic Runs', '/settings#agentic', 'Settings sections');
     add('runtimes', 'Managed Runtimes', '/settings#runtimes', 'Settings sections');
+    if (platform) add('desktop', 'Desktop', '/settings#desktop', 'Settings sections');
+  }
+  // They work before sign-in too. On Windows only the key opens WebView2's find box.
+  for (const { command, label, keys } of platform ? desktopCommands(platform) : []) {
+    if (command === 'find' && platform === 'windows') continue;
+    actions.push({
+      id: `desktop:${command}`, group: 'Actions', label, detail: null, shortcut: keys,
+      keywords: desktopKeywords[command] ?? '', action: { kind: 'desktop', command },
+    });
   }
   return [...pages, ...repositories, ...runs, ...actions];
 }

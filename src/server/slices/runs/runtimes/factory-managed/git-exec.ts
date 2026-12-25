@@ -337,6 +337,9 @@ export async function runGit(
         `core.hooksPath=${hooksPath}`,
         '-c',
         'submodule.recurse=false',
+        // Git on Windows refuses paths over 260 characters otherwise.
+        '-c',
+        'core.longpaths=true',
         ...args,
       ];
       const env = buildGitEnv(options.env, options.auth);

@@ -132,9 +132,11 @@ export function registerIdentityRoutes(app: FastifyInstance, options: IdentityRo
     return reply.code(204).send();
   });
 
-  registrar.route('GET', '/api/me', { access: 'owner' }, async (_request, reply, { requester }) =>
-    registrar.sendJson(reply, 200, MeResponse, await requireIdentity().me(requester)),
-  );
+  registrar.route('GET', '/api/me', { access: 'owner' }, async (_request, reply, { requester, sessionId }) => {
+    const me = await requireIdentity().me(requester);
+    guards.renewSessionCookie(reply, sessionId);
+    return registrar.sendJson(reply, 200, MeResponse, me);
+  });
 
   registrar.route('GET', '/api/copilot/accounts', { access: 'owner' }, async (_request, reply, { requester }) =>
     registrar.sendJson(reply, 200, CopilotAccountsResponse, await requireIdentity().copilotAccounts(requester)),

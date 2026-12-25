@@ -4,13 +4,13 @@
   "version": "0.1.0",
   "identifier": "dev.arolariu.softwarefactory",
   "build": {
-    "frontendDist": "empty-frontend"
+    "frontendDist": "start-screen"
   },
   "app": {
     "windows": [],
     "security": {
-      "freezePrototype": true,
-      "capabilities": ["desktop-minimal"]
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; connect-src ipc: http://ipc.localhost; frame-ancestors 'none'",
+      "capabilities": ["start-screen"]
     }
   },
   "bundle": {

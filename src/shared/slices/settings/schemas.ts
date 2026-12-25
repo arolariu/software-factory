@@ -1,5 +1,7 @@
 import Type, { type Static } from 'typebox';
-import { nullable, strictObject } from '../../core/schemas.js';
+import { DESKTOP_FOLDERS } from '../../core/desktop-constants.js';
+import { DesktopSettings } from '../../core/desktop.js';
+import { id, nullable, strictObject } from '../../core/schemas.js';
 import {
   DEVICE_USER_CODE_PATTERN,
   FLOW_ID_PATTERN,
@@ -109,6 +111,18 @@ export type UpdateInstanceSettings = Static<typeof UpdateInstanceSettings>;
 /** Union of valid team-runs policy mode literals. */
 export type TeamRunsMode = (typeof TEAM_RUNS_MODES)[number];
 
+/** Schema for a change of the desktop app's settings. The others stay as they are. */
+export const UpdateDesktopSettings = Type.Partial(DesktopSettings, { additionalProperties: false, minProperties: 1 });
+
+/** Schema for what the page asks to see in the file manager. It names a run or a saved file by its ID, never by a path. */
+export const DesktopRevealRequest = Type.Union([
+  strictObject({ target: Type.Literal('workspace'), runId: id }),
+  strictObject({ target: Type.Literal('saved'), id: Type.String({ minLength: 1, maxLength: 64 }) }),
+  strictObject({ target: Type.Enum(DESKTOP_FOLDERS) }),
+]);
+/** Static wire DTO for `POST /api/desktop/reveal`. */
+export type DesktopRevealRequest = Static<typeof DesktopRevealRequest>;
+
 /** Map of all `settings` slice TypeBox wire schemas. */
 export const SettingsSchemas = {
   setupStatus: SetupStatus,
@@ -119,4 +133,6 @@ export const SettingsSchemas = {
   flowStatus: FlowStatus,
   instanceSettings: InstanceSettings,
   updateInstanceSettings: UpdateInstanceSettings,
+  updateDesktopSettings: UpdateDesktopSettings,
+  desktopRevealRequest: DesktopRevealRequest,
 } as const;

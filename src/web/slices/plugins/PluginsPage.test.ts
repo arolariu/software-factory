@@ -10,7 +10,7 @@ import { load } from '../../routes/plugins/+page.js';
 import { shellContext } from '../../shell/context.js';
 import {
   acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
-  createPlugin, deletePlugin, deletePluginServerSecret, estimateFileBytes, exportPluginUrl, formatByteCount,
+  createPlugin, deletePlugin, deletePluginServerSecret, estimateFileBytes, formatByteCount,
   getPluginDetail, getPluginVersion, importPluginZip, listPlugins, listPluginServerTools, pluginFieldMessage,
   pluginProblemMessage, restorePlugin, setPluginServerSecret, starterFileStub, starterPluginFiles,
 } from './api.js';
@@ -229,6 +229,35 @@ it('renders empty state and scaffolds a new plugin from scratch into the IDE', a
 
   await expect.element(page.getByRole('status')).toHaveTextContent('Created api-kit v1.');
   await expect.element(page.getByRole('heading', { name: 'api-kit' })).toBeVisible();
+});
+
+it('saves an exported version, and says why if there is none to save', async () => {
+  const saved: { name: string; content: Promise<string> }[] = [];
+  const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function click(this: HTMLAnchorElement) {
+    saved.push({ name: this.download, content: fetchPage(this.href).then((file) => file.text()) });
+  });
+  const fetchPage = window.fetch.bind(window);
+  let answer = () => new Response('zip bytes', { headers: { 'Content-Type': 'application/zip' } });
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow()], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(makeDetail('unset')),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'GET /api/settings/plugins/p1/export?version=2': () => answer(),
+  });
+  try {
+    mountPlugins();
+    const button = page.getByRole('button', { name: 'Export .zip' });
+    await button.click();
+    await expect.poll(() => saved.length).toBe(1);
+    expect(saved[0]!.name).toBe('acme-kit-v2.zip');
+    await expect(saved[0]!.content).resolves.toBe('zip bytes');
+
+    answer = () => problem(404, 'NOT_FOUND');
+    await button.click();
+    await expect.element(page.getByRole('alert')).toBeVisible();
+    expect(saved).toHaveLength(1);
+  } finally { click.mockRestore(); }
 });
 
 it('keeps the selected file when collapsing the register', async () => {
@@ -1161,7 +1190,7 @@ it('scaffolds starter plugin files and per-part file stubs cleanly', () => {
   expect(starterFileStub('docs/runbook.md')).toContain('# runbook');
 });
 
-it('encodes bytes to base64, estimates file bytes, formats byte counts, builds export URLs, and maps error messages', () => {
+it('encodes bytes to base64, estimates file bytes, formats byte counts, and maps error messages', () => {
   expect(bytesToBase64(new Uint8Array([72, 105, 33]))).toBe('SGkh');
   expect(estimateFileBytes({ text: 'hello' })).toBe(5);
   expect(estimateFileBytes({ base64: '' })).toBe(0);
@@ -1170,8 +1199,6 @@ it('encodes bytes to base64, estimates file bytes, formats byte counts, builds e
   expect(estimateFileBytes({ base64: 'YWI=' })).toBe(2);
   expect(formatByteCount(512)).toBe('512B');
   expect(formatByteCount(2048)).toBe('2.0K');
-  expect(exportPluginUrl('p/1')).toBe('/api/settings/plugins/p%2F1/export');
-  expect(exportPluginUrl('p/1', 3)).toBe('/api/settings/plugins/p%2F1/export?version=3');
   expect(pluginProblemMessage('PLUGIN_NAME_TAKEN')).toContain('already exists');
   expect(pluginProblemMessage('PLUGIN_CHANGED')).toContain('changed');
   expect(pluginProblemMessage('UNKNOWN_CODE')).toContain('could not be completed');

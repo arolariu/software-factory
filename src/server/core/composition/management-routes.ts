@@ -4,6 +4,7 @@ import type { IdentityPort } from '../../slices/identity/types.js';
 import { registerMcpServerRoutes } from '../../slices/mcp-servers/routes.js';
 import { registerPluginRoutes } from '../../slices/plugins/routes.js';
 import { registerLocalGitRoutes } from '../../slices/repo-connectors/routes.js';
+import { registerDesktopRoutes } from '../../slices/settings/desktop-routes.js';
 import { registerSettingsRoutes } from '../../slices/settings/routes.js';
 import { registerSkillRoutes } from '../../slices/skills/routes.js';
 import type { HttpSessionGuards } from '../http/guards.js';
@@ -23,6 +24,7 @@ export function registerManagementRoutes(
 ): void {
   registerSettingsRoutes(app, {
     origin: management.origin,
+    cookieMaxAge: management.cookieMaxAge,
     setup: management.setup,
     authorization: management.authorization,
     settings: management.settings,
@@ -51,6 +53,9 @@ export function registerManagementRoutes(
         guards, assertOwner, localGit: management.localGit, native: management.nativeSetup === true,
         syncConnection: management.syncConnection,
       });
+    }
+    if (management.nativeSetup) {
+      registerDesktopRoutes(app, { guards, assertOwner, workspace: management.runWorkspace ?? (() => null) });
     }
     registerSkillRoutes(app, {
       skills,

@@ -56,7 +56,7 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 12. The factory MUST NOT execute commands from a saved MCP definition or scripts from an owner library. _[proposed]_
 13. Listing MCP tools MUST require owner intent, enforce time, page and response limits and reject unsupported protocol versions. _[proposed]_
 14. The factory-managed and drafting runtime children MUST receive the Copilot token over stdio, a minimal environment and their own directories. Shell commands run under the host account, so the owner MUST use trusted repository toolchains. _[proposed]_
-15. Every loopback listener MUST check the host and authenticate callers beyond its public routes: the portal by its session cookie and the desktop sidecar by the supervisor's channel token. _[proposed]_
+15. Every loopback listener MUST check the host and authenticate callers beyond its public routes: the portal by its session cookie, the desktop sidecar by the supervisor's channel token and the desktop app's proxy by its window's proof cookie. _[proposed]_
 
 ### The portal
 

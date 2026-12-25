@@ -1,6 +1,6 @@
 {
   "tags": ["server/settings"],
-  "exports": ["module", "types", { "modules": "routes", "accessibleTo": "server/composition" }],
+  "exports": ["module", "types", { "modules": ["routes", "desktop-routes"], "accessibleTo": "server/composition" }],
   "imports": ["server/identity"],
   "tables": [
     "factory_instance",

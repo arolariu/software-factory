@@ -12,6 +12,7 @@
     get state() { return page.state; },
     get route() { return describeRoute(page.route.id, page.params); },
     get loading() { return navigating.to !== null && !navigating.shallow; },
+    reload() { location.reload(); },
     goto(url, options) { return goto(url, { ...options, state: options.state ?? {} }); },
     listen(before, after) {
       beforeNavigate((event) => {

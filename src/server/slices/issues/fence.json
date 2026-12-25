@@ -1,6 +1,6 @@
 {
   "tags": ["server/issues"],
-  "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }],
+  "exports": [{ "modules": ["module", "routes", "types"], "accessibleTo": "server/composition" }],
   "imports": ["server/artifacts", "server/repo-connectors", "server/repositories", "server/runs"],
   "tables": [
     "issue_brainstorm_posts",

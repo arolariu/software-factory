@@ -2,21 +2,21 @@ import cookiePlugin from '@fastify/cookie';
 import Fastify from 'fastify';
 import { describe, expect, it, vi } from 'vitest';
 import { DESKTOP_ORIGIN } from '../constants.js';
-import { SESSION_COOKIE_NAME } from './constants.js';
+import { DESKTOP_SESSION_COOKIE_MAX_AGE, SESSION_COOKIE_NAME } from './constants.js';
 import { createSessionGuards, readSessionId } from './guards.js';
 import { sendProblem } from './problems.js';
 
 const HTTPS_ORIGIN = DESKTOP_ORIGIN;
 const HTTP_ORIGIN = 'http://127.0.0.1:3000';
 
-async function buildGuardedApp(origin = HTTPS_ORIGIN) {
+async function buildGuardedApp(origin = HTTPS_ORIGIN, cookieMaxAge?: number) {
   const resolveRequester = vi.fn(async (sid: string) =>
     sid === 'owner-sid' ? { id: 'user-owner' } : null,
   );
   const verifyCsrf = vi.fn(async (sid: string, token: string) =>
     (sid === 'owner-sid' || sid === 'anon-sid') && token === 'csrf-ok',
   );
-  const guards = createSessionGuards({ origin, resolveRequester, verifyCsrf });
+  const guards = createSessionGuards({ origin, cookieMaxAge, resolveRequester, verifyCsrf });
   const app = Fastify();
   await app.register(cookiePlugin);
   app.setErrorHandler(sendProblem);
@@ -39,6 +39,10 @@ async function buildGuardedApp(origin = HTTPS_ORIGIN) {
   });
   app.post('/logout', async (_req, reply) => {
     guards.clearSessionCookie(reply);
+    return reply.code(204).send();
+  });
+  app.post<{ Body: { sid: string } }>('/renew', async (req, reply) => {
+    guards.renewSessionCookie(reply, req.body.sid);
     return reply.code(204).send();
   });
 
@@ -141,6 +145,27 @@ describe('createSessionGuards', () => {
     } finally {
       await httpsCtx.app.close();
       await httpCtx.app.close();
+    }
+  });
+
+  it('adds only a Max-Age to the cookie when it is given one, and clears it all the same', async () => {
+    const attributes = 'Path=/; HttpOnly; Secure; SameSite=Lax';
+    const cleared = 'factory_session=; Max-Age=0; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; HttpOnly; Secure; SameSite=Lax';
+    const saved = `factory_session=valid_session-1; Max-Age=34560000; ${attributes}`;
+    for (const [cookieMaxAge, login, renewal] of [
+      [undefined, `factory_session=valid_session-1; ${attributes}`, undefined],
+      [DESKTOP_SESSION_COOKIE_MAX_AGE, saved, saved],
+    ] as const) {
+      const { app } = await buildGuardedApp(HTTPS_ORIGIN, cookieMaxAge);
+      try {
+        const cookieFrom = async (url: string) =>
+          (await app.inject({ method: 'POST', url, payload: { sid: 'valid_session-1' } })).headers['set-cookie'];
+        expect(await cookieFrom('/login')).toBe(login);
+        expect(await cookieFrom('/renew')).toBe(renewal);
+        expect(await cookieFrom('/logout')).toBe(cleared);
+      } finally {
+        await app.close();
+      }
     }
   });
 

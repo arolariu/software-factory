@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { useShell } from '../context.js';
+  import { desktopCommands } from '../ui/desktop-keys.js';
   import { shortcuts } from '../ui/preferences.svelte.js';
   import ShortcutSetting from './ShortcutSetting.svelte';
   import DialogShell from './DialogShell.svelte';
@@ -7,6 +9,7 @@
 
   let { open = $bindable(false), route, hash }: { open?: boolean; route?: Route | undefined; hash?: string } = $props();
 
+  const { platform } = useShell().desktop;
   const mode = $derived(shortcuts.mode);
   const key = (ch: string) => singleKeyLabel(ch, mode);
   const pageKeys = $derived.by(() => {
@@ -77,6 +80,16 @@
       <dl>
         {#each Object.entries(goTargets) as [code, rail]}
           <div><dt>{railEntries.find((item) => item.id === rail)?.label}</dt><dd><kbd>{key('G')}</kbd> then <kbd>{key(code.slice(3))}</kbd></dd></div>
+        {/each}
+      </dl>
+    </section>
+  {/if}
+  {#if platform}
+    <section class="pages">
+      <h3>In the app</h3>
+      <dl>
+        {#each desktopCommands(platform).filter(({ keys }) => keys) as { label, keys }}
+          <div><dt>{label}</dt><dd><kbd>{keys}</kbd></dd></div>
         {/each}
       </dl>
     </section>
