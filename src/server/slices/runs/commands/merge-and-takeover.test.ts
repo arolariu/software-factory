@@ -262,17 +262,28 @@ it('takes over a Classic Git run with a checkpoint and the proof the owner confi
   expect(store.run('run-1')).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
 });
 
-it('refuses a Classic Git run that moved since the owner saw it, and logs which part moved', async () => {
+it('refuses a Classic Git run that changed since the owner saw it, and logs the first thing that changed', async () => {
   const { remote, claim, fields } = classicGit();
-  const moved = [
-    [{ artifactHead: sha('1') }, 'ARTIFACT_BRANCH_MOVED'], [{ targetSha: sha('2') }, 'TARGET_BRANCH_MOVED'],
-    [{ runSha: sha('3') }, 'RUN_BRANCH_MOVED'], [{ runSha: null }, 'RUN_BRANCH_MOVED'],
-  ] as const;
-  for (const [change, reason] of moved) {
+  type Change = { status?: { state: string }; ownership?: { epoch?: number; deviceId?: string }; claim?: object };
+  // In the order they are checked. Each case also has every change after it, so its own reason must win.
+  const changes: [string, Change][] = [
+    ['RUN_FINISHED', { status: { state: 'completed' } }],
+    ['ARTIFACT_BRANCH_MOVED', { claim: { artifactHead: sha('1') } }],
+    ['TARGET_BRANCH_MOVED', { claim: { targetSha: sha('2') } }],
+    ['RUN_BRANCH_MOVED', { claim: { runSha: sha('3') } }],
+    ['RUN_BRANCH_MOVED', { claim: { runSha: null } }],
+    ['EPOCH_CHANGED', { ownership: { epoch: 2 } }],
+    ['ALREADY_OWNED_HERE', { ownership: { deviceId: 'device-local' } }],
+  ];
+  for (const [index, [reason]] of changes.entries()) {
+    const later = changes.slice(index).map(([, change]) => change);
+    const status = Object.assign({}, remote.snapshot.status, ...later.map((change) => change.status));
+    const ownership = Object.assign({}, remote.snapshot.ownership, ...later.map((change) => change.ownership));
+    const local = Object.assign({}, claim, ...later.map((change) => change.claim));
     const { calls, commits, state, commands } = world({ port: 'local' });
-    state.remote = { ...remote, blobSha: sha('f') };
+    state.remote = { ...remote, blobSha: sha('f'), snapshot: { ...remote.snapshot, status, ownership } };
     const log = vi.spyOn(logger, 'logEvent');
-    await expect(commands.takeover(alice, 'run-1', resume({ ...fields, local: { ...claim, ...change } })))
+    await expect(commands.takeover(alice, 'run-1', resume({ ...fields, local })))
       .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
     expect(log.mock.calls).toEqual([['warn', 'RUN_TAKEOVER_REFUSED', { 'run.id': 'run-1', 'reason.code': reason }]]);
     expect(calls).toEqual(['validate', 'read', 'hydrate']);
