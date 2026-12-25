@@ -226,7 +226,6 @@ the PR has a merge conflict.
 The [desktop workflow](.github/workflows/desktop-ci.yml) runs on pushes to `main`
 and on demand. Opening a PR doesn't start it. Before you merge a desktop change,
 push its branch and run `gh workflow run desktop-ci.yml --ref <branch>`. You need
-write access. GitHub offers a manual run only once the `workflow_dispatch` trigger
-is on `main`. The workflow builds the Windows, macOS and Linux packages when
+write access. The workflow builds the Windows, macOS and Linux packages when
 `checks` passes, even if `coverage` fails. That job also runs the server and portal
 tests, so look at it before you use a package.
