@@ -539,3 +539,33 @@ fn an_install_that_fails_says_so() {
     wait_until(|| rig.updates.view() == failed(UpdateReason::Install));
     assert_eq!(rig.installs(), 1);
 }
+
+#[cfg(not(feature = "update-proof"))]
+#[test]
+fn the_proof_hook_does_nothing_without_the_feature() {
+    let rig = Rig::idle("proof-off", source(), machine());
+    proof::start_requested(&rig.updates, rig.app.handle(), Some(OFFERED.into()));
+    assert_eq!(rig.updates.view(), idle());
+    assert_eq!(rig.finds(), 0);
+}
+
+#[cfg(feature = "update-proof")]
+#[test]
+fn the_proof_hook_starts_the_update_it_is_asked_for_once() {
+    let rig = Rig::idle("proof-on", source(), machine());
+    proof::start_requested(&rig.updates, rig.app.handle(), Some(OFFERED.into()));
+    wait_until(|| rig.updates.view().state == UpdateState::Installing);
+    // Asked again, it starts nothing while the first is under way.
+    proof::start_requested(&rig.updates, rig.app.handle(), Some(OFFERED.into()));
+    assert_eq!((rig.finds(), rig.installs()), (1, 1));
+}
+
+#[cfg(feature = "update-proof")]
+#[test]
+fn the_proof_hook_ignores_a_missing_or_empty_request() {
+    let rig = Rig::idle("proof-nothing", source(), machine());
+    proof::start_requested(&rig.updates, rig.app.handle(), None);
+    proof::start_requested(&rig.updates, rig.app.handle(), Some(String::new()));
+    assert_eq!(rig.updates.view(), idle());
+    assert_eq!(rig.finds(), 0);
+}

@@ -14,6 +14,7 @@ use tauri::{AppHandle, Runtime};
 use crate::quit;
 
 pub mod plugin;
+pub mod proof;
 
 /// The package is downloaded, unpacked and installed while the old copy stays, so it needs this many
 /// times its own size.

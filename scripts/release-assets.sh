@@ -55,6 +55,21 @@ stage() {
   local package=$picked
   [[ -s $package.sig ]] ||
     fail "${package##*/} has no signature. Package it with FACTORY_SIGN_UPDATE=1 so that Tauri writes ${package##*/}.sig."
+  # The app refuses a signature that doesn't say which version it was made for, so every release would be refused.
+  node - "$package.sig" "$version" <<'NODE' || exit 1
+const { readFileSync } = require('node:fs');
+const [file, version] = process.argv.slice(2);
+const text = Buffer.from(readFileSync(file, 'utf8').trim(), 'base64').toString('utf8');
+const comment = text.split('\n').find((line) => line.startsWith('trusted comment: ')) ?? '';
+const field = comment.split('\t').find((part) => part.startsWith('version:'));
+const signed = field === undefined ? null : field.slice('version:'.length).replace(/^v/, '');
+if (signed !== version) {
+  const name = file.split(/[\\/]/).at(-1);
+  const said = signed === null ? 'no version' : `version ${signed}`;
+  process.stderr.write(`Release assets failed: ${name} is not signed for version ${version}, it records ${said}. The Tauri CLI has to record the version, or every installed app refuses the update.\n`);
+  process.exit(1);
+}
+NODE
   # The DMG is for a first install by hand. The updater installs the app archive.
   local dmg=
   if [[ $platform == macos ]]; then

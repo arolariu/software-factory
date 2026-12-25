@@ -133,13 +133,20 @@ describe('release-assets.sh stage', () => {
     },
   ];
 
+  /** What Tauri writes in a `.sig`: a minisign signature, whose trusted comment can record the version, as base64. */
+  const sigFor = (name: string, version: string | null = '0.4.0') => {
+    const comment = `timestamp:1700000000\tfile:${name}${version === null ? '' : `\tversion:${version}`}`;
+    const text = `untrusted comment: signature from tauri secret key\nRUQ=\ntrusted comment: ${comment}\nZmFrZQ==\n`;
+    return Buffer.from(text).toString('base64');
+  };
+
   /** The folder that the packager fills: each package, a `.sig` for the ones the updater installs, and the checksum. */
-  function packaged(made: string[]): string {
+  function packaged(made: string[], version: string | null = '0.4.0'): string {
     const dir = fresh('package');
     writeFileSync(join(dir, 'package.sha256'), 'checksum');
     for (const name of made) {
       writeFileSync(join(dir, name), `bytes of ${name}`);
-      if (!name.endsWith('.dmg')) writeFileSync(join(dir, `${name}.sig`), `signature of ${name}`);
+      if (!name.endsWith('.dmg')) writeFileSync(join(dir, `${name}.sig`), sigFor(name, version));
     }
     return dir;
   }
@@ -152,7 +159,7 @@ describe('release-assets.sh stage', () => {
     expect(readdirSync(out).sort()).toEqual(expected.sort());
     for (const [index, name] of made.entries()) {
       expect(readFileSync(join(out, names[index]!), 'utf8')).toBe(`bytes of ${name}`);
-      if (!name.endsWith('.dmg')) expect(readFileSync(join(out, `${names[index]}.sig`), 'utf8')).toBe(`signature of ${name}`);
+      if (!name.endsWith('.dmg')) expect(readFileSync(join(out, `${names[index]}.sig`), 'utf8')).toBe(sigFor(name));
     }
   });
 
@@ -166,6 +173,28 @@ describe('release-assets.sh stage', () => {
     const refused = release('stage', '0.4.0', linux.target, unsigned, out);
     expect(refused.status).toBe(1);
     expect(refused.stderr).toMatch(/sig/i);
+    expect(existsSync(out) ? readdirSync(out) : []).toEqual([]);
+  });
+
+  // The app asks the signature which version it was made for, and refuses a release whose signature says none.
+  it.each([
+    { name: 'records no version', version: null },
+    { name: 'records another version', version: '0.3.0' },
+  ])('refuses a signature that $name', ({ version }) => {
+    const out = join(scratch(), 'out');
+    const linux = targets[0]!;
+    const refused = release('stage', '0.4.0', linux.target, packaged(linux.made, version), out);
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toMatch(/version/i);
+    expect(existsSync(out) ? readdirSync(out) : []).toEqual([]);
+  });
+
+  it('refuses a signature that is not a Tauri signature', () => {
+    const out = join(scratch(), 'out');
+    const linux = targets[0]!;
+    const garbled = packaged(linux.made);
+    writeFileSync(join(garbled, `${linux.made[0]}.sig`), 'not a signature');
+    expect(release('stage', '0.4.0', linux.target, garbled, out).status).toBe(1);
     expect(existsSync(out) ? readdirSync(out) : []).toEqual([]);
   });
 });
@@ -185,6 +214,29 @@ describe('package-desktop-sidecar.sh with FACTORY_SIGN_UPDATE', () => {
     const plain = run(packager, [foreign, join(scratch(), 'package')], { ...unset, FACTORY_SIGN_UPDATE: undefined });
     expect(plain.status).toBe(1);
     expect(plain.stderr).not.toContain('TAURI_SIGNING_PRIVATE_KEY');
+    expect(plain.stderr).toContain('matching native host');
+  });
+});
+
+describe('package-desktop-sidecar.sh with FACTORY_UPDATE_PROOF', () => {
+  const foreign = process.platform === 'linux' ? 'x86_64-pc-windows-msvc' : 'x86_64-unknown-linux-gnu';
+
+  it('refuses to make a release package that has the proof in it', () => {
+    const refused = run(packager, [foreign, join(scratch(), 'package')], {
+      FACTORY_UPDATE_PROOF: '1',
+      FACTORY_SIGN_UPDATE: '1',
+      TAURI_SIGNING_PRIVATE_KEY: 'a throwaway key',
+    });
+    expect(refused.status).toBe(1);
+    expect(refused.stderr).toContain('Desktop packaging failed: FACTORY_UPDATE_PROOF=1');
+  });
+
+  it('makes a test build on its own', () => {
+    const plain = run(packager, [foreign, join(scratch(), 'package')], {
+      FACTORY_UPDATE_PROOF: '1',
+      FACTORY_SIGN_UPDATE: undefined,
+    });
+    expect(plain.status).toBe(1);
     expect(plain.stderr).toContain('matching native host');
   });
 });

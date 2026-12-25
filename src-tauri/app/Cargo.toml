@@ -9,6 +9,10 @@ publish.workspace = true
 name = "software-factory"
 path = "src/main.rs"
 
+[features]
+# Lets the release workflow start an update by itself, to prove it. No package that an owner gets has it.
+update-proof = []
+
 [dependencies]
 bytes.workspace = true
 cookie.workspace = true

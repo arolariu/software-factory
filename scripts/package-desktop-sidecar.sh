@@ -57,6 +57,14 @@ if [[ $mode == package && ${FACTORY_SIGN_UPDATE:-} == 1 ]]; then
     sign_env+=("TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_SIGNING_PRIVATE_KEY_PASSWORD")
   unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
 fi
+# FACTORY_UPDATE_PROOF=1 makes a test build for the release workflow's update proof. It looks for its
+# update at a loopback address and can start the update by itself, so it is never a release package.
+proof_update=0
+if [[ $mode == package && ${FACTORY_UPDATE_PROOF:-} == 1 ]]; then
+  [[ $sign_update == 0 ]] ||
+    fail 'FACTORY_UPDATE_PROOF=1 makes a test build, which no release package may be'
+  proof_update=1
+fi
 
 selected=$(
   node - "$repo/scripts/desktop-targets.json" "$target" <<'NODE'
@@ -364,6 +372,8 @@ tauri_args=(
   --target "$target"
 )
 [[ $sign_update == 0 ]] || tauri_args+=(--config src-tauri/app/tauri.updater.conf.json)
+[[ $proof_update == 0 ]] ||
+  tauri_args+=(--config src-tauri/app/tauri.update-test.conf.json --features update-proof)
 
 if [[ $mode == dev ]]; then
   (
