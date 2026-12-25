@@ -14,6 +14,12 @@ pub(crate) use unix::OwnedChild;
 #[cfg(windows)]
 pub(crate) use windows::OwnedChild;
 
+/// The folder's full path, without links. Windows would name it with `\\?\`, but Git makes no clone in
+/// such a folder, and `cmd` can't work there. The server gets this path, and so do the runs.
+pub(crate) fn real_folder(folder: &Path) -> io::Result<PathBuf> {
+    dunce::canonicalize(folder)
+}
+
 #[derive(Debug)]
 pub(crate) struct RuntimePaths {
     stage: PathBuf,
@@ -43,10 +49,11 @@ impl RuntimePaths {
                 .join("desktop-sidecar.js")
                 .as_path(),
         )?;
+        let plain = |path: &Path| dunce::simplified(path).to_owned();
         Ok(Self {
-            stage,
-            node,
-            sidecar,
+            stage: plain(&stage),
+            node: plain(&node),
+            sidecar: plain(&sidecar),
         })
     }
 

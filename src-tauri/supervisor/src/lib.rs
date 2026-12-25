@@ -106,7 +106,7 @@ impl Sidecar {
         on_message: impl FnMut(PipeMessage) + Send + 'static,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> io::Result<Self> {
-        let data_dir = std::fs::canonicalize(data_dir)
+        let data_dir = platform::real_folder(data_dir)
             .map_err(|error| startup_error("data directory", error))?;
         let lock = InstanceLock::acquire(&data_dir)
             .map_err(|error| startup_error("instance lock", error))?;

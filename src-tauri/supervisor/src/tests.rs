@@ -15,7 +15,7 @@ use factory_desktop_vault_key::VaultKey;
 use super::{
     EndedBeforeReady, Ready, Sidecar, describe, environment_is_allowed,
     output::tests::{ENDED, STATUS, messages_in, status_with},
-    platform::{InstanceLock, OwnedChild, RuntimePaths},
+    platform::{InstanceLock, OwnedChild, RuntimePaths, real_folder},
     readiness::{read_key_request, read_ready},
     sidecar_command, start_process, watch_sidecar_output,
 };
@@ -300,6 +300,9 @@ fn each_start_gets_exactly_its_own_arguments() {
         fs::write(file, b"").unwrap();
     }
     let runtime = RuntimePaths::resolve(stage.path()).unwrap();
+    for path in [runtime.stage(), runtime.node(), runtime.sidecar()] {
+        assert!(!path.to_str().unwrap().starts_with(r"\\?\"), "{path:?}");
+    }
     let script = runtime.sidecar().to_str().unwrap();
     let arguments = |client_id, preflight| -> Vec<String> {
         sidecar_command(&runtime, Path::new("data"), client_id, preflight)
@@ -318,6 +321,33 @@ fn each_start_gets_exactly_its_own_arguments() {
         arguments(Some("client"), true),
         [script, "--vault-key-preflight", "data", "client"]
     );
+}
+
+/// Git makes no clone in a folder that's named with `\\?\`, and `cmd` goes to `C:\Windows` instead.
+#[test]
+fn programs_can_work_in_the_folder_that_the_server_gets() {
+    let root = tempfile::tempdir().unwrap();
+    fs::create_dir(root.path().join("data")).unwrap();
+    let folder = real_folder(&root.path().join("data").join("..").join("data")).unwrap();
+    let is_here = |folder: &Path| fs::canonicalize(folder).unwrap();
+    assert_eq!(is_here(&folder), is_here(&root.path().join("data")));
+    assert!(!folder.to_str().unwrap().contains(".."));
+    let made = |program: &str, arguments: &[&str]| {
+        let mut command = Command::new(program);
+        let status = command.args(arguments).current_dir(&folder).status();
+        assert!(status.unwrap().success());
+    };
+    let clone = folder.join("clone");
+    made("git", &["init", "--quiet", "--bare", "origin"]);
+    made(
+        "git",
+        &["clone", "--quiet", "origin", clone.to_str().unwrap()],
+    );
+    assert!(clone.join(".git").is_dir());
+    if cfg!(windows) {
+        made("cmd", &["/c", "mkdir", "by-cmd"]);
+        assert!(folder.join("by-cmd").is_dir());
+    }
 }
 
 /// A channel token that is one line, so that a shell can read it.
