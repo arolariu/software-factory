@@ -1,4 +1,5 @@
 import { Cron } from 'croner';
+import { DAY_MS } from '../../core/time-windows.js';
 import {
   CRON_DAY_NAMES,
   DIGITS_PATTERN,
@@ -53,7 +54,15 @@ function translateStep(member: string, field: number): string | null {
   return `${prefix}${range}/${Math.min(step, max - min + 1)}`;
 }
 
-function compileSchedule(expr: string, timezone: string): Cron | null {
+// Croner's stopAt only filters results after searching. Restrict the search itself
+// to possible local years, allowing a day on either side for timezone offsets.
+function calendarYears(firstMs: number, lastMs: number): string {
+  const first = new Date(firstMs - DAY_MS).getUTCFullYear();
+  const last = new Date(lastMs + DAY_MS).getUTCFullYear();
+  return first === last ? String(first) : `${first}-${last}`;
+}
+
+function compileSchedule(expr: string, timezone: string, years = '*'): Cron | null {
   if (expr.length > MAX_CRON_LENGTH || /[@:]/.test(expr) || !validateTimezone(timezone)) return null;
   const fields = expr.trim().split(/\s+/);
   if (fields.length !== 5) return null;
@@ -64,7 +73,7 @@ function compileSchedule(expr: string, timezone: string): Cron | null {
     fields[index] = members.join(',');
   }
   try {
-    return new Cron(fields.join(' '), { timezone, mode: '5-part', domAndDow: false, fixedTimeRule: 'single-value' });
+    return new Cron(`0 ${fields.join(' ')} ${years}`, { timezone, mode: '7-part', domAndDow: false, fixedTimeRule: 'single-value' });
   } catch (error) {
     if (error instanceof TypeError || error instanceof RangeError) return null;
     throw error;
@@ -118,7 +127,7 @@ export function previewSchedule(expr: string, timezone: string, from: Date, coun
   if (!Number.isSafeInteger(count) || count < 1 || !Number.isFinite(new Date(lastMs).getTime())) {
     return { valid: false, instants: [] };
   }
-  const schedule = compileSchedule(expr, timezone);
+  const schedule = compileSchedule(expr, timezone, calendarYears(firstMs, lastMs));
   return schedule
     ? { valid: true, instants: occurrences(schedule, firstMs, lastMs, count) }
     : { valid: false, instants: [] };
@@ -156,7 +165,7 @@ export function dueSlotsInWindow(expr: string, timezone: string, windowStartMs: 
   const firstMs = Math.ceil(windowStartMs / MINUTE_MS) * MINUTE_MS;
   const lastMs = Math.floor(nowMs / MINUTE_MS) * MINUTE_MS;
   if (!Number.isFinite(new Date(firstMs - MINUTE_MS).getTime()) || !Number.isFinite(new Date(lastMs).getTime())) return [];
-  const schedule = compileSchedule(expr, timezone);
+  const schedule = compileSchedule(expr, timezone, calendarYears(firstMs, lastMs));
   return schedule ? occurrences(schedule, firstMs, lastMs, Infinity) : [];
 }
 

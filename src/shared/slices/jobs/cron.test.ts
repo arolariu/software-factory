@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   describeCron,
   dueSlotsInWindow,
@@ -9,6 +9,32 @@ import {
 } from './cron.js';
 
 describe('jobs slice cron evaluator', () => {
+  it('bounds the calendar search when every annual candidate falls in a spring gap', () => {
+    const start = Date.parse('2026-03-01T00:00Z');
+    const zone = 'America/New_York';
+    const expr = '* 2 * MAR +SUN#2';
+    const format = Intl.DateTimeFormat.prototype.formatToParts;
+    const spy = vi.spyOn(Intl.DateTimeFormat.prototype, 'formatToParts').mockImplementation(function (
+      this: Intl.DateTimeFormat, date,
+    ) {
+      if (Number(date) > Date.parse('2028-01-02T00:00Z')) throw new Error('Calendar search escaped the preview years');
+      return format.call(this, date);
+    });
+    try {
+      expect(nextScheduledInstants(expr, zone, new Date(start))).toEqual([]);
+      expect(dueSlotsInWindow(expr, zone, start, start + 600_000)).toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('includes the adjacent local calendar year on both sides of New Year UTC', () => {
+    const east = Date.parse('2026-12-31T10:00Z');
+    const west = Date.parse('2027-01-01T07:00Z');
+    expect(dueSlotsInWindow('0 0 1 JAN *', 'Pacific/Kiritimati', east, east)).toEqual([east]);
+    expect(dueSlotsInWindow('0 23 31 DEC *', 'America/Los_Angeles', west, west)).toEqual([west]);
+  });
+
   it('previews fixed times at the first valid minute in a gap and only once in a repeated hour', () => {
     expect(nextScheduledInstants('30 1 * * *', 'America/New_York', new Date('2026-11-01T00:00:00Z'), 2))
       .toEqual([Date.parse('2026-11-01T05:30:00Z'), Date.parse('2026-11-02T06:30:00Z')]);
