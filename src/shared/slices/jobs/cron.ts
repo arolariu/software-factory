@@ -133,7 +133,7 @@ export function previewSchedule(expr: string, timezone: string, from: Date, coun
     : { valid: false, instants: [] };
 }
 
-export function formatPreview(instants: readonly number[], zone: string): string[] {
+export function formatPreview(instants: readonly number[], zone: string, showOffset = false): string[] {
   const formatter = getFormatter(zone);
   if (!formatter) return [];
   const tag = zone === 'UTC' ? '' : ` ${zone.split('/').at(-1)}`;
@@ -148,7 +148,7 @@ export function formatPreview(instants: readonly number[], zone: string): string
     seen.add(label);
     return { label, offset: timeZoneName!.replace(/^GMT/, 'UTC') };
   });
-  return labels.map(({ label, offset }) => repeated.has(label) ? `${label} (${offset})` : label);
+  return labels.map(({ label, offset }) => showOffset || repeated.has(label) ? `${label} (${offset})` : label);
 }
 
 export function nextScheduledInstants(expr: string, timezone: string, fromDate = new Date(), count = 3): number[] {

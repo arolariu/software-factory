@@ -441,7 +441,7 @@ export function jobMetricsText(job: JobDto): string {
 
 /** Formats the health header summary combining next fire time, pass rate, and average credits. */
 export function healthMetaText(job: JobDto, preview: ReturnType<typeof previewSchedule>, zone: string): string {
-  const nextFire = formatPreview(preview.instants, zone)[0];
+  const nextFire = formatPreview(preview.instants.slice(0, 1), zone, zone !== 'UTC')[0];
   const lead = job.status === 'paused' ? 'Schedule paused'
     : !validateTimezone(zone) ? 'Check timezone'
     : !preview.valid ? 'Check cron syntax'

@@ -170,6 +170,14 @@ describe('jobs-model', () => {
     expect(formatPreview(result.instants, 'Mars/Olympus')).toEqual([]);
   });
 
+  it('distinguishes repeated next-fire hours even in separate previews', () => {
+    const zone = 'America/New_York';
+    const header = (time: string) => jobsModel.healthMetaText(makeJob(),
+      previewSchedule('*/15 1 * * *', zone, new Date(`2026-11-01T${time}Z`)), zone);
+    expect(header('04:59')).toBe('Next fire: Sun Nov 1 01:00 New_York (UTC-04:00)');
+    expect(header('05:59')).toBe('Next fire: Sun Nov 1 01:00 New_York (UTC-05:00)');
+  });
+
   it('keeps valid sparse schedules distinct from invalid previews', () => {
     const now = new Date('2026-04-01T00:00Z');
     expect(previewSchedule('0 9 29 2 *', 'UTC', now)).toEqual({ valid: true, instants: [] });
