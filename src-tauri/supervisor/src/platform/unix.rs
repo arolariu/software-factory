@@ -24,11 +24,12 @@ impl OwnedChild {
         #[cfg(target_os = "linux")]
         let parent_pid = unsafe { libc::getpid() };
 
-        // Isolate the child in its own process group and restrict file creation mode before exec.
+        // A session of its own gives the child a process group, which ends as one. It has no terminal
+        // there: a shell that wants the app's one would only stop itself. Its files are for the owner alone.
         unsafe {
             command.pre_exec(move || {
                 libc::umask(0o077);
-                if libc::setpgid(0, 0) == -1 {
+                if libc::setsid() == -1 {
                     return Err(io::Error::last_os_error());
                 }
                 #[cfg(target_os = "linux")]

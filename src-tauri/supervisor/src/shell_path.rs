@@ -3,12 +3,12 @@
 //! owner's shell reads.
 
 #[cfg(target_os = "macos")]
-use std::{env, sync::OnceLock};
+use std::env;
 use std::{
     ffi::OsString,
     io::Read as _,
     process::{Command, Stdio},
-    sync::mpsc,
+    sync::{OnceLock, mpsc},
     thread,
     time::Duration,
 };
@@ -24,29 +24,44 @@ const MARK: &str = "factory-desktop-path";
 pub(crate) fn of_the_owner() -> Option<OsString> {
     /// What macOS gives to an app that nobody started from a terminal.
     const BARE: &str = "/usr/bin:/bin:/usr/sbin:/sbin";
-    /// The owner's files can start programs of their own.
-    const PATIENCE: Duration = Duration::from_secs(5);
-    static PATH: OnceLock<Option<OsString>> = OnceLock::new();
+    /// The owner's files can start programs of their own, and everything is slow right after sign-in.
+    const PATIENCE: Duration = Duration::from_secs(10);
+    static PATH: OnceLock<OsString> = OnceLock::new();
 
-    let find = || {
-        if env::var_os("PATH").is_some_and(|path| path != BARE) {
-            return None;
-        }
+    if env::var_os("PATH").is_some_and(|path| path != BARE) {
+        return None;
+    }
+    let path = once_known(&PATH, || {
         let shell = env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
-        let path = ask(Command::new(shell), PATIENCE);
-        if path.is_none() {
-            log::warn!("The owner's shell doesn't say where their tools are.");
-        }
-        path
-    };
-    PATH.get_or_init(find).clone()
+        ask(Command::new(shell), PATIENCE)
+    });
+    if path.is_none() {
+        log::warn!("The owner's shell doesn't say where their tools are.");
+    }
+    path
+}
+
+/// Remembers the answer. If there's none, the server's next start asks again.
+fn once_known(
+    known: &OnceLock<OsString>,
+    find: impl FnOnce() -> Option<OsString>,
+) -> Option<OsString> {
+    if known.get().is_none()
+        && let Some(path) = find()
+    {
+        let _ = known.set(path);
+    }
+    known.get().cloned()
 }
 
 /// Asks a shell that reads all of the owner's files, as one in a new terminal does.
 fn ask(mut shell: Command, patience: Duration) -> Option<OsString> {
-    let question = format!("printf {MARK}; /usr/bin/printenv PATH; printf {MARK}");
+    // Every shell runs a single command like this alike.
+    let question = format!(r#"/bin/sh -c 'printf "{MARK}%s{MARK}" "$PATH"'"#);
+    // The C shell takes `-l` only by itself. Without it, that one skips just `.login`.
+    let is_c_shell = shell.get_program().to_string_lossy().ends_with("csh");
     shell
-        .args(["-ilc", &question])
+        .args([if is_c_shell { "-ic" } else { "-ilc" }, &question])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
@@ -68,37 +83,93 @@ fn ask(mut shell: Command, patience: Duration) -> Option<OsString> {
     answers.recv_timeout(patience).ok()
 }
 
+/// Finds the folders between two marks. A shell that shows its commands prints the question too, and
+/// that has the same marks.
 fn answer_in(said: &[u8]) -> Option<OsString> {
-    let (_, rest) = str::from_utf8(said).ok()?.split_once(MARK)?;
-    let (path, _) = rest.split_once(MARK)?;
-    Some(path.trim_end())
-        .filter(|path| !path.is_empty())
-        .map(OsString::from)
+    let said = String::from_utf8_lossy(said);
+    // What follows the last one may still be on its way.
+    let (said, _) = said.rsplit_once(MARK)?;
+    let is_path = |part: &&str| {
+        !part.contains(char::is_control) && part.split(':').any(|folder| folder.starts_with('/'))
+    };
+    said.split(MARK).skip(1).find(is_path).map(OsString::from)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, time::Instant};
+    use std::{fs, path::Path, time::Instant};
 
     use super::*;
 
-    /// Asks a shell whose owner has this in their files.
-    fn ask_with(files: &str, patience: Duration) -> Option<String> {
+    /// Asks this shell, whose owner has this in one of their files.
+    fn ask_one(shell: &str, file: &str, content: &str, patience: Duration) -> Option<String> {
         let home = tempfile::tempdir().unwrap();
-        fs::write(home.path().join(".bash_profile"), files).unwrap();
-        let mut shell = Command::new("/bin/bash");
+        fs::write(home.path().join(file), content).unwrap();
+        let mut shell = Command::new(shell);
         shell.env("HOME", home.path());
         ask(shell, patience).map(|path| path.into_string().unwrap())
     }
 
+    fn ask_with(files: &str, patience: Duration) -> Option<String> {
+        ask_one("/bin/bash", ".bash_profile", files, patience)
+    }
+
     #[test]
     fn finds_the_folders_that_the_owner_added() {
+        const FOLDERS: &str = "/opt/tools of mine:/usr/bin:/bin";
         let began = Instant::now();
-        let files =
-            "echo Welcome back\nsleep 60 &\nexport PATH=\"/opt/tools of mine:/usr/bin:/bin\"\n";
-        let path = ask_with(files, Duration::from_secs(30));
-        assert_eq!(path.as_deref(), Some("/opt/tools of mine:/usr/bin:/bin"));
+        let export = format!("echo Welcome back\nsleep 60 &\nexport PATH=\"{FOLDERS}\"\n");
+        let setenv = format!("echo Welcome back\nsleep 60 &\nsetenv PATH \"{FOLDERS}\"\n");
+        // macOS has all three. Elsewhere there may only be the first.
+        for (shell, file, content) in [
+            ("/bin/bash", ".bash_profile", &export),
+            ("/bin/zsh", ".zshrc", &export),
+            ("/bin/tcsh", ".cshrc", &setenv),
+        ] {
+            if Path::new(shell).exists() {
+                let path = ask_one(shell, file, content, Duration::from_secs(30));
+                assert_eq!(path.as_deref(), Some(FOLDERS), "{shell}");
+            }
+        }
         assert!(began.elapsed() < Duration::from_secs(30));
+    }
+
+    /// Some owners show the running command in the terminal's title. That prints the question too.
+    #[test]
+    fn a_shell_that_shows_its_commands_can_answer() {
+        let trap = r#"trap 'printf "\e]0;%s\a" "$BASH_COMMAND"' DEBUG"#;
+        let files = format!("export PATH=/opt/tools:/usr/bin:/bin\n{trap}\n");
+        let path = ask_with(&files, Duration::from_secs(30));
+        assert_eq!(path.as_deref(), Some("/opt/tools:/usr/bin:/bin"));
+    }
+
+    #[test]
+    fn takes_only_folders_for_an_answer() {
+        let answer = |said: &str| {
+            let said = said.replace('|', MARK);
+            answer_in(said.as_bytes()).map(|path| path.into_string().unwrap())
+        };
+        for (said, expected) in [
+            ("|/usr/bin|", Some("/usr/bin")),
+            ("|bin:/usr/bin|", Some("bin:/usr/bin")),
+            ("\u{7}|%s|\u{7}|/usr/bin|", Some("/usr/bin")),
+            // The rest is on its way.
+            ("|/usr/bin", None),
+            ("|/usr/bin\u{7}|", None),
+            ("||", None),
+        ] {
+            assert_eq!(answer(said).as_deref(), expected, "{said:?}");
+        }
+    }
+
+    /// A shell can be slow right after sign-in.
+    #[test]
+    fn only_an_answer_is_remembered() {
+        let known = OnceLock::new();
+        let folders = || Some(OsString::from("/usr/bin"));
+        assert_eq!(once_known(&known, || None), None);
+        assert_eq!(once_known(&known, folders), folders());
+        assert_eq!(once_known(&known, || panic!("it asks again")), folders());
     }
 
     #[test]
