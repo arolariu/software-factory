@@ -1064,9 +1064,16 @@ it('does not show the previous view while an archived read is pending or fails',
 });
 
 it('ignores a previous view’s delayed pagination after switching to Archived', async () => {
+  let notify = () => {};
+  const subscribe = createSubscriber((update) => { notify = update; });
+  let version = 0;
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get() { subscribe(); return version; } });
+  let refresh: (() => void) | undefined;
   let releasePage: ((response: Response) => void) | undefined;
   let continuation: AbortSignal | null | undefined;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections' && version === 1 && !refresh) await new Promise<void>((resolve) => { refresh = resolve; });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?state=archived')) return Response.json({
       freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
@@ -1086,8 +1093,13 @@ it('ignores a previous view’s delayed pagination after switching to Archived',
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await expect.element(page.getByText(/Showing partial results/)).toBeVisible();
+  version++;
+  notify();
+  await vi.waitFor(() => expect(refresh).toBeDefined());
+  await expect.element(page.getByRole('button', { name: 'Loading…' })).toBeDisabled();
+  refresh!();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await vi.waitFor(() => expect(releasePage).toBeDefined());
   await page.getByRole('button', { name: 'Archived', exact: true }).click();

@@ -344,7 +344,7 @@
     {/if}
 
     {#if truncatedRepos.length > 0}
-      {@const loadingMore = continuation.state.loading}
+      {@const loadingMore = loader.pending || continuation.state.loading}
       {#if continuation.state.failed}<p class="sheet notice" role="alert">Could not load more pull requests. Try Load more again.</p>{/if}
       <p class="sheet notice sync-banner" role="status">
         {`Showing partial results for ${truncatedRepos.map((t) => t.connection.name).join(', ')}.`}

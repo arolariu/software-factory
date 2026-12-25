@@ -12,11 +12,11 @@ export function createContinuation() {
   }
 
   async function load<T>(
-    loader: { readonly signal: AbortSignal; readonly data: unknown; markSignedOut(): void },
+    loader: { readonly signal: AbortSignal; readonly data: unknown; readonly pending: boolean; markSignedOut(): void },
     read: (signal: AbortSignal) => Promise<T>,
     apply: (value: T) => void,
   ) {
-    if (state.loading || loader.signal.aborted) return;
+    if (loader.pending || state.loading || loader.signal.aborted) return;
     controller = new AbortController();
     const signal = AbortSignal.any([loader.signal, controller.signal]);
     const snapshot = loader.data;

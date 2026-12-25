@@ -473,7 +473,7 @@
       startState={starts.stateFor} refusedStarts={scopedRefusals}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
-      {truncatedRepos} loadingMore={continuation.state.loading} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
+      {truncatedRepos} loadingMore={loader.pending || continuation.state.loading} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
       manualSyncDisabled={manualSyncTargets.length === 0} {duplicateCollisions} onSignedOut={loader.markSignedOut}
       lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={showIssue} onEditIssue={(entry) => { editing = entry; }}
       onLoadMore={() => void loadMore(truncatedRepos)}
