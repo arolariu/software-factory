@@ -100,7 +100,8 @@ desktop, the owner stays signed in until they sign out.
    terminal isn't told where all of the owner's tools are, and local runs need them. The shell
    MUST get one fixed command and no secret of the app. The app MUST take nothing from it but
    a list of folders, which the server gets as its `PATH`. After 10 seconds at most, the app
-   MUST end the shell and everything that it started.
+   MUST end the shell and its process group. A program that leaves the group, as `ssh-agent`
+   does, stays, as it does after closing a terminal.
 
 ## Considered options
 

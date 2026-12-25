@@ -96,7 +96,8 @@ fn ask(mut shell: Command, patience: Duration) -> Option<OsString> {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
-    // It ends with this function, along with everything that the owner's files started.
+    // It ends with this function, along with its process group. What the owner's files start usually
+    // belongs to that.
     let mut shell = OwnedChild::spawn(shell).ok()?;
     let mut output = shell.take_stdout()?;
     let (answer, answers) = mpsc::channel();

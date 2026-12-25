@@ -677,8 +677,10 @@ quitting and the copy of its saved view state are the exceptions.
 **From the server to the app.** The server's standard output is a pipe that only the app
 reads. The app never answers there. It stops the server by closing the server's input.
 
-1. While the server starts, it writes plain lines: `key` to ask for a new vault key if
-   there's none, and then `ready <port>` or `error <code>`.
+1. While the server starts, it writes plain lines: `upgrading` if it has to bring the data up
+   to date first, `key` to ask for a new vault key if there's none, and then `ready <port>` or
+   `error <code>`. The app waits up to 60 seconds for each line, but as long as it takes for
+   the one after `upgrading`.
 2. After `ready`, every line is one message in JSON. A `status` has what's waiting and what's
    running. An `ended` is about one run or job that has just ended. The first `status`
    follows `ready` at once, whatever happens, to show that the server speaks the app's

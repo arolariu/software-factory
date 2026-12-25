@@ -156,7 +156,8 @@ One of those is the `cargo` that `rustup` installs.
 
 Behind a proxy, set `HTTPS_PROXY` and `NODE_USE_ENV_PROXY=1` for your session, and
 `NODE_USE_SYSTEM_CA=1` too if the proxy replaces certificates with its own. The server uses
-them, but runs on this computer don't use a proxy yet.
+them when it talks to GitHub. Runs on this computer, whatever else uses Copilot there, and
+**List tools** don't yet. They fail if the proxy is the only way out.
 
 A link to another website opens in your browser, if it's `https` and leads to a full domain
 name on the usual port. The app ignores any other link, such as one to a device in your network.
@@ -228,10 +229,11 @@ A package names no publisher, so your system warns about one that you downloaded
 - **Linux.** Make the AppImage executable. The app needs GNOME Keyring or KWallet for its key. If
   you have no keyring yet, your desktop asks for a password for a new one.
 
-Before you **update**, choose **Quit** in the tray. While the older version runs, a newer
-AppImage only brings the older one's window forward, and the Windows installer offers to end the
-app without asking about unsaved text. Then install the newer version over the older one, or
-replace the AppImage. The first start of the newer version
+Before you **update**, choose **Quit** in the tray. A version without a tray icon ends when you
+close its window. While the older version runs, a newer AppImage only brings the older one's
+window forward, and the Windows installer offers to end the app without asking about unsaved
+text. Then install the newer version over the older one, or replace the AppImage. The first
+start of the newer version
 [upgrades your data](#upgrade-or-roll-back). macOS also asks for the password of your keychain,
 because it can't tell that this is the same app. Choose **Always Allow**, or it asks at each start.
 
@@ -659,10 +661,11 @@ Listing a server's tools does not authorize any session to invoke them.
 
 ### Upgrade or roll back
 
-1. Stop the factory. On the desktop, choose **Quit** in the tray. Back up `factory.sqlite` and
-   `credentials.sqlite` together, including any WAL files. Escrow the matching vault key
-   separately. See [files and backups](architecture/data-model.md#files-and-backups)
-   for desktop keys and other data to retain.
+1. Stop the factory. On the desktop, choose **Quit** in the tray. A version without a tray
+   icon ends when you close its window. Back up `factory.sqlite` and `credentials.sqlite`
+   together, including any WAL files. Escrow the matching vault key separately. See
+   [files and backups](architecture/data-model.md#files-and-backups) for desktop keys and
+   other data to retain.
 2. Upgrade the installations that share an artifact branch together.
 3. For a [hosted factory](#linux-container), check that the proxy keeps the `Host`
    header. Older versions didn't need it.
@@ -703,7 +706,9 @@ previous version and report the table. Do not force a version change.
 
 **To roll back to the previous version:**
 
-1. Stop the factory.
+1. Stop the factory. If the previous version of the desktop app has no tray icon, first turn
+   off starting at sign-in in **Settings → Desktop**. That version doesn't have this setting,
+   and would open its window each time you sign in.
 2. Move the current `factory.sqlite` and `credentials.sqlite`, with their `-wal`
    and `-shm` files, to a safe place outside the data directory. Do not delete them.
 3. Copy both databases from the newest `backups/pre-migration-v<N>-to-v<new>-<timestamp>/`

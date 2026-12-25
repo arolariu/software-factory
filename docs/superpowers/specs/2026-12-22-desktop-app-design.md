@@ -386,7 +386,8 @@ in the app's settings writes a new file and keeps the old one beside it.
 ### Status messages
 
 The server's output pipe already carries its start-up lines: `key`, `error <code>`
-and `ready <port>`. After `ready`, the server writes one message per line. The app
+and `ready <port>`. `upgrading` is new, because an upgrade can take longer than the
+app waits for a start. After `ready`, the server writes one message per line. The app
 never replies on it. Stopping still works by closing the server's input.
 
 ```json
