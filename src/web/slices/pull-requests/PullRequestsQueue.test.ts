@@ -679,9 +679,14 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
     const match = /cursor=(?:pr-)?cur-(\d+)/.exec(url);
     return match ? Number(match[1]) : 1;
   };
+  let failOnce = true;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     const n = pageOf(url);
+    if (n === 11 && failOnce) {
+      failOnce = false;
+      return new Response(null, { status: 502 });
+    }
     return Response.json({
       freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
       items: [{ ...sampleIssue, key: String(200 + n), title: `Paged issue ${n}` }],
@@ -691,12 +696,19 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
   instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByText('Could not load more issues. Try Load more again.')).toBeVisible();
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await expect.element(page.getByText('Paged issue 11')).toBeVisible();
   await unmount(instance);
 
+  failOnce = true;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
     const n = pageOf(url);
+    if (n === 11 && failOnce) {
+      failOnce = false;
+      return new Response(null, { status: 502 });
+    }
     return Response.json({
       freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
       items: [{ ...samplePull, key: String(300 + n), title: `Paged PR ${n}` }],
@@ -706,7 +718,10 @@ it('shows signed-out panels cleanly for both Issues and Pull requests', async ()
   instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
   await page.getByRole('button', { name: 'Load more', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load more pull requests. Try Load more again.');
+  await page.getByRole('button', { name: 'Load more', exact: true }).click();
   await expect.element(page.getByText('Paged PR 11')).toBeVisible();
+  await expect.element(page.getByText(/Could not load more pull requests/)).not.toBeInTheDocument();
   await unmount(instance);
 
   // Load more recovers from SNAPSHOT_CHANGED by reloading from page 1 and resetting the cursor
