@@ -56,6 +56,35 @@ it('reviews and merges a standalone tracker PR exactly once without a run or che
   expect((await pulls.detail('1')).state).toBe('merged');
   expect(await connector.workItems(connectionId, owner).pullRequests()).toMatchObject([{ key: '1', state: 'merged' }]);
   expect(await connector.checkpoints(binding).readAll(git('rev-parse', binding.artifactBranch))).toEqual([]);
+  const path = 'pull-requests/1.json';
+  const record = JSON.parse(git('show', `${binding.artifactBranch}:${path}`));
+  await connector.tracker(binding).publish(git('rev-parse', binding.artifactBranch), 'fake-merge',
+    [jsonEntry(path, { ...record, mergedSha: initial })]);
+  await expect(connector.checkpoints(binding).readAll(git('rev-parse', binding.artifactBranch)))
+    .rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+});
+
+it('can close an oversized local pull without merging an incomplete diff', async () => {
+  const { connector, binding, git, root, initial } = await connectedFixture();
+  git('checkout', '-qb', 'large');
+  writeFileSync(join(root, 'README.md'), 'line\n'.repeat(220_000));
+  git('commit', '-qam', 'large');
+  const pulls = connector.standalone(binding);
+  const { generation } = binding;
+  await pulls.write({ action: 'create', generation, requestId: 'new', title: 'Large', source: 'large',
+    target: 'main', body: '', draft: false });
+  const { complete, head, base, revision } = await pulls.detail('1');
+  expect(complete).toBe(false);
+  const command = { generation, head, base, revision, key: '1', confirmed: true } as const;
+  await expect(pulls.write({ ...command, action: 'merge', requestId: 'merge' })).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
+  await pulls.write({ ...command, action: 'close', requestId: 'close' });
+  expect(git('rev-parse', 'main')).toBe(initial);
+  expect((await pulls.detail('1')).state).toBe('closed');
+  git('checkout', '-q', 'main');
+  git('branch', '-D', 'large');
+  expect(await pulls.detail('1')).toMatchObject({ state: 'closed', head, base });
+  await expect(pulls.write({ ...command, revision: '2', action: 'reopen', requestId: 'reopen' }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
 });
 
 async function ready(conflict = false) {

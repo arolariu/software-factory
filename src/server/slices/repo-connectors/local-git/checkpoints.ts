@@ -127,7 +127,7 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
         if (path.startsWith('pull-requests/')) {
           const pull = await readRecord(binding, head, path, TrackerPull);
           if (pull.schemaVersion === 2) {
-            validateStandalone(binding, pull, path, counters.nextPull);
+            await validateStandalone(binding, pull, path, counters.nextPull);
             pulls.add(pull.key);
             continue;
           }
