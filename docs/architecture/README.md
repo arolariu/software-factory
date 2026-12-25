@@ -94,6 +94,10 @@ grant to its app registration and account. [Connecting](diagrams/s2-connect-a-re
 queues a read-only [Sync](../../src/server/slices/repositories/sync.ts). On a writable repository it
 also starts a **write** in the background: it creates the owner's artifact branch.
 
+Each portal tab shares four slots across Issues and Pull Requests snapshot reads.
+One repository holds a slot through its page chain, including cursor recovery.
+The server separately limits attachment image validation to two at a time per process.
+
 Sync publishes a source's snapshot only after that source's whole fetch succeeds; issues and pull
 requests succeed or fail separately. The queue admits one pending or running Sync per connection
 generation, and an unavailable source can schedule its own recovery. Each source has its own

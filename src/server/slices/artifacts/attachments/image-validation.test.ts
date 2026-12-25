@@ -1,7 +1,7 @@
 import Value from 'typebox/value';
 import { deflateSync } from 'node:zlib';
 import sharp from 'sharp';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ATTACHMENT_MAX_COUNT } from '../../../../shared/core/constants.js';
 import { ATTACHMENT_MAX_DISPLAY_NAME } from '../../../../shared/slices/artifacts/constants.js';
 import {
@@ -251,13 +251,46 @@ it('validates WebP RIFF chunks and rejects unsafe WebP variants', async () => {
   expect(largeScreenshot.byteLength).toBeLessThan(ATTACHMENT_MAX_BYTES);
   await expect(validateAttachmentImage(largeScreenshot, 'image/png'))
     .resolves.toMatchObject({ mimeType: 'image/png', sizeBytes: largeScreenshot.byteLength });
+});
 
-  // Concurrent batch of 6 validations executes cleanly through the bounded concurrency gate.
-  const concurrent = await Promise.all(
-    Array.from({ length: 6 }, () => validateAttachmentImage(copy('image/png'), 'image/png')),
-  );
-  expect(concurrent).toHaveLength(6);
-  expect(concurrent.every((item) => item.mimeType === 'image/png')).toBe(true);
+it('releases an image slot on decode failure without exceeding two active decodes', async () => {
+  type Image = ReturnType<typeof sharp>;
+  const prototype: Image = Object.getPrototypeOf(sharp());
+  const decode = prototype.stats;
+  const full = Promise.withResolvers<void>();
+  const replacement = Promise.withResolvers<void>();
+  let started = 0;
+  let active = 0;
+  let peak = 0;
+  const stats = vi.spyOn(prototype, 'stats').mockImplementation(async function (this: Image) {
+    const index = started++;
+    peak = Math.max(peak, ++active);
+    try {
+      if (index === 0) {
+        await full.promise;
+        throw new Error('decode failed');
+      }
+      if (index === 1) {
+        full.resolve();
+        await replacement.promise;
+      } else {
+        replacement.resolve();
+      }
+      return await decode.call(this);
+    } finally {
+      active--;
+    }
+  });
+  try {
+    const results = await Promise.allSettled(
+      Array.from({ length: 6 }, () => validateAttachmentImage(copy('image/jpeg'), 'image/jpeg')),
+    );
+    expect(peak).toBe(2);
+    expect(results[0]).toMatchObject({ status: 'rejected', reason: invalidImage });
+    expect(results.slice(1).every((result) => result.status === 'fulfilled')).toBe(true);
+  } finally {
+    stats.mockRestore();
+  }
 });
 
 it.each([
