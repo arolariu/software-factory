@@ -505,7 +505,7 @@ support on Linux.
 | Need | Use |
 |---|---|
 | One running copy | `tauri-plugin-single-instance` |
-| Size and position | `tauri-plugin-window-state` |
+| Size and position | `tauri-plugin-window-state`. On Linux the app keeps the size itself, because the plugin's would grow at each start on Wayland |
 | Notifications | `tauri-plugin-notification` |
 | Start at login | `tauri-plugin-autostart` |
 | Folder picker and dialogs | `tauri-plugin-dialog`, replacing direct use of `rfd` |

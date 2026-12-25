@@ -17,6 +17,7 @@ const OLD_FILE: &str = "desktop-settings.old.json";
 /// Version of the file, not of the app. It stays the same when fields are added.
 const VERSION: u64 = 1;
 const ZOOM: &str = "zoomPercent";
+const WINDOW_SIZE: &str = "windowSize";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
@@ -28,6 +29,8 @@ pub struct Settings {
     pub zoom_percent: u16,
     /// The owner knows that the app keeps running when its window closes.
     pub close_notice_shown: bool,
+    /// The width and height that the next window starts with. Only Linux needs this, see `size.rs`.
+    pub window_size: Option<(u32, u32)>,
 }
 
 impl Default for Settings {
@@ -40,6 +43,7 @@ impl Default for Settings {
             keep_awake: true,
             zoom_percent: 100,
             close_notice_shown: false,
+            window_size: None,
         }
     }
 }
@@ -102,6 +106,9 @@ impl Saved {
             }
             Some(_) => return Err(WRONG_TYPE),
         }
+        if let Some(size) = fields.remove(WINDOW_SIZE) {
+            settings.window_size = serde_json::from_value(size).map_err(|_| WRONG_TYPE)?;
+        }
         Ok(Self {
             settings,
             unknown: fields,
@@ -116,6 +123,9 @@ impl Saved {
             fields.insert(name.into(), (*switch).into());
         }
         fields.insert(ZOOM.into(), settings.zoom_percent.into());
+        if let Some((width, height)) = settings.window_size {
+            fields.insert(WINDOW_SIZE.into(), [width, height].as_slice().into());
+        }
         serde_json::to_vec(&fields)
     }
 }
@@ -374,6 +384,7 @@ mod tests {
             keep_awake: false,
             zoom_percent: 150,
             close_notice_shown: true,
+            window_size: Some((1280, 840)),
         };
         let store = SettingsStore::open(folder.path());
         let changed = store.change(|settings| *settings = chosen.clone()).unwrap();
@@ -391,6 +402,7 @@ mod tests {
                 "keepAwake": false,
                 "zoomPercent": 150,
                 "closeNoticeShown": true,
+                "windowSize": [1280, 840],
             })
         );
     }

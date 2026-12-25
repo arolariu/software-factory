@@ -35,6 +35,9 @@ mod reach;
 mod saved;
 mod server;
 mod settings;
+// GTK has no windows for the tests.
+#[cfg(all(target_os = "linux", not(test)))]
+mod size;
 mod start_screen;
 mod status;
 mod stopped;
@@ -129,6 +132,8 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
             set_up(app.handle(), launched, at_sign_in);
             Ok(())
         });
+    #[cfg(all(target_os = "linux", not(test)))]
+    let builder = builder.manage(Arc::new(size::LastSize::default()));
     #[cfg(not(windows))]
     let builder = builder.plugin(notify::plugin());
     // At sign-in the owner may be at work elsewhere already.
@@ -405,6 +410,11 @@ fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
                 thread::spawn(move || window::put_away(&app));
             }
         }
+        #[cfg(all(target_os = "linux", not(test)))]
+        RunEvent::WindowEvent {
+            event: WindowEvent::Resized(_),
+            ..
+        } => size::follow(app),
         RunEvent::WindowEvent { event, .. } => follow_focus(app, &event),
         // The last window is gone. The app lives on in the tray.
         RunEvent::ExitRequested {
@@ -423,6 +433,8 @@ fn follow_app<R: Runtime>(app: &AppHandle<R>, event: RunEvent) {
 
 /// Stops the server, and what connects the window to it. Waits for that, up to 10 seconds.
 fn stop<R: Runtime>(app: &AppHandle<R>) {
+    #[cfg(all(target_os = "linux", not(test)))]
+    size::keep(app);
     app.state::<Arc<DesktopAdapter>>().stop();
     if let Some(server) = app.try_state::<Arc<ServerKeeper>>() {
         server.stop();

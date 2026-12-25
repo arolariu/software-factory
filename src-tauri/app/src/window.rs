@@ -43,11 +43,17 @@ const APP_NAME: &str = "Software Factory";
 pub const CANVAS: Color = Color(0xf7, 0xf8, 0xfd, 0xff);
 
 /// What the next window has from this one. Not `VISIBLE`: the plugin would show the window before it's
-/// ready.
-const KEPT: StateFlags = StateFlags::SIZE
-    .union(StateFlags::POSITION)
-    .union(StateFlags::MAXIMIZED)
-    .union(StateFlags::FULLSCREEN);
+/// ready. On Linux the app keeps the size itself, see `size.rs`.
+const KEPT: StateFlags = {
+    let kept = StateFlags::POSITION
+        .union(StateFlags::MAXIMIZED)
+        .union(StateFlags::FULLSCREEN);
+    if cfg!(target_os = "linux") {
+        kept
+    } else {
+        kept.union(StateFlags::SIZE)
+    }
+};
 
 /// Remembers the window's size and place.
 pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
@@ -94,6 +100,8 @@ pub fn put_away<R: Runtime>(app: &AppHandle<R>) {
     let Some(window) = app.get_webview_window(MAIN) else {
         return;
     };
+    #[cfg(all(target_os = "linux", not(test)))]
+    crate::size::keep(app);
     let on_close = on_close(tray::is_available(app));
     // Not every system says that a window lost the focus when it goes away.
     app.state::<Arc<PageEvents>>().set_in_front(false);
@@ -240,9 +248,12 @@ fn build<R: Runtime>(
     let has_portal = origin.is_some();
     let handle = app.clone();
     let start = Arc::clone(&app.state::<Arc<StartScreen>>());
+    let settings = app.try_state::<Arc<SettingsStore>>();
+    let size = settings.and_then(|settings| settings.get().window_size);
+    let (width, height) = size.unwrap_or((1280, 840));
     let window = WebviewWindowBuilder::new(app, MAIN, page)
         .title(APP_NAME)
-        .inner_size(1280.0, 840.0)
+        .inner_size(width.into(), height.into())
         .min_inner_size(960.0, 640.0)
         .background_color(CANVAS)
         // Not before it's in its place.
@@ -380,6 +391,8 @@ pub fn close_to_reopen<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(MAIN) else {
         return Ok(());
     };
+    #[cfg(all(target_os = "linux", not(test)))]
+    crate::size::keep(app);
     let (closed, is_closed) = mpsc::channel();
     window.on_window_event(move |event| {
         if matches!(event, WindowEvent::Destroyed) {
@@ -461,26 +474,46 @@ pub fn bring_forward<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>>
 
 /// GNOME and KDE hold a window back if another app was used since. `set_focus` asks with the time
 /// ours was last used, so it would only be marked as wanting attention. This asks with the current
-/// time. Wayland has none to ask for.
+/// time. On Wayland that's on GNOME's own clock, which counts from the computer's start. KDE takes no
+/// request there. But it shows a new window in front, and for it that's any window that was hidden.
 #[cfg(all(target_os = "linux", not(test)))]
 fn present<R: Runtime>(window: &WebviewWindow<R>) {
     use gdkx11::{X11Window, x11_get_server_time};
-    use gtk::prelude::*;
+    use gtk::{glib, prelude::*};
 
     let target = window.clone();
     let _ = window.run_on_main_thread(move || {
         let Ok(window) = target.gtk_window() else {
             return;
         };
+        let was_hidden = !window.is_visible();
         // GTK ignores the time for a window that's still hidden.
         window.show();
         let on_x11 = window
             .window()
             .and_then(|it| it.downcast::<X11Window>().ok());
-        match on_x11 {
-            Some(it) => window.present_with_time(x11_get_server_time(&it)),
-            None => window.present(),
+        if let Some(it) = on_x11 {
+            window.present_with_time(x11_get_server_time(&it));
+            return;
         }
+        window.present_with_time((glib::monotonic_time() / 1000) as u32);
+        if was_hidden {
+            return;
+        }
+        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            // A question over the window would close with it.
+            let has_question = gtk::Window::list_toplevels().into_iter().any(|other| {
+                let other = other.downcast::<gtk::Window>().ok();
+                other.is_some_and(|other| {
+                    other.is_visible()
+                        && other.transient_for().as_ref() == Some(window.upcast_ref())
+                })
+            });
+            if !window.is_active() && !has_question {
+                window.hide();
+                window.show();
+            }
+        });
     });
 }
 

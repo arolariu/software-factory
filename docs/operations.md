@@ -82,7 +82,8 @@ window, not a browser pointed at the sidecar port.
 The app needs [Git](https://git-scm.com) 2.38 or later on your computer.
 
 Only one copy of the app runs. Starting it again brings its window forward. The
-app remembers the window's size and place.
+app remembers the window's size and place. In a Wayland session on Linux, your
+desktop chooses the place.
 
 Closing the window keeps the app and its server running, so runs go on and text you
 haven't saved stays. Open it again from the tray, from the Dock or by starting the app.
@@ -217,7 +218,8 @@ through this list on each system, with an installed package and test data.
 
 - **Start.** The window opens within half a second, without a white flash. The portal follows
   within two seconds. `desktop.log` has both times. Start the app again: its window comes
-  forward, also when it's minimized. Move the window and restart: it's in the same place.
+  forward, also when it's minimized or another one covers it. Move the window and restart: it's
+  in the same place, except on Wayland. Restart twice more: it still has the same size.
   Leave it on a second screen, unplug that and start: you can still reach it.
 - **A start that fails.** Take away write access to the data folder. The start screen says
   what's wrong, and **Try again** works once that's fixed.
