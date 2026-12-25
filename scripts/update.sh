@@ -23,8 +23,15 @@ is_newer() {
 
 repo=
 scratch=
+tag=
+target=
 swapping=0
 finished=0
+
+# True when the checkout is on the release, whatever Git said about getting there.
+moved() {
+  [[ -n $target && $(git -C "$repo" rev-parse --verify --quiet HEAD 2> /dev/null || true) == "$target" ]]
+}
 
 # Puts the old node_modules and dist back, and takes the new ones back to the staging folder, whatever was done.
 restore() {
@@ -39,7 +46,16 @@ cleanup() {
   local status=$?
   trap - EXIT
   if [[ -n $scratch && -d $scratch ]]; then
-    if [[ $swapping == 1 && $finished == 0 ]]; then restore || true; fi
+    if [[ $swapping == 1 && $finished == 0 ]]; then
+      # Stopped after the checkout moved, but before the script noted it: the release is whole, so it stays.
+      if moved; then
+        finished=1
+        rm -rf -- "$scratch/old" || true
+        printf 'The update was interrupted, but the checkout was already on %s with its install and build, so it stays there.\n' "$tag" >&2
+      else
+        restore || true
+      fi
+    fi
     git -C "$repo" worktree remove --force "$scratch/new" > /dev/null 2>&1 || true
     if [[ -z $(ls -A "$scratch/old" 2> /dev/null || true) ]]; then
       rm -rf -- "$scratch"
@@ -52,7 +68,7 @@ cleanup() {
 }
 
 main() {
-  local tag=${1:-}
+  tag=${1:-}
   [[ $# -eq 1 && $tag =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] ||
     fail 'Say which release to install, like: bash scripts/update.sh v0.4.0'
   local version=${tag#v}
@@ -67,7 +83,7 @@ main() {
   git fetch --quiet origin "refs/tags/$tag:refs/tags/$tag" ||
     fail "Could not fetch $tag from origin. A tag of that name here may point somewhere else."
 
-  local target head
+  local head
   target=$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}") || fail "$tag is not a commit."
   head=$(git rev-parse --verify HEAD)
   if [[ $head == "$target" ]]; then
@@ -110,10 +126,11 @@ main() {
 
   local branch
   branch=$(git symbolic-ref --quiet --short HEAD || true)
+  # A hook that fails makes Git fail too, even after HEAD has moved. Then the release is in place.
   if [[ -n $branch ]]; then
-    git merge --quiet --ff-only "$target" || fail "Could not move $branch to $tag, so nothing was changed."
+    git merge --quiet --ff-only "$target" || moved || fail "Could not move $branch to $tag, so nothing was changed."
   else
-    git checkout --quiet --detach "$target" || fail "Could not move the checkout to $tag, so nothing was changed."
+    git checkout --quiet --detach "$target" || moved || fail "Could not move the checkout to $tag, so nothing was changed."
   fi
   finished=1
   rm -rf -- "$scratch/old" || true

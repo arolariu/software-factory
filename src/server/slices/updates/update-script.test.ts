@@ -233,4 +233,35 @@ describe('scripts/update.sh', () => {
     expect(snapshot(fx)).toEqual(before);
     expectNoLeftovers(fx);
   });
+
+  it.each([
+    { checkout: 'a branch', step: 'merge', branch: 'main' },
+    { checkout: 'a detached checkout', step: 'checkout', branch: null },
+  ])('keeps the release whole when it is stopped right after $checkout moved', ({ step, branch }) => {
+    const fx = makeFixture();
+    if (branch === null) git(fx.clone, 'checkout', '-q', '--detach', 'v0.3.0');
+    // Git runs as usual, and the script gets TERM as soon as the checkout is on the release, before it notes that.
+    // A function, because Git's Bash on Windows puts its own Git ahead of the path.
+    const stop = join(fx.base, 'stop.sh');
+    writeFileSync(stop, `git() {\n  command git "$@" || return\n  if [[ $1 == ${step} ]]; then kill -TERM "$$"; fi\n}\n`);
+    const stopped = update(fx, 'v0.4.0', { BASH_ENV: stop.replaceAll('\\', '/') });
+    expect(stopped.status).toBe(143);
+    expect(stopped.stderr).toMatch(/interrupted.*v0\.4\.0/i);
+    expect(snapshot(fx)).toEqual({ head: fx.next, branch, status: '', modules: 'new', dist: 'new', data: 'data' });
+    expectNoLeftovers(fx);
+  });
+
+  it('keeps the release when a hook of the checkout fails after the checkout moved', () => {
+    const fx = makeFixture();
+    git(fx.clone, 'checkout', '-q', '--detach', 'v0.3.0');
+    // Git gives a failed post-checkout hook's status as its own, although HEAD has moved. The hook fails only in
+    // the checkout, not in the staging folder, where it also runs.
+    writeFileSync(join(fx.clone, '.git/hooks/post-checkout'), '#!/bin/sh\ncase "$PWD" in *.update-*) exit 0 ;; esac\necho "hook failed" >&2\nexit 1\n');
+    chmodSync(join(fx.clone, '.git/hooks/post-checkout'), 0o755);
+    const done = update(fx, 'v0.4.0');
+    expect(done.status, done.stderr).toBe(0);
+    expect(done.stderr).not.toMatch(/nothing was changed/i);
+    expect(snapshot(fx)).toEqual({ head: fx.next, branch: null, status: '', modules: 'new', dist: 'new', data: 'data' });
+    expectNoLeftovers(fx);
+  });
 });
