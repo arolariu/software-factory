@@ -399,6 +399,7 @@ export function createRuns(deps: CreateRunsDeps) {
     newestOwnedRun: branchSync.newestOwnedRun,
     runSyncMode: (runId: string): RunSyncMode | null => store.run(runId)?.syncMode ?? null,
     listWorkItemRuns: branchSync.listWorkItemRuns,
+    recordedPulls: store.recordedPulls,
     issueRows(requester: Requester, connectionId: string): (row: IssueRowDto) => IssueRowDto {
       const connection = identity.repositoryContext(connectionId, requester);
       if (!connection) return (row) => row;

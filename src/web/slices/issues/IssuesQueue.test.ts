@@ -73,6 +73,7 @@ it.each(['open', 'closed'] as const)('confirms a GitHub issue transition from %s
     if (url.endsWith(`/issues/42/${action.toLowerCase()}`)) {
       writes.push(JSON.parse(String(init?.body)));
       if (writes.length === 1) return Response.json({ code: 'RATE_LIMITED' }, { status: 429 });
+      if (writes.length === 2) throw new TypeError('Lost transition response');
       return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
     }
     if (url.endsWith('/issues/42')) return Response.json({ issue: item, description: { format: 'text', content: '' },
@@ -87,9 +88,12 @@ it.each(['open', 'closed'] as const)('confirms a GitHub issue transition from %s
   await page.getByRole('button', { name: `Confirm ${action.toLowerCase()}` }).click();
   await expect.element(page.getByText(/update was not confirmed/)).toBeVisible();
   await page.getByRole('button', { name: `Confirm ${action.toLowerCase()}` }).click();
+  await expect.element(page.getByText(/update was not confirmed/)).toBeVisible();
+  await page.getByRole('button', { name: `Confirm ${action.toLowerCase()}` }).click();
   await expect.element(page.getByText(/issue changed/i)).toBeVisible();
   expect(writes[1]).toEqual({ expectedRevision: 'reviewed', confirmed: true, requestId: expect.any(String) });
   expect(writes[1]).not.toEqual(writes[0]);
+  expect(writes[2]).toEqual(writes[1]);
 });
 
 it('adds the first label to a Classic Git issue with no existing choices', async () => {

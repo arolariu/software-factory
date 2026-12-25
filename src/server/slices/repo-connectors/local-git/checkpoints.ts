@@ -1,12 +1,13 @@
 import { createHash } from 'node:crypto';
 import {
-  LocalBranch, LocalCheckpoint, LocalComment, LocalIssue, LocalPull, type LocalEntry, type LocalRunArchive,
+  LocalBranch, LocalCheckpoint, LocalComment, LocalIssue, LocalPull, TrackerPull, type LocalEntry, type LocalRunArchive,
 } from '../../../../shared/slices/artifacts/local-records.js';
 import { RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared/slices/artifacts/constants.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import type { RunRecord } from '../../runs/types.js';
 import { gitBytes } from './git.js';
 import { branchHead } from './refs.js';
+import { validateStandalone } from './standalone.js';
 import type { LocalBinding } from './store.js';
 import { jsonEntry, readRecord, trackerPaths, type LocalTracker } from './tracker.js';
 
@@ -124,7 +125,12 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
           issues.set(item.key, item.nextComment);
         }
         if (path.startsWith('pull-requests/')) {
-          const pull = await readRecord(binding, head, path, LocalPull);
+          const pull = await readRecord(binding, head, path, TrackerPull);
+          if (pull.schemaVersion === 2) {
+            await validateStandalone(binding, pull, path, counters.nextPull);
+            pulls.add(pull.key);
+            continue;
+          }
           if (`pull-requests/${pull.key}.json` !== path || Number(pull.key) >= counters.nextPull ||
             !paths.has(`work-items/${pull.issueKey}.json`) || !paths.has(`runs/${pull.runId}.json`) ||
             pullRuns.has(pull.runId) || (pull.state === 'merged') !== (pull.mergedSha !== null)) {

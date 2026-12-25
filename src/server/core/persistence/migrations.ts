@@ -23,6 +23,7 @@ export const migrations: readonly Migration[] = [
   { version: 58, sql: readMigration('20261224210000-runs-lists-and-rules.sql') },
   { version: 59, sql: readMigration('20261225000000-core-remaining-lists.sql') },
   { version: 60, sql: readMigration('20261225210000-issues-pending.sql') },
+  { version: 61, sql: readMigration('20261225230000-pull-requests.sql') },
 ];
 
 /** Current SQLite `user_version` schema revision. */

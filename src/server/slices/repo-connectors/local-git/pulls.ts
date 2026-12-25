@@ -1,7 +1,7 @@
 import { access, constants } from 'node:fs/promises';
 import { join } from 'node:path';
 import Value from 'typebox/value';
-import { LocalBranch, LocalCheckpoint, LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
+import { LocalBranch, LocalCheckpoint, LocalPull, TrackerPull } from '../../../../shared/slices/artifacts/local-records.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { runBranchName } from '../../runs/module.js';
@@ -50,8 +50,8 @@ export function createLocalRunHost(
     };
   }
   async function findPullByHead({ head, base }: { head: string; base: string }) {
-    const prs = await listRecords(binding, await tracker.currentHead(), 'pull-requests/', LocalPull);
-    const matches = prs.filter((pr) => pr.headRef === head && pr.baseRef === base);
+    const prs = await listRecords(binding, await tracker.currentHead(), 'pull-requests/', TrackerPull);
+    const matches = prs.filter((pr) => pr.schemaVersion === 1 && pr.headRef === head && pr.baseRef === base);
     if (matches.length > 1) throw new ApiFailure('LOCAL_GIT_DRIFT');
     return matches[0] ? pull(Number(matches[0].key)) : null;
   }
