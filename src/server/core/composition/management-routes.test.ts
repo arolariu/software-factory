@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { UPDATE_MANIFEST_URL } from '../../../shared/slices/updates/constants.js';
+import { CHECK_INTERVAL_MS, FIRST_CHECK_DELAY_MS } from '../../slices/updates/constants.js';
 import { buildApp } from '../app.js';
 import { sha256Hex } from '../security/digest.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
@@ -9,7 +11,14 @@ import { issueOperatorCode } from '../../slices/settings/operator.js';
 import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
 import { openManagementRuntime, type ManagementOptions } from './management-runtime.js';
 
-async function signedInOwner() {
+/** A reply to the update file the way `fetch` makes one: the final address is on it. */
+function release(version: string): Response {
+  const response = Response.json({ version, notes: 'ignored', platforms: {} });
+  Object.defineProperty(response, 'url', { value: UPDATE_MANIFEST_URL });
+  return response;
+}
+
+async function signedInOwner(options: Partial<ManagementOptions> = {}, fetcher?: typeof fetch) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-http-'));
   const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
@@ -20,7 +29,9 @@ async function signedInOwner() {
   db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' });
+  const management = openManagementRuntime(
+    db, root, { publicOrigin: origin, githubClientId: 'factory-client', ...options }, fetcher,
+  );
   db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
     VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
   db.prepare("INSERT INTO portal_sessions VALUES (?,'csrf-fixture','owner','identity','github.com',?,?)")
@@ -31,8 +42,11 @@ async function signedInOwner() {
   });
   const headers = { cookie: 'factory_session=owner-session', origin, 'x-csrf-token': 'csrf-fixture' };
   return {
+    management,
     read: () => app.inject({ url: '/api/settings/instance', headers }),
     save: (payload: object) => app.inject({ method: 'PUT', url: '/api/settings/instance', headers, payload }),
+    get: (url: string) => app.inject({ url, headers }),
+    post: (url: string) => app.inject({ method: 'POST', url, headers }),
     async close() {
       await app.close();
       await management.close();
@@ -457,6 +471,58 @@ it('rejects a save that still names team run repositories with 400', async () =>
     expect(rejected.json().code).toBe('INVALID_REQUEST');
     expect((await owner.read()).json()).toMatchObject({ version: 0, teamRuns: 'all' });
   } finally {
+    await owner.close();
+  }
+});
+
+it('tells the owner about a newer release and checks on request', async () => {
+  const wire = vi.fn<typeof fetch>(async () => release('0.2.0'));
+  const owner = await signedInOwner({ update: { kind: 'web', version: '0.1.0' } }, wire);
+  try {
+    const known = await owner.get('/api/updates');
+    expect(known.statusCode).toBe(200);
+    expect(known.json()).toMatchObject({ kind: 'web', current: '0.1.0', latest: null, available: false });
+    expect(wire).not.toHaveBeenCalled();
+
+    const checked = await owner.post('/api/updates/check');
+    expect(checked.json()).toMatchObject({
+      kind: 'web', current: '0.1.0', latest: '0.2.0', available: true, command: 'bash scripts/update.sh v0.2.0',
+    });
+    expect(wire).toHaveBeenCalledTimes(1);
+    expect(wire.mock.calls[0]![0]).toBe(UPDATE_MANIFEST_URL);
+    expect((await owner.get('/api/updates')).json()).toEqual(checked.json());
+  } finally {
+    await owner.close();
+  }
+});
+
+it('has no update routes when the server was not told which version it runs', async () => {
+  const owner = await signedInOwner();
+  try {
+    expect((await owner.get('/api/updates')).statusCode).toBe(404);
+    expect((await owner.post('/api/updates/check')).statusCode).toBe(404);
+  } finally {
+    await owner.close();
+  }
+});
+
+it('checks for updates shortly after it starts and not after it stops', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const wire = vi.fn<typeof fetch>(async () => release('0.2.0'));
+  const owner = await signedInOwner({ update: { kind: 'desktop', version: '0.1.0' } }, wire);
+  const asked = () => wire.mock.calls.filter(([url]) => url === UPDATE_MANIFEST_URL).length;
+  try {
+    owner.management.start();
+    expect(asked()).toBe(0);
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    expect(asked()).toBe(1);
+    expect((await owner.get('/api/updates')).json()).toMatchObject({ latest: '0.2.0', available: true });
+
+    owner.management.stop();
+    await vi.advanceTimersByTimeAsync(2 * CHECK_INTERVAL_MS);
+    expect(asked()).toBe(1);
+  } finally {
+    vi.useRealTimers();
     await owner.close();
   }
 });

@@ -15,3 +15,9 @@ export const CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 /** What a web checkout runs to update, without the version. */
 export const UPDATE_COMMAND_PREFIX = 'bash scripts/update.sh v';
+
+/** `GET` answers what is known. */
+export const UPDATES_ROUTE_PATH = '/api/updates';
+
+/** `POST` asks GitHub now, within the limit of one request a minute. */
+export const UPDATES_CHECK_ROUTE_PATH = '/api/updates/check';

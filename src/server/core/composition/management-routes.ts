@@ -7,6 +7,7 @@ import { registerLocalGitRoutes } from '../../slices/repo-connectors/routes.js';
 import { registerDesktopRoutes } from '../../slices/settings/desktop-routes.js';
 import { registerSettingsRoutes } from '../../slices/settings/routes.js';
 import { registerSkillRoutes } from '../../slices/skills/routes.js';
+import { registerUpdatesRoutes } from '../../slices/updates/routes.js';
 import type { HttpSessionGuards } from '../http/guards.js';
 import type { ManagementRoutes } from './types.js';
 
@@ -44,6 +45,8 @@ export function registerManagementRoutes(
   ) {
     return;
   }
+
+  if (management.updates) registerUpdatesRoutes(app, { updates: management.updates, guards });
 
   if (management.stores) {
     const { assertOwner, skills, agents, servers, plugins, listTools } =

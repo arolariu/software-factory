@@ -4,7 +4,7 @@ import { RELEASE_URL_BASE, UPDATE_MANIFEST_URL } from '../../../shared/slices/up
 import { UpdateSchema } from '../../../shared/slices/updates/schemas.js';
 import * as logger from '../../core/telemetry/logger.js';
 import { CHECK_INTERVAL_MS, FIRST_CHECK_DELAY_MS, MAX_MANIFEST_BYTES } from './constants.js';
-import { createUpdatesModule, type UpdatesDeps } from './module.js';
+import { createUpdatesModule, updateKind, type UpdatesDeps } from './module.js';
 
 const START = Date.UTC(2026, 11, 25, 12);
 let clock = START;
@@ -50,6 +50,15 @@ afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe('updateKind', () => {
+  it('tells how each way of running the product is updated', () => {
+    expect(updateKind({ desktop: true })).toBe('desktop');
+    expect(updateKind({ container: true })).toBe('container');
+    expect(updateKind({})).toBe('web');
+    expect(updateKind({ container: false, desktop: false })).toBe('web');
+  });
 });
 
 describe('what the owner is told', () => {

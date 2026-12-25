@@ -3,6 +3,7 @@ import type { DesktopEnded, DesktopStatus } from '../../../shared/core/desktop.j
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type { ToolListing } from '../../../shared/slices/mcp-servers/schemas.js';
 import type { OperationDto } from '../../../shared/slices/repositories/schemas.js';
+import type { UpdateKind } from '../../../shared/slices/updates/constants.js';
 import type { AgentStore } from '../../slices/agents/module.js';
 import type {
   ArtifactBranchStore,
@@ -37,6 +38,7 @@ import type {
   SetupStore,
 } from '../../slices/settings/module.js';
 import type { SkillStore } from '../../slices/skills/module.js';
+import type { UpdatesPort } from '../../slices/updates/module.js';
 import type { MarkdownGenerator } from '../copilot/generation.js';
 
 /** Direct per-slice HTTP route ports wired by `createConfiguredPortal` and `registerPortalRoutes`. */
@@ -88,6 +90,8 @@ export interface ManagementOptions {
   readonly inspectCopilot?: CatalogInspection | undefined;
   /** Desktop only: a session lasts until sign-out, and the window saves its cookie. */
   readonly keepSignedIn?: true | undefined;
+  /** What this installation runs and how it is updated. Without it, the server doesn't look for updates. */
+  readonly update?: { readonly kind: UpdateKind; readonly version: string } | undefined;
 }
 
 /** Management HTTP route dependencies wired into `buildApp` and `registerManagementRoutes`. */
@@ -105,6 +109,7 @@ export interface ManagementRoutes {
   readonly syncConnection?: ((requester: Requester, connectionId: string) => void) | undefined;
   readonly nativeSetup?: true | undefined;
   readonly runWorkspace?: RunDesktopReads['workspace'] | undefined;
+  readonly updates?: UpdatesPort | undefined;
   readonly initializeArtifactBranch?:
     | ((requester: Requester, connectionId: string) => void)
     | undefined;

@@ -51,7 +51,9 @@ async function openFactory(githubClientId?: string, hosted = false): Promise<Fas
   writeFileSync(join(root, 'web', 'index.html'), '<p>portal</p>');
   const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   cleanups.push(() => db.close());
-  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId });
+  const management = openManagementRuntime(db, root, {
+    publicOrigin: origin, githubClientId, update: { kind: 'web', version: '0.1.0' },
+  });
   cleanups.push(() => management.close());
   const factory = await buildApp({
     db,
@@ -89,6 +91,7 @@ it('lets strangers call only the public routes', async () => {
   expect(names(routesAt(app, 'public'))).toEqual(publicRoutes);
   expect(names(routesAt(app, 'session'))).toEqual(sessionRoutes);
   expect(routesAt(app, 'owner').length).toBeGreaterThan(110);
+  expect(names(routesAt(app, 'owner'))).toEqual(expect.arrayContaining(['GET /api/updates', 'POST /api/updates/check']));
 
   const withoutSignIn = await openFactory();
   expect(publicRoutes).toEqual(expect.arrayContaining(names(routesAt(withoutSignIn, 'public'))));

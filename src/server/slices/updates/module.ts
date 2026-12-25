@@ -41,6 +41,12 @@ export interface UpdatesPort {
 type FailureCode = 'NETWORK' | 'STATUS' | 'INSECURE' | 'TOO_LARGE' | 'INVALID';
 type Outcome = { readonly version: string } | { readonly code: FailureCode; readonly error?: unknown };
 
+/** How this run of the server is updated: a desktop app by itself, a container by a new image, a checkout by a command. */
+export function updateKind(runtime: { container?: boolean | undefined; desktop?: boolean | undefined }): UpdateKind {
+  if (runtime.desktop) return 'desktop';
+  return runtime.container ? 'container' : 'web';
+}
+
 /** The body as text, or null once it is over the limit. */
 async function readBounded(response: Response): Promise<string | null> {
   if (response.body === null) return '';
