@@ -1,4 +1,20 @@
+//! Links that lead out of the app, into the owner's browser.
+
+use std::thread;
+
 use url::{Host, Url};
+
+/// Opens an address in the browser. Starting one can take a while, and the window would stand still, so
+/// this doesn't wait for it.
+pub fn open_in_browser(address: impl Into<String>) {
+    let address = address.into();
+    thread::spawn(move || {
+        if tauri_plugin_opener::open_url(address, None::<&str>).is_err() {
+            // The error itself can name the address.
+            log::warn!("The browser can't open a link.");
+        }
+    });
+}
 
 pub fn should_open_externally(target: &Url) -> bool {
     if target.scheme() != "https"

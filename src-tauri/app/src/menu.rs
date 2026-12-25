@@ -11,7 +11,7 @@ use tauri::{
     },
 };
 
-use crate::{quit, start_screen::StartScreen, window};
+use crate::{external, quit, start_screen::StartScreen, window};
 
 const GITHUB: &str = "https://github.com/arolariu/software-factory";
 /// The portal's pages in the **Go** menu.
@@ -69,9 +69,7 @@ fn perform<R: Runtime>(app: &AppHandle<R>, action: MenuAction) {
             // This saves the zoom, and may wait for the disk.
             thread::spawn(move || window::zoom(&app, &step));
         }
-        MenuAction::GitHub => {
-            let _ = tauri_plugin_opener::open_url(GITHUB, None::<&str>);
-        }
+        MenuAction::GitHub => external::open_in_browser(GITHUB),
         MenuAction::Quit => quit::request_quit(app),
     }
 }

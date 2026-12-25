@@ -291,12 +291,19 @@ fn the_app_comes_with_its_runtime_and_one_page() {
 /// The window comes first, and another color would flash. The portal's tests compare the start screen
 /// with the portal, because pull requests don't run these.
 #[test]
-fn the_window_has_the_start_screens_color() {
+fn the_window_and_its_other_pages_have_the_start_screens_colors() {
     let start_screen = include_str!("../start-screen/start.css");
     let tauri::window::Color(red, green, blue, opacity) = window::CANVAS;
     let canvas = format!("--canvas: #{red:02x}{green:02x}{blue:02x};");
-    assert!(start_screen.contains(&canvas), "{canvas}");
     assert_eq!(opacity, 255);
+    let ink = start_screen
+        .lines()
+        .find(|line| line.contains("--ink:"))
+        .unwrap();
+    for color in [canvas.as_str(), ink.trim()] {
+        assert!(start_screen.contains(color), "{color}");
+        assert!(crate::proxy::STARTING_AGAIN.contains(color), "{color}");
+    }
 }
 
 #[test]

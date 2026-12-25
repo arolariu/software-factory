@@ -192,6 +192,14 @@ impl DesktopAdapter {
         )
     }
 
+    /// Whether the window has a page that only says that the app is starting again. The portal's own
+    /// comes as soon as there's a server.
+    pub fn has_stand_in(&self) -> bool {
+        self.state().is_ok_and(
+            |state| matches!(&*state, LifecycleState::Open(portal) if portal.proxy.has_stand_in()),
+        )
+    }
+
     pub fn is_stopped(&self) -> bool {
         self.state()
             .is_ok_and(|state| matches!(*state, LifecycleState::Stopped))

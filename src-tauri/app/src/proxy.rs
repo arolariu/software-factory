@@ -1,9 +1,17 @@
 use std::{
-    convert::Infallible, error::Error as StdError, fmt::Write as _, io, sync::Arc, time::Duration,
+    convert::Infallible,
+    error::Error as StdError,
+    fmt::Write as _,
+    io,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 use bytes::Bytes;
-use factory_desktop_protocol::{Read, Reply};
+use factory_desktop_protocol::{Message, Read, Reply};
 use http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request, Response, StatusCode, Uri,
     header::{
@@ -60,13 +68,16 @@ const HOP_HEADERS: [HeaderName; 9] = [
 ];
 /// Paths that start with one of these don't lead to pages. The server has the same list.
 const RESERVED_SEGMENTS: [&str; 4] = ["api", "auth", "healthz", "assets"];
-/// What the window gets when it loads a page that no server can send.
-const STARTING_AGAIN: &str = r#"<!doctype html>
+/// What the window gets when it loads a page that no server can send. It looks like the start screen.
+pub(crate) const STARTING_AGAIN: &str = r#"<!doctype html>
 <html lang="en">
 <meta charset="utf-8">
-<meta name="color-scheme" content="light dark">
+<meta name="color-scheme" content="light">
 <title>Software Factory</title>
-<style>body { display: grid; place-content: center; min-height: 90vh; font: 1rem system-ui }</style>
+<style>
+  :root { --canvas: #f7f8fd; --ink: #242949; background: var(--canvas); color: var(--ink) }
+  body { display: grid; place-content: center; min-height: 90vh; font: 13px/1.4 'Segoe UI', Aptos, Calibri, -apple-system, BlinkMacSystemFont, sans-serif }
+</style>
 <p>Software Factory is starting again.</p>
 </html>
 "#;
@@ -88,6 +99,8 @@ struct ProxyState {
     proxy_origin: String,
     proof: Arc<Zeroizing<String>>,
     server: watch::Receiver<Option<Arc<Server>>>,
+    /// The last page that the window loaded only says that the app is starting again.
+    has_stand_in: Arc<AtomicBool>,
     storage: Option<Arc<DesktopStorage>>,
     native: Arc<dyn Native>,
     client: ProxyClient,
@@ -99,6 +112,7 @@ pub struct NativeProxy {
     origin: String,
     proof: Arc<Zeroizing<String>>,
     server: watch::Sender<Option<Arc<Server>>>,
+    has_stand_in: Arc<AtomicBool>,
     shutdown: watch::Sender<bool>,
     task: Option<JoinHandle<()>>,
 }
@@ -127,11 +141,13 @@ impl NativeProxy {
         connector.set_nodelay(true);
         let client = Client::builder(TokioExecutor::new()).build(connector);
         let (server, attached) = watch::channel(None);
+        let has_stand_in = Arc::new(AtomicBool::new(false));
         let state = ProxyState {
             proxy_authority,
             proxy_origin: proxy_origin.clone(),
             proof: Arc::clone(&proof),
             server: attached,
+            has_stand_in: Arc::clone(&has_stand_in),
             storage,
             native,
             client,
@@ -144,6 +160,7 @@ impl NativeProxy {
             origin: proxy_origin,
             proof,
             server,
+            has_stand_in,
             shutdown,
             task: Some(task),
         })
@@ -165,6 +182,11 @@ impl NativeProxy {
 
     pub fn has_server(&self) -> bool {
         self.server.borrow().is_some()
+    }
+
+    /// Whether the window's page came from here, because no server could send the portal's.
+    pub fn has_stand_in(&self) -> bool {
+        self.has_stand_in.load(Ordering::Relaxed)
     }
 
     pub fn port(&self) -> u16 {
@@ -280,7 +302,10 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
     // When the window loads a page, an error would be a dead end. It gets a page that tries again.
     let page = is_page_navigation(&request).then(|| request.uri().clone());
     let unanswered = |status| match &page {
-        Some(address) => starting_again(address, &state.proxy_origin),
+        Some(address) => {
+            state.has_stand_in.store(true, Ordering::Relaxed);
+            starting_again(address, &state.proxy_origin)
+        }
         None => unavailable(status),
     };
     // Taken once: while this request waits, another server can take over.
@@ -296,6 +321,9 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
     let Ok(upstream) = state.client.request(prepared).await else {
         return unanswered(StatusCode::BAD_GATEWAY);
     };
+    if page.is_some() {
+        state.has_stand_in.store(false, Ordering::Relaxed);
+    }
     if let Some(headers) = pick
         && upstream.status() == StatusCode::NO_CONTENT
     {
@@ -434,18 +462,8 @@ async fn pick_repository(
 
 /// Does what the server approved, and answers with the result. What the server said stays here.
 async fn perform_action(approved: Incoming, state: &ProxyState) -> Response<ProxyBody> {
-    let action = Limited::new(approved, MAX_ACTION_BYTES).collect().await;
-    let action = match action.map(|action| factory_desktop_protocol::read(&action.to_bytes())) {
-        Ok(Read::Message(action)) => action,
-        unreadable => {
-            let why = match unreadable {
-                Ok(Read::Refused(reason)) => reason,
-                Ok(_) => "unknown type",
-                Err(_) => "too long or cut off",
-            };
-            log::warn!("The app can't read what the server approved: {why}.");
-            return failed(StatusCode::BAD_GATEWAY);
-        }
+    let Ok(action) = read_message(approved, MAX_ACTION_BYTES, "the server").await else {
+        return failed(StatusCode::BAD_GATEWAY);
     };
     let native = Arc::clone(&state.native);
     result_for_page(move || native.act(action)).await
@@ -460,15 +478,30 @@ async fn handle_window_request(
     if request.method() != Method::POST {
         return empty(StatusCode::METHOD_NOT_ALLOWED);
     }
-    let body = Limited::new(request.into_body(), MAX_WINDOW_BYTES);
-    let Ok(body) = body.collect().await else {
-        return empty(StatusCode::PAYLOAD_TOO_LARGE);
-    };
-    let Read::Message(request) = factory_desktop_protocol::read(&body.to_bytes()) else {
-        return empty(StatusCode::BAD_REQUEST);
-    };
+    let request = read_message(request.into_body(), MAX_WINDOW_BYTES, "the page").await;
     let native = Arc::clone(&state.native);
-    result_for_page(move || native.window(request)).await
+    match request {
+        Ok(request) => result_for_page(move || native.window(request)).await,
+        Err(status) => empty(status),
+    }
+}
+
+/// Reads a message of up to this many bytes. If that fails, the log says why, but not what was in it.
+async fn read_message<M: Message>(
+    body: Incoming,
+    limit: usize,
+    sender: &str,
+) -> Result<M, StatusCode> {
+    let (status, why) = match Limited::new(body, limit).collect().await {
+        Err(_) => (StatusCode::PAYLOAD_TOO_LARGE, "too long or cut off"),
+        Ok(body) => match factory_desktop_protocol::read(&body.to_bytes()) {
+            Read::Message(message) => return Ok(message),
+            Read::Refused(reason) => (StatusCode::BAD_REQUEST, reason),
+            Read::Unknown(_) => (StatusCode::BAD_REQUEST, "unknown type"),
+        },
+    };
+    log::warn!("The app can't read a message from {sender}: {why}.");
+    Err(status)
 }
 
 /// Does something that may take a while, away from the threads that serve requests.

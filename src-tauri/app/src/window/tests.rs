@@ -121,6 +121,7 @@ fn a_reload_is_allowed_until_the_portal_is_in_the_window() {
         Some(&origin),
         origin.as_url(),
         PageLoadEvent::Started,
+        false,
     );
     assert_eq!(reload(), Navigation::Block);
 }
@@ -131,8 +132,16 @@ fn a_reload_is_allowed_until_the_portal_is_in_the_window() {
 fn a_reload_counts_even_if_it_is_reported_with_the_portals_address() {
     let (events, start) = (PageEvents::default(), StartScreen::default());
     let origin = DesktopOrigin::loopback(43123).unwrap();
-    let begins =
-        |url: &Url| page_loaded(&events, &start, Some(&origin), url, PageLoadEvent::Started);
+    let begins = |url: &Url| {
+        page_loaded(
+            &events,
+            &start,
+            Some(&origin),
+            url,
+            PageLoadEvent::Started,
+            false,
+        )
+    };
     start.window_opens(true);
     start.lets_in(origin.as_url());
     let number = start.leave().unwrap();
@@ -144,6 +153,28 @@ fn a_reload_counts_even_if_it_is_reported_with_the_portals_address() {
     start.lets_in(origin.as_url());
     begins(origin.as_url());
     assert!(start.has_portal());
+}
+
+/// While the server starts again, a reload shows a page that only says so. It takes no events, and the
+/// portal follows with the same address.
+#[test]
+fn events_wait_while_another_page_stands_in_for_the_portal() {
+    let (events, start) = (PageEvents::default(), StartScreen::default());
+    let origin = DesktopOrigin::loopback(43123).unwrap();
+    let open = PageEvent::Open {
+        href: "/runs/3f".to_owned().try_into().unwrap(),
+    };
+    let loads = |has_stand_in| {
+        let page = origin.as_url();
+        let follow = |event| page_loaded(&events, &start, Some(&origin), page, event, has_stand_in);
+        assert!(follow(PageLoadEvent::Started).is_empty());
+        follow(PageLoadEvent::Finished)
+    };
+    assert!(loads(true).is_empty());
+    assert_eq!(events.deliver(&open), None);
+    // It loads itself again every second.
+    assert!(loads(true).is_empty());
+    assert_eq!(loads(false).len(), 1);
 }
 
 #[test]
@@ -519,7 +550,7 @@ fn events_wait_for_the_portal_and_not_for_another_page() {
     let origin = DesktopOrigin::loopback(43123).unwrap();
     let load = |address: &str| {
         let url = address.parse().unwrap();
-        let follow = |event| page_loaded(&events, &start, Some(&origin), &url, event);
+        let follow = |event| page_loaded(&events, &start, Some(&origin), &url, event, false);
         assert!(follow(PageLoadEvent::Started).is_empty(), "{address}");
         let is_loading = !start.wait_until_loaded(Duration::ZERO);
         assert_eq!(is_loading, start_screen::is_start_screen(&url), "{address}");
@@ -543,6 +574,7 @@ fn events_wait_for_the_portal_and_not_for_another_page() {
         Some(&origin),
         &portal.parse().unwrap(),
         PageLoadEvent::Finished,
+        false,
     );
     assert!(cut_short.is_empty());
     assert_eq!(events.deliver(&open("/jobs")), None);

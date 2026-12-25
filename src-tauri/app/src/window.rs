@@ -549,9 +549,10 @@ fn follow_page<R: Runtime>(
 ) {
     let events = window.state::<Arc<PageEvents>>();
     let start = window.state::<Arc<StartScreen>>();
-    let has_server = window.state::<Arc<DesktopAdapter>>().has_server();
+    let adapter = window.state::<Arc<DesktopAdapter>>();
+    let (has_server, has_stand_in) = (adapter.has_server(), adapter.has_stand_in());
     let problem = start.problem();
-    for script in page_loaded(&events, &start, origin, url, event) {
+    for script in page_loaded(&events, &start, origin, url, event, has_stand_in) {
         let _ = window.eval(script);
     }
     if event == PageLoadEvent::Started
@@ -581,13 +582,14 @@ fn follow_page<R: Runtime>(
 }
 
 /// Follows the window from page to page, and returns the scripts to run in this one. Only the portal
-/// can take events, so on any other page they wait.
+/// can take events, so on any other page they wait. That goes for the page that stands in for it, too.
 fn page_loaded(
     events: &PageEvents,
     start: &StartScreen,
     origin: Option<&DesktopOrigin>,
     url: &Url,
     event: PageLoadEvent,
+    has_stand_in: bool,
 ) -> Vec<String> {
     let on_start_screen = start_screen::is_start_screen(url);
     let on_portal = origin.is_some_and(|origin| origin.allows_navigation(url));
@@ -606,7 +608,9 @@ fn page_loaded(
         }
         PageLoadEvent::Finished if on_start_screen => vec![start.page_finished()],
         // If F5 keeps the portal out, WebKit reports its end all the same.
-        PageLoadEvent::Finished if on_portal && start.has_portal() => events.page_finished(),
+        PageLoadEvent::Finished if on_portal && start.has_portal() && !has_stand_in => {
+            events.page_finished()
+        }
         PageLoadEvent::Finished => Vec::new(),
     }
 }
@@ -622,7 +626,7 @@ fn portal_path(url: &Url, origin: &DesktopOrigin) -> Option<PortalPath> {
 /// Opens a link in the browser, if it's one for there.
 fn open_external(url: &Url) {
     if external::should_open_externally(url) {
-        let _ = tauri_plugin_opener::open_url(url.as_str(), None::<&str>);
+        external::open_in_browser(url.as_str());
     }
 }
 

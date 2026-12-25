@@ -754,12 +754,17 @@ async fn a_page_loaded_without_a_server_tries_again_until_there_is_one() {
     // A refresh without an address does nothing in Chromium if the page's own has a fragment.
     let again = format!("refresh: 1; url={}/runs/3f?tab=plan\r\n", proxy.origin());
     assert!(page.contains(&again), "{page}");
+    assert!(proxy.has_stand_in());
 
     let (port, _) = fake_server(|_| StatusCode::OK).await;
     proxy.attach(port, Zeroizing::new("ab".repeat(32)));
+    // That one doesn't come into the window.
+    get(&proxy, "/api/me").await;
+    assert!(proxy.has_stand_in());
     let portal = load(&proxy, "/runs/3f?tab=plan").await;
     assert!(portal.starts_with("HTTP/1.1 200"), "{portal}");
     assert!(portal.ends_with(ANSWER));
+    assert!(!proxy.has_stand_in());
 }
 
 #[tokio::test]
