@@ -81,7 +81,7 @@
   let runs = $state<ControlRoomRunDto[]>([]);
   let runsRead: Promise<void> | null = null;
   let lookup: AbortController | undefined;
-  const pages = requestVersion();
+  let continuation: AbortController | undefined;
 
   let expandedKey = $state<string | null>(saved?.expandedKey ?? null);
 
@@ -126,7 +126,7 @@
         remainingTruncated = null;
       },
       onBeforeLoad: (cause) => {
-        pages.next();
+        continuation?.abort();
         loadingMore = false;
         if (cause === 'poll') return;
         if (cause === 'scope' || cause === 'access') {
@@ -187,21 +187,24 @@
   });
 
   async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedPull[]) {
-    const ticket = pages.next(), snapshot = loader.data;
+    if (loadingMore) return;
+    continuation = new AbortController();
+    const signal = AbortSignal.any([loader.signal, continuation.signal]);
+    const snapshot = loader.data;
     loadingMore = true;
     try {
       const more = await loadMoreSnapshotPages<PullRequestRowDto>(
         list,
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
-        loader.signal,
+        signal,
       );
-      if (!pages.current(ticket) || loader.signal.aborted || snapshot !== loader.data) return;
+      if (signal.aborted || snapshot !== loader.data) return;
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       remainingTruncated = more.truncated;
     } catch (error) {
-      if (pages.current(ticket) && !loader.signal.aborted && snapshot === loader.data) throw error;
+      if (!signal.aborted && snapshot === loader.data) throw error;
     } finally {
-      if (pages.current(ticket)) loadingMore = false;
+      if (!signal.aborted) loadingMore = false;
     }
   }
 

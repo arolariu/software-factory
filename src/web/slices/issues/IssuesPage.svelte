@@ -69,7 +69,7 @@
   let syncingConnections = $state<string[]>([]), automaticSyncConnections = $state<string[]>([]);
   let syncNote = $state.raw<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState()), loadingMore = $state(false);
   let rowsOverride = $state<ScopedIssue[] | null>(null), remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
-  let snapshotGeneration = 0;
+  let continuation: AbortController | undefined;
 
   let composer = $state<ComposerDraftState>({
     ...composerDraftFields(),
@@ -111,7 +111,8 @@
       watchScope: true, pollMs: ISSUES_POLL_MS,
       pollWhile: (d) => shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: (cause) => {
-        snapshotGeneration += 1; loadingMore = false;
+        continuation?.abort();
+        loadingMore = false;
         if (cause === 'poll' || (cause !== 'scope' && untrack(() => discussion.connection?.provider === 'local_git'))) return;
         discussion.clear(); startedRunId = null;
       },
@@ -336,19 +337,22 @@
   });
 
   async function loadMore(list: readonly TruncatedSnapshot[]) {
-    const generation = snapshotGeneration, snapshot = loader.data;
+    if (loadingMore) return;
+    continuation = new AbortController();
+    const signal = AbortSignal.any([loader.signal, continuation.signal]);
+    const snapshot = loader.data;
     const reconcile = observeIssues();
-    const currentPage = () => !loader.signal.aborted && generation === snapshotGeneration && snapshot === loader.data;
+    const currentPage = () => !signal.aborted && snapshot === loader.data;
     loadingMore = true;
     try {
-      const more = await fetchMoreIssueSnapshotPages(list, stateFilter, loader.signal);
+      const more = await fetchMoreIssueSnapshotPages(list, stateFilter, signal);
       if (!currentPage()) return;
       reconcile(more.entries);
       rowsOverride = [...loadedRows.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       publishedRows = pendingPublications(shell, scopeParts.checked, more.entries);
       remainingTruncated = more.truncated;
     } catch (error) { if (currentPage()) throw error; }
-    finally { if (generation === snapshotGeneration) loadingMore = false; }
+    finally { if (!signal.aborted) loadingMore = false; }
   }
 
   function handleIssueSaved(issue: IssueRowDto, baselineRevision: string, entry = editing) {

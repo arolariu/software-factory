@@ -1065,7 +1065,8 @@ it('does not show the previous view while an archived read is pending or fails',
 
 it('ignores a previous view’s delayed pagination after switching to Archived', async () => {
   let releasePage: ((response: Response) => void) | undefined;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  let continuation: AbortSignal | null | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?state=archived')) return Response.json({
       freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
@@ -1074,7 +1075,10 @@ it('ignores a previous view’s delayed pagination after switching to Archived',
     if (url.includes('/issues?state=open')) {
       const cursor = new URL(url, location.origin).searchParams.get('cursor');
       const n = cursor ? Number(cursor) : 1;
-      if (n === 11) return new Promise<Response>((resolve) => { releasePage = resolve; });
+      if (n === 11) {
+        continuation = init?.signal;
+        return new Promise<Response>((resolve) => { releasePage = resolve; });
+      }
       return Response.json({
         freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
         items: [{ ...sampleIssue, key: String(n), title: `Open page ${n}` }], nextCursor: String(n + 1),
@@ -1088,6 +1092,7 @@ it('ignores a previous view’s delayed pagination after switching to Archived',
   await vi.waitFor(() => expect(releasePage).toBeDefined());
   await page.getByRole('button', { name: 'Archived', exact: true }).click();
   await expect.element(page.getByText('Archived result')).toBeVisible();
+  expect(continuation?.aborted).toBe(true);
   releasePage!(Response.json({
     freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
     items: [{ ...sampleIssue, key: '11', title: 'Late open page' }], nextCursor: null,
