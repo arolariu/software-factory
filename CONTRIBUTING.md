@@ -157,8 +157,8 @@ files. It runs with `npm test`. To run it alone, use `npm test -- src/server/cor
 
 - **Own lines** are all lines of the function, minus those of functions inside it that span several
   lines. A function inside that fits on one line counts as the outer function's own.
-- **Complexity** is 1, plus 1 for each `if`, loop, `catch`, `case`, `?:`, `&&`, `||` and `??`.
-  Functions inside count on their own.
+- **Complexity** is 1, plus 1 for each `if`, loop, `catch`, `case`, `?:`, `&&`, `||` and `??`, in
+  the body and in parameter defaults. Functions inside count on their own.
 
 A failure names the function as `file#name`, the line where it starts, both numbers and what to do.
 A function without a name gets the name of the nearest named function around it, or `module` at the

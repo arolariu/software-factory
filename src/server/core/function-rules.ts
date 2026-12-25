@@ -54,6 +54,7 @@ function complexityOf(fn: FunctionWithBody): number {
     if (BRANCHES.has(node.kind) || (ts.isBinaryExpression(node) && LOGICAL_OPERATORS.has(node.operatorToken.kind))) complexity++;
     ts.forEachChild(node, visit);
   };
+  for (const parameter of fn.parameters) visit(parameter);
   visit(fn.body);
   return complexity;
 }

@@ -80,6 +80,14 @@ describe('scanFunctionViolations', () => {
     expect(violations).toEqual([]);
   });
 
+  it('counts the conditions in parameter defaults, also inside destructuring', () => {
+    const violations = scan({
+      'src/server/a.ts': `export function f(a: any, b = a ?? 1, { c = a || b }: any = {}) {\n${conditions(13)}\n}\n`,
+    });
+
+    expect(summarize(violations)).toEqual(['src/server/a.ts#f src/server/a.ts:1 15 16']);
+  });
+
   it('counts the lines and conditions of a function inside on their own if it spans several lines', () => {
     const inner = `  const inner = (a: number) => {\n${lines(30)}\n${conditions(14)}\n  };`;
     const violations = scan({
