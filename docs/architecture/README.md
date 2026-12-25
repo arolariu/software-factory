@@ -118,7 +118,7 @@ on demand. GitHub.com owns hosted records. The [Classic Git adapter](../../src/s
 uses version 2 tracker records, not version 1 run checkpoints. Review reads committed
 objects, never the checkout. The queue still uses snapshots. The tab keeps
 opaque outstanding request IDs in `sessionStorage`, scoped by connection,
-generation and PR or composer for GitHub, and by command digest for Classic
+generation and PR number or source digest for GitHub, and by command digest for Classic
 Git. It stores neither descriptions nor diffs.
 
 Disconnecting asks for confirmation and rechecks the owner and connection first. The API takes a

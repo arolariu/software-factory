@@ -66,12 +66,23 @@
     choices = undefined;
     source = '';
     editing = false;
+    pending = undefined;
     try {
       if (pullKey) review = await client.review(pullKey);
       else choices = await client.branches();
       const generation = review?.generation ?? choices?.generation;
-      if (!local && generation) pending = client.pending(generation);
+      if (!local && generation) pending = await client.pending(generation);
     } catch (reason) { error = failure(reason); }
+    finally { busy = false; }
+  }
+
+  async function selectSource(value: string) {
+    source = value;
+    if (local || !choices) return;
+    busy = true;
+    error = '';
+    try { pending = await client.pending(choices.generation, source); }
+    catch (reason) { error = failure(reason); source = ''; }
     finally { busy = false; }
   }
 
@@ -132,7 +143,7 @@
   {#if pending && !busy}
     <div><button type="button" onclick={() => pending && void submit(pending)}>Recheck request</button></div>
   {/if}
-  <fieldset disabled={busy || !!pending}>
+  <fieldset disabled={busy || (!!pending && (!!pullKey || local))}>
     {#if !pullKey}
       <div class="actions">
         <label>Repository
@@ -142,7 +153,7 @@
         </label>
         {#if choices}
           <label>Source branch
-            <select bind:value={source}>
+            <select value={source} onchange={event => void selectSource(event.currentTarget.value)}>
               <option value="">Select a branch</option>
               {#each choices.sources as ref (ref)}<option value={ref}>{ref}</option>{/each}
             </select>
@@ -154,12 +165,12 @@
       {#if choices && !choices.complete}<p>Only the first 1,000 branches were checked.</p>{/if}
     {/if}
     {#if editing || !pullKey}
-      <label>PR title<input bind:value={title} maxlength="256" /></label>
-      <label>Description (Markdown)<textarea rows="4" bind:value={body} maxlength="65536"></textarea></label>
+      <label>PR title<input bind:value={title} maxlength="256" disabled={!!pending} /></label>
+      <label>Description (Markdown)<textarea rows="4" bind:value={body} maxlength="65536" disabled={!!pending}></textarea></label>
       <div class="actions">
         {#if !pullKey}
-          <label class="check"><input type="checkbox" bind:checked={draft} /> Create as draft</label>
-          <button class="primary" type="button" disabled={!source || !title.trim()} onclick={create}>Create pull request</button>
+          <label class="check"><input type="checkbox" bind:checked={draft} disabled={!!pending} /> Create as draft</label>
+          <button class="primary" type="button" disabled={!!pending || !source || !title.trim()} onclick={create}>Create pull request</button>
           <button type="button" onclick={cancel}>Cancel</button>
         {:else}
           <button class="primary" type="button" disabled={!title.trim()} onclick={() => update('edit')}>Save changes</button>

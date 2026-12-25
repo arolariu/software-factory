@@ -148,6 +148,7 @@
   let creating = $state(false);
   let composer = $state<ReturnType<typeof PullPanel>>();
   let editor = $state<ReturnType<typeof PullPanel>>();
+  let linkedEditor = $state<ReturnType<typeof PullPanel>>();
   async function mayDiscard() {
     return shell.confirm?.({
       title: 'Discard pull request changes?',
@@ -306,7 +307,7 @@
 
   async function switchState(next: 'active' | 'closed') {
     if (stateFilter === next) return;
-    if ((composer?.dirty() || editor?.dirty()) && !await mayDiscard()) return;
+    if ((composer?.dirty() || editor?.dirty() || linkedEditor?.dirty()) && !await mayDiscard()) return;
     prFilter = '';
     rowsOverride = null;
     stateFilter = next;
@@ -377,7 +378,7 @@
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
     {#if linkedKey && /^[1-9]\d{0,15}$/.test(linkedKey) && linkedRepo && !linkedEntry && loader.currentAccess}
       {#key linkedRepo.generation}
-        <PullPanel connections={[linkedRepo]} pullKey={linkedKey} linked changed={refreshPull} />
+        <PullPanel bind:this={linkedEditor} connections={[linkedRepo]} pullKey={linkedKey} linked changed={refreshPull} />
       {/key}
     {/if}
     {#if creating && writable.length && loader.currentAccess}

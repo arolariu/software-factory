@@ -7,32 +7,40 @@ import { loadScopedSnapshots, splitScopeConnections, type TruncatedSnapshot } fr
 
 export interface ScopedPull { connection: ConnectionItemDto; item: PullRequestRowDto }
 
-async function retrySlot(id: string, command: PullCommandDto) {
-  const bytes = new TextEncoder().encode(JSON.stringify([id, { ...command, requestId: undefined }]));
+async function digestKey(value: string) {
+  const bytes = new TextEncoder().encode(value);
   const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
-  return `factory.pull:${Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('')}`;
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
 export function pullClient(id: string, signal: AbortSignal, pullKey?: string) {
   const url = `/api/connections/${encodeURIComponent(id)}/pull-requests`;
-  const slot = (generation: number) => `factory.pull:${id}:${generation}:${pullKey ?? 'create'}`;
+  const prefix = (generation: number) => `factory.pull:${id}:${generation}:${pullKey ?? 'create'}:`;
+  const slots = (generation: number) => Object.keys(sessionStorage).filter(key => key.startsWith(prefix(generation)));
   return {
     branches: () => readPortal<PullBranchesDto>(`${url}/branches`, signal),
     review: (key: string) => readPortal<PullReviewDto>(`${url}/${encodeURIComponent(key)}`, signal),
-    pending(generation: number) {
-      const requestId = sessionStorage.getItem(slot(generation));
+    async pending(generation: number, source = '') {
+      const slot = source ? prefix(generation) + await digestKey(source) : slots(generation)[0];
+      const requestId = slot && sessionStorage.getItem(slot);
       return requestId ? { generation, requestId } : undefined;
     },
     clear({ generation, requestId }: PullRecheckDto) {
-      if (sessionStorage.getItem(slot(generation)) === requestId) sessionStorage.removeItem(slot(generation));
+      for (const slot of slots(generation)) {
+        if (sessionStorage.getItem(slot) === requestId) sessionStorage.removeItem(slot);
+      }
     },
     async hosted(input: PullCommandDto | PullRecheckDto) {
       const writing = 'action' in input;
-      if (writing) sessionStorage.setItem(slot(input.generation), input.requestId);
+      if (writing) {
+        const slot = prefix(input.generation) + ('source' in input ? await digestKey(input.source) : '');
+        signal.throwIfAborted();
+        sessionStorage.setItem(slot, input.requestId);
+      }
       return sendStore<{ key: string }>(writing ? url : `${url}/recheck`, 'POST', input, signal);
     },
     async local(command: PullCommandDto) {
-      const key = await retrySlot(id, command);
+      const key = `factory.pull:${await digestKey(JSON.stringify([id, { ...command, requestId: undefined }]))}`;
       signal.throwIfAborted();
       const requestId = sessionStorage.getItem(key) ?? command.requestId;
       sessionStorage.setItem(key, requestId);

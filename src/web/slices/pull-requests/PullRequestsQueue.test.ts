@@ -37,7 +37,7 @@ it('rechecks a draft PR after navigation without storing private fields or posti
     if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
     if (url.endsWith('/branches')) {
       if (++reads === 1) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
-      return Response.json({ sources: ['topic'], target: 'trunk', generation: 3, complete: false });
+      return Response.json({ sources: ['topic', 'other'], target: 'trunk', generation: 3, complete: false });
     }
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
     if (url.endsWith('/pull-requests') || url.endsWith('/recheck')) {
@@ -69,11 +69,41 @@ it('rechecks a draft PR after navigation without storing private fields or posti
   expect(JSON.stringify(sessionStorage)).not.toMatch(/Private title|Private description/);
   await button('Recheck request').click();
   await expect.element(page.getByText(/Could not verify/)).toBeVisible();
+  await expect.element(button('Cancel')).toBeEnabled();
+  await expect.element(page.getByRole('combobox', { name: 'Repository', exact: true })).toBeEnabled();
+  const source = page.getByRole('combobox', { name: 'Source branch' });
+  await source.selectOptions('other');
+  await page.getByLabelText('PR title').fill('Separate PR');
+  await expect.element(button('Create pull request')).toBeEnabled();
+  await source.selectOptions('topic');
+  await expect.element(button('Create pull request')).toBeDisabled();
   await button('Recheck request').click();
   await expect.element(page.getByText(/Created pull request #7/)).toBeVisible();
   expect(writes[0]).toMatchObject({ title: 'Private title', draft: true, source: 'topic', target: 'trunk' });
   const evidence = { generation: 3, requestId: writes[0]!.requestId };
   expect(writes.slice(1)).toEqual([evidence, evidence]);
+});
+
+it('does not discard a linked edit outside the snapshot on a tab switch', async () => {
+  const previous = location.href;
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/pull-requests/90')) return Response.json({ key: '90', title: 'Change', source: 'topic',
+      target: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), state: 'open', complete: true, body: '', diff: '+history' });
+    return Response.json({ runs: [] });
+  });
+  const confirm = vi.fn(async () => false);
+  try {
+    history.replaceState(null, '', '/pull-requests?repo=r1&pull=90');
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ confirm }) });
+    await page.getByRole('button', { name: 'Edit pull request' }).click();
+    await page.getByLabelText('PR title').fill('Unfinished');
+    await page.getByRole('button', { name: 'Closed', exact: true }).click();
+    expect(confirm).toHaveBeenCalledOnce();
+    await expect.element(page.getByLabelText('PR title')).toHaveValue('Unfinished');
+  } finally { history.replaceState(null, '', previous); }
 });
 
 it('loads a linked closed local PR outside the active snapshot', async () => {
