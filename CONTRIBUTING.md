@@ -159,12 +159,17 @@ files. It runs with `npm test`. To run it alone, use `npm test -- src/server/cor
 - **Own lines** are all lines of the function, minus those of functions inside it that span several
   lines. A function inside that fits on one line counts as the outer function's own.
 - **Complexity** is 1, plus 1 for each `if`, loop, `catch`, `case`, `?:`, `&&`, `||` and `??`, in
-  the body and in parameter defaults. Functions inside count on their own.
+  the body and in parameter defaults. Functions inside count on their own. Assignments such as `??=`,
+  `||=` and `&&=` don't count.
 
 A failure names the function as `file#name`, the line where it starts, both numbers and what to do.
 A function without a name gets the name of the nearest named function around it, or `module` at the
-top level. The second one there ends in ` (2)`. To get within the limit, move parts into functions of
-their own that each do one thing, for example one that reads from Git and one that decides.
+top level. The second one there ends in ` (2)`. The numbers follow the order of the file, so a new
+function takes the number of the one it comes before, and the test may name a listed one instead.
+That is why each message lists every function above the limit with the same name in the file, with
+its line and numbers: check each and split the new one. To get within the limit, move parts into
+functions of their own that each do one thing, for example one that reads from Git and one that
+decides.
 
 **Known big functions.** [function-rules.baseline.test.json](src/server/core/function-rules.baseline.test.json)
 lists the functions that were above the limit when the check came. Don't add new ones. When one gets
@@ -176,7 +181,8 @@ listed function grows: don't let it.
 **What the check cannot see:**
 
 - Functions in Svelte markup, such as `onclick={() => …}`.
-- A listed function that grows, or a new function that takes the name and number of a listed one.
+- A listed function that grows, or a new function that takes the place of a listed one with the same
+  name, as long as no more functions with that name are above the limit than before.
 
 The linter's `max-lines-per-function` is not used: it counts the lines of the functions inside too, so
 it would also report functions that are only long because they wrap others. Every file still has at

@@ -36,7 +36,7 @@ export interface ArtifactRoutesPort {
     | undefined;
   /** Acknowledges external commits on the artifact branch after validating manifest, tree, and `jobs/` YAML. */
   readonly acknowledgeDrift?:
-    | ((requester: Requester, connectionId: string) => MaybePromise<ArtifactBranchStatus>)
+    | ((requester: Requester, connectionId: string, reviewedHead?: string) => MaybePromise<ArtifactBranchStatus>)
     | undefined;
 }
 
@@ -134,11 +134,13 @@ export function registerArtifactRoutes(app: FastifyInstance, options: ArtifactRo
     async (request, reply, { requester }) => {
       const port = requireArtifacts();
       if (!port.acknowledgeDrift) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const match = request.headers['if-match'];
+      if (match !== undefined && !/^"[0-9a-f]{40}"$/.test(match)) throw new ApiFailure('INVALID_REQUEST');
       return registrar.sendJson(
         reply,
         200,
         ArtifactBranchStatus,
-        await port.acknowledgeDrift(requester, request.params.id),
+        await port.acknowledgeDrift(requester, request.params.id, match?.slice(1, -1)),
       );
     },
   );

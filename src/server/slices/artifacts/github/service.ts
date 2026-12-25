@@ -197,9 +197,9 @@ export function createArtifactGitHubService({
     },
 
     getDriftDiff: driftInspector.getDriftDiff,
-    async acknowledgeDrift(requester, connectionId) {
+    async acknowledgeDrift(requester, connectionId, reviewedHead) {
       await recoverOwnershipHolds(requester, connectionId);
-      return verifyHolds(requester, connectionId, await driftInspector.acknowledgeDrift(requester, connectionId));
+      return verifyHolds(requester, connectionId, await driftInspector.acknowledgeDrift(requester, connectionId, reviewedHead));
     },
     putArtifact: commitWriter.putArtifact,
     commitArtifacts: commitWriter.commitArtifacts,

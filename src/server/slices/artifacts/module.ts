@@ -147,7 +147,7 @@ interface ArtifactsModule {
   ): Promise<ArtifactBranchDriftResponse>;
   initializeBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   recheckBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
-  acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
+  acknowledgeDrift(requester: Requester, connectionId: string, reviewedHead?: string): Promise<ArtifactBranchStatus>;
 }
 
 /**
@@ -239,8 +239,8 @@ export function createArtifactsModule(options: ArtifactsModuleOptions): Artifact
     return withPendingMetadataCount(connectionId, delta.status)!;
   }
 
-  async function acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus> {
-    const status = await github.acknowledgeDrift(requester, connectionId);
+  async function acknowledgeDrift(requester: Requester, connectionId: string, reviewedHead?: string): Promise<ArtifactBranchStatus> {
+    const status = await github.acknowledgeDrift(requester, connectionId, reviewedHead);
     if (status.state === 'ready' && status.observedHeadSha) {
       options.onHydrateNeeded?.(requester, connectionId, status.observedHeadSha);
     }

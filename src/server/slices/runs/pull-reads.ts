@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
+import { LRUCache } from 'lru-cache';
 import type { RunPullDto, RunPullFileDto, RunPullFileQueryDto } from '../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -45,9 +46,9 @@ interface RunPullReadsDeps {
  */
 export function createRunPullReads(deps: RunPullReadsDeps) {
   const { store, access, identity, cursorKey, visibleRun, now } = deps;
-  const filesBySha = new Map<string, CachedFiles>();
-  const docsBySha = new Map<string, CachedDocs>();
-  const livePullCache = new Map<string, { at: number; value: RunPullDto }>();
+  const filesBySha = new LRUCache<string, CachedFiles>({ max: MAX_PULL_CACHE_ENTRIES });
+  const docsBySha = new LRUCache<string, CachedDocs>({ max: MAX_PULL_CACHE_ENTRIES });
+  const livePullCache = new LRUCache<string, { at: number; value: RunPullDto }>({ max: MAX_PULL_CACHE_ENTRIES });
 
   const fileProofFor = (runId: string, number: number, baseSnapshot: string, fileId: string) =>
     createHmac('sha256', cursorKey)
@@ -55,23 +56,15 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
       .update(JSON.stringify([runId, number, baseSnapshot, fileId]))
       .digest();
 
-  function cacheSet<V>(map: Map<string, V>, key: string, value: V): void {
-    if (map.size >= MAX_PULL_CACHE_ENTRIES) {
-      const oldest = map.keys().next().value;
-      if (oldest !== undefined) map.delete(oldest);
-    }
-    map.set(key, value);
-  }
-
   function invalidateLivePull(runId: string): void {
-    for (const key of livePullCache.keys()) {
+    for (const key of [...livePullCache.keys()]) {
       if (key.includes(`:${runId}:`)) livePullCache.delete(key);
     }
   }
 
   function clearRunCaches(runId: string): void {
     invalidateLivePull(runId);
-    for (const key of filesBySha.keys()) {
+    for (const key of [...filesBySha.keys()]) {
       if (key.startsWith(`${runId}:`)) filesBySha.delete(key);
     }
   }
@@ -128,7 +121,10 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
       const storedPlanSha = store.revisions(runId).at(-1)?.headSha ?? '';
       const cacheKey = `${requester.id}:${runId}:${run.connectionGeneration}:${storedPlanSha}`;
       const cached = livePullCache.get(cacheKey);
-      if (cached && now() - cached.at < LIVE_PULL_CACHE_TTL_MS) return cached.value;
+      if (cached) {
+        if (now() - cached.at < LIVE_PULL_CACHE_TTL_MS) return cached.value;
+        livePullCache.delete(cacheKey);
+      }
       const github = await openForLivePull(run);
       const live = await github.pull(run.pull.number);
       if (live === null) return { pull: null };
@@ -142,7 +138,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
         cachedFiles
           ? Promise.resolve(cachedFiles)
           : github.pullFiles(live.number).then((listing) => {
-              cacheSet(filesBySha, filesKey, listing);
+              filesBySha.set(filesKey, listing);
               return listing;
             }),
         github.checkRuns(live.headSha),
@@ -157,7 +153,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
                   planTruncated: planDoc !== null && planDoc.length > MAX_LIVE_DOC_CHARS,
                   adrTruncated: adrDoc !== null && adrDoc.length > MAX_LIVE_DOC_CHARS,
                 };
-                cacheSet(docsBySha, docsKey, pair);
+                docsBySha.set(docsKey, pair);
                 return pair;
               },
             ),
@@ -215,7 +211,7 @@ export function createRunPullReads(deps: RunPullReadsDeps) {
           documents: docs,
         },
       };
-      cacheSet(livePullCache, cacheKey, { at: now(), value });
+      livePullCache.set(cacheKey, { at: now(), value });
       return value;
     },
     async pullFile(

@@ -51,6 +51,3 @@ export const AGENT_MODEL_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
 
 /** Anchored regex validating skill and tool list items in `.agent.md` frontmatter. */
 export const AGENT_ITEM_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}$/;
-
-/** Regex matching disallowed C0 control characters (excluding tab `\t`, `\n`, and `\r`). */
-export const DISALLOWED_C0_CONTROL_REGEX = /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/;

@@ -307,7 +307,7 @@ describe('GitHub documentation', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
   });
 
-  it('rejects a cache hit invalidated in flight and evicts the oldest entry past 32 repositories', async () => {
+  it('rejects a cache hit invalidated in flight', async () => {
     const f = fixture();
     let blockCommit = false;
     let releaseCommit!: () => void;
@@ -325,22 +325,16 @@ describe('GitHub documentation', () => {
     service.invalidate('other-connection');
     releaseCommit();
     expect((await inFlightHit).cache).toBe('unavailable');
+  });
 
-    const emptyRoot = '7'.repeat(40);
-    const multiFetcher: typeof fetch = async (url) => {
-      const match = /\/repositories\/(\d+)(.*)$/.exec(String(url))!;
-      const id = Number(match[1]);
-      const path = match[2];
-      if (path === '') return new Response(JSON.stringify({ id, default_branch: 'main' }));
-      if (path === '/commits/main') return new Response(JSON.stringify({ sha: commit, commit: { tree: { sha: emptyRoot } } }));
-      return new Response(JSON.stringify(tree(emptyRoot, [])));
-    };
-    const lru = createGitHubDocumentation({ fetcher: multiFetcher });
-    for (let id = 1; id <= 33; id++) {
-      expect((await lru.index({ ...source, repositoryId: String(id) }, 'example')).cache).toBe('miss');
-    }
-    expect((await lru.index({ ...source, repositoryId: '33' }, 'example')).cache).toBe('hit');
-    expect((await lru.index({ ...source, repositoryId: '1' }, 'example')).cache).toBe('miss');
+  it('retains recently verified documentation under capacity pressure', async () => {
+    const service = createGitHubDocumentation({ fetcher: fixture().fetcher });
+    const read = (id: number) => service.index({ ...source, connectionId: `c${id}` }, 'example');
+    for (let id = 1; id <= 32; id++) expect((await read(id)).cache).toBe('miss');
+    expect((await read(1)).cache).toBe('hit');
+    expect((await read(33)).cache).toBe('miss');
+    expect((await read(1)).cache).toBe('hit');
+    expect((await read(2)).cache).toBe('miss');
   });
 
   it('indexes an explicit branch ref separately from default_branch and invalidates all refs for the repository', async () => {

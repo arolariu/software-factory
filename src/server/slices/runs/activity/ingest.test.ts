@@ -345,11 +345,13 @@ describe('createActivityIngest', () => {
       bus,
       now: () => clock.now,
       caps: { trace: 1 },
+      maxTrackedSessions: 3,
     });
 
     const runId2 = store.createRun(makeNewRun(43));
-    ingest.record(makeEventInput(runId, { sessionRowId: 'sess-1', level: 5, eventId: 't1' }));
     ingest.record(makeEventInput(runId2, { sessionRowId: 'sess-run2', level: 5, eventId: 't2' }));
+    ingest.record(makeEventInput(runId, { sessionRowId: 'sess-1', level: 5, eventId: 't1' }));
+    ingest.record(makeEventInput(runId, { sessionRowId: 'sess-2', level: 5, eventId: 't1b' }));
 
     let finalizedAtDuringNotify: number | null = null;
     const messages: ActivityStreamMessage[] = [];
@@ -369,7 +371,9 @@ describe('createActivityIngest', () => {
       { type: 'done', runId, state: 'completed', finalized: true },
     ]);
 
-    // runId2's session cap state was preserved when runId finalized (2nd trace event hits cap of 1).
+    // Both adjacent sessions must have been freed without evicting runId2's older counter.
+    ingest.record(makeEventInput(runId2, { sessionRowId: 'other-a', level: 5, eventId: 'ta' }));
+    ingest.record(makeEventInput(runId2, { sessionRowId: 'other-b', level: 5, eventId: 'tb' }));
     expect(
       ingest.record(makeEventInput(runId2, { sessionRowId: 'sess-run2', level: 5, eventId: 't3' })),
     ).toBeNull();

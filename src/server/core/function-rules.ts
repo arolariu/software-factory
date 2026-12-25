@@ -94,6 +94,25 @@ function scriptsOf(path: string, text: string): { code: string; lineOffset: numb
     }));
 }
 
+/**
+ * Numbers functions that would share a subject. The numbers follow the order of the file, so a new function takes the
+ * number of the one it comes before, and each message lists the whole group.
+ */
+function numberSubjects(violations: readonly FunctionViolation[]): FunctionViolation[] {
+  return [...Map.groupBy(violations, ({ subject }) => subject).values()].flatMap((group) => {
+    if (group.length === 1) return group;
+    const members = group.map(({ location, ownLines, complexity }) =>
+      `${location} (${ownLines} own lines, complexity ${complexity})`).join(', ');
+    return group.map((violation, index) => ({
+      ...violation,
+      subject: index === 0 ? violation.subject : `${violation.subject} (${index + 1})`,
+      message: `${violation.message} ${group.length} functions above the limit share this subject and are numbered in ` +
+        `the order of the file: ${members}. A new one takes the number of the one it comes before, so check each and ` +
+        'split the new one.',
+    }));
+  });
+}
+
 /** Measures every function of a file and returns those above the limit, numbering the ones that would share a subject. */
 function measureFile(path: string, text: string): FunctionViolation[] {
   const violations: FunctionViolation[] = [];
@@ -119,8 +138,7 @@ function measureFile(path: string, text: string): FunctionViolation[] {
     };
     visit(file);
   }
-  return [...Map.groupBy(violations, ({ subject }) => subject).values()].flatMap((group) =>
-    group.map((violation, index) => (index === 0 ? violation : { ...violation, subject: `${violation.subject} (${index + 1})` })));
+  return numberSubjects(violations);
 }
 
 /**
@@ -131,7 +149,8 @@ function measureFile(path: string, text: string): FunctionViolation[] {
  * - Functions in Svelte markup, such as `onclick={() => …}`, are not measured.
  * - A function without a name gets the name of the nearest named function around it, or `module` at the top level. So does
  *   a class field such as `handle = () => …`. Its number follows the order of the file, so it changes when an earlier
- *   function with the same subject gets within the limit.
+ *   function with the same subject gets within the limit, and a new function takes the number of the one it comes
+ *   before. That is why each message lists every function with its subject.
  */
 export function scanFunctionViolations(rootDir: string): FunctionViolation[] {
   const root = resolve(rootDir);

@@ -13,6 +13,7 @@ import { builtInSkills } from './builtins.js';
 import { MAX_SKILL_BODY_BYTES } from './constants.js';
 import { createSkillsModule } from './module.js';
 import { registerSkillRoutes } from './routes.js';
+import { seedHistoricalSkill } from './historical-skill.test-helper.js';
 
 const ORIGIN = 'http://localhost:3000';
 const SKILLS_URL = '/api/settings/skills';
@@ -70,6 +71,17 @@ describe('registerSkillRoutes', () => {
   const headersFor = (sid = 'sess-owner', csrf = true) => ({
     cookie: `factory_session=${sid}`,
     ...(csrf && { origin: ORIGIN, 'x-csrf-token': 'csrf-ok' }),
+  });
+
+  it('exposes the original files and a closed repair code only on owner inspection', async () => {
+    const { id, files } = seedHistoricalSkill(db);
+    const url = `${SKILLS_URL}/${id}/versions/1`;
+    const result = await inject({ method: 'GET', url, headers: headersFor() });
+    expect(result.statusCode).toBe(200);
+    expect(result.json()).toEqual({ version: 1, files, body: 'Body', frontmatter: null, frontmatterProblem: 'SKILL_NEEDS_REPAIR' });
+    expect((await inject({ method: 'GET', url, headers: headersFor('sess-guest') })).statusCode).toBe(403);
+    expect((await inject({ method: 'POST', url: SKILLS_URL, headers: headersFor(), payload: { files } })).json().code)
+      .toBe('INVALID_SKILL');
   });
 
   it('enforces session auth, owner authorization, CSRF verification, and built-in read-only 409 guards', async () => {

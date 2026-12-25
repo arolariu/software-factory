@@ -475,7 +475,17 @@ describe('jobs-model', () => {
     expect(canAcknowledgeDrift({ ...baseDrift, hasMore: true })).toBe(false);
     expect(hasUnloadedDriftFiles({ ...baseDrift, truncated: true, omittedCount: 2 })).toBe(true);
     expect(canAcknowledgeDrift({ ...baseDrift, truncated: true, omittedCount: 2 })).toBe(false);
-    expect(canAcknowledgeDrift({ ...baseDrift, truncated: true, omittedCount: 0 })).toBe(true);
+    const incomplete = { ...baseDrift, truncated: true, omittedCount: 0 };
+    expect(canAcknowledgeDrift(incomplete)).toBe(false);
+    expect(canAcknowledgeDrift(incomplete, true)).toBe(false);
+    expect(canAcknowledgeDrift({ ...incomplete, reviewUrl: 'https://github.com/org/repo/compare/a..b' }, true)).toBe(true);
+    const file = { path: 'jobs/example/job.yaml', status: 'modified' as const, valid: true, validationError: null, patch: null };
+    const unavailable = { ...baseDrift, files: [file], totalFiles: 1 };
+    expect(canAcknowledgeDrift(unavailable)).toBe(false);
+    expect(canAcknowledgeDrift(unavailable, true)).toBe(false);
+    expect(canAcknowledgeDrift({ ...unavailable, files: [{ ...file, patch: '' }] })).toBe(true);
+    expect(canAcknowledgeDrift({ ...unavailable, valid: false }, true)).toBe(false);
+    expect(canAcknowledgeDrift({ ...unavailable, hasMore: true }, true)).toBe(false);
 
     const draft = {
       id: 'd1', kind: 'issue' as const, title: 'T', summary: 'S', body: 'B', labels: [],

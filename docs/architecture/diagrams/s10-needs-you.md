@@ -13,6 +13,7 @@ sequenceDiagram
   opt Run has a pull request
     Portal->>Factory: Read live pull request
     Factory-->>Portal: Revision, mergeability and checks or unavailable
+    Note over Factory: Reading cached PR evidence does not extend its 15-second lifetime
     Portal->>Portal: Show evidence separately from command availability
     opt Review finding on a matching head and exact path
       Portal->>Factory: Read file by head, base snapshot, file ID and proof

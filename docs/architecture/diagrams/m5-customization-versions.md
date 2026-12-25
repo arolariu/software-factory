@@ -6,6 +6,8 @@
 stateDiagram-v2
   [*] --> Current : save or import
   Current --> Historical : save a newer version
+  Current --> Repair : incompatible skill header, intact files
+  Repair --> Historical : owner saves a corrected version
   Historical --> [*] : delete entry
   Current --> [*] : delete entry
   state Current {
@@ -21,7 +23,8 @@ stateDiagram-v2
 ```
 
 Archive and restore apply to the whole entry. Stored versions are immutable.
-Duplicate a built-in skill to edit a copy. Edit plugin-owned server definitions
+Duplicate a valid built-in skill to edit a copy. Incompatible built-ins stay
+read-only until a release supplies a correction. Edit plugin-owned server definitions
 in the plugin. Saving a plugin version without one of its active servers deletes that
 server with its history and secrets. An archived server stays, and adding its definition
 again reuses its record. Deleting the whole plugin removes its servers and their secrets.

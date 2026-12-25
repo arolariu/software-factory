@@ -206,11 +206,16 @@ describe('artifacts slice routes and module composition', () => {
       ).toBe(400);
       expect(fn).not.toHaveBeenCalled();
 
-      const ok = await server.inject({ method: 'POST', url, headers: writeHeaders });
+      const reviewed = 'a'.repeat(40);
+      if (suffix === 'acknowledge-drift') {
+        expect((await server.inject({ method: 'POST', url, headers: { ...writeHeaders, 'if-match': '*' } })).statusCode).toBe(400);
+      }
+      const ok = await server.inject({ method: 'POST', url, headers: { ...writeHeaders, 'if-match': `"${reviewed}"` } });
       expect(ok.statusCode).toBe(200);
       expect(ok.headers['cache-control']).toBe('no-store');
       expect(ok.json()).toEqual(sampleStatus);
-      expect(fn).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1');
+      if (suffix === 'acknowledge-drift') expect(fn).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1', reviewed);
+      else expect(fn).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1');
     }
 
     acknowledgeDrift.mockImplementationOnce(() => {
