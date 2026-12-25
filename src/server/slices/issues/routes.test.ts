@@ -540,6 +540,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
 
       let lost: { title: string; body: string } | undefined;
       let posts = 0;
+      let offline = false;
       const connection = {
         id: 'c1',
         subject: '7',
@@ -556,7 +557,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         connections: () => ({ items: [] }),
         fetcher: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const href = String(input);
-          if (href.endsWith('/repos/contoso/api')) return Response.json({ id: 999 });
+          if (href.endsWith('/repos/contoso/api')) return offline ? new Response(null, { status: 503 }) : Response.json({ id: 999 });
           if (href.includes('/labels')) return Response.json([{ name: 'frontend' }]);
           if (href.includes('/issues?')) return Response.json([
             { ...lost, number: 78, created_at: sampleIssue.createdAt, user: { id: 7 } },
@@ -646,6 +647,11 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       });
       expect(createdOut.issue.key).toBe('77');
       expect(createdOut.description.content).toContain('## Before and after');
+      offline = true;
+      const retry = { title: 'Retry', requestId: 'preflight' };
+      await expect(module.createIssue(requester, 'c1', retry)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+      offline = false;
+      expect((await module.createIssue(requester, 'c1', retry)).issue.key).toBe('77');
       const attempt = { title: 'Lost', requestId: 'intent' };
       await expect(module.createIssue(requester, 'c1', attempt)).rejects.toMatchObject({ code: 'ISSUE_UPDATE_UNCERTAIN' });
       expect(lost?.body).toContain('<!-- software-factory:issue:');

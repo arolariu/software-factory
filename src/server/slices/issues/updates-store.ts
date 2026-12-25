@@ -55,6 +55,8 @@ export function createIssueUpdates(
     WHERE id=? AND state='in_flight'`);
   const interrupted = db.prepare(`UPDATE repository_issue_updates
     SET state='uncertain',problem_code='PROVIDER_ERROR',updated_at=? WHERE state='in_flight'`);
+  const retry = db.prepare(`UPDATE repository_issue_updates SET state='in_flight',problem_code=NULL,updated_at=?
+    WHERE id=? AND state='failed'`);
 
   function result(row: UpdateRow): StartedIssueUpdate {
     if (row.state === 'confirmed' && row.result_json) {
@@ -85,6 +87,9 @@ export function createIssueUpdates(
         const existing = find.get(requester.id, input.requestId);
         if (existing) {
           checked(existing, input.fingerprint);
+          if (existing.state === 'failed' && existing.work_item_key === 'create' && retry.run(now(), existing.id).changes) {
+            return { state: 'perform', id: existing.id };
+          }
           return result(existing);
         }
         const at = now();
