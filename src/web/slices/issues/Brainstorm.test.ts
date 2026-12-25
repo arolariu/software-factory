@@ -933,23 +933,36 @@ it('starts over with the idea of an unconfirmed start after leaving the page', a
   await expect.element(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toBeVisible();
 });
 
+it('asks before the idea from the composer comes back after it was cleared', async () => {
+  await open();
+  await page.getByLabelText(/^Idea or enhancement prompt/).fill('Export orders');
+  await button('Brainstorm with AI').click();
+  await page.getByLabelText('What are you exploring?').fill('');
+  await backToIssues();
+  await expect.element(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toBeVisible();
+});
+
 it.each([
-  ['the edited idea', '', 'Export orders as CSV'],
-  ['the draft that was changed since', 'Import orders', 'Import orders'],
-])('starts over with %s of an unconfirmed start', async (_what, changed, expected) => {
+  ['the edited idea', 'Export orders as CSV', undefined, 'Export orders as CSV'],
+  ['no idea if that was cleared', '', undefined, ''],
+  ['the draft that was changed since', 'Export orders as CSV', 'Import orders', 'Import orders'],
+  ['no idea if the draft was cleared since', 'Export orders as CSV', '', ''],
+])('after an unconfirmed start, starts over with %s', async (_what, sent, changed, expected) => {
   const { control } = await open();
   control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'
     ? Promise.reject(new TypeError('Response lost')) : undefined;
   const prompt = page.getByLabelText(/^Idea or enhancement prompt/);
   const idea = page.getByLabelText('What are you exploring?');
+  // A draft with a title can go without an idea.
+  await page.getByLabelText('Title', { exact: true }).fill('Orders');
   await prompt.fill('Export orders');
   await button('Brainstorm with AI').click();
   await expect.element(idea).toHaveValue('Export orders');
-  await idea.fill('Export orders as CSV');
+  await idea.fill(sent);
   await button('Start brainstorming').click();
   await expect.element(button('Retry start')).toBeEnabled();
   await button('Cancel').click();
-  if (changed) await prompt.fill(changed);
+  if (changed !== undefined) await prompt.fill(changed);
   await button('Brainstorm with AI').click();
   await button('Start over').click();
   await button('Abandon request').click();

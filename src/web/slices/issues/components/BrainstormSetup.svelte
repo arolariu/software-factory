@@ -40,7 +40,7 @@
   let attempt: { input: string; requestId: string } | undefined;
   // Once it's sent, the request keeps the idea.
   let isSent = false;
-  $effect(() => shell.guardLeave?.(() => !isSent && !!idea.trim() && idea.trim() !== (seed.prompt ?? '').trim()));
+  $effect(() => shell.guardLeave?.(() => !isSent && !revoked && idea.trim() !== (seed.prompt ?? '').trim()));
 
   const main = $derived(options?.models.find(m => m.id === mainId));
   const otherModels = $derived(options?.models.filter(m => main?.family && m.family && m.family !== main.family) ?? []);
@@ -143,9 +143,8 @@
   }
 
   onMount(() => {
-    // The unconfirmed request has the newest idea, unless the draft was changed since.
-    const sent = pending?.seed.prompt;
-    idea = (starts.isFrom(origin) && sent) || seed.prompt || sent || '';
+    // The unconfirmed request has the newest idea, unless the draft was changed since. Either can be empty.
+    idea = (pending && (!origin || starts.isFrom(origin)) ? pending.seed : seed).prompt ?? '';
     isSent = !!pending;
     if (!pending) void load();
     return () => { controller.abort(); };
