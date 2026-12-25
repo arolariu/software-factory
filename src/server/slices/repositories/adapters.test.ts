@@ -2,6 +2,7 @@ import { context, logs, metrics, propagation, SpanStatusCode, trace } from '@ope
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { expect, it, vi } from 'vitest';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
+import { ApiFailure } from '../../core/http/problems.js';
 import { createRepositoryProvider } from './adapters.js';
 import { classifyIssueView } from './provider.js';
 import type { RepositoryAccess } from './types.js';
@@ -67,6 +68,12 @@ it('keeps the publication marker out of editable text and restores it on a body 
   expect(edit.available && edit.fields.find(field => field.name === 'description')?.value.content).toBe('Details');
   await client.updateWorkItem!('99', date, { body: 'New' });
   expect(JSON.parse(String(fetcher.mock.calls.at(-1)?.[1]?.body))).toEqual({ body: `New${marker}` });
+});
+
+it('preserves the dispatch guard refusal when access changes before PATCH', async () => {
+  const { client, fetcher } = adapter([Response.json(ghIssue)]);
+  fetcher.mockRejectedValueOnce(new ApiFailure('ACCESS_UNVERIFIED'));
+  await expect(client.updateWorkItem!('99', date, { state: 'closed' })).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
 });
 
 it('normalizes GitHub close reasons on list and detail rows', async () => {
