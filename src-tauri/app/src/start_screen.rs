@@ -411,6 +411,7 @@ mod tests {
             StartupIssue::AlreadyRunning,
             StartupIssue::DataDirectory,
             StartupIssue::Owner,
+            StartupIssue::KeyStore,
             StartupIssue::Vault,
             StartupIssue::TooNew,
             StartupIssue::UpgradeTooOld,

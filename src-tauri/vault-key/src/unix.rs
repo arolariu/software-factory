@@ -42,6 +42,25 @@ fn entry(identity: &KeyIdentity) -> io::Result<Entry> {
         .map_err(|_| unavailable_store_error())
 }
 
+/// Makes a default keyring if there's none, because the library only looks for one. A desktop that has
+/// always signed in by itself has none yet. As with any other app, it asks for a password then.
+#[cfg(target_os = "linux")]
+fn ensure_default_keyring() -> io::Result<()> {
+    use secret_service::{EncryptionType, Error, blocking::SecretService};
+
+    let ensure = || {
+        // No secret goes over this connection.
+        let service = SecretService::connect(EncryptionType::Plain)?;
+        match service.get_default_collection() {
+            Err(Error::NoResult) => service
+                .create_collection("Default keyring", "default")
+                .map(drop),
+            found => found.map(drop),
+        }
+    };
+    ensure().map_err(|_| unavailable_store_error())
+}
+
 #[cfg(test)]
 pub(crate) fn entry_for_test(identity: &KeyIdentity) -> io::Result<Entry> {
     entry(identity)
@@ -73,6 +92,8 @@ impl KeyStore for UnixKeyStore {
             return Ok(existing);
         }
 
+        #[cfg(target_os = "linux")]
+        ensure_default_keyring()?;
         entry(identity)?
             .set_secret(key.as_slice())
             .map_err(|_| unavailable_store_error())?;

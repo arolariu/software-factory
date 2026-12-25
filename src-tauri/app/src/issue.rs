@@ -7,6 +7,8 @@ pub enum StartupIssue {
     AlreadyRunning,
     DataDirectory,
     Owner,
+    /// The computer's key store doesn't give the vault key.
+    KeyStore,
     Vault,
     TooNew,
     UpgradeTooOld,
@@ -59,6 +61,11 @@ impl StartupIssue {
             if text.contains("Git is not available") {
                 return Self::Git;
             }
+            if text.contains("Secret Service is unavailable")
+                || text.contains("Keychain is unavailable")
+            {
+                return Self::KeyStore;
+            }
             if text.contains("Desktop vault key")
                 || text.contains("credential vault")
                 || text.contains("native credential vault")
@@ -90,6 +97,15 @@ impl StartupIssue {
             }
             Self::Owner => {
                 "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again."
+            }
+            // A package names no publisher, so macOS asks again after each update.
+            #[cfg(target_os = "macos")]
+            Self::KeyStore => {
+                "Software Factory can't read its key from your keychain. If macOS asks for the keychain's password, enter it and choose Always Allow. Then try again."
+            }
+            #[cfg(not(target_os = "macos"))]
+            Self::KeyStore => {
+                "Software Factory can't use your desktop's keyring. Unlock it, or choose a password if your desktop wants to make one. If you have none, install GNOME Keyring or KWallet. Then try again."
             }
             Self::Vault => {
                 "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."

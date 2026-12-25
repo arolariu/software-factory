@@ -1174,6 +1174,7 @@ dependencies = [
  "keyring",
  "keyring-core",
  "libc",
+ "secret-service",
  "sha2",
  "tempfile",
  "windows-sys 0.61.2",

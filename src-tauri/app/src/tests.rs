@@ -540,6 +540,22 @@ fn startup_errors_select_actionable_sanitized_messages() {
             "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again.",
         ),
         (
+            io::Error::other(
+                "Desktop vault key failed: The Linux Secret Service is unavailable. Unlock the login keyring and try again.",
+            ),
+            StartupIssue::KeyStore.message(),
+        ),
+        (
+            io::Error::other(
+                "Desktop vault key failed: The macOS Keychain is unavailable. Unlock the login keychain and try again.",
+            ),
+            StartupIssue::KeyStore.message(),
+        ),
+        (
+            io::Error::other("Desktop readiness failed: Database from a newer version."),
+            "This version of Software Factory is older than your data. Start the newest version that you've used, or restore the backup from before its upgrade. Nothing was changed.",
+        ),
+        (
             io::Error::other("Desktop readiness failed: Database too old to upgrade."),
             "Software Factory can't upgrade this database, because it is from a much older version. Start a build of commit a87f8565f once, then start this one. Nothing was changed.",
         ),
