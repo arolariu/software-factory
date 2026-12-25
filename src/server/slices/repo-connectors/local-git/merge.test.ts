@@ -64,6 +64,25 @@ it('reviews and merges a standalone tracker PR exactly once without a run or che
     .rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
 });
 
+it('closes a local PR after source deletion without accepting stale merges or recreating the source', async () => {
+  const { connector, binding, git, initial } = await connectedFixture();
+  git('checkout', '-qb', 'gone');
+  git('commit', '--allow-empty', '-qm', 'Change');
+  const pulls = connector.standalone(binding);
+  const { generation } = binding;
+  await pulls.write({ action: 'create', generation, requestId: 'new', title: 'Change', source: 'gone',
+    target: 'main', body: '', draft: false });
+  const { head, base, revision } = await pulls.detail('1');
+  git('checkout', '-q', 'main');
+  git('branch', '-D', 'gone');
+  const pins = { key: '1', generation, head, base, revision, confirmed: true } as const;
+  await expect(pulls.write({ ...pins, action: 'merge', requestId: 'merge' })).rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  await pulls.write({ ...pins, action: 'close', requestId: 'close' });
+  expect(await pulls.detail('1')).toMatchObject({ state: 'closed', revision: '2', head, base });
+  expect(git('rev-parse', 'main')).toBe(initial);
+  expect((await pulls.branches()).sources).toEqual([]);
+});
+
 it('can close an oversized local pull without merging an incomplete diff', async () => {
   const { connector, binding, git, root, initial } = await connectedFixture();
   git('checkout', '-qb', 'large');

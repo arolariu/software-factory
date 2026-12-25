@@ -68,7 +68,8 @@ async function merge(binding: LocalBinding, pr: StandalonePull) {
 async function change(binding: LocalBinding, pr: StandalonePull, input: Exclude<PullCommandDto, { action: 'create' }>) {
   if (input.revision !== String(pr.revision) || pr.state === 'merged') throw new ApiFailure('PULL_HEAD_CHANGED');
   if ((input.action === 'reopen') !== (pr.state === 'closed')) throw new ApiFailure('ACTION_UNAVAILABLE');
-  Object.assign(pr, await tips(binding, pr.headRef));
+  const missingSource = input.action === 'close' && !(await branchHead(binding, pr.headRef));
+  if (!missingSource) Object.assign(pr, await tips(binding, pr.headRef));
   if (input.head !== pr.headSha || input.base !== pr.baseSha) throw new ApiFailure('PULL_HEAD_CHANGED');
   pr.revision++;
   switch (input.action) {
@@ -81,7 +82,7 @@ async function change(binding: LocalBinding, pr: StandalonePull, input: Exclude<
     case 'reopen': pr.state = 'open'; break;
     case 'merge': await merge(binding, pr); break;
   }
-  return pr;
+  return { pr, missingSource };
 }
 
 export function localStandalone(binding: LocalBinding, tracker: LocalTracker) {
@@ -128,12 +129,13 @@ export function localStandalone(binding: LocalBinding, tracker: LocalTracker) {
       if (input.generation !== generation) throw new ApiFailure('LOCAL_GIT_CHANGED');
       const result = await tracker.write(`standalone:${input.requestId}`, input, async head => {
         const { counters } = await tracker.readTracker(head);
-        const pr = input.action === 'create' ? await create(input, String(counters.nextPull))
+        const { pr, missingSource } = input.action === 'create' ? { pr: await create(input, String(counters.nextPull)), missingSource: false }
           : await change(binding, await read(head, input.key, counters.nextPull), input);
         if (!Value.Check(StandalonePull, pr)) throw new ApiFailure('INVALID_REQUEST');
         if (input.action === 'create' || input.action === 'reopen') await ensureNew(head, pr);
         const entries = [jsonEntry(pathFor(pr.key), pr)];
         if (input.action === 'create') entries.push(jsonEntry('local/counters.json', { ...counters, nextPull: counters.nextPull + 1 }));
+        if (missingSource) return { entries, value: pr.key, refs: [{ ref: pr.headRef, expected: null }] };
         return { entries, value: pr.key, refs: [
           { ref: pr.headRef, expected: pr.headSha },
           { ref: target, expected: pr.baseSha, ...(pr.mergedSha && { next: pr.mergedSha }) },
