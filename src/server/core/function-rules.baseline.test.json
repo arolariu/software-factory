@@ -264,8 +264,6 @@
   "src/server/slices/runs/store/telemetry-costs-queries.ts#insightsMaterials",
   "src/server/slices/runs/usage.ts#durableUsage",
   "src/server/slices/settings/authorization.ts#pollNext",
-  "src/server/slices/skills/format.ts#blockScalar",
-  "src/server/slices/skills/format.ts#readFrontmatter",
   "src/server/slices/skills/generation.ts#observe",
   "src/shared/slices/agents/format.ts#parseAgentMd",
   "src/shared/slices/artifacts/attachments.ts#detectAttachmentMimeTypePreflight",

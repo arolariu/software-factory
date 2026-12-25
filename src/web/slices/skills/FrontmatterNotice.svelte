@@ -4,7 +4,9 @@
   import { hiddenCharactersLabel } from './api.js';
 
   interface Field { id: string; label: string; text: string; update: (text: string) => void }
-  const { fields, problems, saving }: { fields: Field[]; problems: string[]; saving: boolean } = $props();
+  const { fields, problems, saving, escapedHidden = 0 }: {
+    fields: Field[]; problems: string[]; saving: boolean; escapedHidden?: number | undefined;
+  } = $props();
   const hits = $derived.by(() => {
     const result = [];
     for (const field of fields) {
@@ -63,6 +65,9 @@
   <NoticeBanner title="Check frontmatter">
     {#each problems as problem}<p>{problem}</p>{/each}
   </NoticeBanner>
+{/if}
+{#if escapedHidden}
+  <NoticeBanner message={`${hiddenCharactersLabel(escapedHidden)} in YAML escapes.`} />
 {/if}
 {#if hits.length}
   <NoticeBanner message={`${hiddenCharactersLabel(hits.length)}${oneLine ? ` on line ${first!.number}` : ''}.`}>

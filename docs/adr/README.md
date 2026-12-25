@@ -24,7 +24,7 @@ new record from the [template](template.md).
 | [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner per factory, and preconditions instead of feature flags | 0026, 0037 | [Claim, connect and sync](../architecture/README.md#claim-connect-and-sync) |
 | [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | The owner can merge a reviewed head in the portal | Proposed 0034 | [Owner commands](../architecture/run-engine.md#owner-commands) and [time-limited PR evidence](../architecture/diagrams/s10-needs-you.md) |
 | [0036](0036-serve-a-static-sveltekit-portal-from-fastify.md) | Build the portal with static SvelteKit, still served by Fastify | None | [Portal sitemap](../architecture/diagrams/x1-portal-sitemap.md) |
-| [0037](0037-two-execution-runtimes.md) | Two runtimes, GitHub-managed and factory-managed, behind one contract | None | [Runtime matrix](../architecture/runtime-capability-matrix.md) |
+| [0037](0037-two-execution-runtimes.md) | Two runtimes, GitHub-managed and factory-managed, behind one contract | None | [Runtime matrix](../architecture/runtime-capability-matrix.md) and [skill history outside execution](../architecture/diagrams/m5-customization-versions.md) |
 | [0038](0038-one-schema-and-upgrades-from-v56.md) | Create new databases from one schema, and upgrade existing ones from v56 | None | [Database guide](../architecture/database.md) |
 | [0039](0039-the-server-drives-the-desktop-app.md) | The server drives the desktop app, and the page gets no native permissions | None | [Desktop messages](../architecture/README.md#desktop-messages) |
 

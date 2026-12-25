@@ -45,6 +45,10 @@ account read clears nothing.
 reads, and CSRF-protected writes for agents, skills, plugins and MCP servers. Other slices, such as
 issues, runs, Jobs and Settings, have their own write helpers. A change and its CSRF read share one
 trace and one cancellation signal.
+
+The Skills editor, server and embedded plugin skills use one [text-only YAML reader](../../src/shared/slices/skills/frontmatter.ts).
+Intact versions with incompatible headers remain [inspectable but cannot be duplicated](diagrams/m5-customization-versions.md).
+
 On the server, [composition routes](../../src/server/core/composition/portal-routes.ts) and each
 slice's `routes.ts` bind the request and response schemas in
 [src/shared/slices](../../src/shared/slices/) to module operations. Authentication,

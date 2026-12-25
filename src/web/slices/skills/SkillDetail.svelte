@@ -32,6 +32,8 @@
   const path = $derived(`${SKILLS_API_PATH}/${encodeURIComponent(id)}`);
   let detail = $state<SkillDetail>();
   let shown = $state<SkillVersionFiles>();
+  let repairVersion = $state<number>();
+  const latestNeedsRepair = $derived(repairVersion !== undefined && repairVersion === detail?.skill.latestVersion);
   let comparison = $state<{ before: SkillVersionFiles; after: SkillVersionFiles }>();
   let editing = $state<Draft>();
   let conflict = $state(false);
@@ -100,6 +102,7 @@
   }
 
   function displayVersion(next: SkillVersionFiles) {
+    if (next.version === detail?.skill.latestVersion) repairVersion = next.frontmatter === null ? next.version : undefined;
     if (shown?.version !== next.version) opened = ['SKILL.md'];
     shown = next;
     comparison = undefined;
@@ -230,7 +233,12 @@
     void perform(() => trackAction(`ui.action.capability.skill_${action}`, {
       'ui.component': 'SkillDetail', 'capability.kind': 'skill', 'capability.action': action, 'skill.id': id,
     }, async () => {
+      const previous = detail?.skill.latestVersion;
       detail = (await sendStore<SkillDetail>(`${path}/${action}`, 'POST', undefined, lifetime.signal))!;
+      if (detail.skill.latestVersion !== previous) {
+        const latest = await readStore<SkillVersionFiles>(`${path}/versions/${detail.skill.latestVersion}`, lifetime.signal);
+        repairVersion = latest.frontmatter === null ? latest.version : undefined;
+      }
     }));
   }
 
@@ -251,6 +259,7 @@
 
   function duplicate(event: SubmitEvent) {
     event.preventDefault();
+    if (latestNeedsRepair) return;
     const name = copyName;
     void perform(() => trackAction('ui.action.capability.skill_duplicate', {
       'ui.component': 'SkillDetail', 'capability.kind': 'skill', 'capability.action': 'duplicate', 'skill.id': id,
@@ -354,6 +363,20 @@
       {@const versions = detail.versions}
       {@const hiddenCount = shownSummary?.hiddenCharacters ?? skill.hiddenCharacters}
 
+      {#if version.frontmatter === null || latestNeedsRepair}
+        <p class="notice" role="alert">
+          {#if version.frontmatter === null}
+            v{version.version} needs repair. This version's YAML is invalid. You can still inspect the files.
+          {:else}
+            The latest version v{skill.latestVersion} needs repair. Duplicate uses the latest version.
+          {/if}
+          {#if latestNeedsRepair}
+            {#if skill.origin === 'owner'}Edit the latest version and save a correction before duplicating it.
+            {:else}This built-in skill is read-only. Update the factory to get a corrected version.{/if}
+          {/if}
+        </p>
+      {/if}
+
       {#if editing && activeLayer === 'edit'}
         {@const draft = editing}
         <div class="group" role="tabpanel" id={`${uid}-panel-edit`} aria-label="Edit">
@@ -379,11 +402,11 @@
         {#if !editing}
           <div class="group toolbar">
             {#if skill.origin === 'builtin'}
-              <p class="toolbar-note">Built-in skills are read-only. Duplicate one to change it.</p>
+              <p class="toolbar-note">Built-in skills are read-only.{latestNeedsRepair ? '' : ' Duplicate one to change it.'}</p>
             {/if}
             <form class="duplicate-form" onsubmit={duplicate}>
-              <label><span>Name for the copy</span><input bind:value={copyName} required maxlength="64" autocomplete="off" spellcheck="false" /></label>
-              <button type="submit" disabled={busy}>Duplicate</button>
+              <label><span>Name for the copy</span><input bind:value={copyName} required maxlength="64" autocomplete="off" spellcheck="false" disabled={latestNeedsRepair} /></label>
+              <button type="submit" disabled={busy || latestNeedsRepair}>Duplicate</button>
             </form>
             {#if skill.origin === 'owner' && confirmingDelete}
               <div class="confirm" role="group" aria-labelledby={`${uid}-delete`}>

@@ -11,3 +11,7 @@ export const HIDDEN_CHARACTER_PATTERN =
 export function countHiddenCharacters(text: string): number {
   return text.match(HIDDEN_CHARACTER_PATTERN)?.length ?? 0;
 }
+
+/** Reject lone surrogates and C0 controls except tabs and line endings. */
+export const textInvalid = (text: string): boolean =>
+  !text.isWellFormed() || /[\u0000-\u0008\u000B\u000C\u000E-\u001F]/.test(text);
