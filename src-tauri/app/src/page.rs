@@ -60,9 +60,13 @@ impl PageEvents {
         self.is_in_front.store(is_in_front, Ordering::Relaxed);
     }
 
-    /// Another page is loading. It can't take events yet.
+    /// Another page is loading, or this one is gone. It can't take events yet.
     pub fn page_started(&self) {
         self.state().ready = false;
+    }
+
+    pub fn is_ready(&self) -> bool {
+        self.state().ready
     }
 
     /// The page can take events from now on. Returns the scripts for those that waited, in order.

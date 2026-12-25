@@ -52,7 +52,6 @@ use std::{
 
 use factory_desktop_protocol::{PageEvent, PipeMessage};
 use tauri::{AppHandle, Context, Manager as _, RunEvent, Runtime, WindowEvent, Wry};
-use tauri_plugin_window_state::StateFlags;
 
 use adapter::DesktopAdapter;
 use crash::Crashes;
@@ -111,17 +110,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         }))
         .plugin(login::plugin())
         .plugin(tauri_plugin_dialog::init())
-        .plugin(
-            tauri_plugin_window_state::Builder::new()
-                // Not `VISIBLE`: the plugin would show the window before it's ready.
-                .with_state_flags(
-                    StateFlags::SIZE
-                        | StateFlags::POSITION
-                        | StateFlags::MAXIMIZED
-                        | StateFlags::FULLSCREEN,
-                )
-                .build(),
-        )
+        .plugin(window::plugin())
         .manage(adapter)
         .manage(Arc::new(PageEvents::default()))
         .manage(Arc::new(Crashes::default()))

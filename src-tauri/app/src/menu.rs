@@ -1,4 +1,4 @@
-//! The menu bar on macOS. The other systems have these commands in the portal's command palette.
+//! The menu bar on macOS. The other systems have most of these commands in the portal's command palette.
 
 use std::{sync::Arc, thread};
 

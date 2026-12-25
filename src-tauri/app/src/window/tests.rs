@@ -39,7 +39,7 @@ fn window_title_carries_one_count() {
 #[test]
 fn a_second_launch_before_the_window_exists_does_nothing() {
     let app = tauri::test::mock_app();
-    assert!(!bring_forward(app.handle()));
+    assert!(bring_forward(app.handle()).is_none());
 }
 
 #[test]
@@ -244,8 +244,8 @@ fn portal(app: &App<MockRuntime>, page: &str) -> String {
     format!("{}{page}", portal.origin.as_url())
 }
 
-/// Calls [`show`] and waits until there's a window. A mock window can't come forward on Linux, and
-/// keeps no cookie, so what follows from there is up to the test.
+/// Calls [`show`] and waits until there's a window. A mock window keeps no cookie, so what follows from
+/// there is up to the test.
 fn show_and_wait(app: &App<MockRuntime>, href: Option<&str>) {
     let (shown, is_shown) = mpsc::channel();
     let href = href.map(|href| href.to_owned().try_into().unwrap());

@@ -119,7 +119,8 @@ struct State {
     tries: u64,
     /// The try that's bringing the portal into the window. A reload can still end it.
     under_way: Option<u64>,
-    /// The portal is in the window. From there, no way leads back to this page.
+    /// The portal is in the window. No page leads back to this one. Only the app can load it again, into
+    /// a window that's new or empty.
     has_portal: bool,
     /// Where the window should go first in the portal.
     address: Option<PortalPath>,

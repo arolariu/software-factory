@@ -18,7 +18,6 @@ use tauri_plugin_dialog::{MessageDialogButtons, MessageDialogKind, MessageDialog
 
 use crate::{
     adapter::DesktopAdapter,
-    page::PageEvents,
     questions::{self, Question},
     start_screen::StartScreen,
     status::StatusBoard,
@@ -174,9 +173,9 @@ fn quit_if_agreed<R: Runtime>(app: &AppHandle<R>, agreed: Loss) {
     if !loss.exceeds(agreed) {
         return quit(app);
     }
-    // Over a window that's behind others, nobody would see the question.
-    let is_in_front = app.state::<Arc<PageEvents>>().is_in_front();
-    let window = app.get_webview_window(MAIN).filter(|_| is_in_front);
+    // The window comes forward with the question. It could cover one that isn't over it, and nobody
+    // would find that.
+    let window = window::bring_forward(app);
     let quitting = Arc::clone(&app.state::<Arc<Quitting>>());
     quitting
         .asks_over_window
@@ -221,6 +220,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        page::PageEvents,
         status::{Phase, tests::with_local_sessions},
         tests::{asked, mock_app, next_question, started_app},
     };
@@ -282,26 +282,25 @@ mod tests {
         std::fs::remove_dir_all(data).unwrap();
     }
 
+    /// The tray's menu takes the focus, so the window isn't in front then. But it could cover a question
+    /// that isn't over it, and nobody would find that.
     #[test]
-    fn the_question_hangs_on_the_window_only_if_the_owner_looks_at_it() {
-        let (app, data) = started_app("covered");
-        let board = app.state::<Arc<StatusBoard>>();
-        board.set_phase(Phase::Running);
-        board.set_status(with_local_sessions(1));
-        for is_in_front in [false, true] {
-            app.state::<Arc<PageEvents>>().set_in_front(is_in_front);
+    fn the_question_is_over_the_window_if_there_is_one() {
+        for (make_app, has_window) in [(mock_app as fn(&str) -> _, false), (started_app, true)] {
+            let (app, data) = make_app("asks-over");
+            let board = app.state::<Arc<StatusBoard>>();
+            board.set_phase(Phase::Running);
+            board.set_status(with_local_sessions(1));
+            assert!(!app.state::<Arc<PageEvents>>().is_in_front());
             request_quit(app.handle());
             let question = next_question(&app);
-            assert_eq!(question.over_window, is_in_front);
-            // One question is enough. If it's over the window, that comes forward, which a mock
-            // window can't do on Linux.
-            if !is_in_front {
-                request_quit(app.handle());
-            }
+            assert_eq!(question.over_window, has_window);
+            // One question is enough.
+            request_quit(app.handle());
             question.answer("Keep running");
             assert!(asked(&app).is_empty());
+            std::fs::remove_dir_all(data).unwrap();
         }
-        std::fs::remove_dir_all(data).unwrap();
     }
 
     #[test]

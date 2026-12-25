@@ -11,9 +11,11 @@ use cookie::Cookie;
 use factory_desktop_protocol::{PageEvent, PortalPath, ZoomStep};
 use tauri::{
     AppHandle, Manager as _, Runtime, WebviewUrl, WebviewWindow, WindowEvent,
+    plugin::TauriPlugin,
     webview::{NewWindowResponse, PageLoadEvent, WebviewWindowBuilder},
     window::Color,
 };
+use tauri_plugin_window_state::{AppHandleExt as _, StateFlags};
 use url::Url;
 
 #[cfg(not(target_os = "macos"))]
@@ -28,7 +30,7 @@ use crate::{
     questions,
     reach::keep_in_reach,
     saved,
-    settings::{Settings, SettingsStore},
+    settings::SettingsStore,
     start_screen::{self, StartScreen, start_script},
     status::StatusBoard,
     stopped, tray,
@@ -39,6 +41,20 @@ const APP_NAME: &str = "Software Factory";
 
 /// The `--canvas` of the start screen and the portal.
 pub const CANVAS: Color = Color(0xf7, 0xf8, 0xfd, 0xff);
+
+/// What the next window has from this one. Not `VISIBLE`: the plugin would show the window before it's
+/// ready.
+const KEPT: StateFlags = StateFlags::SIZE
+    .union(StateFlags::POSITION)
+    .union(StateFlags::MAXIMIZED)
+    .union(StateFlags::FULLSCREEN);
+
+/// Remembers the window's size and place.
+pub fn plugin<R: Runtime>() -> TauriPlugin<R> {
+    tauri_plugin_window_state::Builder::new()
+        .with_state_flags(KEPT)
+        .build()
+}
 
 /// Shows the window, on `href` if there is one. Creates it if it doesn't exist. Calling it twice at
 /// once makes one window. Any thread can call it, because it never waits.
@@ -92,14 +108,8 @@ pub fn put_away<R: Runtime>(app: &AppHandle<R>) {
     let notice = notify::close_notice(PLATFORM, settings.get().close_notice_shown);
     if let Some(notice) = notice {
         notify::show(app, &notice);
-        let shown = |settings: &mut Settings| settings.close_notice_shown = true;
-        if settings.problem().is_some() {
-            // Only a choice of the owner replaces a file that can't be used.
-            settings.assume(shown);
-        } else {
-            // If that can't be saved, the next close says it again.
-            let _ = settings.change(shown);
-        }
+        // If that can't be saved, the next close says it again.
+        let _ = settings.note(|settings| settings.close_notice_shown = true);
     }
 }
 
@@ -364,7 +374,8 @@ fn go_to_portal<R: Runtime>(
 }
 
 /// Closes the window, so that [`open`] can put another one in its place. A window can't learn the
-/// portal's address later, because its start-up script needs it.
+/// portal's address later, because its start-up script needs it. Never call this on the main thread.
+/// That's where the window goes.
 pub fn close_to_reopen<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     let Some(window) = app.get_webview_window(MAIN) else {
         return Ok(());
@@ -375,6 +386,14 @@ pub fn close_to_reopen<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
             let _ = closed.send(());
         }
     });
+    // By itself, the plugin only notes a maximized window when the owner closes it. It asks the window
+    // while it holds a lock that the main thread takes too, so it has to run there.
+    let handle = app.clone();
+    app.run_on_main_thread(move || {
+        if let Err(error) = handle.save_window_state(KEPT) {
+            log::warn!("The next window may have another size or place: {error}.");
+        }
+    })?;
     window.destroy()?;
     // Until then its name is taken.
     is_closed
@@ -425,26 +444,25 @@ fn is_blank(url: &Url) -> bool {
     matches!(url.as_str(), "about:blank" | "about:srcdoc")
 }
 
-/// Shows, restores and focuses the window. False when there isn't one yet.
-pub fn bring_forward<R: Runtime>(app: &AppHandle<R>) -> bool {
-    let Some(window) = app.get_webview_window(MAIN) else {
-        return false;
-    };
-    #[cfg(target_os = "linux")]
+/// Shows, restores and focuses the window. None when there isn't one yet.
+pub fn bring_forward<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
+    let window = app.get_webview_window(MAIN)?;
+    // GTK has no windows for the tests.
+    #[cfg(all(target_os = "linux", not(test)))]
     present(&window);
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(any(not(target_os = "linux"), test))]
     {
         let _ = window.show();
         let _ = window.unminimize();
         let _ = window.set_focus();
     }
-    true
+    Some(window)
 }
 
 /// GNOME and KDE hold a window back if another app was used since. `set_focus` asks with the time
 /// ours was last used, so it would only be marked as wanting attention. This asks with the current
 /// time. Wayland has none to ask for.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", not(test)))]
 fn present<R: Runtime>(window: &WebviewWindow<R>) {
     use gdkx11::{X11Window, x11_get_server_time};
     use gtk::prelude::*;

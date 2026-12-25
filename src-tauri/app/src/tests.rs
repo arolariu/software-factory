@@ -31,6 +31,7 @@ use zeroize::Zeroizing;
 
 use crate::{
     adapter::{DesktopAdapter, DesktopOrigin},
+    crash::Crashes,
     enter_portal, follow_app, follow_focus, follow_server,
     issue::{StartupFailure, StartupIssue},
     notify::{Notice, Notices, Notifier, tests::ended},
@@ -91,8 +92,12 @@ pub(crate) fn mock_app(name: &str) -> (App<MockRuntime>, PathBuf) {
     let mut context = mock_context(noop_assets());
     context.config_mut().app.app_directories_override =
         Some(AppDirectoriesOverride::Root(data.clone()));
-    let app = mock_builder().build(context).unwrap();
+    let app = mock_builder()
+        .plugin(window::plugin())
+        .build(context)
+        .unwrap();
     app.manage(Arc::new(PageEvents::default()));
+    app.manage(Arc::new(Crashes::default()));
     app.manage(Arc::new(DesktopAdapter::default()));
     let start = StartScreen::default();
     // Its setup did nothing.

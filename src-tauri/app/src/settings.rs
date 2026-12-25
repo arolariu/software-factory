@@ -192,6 +192,16 @@ impl SettingsStore {
         edit(&mut self.assumed());
     }
 
+    /// Remembers something that the owner didn't choose. Only a choice of theirs replaces a file that
+    /// can't be used, so until then it's only kept in memory.
+    pub fn note(&self, edit: impl FnOnce(&mut Settings)) -> io::Result<()> {
+        if self.problem().is_some() {
+            self.assume(edit);
+            return Ok(());
+        }
+        self.change(edit).map(drop)
+    }
+
     /// Why the owner's file isn't in use: it couldn't be read, or its content can't be used. The
     /// defaults aren't the owner's choice then. None if it's in use, or if the data folder has none.
     pub fn problem(&self) -> Option<String> {
@@ -303,6 +313,20 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn a_note_replaces_no_file_that_cannot_be_used() {
+        let folder = Folder::new("note");
+        let shown = |settings: &mut Settings| settings.close_notice_shown = true;
+        for content in ["{broken", r#"{"v":1}"#] {
+            folder.write(content);
+            let store = SettingsStore::open(folder.path());
+            store.note(shown).unwrap();
+            assert!(store.get().close_notice_shown);
+        }
+        assert!(SettingsStore::open(folder.path()).get().close_notice_shown);
+        assert!(!folder.old_file().exists());
     }
 
     /// The defaults aren't the owner's choice. What the system knows about it must not get lost with a

@@ -13,6 +13,9 @@ use tauri::{AppHandle, Manager as _, Runtime};
 
 use crate::{
     adapter::DesktopAdapter,
+    issue::StartupIssue,
+    page::PageEvents,
+    questions,
     start_screen::StartScreen,
     window::{self, MAIN},
 };
@@ -48,6 +51,8 @@ impl Crashes {
 
 /// Brings it back after a pause. Any thread can call this, because it doesn't wait.
 pub fn recover<R: Runtime>(app: &AppHandle<R>, lost: Lost) {
+    // What comes now would get lost with it.
+    app.state::<Arc<PageEvents>>().page_started();
     let pause = app.state::<Arc<Crashes>>().pause(Instant::now());
     let what = match lost {
         Lost::Page => "page",
@@ -59,15 +64,23 @@ pub fn recover<R: Runtime>(app: &AppHandle<R>, lost: Lost) {
     thread::spawn(move || {
         thread::sleep(pause);
         let recovered = match lost {
-            Lost::Page => app
-                .get_webview_window(MAIN)
-                .map_or(Ok(()), |window| window.reload()),
+            Lost::Page => reload(&app),
             Lost::Window => replace_window(&app),
         };
         if let Err(error) = recovered {
             log::error!("It can't come back: {error}.");
+            questions::tell(&app, StartupIssue::Window, || {});
         }
     });
+}
+
+fn reload<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
+    if app.state::<Arc<PageEvents>>().is_ready() {
+        // The owner was faster.
+        return Ok(());
+    }
+    app.get_webview_window(MAIN)
+        .map_or(Ok(()), |window| window.reload())
 }
 
 /// Puts another window in the place of this one. If it's hidden, the next one can wait until the owner
@@ -164,7 +177,34 @@ pub fn watch<R: Runtime>(window: &WebviewWindow<R>) {
 
 #[cfg(test)]
 mod tests {
+    use factory_desktop_protocol::PageEvent;
+    use tauri_plugin_window_state::AppHandleExt as _;
+
     use super::*;
+    use crate::tests::{next_question, started_app};
+
+    #[test]
+    fn events_wait_until_a_page_that_crashed_is_back() {
+        let (app, data) = started_app("crashed");
+        let events = app.state::<Arc<PageEvents>>();
+        events.page_finished();
+        recover(app.handle(), Lost::Page);
+        let href = "/runs/3f".to_owned().try_into().unwrap();
+        assert_eq!(events.deliver(&PageEvent::Open { href }), None);
+        assert_eq!(events.page_finished().len(), 1);
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// A mock window never says that it's gone, so there's no room for another one.
+    #[test]
+    fn an_owner_whose_window_cannot_come_back_hears_of_it() {
+        let (app, data) = started_app("no-way-back");
+        recover(app.handle(), Lost::Window);
+        assert_eq!(next_question(&app).text, StartupIssue::Window.message());
+        // It would have the same size and place.
+        assert!(data.join(app.handle().filename()).exists());
+        std::fs::remove_dir_all(data).unwrap();
+    }
 
     #[test]
     fn a_page_that_keeps_crashing_takes_longer_to_come_back() {
