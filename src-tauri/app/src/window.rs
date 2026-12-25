@@ -355,11 +355,11 @@ fn go_to_portal<R: Runtime>(
     window.set_cookie(proof.clone())?;
     // If that fails, the runtime only logs it, and the proxy would answer with an empty page. Don't
     // ask for the cookies of the address: on macOS that finds none, because it has no name.
-    let has_proof = cookies(window)?
+    let sends_proof = cookies(window)?
         .iter()
-        .any(|cookie| cookie.name_value() == proof.name_value());
-    if !has_proof {
-        return Err(io::Error::other("the window didn't keep its cookie").into());
+        .any(|cookie| cookie.name_value() == proof.name_value() && cookie.secure() != Some(true));
+    if !sends_proof {
+        return Err(io::Error::other("the window doesn't send its cookie").into());
     }
     let start = Arc::clone(&app.state::<Arc<StartScreen>>());
     let target = window.clone();

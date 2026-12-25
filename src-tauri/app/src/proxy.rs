@@ -198,13 +198,14 @@ impl NativeProxy {
         &self.origin
     }
 
+    /// Says nothing about `Secure`. For macOS, any value there makes the cookie a secure one, also
+    /// `false`. Then it never goes out, because the portal has no TLS.
     pub fn proof_cookie(&self) -> cookie::Cookie<'static> {
         cookie::Cookie::build((PROOF_COOKIE, self.proof.as_str()))
             .domain("127.0.0.1")
             .path("/")
             .http_only(true)
             .same_site(cookie::SameSite::Strict)
-            .secure(false)
             .build()
             .into_owned()
     }

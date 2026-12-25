@@ -265,6 +265,15 @@ fn the_window_starts_on_the_start_screen_and_leaves_with_its_proof() {
     let wrong = |_: &_| Ok(vec![Cookie::new("factory_desktop_proxy", "invented")]);
     assert!(show_portal_with(app.handle(), |_| Ok(Vec::new()), |_| LONG).is_err());
     assert!(show_portal_with(app.handle(), wrong, |_| LONG).is_err());
+    // The portal has no TLS, so the window keeps a secure cookie to itself. On macOS, a cookie is secure
+    // if it says anything about that, even no.
+    let secure = |_: &_| {
+        let mut cookies = proof(&app)?;
+        cookies.iter_mut().for_each(|it| it.set_secure(true));
+        Ok(cookies)
+    };
+    assert!(show_portal_with(app.handle(), secure, |_| LONG).is_err());
+    assert_eq!(proof(&app).unwrap()[1].secure(), None);
     assert!(!start.has_portal());
     assert_eq!(address(&app), start_screen::ADDRESS);
 
