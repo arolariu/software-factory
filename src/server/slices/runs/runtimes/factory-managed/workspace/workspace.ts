@@ -174,6 +174,7 @@ export function createGitWorkspacePort(options: {
   async function configureWorkspaceGit(workspacePath: string, signal?: AbortSignal): Promise<void> {
     await git(workspacePath, ['config', '--local', 'core.hooksPath', nullHooksPath], { signal });
     await git(workspacePath, ['config', '--local', 'submodule.recurse', 'false'], { signal });
+    await git(workspacePath, ['config', '--local', 'core.longpaths', 'true'], { signal });
     snapshotGitConfig(workspacePath);
   }
 
