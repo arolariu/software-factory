@@ -18,6 +18,8 @@ bash scripts/dev-instance.sh status web
 bash scripts/dev-instance.sh data desktop
 ```
 
+The `data` command needs `node_modules`. If that folder is missing, run `npm ci --ignore-scripts --strict-peer-deps` before it, but not while a copy or a build from this checkout runs.
+
 If the script reports an error, stop and say so. It is no proof that nothing runs.
 
 The web app matters too: this build deletes `dist/`, and a web server from the same checkout then serves broken pages.
@@ -30,10 +32,11 @@ Ask one question that covers everything below that applies. If nothing applies, 
 |---|---|
 | A desktop copy runs, from any checkout | How to end it. Only one development copy can run. Offer: they choose **Quit** in its tray, which protects unsaved text, or you stop it, which loses that text. Give its pid, start and checkout, and the branch and commit that would replace it. |
 | A web server runs from this checkout, or from an `unknown` one | Whether to stop it, and whether to start it again afterwards with the `launch-web-app` skill. |
+| `Busy: …` | Nothing: another start is still building. Say so, and wait for its app. Don't start a second one. When the line is gone, repeat step 1: if no copy runs, that build failed. |
 | `Upgrade: …` | Whether to upgrade the development data. Older builds can't open it afterwards. |
-| `Too new: …` | Which checkout to launch. This one can't open the data. |
+| `Can't open: …` | Which checkout to launch. This one can't open the data. Leave the old copy running until that is settled. |
 
-Do only what the answer covers. If they decline, change nothing and end here. A web server from another checkout can stay.
+Do only what the answer covers. If they decline, change nothing and end here. A web server from another checkout can stay. If one from this checkout has to keep running, offer to launch the app from a new worktree (`git worktree add --detach <folder> <commit>`), and start there from step 1.
 
 An installed Software Factory is not in the list and has its own data. Never stop it.
 
