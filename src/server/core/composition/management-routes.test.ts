@@ -27,7 +27,7 @@ async function signedInOwner() {
     .run(sha256Hex('owner-session'), binding, Date.now() + 60_000);
   if (!management.portal) throw new Error('Missing management portal');
   const app = await buildApp({
-    db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+    db, management, portal: management.portal, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   const headers = { cookie: 'factory_session=owner-session', origin, 'x-csrf-token': 'csrf-fixture' };
   return {
@@ -50,7 +50,7 @@ it('hosts credential-free setup, accepts only a same-origin pre-session, and has
   const origin = 'https://factory.example';
   const management = openManagementRuntime(db, root, { publicOrigin: origin });
   const app = await buildApp({
-    db, management, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+    db, management, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   try {
     expect((await app.inject('/api/setup/status')).json()).toEqual({
@@ -123,7 +123,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
   const authorization = management.authorization;
   if (!authorization || !management.portal) throw new Error('Missing management service');
   const app = await buildApp({
-    db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+    db, management, portal: management.portal, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   const init = async () => {
     const response = await app.inject('/api/auth/csrf');
@@ -404,7 +404,7 @@ it('registers the stores only in configured management mode', async () => {
     try {
       const app = await buildApp({
         db, management, ...(management.portal && { portal: management.portal }), staticRoot: root,
-        build: { revision: null, builtAt: null, runUrl: null },
+        build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
       });
       try {
         const response = await app.inject('/api/settings/skills');
@@ -482,7 +482,7 @@ it('handles anonymous flow queries, missing capability stores, and unresolved re
     management: { ...management, stores: undefined, syncConnection, initializeArtifactBranch },
     portal: management.portal,
     staticRoot: root,
-    build: { revision: null, builtAt: null, runUrl: null },
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   try {
     // GET /api/authorization/flows without a session cookie returns { flow: null }
@@ -532,11 +532,11 @@ it('grants and refreshes first-run setup admission only when nativeSetup is enab
   const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' }, wire);
   if (!management.portal) throw new Error('Expected configured management runtime');
   const hostedApp = await buildApp({
-    db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+    db, management, portal: management.portal, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   const nativeApp = await buildApp({
     db, management: { ...management, nativeSetup: true }, portal: management.portal, staticRoot: root,
-    build: { revision: null, builtAt: null, runUrl: null },
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   try {
     // Hosted mode never grants admission automatically on /api/setup/status or sign-in start
@@ -600,7 +600,7 @@ it.each([
       db, root, { publicOrigin: origin, githubClientId: 'factory-client', keepSignedIn }, async (url) => Response.json(github[String(url)]),
     );
     const app = await buildApp({
-      db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+      db, management, portal: management.portal, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
     });
     return { app, management };
   };

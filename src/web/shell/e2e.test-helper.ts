@@ -69,7 +69,7 @@ export const test = base.extend<Fixtures>({
       return reply ? Response.json(reply) : new Response(null, { status: 404 });
     });
     const app = await buildApp({
-      db, management, portal: management.portal, staticRoot: resolve('dist/web'), build: { revision: null, builtAt: null, runUrl: null },
+      db, management, portal: management.portal, staticRoot: resolve('dist/web'), build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
     });
     try {
       await app.listen({ host: '127.0.0.1', port });

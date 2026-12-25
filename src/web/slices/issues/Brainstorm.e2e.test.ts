@@ -115,7 +115,7 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
       }), undefined, undefined, undefined, undefined, workers,
     );
     const app = await buildApp({ db, telemetry, portal: factory.portal, staticRoot: resolve('dist', 'web'),
-      build: { revision: null, builtAt: null, runUrl: null } });
+      build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null } });
     try {
       const { identity, localGit } = factory;
       if (!localGit) throw new Error('Missing Classic Git connector');

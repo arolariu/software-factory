@@ -54,7 +54,7 @@ test('connects a registered Classic Git project, publishes a discussion and leav
     db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','actor','github.com',?,?)")
       .run(sha256Hex(session), randomUUID(), binding, Date.now() + 300_000);
     const app = await buildApp({ db, management, portal: management.portal, staticRoot: resolve('dist', 'web'),
-      build: { revision: null, builtAt: null, runUrl: null } });
+      build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null } });
     try {
       await app.listen({ host: '127.0.0.1', port });
       management.start();

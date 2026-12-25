@@ -227,7 +227,7 @@ function fixtures() {
 
 async function server(slices?: PortalSlicePorts) {
   app = await buildApp({
-    db, staticRoot: directory, build: { revision: null, builtAt: null, runUrl: null },
+    db, staticRoot: directory, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
     ...(slices && { portal: { slices, publicOrigin: origin } }),
   });
   return app;

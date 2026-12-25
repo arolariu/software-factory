@@ -56,7 +56,7 @@ async function openFactory(githubClientId?: string, hosted = false): Promise<Fas
   const factory = await buildApp({
     db,
     staticRoot: join(root, 'web'),
-    build: { revision: null, builtAt: null, runUrl: null },
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
     portal: management.portal,
     management: { ...management, nativeSetup: hosted ? undefined : true },
   });

@@ -186,7 +186,7 @@ describe('tooling scripts', () => {
 
     const artifactDir = mkdtempSync(join(tmpdir(), 'sf-webserver-assets-'));
     tempDirs.push(artifactDir);
-    const stamp = { revision: 'c'.repeat(40), builtAt: null, runUrl: null };
+    const stamp = { version: '0.4.0', revision: 'c'.repeat(40), builtAt: null, runUrl: null };
     mkdirSync(join(artifactDir, 'web', 'assets'), { recursive: true });
     writeFileSync(join(artifactDir, 'web', 'index.html'), '<main>Portal</main>');
     writeFileSync(join(artifactDir, 'build.json'), JSON.stringify(stamp));
@@ -429,7 +429,7 @@ setTimeout(() => process.exit(1), 10000);
     writeFileSync(join(fakeRoot, 'dist/web/index.html'), '<html></html>\n');
 
     expect(hasCompleteDistArtifacts(fakeRoot)).toBe(false);
-    writeFileSync(join(fakeRoot, 'dist/build.json'), '{"revision":null,"builtAt":null,"runUrl":null}\n');
+    writeFileSync(join(fakeRoot, 'dist/build.json'), '{"version":"0.4.0","revision":null,"builtAt":null,"runUrl":null}\n');
     expect(hasCompleteDistArtifacts(fakeRoot)).toBe(true);
   });
 
@@ -464,11 +464,12 @@ setTimeout(() => process.exit(1), 10000);
       buildArtifacts: (options?: {
         rootDir?: string;
         env?: NodeJS.ProcessEnv;
-      }) => { revision: string | null; builtAt: string | null; runUrl: string | null };
+      }) => { version: string; revision: string | null; builtAt: string | null; runUrl: string | null };
     };
 
     const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-build-artifacts-'));
     tempDirs.push(fakeRoot);
+    writeFileSync(join(fakeRoot, 'package.json'), '{"name":"software-factory","version":"0.4.0"}\n');
     mkdirSync(join(fakeRoot, 'src/server/core/persistence/schema'), { recursive: true });
     writeFileSync(join(fakeRoot, 'src/server/core/persistence/schema/runs.sql'), 'CREATE TABLE t (x INT) STRICT;\n');
     mkdirSync(join(fakeRoot, 'dist/server/core/persistence/schema'), { recursive: true });
@@ -489,11 +490,14 @@ setTimeout(() => process.exit(1), 10000);
       },
     });
     expect(stamp).toEqual({
+      version: '0.4.0',
       revision: sha,
       builtAt: '2026-12-17T10:00:00.000Z',
       runUrl,
     });
     expect(JSON.parse(readFileSync(join(fakeRoot, 'dist/build.json'), 'utf8'))).toEqual(stamp);
+    // The container smoke check looks for the text that follows the version.
+    expect(readFileSync(join(fakeRoot, 'dist/build.json'), 'utf8')).toMatch(/^\{"version":"0\.4\.0","revision":/);
     expect(readdirSync(join(fakeRoot, 'dist/server/core/persistence/schema'))).toEqual(['runs.sql']);
     expect(readdirSync(join(fakeRoot, 'dist/server/core/persistence/migrations'))).toEqual([]);
     expect(existsSync(join(fakeRoot, 'dist/agents/factory-planner/SKILL.md'))).toBe(true);
@@ -508,6 +512,9 @@ setTimeout(() => process.exit(1), 10000);
     expect(() =>
       buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha, BUILD_RUN_URL: 'https://evil.example/runs/1' } }),
     ).toThrow('Invalid BUILD_RUN_URL');
+    writeFileSync(join(fakeRoot, 'package.json'), '{"version":"0.4"}\n');
+    expect(() => buildArtifacts({ rootDir: fakeRoot, env: { BUILD_REVISION: sha } })).toThrow('Invalid package.json version');
+    writeFileSync(join(fakeRoot, 'package.json'), '{"version":"0.4.0"}\n');
 
     mkdirSync(join(fakeRoot, 'src/server/core/persistence/migrations'));
     writeFileSync(join(fakeRoot, 'src/server/core/persistence/migrations/20261224120000-core-one.sql'), 'SELECT 1;\n');

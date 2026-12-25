@@ -48,7 +48,7 @@ it('serves readiness while startup hydration is waiting, and starts only one pas
     vault, randomBytes(32), innerFetch, async () => ({ models: [], quota: [], credits: null }),
     { settings: () => ({ mode: 'all' }) });
   const app = await buildApp({ db, portal: auth.portal, staticRoot: 'node_modules/playwright-core/lib/vite/traceViewer',
-    build: { revision: null, builtAt: null, runUrl: null } });
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null } });
   try {
     expect(fake.catalog).toBeDefined();
     auth.start();

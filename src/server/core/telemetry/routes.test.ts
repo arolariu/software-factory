@@ -35,6 +35,7 @@ import { startBackendTelemetry, type BackendTelemetry } from './sdk.js';
 import { createTelemetrySink } from './sink.js';
 
 const BUILD = {
+  version: '0.1.0',
   revision: 'a'.repeat(40),
   builtAt: '2026-12-13T10:00:00.000Z',
   runUrl: null,

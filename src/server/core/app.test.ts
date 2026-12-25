@@ -22,6 +22,7 @@ let db: ReturnType<typeof openDatabase>;
 let app: FastifyInstance | undefined;
 
 const build = {
+  version: '0.4.0',
   revision: 'a'.repeat(40),
   builtAt: '2026-11-26T21:32:00.000Z',
   runUrl: 'https://github.com/arolariu/software-factory/actions/runs/123/attempts/2',
@@ -291,6 +292,8 @@ describe('Fastify foundation', () => {
     expect(version.headers['cache-control']).not.toContain('immutable');
     const details = await server.inject('/api/build');
     expect(details.json()).toEqual(build);
+    // The container smoke check looks for the text that follows the version.
+    expect(details.body.startsWith('{"version":"0.4.0","revision":')).toBe(true);
     expect(details.headers['cache-control']).toBe('no-store');
   });
 

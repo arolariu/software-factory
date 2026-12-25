@@ -62,7 +62,7 @@ it('signs in, connects and syncs through the app', async () => {
     .mockResolvedValueOnce(new Response('', { status: 404 }));
   const auth = openIdentityPortal(data, root, { configFile, keyFile }, transport);
   const server = await buildApp({
-    db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal,
+    db: data, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null }, portal: auth.portal,
   });
   try {
     const csrf = await server.inject('/api/auth/csrf');
@@ -187,7 +187,7 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
   });
   const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
     randomBytes(32), transport, inspectCopilot, { settings, workspacesRoot: join(root, 'workspaces') }, undefined, draft, fieldDraft);
-  const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
+  const server = await buildApp({ db: data, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
   const pre = identity.csrf(undefined).sessionId!;
   const person = (purpose: string) => ({
@@ -1008,7 +1008,7 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
     randomBytes(32), transport, undefined, undefined, undefined, draftWorkItem, draftWorkItemField,
   );
-  const server = await buildApp({ db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
+  const server = await buildApp({ db: data, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   try {
     const { identity } = auth;
     const pre = identity.csrf(undefined).sessionId!;
@@ -2476,7 +2476,7 @@ it('records createdInFactory provenance when creating an issue via POST /api/con
     transport,
   );
   const server = await buildApp({
-    db: data, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null }, portal: auth.portal,
+    db: data, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null }, portal: auth.portal,
   });
   try {
     const identity = auth.identity;

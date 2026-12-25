@@ -142,20 +142,26 @@ describe('shared core constants, types, and schemas', () => {
     expect(Value.Check(HealthSchema, { status: 'degraded' })).toBe(false);
 
     expect(Value.Check(BuildSchema, {
+      version: '0.4.0',
       revision: '0123456789abcdef0123456789abcdef01234567',
       builtAt: '2026-12-16T10:00:00Z',
       runUrl: 'https://github.com/arolariu/software-factory/actions/runs/1',
     })).toBe(true);
     expect(Value.Check(BuildSchema, {
+      version: '0.4.0',
       revision: null,
       builtAt: null,
       runUrl: null,
     })).toBe(true);
     expect(Value.Check(BuildSchema, {
+      version: '0.4.0',
       revision: 'short-sha',
       builtAt: null,
       runUrl: null,
     })).toBe(false);
+    for (const version of ['v0.4.0', '0.4', '0.4.0-rc1', '01.4.0']) {
+      expect(Value.Check(BuildSchema, { version, revision: null, builtAt: null, runUrl: null })).toBe(false);
+    }
 
     const problem: ApiProblem = {
       type: 'about:blank',
