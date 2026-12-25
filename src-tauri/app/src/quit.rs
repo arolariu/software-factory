@@ -151,6 +151,8 @@ pub struct Quitting {
     ends: AtomicBool,
     /// The owner started the app again while it was stopping.
     starts_again: AtomicBool,
+    /// The owner chose Quit while the app asked about an update.
+    quit_waits: AtomicBool,
     /// An update that came while the app asked about quitting. It asks once the owner keeps the app.
     update_waits: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
@@ -199,6 +201,8 @@ pub fn launched_again<R: Runtime>(app: &AppHandle<R>) {
 pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
     let quitting = app.state::<Arc<Quitting>>();
     if quitting.has_begun.swap(true, Ordering::Relaxed) {
+        // A question about an update may be open, and the app quits after Not now.
+        quitting.quit_waits.store(true, Ordering::Relaxed);
         if quitting.asks_over_window.load(Ordering::Relaxed) {
             window::bring_forward(app);
         }
@@ -228,6 +232,8 @@ fn quit_if_agreed<R: Runtime>(app: &AppHandle<R>, agreed: Loss) {
             // More may have begun since the app asked.
             quit_if_agreed(&handle, loss);
         } else {
+            // The answer goes for every Quit while it asked.
+            quitting.quit_waits.store(false, Ordering::Relaxed);
             quitting.has_begun.store(false, Ordering::Relaxed);
             let update = quitting.waiting_update().take();
             match update {
@@ -288,10 +294,15 @@ fn update_if_agreed<R: Runtime>(
             // Stopping the server takes a while, and the dialog shouldn't wait for it.
             thread::spawn(move || update_if_agreed(&handle, loss, install, declined));
         } else {
-            quitting.has_begun.store(false, Ordering::Relaxed);
             declined();
-            // The app may have given up on its server in the meantime.
-            stopped::ask_if_seen(&handle);
+            if quitting.quit_waits.swap(false, Ordering::Relaxed) {
+                // The owner chose Quit in the meantime, and may still be asked about it.
+                thread::spawn(move || quit_if_agreed(&handle, Loss::NOTHING));
+            } else {
+                quitting.has_begun.store(false, Ordering::Relaxed);
+                // The app may have given up on its server in the meantime.
+                stopped::ask_if_seen(&handle);
+            }
         }
     });
 }
@@ -662,6 +673,31 @@ mod tests {
         quitting.ends.store(true, Ordering::Relaxed);
         let updated = request(&app);
         assert_eq!((updated.installed(), updated.declined()), (0, 1));
+        assert!(asked(&app).is_empty());
+        std::fs::remove_dir_all(data).unwrap();
+    }
+
+    /// The owner who chooses Quit while the app asks about an update still quits after Not now.
+    #[test]
+    fn a_quit_while_the_app_asks_about_an_update_goes_on_after_not_now() {
+        let (app, data) = mock_app("quit-while-updating");
+        run_sessions(&app, 1);
+        let updated = request(&app);
+        let question = next_question(&app);
+        request_quit(app.handle());
+        assert!(asked(&app).is_empty());
+        question.answer("Not now");
+        wait_until(|| updated.declined() == 1);
+        let question = next_question(&app);
+        assert!(question.text.contains("Quitting stops it"));
+        // Keep running is an answer to both, and a later update question doesn't quit.
+        question.answer("Keep running");
+        let quitting = app.state::<Arc<Quitting>>();
+        wait_until(|| !quitting.has_begun());
+        let again = request(&app);
+        next_question(&app).answer("Not now");
+        wait_until(|| again.declined() == 1);
+        assert!(!quitting.has_begun());
         assert!(asked(&app).is_empty());
         std::fs::remove_dir_all(data).unwrap();
     }
