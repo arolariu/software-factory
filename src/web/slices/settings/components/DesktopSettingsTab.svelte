@@ -79,7 +79,8 @@
     </div>
     <div class="band" role="group" aria-labelledby="desktop-computer">
       <h2 id="desktop-computer">This computer</h2>
-      {@render choice('startAtLogin', 'Start when I sign in to my computer')}
+      {@render choice('startAtLogin', 'Start when I sign in to my computer',
+        platform === 'macos' ? 'The app has to be in the Applications folder.' : undefined)}
       {@render choice('keepAwake', 'Keep the computer awake while a local session runs',
         'The screen can still turn off, and closing the lid still sleeps.')}
     </div>

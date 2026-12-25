@@ -117,7 +117,8 @@ things need you at once, you get one notification.
 
 **Settings** has a **Desktop** tab in the app. There you choose which notifications come. The
 one for a run or job that finishes is off at first. You can also let the app start when you
-sign in to your computer. It then waits in the tray without opening its window. If you turn
+sign in to your computer. It then waits in the tray without opening its window. On macOS, move
+the app to your Applications folder first. If you turn
 that off in the startup settings of Windows or of your Linux desktop, or remove the app
 there, it goes by that from its next start. While a
 session runs on this computer, the app keeps it awake, unless you turn that off. The screen

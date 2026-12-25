@@ -37,7 +37,7 @@ use crate::{
 };
 
 pub const MAIN: &str = "main";
-const APP_NAME: &str = "Software Factory";
+pub const APP_NAME: &str = "Software Factory";
 
 /// The `--canvas` of the start screen and the portal.
 pub const CANVAS: Color = Color(0xf7, 0xf8, 0xfd, 0xff);

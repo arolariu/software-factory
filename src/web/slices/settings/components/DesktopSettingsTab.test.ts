@@ -86,6 +86,13 @@ it('has a Desktop tab only in the app', async () => {
   expect(choices.map((name) => (choice(name).element() as HTMLInputElement).checked)).toEqual([true, true, false, false, true]);
 });
 
+it('says on macOS where the app has to be before it can start at sign-in', async () => {
+  fakeDesktop('macos');
+  show();
+  await expect.element(choice('Start when I sign in to my computer'))
+    .toHaveAccessibleDescription('The app has to be in the Applications folder.');
+});
+
 it('sends only the setting that changed', async () => {
   fakeDesktop('windows');
   show();

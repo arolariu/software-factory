@@ -1,8 +1,11 @@
 //! Starting together with the computer. Off until the owner turns it on.
 
 use std::{
+    env,
     error::Error,
+    ffi::OsStr,
     io,
+    path::Path,
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
 };
@@ -10,7 +13,7 @@ use std::{
 use tauri::{AppHandle, Manager as _, Runtime, plugin::TauriPlugin};
 use tauri_plugin_autostart::ManagerExt as _;
 
-use crate::settings::SettingsStore;
+use crate::{settings::SettingsStore, window::APP_NAME};
 
 /// The system starts the app with this argument when the owner signs in to the computer. Nobody is
 /// waiting for a window then.
@@ -36,11 +39,25 @@ pub fn turn() -> MutexGuard<'static, ()> {
 /// Lets the system start the app at sign-in, or no longer. If that fails, the log says why. Only call
 /// it with the [`turn`].
 pub fn apply<R: Runtime>(app: &AppHandle<R>, wanted: bool) -> bool {
-    is_done(if wanted {
-        app.autolaunch().enable().map_err(Into::into)
-    } else {
-        disable(app)
-    })
+    is_done(if wanted { enable(app) } else { disable(app) })
+}
+
+fn enable<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn Error>> {
+    if cfg!(target_os = "macos") && is_passing(&env::current_exe()?) {
+        return Err("it has to be in the Applications folder".into());
+    }
+    app.autolaunch().enable().map_err(Into::into)
+}
+
+/// Whether macOS runs the app from its disk image, or from a place of its own because nobody has moved it
+/// since the download. After a restart, it's in neither.
+fn is_passing(program: &Path) -> bool {
+    let mut folders = program.iter().skip(1).map(OsStr::to_string_lossy);
+    let in_image = folders.next().is_some_and(|folder| folder == "Volumes")
+        && folders
+            .next()
+            .is_some_and(|name| name.starts_with(APP_NAME));
+    in_image || folders.any(|folder| folder == "AppTranslocation")
 }
 
 fn disable<R: Runtime>(app: &AppHandle<R>) -> Result<(), Box<dyn Error>> {
@@ -168,7 +185,7 @@ pub fn renew<R: Runtime>(app: &AppHandle<R>) {
                 return Ok(());
             }
             match renewal(settings.get().start_at_login, registration) {
-                Renewal::Enable => app.autolaunch().enable()?,
+                Renewal::Enable => enable(&app)?,
                 Renewal::Disable => disable(&app)?,
                 Renewal::Leave => {}
                 Renewal::Forget => {
@@ -205,6 +222,22 @@ mod tests {
             Renewal::Forget
         };
         assert_eq!(renewal(true, Missing), expected);
+    }
+
+    #[test]
+    fn a_disk_image_is_no_place_to_start_from() {
+        const PROGRAM: &str = "Software Factory.app/Contents/MacOS/software-factory";
+        for (folder, passing) in [
+            ("/Applications", false),
+            ("/Users/o/Applications", false),
+            ("/Volumes/Work/Applications", false),
+            ("/Volumes/Software Factory", true),
+            ("/Volumes/Software Factory 1", true),
+            ("/private/var/folders/x/T/AppTranslocation/3F/d", true),
+        ] {
+            let program = Path::new(folder).join(PROGRAM);
+            assert_eq!(is_passing(&program), passing, "{folder}");
+        }
     }
 
     #[test]
