@@ -2,6 +2,7 @@
 //! that hangs.
 
 use std::{
+    mem,
     process::Command,
     sync::{
         Arc, Mutex, MutexGuard, PoisonError,
@@ -143,7 +144,8 @@ fn read_answer(result: &str) -> Unsaved {
 /// How far the app is with quitting.
 #[derive(Default)]
 pub struct Quitting {
-    /// The owner is asked, or has agreed.
+    /// The owner is asked, or has agreed. Whoever sets or clears it does so under the lock of
+    /// `waiting`, so that what comes while an answer lands waits for it, and isn't lost.
     has_begun: AtomicBool,
     /// The question is open, over the window.
     asks_over_window: AtomicBool,
@@ -151,10 +153,16 @@ pub struct Quitting {
     ends: AtomicBool,
     /// The owner started the app again while it was stopping.
     starts_again: AtomicBool,
+    waiting: Mutex<Waiting>,
+}
+
+/// What came while the app asked something, and waits for the answer.
+#[derive(Default)]
+struct Waiting {
     /// The owner chose Quit while the app asked about an update.
-    quit_waits: AtomicBool,
+    quit: bool,
     /// An update that came while the app asked about quitting. It asks once the owner keeps the app.
-    update_waits: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    update: Option<Box<dyn FnOnce() + Send>>,
 }
 
 impl Quitting {
@@ -166,10 +174,8 @@ impl Quitting {
         self.ends.load(Ordering::Relaxed)
     }
 
-    fn waiting_update(&self) -> MutexGuard<'_, Option<Box<dyn FnOnce() + Send>>> {
-        self.update_waits
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Starts the app once more, if the owner asked for that too late for this one. Only call it once
@@ -200,14 +206,17 @@ pub fn launched_again<R: Runtime>(app: &AppHandle<R>) {
 /// Any thread can call it, because it never waits.
 pub fn request_quit<R: Runtime>(app: &AppHandle<R>) {
     let quitting = app.state::<Arc<Quitting>>();
+    let mut waiting = quitting.waiting();
     if quitting.has_begun.swap(true, Ordering::Relaxed) {
         // A question about an update may be open, and the app quits after Not now.
-        quitting.quit_waits.store(true, Ordering::Relaxed);
+        waiting.quit = true;
+        drop(waiting);
         if quitting.asks_over_window.load(Ordering::Relaxed) {
             window::bring_forward(app);
         }
         return;
     }
+    drop(waiting);
     let app = app.clone();
     thread::spawn(move || quit_if_agreed(&app, Loss::NOTHING));
 }
@@ -233,9 +242,12 @@ fn quit_if_agreed<R: Runtime>(app: &AppHandle<R>, agreed: Loss) {
             quit_if_agreed(&handle, loss);
         } else {
             // The answer goes for every Quit while it asked.
-            quitting.quit_waits.store(false, Ordering::Relaxed);
-            quitting.has_begun.store(false, Ordering::Relaxed);
-            let update = quitting.waiting_update().take();
+            let update = {
+                let mut waiting = quitting.waiting();
+                waiting.quit = false;
+                quitting.has_begun.store(false, Ordering::Relaxed);
+                waiting.update.take()
+            };
             match update {
                 Some(update) => update(),
                 // The app may have given up on its server in the meantime.
@@ -254,18 +266,18 @@ pub fn request_update<R: Runtime>(
     declined: impl FnOnce() + Send + 'static,
 ) {
     let quitting = app.state::<Arc<Quitting>>();
+    let mut waiting = quitting.waiting();
     if quitting.has_begun.swap(true, Ordering::Relaxed) {
-        // Under the lock, because the app may end while it looks.
-        let mut waiting = quitting.waiting_update();
         if quitting.ends() {
             drop(waiting);
             declined();
         } else {
             let app = app.clone();
-            *waiting = Some(Box::new(move || request_update(&app, install, declined)));
+            waiting.update = Some(Box::new(move || request_update(&app, install, declined)));
         }
         return;
     }
+    drop(waiting);
     let app = app.clone();
     thread::spawn(move || update_if_agreed(&app, Loss::NOTHING, install, declined));
 }
@@ -295,11 +307,18 @@ fn update_if_agreed<R: Runtime>(
             thread::spawn(move || update_if_agreed(&handle, loss, install, declined));
         } else {
             declined();
-            if quitting.quit_waits.swap(false, Ordering::Relaxed) {
+            let quits = {
+                let mut waiting = quitting.waiting();
+                let quits = mem::take(&mut waiting.quit);
+                if !quits {
+                    quitting.has_begun.store(false, Ordering::Relaxed);
+                }
+                quits
+            };
+            if quits {
                 // The owner chose Quit in the meantime, and may still be asked about it.
                 thread::spawn(move || quit_if_agreed(&handle, Loss::NOTHING));
             } else {
-                quitting.has_begun.store(false, Ordering::Relaxed);
                 // The app may have given up on its server in the meantime.
                 stopped::ask_if_seen(&handle);
             }
@@ -336,9 +355,9 @@ fn unsaved<R: Runtime>(app: &AppHandle<R>) -> Unsaved {
 fn quit<R: Runtime>(app: &AppHandle<R>) {
     let quitting = app.state::<Arc<Quitting>>();
     let update = {
-        let mut waiting = quitting.waiting_update();
+        let mut waiting = quitting.waiting();
         quitting.ends.store(true, Ordering::Relaxed);
-        waiting.take()
+        waiting.update.take()
     };
     // It finds the app ending, and gives up.
     if let Some(update) = update {
