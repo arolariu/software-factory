@@ -32,7 +32,8 @@
   const path = $derived(`${SKILLS_API_PATH}/${encodeURIComponent(id)}`);
   let detail = $state<SkillDetail>();
   let shown = $state<SkillVersionFiles>();
-  let latestNeedsRepair = $state(false);
+  let repairVersion = $state<number>();
+  const latestNeedsRepair = $derived(repairVersion !== undefined && repairVersion === detail?.skill.latestVersion);
   let comparison = $state<{ before: SkillVersionFiles; after: SkillVersionFiles }>();
   let editing = $state<Draft>();
   let conflict = $state(false);
@@ -101,7 +102,7 @@
   }
 
   function displayVersion(next: SkillVersionFiles) {
-    if (next.version === detail?.skill.latestVersion) latestNeedsRepair = next.frontmatter === null;
+    if (next.version === detail?.skill.latestVersion) repairVersion = next.frontmatter === null ? next.version : undefined;
     if (shown?.version !== next.version) opened = ['SKILL.md'];
     shown = next;
     comparison = undefined;
@@ -232,7 +233,12 @@
     void perform(() => trackAction(`ui.action.capability.skill_${action}`, {
       'ui.component': 'SkillDetail', 'capability.kind': 'skill', 'capability.action': action, 'skill.id': id,
     }, async () => {
+      const previous = detail?.skill.latestVersion;
       detail = (await sendStore<SkillDetail>(`${path}/${action}`, 'POST', undefined, lifetime.signal))!;
+      if (detail.skill.latestVersion !== previous) {
+        const latest = await readStore<SkillVersionFiles>(`${path}/versions/${detail.skill.latestVersion}`, lifetime.signal);
+        repairVersion = latest.frontmatter === null ? latest.version : undefined;
+      }
     }));
   }
 

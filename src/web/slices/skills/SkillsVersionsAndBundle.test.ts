@@ -35,6 +35,30 @@ it('keeps a repair-only built-in inspectable without offering an owner edit or i
   await expect.element(page.getByRole('button', { name: 'Duplicate' })).toBeDisabled();
 });
 
+it('refreshes repair status without leaving history when archive discovers a corrected version', async () => {
+  const valid = (version: number) => json(versionOf(version, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.\n'));
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/1': () => valid(1),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json({
+      version: 2, files: [{ path: 'SKILL.md', text: tabs.replace('description:', 'extra: &old text\ndescription:') }],
+      body: 'Use tabs.\n', frontmatter: null, frontmatterProblem: 'SKILL_NEEDS_REPAIR',
+    }),
+    'GET /api/settings/skills/repo-conventions-id/versions/3': () => valid(3),
+    'POST /api/settings/skills/repo-conventions-id/archive': () =>
+      json(detailOf({ ...conventions, latestVersion: 3, archived: true }, [summary(3), summary(2), summary(1)])),
+  });
+  await open(mountSkills(), conventions.name);
+  const version = page.getByRole('combobox', { name: 'Version' });
+  await version.selectOptions('v1');
+  await expect.element(page.getByText(/latest version v2 needs repair/i)).toBeVisible();
+  await page.getByRole('button', { name: 'Archive' }).click();
+  await expect.element(page.getByRole('button', { name: 'Duplicate' })).toBeEnabled();
+  await expect.element(page.getByText(/needs repair/)).not.toBeInTheDocument();
+  await expect.element(version).toHaveValue('v1');
+});
+
 it('shows repair-only YAML, keeps companions through a conflict and can revisit the original', async () => {
   const legacy = tabs.replace('description:', 'extra: &ignored text\ndescription:');
   const companion = { path: 'notes.md', text: 'Keep this.\r\n' };
