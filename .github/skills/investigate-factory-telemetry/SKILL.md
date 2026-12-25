@@ -15,11 +15,11 @@ Run everything from the root of the checkout, in Bash. On Windows that is Git Ba
 
 ```bash
 date; date -u                              # the developer's time and the records' time, which is UTC
-bash scripts/dev-instance.sh status web    # or desktop: which checkout ran
-bash scripts/dev-instance.sh data web      # its data folder
+bash scripts/dev-instance.sh status web    # a running copy, with its checkout and data folder
+bash scripts/dev-instance.sh data web      # the usual data folder of this checkout, or of desktop
 ```
 
-Run `data` in the checkout that had the problem, because each has its own web data. All desktop development copies share one folder. If the developer names a folder, use that, and skip `status` and `data`: they describe this checkout only.
+Use the data folder of the running copy if that is the one with the problem. Otherwise run `data` in the checkout that had it, because each has its own web data. All desktop development copies share one folder. If the developer names a folder, use that, and skip `status` and `data`: they describe this checkout only.
 
 Compare the time of the problem with the first line of `overview`. If the recording doesn't cover it, say so. `state` and `run` can still answer, because the database keeps more than the telemetry. If they don't, go to step 4.
 
@@ -56,7 +56,7 @@ Then try to prove yourself wrong: name one other explanation and the record that
 
 ## 4. If the recording isn't enough
 
-Reproduce it, on an empty folder outside the checkout (`FACTORY_DATA_DIR`) and another port (`PORT`), never on the developer's data. `bash scripts/dev-instance.sh start web` records all traces, and metrics each second. `npm start` records metrics each 10 seconds and keeps only the last 20 MB. If the code emits nothing where you need it, add a log event or a span there, reproduce, and remove it or propose to keep it.
+Reproduce it, on an empty folder outside the checkout (`FACTORY_DATA_DIR`) and another port (`PORT`), never on the developer's data. `bash scripts/dev-instance.sh start web` builds this checkout and records all traces, and metrics each second. `npm start` records metrics each 10 seconds and keeps only the last 20 MB. If the code emits nothing where you need it, add a log event or a span there, reproduce, and remove it or propose to keep it.
 
 ## 5. Report
 

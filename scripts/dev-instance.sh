@@ -9,16 +9,25 @@ fail() {
 }
 
 usage='Usage: dev-instance.sh status web|desktop | data web|desktop | stop web|desktop <pid> | start web|desktop'
-repo=$(git -C "$(dirname -- "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)
 port=${PORT:-3000}
 dev_id=dev.arolariu.softwarefactory.dev
-desktop_lock=$repo/src-tauri/target/dev-start.lock
-on_exit=:
 case "$(uname -s)" in
   MINGW* | MSYS*) platform=windows ;;
   Darwin) platform=macos ;;
   *) platform=linux ;;
 esac
+
+# Prints the one real path of a folder, with forward slashes.
+real_path() {
+  local path
+  path=$(cd -- "$1" 2>/dev/null && pwd -P) || return 1
+  if [[ $platform == windows ]]; then cygpath -m "$path"; else printf '%s\n' "$path"; fi
+}
+
+repo=$(real_path "$(dirname -- "${BASH_SOURCE[0]}")/..")
+# What this checkout runs: the lock for its build output, and the data folder of each web copy.
+own=src-tauri/target/dev
+lock=$repo/$own/lock
 
 # Prints the program that a process runs, or its working folder.
 link_of() {
@@ -31,9 +40,10 @@ link_of() {
   fi
 }
 
-# Prints "pid<TAB>started<TAB>program<TAB>command" for each process that could be ours, with forward slashes.
+# Prints "pid<TAB>started<TAB>program<TAB>folder<TAB>command" for each process that could be ours, with forward slashes. The
+# folder is where it runs. Windows doesn't tell that, but the server's database library is always in its checkout.
 processes() {
-  local all pid started command program
+  local all pid started command program folder
   if [[ $platform == windows ]]; then
     # shellcheck disable=SC2016 # PowerShell expands these.
     powershell.exe -NoProfile -NonInteractive -Command '
@@ -41,7 +51,14 @@ processes() {
       [Console]::OutputEncoding = [Text.Encoding]::UTF8
       Get-CimInstance Win32_Process | Where-Object { $_.Name -in "node.exe", "software-factory.exe" -and $_.ExecutablePath } | ForEach-Object {
         $command = if ($_.CommandLine) { $_.CommandLine } else { $_.ExecutablePath }
-        "{0}`t{1:yyyy-MM-dd HH:mm}`t{2}`t{3}" -f $_.ProcessId, $_.CreationDate, $_.ExecutablePath, $command
+        $folder = "-"
+        if ($command -match "dist[/\\]server[/\\]main\.js") {
+          try {
+            $library = (Get-Process -Id $_.ProcessId).Modules.FileName -match "[/\\]node_modules[/\\]better-sqlite3[/\\]" | Select-Object -First 1
+            if ($library) { $folder = $library -replace "[/\\]node_modules[/\\]better-sqlite3[/\\].*", "" }
+          } catch { }
+        }
+        "{0}`t{1:yyyy-MM-dd HH:mm}`t{2}`t{3}`t{4}" -f $_.ProcessId, $_.CreationDate, $_.ExecutablePath, $folder, $command
       }' | tr -d '\r' | tr '\\' '/'
     return
   fi
@@ -53,8 +70,8 @@ processes() {
   while IFS=$'\t' read -r pid started command; do
     [[ $command == *dist/server/main.js* || $command == *software-factory* ]] || continue
     # A process that ended since, or that belongs to another user, is not ours to stop.
-    program=$(link_of exe "$pid" 2>/dev/null) || continue
-    printf '%s\t%s\t%s\t%s\n' "$pid" "$started" "${program% (deleted)}" "$command"
+    program=$(link_of exe "$pid" 2>/dev/null) && folder=$(link_of cwd "$pid" 2>/dev/null) || continue
+    printf '%s\t%s\t%s\t%s\t%s\n' "$pid" "$started" "${program% (deleted)}" "${folder:--}" "$command"
   done <<< "$all"
 }
 
@@ -93,41 +110,51 @@ is_checkout() {
 # isn't surely one is left out: other programs, containers, operator commands such as setup-code, and builds of the desktop
 # app that use the installed app's data.
 instances() {
-  local all listening pid started program command checkout port answer
+  local all pid started program folder command checkout
   local server='^"?([^"]*/)?node(js)?(\.exe)?"? +"?(([^"]*)/)?dist/server/main\.js"? *$'
   local app='^(.+)/src-tauri/target/([^/]+/)?debug/software-factory(\.exe)?$'
   # An empty answer must mean that nothing runs, so a failed lookup ends the script.
   all=$(processes) || fail 'Could not list the running processes.'
-  listening=$(listeners) || fail 'Could not list the ports in use.'
-  while IFS=$'\t' read -r pid started program command; do
+  while IFS=$'\t' read -r pid started program folder command; do
     if [[ $1 == web ]]; then
       [[ $program =~ /node(js)?(\.exe)?$ && $command =~ $server ]] || continue
       checkout=${BASH_REMATCH[5]}
-      if [[ ! $checkout =~ ^(/|[A-Za-z]:/) ]]; then
-        # "npm start" gives a relative path.
-        if [[ $platform != windows ]]; then
-          checkout=$(link_of cwd "$pid" 2>/dev/null)/$checkout || continue
-          checkout=${checkout%/} checkout=${checkout%/.}
-        else
-          # Windows doesn't tell the working folder, so ask the server what it is.
-          port=$(awk -F '\t' -v pid="$pid" '$1 == pid { print $2; exit }' <<< "$listening")
-          [[ -n $port ]] && answer=$(curl -fsS -m 5 "http://127.0.0.1:$port/api/build" 2>/dev/null) &&
-            [[ $answer == *'"builtAt"'* ]] || continue
-          checkout=unknown
-        fi
-      fi
+      # "npm start" gives a relative path.
+      [[ $checkout =~ ^(/|[A-Za-z]:/) ]] || checkout=$folder/$checkout
     else
       [[ $program =~ $app ]] || continue
       checkout=${BASH_REMATCH[1]}
       grep -qsaF "$dev_id" "$program" || continue
     fi
-    [[ $checkout == unknown ]] || is_checkout "$checkout" || continue
+    checkout=$(real_path "$checkout") && is_checkout "$checkout" || continue
     printf '%s\t%s\t%s\n' "$pid" "$started" "$checkout"
   done <<< "$all"
 }
 
+# Tells whether this checkout has a running copy of an app.
+runs_here() {
+  local found
+  found=$(instances "$1") || exit 1
+  grep -qixF -e "$repo" < <(cut -f 3 <<< "$found")
+}
+
+# Tells whether a process is a start of this script. Its number can belong to another process by now.
+is_start() {
+  local command
+  [[ $1 =~ ^[0-9]+$ ]] || return 1
+  command=$({ cat "/proc/$1/cmdline" 2>/dev/null || ps -p "$1" -o args= 2>/dev/null; } | tr '\0' ' ') || return 1
+  [[ $command == *dev-instance.sh\ start\ * ]]
+}
+
+# Prints the data folder that a web copy was started with. Only this script notes it.
+data_of() {
+  local starter='' folder=''
+  { read -r starter && read -r folder; } 2>/dev/null < "$1/$own/web-$2" || true
+  if is_start "$starter"; then printf '%s' "$folder"; else printf 'unknown'; fi
+}
+
 status() {
-  local found listening holder pid started checkout ports apps
+  local found listening holder pid started checkout ports
   found=$(instances "$1") || exit 1
   listening=$(listeners) || exit 1
   if [[ -z $found ]]; then
@@ -136,12 +163,11 @@ status() {
     while IFS=$'\t' read -r pid started checkout; do
       ports=$(awk -F '\t' -v pid="$pid" '$1 == pid { print $2 }' <<< "$listening" | paste -sd, -)
       printf 'Running: pid %s, started %s, port %s, checkout %s\n' "$pid" "$started" "${ports:-none}" "$checkout"
+      [[ $1 == desktop ]] || printf '  Its data folder: %s\n' "$(data_of "$checkout" "${ports%%,*}")"
     done <<< "$found"
   fi
-  if desktop_start_is_active; then
-    apps=$(instances desktop) || exit 1
-    grep -qixF -e "$repo" < <(cut -f 3 <<< "$apps") ||
-      printf 'Busy: "start desktop" is building in this checkout. Wait for its app before you build or start anything here.\n'
+  if is_building; then
+    printf 'Busy: another start is building in this checkout. Wait for its app before you build or start anything here.\n'
   fi
   [[ $1 == web ]] || return 0
   holder=$(awk -F '\t' -v port="$port" '$2 == port { print $1; exit }' <<< "$listening")
@@ -149,9 +175,12 @@ status() {
     printf 'Port %s belongs to another program: pid %s. Do not stop it.\n' "$port" "${holder/\?/unknown}"
   fi
 }
+
 data_dir() {
   if [[ $1 == web ]]; then
-    printf '%s' "${FACTORY_DATA_DIR:-$repo/data}"
+    local folder=${FACTORY_DATA_DIR:-data}
+    [[ $folder =~ ^(/|[A-Za-z]:) ]] || folder=$repo/$folder
+    printf '%s' "$folder"
   elif [[ $platform == windows ]]; then
     printf '%s' "$(cygpath -m "$LOCALAPPDATA")/$dev_id"
   elif [[ $platform == macos ]]; then
@@ -193,6 +222,7 @@ try {
 } finally {
   db?.close();
 }
+
 NODE
   )
   printf 'Telemetry: %s/telemetry\n' "$(data_dir "$1")"
@@ -220,29 +250,36 @@ stop() {
   fail "Process $pid is still running after 20 seconds."
 }
 
-# The build of the desktop app replaces files that a second build or a web server of this checkout would use. So its start
-# holds a lock, which counts only while the process that took it is alive.
-desktop_start_is_active() {
-  local pid command
-  pid=$(cat "$desktop_lock/pid" 2>/dev/null) || return 1
-  command=$({ cat "/proc/$pid/cmdline" 2>/dev/null || ps -p "$pid" -o args= 2>/dev/null; } | tr '\0' ' ') || return 1
-  [[ $command == *dev-instance.sh* ]]
+# Both builds replace files that another build or a web server of this checkout would use. So a start holds a lock. It counts
+# until the app of that start runs, because status and start see the app itself from then on.
+is_building() {
+  local pid='' app=''
+  { read -r pid && read -r app; } 2>/dev/null < "$lock/start" || true
+  is_start "$pid" && ! runs_here "$app"
 }
 
-lock_desktop_start() {
-  mkdir -p "${desktop_lock%/*}"
-  if ! mkdir "$desktop_lock" 2>/dev/null; then
-    if [[ ! -f $desktop_lock/pid ]] || desktop_start_is_active; then
-      fail "Another \"start desktop\" is at work in this checkout. If that is wrong, delete $desktop_lock."
-    fi
-    rm -rf -- "$desktop_lock"
-    mkdir "$desktop_lock" || fail 'Another "start desktop" has just begun in this checkout.'
+take_lock() {
+  local busy="Another start is building in this checkout. If that is wrong, delete $repo/$own."
+  mkdir -p "$repo/$own"
+  # Only one start at a time may look at the lock and replace an old one.
+  mkdir "$lock.guard" 2>/dev/null || fail "$busy"
+  if [[ -d $lock ]] && is_building; then
+    rmdir "$lock.guard"
+    fail "$busy"
   fi
-  printf '%s' "$$" > "$desktop_lock/pid"
+  rm -rf -- "$lock"
+  mkdir "$lock"
+  printf '%s\n%s\n' "$$" "$1" > "$lock/start"
+  rmdir "$lock.guard"
 }
 
-unlock_desktop_start() {
-  rm -rf -- "$desktop_lock"
+# Removes only what this start made: another one can have taken over.
+clean_up() {
+  local file
+  kill "$keeper" 2>/dev/null || true
+  for file in "$lock/start" "$repo/$own/web-$port"; do
+    if [[ $(head -n 1 "$file" 2>/dev/null) == "$$" ]]; then rm -f -- "$file"; fi
+  done
 }
 
 # Records everything the code can emit: all three signals, every trace, and metrics each second, which is the shortest
@@ -252,34 +289,36 @@ full_telemetry() {
   export OTEL_TRACES_EXPORTER=otlp OTEL_METRICS_EXPORTER=otlp OTEL_LOGS_EXPORTER=otlp
 }
 
-# The server keeps two files of 10 MB, which is minutes at this rate. This keeps each file that it rotates out, as a second
+# The server keeps two files of 10 MB, which is minutes at this rate. This keeps the file that it rotated out, as a second
 # name for the same data or as a copy, and deletes the oldest after 200 files, or 2 GB.
-keep_telemetry() {
-  local folder=$1 rotated=$1/otel.1.ndjson newest name
-  local -a kept
-  while sleep 1; do
-    kept=("$folder"/history/*.ndjson)
-    newest=${kept[${#kept[@]} - 1]}
-    if [[ -f $rotated && ! $rotated -ef $newest ]] && ! cmp -s "$rotated" "$newest"; then
-      (umask 077 && mkdir -p "$folder/history")
-      name="$folder/history/$(date -u +%Y%m%dT%H%M%SZ).ndjson"
-      ln "$rotated" "$name" 2>/dev/null || cp -p "$rotated" "$name" || true
-      while ((${#kept[@]} >= 200)); do
-        rm -f -- "${kept[0]}"
-        kept=("${kept[@]:1}")
-      done
-    fi
+keep_rotated() {
+  local folder=$1/history rotated=$1/otel.1.ndjson name
+  local -a kept=("$1"/history/*.ndjson)
+  last=${last:-${kept[${#kept[@]} - 1]}}
+  [[ -f $rotated && ! $rotated -ef $last ]] && ! cmp -s "$rotated" "$last" || return 0
+  (umask 077 && mkdir -p "$folder")
+  name=$folder/$(date -u +%Y%m%dT%H%M%SZ).ndjson
+  if ! ln "$rotated" "$name" 2>/dev/null; then
+    # Without its name, a half copy is no part of the history.
+    cp -p "$rotated" "$folder/copy" && mv "$folder/copy" "$name" || { rm -f -- "$folder/copy"; return 0; }
+  fi
+  last=$name
+  kept=("$folder"/*.ndjson)
+  while ((${#kept[@]} > 200)); do
+    rm -f -- "${kept[0]}"
+    kept=("${kept[@]:1}")
   done
 }
 
 # Runs the app until it ends, with its history kept beside it.
 run_with_history() {
-  local keeper result=0
-  keep_telemetry "$1" &
-  keeper=$!
+  local folder=$1 result=0
   shift
-  # shellcheck disable=SC2064 # The process is known now.
-  trap "kill $keeper 2>/dev/null || true; $on_exit" EXIT
+  # The first start of the server can rotate the last file of the run before.
+  keep_rotated "$folder"
+  # It ends with the script, also when that is killed.
+  while sleep 1 && kill -0 "$$" 2>/dev/null; do keep_rotated "$folder"; done &
+  keeper=$!
   "$@" || result=$?
   return "$result"
 }
@@ -291,26 +330,28 @@ serve() {
 
 start() {
   local listening running
+  keeper='' last=''
+  cd "$repo"
   if [[ $1 == web ]]; then
-    [[ -f $repo/dist/server/main.js ]] || fail 'There is no build. Run "npm run build" first.'
     listening=$(listeners) || exit 1
     if grep -q "	$port$" <<< "$listening"; then fail "Port $port is in use."; fi
-    full_telemetry
-    run_with_history "$(data_dir web)/telemetry" serve
   else
     running=$(instances desktop) || exit 1
     [[ -z $running ]] || fail 'A development copy of the desktop app is running.'
-    running=$(instances web) || exit 1
-    if grep -qixF -e "$repo" -e unknown < <(cut -f 3 <<< "$running"); then
-      fail 'A web server runs from this checkout. This build would delete its files.'
-    fi
-    lock_desktop_start
-    on_exit=unlock_desktop_start
-    full_telemetry
-    cd "$repo"
+  fi
+  take_lock "$1"
+  trap clean_up EXIT
+  if runs_here web; then fail 'A web server runs from this checkout. This build would replace its files.'; fi
+  full_telemetry
+  if [[ $1 == web ]]; then
+    npm run build || fail 'The build failed.'
+    printf '%s\n%s\n' "$$" "$(data_dir web)" > "$repo/$own/web-$port"
+    run_with_history "$(data_dir web)/telemetry" serve
+  else
     run_with_history "$(data_dir desktop)/telemetry" npm run desktop:dev
   fi
 }
+
 case "$#:${1:-}:${2:-}" in
   2:status:web | 2:status:desktop) status "$2" ;;
   2:data:web | 2:data:desktop) data "$2" ;;

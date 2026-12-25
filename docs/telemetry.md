@@ -31,7 +31,7 @@ Protect them and review excerpts before sharing.
 
 ## Record everything in development
 
-`bash scripts/dev-instance.sh start web` starts the current build, and `start desktop`
+`bash scripts/dev-instance.sh start web` builds and serves the portal, and `start desktop`
 builds and opens the development app. Both record every trace and log, and metrics
 each second. They also keep the files that the server rotates out, in
 `telemetry/history/`, up to 2 GB. In a debug build of the desktop app, `desktop.log`

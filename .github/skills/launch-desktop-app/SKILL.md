@@ -31,7 +31,7 @@ Ask one question that covers everything below that applies. If nothing applies, 
 | What you saw | What to ask |
 |---|---|
 | A desktop copy runs, from any checkout | How to end it. Only one development copy can run. Offer: they choose **Quit** in its tray, which protects unsaved text, or you stop it, which loses that text. Give its pid, start and checkout, and the branch and commit that would replace it. |
-| A web server runs from this checkout, or from an `unknown` one | Whether to stop it, and whether to start it again afterwards with the `launch-web-app` skill. |
+| A web server runs from this checkout | Whether to stop it, and whether to start it again afterwards with the `launch-web-app` skill. Note its port and data folder for that. |
 | `Busy: …` | Nothing: another start is still building. Say so, and wait for its app. Don't start a second one. When the line is gone, repeat step 1: if no copy runs, that build failed. |
 | `Upgrade: …` | Whether to upgrade the development data. Older builds can't open it afterwards. |
 | `Can't open: …` | Which checkout to launch. This one can't open the data. Leave the old copy running until that is settled. |
@@ -55,7 +55,12 @@ bash scripts/dev-instance.sh start desktop        # does not return: run it deta
 
 ## 4. Confirm
 
-Read `desktop.log` in the folder after `Telemetry:` from step 1. Copy the path: the installed app has a folder of nearly the same name. The newest start must end with `The portal works.` If it doesn't, the lines before it and the output of the start command name the problem.
+Read `desktop.log` in the folder after `Telemetry:` from step 1. Copy the path: the installed app has a folder of nearly the same name. The portal needs a moment after `Running:` appears, so read the log every few seconds until its newest start says one of these, for up to a minute:
+
+- `The portal works.` The launch succeeded.
+- `the portal doesn't work`, or an error. The launch failed. The lines before it and the output of the start command name the problem.
+
+If the start command ends, or neither line comes in a minute, the launch failed too.
 
 Then tell the developer that the window is open, the branch and commit, the data folder, and whether setup is needed. Mention uncommitted changes, because the commit doesn't show them.
 

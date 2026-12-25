@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Reads what a Software Factory recorded, and never writes to it. SKILL.md beside this file explains the results.
-import { closeSync, createReadStream, existsSync, openSync, readdirSync, readSync, statSync } from 'node:fs';
+import { closeSync, createReadStream, existsSync, fstatSync, openSync, readdirSync, readSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 
@@ -31,37 +31,46 @@ const label = (record) => (record.signal === 'log' ? record.event : record.name)
 const details = ({ attrs = {}, error }) =>
   [...Object.entries(attrs).map(([key, value]) => `${key}=${value}`), ...(error?.frames ? [`at ${error.frames.join(' < ')}`] : [])].join(' ');
 
-/** Tells whether two files hold the same records: each file starts with its own time and number. */
-function identity(file) {
-  const start = Buffer.alloc(1_024);
-  const handle = openSync(file, 'r');
-  try {
-    readSync(handle, start, 0, start.length, 0);
-  } finally {
-    closeSync(handle);
-  }
-  return `${statSync(file).size} ${start.toString('latin1')}`;
-}
-
-/** The telemetry files, oldest first. The history also holds the file that is still there as otel.1.ndjson. */
+/**
+ * Opens the telemetry files, and returns them oldest first. A running server renames and deletes them, so this opens them all
+ * before it reads one, newest first: a file that moves in between is then found twice, not missed.
+ */
 function files() {
   const telemetry = join(data, 'telemetry');
   const history = join(telemetry, 'history');
-  const kept = existsSync(history) ? readdirSync(history).sort().map((name) => join(history, name)) : [];
   const seen = new Set();
-  const found = [...kept, join(telemetry, 'otel.1.ndjson'), join(telemetry, 'otel.ndjson')].filter((file) => {
-    if (!existsSync(file)) return false;
-    const id = identity(file);
-    return !seen.has(id) && seen.add(id);
-  });
+  const found = [];
+  const add = (file) => {
+    let handle;
+    try {
+      handle = openSync(file, 'r');
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    // The first record has its own time and number, so it tells a file from others, also under a second name or as a copy.
+    const start = Buffer.alloc(1_024);
+    const id = start.toString('latin1', 0, readSync(handle, start, 0, start.length, 0));
+    if (id === '' || seen.has(id)) return closeSync(handle);
+    seen.add(id);
+    found.unshift({ handle, written: fstatSync(handle).mtimeMs });
+  };
+  add(join(telemetry, 'otel.ndjson'));
+  add(join(telemetry, 'otel.1.ndjson'));
+  const kept = existsSync(history) ? readdirSync(history).filter((name) => name.endsWith('.ndjson')) : [];
+  kept.sort().reverse().forEach((name) => add(join(history, name)));
   return found.length > 0 ? found : fail(`No telemetry in ${telemetry}.`);
 }
 
 async function* records(from = -Infinity) {
-  for (const file of files()) {
-    // A file that was last written before the window has nothing in it.
-    if (statSync(file).mtimeMs < from) continue;
-    for await (const line of createInterface({ input: createReadStream(file), crlfDelay: Infinity })) {
+  const all = files();
+  for (const [index, { handle }] of all.entries()) {
+    // Everything before the window can be left out, but for the last file: it shows the usual pace before the window.
+    if (all[index + 1]?.written < from) {
+      closeSync(handle);
+      continue;
+    }
+    for await (const line of createInterface({ input: createReadStream('', { fd: handle, start: 0 }), crlfDelay: Infinity })) {
       let record;
       try { record = JSON.parse(line); } catch { continue; } // The last line can be half written.
       const { type, code } = record.error ?? {};
@@ -86,25 +95,25 @@ async function overview(from, to) {
   for await (const record of records(from)) {
     const previous = seq;
     seq = record.seq;
-    if (record.at + (record.durationMs ?? 0) < from || record.at > to) continue;
+    const inside = record.at + (record.durationMs ?? 0) >= from && record.at <= to;
+    // The numbers have no gaps in one process and begin again in the next one.
+    if (previous !== undefined && seq < previous) {
+      if (inside) restarts.push(record.at);
+      processes.push([]);
+    } else if (previous !== undefined && inside) lost += seq - previous - 1;
+    if (record.source === 'server' && record.name === 'factory.process.uptime') processes.at(-1).push(record.at);
+    if (!inside) continue;
     counts[record.signal] += 1;
     begin = Math.min(begin, record.at);
     end = Math.max(end, record.at + (record.durationMs ?? 0));
-    // The numbers have no gaps in one process and begin again in the next one.
-    if (previous !== undefined && seq < previous) {
-      restarts.push(record.at);
-      processes.push([]);
-    } else if (previous !== undefined) lost += seq - previous - 1;
-    if (record.signal === 'metric') {
-      if (record.source === 'server' && record.name === 'factory.process.uptime') processes.at(-1).push(record.at);
-      continue;
-    }
+    if (record.signal === 'metric') continue;
     if (record.signal === 'log' ? record.level === 'error' || record.level === 'warn' : record.status === 'error') {
       const code = record.attrs?.['error.code'] ?? record.attrs?.['http.response.status_code'] ?? '';
       const table = record.attrs?.['db.table'] ?? '';
       const key = [record.level ?? 'trace', record.source, label(record), code, table].join(' ').replace(/ +/g, ' ').trim();
-      const known = problems.get(key) ?? { key, count: 0, first: record.at, trace: record.traceId };
-      problems.set(key, { ...known, count: known.count + 1, last: record.at });
+      // A trace is written when it ends, so the records aren't in the order of their times.
+      const known = problems.get(key) ?? { key, count: 0, first: Infinity, last: -Infinity, trace: record.traceId };
+      problems.set(key, { ...known, count: known.count + 1, first: Math.min(known.first, record.at), last: Math.max(known.last, record.at) });
     }
     if (record.signal === 'trace') {
       const known = names.get(record.name) ?? { name: record.name, count: 0, total: 0, max: 0 };
@@ -118,8 +127,11 @@ async function overview(from, to) {
   if (begin === Infinity) fail('No records in that time.');
   for (const ticks of processes) {
     const gaps = ticks.slice(1).map((at, i) => ({ from: ticks[i], gap: at - ticks[i] }));
-    const interval = Math.max(1_000, Math.min(...gaps.map(({ gap }) => gap)));
-    stalls.push(...gaps.filter(({ gap }) => gap > interval * 2.5));
+    // The usual gap, because a process that ends writes a last round early.
+    const usual = gaps.map(({ gap }) => gap).sort((a, b) => a - b)[Math.floor(gaps.length / 2)];
+    for (const stall of gaps) {
+      if (stall.gap > usual * 2.5 && stall.from + stall.gap >= from && stall.from <= to) stalls.push(stall);
+    }
   }
   console.log(`From ${clock(begin)} to ${clock(end)} UTC: ${counts.trace} traces, ${counts.metric} metrics, ${counts.log} logs`);
   console.log(`Restarts: ${restarts.map(clock).join(', ') || 'none'}`);
@@ -189,7 +201,7 @@ async function state() {
     }
   }
   console.log('Unfinished runs and those that changed last:');
-  db.prepare('SELECT id, state, updated_at AS at FROM runs ORDER BY terminal, updated_at DESC LIMIT 10').all()
+  db.prepare("SELECT id, state, updated_at AS at FROM runs ORDER BY state IN ('completed', 'rejected', 'stopped', 'failed'), updated_at DESC LIMIT 10").all()
     .forEach(({ id, state: now, at }) => console.log(`  ${clock(at)}  ${now}  ${id}`));
   db.close();
 }
@@ -199,10 +211,10 @@ async function run(id) {
   const row = db.prepare('SELECT state, work_mode AS mode, attention_code AS code, attention_note IS NOT NULL AS note, created_at AS begun, updated_at AS changed FROM runs WHERE id = ?').get(id);
   if (!row) fail(`No run ${id}.`);
   console.log(`${row.state} ${row.code ?? ''}${row.note ? ' (with a note)' : ''}, ${row.mode}, started ${clock(row.begun)}, changed ${clock(row.changed)}`);
-  db.prepare('SELECT kind, state, problem_code AS code, attempts, updated_at AS at FROM run_effects WHERE run_id = ? ORDER BY seq').all(id)
+  db.prepare('SELECT kind, state, problem_code AS code, attempts, updated_at AS at FROM run_effects WHERE run_id = ? ORDER BY rowid').all(id)
     .forEach((write) => console.log(`write  ${clock(write.at)}  ${write.kind} ${write.state} ${write.code ?? ''} attempts=${write.attempts}`));
   const levels = ['', 'error', 'warn', 'info', 'debug', 'trace'];
-  for (const event of db.prepare('SELECT seq, level, category, sdk_type AS type, status, tool_name AS tool, occurred_at AS at FROM run_activity_events WHERE run_id = ? ORDER BY seq').iterate(id)) {
+  for (const event of db.prepare("SELECT seq, level, category, sdk_type AS type, status, payload_json ->> '$.toolName' AS tool, occurred_at AS at FROM run_activity_events WHERE run_id = ? ORDER BY seq").iterate(id)) {
     console.log(`${event.seq}  ${clock(event.at)}  ${levels[event.level]}  ${event.category}  ${event.type} ${event.status} ${event.tool ?? ''}`);
   }
   db.close();
