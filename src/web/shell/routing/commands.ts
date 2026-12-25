@@ -14,6 +14,7 @@ type CommandAction =
   | { kind: 'check-access'; connectionId: string }
   | { kind: 'toggle-rail' }
   | { kind: 'shortcuts' }
+  | { kind: 'check-updates' }
   | { kind: 'desktop'; command: DesktopCommand };
 
 /** Searchable command entry displayed inside `CommandPalette`. */
@@ -41,7 +42,7 @@ const desktopKeywords: Partial<Record<DesktopCommand, string>> = {
 };
 
 /** Builds the ordered list of page, repository-scope, and action commands for the command palette. */
-export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecision, railCollapsed, mode = 'on', platform = null }: {
+export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecision, railCollapsed, mode = 'on', platform = null, updates = false }: {
   hrefs: Record<RailId, string>;
   connections: readonly ConnectionItemDto[] | null;
   scope: string | null;
@@ -51,6 +52,8 @@ export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecis
   mode?: ShortcutMode;
   /** The system of the desktop app, or null in a browser. */
   platform?: DesktopPlatform | null;
+  /** Whether the owner can ask for an update check. */
+  updates?: boolean;
 }): Command[] {
   const keycaps = new Map(Object.entries(goTargets).map(([code, id]) =>
     [id, `${singleKeyLabel('G', mode)} ${singleKeyLabel(code.slice(3), mode)}`]));
@@ -130,6 +133,11 @@ export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecis
     add('runtimes', 'Managed Runtimes', '/settings#runtimes', 'Settings sections');
     if (platform) add('desktop', 'Desktop', '/settings#desktop', 'Settings sections');
   }
+  // The routes are for the owner.
+  if (updates) actions.push({
+    id: 'check-updates', group: 'Actions', label: 'Check for updates', detail: null, keywords: 'upgrade new version release',
+    action: { kind: 'check-updates' },
+  });
   // They work before sign-in too. On Windows only the key opens WebView2's find box.
   for (const { command, label, keys } of platform ? desktopCommands(platform) : []) {
     if (command === 'find' && platform === 'windows') continue;

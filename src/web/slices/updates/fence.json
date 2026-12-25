@@ -1,0 +1,4 @@
+{
+  "tags": ["web/updates"],
+  "exports": [{ "modules": ["UpdateBanner.svelte", "model"], "accessibleTo": "web/composition" }]
+}

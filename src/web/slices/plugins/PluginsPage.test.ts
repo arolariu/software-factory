@@ -56,7 +56,7 @@ function serve(routes: Record<string, (body: unknown, init?: RequestInit) => Res
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
     if (path === '/api/auth/csrf' && !routes['GET /api/auth/csrf']) return json({ csrfToken: 'tok' });
     if (method === 'GET' && path === '/api/me') return json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
-    if (method === 'GET' && ['/api/copilot/accounts', '/api/connections'].includes(path)) {
+    if (method === 'GET' && ['/api/copilot/accounts', '/api/connections', '/api/updates'].includes(path)) {
       return new Response(null, { status: 401 });
     }
     const handler = routes[`${method} ${path}`];

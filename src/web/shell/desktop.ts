@@ -1,7 +1,7 @@
 import type {
   DesktopPageEvent, DesktopReply, DesktopSettings, DesktopSettingsView, DesktopWindowRequest,
 } from '../../shared/core/desktop.js';
-import { DESKTOP_PAGE_COMMANDS, DESKTOP_PLATFORMS, DESKTOP_SETTINGS } from '../../shared/core/desktop-constants.js';
+import { DESKTOP_PAGE_COMMANDS, DESKTOP_PLATFORMS, DESKTOP_SETTINGS, DESKTOP_UPDATE_REASONS, DESKTOP_UPDATE_STATES } from '../../shared/core/desktop-constants.js';
 import type { DesktopRevealRequest } from '../../shared/slices/settings/schemas.js';
 import { PortalReadError, readPortal, sendStore } from './http/client.js';
 import { logUiEvent } from './telemetry/logger.js';
@@ -12,6 +12,8 @@ type EventData<T extends DesktopPageEvent['type']> = Extract<DesktopPageEvent, {
 export type DesktopPlatform = EventData<'host'>['platform'];
 type CommandName = EventData<'command'>['name'];
 type ZoomStep = Extract<DesktopWindowRequest, { type: 'zoom' }>['data']['step'];
+/** Where the app is with installing an update. */
+export type DesktopUpdateView = Extract<DesktopReply, { type: 'update' }>['data'];
 
 interface DesktopHandlers {
   open(href: string): void;
@@ -159,6 +161,16 @@ function inTurn(request: () => Promise<unknown>): Promise<DesktopSettingsView> {
   return reply;
 }
 
+function readUpdateReply(value: unknown): DesktopUpdateView {
+  const { state, percent, reason } = readReply(value, 'update');
+  if (!isOneOf(DESKTOP_UPDATE_STATES, state) || typeof percent !== 'number' || !Number.isInteger(percent) || percent < 0 || percent > 100) {
+    throw unreadable();
+  }
+  if (reason === undefined) return { state, percent };
+  if (!isOneOf(DESKTOP_UPDATE_REASONS, reason)) throw unreadable();
+  return { state, percent, reason };
+}
+
 /** Reads the app's own settings. This and the next two go through the server, because the page can't call the app. */
 export const readDesktopSettings = (signal: AbortSignal): Promise<DesktopSettingsView> =>
   inTurn(() => readPortal<unknown>(settingsPath, signal));
@@ -169,6 +181,18 @@ export const saveDesktopSettings = (change: Partial<DesktopSettings>, signal: Ab
 /** Shows a folder or a saved file in the system's file manager. */
 export async function revealInFiles(target: DesktopRevealRequest, signal: AbortSignal): Promise<void> {
   await sendStore('/api/desktop/reveal', 'POST', target, signal);
+}
+
+const updatePath = '/api/desktop/update';
+
+/** Where the app is with an update. It never waits for the network. */
+export async function readDesktopUpdate(signal: AbortSignal): Promise<DesktopUpdateView> {
+  return readUpdateReply(await readPortal<unknown>(updatePath, signal));
+}
+
+/** Asks the app to download and install this version, which the server has to have offered. It returns where the app is. */
+export async function startDesktopUpdate(version: string, signal: AbortSignal): Promise<DesktopUpdateView> {
+  return readUpdateReply(await sendStore<unknown>(updatePath, 'POST', { version }, signal));
 }
 
 /** Asks the app itself. This works before sign-in and while the server is down, so it isn't traced either. */

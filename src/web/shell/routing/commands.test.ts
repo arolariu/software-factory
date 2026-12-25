@@ -58,6 +58,15 @@ it('navigates to the next decision and settings without running any writes', () 
   expect(matchCommands(commands, 'brainstorm')[0]?.action).toEqual({ kind: 'navigate', href: '/issues/brainstorming' });
 });
 
+it('has a command that checks for updates for the owner only', () => {
+  const owner = buildCommands({ hrefs, connections: [], scope: null, activeRuns: [], updates: true });
+  expect(owner.find(({ id }) => id === 'check-updates')).toMatchObject({
+    group: 'Actions', label: 'Check for updates', action: { kind: 'check-updates' },
+  });
+  expect(matchCommands(owner, 'upgrade')[0]?.id).toBe('check-updates');
+  expect(buildCommands({ hrefs, connections: [], scope: null, activeRuns: [] }).some(({ id }) => id === 'check-updates')).toBe(false);
+});
+
 it('has the commands of the desktop app only in that app', () => {
   const build = (platform: 'windows' | 'linux' | null) => buildCommands({ hrefs, connections: [], scope: null, activeRuns: [], platform });
   expect(build('windows').find(({ id }) => id === 'desktop')).toMatchObject({ group: 'Settings sections', action: { kind: 'navigate', href: '/settings#desktop' } });

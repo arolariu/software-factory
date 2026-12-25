@@ -4,6 +4,8 @@
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
   import type { ConnectionItemDto } from '../../shared/slices/repositories/schemas.js';
   import { formatCreditsCompact, isRunTerminal, stageLabel } from '../slices/runs/control-room-client.js';
+  import { checkNotice } from '../slices/updates/model.js';
+  import UpdateBanner from '../slices/updates/UpdateBanner.svelte';
   import {
     SCOPE_STORAGE_KEY,
     SUMMARY_POLL_MS,
@@ -63,6 +65,7 @@
   const desktop = createDesktop();
   let controls = $state<ReturnType<typeof DesktopControls>>();
   let banners = $state<ReturnType<typeof ShellBanners>>();
+  let updates = $state<ReturnType<typeof UpdateBanner>>();
   let FindBar = $state<typeof import('./feedback/FindBar.svelte').default | null>(null);
   let findBar = $state<ReturnType<typeof import('./feedback/FindBar.svelte').default>>();
   const route = $derived(router.route);
@@ -141,7 +144,7 @@
   let freshness = $state<FreshnessState | null>(null);
   const commands = $derived(buildCommands({ hrefs, connections, scope, mode: shortcuts.mode, activeRuns: pulse.activeRuns,
     nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed,
-    platform: desktop.platform }));
+    platform: desktop.platform, updates: !!me }));
   const toggleRail = () => preferences.setRailCollapsed(!preferences.railCollapsed);
   const summary = $derived.by(() => {
     if (connections === null) return null;
@@ -494,7 +497,16 @@
       case 'check-access': return performCheckAccess(command.action.connectionId);
       case 'shortcuts': shortcutsOpen = true; break;
       case 'toggle-rail': toggleRail(); break;
+      case 'check-updates': return checkForUpdates();
       case 'desktop': controls?.run(command.action.command); break;
+    }
+  }
+
+  async function checkForUpdates() {
+    try {
+      toasts.push(checkNotice(await updates!.check()));
+    } catch {
+      toasts.push({ tone: 'error', message: 'Could not check for updates. Try again later.' });
     }
   }
 
@@ -721,6 +733,7 @@
   {#if FindBar}<FindBar bind:this={findBar} root={() => main} onClose={() => { FindBar = null; }} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} route={me ? route : undefined} hash={navigation.url.hash} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
+    {#if me}<UpdateBanner bind:this={updates} desktop={desktop.platform !== null} />{/if}
     <ShellBanners bind:this={banners} {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />
     <div class="loading" aria-live="polite">{#if loadingView}<div class="sheet">Loading view…</div>{/if}</div>
