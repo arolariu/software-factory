@@ -938,6 +938,15 @@ it('revalidates connection generation and authorization at issue write dispatch 
     expect(data.prepare("SELECT state FROM attachment_batches WHERE batch_id = 'batch-absent'").get())
       .toEqual({ state: 'published' });
 
+    data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
+      VALUES (?, ?, 'batch-marked', 'active', NULL, 1, 1)`).run(row.user_id, connection.id);
+    failFirstIssueWith502 = true;
+    const marked = { title: 'Marked', attachmentBatchId: 'batch-marked', attachmentReceiptIds: [] };
+    for (const payload of [{ ...marked, requestId: 'marked' }, marked]) {
+      const response = await server.inject({ method: 'POST', url: `/api/connections/${connection.id}/issues`, headers, payload });
+      expect(response.json().code).toBe('ISSUE_UPDATE_UNCERTAIN');
+    }
+
     // Case 2: uncertain 502 where issue DID land on GitHub -> retry reconciles and returns existing issue with NO duplicate POST.
     data.prepare(`INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
       VALUES (?, ?, 'batch-landed', 'publishing', NULL, 1, 1)`).run(row.user_id, connection.id);

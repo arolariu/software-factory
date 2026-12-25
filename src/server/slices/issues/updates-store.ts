@@ -57,6 +57,9 @@ export function createIssueUpdates(
     SET state='uncertain',problem_code='PROVIDER_ERROR',updated_at=? WHERE state='in_flight'`);
   const retry = db.prepare(`UPDATE repository_issue_updates SET state='in_flight',problem_code=NULL,updated_at=?
     WHERE id=? AND state='failed'`);
+  const pending = db.prepare<[string, string, string, string | null], UpdateRow>(`SELECT * FROM repository_issue_updates
+    WHERE requester_id=? AND connection_id=? AND work_item_key=? AND state IN ('in_flight','uncertain')
+    AND request_hash=coalesce(?,request_hash) LIMIT 1`);
 
   function result(row: UpdateRow): StartedIssueUpdate {
     if (row.state === 'confirmed' && row.result_json) {
@@ -73,6 +76,9 @@ export function createIssueUpdates(
   }
 
   return {
+    pendingCreation(requester, connectionId, workItemKey, fingerprint) {
+      return pending.get(requester.id, connectionId, workItemKey, fingerprint ?? null)?.request_id;
+    },
     begin: db.transaction(
       (
         requester: Requester,
@@ -87,7 +93,7 @@ export function createIssueUpdates(
         const existing = find.get(requester.id, input.requestId);
         if (existing) {
           checked(existing, input.fingerprint);
-          if (existing.state === 'failed' && existing.work_item_key === 'create' && retry.run(now(), existing.id).changes) {
+          if (existing.state === 'failed' && existing.work_item_key.startsWith('create:') && retry.run(now(), existing.id).changes) {
             return { state: 'perform', id: existing.id };
           }
           return result(existing);
