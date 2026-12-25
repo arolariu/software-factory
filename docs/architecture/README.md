@@ -45,6 +45,10 @@ account read clears nothing.
 reads, and CSRF-protected writes for agents, skills, plugins and MCP servers. Other slices, such as
 issues, runs, Jobs and Settings, have their own write helpers. A change and its CSRF read share one
 trace and one cancellation signal.
+
+The Skills editor, server and embedded plugin skills use one [text-only YAML reader](../../src/shared/slices/skills/frontmatter.ts).
+Intact versions with incompatible headers remain [inspectable but cannot be duplicated](diagrams/m5-customization-versions.md).
+
 On the server, [composition routes](../../src/server/core/composition/portal-routes.ts) and each
 slice's `routes.ts` bind the request and response schemas in
 [src/shared/slices](../../src/shared/slices/) to module operations. Authentication,
@@ -221,6 +225,12 @@ withdraws the merge confirmation, and so does a file read that finds a changed r
 file read only offers **Retry**. See the
 [evidence boundary](threat-model.md#boundaries).
 
+The server evicts the least recently used entries from three pull caches
+(64 each), repository verification (256), documentation (32) and activity
+session counters (512 by default). Hits do not extend the 15-second live
+pull or 15-minute verification deadline. Documentation still checks the
+revision and activity finalization removes the run's session counters.
+
 **Checks and cost.** [Check counts](../../src/server/slices/runs/checks.ts) count only successes as passed;
 skipped and neutral checks stay in the total and do not block. Piece counts saved by older builds can
 include both as passes. [Cost checkpoints](../../src/server/slices/runs/costs.ts)
@@ -242,10 +252,16 @@ GitHub, an unavailable branch or provider does not hold those writes; recorded d
 A disputed run puts an [ownership hold](diagrams/s13-artifact-sync.md) on branch writes that neither a restart nor
 an unrelated signed commit releases.
 
+Settings links to Jobs for [drift review](diagrams/s13-artifact-sync.md).
+Line comparisons stop above 2,000 lines per side or 256 grouped edits.
+An unavailable or incomplete comparison requires review of the exact revisions
+on GitHub before the portal enables acknowledgement.
+
 Classic Git keeps full issues and discussion in Git. Its
 [checkpoints](../../src/server/slices/runs/local-checkpoint.ts) reference immutable plan, decision and verdict
 records, and [recovery](../../src/server/slices/runs/local-recovery.ts) verifies commits and prior writes before the
-owner claims or retires an attempt. Separate copies cannot coordinate writers, so stop the earlier installation first.
+owner claims or retires an attempt. A refusal answers `TAKEOVER_UNAVAILABLE` and logs `RUN_RECOVERY_REFUSED` with the
+run and the first check that failed. Separate copies cannot coordinate writers, so stop the earlier installation first.
 
 ### Schedule a job
 

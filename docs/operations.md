@@ -694,7 +694,12 @@ Listing a server's tools does not authorize any session to invoke them.
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,
   metadata, paths, encoding and local links without executing anything. The
-  server validates on save.
+  server validates on save. Skill headers use YAML 1.2 with text scalars and
+  flat metadata. Remove duplicate keys, directives, tags, anchors, aliases and
+  merges, including in unused fields. If a version says **needs repair**, inspect
+  its original files. Correct the latest owner version and save a new version
+  before duplicating. A built-in needs a corrected release. Check that an older
+  build can read newly saved YAML before rolling back.
 - For MCP, import `mcpServers`
   (Copilot) or `servers` (VS Code). Review which literal environment and header
   values will become secrets before saving.

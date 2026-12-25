@@ -58,14 +58,14 @@
 
   const latest = $derived(job.versions.at(-1) ?? null);
   const latestVersion = $derived(latest?.version ?? 0);
-  const activeDiff = $derived.by(() => {
+  $effect(() => {
+    if (studioTab === 'diff' && !diffPair) studioTab = 'instructions';
+  });
+  const diffPair = $derived.by(() => {
     if (job.versions.length < 2) return null;
-    const targetVer = job.versions.at(-1)!;
-    const baseVer = job.versions.find((v) => v.version === diffBaseVersion) ?? job.versions.at(-2)!;
     return {
-      from: baseVer.version,
-      to: targetVer.version,
-      lines: lineDiff(baseVer.instructions, targetVer.instructions) ?? [],
+      from: job.versions.find((v) => v.version === diffBaseVersion) ?? job.versions.at(-2)!,
+      to: job.versions.at(-1)!,
     };
   });
 </script>
@@ -94,7 +94,7 @@
       disabled={job.versions.length < 2}
       onclick={() => { studioTab = 'diff'; }}
     >
-      {`Diff${activeDiff ? ` v${activeDiff.from} → v${activeDiff.to}` : ''}`}
+      {`Diff${diffPair ? ` v${diffPair.from.version} → v${diffPair.to.version}` : ''}`}
     </button>
     <button
       type="button"
@@ -181,29 +181,34 @@
         </div>
       </div>
     </div>
-  {:else if studioTab === 'diff'}
-    {@const diff = activeDiff!}
+  {:else if studioTab === 'diff' && diffPair}
+    {@const diff = diffPair}
+    {@const lines = lineDiff(diff.from.instructions, diff.to.instructions)}
     <div class="studio-body">
       <div class="diff-head">
         <label for={`${uid}-diff-base`}>Compare against:</label>
         <select
           id={`${uid}-diff-base`}
-          value={diff.from}
+          value={diff.from.version}
           onchange={(event) => { diffBaseVersion = Number(event.currentTarget.value); }}
         >
           {#each job.versions.slice(0, -1) as ver (ver.version)}
             <option value={ver.version}>{`v${ver.version} — ${ver.note}`}</option>
           {/each}
         </select>
-        <span class="mono muted">{`→ v${diff.to} (current)`}</span>
+        <span class="mono muted">{`→ v${diff.to.version} (current)`}</span>
       </div>
       <div class="diff-view" role="region" aria-label="Instruction line diff">
-        {#each diff.lines as line, idx (idx)}
-          <div class="diff-line" data-kind={line.kind}>
-            <span class="diff-sign" aria-hidden="true">{line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' '}</span>
-            <span>{line.text || ' '}</span>
-          </div>
-        {/each}
+        {#if lines === null}
+          <p class="muted">Too large to compare</p>
+        {:else}
+          {#each lines as line, idx (idx)}
+            <div class="diff-line" data-kind={line.kind}>
+              <span class="diff-sign" aria-hidden="true">{line.kind === 'added' ? '+' : line.kind === 'removed' ? '-' : ' '}</span>
+              <span>{line.text || ' '}</span>
+            </div>
+          {/each}
+        {/if}
       </div>
     </div>
   {:else if studioTab === 'last-run'}

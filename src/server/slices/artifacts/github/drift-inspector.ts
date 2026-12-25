@@ -40,9 +40,23 @@ import {
   validateAllJobsAt,
   verifySafeTreeAt,
 } from './manifest-ops.js';
-import type { DriftDiffOptions, VerifiedManifest } from './types.js';
+import type { DriftDiffOptions, GitDataApiClient, VerifiedManifest } from './types.js';
 
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
+async function reviewLink(api: GitDataApiClient, repo: string, base: string | null, head: string, compared: boolean) {
+  if (!base) return { reviewUrl: `${repo}/tree/${head}/jobs` };
+  // A failed Compare request may mean the old base is no longer reachable.
+  if (!compared) {
+    try {
+      if (!await api.repoCommit(base)) return {};
+    } catch (error) {
+      if (error instanceof ProviderFailure && error.status === 422) return {};
+      throw error;
+    }
+  }
+  return { reviewUrl: `${repo}/compare/${base}..${head}` };
+}
 
 function decodeUtf8OrNull(bytes: Buffer): string | null {
   try {
@@ -62,6 +76,7 @@ interface ArtifactDriftInspector {
   acknowledgeDrift(
     requester: Requester,
     connectionId: string,
+    reviewedHead?: string,
   ): Promise<ArtifactBranchStatus>;
 }
 
@@ -166,20 +181,22 @@ export function createArtifactDriftInspector(deps: {
           const patch = beforeText !== null && afterText !== null
             ? formatLineDiff(beforeText, afterText, {
               maxLines: MAX_DRIFT_LINE_DIFF_LINES,
-              maxChars: MAX_DRIFT_LINE_DIFF_CHARS,
+              // Reserve one extra character to distinguish an exact fit from a clipped review.
+              maxChars: MAX_DRIFT_LINE_DIFF_CHARS + 1,
             })
             : null;
           return {
             path: filePath.slice(0, MAX_DRIFT_PATH_LENGTH),
             status,
-            patch,
+            patch: patch !== null && patch.length > MAX_DRIFT_LINE_DIFF_CHARS ? null : patch,
             valid,
             validationError,
           };
         };
 
         const cmp = baseSha === null ? null : await api.compare(baseSha, headSha);
-        const compareTruncated = cmp !== null && cmp.files.length >= MAX_FAST_FORWARD_FILES;
+        // A head-only listing cannot account for files removed since a known base.
+        const compareTruncated = baseSha !== null && (cmp?.status !== 'ahead' || cmp.files.length >= MAX_FAST_FORWARD_FILES);
         let totalFiles = 0;
         let overallValid = headJobs.valid;
 
@@ -256,10 +273,14 @@ export function createArtifactDriftInspector(deps: {
 
         const hasMore = offset + diffFiles.length < totalFiles;
         const omittedCount = Math.max(0, totalFiles - (offset + diffFiles.length));
+        const { host, scope, name } = connection.target;
+        const repo = `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
 
         return {
           baseSha,
           headSha,
+          ...await reviewLink(api, repo, baseSha, headSha, cmp !== null),
+          ...(compareTruncated ? { headOnly: true as const } : {}),
           files: diffFiles,
           valid: overallValid,
           totalFiles,
@@ -278,12 +299,16 @@ export function createArtifactDriftInspector(deps: {
   async function acknowledgeDrift(
     requester: Requester,
     connectionId: string,
+    reviewedHead?: string,
   ): Promise<ArtifactBranchStatus> {
     return access.withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
       await reconciler.reconcilePriorUnsettled(requester, connection, token, undefined, 'attachments');
       const record = branches.getForUser(connectionId, requester.id);
       if (!record || record.ownerAlias === null || record.branchName === null) {
         throw new ApiFailure('NOT_FOUND');
+      }
+      if (reviewedHead !== undefined && reviewedHead !== record.observedHeadSha) {
+        throw new ApiFailure('ARTIFACT_BRANCH_DRIFTED');
       }
       if (record.state === 'ready') return toBranchStatus(record);
       if (record.state === 'unavailable') throw new ApiFailure('CAPABILITY_UNAVAILABLE');

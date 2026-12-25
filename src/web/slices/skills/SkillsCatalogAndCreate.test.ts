@@ -299,6 +299,9 @@ it('diagnoses skill frontmatter before shortcut save and removes only hidden cha
   await expect.element(page.getByText(/line 3.*description/i)).toBeVisible();
   expect(save()).toBe(false);
   expect(bodies).toHaveLength(0);
+  await field.fill(tabs.replace('description:', 'metadata: {note: "\\U0000202E"}\ndescription:'));
+  await expect.element(page.getByText('1 hidden character in YAML escapes.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Preview removal' })).not.toBeInTheDocument();
   const original = conventionsMd('Use\u200B tabs.\u202E\n');
   await field.fill(original);
   await expect.element(page.getByText(/2 hidden characters.*line 5/i)).toBeVisible();

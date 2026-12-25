@@ -229,7 +229,7 @@ test('opens the page the desktop app asked for before the portal had started', a
   await expect(page.getByRole('heading', { level: 1, name: 'Overview', exact: true })).toBeVisible();
 });
 
-test('returning to Settings does not restore an acknowledged branch warning', async ({ page }) => {
+test('Settings sends drift review to Jobs and refreshes the warning on return', async ({ page }) => {
   const connection = await connectedSettings(page);
   let drifted = true;
   let writes = 0;
@@ -241,20 +241,19 @@ test('returning to Settings does not restore an acknowledged branch warning', as
   } }] } }));
   await page.route('**/api/connections/c1/artifacts/branch/acknowledge-drift', (route) => {
     writes++;
-    drifted = false;
     return route.fulfill({ status: 204 });
   });
   await page.goto('/settings');
-  const acknowledge = page.getByRole('button', { name: /Acknowledge drift for/ });
-  await acknowledge.click();
-  await expect(acknowledge).toHaveCount(0);
+  const review = page.getByRole('link', { name: `Review drift for ${connection.name} in Jobs` });
+  await review.click();
+  await expect(page).toHaveURL(/\/jobs$/);
+  // A separate review has cleared the warning. Navigation alone must never acknowledge it.
+  drifted = false;
   const rail = page.getByRole('navigation', { name: 'Factory' });
-  await rail.getByRole('link', { name: 'Information' }).click();
-  await expect(page).toHaveURL(/\/information$/);
   await rail.getByRole('link', { name: 'Settings', exact: true }).click();
   await expect(page.getByRole('button', { name: `Disconnect ${connection.name}` })).toBeVisible();
-  await expect(acknowledge).toHaveCount(0);
-  expect(writes).toBe(1);
+  await expect(review).toHaveCount(0);
+  expect(writes).toBe(0);
 });
 
 test('portal read budgets survive navigation and a hidden tab', async ({ page }) => {

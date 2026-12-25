@@ -60,6 +60,10 @@ it.each([
   ["'It''s MIT' # note", "It's MIT"],
   ['"a\\"b\\\\c\\nd\\te\\u0041" ', 'a"b\\c\nd\teA'],
   ['MIT # a comment', 'MIT'],
+  ['MIT\n  continued', 'MIT continued'],
+  ['\n  MIT', 'MIT'],
+  ['"\\x41"', 'A'],
+  ['|2\n  MIT', 'MIT\n'],
   ['C# and a#b', 'C# and a#b'],
   ['https://example.test/a\t', 'https://example.test/a'],
   ['|\n  one\n\n  two\n', 'one\n\ntwo\n'],
@@ -114,24 +118,22 @@ it.each([
   `${ok}\nallowed-tools:\n- Read`,
   `${ok}\nlicense: MIT\nlicense: BSD`,
   `name: ok\nname: ok\ndescription: d`,
-  `${ok}\nlicense: MIT\n  continued`,
-  `${ok}\nlicense:\n  MIT`,
   `${ok}\nlicense: 'MIT`,
   `${ok}\nlicense: 'MIT'S'`,
   `${ok}\nlicense: "MIT`,
-  `${ok}\nlicense: "\\x41"`,
   `${ok}\nlicense: "\\u0000"`,
   `${ok}\nlicense: "\\uD800"`,
   `${ok}\nlicense: MIT: yes`,
   `${ok}\nlicense: MIT:`,
   `${ok}\nlicense: @MIT`,
-  `${ok}\nlicense: |2\n  MIT`,
   `${ok}\nlicense: |\n    MIT\n  less`,
   `${ok}\nlicense: |\n      \n    MIT`,
   `${ok}\nlicense: |\n  MIT\n# a comment\n  more`,
   `${ok}\nlicense:\n  name: MIT`,
   `${ok}\ncompatibility:\n  os: linux`,
-  `${ok}\nmetadata: {author: a}`,
+  `${ok}\nextra: &ignored text`,
+  `${ok}\nextra: {hidden: *ignored}`,
+  `${ok}\nextra: [{tagged: !!str text}]`,
   `${ok}\nmetadata:\n  tags: [a]`,
   `${ok}\nmetadata:\n  tags:\n    - a`,
   `${ok}\nmetadata:\n  - a`,
@@ -148,6 +150,11 @@ it('keeps unknown keys, including lists, without interpreting them', () => {
   expect(parseSkill(skill('name: ok\ndescription: d\ntags:\n- a\n- b\nextra: [1, 2]')).name).toBe('ok');
   expect(parseSkill(skill('name: ok\ndescription: d\ntags:\n- a\n\n# a comment\n- b\nextra: [1,\n  2]')).frontmatter)
     .toStrictEqual({ name: 'ok', description: 'd' });
+});
+
+it('accepts flat inline metadata without coercing values or losing quoted empties', () => {
+  expect(parseSkill(skill(`${ok}\nlicense: ""\nmetadata: {author: a, revision: 0123, enabled: true}`)).frontmatter)
+    .toStrictEqual({ name: 'ok', description: 'd', license: '', metadata: { author: 'a', revision: '0123', enabled: 'true' } });
 });
 
 it('accepts names, descriptions and compatibility notes at their limits', () => {
@@ -248,6 +255,13 @@ it('counts hidden characters that frontmatter escapes produce, once each', () =>
   ].join('\n'))).hiddenCharacters).toBe(4);
 });
 
+it('counts only newly decoded controls in quoted metadata keys and values', () => {
+  const header = `name: ok\ndescription: d\nmetadata: {"\\u202Eowner": yes, "\u200Braw": "\\uFEFF", '\\u202Etext': no, : empty}`;
+  const parsed = parseSkill(skill(header));
+  expect(parsed.frontmatter.metadata?.['']).toBe('empty');
+  expect(parsed.hiddenCharacters).toBe(3);
+});
+
 it('stores text as UTF-8 and base64 as decoded bytes, sorted by path', () => {
   const parsed = parseSkill([{ path: 'z.png', base64: 'iVBORw==' }, ...skill(ok), { path: 'a.txt', text: 'é' }]);
   expect(parsed.files).toEqual([
@@ -271,12 +285,26 @@ it('hashes the path, encoding, byte length and bytes of each file in path order'
 });
 
 it('renames only the frontmatter name line', () => {
+  expect(renameSkill('---\r\n{ "name": "a", description: a, metadata: {name: a} }\r\n...\r\nname: a', 'b'))
+    .toBe('---\r\n{ "name": b, description: a, metadata: {name: a} }\r\n...\r\nname: a');
   expect(renameSkill('---\nname: a\ndescription: name: a\n---\nname: a', 'b')).toBe('---\nname: b\ndescription: name: a\n---\nname: a');
   const windows = '\uFEFF---\r\nmetadata:\r\n  name: a\r\nname: "a" # old\r\ndescription: d\r\n...\r\nname: a';
   const renamed = renameSkill(windows, 'b');
   expect(renamed).toBe('\uFEFF---\r\nmetadata:\r\n  name: a\r\nname: b\r\ndescription: d\r\n...\r\nname: a');
   expect(parseSkill([{ path: 'SKILL.md', text: renamed }]).name).toBe('b');
   expect(renameSkill('name: a\n', 'b')).toBe('name: a\n');
+});
+
+it.each([
+  ['? name\n: |-\n  old\n', '? name\n: new\n'],
+  ['? # key\r\n  name\r\n: old # value\r\n', '? # key\r\n  name\r\n: new # value\r\n'],
+])('preserves explicit key syntax and the following field when duplicating %j', (before, after) => {
+  const rest = 'description: Example\n---\nBody';
+  const original = `---\n${before}${rest}`;
+  expect(parseSkill([{ path: 'SKILL.md', text: original }]).name).toBe('old');
+  const copy = renameSkill(original, 'new');
+  expect(copy).toBe(`---\n${after}${rest}`);
+  expect(parseSkill([{ path: 'SKILL.md', text: copy }]).name).toBe('new');
 });
 
 it('renames a block-scalar name with its continuation lines, leaving the rest byte for byte', () => {

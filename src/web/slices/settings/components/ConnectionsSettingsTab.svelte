@@ -132,7 +132,7 @@
     );
   }
 
-  function canAcknowledgeArtifactBranchDrift(branch: ArtifactBranchStatus | null | undefined): boolean {
+  function canReviewArtifactBranchDrift(branch: ArtifactBranchStatus | null | undefined): boolean {
     return branch?.state === 'drifted' && branch.reasonCode === 'EXTERNAL_COMMITS_DETECTED';
   }
 
@@ -217,15 +217,14 @@
                       {`${branch!.pendingMetadataCount} metadata ${branch!.pendingMetadataCount === 1 ? 'update' : 'updates'} pending`}
                     </span>
                   {/if}
-                  {#if !local && (canInitializeArtifactBranch(branch) || canAcknowledgeArtifactBranchDrift(branch) || canRecheckArtifactBranch(branch))}
+                  {#if !local && (canInitializeArtifactBranch(branch) || canRecheckArtifactBranch(branch))}
                     <div class="rail-actions">
                       {#if canInitializeArtifactBranch(branch)}
                         <button type="button" disabled={busy} aria-label={`Initialize artifact branch for ${connection.name}`}
                           onclick={() => onRunArtifactBranchAction(connection.id, 'initialize')}>Initialize</button>
                       {/if}
-                      {#if canAcknowledgeArtifactBranchDrift(branch)}
-                        <button type="button" disabled={busy} aria-label={`Acknowledge drift for ${connection.name}`}
-                          onclick={() => onRunArtifactBranchAction(connection.id, 'acknowledge-drift')}>Acknowledge drift</button>
+                      {#if canReviewArtifactBranchDrift(branch)}
+                        <a class="control-link" href="/jobs" aria-label={`Review drift for ${connection.name} in Jobs`}>Review drift</a>
                       {/if}
                       {#if canRecheckArtifactBranch(branch)}
                         <button type="button" disabled={busy} aria-label={`Recheck artifact branch for ${connection.name}`}

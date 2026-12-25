@@ -9,6 +9,7 @@ import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.j
 import { createOwnerAssertion } from '../settings/module.js';
 import { builtInSkills } from './builtins.js';
 import { parseSkill, SkillInvalid } from './format.js';
+import { seedHistoricalSkill } from './historical-skill.test-helper.js';
 import { createSkillStore } from './store.js';
 
 const owner = { id: 'owner' };
@@ -152,6 +153,28 @@ it('reads a version back as it was written, with its parsed frontmatter and body
   expect(() => store.readVersion(owner, id, 2)).toThrow('NOT_FOUND');
   expect(() => store.readVersion(owner, 'missing', 1)).toThrow('NOT_FOUND');
 });
+
+it('keeps incompatible history inspectable by its owner but requires a new version before reuse', () => {
+  const store = makeStore();
+  const { id, files } = seedHistoricalSkill(db);
+  const original = { version: 1, files, body: 'Body', frontmatter: null, frontmatterProblem: 'SKILL_NEEDS_REPAIR' };
+  expect(store.inspectVersion(owner, id, 1)).toEqual(original);
+  expect(() => store.inspectVersion(guest, id, 1)).toThrow('ACCESS_DENIED');
+  expect(() => store.readVersion(owner, id, 1)).toThrow('INVALID_SKILL');
+  expect(() => store.duplicate(owner, id, 'copy')).toThrow('INVALID_SKILL');
+  expect(store.addVersion(owner, id, { baseVersion: 1, files: md(id, 'Fixed') })).toMatchObject({ version: 2 });
+  expect(store.inspectVersion(owner, id, 1)).toEqual(original);
+  expect(store.readVersion(owner, id, 2).frontmatter.description).toBe('Fixed');
+  expect(() => store.addVersion(owner, id, { baseVersion: 1, files })).toThrow('SKILL_CHANGED');
+});
+
+it.each([{ hash: '0'.repeat(64) }, { text: 'no header' }, { text: '---\nname: bad\n---\n\0' }])(
+  'never presents a damaged version as repairable (%#)', (options) => {
+    const store = makeStore();
+    const { id } = seedHistoricalSkill(db, options);
+    expect(() => store.inspectVersion(owner, id, 1)).toThrow('INTERNAL_ERROR');
+  },
+);
 
 it('denies everyone but the instance owner', () => {
   expect(() => makeStore().list(guest, {})).toThrow('ACCESS_DENIED');

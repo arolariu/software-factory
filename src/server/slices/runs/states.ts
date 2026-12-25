@@ -27,7 +27,8 @@ const planningAttention = new Set<string | null>([
   'PLAN_INVALID', 'PLANNING_FAILED', 'PLANNER_WAITING', 'PLAN_UNCHANGED',
   'LOCAL_SESSION_TIMEOUT', 'WORKSPACE_DIVERGED',
 ]);
-const check = (passes: boolean, reasonCode: string) => passes ? null : reasonCode;
+/** Returns `reasonCode` unless `passes`, so that `??` chains name the first check that fails. */
+export const check = (passes: boolean, reasonCode: string) => passes ? null : reasonCode;
 // The first failing check names the reason.
 const availability = (...reasons: (string | null)[]): Availability => {
   const reasonCode = reasons.find((reason) => reason !== null);
