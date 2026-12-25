@@ -11,6 +11,7 @@
     canRecheckRepoBranch,
     canReviewRepoDrift,
     hasUnloadedDriftFiles,
+    needsExternalReview,
     patchLineKind,
     repoBranchLabel,
     repoBranchTone,
@@ -78,7 +79,7 @@
 {/if}
 
 {#if driftReview}
-  {@const needsReview = driftReview.drift.files.some((file) => file.patch === null)}
+  {@const needsReview = needsExternalReview(driftReview.drift)}
   {@const driftCanAcknowledge = canAcknowledgeDrift(driftReview.drift, reviewedExternally === driftReview)}
   {@const driftHasUnloaded = hasUnloadedDriftFiles(driftReview.drift)}
   <DialogShell open title={`Drift review · ${driftReview.repoName}`} width="min(920px, 94vw)" {busy} onClose={onCloseDrift}>
@@ -123,7 +124,9 @@
         <div class="notice external-review">
           {#if driftReview.drift.reviewUrl}
             <span>
-              Review the files without a line diff at these revisions.
+              {driftReview.drift.truncated && !driftHasUnloaded
+                ? 'The comparison is incomplete. Review all changes, including deletions, at these revisions.'
+                : 'Review the files without a line diff at these revisions.'}
               <a href={driftReview.drift.reviewUrl} target="_blank" rel="noopener noreferrer">
                 {driftReview.drift.baseSha ? 'Compare on GitHub' : 'View job files on GitHub'}
               </a>
@@ -132,7 +135,7 @@
               <label>
                 <input type="checkbox" disabled={busy} checked={reviewedExternally === driftReview}
                   onchange={(event) => { reviewedExternally = event.currentTarget.checked ? driftReview : null; }} />
-                I reviewed every file without a diff on GitHub at <code>{driftReview.drift.headSha?.slice(0, 7)}</code>.
+                I reviewed all changes not shown here on GitHub at <code>{driftReview.drift.headSha?.slice(0, 7)}</code>.
               </label>
             {/if}
           {:else}
