@@ -140,8 +140,11 @@ enum Renewal {
 
 fn renewal(wanted: bool, registration: Registration) -> Renewal {
     match (wanted, registration) {
-        (true, Registration::TurnedOff) => Renewal::Forget,
-        (true, Registration::On | Registration::Missing) => Renewal::Enable,
+        (true, Registration::On) => Renewal::Enable,
+        // On Windows, an installer that removes the older version first takes its entry along. On the
+        // other systems, only the owner does that. The settings of GNOME and KDE have a button for it.
+        (true, Registration::Missing) if cfg!(windows) => Renewal::Enable,
+        (true, Registration::Missing | Registration::TurnedOff) => Renewal::Forget,
         (false, Registration::On) => Renewal::Disable,
         (false, Registration::Missing | Registration::TurnedOff) => Renewal::Leave,
     }
@@ -188,8 +191,6 @@ mod tests {
         use Registration::{Missing, On, TurnedOff};
         for (wanted, registration, expected) in [
             (true, On, Renewal::Enable),
-            // An installer that removes the older version first takes its entry along.
-            (true, Missing, Renewal::Enable),
             (true, TurnedOff, Renewal::Forget),
             (false, On, Renewal::Disable),
             (false, Missing, Renewal::Leave),
@@ -197,6 +198,13 @@ mod tests {
         ] {
             assert_eq!(renewal(wanted, registration), expected);
         }
+        // A missing entry can be the installer's work on Windows.
+        let expected = if cfg!(windows) {
+            Renewal::Enable
+        } else {
+            Renewal::Forget
+        };
+        assert_eq!(renewal(true, Missing), expected);
     }
 
     #[test]
