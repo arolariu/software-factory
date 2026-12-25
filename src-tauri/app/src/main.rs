@@ -43,6 +43,7 @@ mod status;
 mod stopped;
 mod storage;
 mod tray;
+mod update;
 mod window;
 
 use std::{

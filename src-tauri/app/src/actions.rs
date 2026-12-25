@@ -6,13 +6,14 @@ use std::{
     sync::Arc,
 };
 
-use factory_desktop_protocol::{Action, Reply, Reveal, SettingsChange, SettingsView};
+use factory_desktop_protocol::{Action, Reply, Reveal, SettingsChange, SettingsView, UpdateStart};
 use tauri::{AppHandle, Manager as _, Runtime};
 
 use crate::{
     awake, logging, login,
     saved::SavedFiles,
     settings::{Settings, SettingsStore},
+    update::Updates,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +66,10 @@ pub fn perform<R: Runtime>(
             }
             done(system.open_folder(&folder))
         }
+        Action::UpdateRead {} => Ok(Reply::Update(updates_of(app)?.view())),
+        Action::UpdateStart(UpdateStart { version }) => {
+            Ok(Reply::Update(updates_of(app)?.start(&version)))
+        }
     }
 }
 
@@ -94,6 +99,13 @@ fn settings_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<SettingsStore>, Act
     let settings = app.try_state::<Arc<SettingsStore>>();
     settings
         .map(|settings| Arc::clone(&settings))
+        .ok_or(ActionError::Failed)
+}
+
+fn updates_of<R: Runtime>(app: &AppHandle<R>) -> Result<Arc<Updates>, ActionError> {
+    let updates = app.try_state::<Arc<Updates>>();
+    updates
+        .map(|updates| Arc::clone(&updates))
         .ok_or(ActionError::Failed)
 }
 
