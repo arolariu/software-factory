@@ -23,6 +23,7 @@ export function testRouter() {
     get state() { return value.current.state; },
     get route() { return routeOf(value.current.url); },
     loading: false,
+    reload() { location.reload(); },
     async goto(next, { replace, state }) {
       const from = value.current.url;
       if (!replace) scroll.set(position, scrollY);

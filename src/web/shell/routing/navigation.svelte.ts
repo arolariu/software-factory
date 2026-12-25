@@ -9,6 +9,7 @@ export interface PortalRouter {
   readonly state: PortalEntry | null;
   readonly route: Route;
   readonly loading: boolean;
+  reload(): void;
   goto(url: URL, options: { replace: boolean; reset: boolean; shallow: boolean; state: PortalEntry | null }): Promise<void>;
   listen(
     before: (url: URL | null, delta?: number, scroll?: number) => boolean,
@@ -37,7 +38,12 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
   const guards = new SvelteMap<Guard, (() => void) | undefined>();
   let version = 0;
   let disposed = false;
-  let reloading = false;
+  // Set while an accepted reload may still ask whether it can leave.
+  let reloading: ReturnType<typeof setTimeout> | undefined;
+  function endReload() {
+    clearTimeout(reloading);
+    reloading = undefined;
+  }
   let visit = $state(0);
   let reentry = $state(0);
   let scrollTarget: number | null = null;
@@ -74,7 +80,7 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
 
   const stop = router.listen((next, delta, scroll) => {
     if (!next) {
-      if (reloading) { reloading = false; return true; }
+      if (reloading) { endReload(); return true; }
       return reasons().length === 0 && !hasDrafts?.();
     }
     const original = router.url;
@@ -127,10 +133,11 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     confirmLeave, go,
     pendingReasons: reasons,
     reload() {
-      if (disposed || reloading) return;
-      // Only the synchronous beforeunload of this accepted build reload is exempt.
-      reloading = true;
-      try { location.reload(); } finally { reloading = false; }
+      if (disposed) return;
+      // Only the beforeunload of this accepted reload is exempt. WebKit fires it a moment after the call.
+      endReload();
+      reloading = setTimeout(endReload, 1_000);
+      router.reload();
     },
     guardLeave(guard: Guard, onDiscard?: () => void) {
       version++;

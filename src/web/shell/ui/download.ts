@@ -1,5 +1,5 @@
 /** Download only the content selected by the owner. WebKit reads it after the click, so release its object URL later. */
-export function triggerDownload(filename: string, mime: string, content: string): void {
+export function triggerDownload(filename: string, mime: string, content: string | Blob): void {
   const link = document.createElement('a');
   const url = URL.createObjectURL(new Blob([content], { type: mime }));
   link.href = url;

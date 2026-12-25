@@ -2583,6 +2583,17 @@ it('opens what the app asks for in this window, and asks first if that would los
   expect(where()).toBe('/settings');
 });
 
+it.each([['Command palette', 'Control'], ['Keyboard shortcuts', 'Shift']])('closes the %s when the app opens a page', async (name, modifier) => {
+  const desktop = fakeDesktop('windows');
+  show('/overview');
+  await userEvent.keyboard(modifier === 'Control' ? '{Control>}k{/Control}' : '{Shift>}?{/Shift}');
+  const dialog = page.getByRole('dialog', { name });
+  await expect.element(dialog).toBeVisible();
+  desktop.receive(openInApp('/jobs'));
+  await expect.poll(where).toBe('/jobs');
+  await expect.element(dialog).not.toBeInTheDocument();
+});
+
 // Kit takes a moment to load a page, and a later navigation takes its place.
 function slowRouter(loaded: Promise<void>) {
   const { router } = testRouter();

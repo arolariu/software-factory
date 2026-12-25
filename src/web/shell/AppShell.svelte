@@ -635,7 +635,11 @@
       if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal, true);
     }, SUMMARY_POLL_MS);
     const stopListening = desktop.listen({
-      open: (href) => { void navigation.go(href); },
+      open: (href) => {
+        // The page would come up behind them.
+        paletteOpen = shortcutsOpen = scopeOpen = false;
+        void navigation.go(href);
+      },
       command: (name) => controls?.run(name),
       saved: ({ id, name, folder }) => {
         const files = fileManager[desktop.platform!];

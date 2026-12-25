@@ -91,6 +91,25 @@ it('checks unload and lists pending reasons without prompting or discarding', as
   expect(discard).not.toHaveBeenCalled();
 });
 
+it('lets an accepted reload pass, even if the browser asks a moment later', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+    const reload = vi.spyOn(navigation.router, 'reload').mockReturnValue();
+    navigation.guardLeave(() => true);
+    navigation.reload();
+    expect(reload).toHaveBeenCalledOnce();
+    // WebKit asks only after the call has returned.
+    expect(mayUnload()).toBe(true);
+    // Whatever leaves the page next wasn't accepted.
+    expect(mayUnload()).toBe(false);
+    navigation.reload();
+    expect(reload).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(1_000);
+    expect(mayUnload()).toBe(false);
+  } finally { vi.useRealTimers(); }
+});
+
 it('keeps router scroll offsets separate from edits retired on lost repository access', async () => {
   navigation.dispose();
   let signedIn = true;
