@@ -5,7 +5,7 @@
   import { classifyDraftFailure, draftFailureMessage } from '../../../../shared/slices/issues/draft.js';
   import type { ConnectionItemDto } from '../../../../shared/slices/repositories/schemas.js';
   import type { RunLaunch as RunLaunchInput } from '../../runs/api.js';
-  import { accessProblem, problemCode } from '../../../shell/http/client.js';
+  import { accessProblem, problemCode, problemFields } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
   import { submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
@@ -375,6 +375,10 @@
         launch, shouldStart, signal: lifetime,
         onCreateFailed: (error) => {
           if (signedOut || lifetime.aborted) return;
+          if (problemFields(error).some(field => field.field === 'body' && field.code === 'TOO_LONG')) {
+            composer.createError = 'Shorten the description to leave room for the GitHub publication marker and any evidence instructions.';
+            return;
+          }
           const rescue = accessProblem(error) === 'AUTH_REQUIRED' || error instanceof TypeError;
           if (rescue) shell.pulse?.reportAuthWriteBlocked(`${title}\n\n${composer.body}`);
           composer.createError = local

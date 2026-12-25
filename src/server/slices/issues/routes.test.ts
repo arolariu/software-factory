@@ -649,6 +649,8 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       });
       expect(createdOut.issue.key).toBe('77');
       expect(createdOut.description.content).toContain('## Before and after');
+      await expect(module.createIssue(requester, 'c1', { title: 'Long', requestId: 'long', body: 'a'.repeat(65_536) }))
+        .rejects.toMatchObject({ code: 'INVALID_REQUEST', fields: [{ field: 'body', code: 'TOO_LONG' }] });
       offline = true;
       const retry = { title: 'Retry', requestId: 'preflight' };
       await expect(module.createIssue(requester, 'c1', retry)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });

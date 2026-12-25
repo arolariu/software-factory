@@ -1,5 +1,6 @@
 import type { Requester } from '../../../shared/core/types.js';
 import type { BrainstormPublication } from '../../../shared/slices/issues/brainstorm.js';
+import { ISSUE_BODY_MAX_LENGTH } from '../../../shared/slices/issues/constants.js';
 import type {
   CreateIssueDto,
   DraftedIssueDto,
@@ -200,6 +201,9 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         throw new ApiFailure('BRAINSTORM_CHANGED');
       }
       const body = publication ? `${preparedBody ?? ''}\n\n${publication.marker}` : preparedBody;
+      if (!publication?.recheck && body && Array.from(body).length > ISSUE_BODY_MAX_LENGTH) {
+        throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'body', code: 'TOO_LONG' }]);
+      }
       const batchId = input.attachmentBatchId;
       const existingBatch =
         batchId !== undefined
