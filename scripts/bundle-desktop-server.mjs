@@ -94,14 +94,25 @@ export function keepOnlyPackages(nodeModules, names) {
   }
 }
 
-/** Returns the texts of a package's license files. Without any, its manifest has to say what its license is. */
-export function licenseTexts(folder, { name, version, license }) {
+const readText = (path) => readFileSync(path, 'utf8').replaceAll('\r\n', '\n').trim();
+
+/** Returns the text in `scripts/licenses` with this name, if there is one. */
+export function standardText(name) {
+  const path = join(import.meta.dirname, 'licenses', `${name}.txt`);
+  return existsSync(path) ? readText(path) : undefined;
+}
+
+/** Returns the texts of a package's license files. Without any, its manifest has to name a license that we have the text of. */
+export function licenseTexts(folder, { name, version, license, author, authors = [author?.name ?? author ?? ''] }) {
   const texts = readdirSync(folder, { withFileTypes: true })
     .filter((entry) => entry.isFile() && LICENSE_FILE.test(entry.name))
-    .map((entry) => readFileSync(join(folder, entry.name), 'utf8').replaceAll('\r\n', '\n').trim());
+    .map((entry) => readText(join(folder, entry.name)));
   if (texts.length > 0) return texts;
-  if (!license) throw new Error(`${name} ${version} doesn't say what its license is`);
-  return [`License: ${license}`];
+  const text = String(license).split(/ OR |\//).map((choice) => standardText(choice.replace(/[()]/g, ''))).find(Boolean);
+  if (!text) throw new Error(`${name} ${version} comes without the text of its license, ${license}. Add it to scripts/licenses`);
+  // Without their addresses.
+  const holders = authors.map((it) => it.replace(/\s*[<(].*/, '')).filter(Boolean).join(', ') || `the authors of ${name}`;
+  return [text.replace(/<year> <(?:copyright holders|owner)>/, holders)];
 }
 
 /** Returns the name, version and license text of every installed package that `names` don't need. */

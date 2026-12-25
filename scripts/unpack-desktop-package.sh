@@ -31,9 +31,12 @@ case "$(uname -s)" in
     volume=$(mktemp -d "${TMPDIR:-/tmp}/desktop-package.XXXXXX")
     hdiutil attach -quiet -nobrowse -readonly -mountpoint "$volume" "$package"
     cp -R -- "$volume"/*.app "$unpacked/"
-    hdiutil detach -quiet "$volume"
+    # Something else can still be looking at it, such as Spotlight.
+    hdiutil detach -quiet "$volume" || hdiutil detach -quiet -force "$volume"
     ;;
   MINGW* | MSYS*)
+    # This installs the app for real, in place of the owner's own.
+    [[ ${CI:-} == true ]] || fail 'On Windows, only the workflow may do this'
     package=$(find_package exe)
     # An older version is there already. What only that one had has to go.
     mkdir -- "$unpacked/runtime"

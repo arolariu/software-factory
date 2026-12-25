@@ -4,9 +4,11 @@ import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import process from 'node:process';
-import { licenseTexts, RULE } from './bundle-desktop-server.mjs';
+import { licenseTexts, RULE, standardText } from './bundle-desktop-server.mjs';
 
 const APP = 'factory-desktop-app';
+// Some licenses want to hear where the source is.
+const SOURCE = 'The source of each package below is on https://crates.io, under its name and version.\n\n';
 
 /** Returns the crates of others that `app` contains, from what `cargo metadata` says. Tools that only build or test it don't count. */
 export function shippedCrates({ packages, resolve: { nodes } }, app) {
@@ -27,7 +29,8 @@ export function shippedCrates({ packages, resolve: { nodes } }, app) {
 export function crateLicenses(crates) {
   const owners = new Map();
   for (const crate of crates) {
-    for (const text of licenseTexts(dirname(crate.manifest_path), crate)) {
+    // A text with the crate's own name is for what it brings along from others.
+    for (const text of [...licenseTexts(dirname(crate.manifest_path), crate), standardText(crate.name) ?? []].flat()) {
       owners.set(text, [...owners.get(text) ?? [], `${crate.name} ${crate.version}`]);
     }
   }
@@ -40,5 +43,5 @@ if (import.meta.main) {
     'metadata', '--locked', '--format-version=1', `--filter-platform=${target}`,
     '--manifest-path', resolve(import.meta.dirname, '../src-tauri/Cargo.toml'),
   ], { encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 });
-  writeFileSync(output, crateLicenses(shippedCrates(JSON.parse(metadata), APP)));
+  writeFileSync(output, SOURCE + crateLicenses(shippedCrates(JSON.parse(metadata), APP)));
 }

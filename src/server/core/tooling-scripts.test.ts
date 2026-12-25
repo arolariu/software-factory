@@ -522,7 +522,12 @@ setTimeout(() => process.exit(1), 10000);
   });
 });
 
-interface Crate { name: string; id: string; version: string; license: string | null; source: string | null; manifest_path: string }
+interface Crate {
+  name: string; id: string; version: string; license: string | null; authors: string[]; source: string | null; manifest_path: string;
+}
+/** Reads one of the texts for packages that come without their own. */
+const standardText = (name: string) =>
+  readFileSync(join(repoRoot, `scripts/licenses/${name}.txt`), 'utf8').replaceAll('\r\n', '\n').trim();
 
 interface RustLicenses {
   shippedCrates: (metadata: { packages: Crate[]; resolve: { nodes: object[] } }, app: string) => Crate[];
@@ -542,7 +547,7 @@ describe('licenses of the Rust crates', () => {
   const crate = (name: string, files: Record<string, string> = {}, license: string | null = 'MIT'): Crate => {
     mkdirSync(join(root, name));
     for (const [file, text] of Object.entries(files)) writeFileSync(join(root, name, file), text);
-    return { name, id: name, version: '1.0.0', license, source: 'registry', manifest_path: join(root, name, 'Cargo.toml') };
+    return { name, id: name, version: '1.0.0', license, authors: [], source: 'registry', manifest_path: join(root, name, 'Cargo.toml') };
   };
 
   it('counts what the app needs to run, directly or not', () => {
@@ -563,16 +568,28 @@ describe('licenses of the Rust crates', () => {
 
   it('lists each text once, with every crate that has it', () => {
     const shared = { 'LICENSE-APACHE': 'Invented Apache\r\n' };
-    const crates = [
-      crate('two', { ...shared, 'LICENSE-MIT': 'Copyright the authors of two' }), crate('one', shared), crate('bare', {}, 'Zlib'),
-    ];
+    const crates = [crate('two', { ...shared, 'LICENSE-MIT': 'Copyright the authors of two' }), crate('one', shared)];
     const line = '='.repeat(80);
     expect(scripts.crateLicenses(crates)).toBe([
-      line, 'bare 1.0.0', line, '', 'License: Zlib', '',
       line, 'one 1.0.0', 'two 1.0.0', line, '', 'Invented Apache', '',
       line, 'two 1.0.0', line, '', 'Copyright the authors of two', '',
     ].join('\n'));
-    expect(() => scripts.crateLicenses([crate('silent', {}, null)])).toThrow('silent');
+  });
+
+  it('writes the whole text of a license that a crate only names, with its authors', () => {
+    const bare = { ...crate('bare', {}, 'Invented-1.0 OR MIT'), authors: ['Ada <ada@example.test>', 'The Grace Project'] };
+    expect(scripts.crateLicenses([bare]))
+      .toContain('\nMIT License\n\nCopyright (c) Ada, The Grace Project\n\nPermission is hereby granted, free of charge,');
+    for (const license of [null, 'Invented-1.0', 'MIT AND Invented-1.0']) {
+      expect(() => scripts.crateLicenses([crate(`unclear ${license}`, {}, license)])).toThrow('unclear');
+    }
+  });
+
+  it('adds the license of what a crate brings along', () => {
+    const texts = scripts.crateLicenses([crate('webview2-com-sys')]);
+    for (const text of ['Copyright (c) the authors of webview2-com-sys\n', standardText('webview2-com-sys')]) {
+      expect(texts).toContain(text);
+    }
   });
 });
 
@@ -718,7 +735,7 @@ describe('desktop server bundle', () => {
 
     const line = '='.repeat(80);
     expect(thirdPartyLicenses(nodeModules, loaded)).toBe([
-      line, 'd3 1.0.0', line, '', 'License: MIT', '',
+      line, 'd3 1.0.0', line, '', standardText('MIT').replace('<year> <copyright holders>', 'the authors of d3'), '',
       line, 'left 1.0.0', line, '', 'Copyright the authors of left', '', 'Invented terms', '', 'Includes invented work', '',
       line, 'mermaid 1.0.0', line, '', 'Copyright the authors of mermaid', '',
     ].join('\n'));
