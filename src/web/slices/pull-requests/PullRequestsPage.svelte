@@ -198,6 +198,8 @@
       if (!pages.current(ticket) || loader.signal.aborted || snapshot !== loader.data) return;
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       remainingTruncated = more.truncated;
+    } catch (error) {
+      if (pages.current(ticket) && !loader.signal.aborted && snapshot === loader.data) throw error;
     } finally {
       if (pages.current(ticket)) loadingMore = false;
     }

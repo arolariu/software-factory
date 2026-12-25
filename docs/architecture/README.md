@@ -221,6 +221,10 @@ still registers GitHub.com only. See
 
 Connecting a GitHub repository can start both a read-only [Sync](../../src/server/slices/repositories/sync.ts)
 and a **write**: initialization of the owner-scoped artifact branch on a writable repository.
+Each portal tab shares four slots across Issues and Pull Requests snapshot reads.
+One repository holds a slot through its page chain, including cursor recovery.
+The server separately limits attachment image validation to two at a time per process.
+
 Sync publishes a source snapshot only after the fetch succeeds. An unavailable source can
 schedule recovery through the same queue without delaying the read. The queue admits one
 pending or running Sync per connection generation. A fresh pull-request snapshot does

@@ -77,6 +77,7 @@ sequenceDiagram
 Keeping the connection sends no revoke. Access lost independently of the
 owner's choice does not wait for this dialog.
 
+The portal reads up to four repository snapshot chains per tab, including Load more.
 An unavailable source can trigger a bounded recovery through the existing queue.
 That is not a synchronous provider fetch inside the read. Manual and automatic
 Sync share the same connection-generation guard. Tracker initialization is a
