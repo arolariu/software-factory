@@ -43,7 +43,8 @@ async function tips(binding: LocalBinding, source: string) {
 async function patch(binding: LocalBinding, pr: StandalonePull) {
   try {
     const bytes = await gitBytes(binding.root, [
-      'diff', '--no-ext-diff', '--no-textconv', '--no-color', `${pr.baseSha}...${pr.headSha}`, '--',
+      'diff', '--no-ext-diff', '--no-textconv', '--no-color', '--ignore-submodules=none', '--submodule=short',
+      `${pr.baseSha}...${pr.headSha}`, '--',
     ], { limit: 1_048_576 });
     if (!isUtf8(bytes)) return { diff: 'Diff contains non-UTF-8 changes.', complete: false };
     const diff = bytes.toString('utf8');

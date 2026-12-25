@@ -64,6 +64,18 @@ it('reviews and merges a standalone tracker PR exactly once without a run or che
     .rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
 });
 
+it('shows gitlink changes even when the local diff configuration hides submodules', async () => {
+  const { connector, binding, git, initial } = await connectedFixture();
+  git('config', 'diff.ignoreSubmodules', 'all');
+  git('checkout', '-qb', 'modules');
+  git('update-index', '--add', '--cacheinfo', `160000,${initial},vendor`);
+  git('commit', '-qm', 'Link dependency');
+  const pulls = connector.standalone(binding);
+  await pulls.write({ action: 'create', generation: binding.generation, requestId: 'link', title: 'Link',
+    source: 'modules', target: 'main', body: '', draft: false });
+  expect((await pulls.detail('1')).diff).toContain(`Subproject commit ${initial}`);
+});
+
 it('closes a local PR after source deletion without accepting stale merges or recreating the source', async () => {
   const { connector, binding, git, initial, root } = await connectedFixture();
   git('checkout', '-qb', 'gone');
