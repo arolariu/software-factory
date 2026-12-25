@@ -10,7 +10,7 @@ use factory_desktop_protocol::{Action, Reply, Reveal, SettingsChange, SettingsVi
 use tauri::{AppHandle, Manager as _, Runtime};
 
 use crate::{
-    awake, logging,
+    awake, logging, login,
     saved::SavedFiles,
     settings::{Settings, SettingsStore},
 };
@@ -115,6 +115,7 @@ fn change_settings(
     change: &SettingsChange,
     system: &impl System,
 ) -> Result<Settings, ActionError> {
+    let _turn = change.start_at_login.map(|_| login::turn());
     let mut before = change.clone();
     let after = save(settings, |settings| before = exchange(settings, change))?;
     if let Some(wanted) = change.start_at_login

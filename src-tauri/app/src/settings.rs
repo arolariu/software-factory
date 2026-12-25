@@ -165,6 +165,8 @@ pub struct SettingsStore {
     /// What came of the file: its content, None if there was none, or why it isn't in use. This is
     /// held only to copy or replace it.
     found: Mutex<Result<Option<Saved>, String>>,
+    /// What applies while the file isn't in use.
+    assumed: Mutex<Settings>,
 }
 
 impl SettingsStore {
@@ -175,13 +177,19 @@ impl SettingsStore {
         Self {
             file: Mutex::new(path),
             found,
+            assumed: Mutex::default(),
         }
     }
 
-    /// The owner's choices, or the defaults if their file isn't in use. The window's thread can ask,
-    /// because this never waits for the disk.
+    /// The owner's choices, or what the app assumes if their file isn't in use: the defaults, unless it
+    /// knows better. The window's thread can ask, because this never waits for the disk.
     pub fn get(&self) -> Settings {
-        self.in_use().unwrap_or_default().settings
+        self.current().settings
+    }
+
+    /// Changes what applies while the owner's file isn't in use, and leaves the file alone.
+    pub fn assume(&self, edit: impl FnOnce(&mut Settings)) {
+        edit(&mut self.assumed());
     }
 
     /// Why the owner's file isn't in use: it couldn't be read, or its content can't be used. The
@@ -209,13 +217,20 @@ impl SettingsStore {
             *self.found() = Ok(Some(found));
         }
         // If the file is gone or can't be used, what the app remembers still counts.
-        let mut next = self.in_use().unwrap_or_default();
+        let mut next = self.current();
         edit(&mut next.settings);
         next.settings.limit_zoom();
         write_atomic(&file, &next.to_json()?)?;
         let settings = next.settings.clone();
         *self.found() = Ok(Some(next));
         Ok(settings)
+    }
+
+    fn current(&self) -> Saved {
+        self.in_use().unwrap_or_else(|| Saved {
+            settings: self.assumed().clone(),
+            ..Saved::default()
+        })
     }
 
     fn in_use(&self) -> Option<Saved> {
@@ -225,6 +240,11 @@ impl SettingsStore {
     fn file(&self) -> MutexGuard<'_, PathBuf> {
         // If `edit` panics, nothing has changed yet.
         self.file.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn assumed(&self) -> MutexGuard<'_, Settings> {
+        // If `edit` panics, each setting still has a value.
+        self.assumed.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn found(&self) -> MutexGuard<'_, Result<Option<Saved>, String>> {
@@ -283,6 +303,27 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// The defaults aren't the owner's choice. What the system knows about it must not get lost with a
+    /// file that can't be used.
+    #[test]
+    fn what_the_app_assumes_goes_into_the_file_that_replaces_an_unusable_one() {
+        let folder = Folder::new("assumed");
+        folder.write("not a file of ours");
+        let settings = SettingsStore::open(folder.path());
+        settings.assume(|settings| settings.start_at_login = true);
+        assert!(settings.get().start_at_login);
+        assert!(settings.problem().is_some());
+        assert_eq!(folder.read(), "not a file of ours");
+        settings
+            .change(|settings| settings.zoom_percent = 110)
+            .unwrap();
+        let settings = SettingsStore::open(folder.path()).get();
+        assert_eq!(
+            (settings.start_at_login, settings.zoom_percent),
+            (true, 110)
+        );
     }
 
     #[test]

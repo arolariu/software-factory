@@ -25,7 +25,7 @@ use crate::{
     page::{PLATFORM, PageEvents},
     reach::keep_in_reach,
     saved,
-    settings::SettingsStore,
+    settings::{Settings, SettingsStore},
     start_screen::{self, StartScreen, start_script},
     status::StatusBoard,
     tray,
@@ -96,8 +96,14 @@ pub fn put_away<R: Runtime>(app: &AppHandle<R>) {
     let notice = notify::close_notice(PLATFORM, settings.get().close_notice_shown);
     if let Some(notice) = notice {
         notify::show_notice(app, &notice);
-        // If that can't be saved, the next close says it again.
-        let _ = settings.change(|settings| settings.close_notice_shown = true);
+        let shown = |settings: &mut Settings| settings.close_notice_shown = true;
+        if settings.problem().is_some() {
+            // Only a choice of the owner replaces a file that can't be used.
+            settings.assume(shown);
+        } else {
+            // If that can't be saved, the next close says it again.
+            let _ = settings.change(shown);
+        }
     }
 }
 

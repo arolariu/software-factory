@@ -42,5 +42,6 @@ tauri-plugin-window-state = "=2.5.1"
 tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 url = "=2.5.9"
 windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+windows-registry = "=0.6.1"
 zbus = "=5.19.0"
 zeroize = "=1.8.2"

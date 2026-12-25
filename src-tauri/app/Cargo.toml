@@ -51,6 +51,7 @@ tauri-plugin-notification.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+windows-registry.workspace = true
 
 [dev-dependencies]
 tauri = { workspace = true, features = ["test"] }

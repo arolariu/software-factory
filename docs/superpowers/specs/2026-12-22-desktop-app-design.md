@@ -366,8 +366,9 @@ Rust doesn't check lengths, because the page reads tolerantly. Receivers are tol
 as in the table above.
 
 The settings file on disk has its own version, because it outlives app updates. The
-app keeps fields it doesn't know when it saves. If it can't read the file, it uses
-the defaults and keeps the old file beside the new one.
+app keeps fields it doesn't know when it saves. If it can't use the file, it uses the
+defaults, except that the system knows whether the app starts at login. The next change
+in the app's settings writes a new file and keeps the old one beside it.
 
 ### Status messages
 
