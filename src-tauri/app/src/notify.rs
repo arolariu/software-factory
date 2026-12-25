@@ -59,6 +59,30 @@ struct Before {
     is_cut: bool,
 }
 
+impl Before {
+    /// What's new in this status, and how much that is. Not all of it has to be listed.
+    fn news<'a>(&self, status: &'a Status) -> (Vec<&'a WaitingItem>, u32) {
+        let was_listed = |item: &WaitingItem| self.ids.contains(&item.id);
+        let others = |items: &'a [WaitingItem]| -> Vec<_> {
+            items.iter().filter(|item| !was_listed(item)).collect()
+        };
+        let growth = status.waiting_total.saturating_sub(self.total);
+        let mut fresh = others(&status.waiting);
+        if self.is_cut {
+            // Something that wasn't listed may have waited all along. But it came after everything that
+            // was, so whatever comes before any of that is new.
+            let end = status.waiting.iter().rposition(was_listed);
+            let surely = others(&status.waiting[..end.unwrap_or(0)]);
+            if (surely.len() as u32) < growth {
+                return (fresh, growth);
+            }
+            fresh = surely;
+        }
+        let count = growth.max(fresh.len() as u32);
+        (fresh, count)
+    }
+}
+
 impl Notifier {
     /// `announce_first`: the app started at sign-in, so the first status may speak. Otherwise the owner
     /// has just opened the window and sees what waits.
@@ -88,27 +112,10 @@ impl Notifier {
         if in_front || !settings.notify_waiting {
             return None;
         }
-        let fresh: Vec<_> = status
-            .waiting
-            .iter()
-            .filter(|item| {
-                before
-                    .as_ref()
-                    .is_none_or(|before| !before.ids.contains(&item.id))
-            })
-            .collect();
-        let count = match &before {
-            None if may_begin => status.waiting_total,
-            None => 0,
-            Some(before) => {
-                let growth = status.waiting_total.saturating_sub(before.total);
-                // An item that wasn't listed may have waited all along. Then only the total tells.
-                if before.is_cut {
-                    growth
-                } else {
-                    growth.max(fresh.len() as u32)
-                }
-            }
+        let (fresh, count) = match before {
+            None if may_begin => (status.waiting.iter().collect(), status.waiting_total),
+            None => return None,
+            Some(before) => before.news(status),
         };
         announce(status, &fresh, count)
     }
@@ -390,6 +397,27 @@ pub mod tests {
         let notice = notifier.on_status(&one_more, &on(), false).unwrap();
         assert_eq!(notice.title, "1 thing needs you");
         assert_eq!(notice.href.unwrap().as_str(), "/jobs");
+    }
+
+    /// The list has the decisions first, and the oldest first among them. What didn't fit comes after
+    /// everything in it, so nothing that was left out can move up before an item that was listed.
+    #[test]
+    fn a_new_decision_counts_even_if_something_else_was_settled() {
+        let mut notifier = Notifier::new(false);
+        let jobs = ids(0..20);
+        notifier.on_status(&waiting_of(&jobs, 25), &on(), false);
+        // One job is settled, one that was left out moves up, and a decision comes in.
+        let mut next = vec!["run:new".to_owned()];
+        next.extend(ids(1..20));
+        let notice = notifier.on_status(&waiting_of(&next, 25), &on(), false);
+        assert_eq!(notice.unwrap().href.unwrap().as_str(), "/run/new");
+        // The next time, two are settled and three decisions come.
+        let mut then: Vec<_> = ["run:new", "run:b", "run:c", "run:d"]
+            .map(String::from)
+            .into();
+        then.extend(ids(4..20));
+        let notice = notifier.on_status(&waiting_of(&then, 26), &on(), false);
+        assert_eq!(notice.unwrap().title, "3 things need you");
     }
 
     #[test]
