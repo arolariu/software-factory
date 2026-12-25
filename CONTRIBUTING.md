@@ -230,4 +230,5 @@ push its branch and run `gh workflow run desktop-ci.yml --ref <branch>`. You nee
 write access. The workflow builds the Windows, macOS and Linux packages when
 `checks` passes, even if `coverage` fails. That job also runs the server and portal
 tests, so look at it before you use a package. The workflow starts each package too,
-and waits until the portal works in its window.
+and waits until the portal works in its window. It does that for Linux and macOS on
+newer systems as well. If no macOS runner is free, run that job again.

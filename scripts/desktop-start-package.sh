@@ -8,9 +8,19 @@ fail() {
   exit 1
 }
 
-[[ $# == 1 && -d $1 ]] || fail 'Usage: desktop-start-package.sh <folder with the unpacked package>'
+[[ $# -ge 1 && -d $1 ]] || fail 'Usage: desktop-start-package.sh <folder with the unpacked package>'
 # It takes the same data folder as the owner's own app.
 [[ ${CI:-} == true ]] || fail 'Only the workflow may do this'
+
+# The app needs a keyring, and on Linux a screen.
+if [[ ${2:-} != --prepared ]]; then
+  scripts=$(dirname -- "${BASH_SOURCE[0]}")
+  prepared=(bash "${BASH_SOURCE[0]}" "$(cd -- "$1" && pwd)" --prepared)
+  case "$(uname -s)" in
+    Linux) exec bash "$scripts/desktop-test-linux-keyring.sh" xvfb-run --auto-servernum "${prepared[@]}" ;;
+    Darwin) exec bash "$scripts/desktop-test-macos-keyring.sh" "${prepared[@]}" ;;
+  esac
+fi
 
 case "$(uname -s)" in
   Linux)

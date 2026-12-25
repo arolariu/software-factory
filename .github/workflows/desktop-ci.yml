@@ -149,15 +149,43 @@ jobs:
             "${supervisor[@]}"
           fi
       - name: Start the packaged app
-        run: |
-          start=(bash scripts/desktop-start-package.sh "$RUNNER_TEMP/desktop-unpacked")
-          case "$RUNNER_OS" in
-            Linux) bash scripts/desktop-test-linux-keyring.sh xvfb-run --auto-servernum "${start[@]}" ;;
-            macOS) bash scripts/desktop-test-macos-keyring.sh "${start[@]}" ;;
-            *) "${start[@]}" ;;
-          esac
+        run: bash scripts/desktop-start-package.sh "$RUNNER_TEMP/desktop-unpacked"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: desktop-${{ matrix.platform }}-${{ matrix.arch }}
           path: ${{ runner.temp }}/desktop-package
           if-no-files-found: error
+
+  # The packages are built on old systems, so that they run there too. Owners mostly have newer ones.
+  newer:
+    name: ${{ matrix.package }} on ${{ matrix.runner }}
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - package: linux-x64
+            runner: ubuntu-24.04
+          - package: macos-arm64
+            runner: macos-26
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: desktop-${{ matrix.package }}
+          path: ${{ runner.temp }}/desktop-package
+      - name: Install what a Linux desktop has
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes dbus-x11 gnome-keyring xvfb
+      - name: Start the packaged app
+        run: |
+          bash scripts/unpack-desktop-package.sh "$RUNNER_TEMP/desktop-package" "$RUNNER_TEMP/desktop-unpacked"
+          bash scripts/desktop-start-package.sh "$RUNNER_TEMP/desktop-unpacked"
