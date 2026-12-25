@@ -101,7 +101,7 @@ export function registerSkillRoutes(app: FastifyInstance, options: SkillRoutesOp
         reply,
         200,
         SkillVersionFiles,
-        skills.readVersion(requester, request.params.id, Number(request.params.version)),
+        skills.inspectVersion(requester, request.params.id, Number(request.params.version)),
       );
     },
   );

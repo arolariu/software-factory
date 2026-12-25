@@ -65,9 +65,8 @@ export const SKILL_STATIC_FIELD_MESSAGES: Record<string, string> = {
   FRONTMATTER_INVALID:
     'Frontmatter YAML could not be parsed. Check syntax and avoid YAML anchors or aliases.',
   FRONTMATTER_UNSUPPORTED:
-    "SKILL.md has frontmatter the factory can't read. Quote values that contain \": \" or start with a " +
-    'special character, such as [, {, &, * or !. Lists, anchors and tags aren\'t supported for name, description, license, ' +
-    'compatibility, metadata or allowed-tools.',
+    'Check YAML syntax and duplicate keys. Use text fields and flat metadata (inline or indented). ' +
+    'Remove anchors, aliases, tags and merge keys, including in extra fields.',
   NAME_INVALID:
     'The name must be 1 to 64 lowercase letters, digits and hyphens, with no hyphen at the start or end and none doubled.',
   NAME_MISMATCH:

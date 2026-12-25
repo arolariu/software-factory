@@ -140,7 +140,9 @@ shared schema does not by itself make a capability available.
   the query. Information search shows the first matching passage without putting
   the query in the topic address. Definition editors preview invisible characters
   before removal. [Skill uploads](../../src/web/slices/skills/SkillsPage.svelte)
-  compare against the exact owner version before replacement. A skill draft keeps
+  compare against the exact owner version before replacement. The editor, server
+  and embedded plugin skills use the same [text-only YAML reader](../../src/shared/slices/skills/frontmatter.ts).
+  Intact versions with incompatible headers remain inspectable, not duplicable. A skill draft keeps
   its saved files as the comparison baseline even while viewing history. Plugin file Undo
   belongs to one draft and cannot overwrite a reused path.
 - [Settings](../../src/web/slices/settings/SettingsPage.svelte) compares runtime and
