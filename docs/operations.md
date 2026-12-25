@@ -121,7 +121,9 @@ The app works without one too.
 
 A notification tells you when something new needs you, or when a run or job fails. A click
 on it opens the item. Nothing comes while you're looking at the app's window. If several
-things need you at once, you get one notification. The first time, macOS only asks whether you
+things need you at once, you get one notification. When you open the app yourself, what was
+already waiting doesn't announce itself, because you see it. When it started at sign-in, you
+get one summary of it. The first time, macOS only asks whether you
 allow them. It shows the ones after that. One that comes right after you close the window goes
 to macOS's notification center only, until you use another app.
 
@@ -299,7 +301,8 @@ through this list on each system, with an installed package and test data.
   terminal. A run on this computer finds your `npm`, also one from `nvm`.
 - **Files.** Show a workspace, the data folder and the logs. Export a report from **Insights**
   twice, and show the second file. On Windows, save an image from the page's menu to another
-  folder. Drop a file on **Plugins**, and one beside the drop zone: that one does nothing.
+  folder. Drop a file on **Plugins**, and one beside the drop zone: that one does nothing. On Linux
+  the web view gives pages no dropped files, so choose the file with the button there.
   Choose a folder for **Classic Git**.
 - **Signing in.** Sign in, quit, restart the computer and open the app: you're signed in. Sign
   out and restart: you aren't.

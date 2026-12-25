@@ -8,7 +8,7 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
 1. Use the [glossary](GLOSSARY.md) and [architecture overview](docs/architecture/README.md).
    Follow links there to the implementation, rather than guessing module names.
 2. Read the [ADR index](docs/adr/README.md) and each decision the change touches.
-   Read the relevant spec and plan if there is one. A proposal is not a shipped feature.
+   A proposed ADR is not a shipped feature: its State column says what is built.
 3. For runs, read the [capability matrix](docs/architecture/runtime-capability-matrix.md)
    and the [run engine guide](docs/architecture/run-engine.md).
    Confirm wire values, states and limits against the [shared constants](src/shared/slices/runs/constants.ts),
@@ -64,10 +64,11 @@ Follow [Open a pull request](CONTRIBUTING.md#open-a-pull-request) and the
 - Colocate behavior tests with the changed code. Keep the separate 95% lines, statements,
   functions and branches gates for server/shared and UI. Check the
   [container allowlist](.containerignore) when a build input outside `src/` changes.
-- Document what the code does. In a design dispute, an accepted ADR outranks a proposal or plan. Do not
+- Document what the code does. In a design dispute, an accepted ADR outranks a proposed one. Do not
   rewrite an accepted Decision section; [ADR 0000](docs/adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md)
   covers amendments and supersession. If two accepted decisions conflict and neither names the other,
   stop and raise an `adr-conflict` issue.
-- When a design ships, move what lasts into the guides and delete the design and its plan
+- When work from a proposed ADR ships, update the guides and the State column of the ADR index.
+  Don't add specs or plans: a decision is an ADR, and what lasts goes into the guides
   ([keep the collection small](docs/README.md#keep-this-collection-small)).
 - Name the ADRs the change touches. Call out any new proposed decision at the top of the pull request.

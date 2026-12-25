@@ -68,4 +68,4 @@ sequenceDiagram
 
 ## Sources
 
-[ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [Identity and tokens design](../../superpowers/specs/2026-11-29-identity-and-tokens-design.md) · [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [Glossary](../../../GLOSSARY.md)
+[ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) · [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [Glossary](../../../GLOSSARY.md)

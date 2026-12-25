@@ -28,13 +28,18 @@ applies explicit contiguous versions, not an alphabetical directory listing. SQL
 
 1. The factory MUST retain [ADR 0004](0004-storage-embedded-sqlite-and-a-separate-vault.md)'s
    local SQLite database, separate vault and external key.
-2. Each application migration MUST advance the version in its own immediate
-   transaction, before readiness. A newer database MUST be refused.
+2. Application migrations MUST advance the version in one immediate transaction,
+   before readiness. All pending migrations share that transaction, so a failed
+   upgrade changes nothing. A newer database MUST be refused.
 3. New SQL files MUST use `YYYYMMDDHHMMSS-<module>-<slug>.sql` with a UTC timestamp.
    Register each at the next version; never edit or reorder a merged migration.
 
 ### Proposed ledger and recovery
 
+Rules 5 to 8 are dropped: [ADR 0038](0038-one-schema-and-upgrades-from-v56.md) compares
+the schema files with the migrations instead of keeping a ledger (rule 9 of that ADR).
+Rules 9 to 11 stand as proposals, except that a failed upgrade already leaves the
+previous version. Backups are written but never rotated.
 4. Pending files SHOULD have unique names, using dots for nested owner modules.
    The existing registered prefix MUST keep its applied order, even when timestamps
    sort differently. A name collision is resolved before merge.
@@ -50,8 +55,8 @@ applies explicit contiguous versions, not an alphabetical directory listing. SQL
    and the vault if present. The proposal would verify both copies and rotate them,
    retaining three pairs by default. [Current backups](../architecture/data-model.md#files-and-backups)
    are not rotated automatically.
-10. Backup or migration failure MUST prevent startup. Failure of an individual
-    migration leaves the prior committed revision in place.
+10. Backup or migration failure MUST prevent startup. A failed upgrade leaves the
+    version it started from, because the pending migrations share one transaction.
 11. Rollback MUST restore a compatible backup and its key with the service stopped.
     Do not run down migrations or decrement the version.
 
@@ -61,11 +66,15 @@ Rule 12 is in force (see the 2026-12-24 amendment).
 
 12. Each table MUST have one owner module. Other modules write through that module.
 13. A migration SHOULD be confined to its owner's tables. Cross-module relationships
-    SHOULD NOT cascade deletes across owners.
+    SHOULD NOT cascade deletes across owners. A migration that moves data of several
+    slices at once, such as v57 and v59, is named `core-`; v58 changed only run tables
+    and is named `runs-`.
 14. Application rows MUST refer to vault entries by reference, not by storing
     credentials or using cross-database foreign keys.
 15. Prefer `STRICT` tables and explicit bounds, checks, foreign keys and uniqueness
     constraints. Match the owning schema's IDs, timestamps and value encodings.
+    Since [ADR 0038](0038-one-schema-and-upgrades-from-v56.md), every table is `STRICT`
+    and a time is integer milliseconds in an `_at` column.
 16. Each owner SHOULD document retention and purge in bounded transactions outside
     the request path.
 17. The original proposals for draft conversation expiry and audit rotation are
@@ -84,6 +93,10 @@ Backups need local disk space; restoration requires the matching vault key. See 
 
 ## Amendments
 
+- 2026-12-25, when `docs/superpowers/` was retired: all pending migrations now run in one transaction
+  (rules 2 and 10 are reworded, see the [amendment of ADR 0038](0038-one-schema-and-upgrades-from-v56.md#amendments)),
+  so a blocked upgrade changes nothing. Rules 5 to 8 are dropped, rules 9 to 11 remain proposals, and rules 13 and 15
+  have notes. Rule numbers did not change.
 - 2026-12-24, accepted with [ADR 0038](0038-one-schema-and-upgrades-from-v56.md): migrations 1 to 56 are replaced by
   schema files. This is the one exception to rule 3. The ledger of rules 5 to 8 is dropped, because a test
   compares the schemas instead.

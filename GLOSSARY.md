@@ -24,6 +24,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Grant** | Delegated access for a purpose. The same GitHub App supports separate sign-in, repository and Copilot grants. |
 | **Owner grant** | **Proposed:** one grant for sign-in, repositories and Copilot ([ADR 0022](docs/adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)). |
 | **Organization grant** | **Proposed:** delegated Entra access to an Azure DevOps organization. |
+| **Needs renewal** | **Proposed:** the state of a grant that the platform refused to refresh. The owner sees one **Needs you** item for it. |
 | **Vault** | The separate SQLite store for encrypted credentials and secrets. Its key lives outside the databases. |
 | **Precondition** | Something an action needs, such as access to a repository. A reason code explains a failed check. |
 
@@ -36,6 +37,9 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Connector profile** | Public connector kind, allowed hostname and App/client registration metadata. It is not a principal or a grant. Server code only; the portal has no control for it yet. |
 | **Grant binding** | The immutable registration and authenticated principal associated with a purpose-specific grant. |
 | **Authorization binding** | A grant binding pinned to a repository connection generation and connector profile. Server code only; the portal has no control for it yet. |
+| **Authority fingerprint** | **Proposed:** a digest of issuer, registration, principal and native repository ID. Each device recomputes it to check a shared snapshot ([ADR 0033](docs/adr/0033-enterprise-repository-connectors.md)). |
+| **Native work-item reference** | **Proposed:** an Azure DevOps item identified by its organization and ID. It is not a GitHub issue number ([ADR 0015](docs/adr/0015-one-connector-per-platform-and-azure-devops-writes.md)). |
+| **Bounded discovery** | **Proposed:** a read of work items that says whether its result is complete or partial. A missing item is not proof that it is gone. |
 | **Connection** | The binding between an instance, a repository and authorized access. Its generation distinguishes reconnects. |
 | **Classic Git** | A Git repository on the **factory** host. Its **artifact branch** holds the issue tracker and run history without a hosting service. |
 | **Local pull request** | A review record comparing a **run** branch with a target branch in a **Classic Git** repository. |
@@ -145,8 +149,13 @@ permissions, limits and model selection.
 | **Trust boundary** | A point where data moves between differently trusted components. See the [threat model](docs/architecture/threat-model.md). |
 | **Fence** (around input), **neutralizer** | Mark untrusted input as data for an agent; limit the effects of text written back to a platform. |
 | **ADR** | A numbered [architecture decision record](docs/adr/README.md). Only the owner accepts one. |
-| **Spec**, **implementation plan** | A design and its work breakdown. Neither is a statement that a feature shipped. |
+| **Spec**, **implementation plan** | Not kept in the repository. A decision is an **ADR**, and a design the **owner** has not decided is a proposed one. A retired design is read in git history. |
 | **Proof** | An explicit exercise of a capability, possibly against live services. It is not an ordinary offline test. |
+| **Change notice** | **Proposed:** a factory-wide record that something changed. It carries only IDs, keys, codes and counts ([ADR 0020](docs/adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md)). |
+| **Event hub** | **Proposed:** the in-memory fan-out that wakes every open stream after a change is saved. |
+| **Poll cursor** | **Proposed:** the stored ETag and watermark of one connection and resource. |
+| **Rate budget** | **Proposed:** the allowance of requests that polling shares per host and account. |
+| **Stored data unreadable** | **Proposed:** a saved value that the server can't read as the type it expects. It stops only the work that needs it, and the row is never changed ([ADR 0040](docs/adr/0040-stored-json-is-checked-before-it-gets-a-type.md)). |
 
 ## Retired words
 

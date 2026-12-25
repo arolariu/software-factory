@@ -159,4 +159,4 @@ owner through the artifact branch. Never point two installations at one SQLite d
 than the engine does today: a `queued` run state, `steer` and `answer` commands, and an `abandoned` effect
 state. There is no runtime registry: dispatch tables pick the phase, and other engine and command code also
 checks `workMode`. A stream for the whole factory is also a
-[proposal](../superpowers/specs/2026-11-29-events-and-live-updates-design.md).
+[proposal](../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md).

@@ -37,29 +37,20 @@ schemas.
 
 ## Decisions and open work
 
-The [ADR register](adr/README.md) lists accepted policy, proposals and retired records.
+The [ADR register](adr/README.md) lists accepted policy, proposals with what is built, and retired
+records. A proposal that describes open work says so there, and its record holds the whole design.
 [Issue decisions](adr/issue-decisions.md) keep the reasons behind completed runs.
-
-The designs below are open. They are not a feature list or a release schedule.
-
-| Design | State | Decision |
-|---|---|---|
-| [Enterprise and Azure DevOps connectors](superpowers/specs/2026-12-17-repo-connectors-ghe-azure-devops-design.md) | Approved and started ([plan](superpowers/plans/2026-12-17-repo-connectors-ghe-azure-devops.md)) | [ADR 0033](adr/0033-enterprise-repository-connectors.md) |
-| [SQLite data layer](superpowers/specs/2026-12-24-sqlite-data-layer-design.md) | Approved; the first of four pull requests is merged ([plan](superpowers/plans/2026-12-24-sqlite-remaining-json.md)) | [ADR 0038](adr/0038-one-schema-and-upgrades-from-v56.md) |
-| [Checking stored JSON](superpowers/specs/2026-12-22-type-consolidation-design.md) | Approved; it is the last part of the SQLite data layer | [ADR 0032](adr/0032-vertical-slice-architecture-across-shared-server-and-web.md) |
-| [Standalone desktop app](superpowers/specs/2026-12-22-desktop-app-design.md) | Built | [ADR 0039](adr/0039-the-server-drives-the-desktop-app.md) |
-| [One stream for every change](superpowers/specs/2026-11-29-events-and-live-updates-design.md) | Proposed | [ADR 0020](adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) |
-| [One approval and short-lived tokens](superpowers/specs/2026-11-29-identity-and-tokens-design.md) | Proposed | [ADR 0022](adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) |
-| [Coverage at 99%](superpowers/plans/2026-12-12-coverage-to-99.md) | Proposed | [ADR 0025](adr/0025-pull-requests-run-tests-coverage-and-a-build.md) |
 
 ## Keep this collection small
 
-- Put what the code does today in the guides, and why in an [ADR](adr/README.md). Open designs and plans go in
-  `superpowers/`, with a date.
-- When a design ships, move what lasts into the guides and delete the design and its plan. When a record is
-  superseded, move it to the register's [Retired](adr/README.md#retired) table.
-- Git history keeps every shipped design. Browse the trees of
-  [21 December](https://github.com/arolariu/software-factory/tree/eec6606ef2e7887cc8785803c2f3680f5182f7f1/docs/superpowers)
-  and [24 December 2026](https://github.com/arolariu/software-factory/tree/a2d48cb36c82184b11f843b60a8f60880dce4b90/docs/superpowers),
+- Put what the code does today in the guides, and why in an [ADR](adr/README.md). There is no folder
+  for designs and plans: a design the owner has not decided is a proposed ADR, and a plan lives in
+  the pull request that ships it ([ADR 0000](adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md#amendments)).
+- When work ships, move what lasts into the guides. When a record is superseded, move it to the
+  register's [Retired](adr/README.md#retired) table.
+- Git history keeps every earlier design and plan. Browse the trees of
+  [21 December](https://github.com/arolariu/software-factory/tree/eec6606ef2e7887cc8785803c2f3680f5182f7f1/docs/superpowers),
+  [24 December](https://github.com/arolariu/software-factory/tree/a2d48cb36c82184b11f843b60a8f60880dce4b90/docs/superpowers)
+  and [25 December 2026](https://github.com/arolariu/software-factory/tree/f3da50ef751043164c1b377038885d484baf1171/docs/superpowers),
   or run `git log -- docs/superpowers/`.
 - The packages in [agents/](../agents/) are build inputs, not documentation.

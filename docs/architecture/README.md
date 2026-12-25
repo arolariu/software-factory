@@ -326,7 +326,10 @@ reads. The app never answers there. It stops the server by closing the server's 
    version. If the server can't gather one, it says that nobody is signed in.
 3. [`desktop-feed.ts`](../../src/server/core/composition/desktop-feed.ts) gathers both from
    the database every five seconds, in the portal's words. It makes no network calls. Its
-   reads aren't in the [telemetry](../telemetry.md), because they would fill it.
+   reads aren't in the [telemetry](../telemetry.md), because they would fill it. The owner
+   counts as signed in only while a portal session is live, because the grant behind the owner
+   outlives a sign-out. An item is left out only when its repository's access is denied, not
+   when access hasn't been rechecked yet.
 4. [`desktop-status.ts`](../../src/server/core/composition/desktop-status.ts) writes a
    status when it changed, and once a minute if it didn't. While the app is behind, the last
    100 endings wait for it. Once it has caught up, it gets those and the newest status. After

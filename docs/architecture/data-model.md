@@ -264,8 +264,9 @@ New databases are created from the [schema files](database.md#how-it-fits-togeth
 from **v56**, are upgraded by migrations. An older database is refused with
 [`UPGRADE_TOO_OLD`](../operations.md#upgrade-or-roll-back) before anything changes.
 
-[Startup](../../src/server/main.ts) backs up an older database before workers start. Each
-migration runs in its own immediate transaction, including `foreign_key_check`.
+[Startup](../../src/server/main.ts) backs up an older database before workers start. All pending
+migrations run in one immediate transaction, and each step ends with `foreign_key_check`, so a
+failed upgrade changes nothing and the previous version still opens the database.
 `user_version` tracks progress. A newer database is refused with
 [`DATABASE_TOO_NEW`](../operations.md#upgrade-or-roll-back), and readiness requires every
 table, index, trigger and view of the schema.

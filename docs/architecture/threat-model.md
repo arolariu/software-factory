@@ -327,7 +327,7 @@ a definition is separate from authority to run it.
 
 ## References
 
-- [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [T1](diagrams/t1-trust-boundaries-and-data-flows.md) · [C2][c2] · [D1][d1] · [Glossary](../../GLOSSARY.md) · [Architecture overview](README.md) · [Identity and tokens spec][s-id]; other records are linked where used
+- [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [T1](diagrams/t1-trust-boundaries-and-data-flows.md) · [C2][c2] · [D1][d1] · [Glossary](../../GLOSSARY.md) · [Architecture overview](README.md) · [ADR 0022][a0022]; other records are linked where used
 - PR #22, rulings R16, R18, R19, R32, R33, R35: https://github.com/arolariu/software-factory/pull/22 · PR #23, the network guard: https://github.com/arolariu/software-factory/pull/23
 - Checked 29 November 2026: [MCP changelog, 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog) · [GitHub OAuth applications API](https://docs.github.com/en/rest/apps/oauth-applications) · [GitHub REST rate limits](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api) · [Azure DevOps rate limits](https://learn.microsoft.com/en-us/azure/devops/integrate/concepts/rate-limits) · [Entra refresh tokens](https://learn.microsoft.com/en-us/entra/identity-platform/refresh-tokens) · [Azure DevOps and Conditional Access](https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/conditional-access-policies)
 
@@ -346,6 +346,5 @@ a definition is separate from authority to run it.
 [a0031]: ../adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md
 [a0039]: ../adr/0039-the-server-drives-the-desktop-app.md
 [tf]: diagrams/t2-telemetry-flow.md
-[s-id]: ../superpowers/specs/2026-11-29-identity-and-tokens-design.md
 [c2]: diagrams/c2-containers.md
 [d1]: diagrams/d1-deployment.md

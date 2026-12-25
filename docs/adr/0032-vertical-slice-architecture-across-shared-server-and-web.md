@@ -4,7 +4,7 @@ date: 2026-12-16
 supersedes: []
 superseded_by: []
 amends: ["0002", "0003", "0021"]
-amended_by: ["0036"]
+amended_by: ["0036", "0040"]
 ---
 
 # Organize shared, server and portal code as vertical slices around a thin acyclic core
@@ -173,6 +173,13 @@ Apart from `tables`, the files keep the good-fences format, so switching later s
   Types that never cross a boundary need no runtime schema.
 - 2026-12-24: `repo-connectors` is a slice in all three tiers (point 4). Its portal part has no page
   of its own; Settings uses it (point 5).
+- 2026-12-25, when `docs/superpowers/` was retired: the first half of the type consolidation, the rules of 2026-12-23,
+  is built. The second half is not. `type-rules.baseline.test.json` still lists 34 unchecked JSON reads in about 20 files,
+  and `unchecked-json` is the only rule that has a baseline. The plan is to check each of them with `parseStored`,
+  then delete the baseline, its tests in `type-rules.test.ts` and its paragraph in `CONTRIBUTING.md`. The vault's read
+  would then be the one exception. [ADR 0040](0040-stored-json-is-checked-before-it-gets-a-type.md) proposes this and the
+  rules for what happens to unreadable stored data. Until that is built, nobody adds an entry to the
+  baseline, and a fixed read must be removed from it, because the test requires an exact match.
 
 ## References
 

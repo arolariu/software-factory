@@ -133,7 +133,7 @@ An exception that no longer matches anything fails too: delete it.
 **Known unchecked JSON.** [type-rules.baseline.test.json](src/server/core/type-rules.baseline.test.json)
 lists the `JSON.parse` calls that were there before the check. Don't add new ones. When you fix
 one, delete the entry the test names. If you rename its function or move its file, update the entry
-and keep the list sorted. The [stored JSON work](docs/superpowers/specs/2026-12-22-type-consolidation-design.md)
+and keep the list sorted. The proposed [stored JSON check](docs/adr/0040-stored-json-is-checked-before-it-gets-a-type.md)
 will remove this file.
 
 **What the check cannot see:**
