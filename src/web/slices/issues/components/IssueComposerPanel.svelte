@@ -375,6 +375,10 @@
         launch, shouldStart, signal: lifetime,
         onCreateFailed: (error) => {
           if (signedOut || lifetime.aborted) return;
+          if (problemCode(error) === 'REQUEST_ID_REUSED') {
+            composer.createError = 'A previous submission has different fields. Check the repository, then discard this draft to start a new submission.';
+            return;
+          }
           if (problemFields(error).some(field => field.field === 'body' && field.code === 'TOO_LONG')) {
             composer.createError = 'Shorten the description to leave room for the GitHub publication marker and any evidence instructions.';
             return;

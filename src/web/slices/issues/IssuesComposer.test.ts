@@ -237,6 +237,15 @@ it('rechecks an uncertain GitHub publication with the original request ID', asyn
   await expect.element(page.getByText(/recheck/i)).toBeVisible();
   await button('Create work item').click();
   await expect.poll(() => ids).toEqual([ids[0], ids[0]]);
+  const transport = globalThis.fetch;
+  await unmount(instance!);
+  await openDraft(shellContext({}), []);
+  vi.stubGlobal('fetch', transport);
+  await page.getByLabelText('Title', { exact: true }).fill('Check outcome');
+  await button('Create work item').click();
+  await expect.poll(() => ids.length).toBe(3);
+  expect(ids[2]).toBe(ids[0]);
+  expect(JSON.stringify(sessionStorage)).not.toContain('Check outcome');
 });
 
 it('minimize retains a draft; discard requires consent', async () => {

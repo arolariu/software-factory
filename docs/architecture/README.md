@@ -35,7 +35,8 @@ code, never data or commands.
 **What the browser keeps.** The [shell](../../src/web/shell/context.ts) holds unsaved edits
 and queue selections in memory. A [history entry](../../src/web/shell/routing/navigation.svelte.ts)
 holds the scope and an opaque return key, never filters, file contents or drafts.
-`sessionStorage` holds the chosen repository ID and Kit's scroll offsets; `localStorage` holds
+`sessionStorage` holds the chosen repository ID, Kit's scroll offsets and an opaque issue request ID
+per connection generation until success or discard. It stores no draft content. `localStorage` holds
 [display preferences](../../src/web/shell/ui/preferences.svelte.ts). Signing out or changing
 owner clears all drafts. Losing access to a repository, or a new connection generation, clears
 what belongs to that connection. An **unchecked** repository counts as lost access. A failed

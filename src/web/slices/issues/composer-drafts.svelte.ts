@@ -129,8 +129,11 @@ export function createComposerDrafts(
 
   // Compare only the final submission, so edits undone before retry don't retire an uncertain write.
   const localCreateRequestId: LocalCreateRequestId = (payload) => {
+    const key = active && `factory.publication:${active.key}`;
     if (!pendingCreate || JSON.stringify(pendingCreate.payload) !== JSON.stringify(payload)) {
-      pendingCreate = { id: crypto.randomUUID(), payload };
+      const previous = key && !pendingCreate ? sessionStorage.getItem(key) : null;
+      pendingCreate = { id: previous ?? crypto.randomUUID(), payload };
+      if (key) sessionStorage.setItem(key, pendingCreate.id);
     }
     return pendingCreate.id;
   };
@@ -172,6 +175,7 @@ export function createComposerDrafts(
   }
 
   function clear() {
+    if (active) sessionStorage.removeItem(`factory.publication:${active.key}`);
     if (active) active.store.drop(active.key);
     active = null;
     restore();
