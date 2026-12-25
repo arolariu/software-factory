@@ -72,6 +72,8 @@ use status::{Phase, StatusBoard};
 const STARTUP_EXIT_CODE: i32 = 1;
 
 fn main() {
+    #[cfg(target_os = "linux")]
+    external::avoid_driver_crash();
     let adapter = Arc::new(DesktopAdapter::default());
     let exit_code = finish_startup(
         run(Arc::clone(&adapter)),

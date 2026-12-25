@@ -2,12 +2,38 @@
 
 #[cfg(target_os = "linux")]
 use std::{
-    env, ffi::OsString, os::unix::process::CommandExt as _, path::PathBuf, process::Stdio,
-    sync::mpsc, time::Duration,
+    env,
+    ffi::OsString,
+    os::unix::process::CommandExt as _,
+    path::PathBuf,
+    process::Stdio,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+    time::Duration,
 };
 use std::{ffi::OsStr, path::Path, process::Command, thread};
 
 use url::{Host, Url};
+
+/// NVIDIA's driver reads this, and no other.
+#[cfg(target_os = "linux")]
+const NO_EXPLICIT_SYNC: &str = "__NV_DISABLE_EXPLICIT_SYNC";
+#[cfg(target_os = "linux")]
+static HAS_SET_IT: AtomicBool = AtomicBool::new(false);
+
+/// On Wayland with NVIDIA's driver, the WebKitGTK that an AppImage brings along can end the app at its
+/// first page ("Error 71"). Without explicit sync it doesn't (tauri-apps/tauri#10702). An owner's own
+/// choice stays. Call this before anything else.
+#[cfg(target_os = "linux")]
+pub fn avoid_driver_crash() {
+    if env::var_os(NO_EXPLICIT_SYNC).is_none() {
+        // SAFETY: The app has no other thread yet, so nobody reads the variables at the same time.
+        unsafe { env::set_var(NO_EXPLICIT_SYNC, "1") };
+        HAS_SET_IT.store(true, Ordering::Relaxed);
+    }
+}
 
 /// Opens an address in the browser. Starting one can take a while, and the window would stand still, so
 /// this doesn't wait for it.
@@ -69,6 +95,10 @@ fn takes_it(mut command: Command) -> bool {
 /// Gives a program the owner's own environment. An AppImage puts its folders into that, and a program of
 /// the system that finds its libraries there often can't start.
 pub fn leave_app(command: &mut Command) {
+    #[cfg(target_os = "linux")]
+    if HAS_SET_IT.load(Ordering::Relaxed) {
+        command.env_remove(NO_EXPLICIT_SYNC);
+    }
     #[cfg(target_os = "linux")]
     if let Some(app) = env::var_os("APPDIR") {
         for (name, value) in changes(env::vars_os(), Path::new(&app)) {
