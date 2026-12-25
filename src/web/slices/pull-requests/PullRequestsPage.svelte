@@ -151,7 +151,6 @@
     const connection = writable.find(c => c.id === id);
     if (!connection || !loader.currentAccess) return;
     notice = message;
-    creating = false;
     const view = syncView;
     try {
       const result = await syncConnections([connection], loader.signal, true);
@@ -364,7 +363,10 @@
     {/if}
     {#if creating && writable.length && loader.currentAccess}
       {#key syncView}
-        <PullPanel connections={writable} changed={refreshPull} cancel={() => { creating = false; }} />
+        <PullPanel connections={writable} changed={(id, message) => {
+          creating = false;
+          return refreshPull(id, message);
+        }} cancel={() => { creating = false; }} />
       {/key}
     {/if}
     {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}

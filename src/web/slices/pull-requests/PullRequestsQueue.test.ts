@@ -94,6 +94,58 @@ it('loads a linked closed local PR outside the active snapshot', async () => {
   } finally { history.replaceState(null, '', previous); }
 });
 
+it('keeps a missing merge reply recoverable and requires fresh intent after a proven refusal', async () => {
+  const pull = { ...samplePull, sourceBranch: 'topic', session: null, origin: 'mine', draft: false };
+  const review = { ...pull, source: 'topic', target: 'main', revision: 'r1', generation: 1, state: 'open',
+    body: '', head: 'a'.repeat(40), base: 'b'.repeat(40), diff: 'Partial', complete: false };
+  const refused = ['PULL_SOURCE_RETENTION_REQUIRED', 'INVALID_REQUEST', 'REQUEST_ID_REUSED'];
+  let attempts = 0;
+  let checks = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]] });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [pull], nextCursor: null });
+    if (url.endsWith('/pull-requests/84')) return Response.json(review);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/recheck')) {
+      if (!checks++) return Response.json({ code: 'PULL_NOT_SENT' }, { status: 409 });
+      review.state = 'merged';
+      return Response.json({ key: '84' });
+    }
+    if (url.endsWith('/pull-requests')) {
+      attempts++;
+      if (refused.length) return Response.json({ code: refused.shift() }, { status: 409 });
+      if (attempts === 4) throw new TypeError('Disconnected');
+      return new Response(null, { status: 204 });
+    }
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button(pull.title).click();
+  await button('Review changes').click();
+  await expect.element(page.getByText(/remaining files on GitHub/)).toBeVisible();
+  review.complete = true;
+  await button('Refresh review').click();
+  async function merge() {
+    await button('Merge pull request').click();
+    await button('Confirm merge').click();
+  }
+  for (const message of [/automatic source branch deletion/, /GitHub refused/, /different change/]) {
+    await merge();
+    await expect.element(page.getByText(message)).toBeVisible();
+    await expect.element(button('Recheck request')).not.toBeInTheDocument();
+  }
+  await merge();
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/No pending change/)).toBeVisible();
+  await button('Refresh review').click();
+  await merge();
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Updated pull request #84/)).toBeVisible();
+  expect(attempts).toBe(5);
+  expect(checks).toBe(2);
+});
+
 it('recovers from empty sources and cancels without writing', async () => {
   const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'org/other' };
   vi.stubGlobal('fetch', async (url: string) => {
@@ -123,6 +175,7 @@ it('opens a linked standalone local PR and blocks a stale or incomplete merge', 
   const errors = ['LOCAL_GIT_CHECKED_OUT', 'PULL_HEAD_CHANGED', 'ACTION_UNAVAILABLE'];
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.endsWith('/branches')) return Response.json({ sources: ['topic'], target: 'main', generation: 1, complete: true });
     if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [pull], nextCursor: null });
     if (url.endsWith('/pull-requests/84')) return Response.json(review);
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
@@ -140,8 +193,12 @@ it('opens a linked standalone local PR and blocks a stale or incomplete merge', 
     await button('Review changes').click();
     await button('Edit pull request').click();
     await button('Cancel').click();
+    await button('New pull request').click();
+    await page.getByLabelText('PR title').fill('Independent draft');
     await button('Mark ready').click();
     await expect.element(button('Merge pull request')).toBeDisabled();
+    await expect.element(page.getByLabelText('PR title')).toHaveValue('Independent draft');
+    await button('New pull request').click();
     review.complete = true;
     await button('Refresh review').click();
     await button('Merge pull request').click();
