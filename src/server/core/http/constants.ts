@@ -78,6 +78,7 @@ export const API_PROBLEMS = {
   ISSUE_UPDATE_PENDING: [409, 'The issue update is still pending'],
   ISSUE_UPDATE_UNCERTAIN: [409, 'The issue update outcome is unknown'],
   PULL_HEAD_CHANGED: [409, 'Pull request head commit has changed'],
+  PULL_WRITE_UNCERTAIN: [409, 'The pull request write outcome is unknown'],
   REQUEST_ID_REUSED: [409, 'Request ID was reused'],
   ATTACHMENT_UNCERTAIN: [409, 'Attachment outcome is uncertain'],
   ATTACHMENT_RETRYABLE: [409, 'Attachment can be retried'],

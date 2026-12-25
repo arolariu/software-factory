@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { problemHandler } from '../../core/http/problems.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createPullRequestsModule } from './module.js';
 import { registerPullRequestRoutes, type PullRequestRoutesPort } from './routes.js';
 
@@ -47,12 +48,89 @@ describe('pull-requests slice HTTP routes and module composition', () => {
     const guards = createSessionGuards({
       origin,
       resolveRequester: (sid) => (sid === 'session-one' ? requester : null),
-      verifyCsrf: () => false,
+      verifyCsrf: (sid, token) => sid === 'session-one' && token === 'token',
     });
     registerPullRequestRoutes(app, { pullRequests, guards });
     await app.ready();
     return app;
   }
+
+  it('binds GitHub writes to the reviewed same-repo commits and reconciles a lost create', async () => {
+    const db = openMigratedTestDb();
+    try {
+      db.exec(`INSERT INTO users VALUES ('user-one');
+        INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i','user-one','github','github.com','7');
+        INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+          VALUES ('r','github','github.com','org','9','https://github.com/org/api');
+        INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c','r','user-one','i',0);`);
+      const head = 'a'.repeat(40), base = 'b'.repeat(40);
+      const pr = { number: 3, node_id: 'node', state: 'open', merged: false, draft: true, title: 'Change', body: '',
+        user: { id: 7 }, changed_files: 1, updated_at: '2026-12-25T00:00:00Z',
+        head: { ref: 'topic', sha: head, repo: { id: 9 } }, base: { ref: 'trunk', sha: base, repo: { id: 9 } } };
+      const writes: string[] = [];
+      let controlled = false;
+      const fetcher: typeof fetch = async (url, init) => {
+        const path = new URL(String(url)).pathname.replace('/repos/org/api', '');
+        if (init?.method !== 'GET') {
+          writes.push(path);
+          const body = JSON.parse(String(init?.body));
+          if (path === '/pulls') { pr.body = body.body; throw new TypeError('lost reply'); }
+          if (path === '/graphql') { pr.draft = false; return Response.json({ data: {} }); }
+          if (path === '/pulls/3/merge') {
+            expect(body.sha).toBe(head);
+            pr.state = 'closed'; pr.merged = true;
+            return Response.json({ merged: true, sha: 'c'.repeat(40), message: 'merged' });
+          }
+          if (path === '/pulls/3') Object.assign(pr, body);
+        }
+        if (path === '') return Response.json({ id: 9, default_branch: 'trunk' });
+        if (path === '/branches') return Response.json([{ name: 'topic' }, { name: 'factory/issue-1-test' }, { name: 'trunk' }]);
+        if (path === '/branches/topic') return Response.json({ name: 'topic', commit: { sha: head } });
+        if (path === '/pulls') return Response.json(pr.body ? [pr] : []);
+        if (path === '/pulls/3/files') return Response.json([{ filename: 'readme', patch: '+change', additions: 1, deletions: 0 }]);
+        if (path === '/pulls/3') return Response.json(pr);
+        return new Response(null, { status: 404 });
+      };
+      const module = createPullRequestsModule({
+        readPullRequests: () => sampleSnapshot, db,
+        resolve: async () => ({ owner: 'org', name: 'api', repositoryId: '9', generation: 2, subject: '7',
+          token: 'synthetic', fetcher, controlled: () => controlled, verify: () => undefined }),
+      });
+      const server = await buildRoutesApp(module.routesPort);
+      const url = '/api/connections/c/pull-requests';
+      const headers = { cookie, origin, 'x-csrf-token': 'token' };
+      const read = async (part: string) => (await server.inject({ url: `${url}/${part}`, headers })).json();
+      const send = (payload: object) => server.inject({ method: 'POST', url, headers, payload });
+      const input = { action: 'create', generation: 2, requestId: 'a', title: 'Change', body: 'Details',
+        draft: true, source: 'topic', target: 'trunk' };
+      expect(await read('branches')).toMatchObject({ sources: ['topic'], target: 'trunk' });
+      expect((await server.inject({ method: 'POST', url, headers: authHeaders, payload: input })).statusCode).toBe(403);
+      expect((await send({ ...input, generation: 1 })).statusCode).toBe(409);
+      expect((await send(input)).statusCode).toBe(409);
+      expect((await send(input)).json()).toEqual({ key: '3' });
+      expect((await send(input)).json()).toEqual({ key: '3' });
+      expect(writes).toEqual(['/pulls']);
+      expect(await read('3')).toMatchObject({ head, base, body: 'Details', diff: expect.stringContaining('+change') });
+      for (const action of ['edit', 'ready', 'close', 'reopen', 'merge']) {
+        const { revision } = await read('3');
+        const command = { revision, generation: 2, head, base, key: '3', requestId: action, action,
+          ...(action === 'edit' ? { title: 'Edited', body: 'Revised' } : { confirmed: true }) };
+        if (action === 'merge') {
+          expect((await send({ ...command, confirmed: false })).statusCode).toBe(400);
+          expect((await send({ ...command, base: head })).statusCode).toBe(409);
+          controlled = true;
+          expect((await send(command)).statusCode).toBe(409);
+          controlled = false;
+          pr.head.repo.id = 10;
+          expect((await send(command)).statusCode).toBe(409);
+          pr.head.repo.id = 9;
+        }
+        expect((await send(command)).json(), action).toEqual({ key: '3' });
+      }
+      expect(pr).toMatchObject({ title: 'Edited', draft: false, merged: true });
+      expect(writes).toEqual(['/pulls', '/pulls/3', '/graphql', '/pulls/3', '/pulls/3', '/pulls/3/merge']);
+    } finally { db.close(); }
+  });
 
   it('registers GET /api/connections/:id/pull-requests with auth, strict query validation, and no-store headers', async () => {
     const readPullRequests = vi.fn<PullRequestRoutesPort['pullRequests']>(() => sampleSnapshot);

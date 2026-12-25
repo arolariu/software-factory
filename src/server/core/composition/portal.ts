@@ -273,7 +273,28 @@ export function createConfiguredPortal(
   });
 
   const pullRequestsModule = createPullRequestsModule({
+    db,
     readPullRequests: repositories.pullRequests,
+    async resolve(owner, id) {
+      if (localGit?.resolve(id, owner)) return localGit.standalone(await localGit.verify(id, owner));
+      const connection = identity.repositoryContext(id, owner);
+      if (!connection) throw new ApiFailure('NOT_FOUND');
+      if (connection.provider !== 'github' || connection.target.host !== 'github.com' || !connection.subject) {
+        throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      }
+      function verify() {
+        const current = identity.repositoryContext(id, owner);
+        if (!current || current.generation !== connection?.generation || current.grantId !== connection.grantId ||
+          current.repositoryId !== connection.repositoryId || identity.readGrant(id, owner) !== 'valid') {
+          throw new ApiFailure('ACCESS_UNVERIFIED');
+        }
+      }
+      verify();
+      const { accessToken } = await identity.readTokens(connection.grantId, owner);
+      return { owner: connection.target.scope, name: connection.target.name, generation: connection.generation,
+        repositoryId: connection.repositoryId, subject: connection.subject, token: accessToken, fetcher: request, verify,
+        controlled: (key: number) => teamRuns?.recordedPulls(connection.repoId).includes(key) ?? false };
+    },
   });
   const catalog = inspectCopilot && createCopilotCatalog(identity.readCopilotToken, inspectCopilot);
 
@@ -467,9 +488,7 @@ export function createConfiguredPortal(
         readRunOperation: (requester: Requester, id: string) => teamRuns!.operation(requester, id),
       }),
       onRepositoryConnected: workers.initializeArtifactBranch,
-      pullRequests: {
-        pullRequests: pullRequestsModule.pullRequests,
-      },
+      pullRequests: pullRequestsModule.routesPort,
       issues: issuesModule.routesPort,
       ...(teamRuns && { runs: teamRuns.port }),
       ...(insightsModule && { insights: insightsModule.port }),

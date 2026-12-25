@@ -1,0 +1,193 @@
+import Type, { type Static } from 'typebox';
+import type { PullCommandDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
+import { ApiFailure } from '../../core/http/problems.js';
+import { createGitHubRest, payload } from '../../core/provider/github-rest.js';
+import { sha256Hex } from '../../core/security/digest.js';
+import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
+import { createGitHubPort } from '../runs/module.js';
+import type { pullReceipts } from './receipts.js';
+
+export interface HostedAccess {
+  owner: string;
+  name: string;
+  repositoryId: string;
+  generation: number;
+  subject: string;
+  token: string;
+  fetcher: typeof fetch;
+  controlled(key: number): boolean;
+  verify(): void;
+}
+
+const text = Type.String({ minLength: 1 });
+const identity = Type.Object({ id: Type.Integer({ minimum: 1 }) });
+const ref = Type.Object({ ref: text, sha: Type.String({ pattern: '^[a-f0-9]{40}$' }), repo: identity });
+const pull = Type.Object({
+  number: Type.Integer({ minimum: 1 }), state: Type.Enum(['open', 'closed']), merged: Type.Boolean(),
+  head: ref, base: ref, draft: Type.Boolean(), title: text, body: Type.Union([Type.String(), Type.Null()]),
+  updated_at: text, changed_files: Type.Integer({ minimum: 0 }),
+});
+type Pull = Static<typeof pull>;
+type Update = Exclude<PullCommandDto, { action: 'create' }>;
+const file = Type.Object({ filename: text, patch: Type.Optional(Type.String()), additions: Type.Integer(), deletions: Type.Integer() });
+const suffix = /\n\n<!-- software-factory:pull:[a-f0-9-]{36} -->\s*$/;
+const revision = (pr: Pull) => sha256Hex(JSON.stringify([pr.updated_at, pr.title, pr.body, pr.state, pr.draft,
+  pr.merged, pr.head.ref, pr.base.ref]));
+const eligible = (source: string, target: string) => source !== target &&
+  !/^(?:factory\/|copilot\/|software-factory-artifacts-)/i.test(source);
+
+function content(input: Extract<PullCommandDto, { action: 'create' | 'edit' }>, marker: string) {
+  const title = neutralizeGitHubText(input.title.trim());
+  const body = neutralizeGitHubText(input.body) + marker;
+  if (!title || Array.from(title).length > 256 || Array.from(body).length > 65536) throw new ApiFailure('INVALID_REQUEST');
+  return { title, body };
+}
+
+function applied(pr: Pull, input: Update) {
+  if (pr.head.sha !== input.head) return false;
+  switch (input.action) {
+    case 'edit': {
+      const expected = content(input, '');
+      return pr.title === expected.title && (pr.body ?? '').replace(suffix, '') === expected.body;
+    }
+    case 'merge': return pr.merged;
+    case 'close': return pr.state === 'closed' && !pr.merged;
+    case 'reopen': return pr.state === 'open';
+    case 'ready': return !pr.draft;
+  }
+}
+
+function assertReviewed(input: Update, pr: Pull) {
+  if (input.head !== pr.head.sha || input.base !== pr.base.sha || input.revision !== revision(pr)) {
+    throw new ApiFailure('PULL_HEAD_CHANGED');
+  }
+  if (pr.merged || (input.action === 'reopen') !== (pr.state === 'closed') ||
+    (input.action === 'merge' && pr.draft) || (input.action === 'ready' && !pr.draft)) {
+    throw new ApiFailure('ACTION_UNAVAILABLE');
+  }
+}
+
+export async function githubPulls(access: HostedAccess, receipts: ReturnType<typeof pullReceipts>, user: string, id: string) {
+  const { owner, name, generation, repositoryId } = access;
+  const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
+  let beforeWrite: (() => void) | undefined;
+  const rest = createGitHubRest({ token: access.token, fetcher: async (url, init) => {
+    access.verify();
+    if (init?.method !== 'GET') {
+      if (!beforeWrite) throw new ApiFailure('ACTION_UNAVAILABLE');
+      beforeWrite();
+    }
+    return access.fetcher(url, init);
+  } });
+  const github = createGitHubPort({ rest, owner, name, repoId: repositoryId });
+  const repo = await github.repository();
+  if (repo.id !== repositoryId) throw new ApiFailure('ACCESS_UNVERIFIED');
+  const target = repo.defaultBranch;
+
+  async function read(key: string) {
+    if (!/^[1-9]\d{0,15}$/.test(key) || !Number.isSafeInteger(Number(key))) throw new ApiFailure('INVALID_REQUEST');
+    const pr = payload(pull, (await rest.request('GET', `${path}/pulls/${key}`)).data);
+    access.verify();
+    if (String(pr.number) !== key || String(pr.head.repo.id) !== repositoryId || String(pr.base.repo.id) !== repositoryId ||
+      pr.base.ref !== target || !eligible(pr.head.ref, target) || access.controlled(pr.number)) {
+      throw new ApiFailure('ACTION_UNAVAILABLE');
+    }
+    return pr;
+  }
+
+  async function detail(key: string): Promise<PullReviewDto> {
+    const pr = await read(key);
+    const files = await rest.paginate(`${path}/pulls/${key}/files`, { maxPages: 3 });
+    let complete = files.complete && files.items.length === pr.changed_files;
+    let diff = '';
+    for (const row of payload(Type.Array(file), files.items)) {
+      const lines = row.patch?.split('\n') ?? [];
+      if (!row.patch || lines.filter(s => s.startsWith('+')).length !== row.additions ||
+        lines.filter(s => s.startsWith('-')).length !== row.deletions) complete = false;
+      if (diff.length + (row.patch?.length ?? 0) > 1_048_576) { complete = false; break; }
+      diff += `${row.filename}\n${row.patch ?? 'Patch unavailable'}\n`;
+    }
+    const after = await read(key);
+    if (revision(pr) !== revision(after) || pr.head.sha !== after.head.sha || pr.base.sha !== after.base.sha) {
+      throw new ApiFailure('PULL_HEAD_CHANGED');
+    }
+    return { generation, key, head: pr.head.sha, base: pr.base.sha, source: pr.head.ref, target, revision: revision(pr),
+      title: pr.title, body: (pr.body ?? '').replace(suffix, ''), state: pr.merged ? 'merged' : pr.state, draft: pr.draft,
+      diff, complete };
+  }
+
+  async function create(input: Extract<PullCommandDto, { action: 'create' }>, marker: string, recheck: boolean) {
+    if (input.target !== target || !eligible(input.source, target)) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const query = { head: `${owner}:${input.source}`, base: target, state: recheck ? 'all' : 'open' };
+    const list = await rest.paginate(`${path}/pulls`, { query, maxPages: 3 });
+    if (!list.complete) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    if (recheck) {
+      const rows = payload(Type.Array(Type.Object({ number: Type.Integer(), user: identity,
+        body: Type.Union([Type.String(), Type.Null()]) })), list.items);
+      const matches = rows.filter(row => String(row.user.id) === access.subject && row.body?.trimEnd().endsWith(marker));
+      if (matches.length !== 1) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+      const found = await read(String(matches[0]!.number));
+      if (found.head.ref !== input.source || !found.body?.trimEnd().endsWith(marker)) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+      return String(found.number);
+    }
+    if (list.items.length) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const source = await rest.request('GET', `${path}/branches/${encodeURIComponent(input.source)}`);
+    if (payload(Type.Object({ name: text }), source.data).name !== input.source) throw new ApiFailure('PULL_HEAD_CHANGED');
+    const body = { ...content(input, `\n\n${marker}`), head: input.source, base: target, draft: input.draft };
+    const created = payload(pull, (await rest.request('POST', `${path}/pulls`, { body })).data);
+    if (created.head.ref !== input.source || created.base.ref !== target || String(created.head.repo.id) !== repositoryId ||
+      String(created.base.repo.id) !== repositoryId) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    return String(created.number);
+  }
+
+  async function update(input: Update, recheck: boolean) {
+    const pr = await read(input.key);
+    if (!recheck) {
+      assertReviewed(input, pr);
+      if (input.action === 'merge') {
+        const review = await detail(input.key);
+        if (!review.complete || review.head !== input.head || review.base !== input.base || review.revision !== input.revision) {
+          throw new ApiFailure('PULL_HEAD_CHANGED');
+        }
+        await github.mergePull(pr.number, { method: 'merge', sha: input.head });
+      } else if (input.action === 'ready') {
+        await github.markReadyForReview(pr.number);
+      } else {
+        const body = input.action === 'edit' ? content(input, pr.body?.match(suffix)?.[0] ?? '')
+          : { state: input.action === 'close' ? 'closed' : 'open' };
+        await rest.request('PATCH', `${path}/pulls/${pr.number}`, { body });
+      }
+    }
+    if (!applied(recheck ? pr : await read(input.key), input)) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    return input.key;
+  }
+
+  return {
+    detail,
+    async branches() {
+      const result = await rest.paginate(`${path}/branches`, { maxPages: 10 });
+      const rows = payload(Type.Array(Type.Object({ name: text })), result.items);
+      access.verify();
+      return { generation, target, sources: rows.map(row => row.name).filter(ref => eligible(ref, target)), complete: result.complete };
+    },
+    async write(input: PullCommandDto) {
+      if (input.generation !== generation) throw new ApiFailure('PULL_HEAD_CHANGED');
+      const receipt = receipts(user, id, repositoryId, input);
+      if (receipt.key) return { key: receipt.key };
+      let sent = false;
+      beforeWrite = () => {
+        if (input.action !== 'create' && access.controlled(Number(input.key))) throw new ApiFailure('ACTION_UNAVAILABLE');
+        receipt.dispatch();
+        sent = true;
+      };
+      try {
+        const key = input.action === 'create' ? await create(input, receipt.marker, receipt.recheck) : await update(input, receipt.recheck);
+        access.verify();
+        return receipt.confirm(key);
+      } catch (error) {
+        if (!sent) throw error;
+        throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+      }
+    },
+  };
+}
