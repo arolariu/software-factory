@@ -376,13 +376,14 @@ bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
     --no-binary-patching
 )
 
+# Not in the folders below: Tauri keeps its tools there, and two of them are AppImages.
 package_count=$(
-  find "$bundle_dir" -type f -iname "*.$extension" -print | wc -l |
+  find "$bundle_dir" -maxdepth 1 -type f -iname "*.$extension" -print | wc -l |
     tr -d '[:space:]'
 )
 [[ $package_count == 1 ]] ||
   fail "Tauri produced $package_count $extension packages instead of one"
-package_file=$(find "$bundle_dir" -type f -iname "*.$extension" -print -quit)
+package_file=$(find "$bundle_dir" -maxdepth 1 -type f -iname "*.$extension" -print -quit)
 mkdir -p -- "$output"
 cp -- "$package_file" "$output/"
 package="$output/$(basename -- "$package_file")"
