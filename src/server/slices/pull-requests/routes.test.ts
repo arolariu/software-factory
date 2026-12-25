@@ -96,7 +96,7 @@ describe('pull-requests slice HTTP routes and module composition', () => {
           }
           if (path === '/graphql') {
             if (forbidden) return Response.json({ data: { markPullRequestReadyForReview: null }, errors: [{ type: 'FORBIDDEN' }] });
-            if (rateLimited) return Response.json({ data: null, errors: [{ type: 'RATE_LIMITED' }] });
+            if (rateLimited) return Response.json({ errors: [{ type: 'RATE_LIMITED' }] });
             pr.draft = false;
             return Response.json({ data: {} });
           }
@@ -107,7 +107,10 @@ describe('pull-requests slice HTTP routes and module composition', () => {
             pr.state = 'closed'; pr.merged = true;
             return Response.json({ merged: true, sha: 'c'.repeat(40), message: 'merged' });
           }
-          if (path === '/pulls/3') Object.assign(pr, body);
+          if (path === '/pulls/3') {
+            Object.assign(pr, body);
+            if (body.title) pr.head.sha = 'd'.repeat(40);
+          }
         }
         if (path === '') {
           await duringLookup?.();
@@ -219,6 +222,8 @@ describe('pull-requests slice HTTP routes and module composition', () => {
         if (action === 'edit') {
           const results = await Promise.all([send(command), send({ ...command, requestId: 'other', title: 'Competing' })]);
           expect(results.map(r => r.statusCode).sort((a, b) => a - b)).toEqual([200, 409]);
+          expect((await recheck('edit')).json()).toEqual({ key: '3' });
+          pr.head.sha = head;
           continue;
         }
         expect((await send(command)).json(), action).toEqual({ key: '3' });

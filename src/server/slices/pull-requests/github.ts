@@ -22,7 +22,7 @@ export interface HostedAccess {
 
 const text = Type.String({ minLength: 1 });
 const graphqlRefusal = Type.Object({
-  data: Type.Union([Type.Null(), Type.Object({ markPullRequestReadyForReview: Type.Null() })]),
+  data: Type.Optional(Type.Union([Type.Null(), Type.Object({ markPullRequestReadyForReview: Type.Null() })])),
   errors: Type.Array(Type.Object({ type: Type.Enum(['RATE_LIMITED', 'NOT_FOUND', 'FORBIDDEN']) }), { minItems: 1 }),
 });
 const identity = Type.Object({ id: Type.Integer({ minimum: 1 }) });
@@ -65,14 +65,13 @@ function editHash(value: { title: string; body: string }) {
 }
 
 function applied(pr: Pull, input: Update | PullEvidence) {
-  if (pr.head.sha !== input.head) return false;
   switch (input.action) {
     case 'create': return false;
     case 'edit': {
       const expected = 'edit_hash' in input ? input.edit_hash : editHash(content(input, ''));
       return editHash({ title: pr.title, body: (pr.body ?? '').replace(suffix, '') }) === expected;
     }
-    case 'merge': return pr.merged;
+    case 'merge': return pr.merged && pr.head.sha === input.head;
     case 'close': return pr.state === 'closed' && !pr.merged;
     case 'reopen': return pr.state === 'open';
     case 'ready': return !pr.draft;
