@@ -3,6 +3,7 @@
   import type { PullBranchesDto, PullCommandDto, PullRecheckDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
   import { problemCode } from '../../shell/http/client.js';
+  import { useShell } from '../../shell/context.js';
   import { pullClient } from './api.js';
 
   let { connections, pullKey, changed, cancel, linked = false }: {
@@ -13,6 +14,7 @@
     cancel?: () => void;
   } = $props();
   const lifetime = new AbortController();
+  const shell = useShell();
   let id = $state('');
   let review = $state.raw<PullReviewDto>();
   let choices = $state.raw<PullBranchesDto>();
@@ -28,10 +30,17 @@
   const local = $derived(connections.find(c => c.id === id)?.provider === 'local_git');
   const client = $derived(pullClient(id, lifetime.signal, pullKey));
 
+  export function dirty() {
+    if (pending) return true;
+    if (!pullKey) return !!(title || body || source || draft);
+    return editing && (title !== review?.title || body !== review?.body);
+  }
+
   onDestroy(() => lifetime.abort());
   onMount(() => {
     id = connections[0]!.id;
     if (!pullKey || linked) void load();
+    return shell.guardLeave?.(dirty);
   });
 
   function failure(reason: unknown) {

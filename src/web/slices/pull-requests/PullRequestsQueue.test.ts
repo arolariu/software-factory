@@ -156,14 +156,25 @@ it('recovers from empty sources and cancels without writing', async () => {
     });
     return Response.json({ runs: [] });
   });
-  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  const release = vi.fn();
+  const guardLeave = vi.fn((_unsafe: () => boolean | string) => release);
+  const confirm = vi.fn(async () => false);
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ guardLeave, confirm }) });
   await page.getByRole('button', { name: 'New pull request' }).click();
   await expect.element(page.getByText(/Create a source branch/)).toBeVisible();
   await page.getByRole('combobox', { name: 'Repository', exact: true }).selectOptions('c2');
   await page.getByRole('combobox', { name: 'Source branch' }).selectOptions('second');
   await expect.element(page.getByRole('button', { name: 'Create pull request' })).toBeDisabled();
+  await page.getByLabelText('PR title').fill('Not finished');
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Not finished');
+  expect(guardLeave.mock.calls.at(-1)?.[0]()).toBeTruthy();
+  expect(confirm).toHaveBeenCalledOnce();
+  await page.getByRole('button', { name: 'New pull request' }).click();
+  expect(confirm).toHaveBeenCalledTimes(2);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect.element(page.getByRole('combobox', { name: 'Source branch' })).not.toBeInTheDocument();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it('opens a linked standalone local PR and blocks a stale or incomplete merge', async () => {
@@ -198,7 +209,7 @@ it('opens a linked standalone local PR and blocks a stale or incomplete merge', 
     await button('Mark ready').click();
     await expect.element(button('Merge pull request')).toBeDisabled();
     await expect.element(page.getByLabelText('PR title')).toHaveValue('Independent draft');
-    await button('New pull request').click();
+    await button('Cancel').click();
     review.complete = true;
     await button('Refresh review').click();
     await button('Merge pull request').click();
@@ -233,13 +244,18 @@ it('shows the actual diff and requires a fresh confirmation before merging revie
     }
     return Response.json({ runs: [] });
   });
-  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  const confirm = vi.fn(async () => false);
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({ confirm }) });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await button(pull.title).click();
   await button('Review changes').click();
   await expect.element(page.getByText('+added')).toBeVisible();
   await button('Edit pull request').click();
   await page.getByLabelText('PR title').fill('Change');
+  await button(pull.title).click();
+  expect(confirm).toHaveBeenCalledOnce();
+  await button('Closed').click();
+  expect(confirm).toHaveBeenCalledTimes(2);
   await button('Save changes').click();
   await button('Close pull request').click();
   await button('Confirm close').click();

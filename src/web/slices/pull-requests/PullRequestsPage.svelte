@@ -146,6 +146,21 @@
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
   const writable = $derived(scopeParts.checked.filter(c => c.provider === 'local_git' || (c.provider === 'github' && c.host === 'github.com')));
   let creating = $state(false);
+  let composer = $state<ReturnType<typeof PullPanel>>();
+  let editor = $state<ReturnType<typeof PullPanel>>();
+  async function mayDiscard() {
+    return shell.confirm?.({
+      title: 'Discard pull request changes?',
+      message: 'Unsaved changes will be lost. Submitted actions are not cancelled.',
+      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
+    });
+  }
+
+  async function toggleComposer() {
+    if (composer?.dirty() && !await mayDiscard()) return;
+    creating = !creating;
+    notice = '';
+  }
   let notice = $state('');
   async function refreshPull(id: string, message: string) {
     const connection = writable.find(c => c.id === id);
@@ -246,7 +261,8 @@
     return pull.draft ? { family: 'waiting', label: 'Draft' } : { family: 'ready', label: 'Open' };
   }
 
-  function togglePull(entry: ScopedPull) {
+  async function togglePull(entry: ScopedPull) {
+    if (editor?.dirty() && !await mayDiscard()) return;
     const id = rowId(entry.connection.id, entry.item.key);
     expandedKey = expandedKey === id ? null : id;
   }
@@ -286,8 +302,9 @@
     }
   }
 
-  function switchState(next: 'active' | 'closed') {
+  async function switchState(next: 'active' | 'closed') {
     if (stateFilter === next) return;
+    if ((composer?.dirty() || editor?.dirty()) && !await mayDiscard()) return;
     prFilter = '';
     rowsOverride = null;
     stateFilter = next;
@@ -323,7 +340,7 @@
       {/if}
       {#if !loader.signedOut && scopeParts.checked.length > 0}
         {#if loader.currentAccess && writable.length}
-          <button class="primary" type="button" aria-expanded={creating} onclick={() => { creating = !creating; notice = ''; }}>New pull request</button>
+          <button class="primary" type="button" aria-expanded={creating} onclick={toggleComposer}>New pull request</button>
         {/if}
         <button type="button" data-sync onclick={() => void syncScope()} disabled={syncing || !idle.length}>
           {syncing ? 'Syncing…' : 'Sync'}
@@ -363,7 +380,7 @@
     {/if}
     {#if creating && writable.length && loader.currentAccess}
       {#key syncView}
-        <PullPanel connections={writable} changed={(id, message) => {
+        <PullPanel bind:this={composer} connections={writable} changed={(id, message) => {
           creating = false;
           return refreshPull(id, message);
         }} cancel={() => { creating = false; }} />
@@ -532,7 +549,7 @@
                       <div class="detail-panel roomy" id={`${uid}-pr-${key}`}>
                         {#if !run && !pull.url.startsWith('/runs/') && loader.currentAccess && writable.some(c => c.id === entry.connection.id)}
                           {#key entry.connection.generation}
-                            <PullPanel connections={[entry.connection]} pullKey={pull.key} changed={refreshPull} />
+                            <PullPanel bind:this={editor} connections={[entry.connection]} pullKey={pull.key} changed={refreshPull} />
                           {/key}
                         {/if}
                         <div class="detail-meta">
