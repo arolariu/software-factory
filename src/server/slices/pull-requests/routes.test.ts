@@ -69,6 +69,11 @@ describe('pull-requests slice HTTP routes and module composition', () => {
         head: { ref: 'topic', sha: head, repo: { id: 9 } }, base: { ref: 'trunk', sha: base, repo: { id: 9 } } };
       const writes: string[] = [];
       let controlled = false;
+      let refusal = false;
+      let deletesSource = false;
+      let move = 0;
+      let loseMerge = false;
+      let target = 'trunk';
       const fetcher: typeof fetch = async (url, init) => {
         const path = new URL(String(url)).pathname.replace('/repos/org/api', '');
         if (init?.method !== 'GET') {
@@ -77,18 +82,23 @@ describe('pull-requests slice HTTP routes and module composition', () => {
           if (path === '/pulls') { pr.body = body.body; throw new TypeError('lost reply'); }
           if (path === '/graphql') { pr.draft = false; return Response.json({ data: {} }); }
           if (path === '/pulls/3/merge') {
+            if (refusal) return new Response(null, { status: 405 });
+            if (loseMerge) throw new TypeError('lost');
             expect(body.sha).toBe(head);
             pr.state = 'closed'; pr.merged = true;
             return Response.json({ merged: true, sha: 'c'.repeat(40), message: 'merged' });
           }
           if (path === '/pulls/3') Object.assign(pr, body);
         }
-        if (path === '') return Response.json({ id: 9, default_branch: 'trunk' });
+        if (path === '') return Response.json({ id: 9, default_branch: target, auto_delete_head_branches: deletesSource });
         if (path === '/branches') return Response.json([{ name: 'topic' }, { name: 'factory/issue-1-test' }, { name: 'trunk' }]);
         if (path === '/branches/topic') return Response.json({ name: 'topic', commit: { sha: head } });
         if (path === '/pulls') return Response.json(pr.body ? [pr] : []);
         if (path === '/pulls/3/files') return Response.json([{ filename: 'readme', patch: '+change', additions: 1, deletions: 0 }]);
-        if (path === '/pulls/3') return Response.json(pr);
+        if (path === '/pulls/3') {
+          if (move && --move === 0) pr.head.sha = 'd'.repeat(40);
+          return Response.json(pr);
+        }
         return new Response(null, { status: 404 });
       };
       const module = createPullRequestsModule({
@@ -115,6 +125,12 @@ describe('pull-requests slice HTTP routes and module composition', () => {
         const { revision } = await read('3');
         const command = { revision, generation: 2, head, base, key: '3', requestId: action, action,
           ...(action === 'edit' ? { title: 'Edited', body: 'Revised' } : { confirmed: true }) };
+        if (action === 'ready') {
+          move = 2;
+          expect((await send(command)).json()).toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+          expect(pr.draft).toBe(true);
+          pr.head.sha = head;
+        }
         if (action === 'merge') {
           expect((await send({ ...command, confirmed: false })).statusCode).toBe(400);
           expect((await send({ ...command, base: head })).statusCode).toBe(409);
@@ -124,11 +140,33 @@ describe('pull-requests slice HTTP routes and module composition', () => {
           pr.head.repo.id = 10;
           expect((await send(command)).statusCode).toBe(409);
           pr.head.repo.id = 9;
+          deletesSource = true;
+          expect((await send(command)).json()).toMatchObject({ code: 'PULL_SOURCE_RETENTION_REQUIRED' });
+          deletesSource = false;
+          refusal = true;
+          expect((await send(command)).json()).toMatchObject({ code: 'INVALID_REQUEST' });
+          refusal = false;
+        }
+        if (action === 'edit') {
+          const results = await Promise.all([send(command), send({ ...command, requestId: 'other', title: 'Competing' })]);
+          expect(results.map(r => r.statusCode).sort((a, b) => a - b)).toEqual([200, 409]);
+          continue;
         }
         expect((await send(command)).json(), action).toEqual({ key: '3' });
       }
       expect(pr).toMatchObject({ title: 'Edited', draft: false, merged: true });
-      expect(writes).toEqual(['/pulls', '/pulls/3', '/graphql', '/pulls/3', '/pulls/3', '/pulls/3/merge']);
+      expect(writes).toEqual(['/pulls', '/pulls/3', '/graphql', '/pulls/3', '/pulls/3', '/pulls/3/merge', '/pulls/3/merge']);
+      pr.merged = false;
+      pr.state = 'open';
+      const lost = { action: 'merge', requestId: 'lost', confirmed: true, generation: 2, key: '3',
+        head, base, revision: (await read('3')).revision };
+      loseMerge = true;
+      expect((await send(lost)).json()).toMatchObject({ code: 'PULL_WRITE_UNCERTAIN' });
+      pr.merged = true;
+      pr.state = 'closed';
+      pr.base.ref = target = 'release';
+      expect((await send(lost)).statusCode).toBe(409);
+      expect(writes).toHaveLength(8);
     } finally { db.close(); }
   });
 

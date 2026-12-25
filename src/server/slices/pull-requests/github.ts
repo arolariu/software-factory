@@ -26,6 +26,7 @@ const pull = Type.Object({
   number: Type.Integer({ minimum: 1 }), state: Type.Enum(['open', 'closed']), merged: Type.Boolean(),
   head: ref, base: ref, draft: Type.Boolean(), title: text, body: Type.Union([Type.String(), Type.Null()]),
   updated_at: text, changed_files: Type.Integer({ minimum: 0 }),
+  merge_commit_sha: Type.Optional(Type.Union([Type.String({ pattern: '^[a-f0-9]{40}$' }), Type.Null()])),
 });
 type Pull = Static<typeof pull>;
 type Update = Exclude<PullCommandDto, { action: 'create' }>;
@@ -70,14 +71,17 @@ function assertReviewed(input: Update, pr: Pull) {
 export async function githubPulls(access: HostedAccess, receipts: ReturnType<typeof pullReceipts>, user: string, id: string) {
   const { owner, name, generation, repositoryId } = access;
   const path = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`;
-  let beforeWrite: (() => void) | undefined;
+  let beforeWrite: (() => Promise<void>) | undefined;
+  let refused = false;
   const rest = createGitHubRest({ token: access.token, fetcher: async (url, init) => {
     access.verify();
     if (init?.method !== 'GET') {
       if (!beforeWrite) throw new ApiFailure('ACTION_UNAVAILABLE');
-      beforeWrite();
+      await beforeWrite();
     }
-    return access.fetcher(url, init);
+    const response = await access.fetcher(url, init);
+    if (init?.method !== 'GET') refused = [401, 403, 404, 405, 409, 410, 422, 429].includes(response.status);
+    return response;
   } });
   const github = createGitHubPort({ rest, owner, name, repoId: repositoryId });
   const repo = await github.repository();
@@ -140,8 +144,29 @@ export async function githubPulls(access: HostedAccess, receipts: ReturnType<typ
     return String(created.number);
   }
 
+  async function verifyMerge(pr: Pull, input: Update) {
+    if (!pr.merged || !pr.merge_commit_sha) throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    const commit = await rest.request('GET', `${path}/commits/${pr.merge_commit_sha}`);
+    const { parents } = payload(Type.Object({ parents: Type.Array(Type.Object({ sha: text })) }), commit.data);
+    if (parents.length !== 2 || parents[0]?.sha !== input.base || parents[1]?.sha !== input.head) {
+      throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+    }
+  }
+
+  async function verifyDestination(input: PullCommandDto) {
+    const current = payload(Type.Object({ id: Type.Integer(), default_branch: text,
+      auto_delete_head_branches: Type.Optional(Type.Boolean()) }), (await rest.request('GET', path)).data);
+    if (String(current.id) !== repositoryId || current.default_branch !== target) throw new ApiFailure('PULL_HEAD_CHANGED');
+    if (input.action === 'merge' && current.auto_delete_head_branches !== false) {
+      throw new ApiFailure('PULL_SOURCE_RETENTION_REQUIRED');
+    }
+    if (input.action !== 'create') assertReviewed(input, await read(input.key));
+    access.verify();
+  }
+
   async function update(input: Update, recheck: boolean) {
     const pr = await read(input.key);
+    if (recheck && input.action === 'merge') await verifyMerge(pr, input);
     if (!recheck) {
       assertReviewed(input, pr);
       if (input.action === 'merge') {
@@ -172,11 +197,13 @@ export async function githubPulls(access: HostedAccess, receipts: ReturnType<typ
     },
     async write(input: PullCommandDto) {
       if (input.generation !== generation) throw new ApiFailure('PULL_HEAD_CHANGED');
-      const receipt = receipts(user, id, repositoryId, input);
+      const receipt = receipts(user, id, repositoryId, target, input);
       if (receipt.key) return { key: receipt.key };
       let sent = false;
-      beforeWrite = () => {
-        if (input.action !== 'create' && access.controlled(Number(input.key))) throw new ApiFailure('ACTION_UNAVAILABLE');
+      receipt.acquire();
+      beforeWrite = async () => {
+        // GitHub write pacing can delay dispatch after the original review check.
+        await verifyDestination(input);
         receipt.dispatch();
         sent = true;
       };
@@ -186,7 +213,10 @@ export async function githubPulls(access: HostedAccess, receipts: ReturnType<typ
         return receipt.confirm(key);
       } catch (error) {
         if (!sent) throw error;
+        if (refused) { receipt.refuse(); throw error; }
         throw new ApiFailure('PULL_WRITE_UNCERTAIN');
+      } finally {
+        receipt.release();
       }
     },
   };
