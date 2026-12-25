@@ -1,0 +1,250 @@
+use std::{
+    fs,
+    io::{Read, Write},
+    net::TcpListener,
+    path::PathBuf,
+    thread,
+};
+
+use serde_json::{Value, json};
+use tauri::{
+    App,
+    test::{MockRuntime, mock_builder, mock_context, noop_assets},
+};
+
+use super::*;
+use crate::proxy::tests::temp_dir;
+
+/// Valid base64, and not a signature.
+const NOT_A_SIGNATURE: &str = "bm90IGEgc2lnbmF0dXJl";
+const PACKAGE_BYTES: usize = 4096;
+
+/// Answers requests for these files from another thread, for as long as the test binary runs.
+fn serve(listener: TcpListener, files: Vec<(&'static str, Vec<u8>)>) {
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = [0_u8; 2048];
+            let read = stream.read(&mut request).unwrap_or(0);
+            let request = String::from_utf8_lossy(&request[..read]);
+            let path = request.split_whitespace().nth(1).unwrap_or("/");
+            let found = files.iter().find(|(name, _)| path.starts_with(name));
+            let (status, body) = match found {
+                Some((_, body)) => ("200 OK", body.as_slice()),
+                None => ("404 Not Found", &b""[..]),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+}
+
+/// What the release's update file says: this version, for the three systems that the app runs on.
+fn manifest(version: &str, port: u16) -> Vec<u8> {
+    let platform = json!({
+        "url": format!("http://127.0.0.1:{port}/package"),
+        "signature": NOT_A_SIGNATURE,
+    });
+    json!({
+        "version": version,
+        "platforms": {
+            "linux-x86_64": platform,
+            "windows-x86_64": platform,
+            "darwin-aarch64": platform,
+        },
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// A release on this computer, and an app that looks for it with its own updater configuration.
+fn app_looking_at(version: &str, file: &'static str) -> (App<MockRuntime>, PathBuf) {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let files = vec![
+        (file, manifest(version, port)),
+        ("/package", vec![7; PACKAGE_BYTES]),
+    ];
+    serve(listener, files);
+    app_with_endpoint(&format!("http://127.0.0.1:{port}{file}"))
+}
+
+fn app_with_endpoint(endpoint: &str) -> (App<MockRuntime>, PathBuf) {
+    let configuration: Value =
+        serde_json::from_str(include_str!("../../../tauri.conf.json")).unwrap();
+    let mut updater = configuration["plugins"]["updater"].clone();
+    updater["endpoints"] = json!([endpoint]);
+    let mut context = mock_context(noop_assets());
+    context
+        .config_mut()
+        .plugins
+        .0
+        .insert("updater".into(), updater);
+    let app = mock_builder()
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .build(context)
+        .unwrap();
+    (app, temp_dir("update-plugin"))
+}
+
+fn source_of(app: &App<MockRuntime>, folder: &Path) -> PluginSource<MockRuntime> {
+    let executable = folder.join("software-factory");
+    let machine = SystemMachine::new("dev.arolariu.softwarefactory", None, Some(executable));
+    PluginSource::new(app.handle().clone(), machine)
+}
+
+#[test]
+fn finds_a_release_that_is_newer() {
+    let (app, folder) = app_looking_at("99.0.0", "/latest.json");
+    let found = source_of(&app, &folder).find().unwrap().unwrap();
+    assert_eq!(found.version(), "99.0.0");
+    // The endpoint doesn't say how big the package is. The download does.
+    assert_eq!(found.size(), None);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn finds_nothing_in_a_release_that_is_not_newer() {
+    let (app, folder) = app_looking_at("0.0.0", "/latest.json");
+    assert!(source_of(&app, &folder).find().unwrap().is_none());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_download_with_the_wrong_signature_is_refused_after_the_whole_package_came() {
+    let (app, folder) = app_looking_at("99.0.0", "/latest.json");
+    let mut found = source_of(&app, &folder).find().unwrap().unwrap();
+    let mut shown = Vec::new();
+    let outcome = found.download(&mut |percent| shown.push(percent));
+    assert_eq!(outcome, Err(Failure::Signature));
+    assert_eq!(shown.last(), Some(&100), "{shown:?}");
+    assert!(shown.iter().all(|percent| *percent <= 100));
+    // Nothing is left to install.
+    assert_eq!(found.install(), Err(Failure::Install));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn an_endpoint_that_does_not_answer_is_a_failed_download() {
+    let closed = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let (app, folder) = app_with_endpoint(&format!("http://127.0.0.1:{port}/latest.json"));
+    assert_eq!(
+        source_of(&app, &folder).find().err(),
+        Some(Failure::Download)
+    );
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn an_endpoint_that_answers_with_something_else_is_a_failed_download() {
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    serve(
+        listener,
+        vec![("/latest.json", b"<html>Not here</html>".to_vec())],
+    );
+    let (app, folder) = app_with_endpoint(&format!("http://127.0.0.1:{port}/latest.json"));
+    assert_eq!(
+        source_of(&app, &folder).find().err(),
+        Some(Failure::Download)
+    );
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_build_that_runs_from_the_source_is_a_development_build() {
+    for (identifier, expected) in [
+        ("dev.arolariu.softwarefactory.dev", true),
+        ("dev.arolariu.softwarefactory", false),
+        ("dev.arolariu.softwarefactory.device", false),
+    ] {
+        let machine = SystemMachine::new(identifier, None, None);
+        assert_eq!(machine.is_development_build(), expected, "{identifier}");
+    }
+}
+
+#[test]
+fn the_folder_of_a_macos_app_is_the_one_that_holds_the_bundle() {
+    let inside = Path::new("/Applications/Software Factory.app/Contents/MacOS/software-factory");
+    assert_eq!(app_bundle_folder(inside), Some(Path::new("/Applications")));
+    // A program that isn't in a bundle can't be replaced.
+    assert_eq!(
+        app_bundle_folder(Path::new("/tmp/target/debug/software-factory")),
+        None
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn an_appimage_is_replaced_in_its_own_folder() {
+    let inside = Some(PathBuf::from("/tmp/.mount_abc/usr/bin/software-factory"));
+    let appimage = Some(PathBuf::from("/home/sam/Apps/Software Factory.AppImage"));
+    let machine = SystemMachine::new("dev.arolariu.softwarefactory", appimage, inside.clone());
+    assert_eq!(
+        machine.installed_in(),
+        Some(PathBuf::from("/home/sam/Apps"))
+    );
+    // Without an AppImage there's nothing that can be replaced, whatever else runs.
+    let machine = SystemMachine::new("dev.arolariu.softwarefactory", None, inside);
+    assert_eq!(machine.installed_in(), None);
+}
+
+#[cfg(windows)]
+#[test]
+fn the_installer_replaces_the_folder_of_the_program() {
+    let program =
+        PathBuf::from(r"C:\Users\sam\AppData\Local\Software Factory\software-factory.exe");
+    let machine = SystemMachine::new("dev.arolariu.softwarefactory", None, Some(program));
+    assert_eq!(
+        machine.installed_in(),
+        Some(PathBuf::from(
+            r"C:\Users\sam\AppData\Local\Software Factory"
+        ))
+    );
+    assert_eq!(SystemMachine::new("a.b", None, None).installed_in(), None);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_mac_is_replaced_in_the_folder_that_holds_the_bundle() {
+    let program =
+        PathBuf::from("/Applications/Software Factory.app/Contents/MacOS/software-factory");
+    let machine = SystemMachine::new("dev.arolariu.softwarefactory", None, Some(program));
+    assert_eq!(machine.installed_in(), Some(PathBuf::from("/Applications")));
+}
+
+#[test]
+fn knows_whether_a_folder_can_be_written_and_leaves_nothing_in_it() {
+    let folder = temp_dir("update-writable");
+    let machine = SystemMachine::new("a.b", None, None);
+    assert!(machine.is_writable(&folder));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+    assert!(!machine.is_writable(&folder.join("missing")));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn reads_the_free_space_of_a_folder() {
+    let folder = temp_dir("update-free");
+    let machine = SystemMachine::new("a.b", None, None);
+    assert!(machine.free_bytes(&folder).is_some_and(|free| free > 0));
+    assert_eq!(machine.free_bytes(&folder.join("missing")), None);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn counts_whole_percent_of_what_came() {
+    assert_eq!(percent_of(0, 200), 0);
+    assert_eq!(percent_of(1, 200), 0);
+    assert_eq!(percent_of(100, 200), 50);
+    assert_eq!(percent_of(200, 200), 100);
+    // A body that is longer than the header said.
+    assert_eq!(percent_of(300, 200), 100);
+    assert_eq!(percent_of(u64::MAX, 1), 100);
+}

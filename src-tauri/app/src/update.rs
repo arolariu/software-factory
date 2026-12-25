@@ -1,17 +1,19 @@
-//! Downloads an update in the background and says how far it is. It touches nothing on disk that the
-//! installed app uses: installing is a later step that the owner has to agree to.
-#![expect(
-    dead_code,
-    reason = "The updater that the app uses, and the question before the install, come in the next change."
-)]
+//! Downloads an update in the background, asks the owner if installing it would interrupt something,
+//! and installs it. Until the install, it touches nothing on disk that the installed app uses.
 
 use std::{
+    mem,
     path::{Path, PathBuf},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
     thread,
 };
 
 use factory_desktop_protocol::{UpdateReason, UpdateState, UpdateView};
+use tauri::{AppHandle, Runtime};
+
+use crate::quit;
+
+pub mod plugin;
 
 /// The package is downloaded, unpacked and installed while the old copy stays, so it needs this many
 /// times its own size.
@@ -22,6 +24,8 @@ const ROOM_FACTOR: u64 = 3;
 pub enum Failure {
     /// There is no such update.
     Offered,
+    /// The folder of the app has no room for the package.
+    Space,
     Download,
     /// The package isn't signed with the key that is built into the app.
     Signature,
@@ -32,6 +36,7 @@ impl From<Failure> for UpdateReason {
     fn from(failure: Failure) -> Self {
         match failure {
             Failure::Offered => Self::Offered,
+            Failure::Space => Self::Space,
             Failure::Download => Self::Download,
             Failure::Signature => Self::Signature,
             Failure::Install => Self::Install,
@@ -43,7 +48,7 @@ impl From<Failure> for UpdateReason {
 pub trait Candidate: Send {
     fn version(&self) -> &str;
 
-    /// The size of the package, if the endpoint says.
+    /// The size of the package, if the endpoint says. If not, the download says that it has no room.
     fn size(&self) -> Option<u64>;
 
     /// Downloads the package, and checks its signature. `progress` gets the whole percent.
@@ -72,11 +77,21 @@ pub trait Machine: Send + Sync {
     fn free_bytes(&self, folder: &Path) -> Option<u64>;
 }
 
+/// Whether the folder of the app has room for a package of this size. If the system can't say how
+/// much room there is, it hasn't.
+fn has_room(machine: &dyn Machine, size: u64) -> bool {
+    let free = machine
+        .installed_in()
+        .and_then(|folder| machine.free_bytes(&folder));
+    free.is_some_and(|free| free >= size.saturating_mul(ROOM_FACTOR))
+}
+
 enum Phase {
     Idle,
     Downloading(u8),
     /// Downloaded and checked, and waiting for the owner.
     Asking(Box<dyn Candidate>),
+    Installing,
     Failed(UpdateReason),
 }
 
@@ -105,14 +120,14 @@ impl Updates {
 
     /// Starts the update to this version in the background, unless there's one already or this app
     /// can't be replaced. Returns where it is.
-    pub fn start(self: &Arc<Self>, version: &str) -> UpdateView {
+    pub fn start<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>, version: &str) -> UpdateView {
         // Before the lock, because the disk can be slow.
         let blocked = self.cannot_be_replaced();
         let mut phase = self.lock();
         if blocked.is_none() && matches!(*phase, Phase::Idle | Phase::Failed(_)) {
             *phase = Phase::Downloading(0);
-            let (updates, version) = (Arc::clone(self), version.to_owned());
-            thread::spawn(move || updates.run(&version));
+            let (updates, app, version) = (Arc::clone(self), app.clone(), version.to_owned());
+            thread::spawn(move || updates.run(&app, &version));
         }
         shown(&phase).unwrap_or_else(|| idle(blocked))
     }
@@ -127,17 +142,19 @@ impl Updates {
         (!replaceable).then_some(UpdateReason::Unsupported)
     }
 
-    fn run(&self, version: &str) {
+    fn run<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>, version: &str) {
         // A panic in the updater must not leave the owner looking at a download that never ends.
         let _unwinding = Unwinding(self);
-        let next = match self.download(version) {
-            Ok(candidate) => Phase::Asking(candidate),
+        match self.download(version) {
+            Ok(candidate) => {
+                *self.lock() = Phase::Asking(candidate);
+                self.ask(app);
+            }
             Err(reason) => {
                 log::warn!("The update didn't download: {reason:?}.");
-                Phase::Failed(reason)
+                *self.lock() = Phase::Failed(reason);
             }
-        };
-        *self.lock() = next;
+        }
     }
 
     fn download(&self, version: &str) -> Result<Box<dyn Candidate>, UpdateReason> {
@@ -146,7 +163,7 @@ impl Updates {
             .filter(|candidate| candidate.version() == version)
             .ok_or(UpdateReason::Offered)?;
         if let Some(size) = candidate.size()
-            && !self.has_room_for(size)
+            && !has_room(&*self.machine, size)
         {
             return Err(UpdateReason::Space);
         }
@@ -156,13 +173,37 @@ impl Updates {
         Ok(candidate)
     }
 
-    /// Whether the folder that the update replaces has room. If the system can't say, it doesn't.
-    fn has_room_for(&self, size: u64) -> bool {
-        let free = self
-            .machine
-            .installed_in()
-            .and_then(|folder| self.machine.free_bytes(&folder));
-        free.is_some_and(|free| free >= size.saturating_mul(ROOM_FACTOR))
+    /// Installs the update once the owner agrees, if installing interrupts something. If the app is
+    /// quitting already, or the owner isn't ready, nothing is installed.
+    fn ask<R: Runtime>(self: &Arc<Self>, app: &AppHandle<R>) {
+        let (installing, declining) = (Arc::clone(self), Arc::clone(self));
+        quit::request_update(
+            app,
+            move |_| installing.install(),
+            move || declining.decline(),
+        );
+    }
+
+    /// Replaces the app. By now the server has stopped and the window is gone. If this works, the app
+    /// starts again as the new version. If not, it starts again as it was.
+    fn install(&self) {
+        let taken = mem::replace(&mut *self.lock(), Phase::Installing);
+        let Phase::Asking(mut candidate) = taken else {
+            *self.lock() = taken;
+            return;
+        };
+        log::info!("The update to {} is installing.", candidate.version());
+        if let Err(failure) = candidate.install() {
+            log::warn!("The update didn't install: {failure:?}.");
+            *self.lock() = Phase::Failed(failure.into());
+        }
+    }
+
+    fn decline(&self) {
+        let mut phase = self.lock();
+        if matches!(*phase, Phase::Asking(_)) {
+            *phase = Phase::Idle;
+        }
     }
 
     fn show_percent(&self, percent: u8) {
@@ -182,6 +223,7 @@ fn shown(phase: &Phase) -> Option<UpdateView> {
         Phase::Idle => return None,
         Phase::Downloading(percent) => (UpdateState::Downloading, *percent, None),
         Phase::Asking(_) => (UpdateState::Asking, 100, None),
+        Phase::Installing => (UpdateState::Installing, 100, None),
         Phase::Failed(reason) => (UpdateState::Failed, 0, Some(*reason)),
     };
     Some(UpdateView {

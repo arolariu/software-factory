@@ -39,12 +39,13 @@ tauri-plugin-log = "=2.10.2"
 tauri-plugin-notification = "=2.8.1"
 tauri-plugin-opener = "=2.7.3"
 tauri-plugin-single-instance = "=2.5.5"
+tauri-plugin-updater = "=2.14.1"
 tauri-plugin-window-state = "=2.5.1"
 tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
 url = "=2.5.9"
 webkit2gtk = { version = "=3.1.0", features = ["v2_20"] }
 webview2-com = "=0.39.1"
-windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
+windows = { version = "=0.62.2", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications", "Win32_Storage_FileSystem"] }
 windows-registry = "=0.6.1"
 zbus = "=5.19.0"
 zeroize = "=1.8.2"

@@ -15,6 +15,7 @@ use super::*;
 use crate::{
     saved::SavedFiles,
     settings::SettingsStore,
+    status::{Phase, StatusBoard, tests::with_local_sessions},
     tests::{mock_app, wait_until},
     update::tests::offering,
 };
@@ -73,6 +74,13 @@ impl Desk {
 
     fn file(&self) -> PathBuf {
         self.data.join("desktop-settings.json")
+    }
+
+    /// A local session runs, so an update has to ask before it installs, and waits for the answer.
+    fn run_a_session(&self) {
+        let board = self.app.state::<Arc<StatusBoard>>();
+        board.set_phase(Phase::Running);
+        board.set_status(with_local_sessions(1));
     }
 
     fn saved(&self) -> Value {
@@ -261,6 +269,7 @@ fn update_of(reply: Result<Reply, ActionError>) -> UpdateView {
 #[test]
 fn reads_and_starts_the_update() {
     let desk = Desk::new("update");
+    desk.run_a_session();
     let waiting = update_of(desk.perform(Action::UpdateRead {}));
     assert_eq!(waiting.state, UpdateState::Idle);
     assert_eq!(waiting.reason, None);

@@ -180,6 +180,24 @@ fn only_the_start_screen_can_call_the_app() {
     assert!(config["app"].get("withGlobalTauri").is_none());
 }
 
+/// ADR 0039 point 3. The updater's commands are commands too, so no page may be allowed one. The
+/// app uses the updater from Rust, once the server has approved.
+#[test]
+fn no_capability_lets_a_window_call_the_updater() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+    for file in std::fs::read_dir(folder).unwrap() {
+        let path = file.unwrap().path();
+        let capability: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for permission in capability["permissions"].as_array().unwrap() {
+            let name = permission["identifier"]
+                .as_str()
+                .or_else(|| permission.as_str())
+                .unwrap();
+            assert!(!name.starts_with("updater:"), "{path:?} lists {name}");
+        }
+    }
+}
+
 const COMMANDS: [&str; 3] = ["retry", "show_logs", "quit"];
 
 /// An app with the real configuration and a window. Only its commands do nothing here.

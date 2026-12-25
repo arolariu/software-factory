@@ -68,7 +68,7 @@ pub fn perform<R: Runtime>(
         }
         Action::UpdateRead {} => Ok(Reply::Update(updates_of(app)?.view())),
         Action::UpdateStart(UpdateStart { version }) => {
-            Ok(Reply::Update(updates_of(app)?.start(&version)))
+            Ok(Reply::Update(updates_of(app)?.start(app, &version)))
         }
     }
 }
