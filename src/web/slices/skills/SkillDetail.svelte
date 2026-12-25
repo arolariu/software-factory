@@ -357,9 +357,13 @@
       {@const versions = detail.versions}
       {@const hiddenCount = shownSummary?.hiddenCharacters ?? skill.hiddenCharacters}
 
-      {#if version.frontmatter === null}
+      {#if version.frontmatter === null || latestNeedsRepair}
         <p class="notice" role="alert">
-          v{version.version} needs repair. This version's YAML is invalid. You can still inspect the files.
+          {#if version.frontmatter === null}
+            v{version.version} needs repair. This version's YAML is invalid. You can still inspect the files.
+          {:else}
+            The latest version v{skill.latestVersion} needs repair. Duplicate uses the latest version.
+          {/if}
           {#if latestNeedsRepair}
             {#if skill.origin === 'owner'}Edit the latest version and save a correction before duplicating it.
             {:else}This built-in skill is read-only. Update the factory to get a corrected version.{/if}

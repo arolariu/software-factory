@@ -17,7 +17,8 @@ const crlf = (text: string) => text.replaceAll('\n', '\r\n');
 it('keeps a repair-only built-in inspectable without offering an owner edit or invalid duplication', async () => {
   serve({
     'GET /api/settings/skills?archived=false': () => listing(planner),
-    'GET /api/settings/skills/factory-planner-id': () => json(detailOf(planner)),
+    'GET /api/settings/skills/factory-planner-id': () => json(detailOf(planner, [summary(2), summary(1)])),
+    'GET /api/settings/skills/factory-planner-id/versions/1': () => json(versionOf(1, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.')),
     'GET /api/settings/skills/factory-planner-id/versions/2': () => json({
       version: 2, body: 'Plan.', frontmatter: null, frontmatterProblem: 'SKILL_NEEDS_REPAIR',
       files: [{ path: 'SKILL.md', text: '---\nname: factory-planner\ndescription: Plan\nextra: &old text\n---\nPlan.' }],
@@ -29,6 +30,9 @@ it('keeps a repair-only built-in inspectable without offering an owner edit or i
   await expect.element(page.getByRole('button', { name: 'Duplicate' })).toBeDisabled();
   await page.getByRole('tab', { name: /Raw SKILL\.md/ }).click();
   await expect.element(page.getByText(/extra: &old/)).toBeVisible();
+  await page.getByRole('combobox', { name: 'Version' }).selectOptions('v1');
+  await expect.element(page.getByText(/latest version v2 needs repair.*Update the factory/i)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Duplicate' })).toBeDisabled();
 });
 
 it('shows repair-only YAML, keeps companions through a conflict and can revisit the original', async () => {
