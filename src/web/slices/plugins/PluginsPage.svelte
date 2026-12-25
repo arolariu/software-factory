@@ -28,10 +28,11 @@
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { bytesToBase64 } from '../../shell/ui/base64.js';
   import { fileDrop } from '../../shell/ui/file-drop.js';
   import { MAX_PLUGIN_ARCHIVE_BYTES } from '../../../shared/slices/plugins/constants.js';
   import {
-    acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
+    acceptPluginServerListing, addPluginVersion, archivePlugin, confirmPluginServerSecret,
     createPlugin, deletePlugin, deletePluginServerSecret, exportPlugin, formatByteCount, getPluginDetail,
     getPluginVersion, importPluginZip, listPluginServerTools, pluginFieldMessage, pluginProblemMessage,
     restorePlugin, setPluginServerSecret, starterPluginFiles,

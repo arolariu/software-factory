@@ -2,9 +2,7 @@ import { opaqueIdSegment } from '../../../../shared/core/opaque-id.js';
 import { escapeJsonUntrusted, fenceUntrusted, neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import type { Finding, PlanPiece } from '../types.js';
 
-export { escapeJsonUntrusted, fenceUntrusted, neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
-export { planProblemNote } from './plan-v2.js';
-export { verdictProblemNote } from './verdict-v2.js';
+export { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 
 type FailingCheck = { name: string; url: string | null };
 /** What an implementer needs to know about a piece. */

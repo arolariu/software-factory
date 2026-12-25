@@ -71,7 +71,8 @@ the server. Stop does not revoke an existing PR or delete a branch. The [engine]
 also checks for external merges while reconciling a run.
 
 When both attempts are mirrored, either choice uses the remote stop operation.
+For a Classic Git mirror, open that attempt and choose **Recover or retire run** instead.
 This is distinct from [taking over a run to resume work](s14-run-takeover.md).
 
-[M6 · Effects](m6-effect-ledger-entry.md) · [Engine design](../../superpowers/specs/2026-11-29-run-engine-design.md#restart) ·
+[M6 · Effects](m6-effect-ledger-entry.md) · [Engine design](../run-engine.md#restart) ·
 [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md)

@@ -100,7 +100,7 @@ function isValidPath(path: string): boolean {
 }
 
 /** Classifies a plugin file's part kind from its relative `path` and POSIX `mode`. */
-export function classifyPluginPart(path: string, mode: PluginFileMode): PluginPartKind {
+function classifyPluginPart(path: string, mode: PluginFileMode): PluginPartKind {
   if (path === 'mcp.json') return 'mcp_server';
   if (path === 'plugin.json') return 'manifest';
   if (path.startsWith('com.github.copilot/agents/')) return 'agent';

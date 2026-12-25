@@ -25,16 +25,16 @@ stateDiagram-v2
 Archive and restore apply to the whole entry. Stored versions are immutable.
 Duplicate a valid built-in skill to edit a copy. Incompatible built-ins stay
 read-only until a release supplies a correction. Edit plugin-owned server definitions
-in the plugin. Saving another version does not purge servers already archived
-outside the current package. Reintroducing a definition reuses its record;
-deleting the whole plugin removes its servers and their secrets.
+in the plugin. Saving a plugin version without one of its active servers deletes that
+server with its history and secrets. An archived server stays, and adding its definition
+again reuses its record. Deleting the whole plugin removes its servers and their secrets.
 The owner can inspect and export content without granting a run access to it.
 
 Listing uses the server's confirmed secrets. Changing the target requires
 the owner to confirm the new destination before using those secrets.
 Plugins and MCP servers share the [listing review](../../../src/web/slices/mcp-servers/components/McpToolCatalogPanel.svelte).
-Local and SSE definitions show declared tools only. Listing and acceptance
-never invoke a tool.
+Local and SSE servers cannot be listed; they show their declared tools only. Listing and
+acceptance never invoke a tool.
 
 ## Sources
 

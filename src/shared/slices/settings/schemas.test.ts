@@ -6,7 +6,6 @@ import {
   FlowStart,
   FlowStatus,
   InstanceSettings,
-  SettingsSchemas,
   SetupPair,
   SetupStatus,
   UpdateInstanceSettings,
@@ -78,6 +77,5 @@ describe('settings slice TypeBox schemas', () => {
     ]) {
       expect(Value.Check(UpdateInstanceSettings, invalid), JSON.stringify(invalid)).toBe(false);
     }
-    expect(SettingsSchemas.instanceSettings).toBe(InstanceSettings);
   });
 });

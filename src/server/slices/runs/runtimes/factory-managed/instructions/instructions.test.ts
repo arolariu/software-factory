@@ -2,12 +2,8 @@ import type { Static } from 'typebox';
 import { describe, expect, expectTypeOf, it } from 'vitest';
 import { validatePlanDocuments } from '../../../instructions/plan-v2.js';
 import { validateReviewDocument } from '../../../instructions/verdict-v2.js';
-import {
-  localSdkProfile,
-  type LocalInstructionSpecSchema,
-  renderLocalInstruction,
-  type LocalInstructionSpec,
-} from './builders.js';
+import { renderLocalInstruction, type LocalInstructionSpec } from './builders.js';
+import { localSdkProfile, type LocalInstructionSpecSchema } from './prompts.js';
 
 const sha = 'a'.repeat(40);
 const baseSha = 'b'.repeat(40);

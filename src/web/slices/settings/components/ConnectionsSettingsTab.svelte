@@ -250,7 +250,7 @@
       <div>
         <h2>Copilot access</h2>
         {#if settings.copilotEnabled}
-          <p class="muted desc">Link your GitHub Copilot account separately to check models and account quota. This check does not start a task.</p>
+          <p class="muted desc">Link your GitHub Copilot account separately to check models and account quota. This check does not start a run.</p>
         {/if}
       </div>
       {#if settings.copilotEnabled}
@@ -268,7 +268,7 @@
                 <span class="account-identity">
                   <strong>{account.accountLabel}</strong>
                   {#if account.id === defaultCopilotAccount}
-                    <span class="status" data-family="ready">Default for new tasks</span>
+                    <span class="status" data-family="ready">Default account</span>
                   {/if}
                   {#if account.state === 'needs_auth'}
                     <span class="status" data-family="action">Needs reconnect</span>
@@ -368,7 +368,7 @@
       {/if}
     {:else}
       <p class="desc">Not verified in this portal. GitHub sign-in does not verify Copilot access or a Copilot plan.</p>
-      <a href="https://github.com/arolariu/software-factory#check-copilot-access">Read about the operator access check</a>
+      <a href="https://github.com/arolariu/software-factory/blob/main/docs/live-proofs.md#check-copilot-access">Read about the operator access check</a>
     {/if}
   </div>
 </div>

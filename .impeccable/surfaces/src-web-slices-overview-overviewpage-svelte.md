@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-slices-overview-overviewpage-svelte"
 primary_target: "src/web/slices/overview/OverviewPage.svelte"
-related_targets: ["src/web/slices/overview/CreditsChart.svelte"]
+related_targets: ["src/web/slices/overview/CreditsChart.svelte","src/web/slices/overview/OnboardingChecklist.svelte"]
 ---
 
 # Overview: More room for evidence
@@ -18,7 +18,7 @@ next decision, not a copy of the full queue.
 
 **STORY:** Read the selected request with its repository, issue, age and evidence. Go to the exact revision or PR. Other requests remain accessible. Keep cross-repository attention visible.
 
-**FIRST VIEWPORT:** Put the range, scoped summary and actions above a tall Next decision pane on the left. Stack Also needs you and In progress on the right. Below both, in order: Stage totals, Pull request outcomes, Weekly usage and Model mix. Reflow the strip rather than shrinking labels.
+**FIRST VIEWPORT:** Put the range, scoped summary and actions above a tall Next decision pane on the left. Stack Also needs you and In progress on the right. Below both, in order: Stage totals, Pull request outcomes, Weekly usage (or credits for the selected range) and Model mix, then Where agents struggled across the full width. Reflow the strip rather than shrinking labels.
 
 ## Evidence boundaries
 

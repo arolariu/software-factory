@@ -63,19 +63,19 @@ export const IssueCreateOptionsQuery = strictObject({
 });
 
 /** Linked active run descriptor on an issue snapshot row. */
-export const IssueRunSchema = strictObject({
+const IssueRunSchema = strictObject({
   runId: id,
   relation: names(...ISSUE_RUN_RELATIONS),
 });
 
 /** Linked pull request descriptor on an issue snapshot row. */
-export const IssueLinkedPrSchema = strictObject({
+const IssueLinkedPrSchema = strictObject({
   key: id,
   url: Type.Union([urlSchema, localReviewLink]),
 });
 
 /** Wire schema for a single work item row in a synced repository snapshot. */
-export const IssueRowSchema = strictObject({
+const IssueRowSchema = strictObject({
   key: id,
   title: text,
   url: Type.Union([urlSchema, localIssueLink]),
@@ -92,13 +92,13 @@ export const IssueRowSchema = strictObject({
 });
 
 /** Formatted body text block used for issue descriptions and comments. */
-export const IssueBodyTextSchema = strictObject({
+const IssueBodyTextSchema = strictObject({
   format: names(...ISSUE_BODY_FORMATS),
   content: text,
 });
 
 /** Capability-driven editable field union returned inside `IssueEditSchema`. */
-export const IssueEditableFieldSchema = Type.Union([
+const IssueEditableFieldSchema = Type.Union([
   strictObject({
     name: Type.Literal('title'),
     required: Type.Boolean(),
@@ -128,7 +128,7 @@ export const IssueEditableFieldSchema = Type.Union([
 ]);
 
 /** Capability envelope describing whether and how an issue can be edited in place. */
-export const IssueEditSchema = Type.Union([
+const IssueEditSchema = Type.Union([
   strictObject({
     available: Type.Literal(true),
     revision: id,
@@ -141,7 +141,7 @@ export const IssueEditSchema = Type.Union([
 ]);
 
 /** Single comment item returned in `IssueDetailResponse.comments`. */
-export const IssueCommentSchema = strictObject({
+const IssueCommentSchema = strictObject({
   id,
   author: nullable(IdentityPersonSchema),
   createdAt: at,
@@ -269,26 +269,6 @@ export const IssueUpdatedResponse = strictObject({
 export const IssueClosedResponse = strictObject({
   issue: strictObject({ ...IssueRowSchema.properties, state: Type.Literal('closed') }),
 });
-
-/** Map of all `issues` slice TypeBox wire schemas. */
-export const IssueSchemas = {
-  issueQuery: IssueQuery,
-  issueDetailQuery: IssueDetailQuery,
-  issueCreateOptionsQuery: IssueCreateOptionsQuery,
-  issues: IssuesSnapshotResponse,
-  issue: IssueDetailResponse,
-  closeIssue: CloseIssueRequest,
-  createIssue: CreateIssueRequest,
-  issueCreateOptions: IssueCreateOptionsResponse,
-  updateIssue: UpdateIssueRequest,
-  draftIssue: DraftIssueRequest,
-  draftIssueField: DraftIssueFieldRequest,
-  draftedIssue: DraftedIssueResponse,
-  draftedIssueField: DraftedIssueFieldResponse,
-  issueCreated: IssueCreatedResponse,
-  issueUpdated: IssueUpdatedResponse,
-  issueClosed: IssueClosedResponse,
-} as const;
 
 /** Static wire type for `GET /api/connections/:id/issues` query parameters. */
 export type IssueQueryDto = Static<typeof IssueQuery>;

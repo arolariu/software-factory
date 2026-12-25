@@ -14,18 +14,19 @@ flowchart TB
     http --> jobs["jobs slice (scheduler)"]
     http --> telemetry["core/telemetry"]
     management --> identity
-    http --> profiles["repo-connectors profile metadata"]
-    profiles -->|Injected public descriptors| identity
+    http --> classic
+    profiles["repo-connectors profile metadata"] -->|Injected public descriptors| identity
     identity -->|Host and name validation constants| connectorContract["shared repo-connectors<br/>URL inspection & non-secret DTOs"]
     repos --> drafts["issues/drafting"]
     repos --> boards["issues/brainstorming<br/>Boards, peers and publication"]
     boards -->|Read context| drafts
-    identity --> drafts
+    drafts -->|Repository access and tokens| identity
     runs --> cloud["GitHub-managed phases"]
     runs --> local["Factory-managed phases"]
     runs --> ledger["runs/store (requests & effects)"]
     runs --> activity["runs/activity & costs"]
-    activity --> insights["insights slice · selection / range / whole run"]
+    http --> insights["insights slice · selection / range / whole run"]
+    insights -->|Runs and usage| activity
     runs --> evidence["Reviewed PR file · read only"]
     stores -->|List tools over guarded HTTPS| remoteMcp["Public HTTPS MCP servers"]
     repos --> artifacts["artifacts slice (branch & metadata sync)"]
@@ -37,6 +38,8 @@ flowchart TB
     artifacts -->|Local checkpoint outbox| classic
   end
   identity --> vault[("Credential vault")]
+  management --> vault
+  management --> db
   stores --> vault
   repos --> db[("Application SQLite")]
   boards --> db
@@ -51,10 +54,13 @@ flowchart TB
   jobs --> db
   local --> sdk["Local Copilot SDK"]
   drafts --> sdk
+  stores -->|Tool-free generation| sdk
+  identity -->|Models and quota| sdk
   boards -->|Isolated tool-free sessions| sdk
   jobs --> sdk
   cloud --> github["GitHub.com"]
-  identity -->|Pinned linked device flow and identity proof| githubAuth["GitHub.com or configured GHE cloud"]
+  management -->|Device flows| githubAuth["GitHub.com sign-in"]
+  identity -->|Identity proof and token refresh| githubAuth
   evidence -->|Check base and head, read listed file at immutable head| github
   repos --> github
   artifacts --> github
@@ -72,10 +78,10 @@ Arrows show principal dependencies, not every call. The local SDK uses a reposit
 workspace for factory-managed issue runs, not for drafting. The owner libraries
 store definitions independently of both execution paths. Only the server reads
 confirmed MCP header secrets for tool discovery.
-The shared connector contract provides local URL inspection and public registration
-schemas; it does not register enterprise authorization or make outbound requests.
-Identity consumes public profile descriptors for its durable linked-device operations;
-connector routes and the portal do not expose those operations yet.
+The profile metadata, the URL inspector and the profile and linked-flow schemas are groundwork
+for enterprise hosts. No route or page uses them yet
+([ADR 0033](../../adr/0033-enterprise-repository-connectors.md)). The same shared folder also
+holds the host patterns that Identity uses and the Classic Git request schemas.
 
 Sources: [management runtime](../../../src/server/core/composition/management-runtime.ts),
 [shared connector contract](../../../src/shared/slices/repo-connectors/),

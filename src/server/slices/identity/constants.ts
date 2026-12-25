@@ -45,9 +45,6 @@ export const VAULT_MARKER_HMAC_DOMAIN = 'software-factory/vault/v1';
 /** Canonical REST API origin for public GitHub.com. */
 export const GITHUB_DOTCOM_API_ORIGIN = 'https://api.github.com';
 
-/** Canonical web origin for public GitHub.com OAuth and device endpoints. */
-export const GITHUB_DOTCOM_WEB_ORIGIN = 'https://github.com';
-
 /** Internal registry host identifier for Azure DevOps repository registrations. */
 export const AZURE_DEVOPS_HOST_ID = 'azure-devops';
 

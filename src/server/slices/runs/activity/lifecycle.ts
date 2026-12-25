@@ -9,7 +9,7 @@ import {
 } from '../../../core/security/activity-redact.js';
 import type { ActivityEventInput } from './types.js';
 
-export { lifecycleActivitySdkType, lifecycleActivitySourceVersion, type LifecycleActivitySource };
+export { type LifecycleActivitySource };
 
 /** Projects a run-engine lifecycle activity row into a sanitized, deduplicated {@link ActivityEventInput}. */
 export function buildLifecycleActivityEvent(

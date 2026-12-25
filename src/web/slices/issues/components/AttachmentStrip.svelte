@@ -9,10 +9,10 @@
   import type { ConnectionItemDto } from '../../../../shared/slices/repositories/schemas.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import ImageLightbox from '../../../shell/ui/ImageLightbox.svelte';
+  import { bytesToBase64 } from '../../../shell/ui/base64.js';
   import { isPreviewImage } from '../../../shell/ui/markdown.js';
   import { COMPOSER_BODY_MAX_LENGTH } from '../constants.js';
   import {
-    encodeBytesBase64,
     fetchCsrfToken,
     postAttachmentCancelWithCsrf,
     postAttachmentRecheckWithCsrf,
@@ -180,7 +180,7 @@
       }, async (ctx) => {
         const bytes = new Uint8Array(await file.arrayBuffer());
         const { mimeType } = preflightAttachmentImage(bytes, file.type);
-        const contentBase64 = encodeBytesBase64(bytes);
+        const contentBase64 = bytesToBase64(bytes);
         const csrfToken = await fetchCsrfToken(lifetime, ctx);
         if (!current(batch, connectionId)) throw new DOMException('Draft changed', 'AbortError');
         command = {

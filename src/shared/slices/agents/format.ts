@@ -25,16 +25,6 @@ export const agentPhases = AGENT_PHASES;
 /** Compiled regex validating `.agent.md` `name` slugs. */
 export const agentNameRegex = new RegExp(SKILL_NAME_PATTERN);
 
-/** Byte and field-length limits enforced when parsing `.agent.md` definitions. */
-export const agentLimits = {
-  agentMdBytes: MAX_AGENT_MD_BYTES,
-  maxDescriptionLength: MAX_AGENT_DESCRIPTION_LENGTH,
-  maxModelLength: MAX_AGENT_MODEL_LENGTH,
-  maxSkills: MAX_AGENT_SKILLS,
-  maxTools: MAX_AGENT_TOOLS,
-  maxItemLength: MAX_AGENT_ITEM_LENGTH,
-} as const;
-
 /** Validated `.agent.md` definition including frontmatter, body, and hidden-character count. */
 export interface ParsedAgent {
   name: string;

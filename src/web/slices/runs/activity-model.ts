@@ -22,7 +22,7 @@ export function activityDefaults(): ActivityFilters {
 }
 
 /** Compares two activity events chronologically (`occurredAt` ascending, then `seq` ascending). */
-export function compareActivityEvents(
+function compareActivityEvents(
   a: Pick<RunActivityEventDto, 'occurredAt' | 'seq'>,
   b: Pick<RunActivityEventDto, 'occurredAt' | 'seq'>,
 ): number {

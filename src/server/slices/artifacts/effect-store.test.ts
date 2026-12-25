@@ -3,13 +3,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { ARTIFACT_MANIFEST_PATH } from '../../../shared/slices/artifacts/manifest.js';
 import { ATTACHMENT_MAX_COUNT } from '../../../shared/core/constants.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import {
-  ARTIFACT_CANDIDATE_REF,
-  ArtifactRequestIdReuseError,
-  createArtifactEffectStore,
-  type ArtifactEvidence,
-  type NewArtifactEffect,
-} from './effect-store.js';
+import { ARTIFACT_CANDIDATE_REF } from './constants.js';
+import { ArtifactRequestIdReuseError, type ArtifactEvidence, type NewArtifactEffect } from './types.js';
+import { createArtifactEffectStore } from './effect-store.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {

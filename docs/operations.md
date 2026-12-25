@@ -14,7 +14,7 @@ second terminal when issuing a setup code.
 | [Startup setting](../src/server/main.ts) | Use |
 |---|---|
 | `PORT` | TCP port, default `3000`. The default local origin uses this port. |
-| `FACTORY_DATA_DIR` | Local default: `data/` next to `dist/`. An explicit directory must already exist, be private and be writable. |
+| `FACTORY_DATA_DIR` | Local default: `data/` next to `dist/`. An explicit directory must already exist and be writable. Keep it private (mode `0700`); the server checks this only in a container. |
 | `FACTORY_PUBLIC_ORIGIN` | Exact browser origin, with no path or trailing slash. Use canonical HTTPS behind ingress. The server answers only for this host name. |
 | `FACTORY_GITHUB_CLIENT_ID` | Optional **public** client ID for a device-flow GitHub App. The [default app](https://github.com/apps/arolariu-software-factory) is built in. `FACTORY_GITHUB_PORTAL_CLIENT_ID` is a compatibility fallback. |
 
@@ -54,10 +54,14 @@ Example with Podman, an already prepared volume named `factory-data` and a
 reverse proxy on the same host. Set `npm_config_path` and substitute your origin.
 
 ```bash
-podman build -f Containerfile --secret "id=npm_config,src=$npm_config_path" -t software-factory .
+podman build --format docker -f Containerfile --secret "id=npm_config,src=$npm_config_path" \
+  --build-arg BUILD_REVISION="$(git rev-parse HEAD)" -t software-factory .
 podman run -d --name software-factory -p 127.0.0.1:3000:3000 \
   -v factory-data:/data -e FACTORY_PUBLIC_ORIGIN=https://factory.example.org software-factory
 ```
+
+Podman ignores the image's health check without `--format docker`, and `/api/build` reports no
+revision without the build argument.
 
 Once healthy, run `podman exec -it software-factory node dist/server/main.js setup-code`
 from a trusted terminal. Visit `/setup` at the configured **HTTPS** origin and
@@ -117,7 +121,9 @@ The app works without one too.
 
 A notification tells you when something new needs you, or when a run or job fails. A click
 on it opens the item. Nothing comes while you're looking at the app's window. If several
-things need you at once, you get one notification. The first time, macOS only asks whether you
+things need you at once, you get one notification. When you open the app yourself, what was
+already waiting doesn't announce itself, because you see it. When it started at sign-in, you
+get one summary of it. The first time, macOS only asks whether you
 allow them. It shows the ones after that. One that comes right after you close the window goes
 to macOS's notification center only, until you use another app.
 
@@ -295,7 +301,8 @@ through this list on each system, with an installed package and test data.
   terminal. A run on this computer finds your `npm`, also one from `nvm`.
 - **Files.** Show a workspace, the data folder and the logs. Export a report from **Insights**
   twice, and show the second file. On Windows, save an image from the page's menu to another
-  folder. Drop a file on **Plugins**, and one beside the drop zone: that one does nothing.
+  folder. Drop a file on **Plugins**, and one beside the drop zone: that one does nothing. On Linux
+  the web view gives pages no dropped files, so choose the file with the button there.
   Choose a folder for **Classic Git**.
 - **Signing in.** Sign in, quit, restart the computer and open the app: you're signed in. Sign
   out and restart: you aren't.
@@ -323,12 +330,13 @@ reads share the pending Sync for that connection generation.
 
 | [Recovery setting](../src/server/slices/repositories/sync.ts) | Default | Meaning |
 |---|---|---|
-| `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` disables automatic recovery only. Manual Sync remains available. |
+| `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` turns off the server's automatic recovery. Manual Sync remains available, and the Issues page still retries a failed read. |
 | `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` | `60000` | Positive integer milliseconds between automatic attempts for the connection. |
 
-Connecting a writable GitHub repository can **also** initialize its
-[artifact branch](architecture/data-model.md#artifact-branch). This is separate
-from read-only Sync. Inspect unexpected branch changes before acknowledging drift.
+Connecting a writable GitHub repository **also** creates its
+[artifact branch](architecture/data-model.md#artifact-branch). So does **Sync** while
+the connection has no record of that branch. Automatic recovery never creates it.
+Inspect unexpected branch changes before acknowledging drift.
 
 ## Brainstorm a work item
 
@@ -376,8 +384,9 @@ Brainstorming supports GitHub.com and Classic Git. No coding run is required.
    retry shortly. The factory blocks new model calls on this session until
    its previous workers have stopped, even if other workers are free.
 3. Follow **Message board** for proposals, idea verdicts and objections. In Event
-   horizon, select an agent to find its latest post or **View objection**
-   to inspect a blocker. Only that agent's later verdict in a completed
+   horizon, select an agent to find its latest post, or **View objection**
+   (**Objections (N)** if there are several) to inspect a blocker. Only that
+   agent's later verdict in a completed
    round replaces the objection. Use Up and Down on a sender to browse.
    Reading history stops automatic scrolling, not live motion. **Back to
    latest** resumes following. Bursts may share an animation; every post
@@ -426,8 +435,9 @@ Brainstorming supports GitHub.com and Classic Git. No coding run is required.
   incomplete agents and the estimate. Confirm one retry for the group.
   A retried answer can receive one correction within the remaining round budget.
   Successful replies are kept. Resolve account or quota problems first.
-  Sensitive or oversized replies never trigger automatic corrections. If
-  an agent reply was withheld, review the discussion and choose **Continue
+  Sensitive replies and replies over 100,000 characters never trigger
+  automatic corrections. A reply that only exceeds a field limit counts as
+  an invalid format. If an agent reply was withheld, review the discussion and choose **Continue
   one round** to proceed. You do not need to edit the withheld reply.
 - **Writing timed out:** agreement alone does not save a version. If v1 is
   still current and five idea verdicts are saved, **Retry drafting** checks
@@ -539,62 +549,85 @@ Choose a default Copilot account in **Settings → Connections**. In **Agentic R
 set the default work mode and choose the Planner, Implementer, Reviewer and Merger
 models independently. GitHub chooses its non-planning models. Merger resolves
 conflicts; it does not decide whether to merge. **Configure run** overrides
-defaults for a single issue. In **Managed Runtimes**,
-**Team runs** can allow both modes (`all`, default: GitHub-managed and factory-managed),
-`factory_managed` only, or `off`. Changing the policy can hold active work; it
-does not move a run to another runtime. See the [runtime comparison](architecture/runtime-capability-matrix.md).
+defaults for a single issue.
 
-If a run is refused, fix the prerequisite, then **Retry loading options**.
-Use **Reload options** to check again without reopening the issue, or
-**Check repository access** if verification expired. Choose a runtime again
-even in **Custom agentic run**. If the repository was reconnected, use
-**Refresh connections**, reopen the issue and review the launch. Refreshing
-does not start a run. If you published the issue, it stays published.
-If a refresh failed, wait for a successful access check before starting
-from the retained queue. A previous refusal still requires a fresh choice.
-If a newly published issue appeared in Sync and you started from that
-row, the late publication response will not start the original choice.
-If your newer start was cancelled before it was sent, reopen the issue
-and review the runtime again.
-If the queue hides that issue, use **Show work item** in the refusal notice.
-The action says when it will also clear filters. You can still publish other
-work items while a prerequisite is unavailable.
-If a model was withdrawn, reload options and choose an available model.
-If the issue changed, sync and check that it is open. With Team runs off,
-use **Open settings** and sync issues after changing the policy. Enabling
-Team runs does not start work on an issue published without a run offer.
+In **Managed Runtimes**, **Team runs** allows **All runtimes** (the default),
+**Factory-managed only** or **Off**. Choose **Save team runs** to apply a change.
+It can hold active work; it does not move a run to another runtime. See the
+[runtime comparison](architecture/runtime-capability-matrix.md).
 
-Collapsing a row in Issues does not cancel a submitted start.
-Reopen it to see a late confirmation or **Retry start**.
-A retry keeps the original request and settings. A definite refusal instead
-requires you to choose a runtime again. If access to the repository becomes
-unchecked or is lost first, Issues forgets the unconfirmed start, but the server
-may have accepted it. Choose **Check access** or reconnect, then **Sync** and
-look for the run before starting again. The server refuses a second start while a
-run is active on the issue. A Classic Git
-checkpoint can fail after the run was saved. If the artifact branch is
-checked out, switch every worktree off that branch before retrying.
-Use the original request rather than creating a second issue or choosing
-another runtime.
+### If a run does not start
 
-Open **Files** on a run to inspect the current PR head. The explorer offers up to
+- **Refused:** fix the prerequisite, then **Retry loading options**, or **Reload
+  options** to check again without reopening the issue. Choose a runtime again, even
+  in **Custom agentic run**. If a model was withdrawn, choose an available one. If the
+  issue changed, sync and check that it is open.
+- **Access expired or changed:** use **Check repository access**. After a reconnect,
+  use **Refresh connections**, reopen the issue and review the launch. If a refresh
+  failed, wait for a successful access check before starting from the retained queue.
+- **Team runs are off:** use **Open settings**, then sync issues after changing the
+  policy. This does not start work on an issue that was published without a run offer.
+- **No answer:** the start may have been accepted. Collapsing the row does not cancel
+  it. Reopen the issue to see a late confirmation or **Retry start**. If you chose the run
+  while publishing the issue, use **Retry starting run** in the notice above the list. Both
+  keep the original request and settings. Use them rather than creating a second issue or
+  choosing another runtime.
+- **Access was lost before the answer:** Issues forgets the request, but the server may
+  have accepted it. Choose **Check access** or reconnect, then **Sync** and look for the
+  run before starting again. The server refuses a second start while a run is active on
+  the issue.
+- **A Classic Git checkpoint failed after the run was saved:** if the artifact branch is
+  checked out, switch every worktree off that branch, then retry the original request.
+
+None of this publishes an issue again. If you published it, it stays published. If the queue
+hides it, use **Show work item** in the notice; the action says when it will also clear
+filters. If a new issue appeared in Sync and you started it from its row, a late publication
+response will not start the original choice.
+
+### Stop runs
+
+**Stop runs** on the Runs page lists the repository, issue and attempt for each selected
+run, including those a filter hides. **Keep visible only** narrows the selection without
+stopping anything. The portal sends one stop at a time, rechecks the remaining runs, and
+reports each request as accepted, refused, unconfirmed or not sent. An accepted stop does
+not prove that a remote agent has stopped, and it does not close the pull request.
+
+If two runs are active on one issue, the portal shows both attempts. **Stop local run** stops
+the one that this installation owns. **Stop remote run** claims a mirrored one and stops it.
+For a Classic Git mirror, open that attempt and choose **Recover or retire run** instead.
+
+### Review files and checks
+
+Open **Files** on a run to inspect the current pull request head. The explorer offers up to
 100 changed paths. Source and provider patch are each limited to 256 KiB; a
 patch can be partial. Use **Open PR** on GitHub for the complete review. If the
-base branch, base commit or head changes, the preview and merge confirmation close. Use **Check GitHub
-status** or **Refresh run**, review the new revision and confirm again.
+base branch, base commit or head changes, the preview and merge confirmation close. Use
+**Check GitHub status** or **Refresh run**, review the new revision and confirm again.
 Skipped and neutral checks do not count as passes.
 
+Visual evidence is off by default. When required for frontend work on either runtime,
+describe the previous state and the intended result in a `## Before and after`
+section. Issue drafts can use `BEFORE_SCREENSHOT_URL` and `AFTER_SCREENSHOT_URL`
+placeholders with capture instructions. The pull request needs real, accessible images
+labeled **Before** and **After**. For a new screen, show the actual prior or empty state.
+Remove private content before uploading.
+
+### Read costs
+
 In **Insights**, compare **Selected** credits with the reporting **Range**
-and the **Whole run**. A run can contribute to several model ribbons but
-counts once in each stage it reached. **Exclude Unknown** hides allocations
-without a known model; it does not turn missing usage into zero.
+and the **Whole run**. These overlap, so do not add them up. A run can contribute to
+several model ribbons but counts once in each stage it reached. **Exclude Unknown** hides
+allocations without a known model; it does not turn missing usage into zero.
+
+### Find your way and keep drafts
 
 **Keyboard shortcuts** at the foot of the navigation rail opens the reference
 and the On, Require Alt and Off controls. This works before sign-in, too.
 When signed in, look under **On this page** for shortcuts specific to the
 current view. **Require Alt** applies to both keys in a **Go to a page** sequence.
 **Off** hides single-key commands but keeps the command palette and shortcuts
-inside focused lists and editors.
+inside focused lists and editors. In the palette, start with `run:` for runs and Needs
+You, `repo:` for repositories or `>` for actions.
 
 Back returns to the scoped queue. Unsaved editor buffers are local to this
 signed-in tab, not a backup. When a job contract, agent, plugin or skill
@@ -602,6 +635,8 @@ changes elsewhere, compare the newer values with your draft before saving
 over them. **Jobs** reopens unsaved instructions and their note on the
 original version. Review the latest version in **History** before saving a
 new one. Save before reloading the browser or signing out.
+
+### Recover an unconfirmed job
 
 If **Jobs** cannot confirm creation, the schedule may already be active,
 even after a rate limit. Use **Sync** in the same signed-in tab. Choose
@@ -623,13 +658,6 @@ If **Job writes are blocked** appears alongside **View saved job**, the
 name alone does not confirm the write. Compare the saved definition with
 the artifact branch and sync again. Opening the job does not resolve the
 conflict or authorize another write.
-
-Visual evidence is off by default. When required for frontend work on either runtime,
-describe the previous state and the intended result in a `## Before and after`
-section. Issue drafts can use `BEFORE_SCREENSHOT_URL` and `AFTER_SCREENSHOT_URL`
-placeholders with capture instructions. The pull request needs real, accessible images
-labeled **Before** and **After**. For a new screen, show the actual prior or empty state.
-Remove private content before uploading.
 
 ## Customizations
 
@@ -742,7 +770,7 @@ previous version reports drift.
 - **If startup reports `VAULT_ERROR` or `CREDENTIAL_CLEANUP_FAILED`**, check
   access to both databases. If telemetry is enabled, check the matching
   [diagnostic event](architecture/diagrams/t2-telemetry-flow.md) for a storage
-  error code before restoring a backup. Saved credentials and [pending cleanup](architecture/data-model.md#migrations)
+  error code before restoring a backup. Saved credentials and [pending cleanup](architecture/data-model.md#retired-credentials)
   both require an initialized vault and its original key. If either is missing,
   unreadable or invalid, or a live entry is missing, stop the factory.
   Restore both databases from the same backup with the matching key. Do not
@@ -753,8 +781,9 @@ previous version reports drift.
 - **After an interrupted write**, inspect the linked issue, pull request or
   artifact branch. Use the recovery action offered by the run. A timeout does
   not mean the write failed. Stopping a run does not remove its pull request.
-- **To move GitHub work between installations**, verify the mirrored run and use
-  **Take over**. Do not copy a running database. Review the
+- **To move GitHub work between installations**, verify the mirrored run, choose
+  **Take over on this device**, review the snapshot and confirm with **Take over run**.
+  Do not copy a running database. Review the
   [takeover sequence](architecture/diagrams/s14-run-takeover.md). For a local
   repository, follow [Classic Git recovery](#move-or-recover-a-classic-git-repository).
 - **To change GitHub Apps**, stop and back up the instance first. Use the same

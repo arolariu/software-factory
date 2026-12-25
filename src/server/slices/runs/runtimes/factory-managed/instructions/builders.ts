@@ -35,11 +35,7 @@ import {
   type UntrustedEntry,
 } from './prompts.js';
 
-export {
-  LocalInstructionSpecSchema,
-  localSdkProfile,
-  type LocalInstructionSpec,
-};
+export { type LocalInstructionSpec };
 
 const SHELL_SAFE_ARG = /^[A-Za-z0-9._/@:+-]+$/;
 

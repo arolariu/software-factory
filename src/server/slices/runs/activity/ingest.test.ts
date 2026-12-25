@@ -8,7 +8,8 @@ import { createRunStore, type NewRun } from '../store/store.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { startBackendTelemetry } from '../../../core/telemetry/sdk.js';
 import { createActivityEventBus, type ActivityStreamMessage } from './bus.js';
-import { createActivityIngest, DEFAULT_ACTIVITY_TIER_CAPS } from './ingest.js';
+import { DEFAULT_ACTIVITY_TIER_CAPS } from './constants.js';
+import { createActivityIngest } from './ingest.js';
 import type { ActivityEventInput, ActivityLevel } from './types.js';
 
 const databases: SQLite.Database[] = [];

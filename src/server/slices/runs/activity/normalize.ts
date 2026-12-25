@@ -2,11 +2,8 @@ import { createHash } from 'node:crypto';
 import {
   MAX_EVENT_ID_CHARS,
   MAX_SDK_TYPE_CHARS,
-  MAX_SHELL_OUTPUT_CHUNKS_PER_TOOL,
   MAX_TITLE_CHARS,
   MAX_UNKNOWN_TOP_LEVEL_KEYS,
-  SHELL_OUTPUT_FLUSH_CHARS,
-  SHELL_OUTPUT_FLUSH_MS,
 } from './constants.js';
 import {
   asString,
@@ -24,18 +21,8 @@ import {
   SDK_EVENT_CLASSIFICATIONS,
   type BuildNormalizedEventFn,
   type RawSdkEvent,
-  type SdkEventRule,
 } from './sdk-catalog.js';
 import type { ActivityEventInput } from './types.js';
-
-export {
-  MAX_SHELL_OUTPUT_CHUNKS_PER_TOOL,
-  SDK_EVENT_CLASSIFICATIONS,
-  SHELL_OUTPUT_FLUSH_CHARS,
-  SHELL_OUTPUT_FLUSH_MS,
-  type RawSdkEvent,
-  type SdkEventRule,
-};
 
 /** Configuration options for {@link createSdkEventNormalizer}. */
 interface SdkEventNormalizerOptions {

@@ -17,7 +17,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseAgentMd } from '../../../shared/slices/agents/format.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createOwnerAssertion } from '../settings/module.js';
-import { builtInSkills, createSkillStore, parseSkill } from '../skills/module.js';
+import { builtInSkills } from '../skills/builtins.js';
+import { parseSkill } from '../skills/module.js';
+import { createSkillStore } from '../skills/store.js';
 import {
   builtInAgentPackages,
   builtInAgents,

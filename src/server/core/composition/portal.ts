@@ -3,10 +3,7 @@ import { repositoryLabel } from '../../../shared/core/repository-label.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
-import {
-  createArtifactsModule,
-  createArtifactVisualUploader,
-} from '../../slices/artifacts/module.js';
+import { createArtifactsModule } from '../../slices/artifacts/module.js';
 import {
   createCopilotCatalog,
   createIdentity,
@@ -45,18 +42,8 @@ import { ApiFailure } from '../http/problems.js';
 import { createGitHubRest } from '../provider/github-rest.js';
 import { DEFAULT_GITHUB_API_ORIGIN } from './constants.js';
 import { createDesktopFeed } from './desktop-feed.js';
-import type {
-  ManagementOptions,
-  PortalOptions,
-  PortalSlicePorts,
-} from './types.js';
-import { createPortalWorkerContext, createPortalOwnerResolver, createPortalWorkers, type PortalWorkers } from './workers.js';
-
-export {
-  createArtifactVisualUploader,
-  type PortalOptions,
-  type PortalSlicePorts,
-};
+import type { ManagementOptions, PortalOptions } from './types.js';
+import { createPortalOwnerResolver, createPortalWorkerContext, createPortalWorkers, type PortalWorkers } from './workers.js';
 
 /**
  * Composes every server vertical slice (`identity`, `artifacts`, `repositories`, `pull-requests`,
@@ -475,8 +462,6 @@ export function createConfiguredPortal(
         sync: (requester, id, options?: { provisionArtifactBranch?: boolean }) =>
           repositoriesModule.sync(requester, id, options),
         read: repositoriesModule.read,
-        authorizeRemove: authorizeEffect,
-        remove: disabled,
       },
       ...(teamRuns && {
         readRunOperation: (requester: Requester, id: string) => teamRuns!.operation(requester, id),

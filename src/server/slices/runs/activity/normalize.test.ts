@@ -2,11 +2,8 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { RUN_ACTIVITY_CATEGORIES, type ActivityCategory } from '../../../../shared/slices/runs/constants.js';
-import {
-  SDK_EVENT_CLASSIFICATIONS,
-  createSdkEventNormalizer,
-  type RawSdkEvent,
-} from './normalize.js';
+import { SDK_EVENT_CLASSIFICATIONS, type RawSdkEvent } from './sdk-catalog.js';
+import { createSdkEventNormalizer } from './normalize.js';
 import { MAX_ACTIVITY_PAYLOAD_JSON_CHARS, MAX_CONSOLE_INLINE_CHARS } from '../../../core/security/activity-redact.js';
 
 function readAllSdkEventTypes(): string[] {

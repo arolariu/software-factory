@@ -3,6 +3,7 @@ import type { JobDto, JobExecutionDto, JobRepositoryStatusDto } from '../../../s
 import type { ArtifactBranchDriftResponse } from '../../../shared/slices/artifacts/schemas.js';
 import * as jobsModel from './model.js';
 import { jobGuidance, scheduleProblem } from './contract-guidance.js';
+import { parseCron } from '../../../shared/slices/jobs/cron.js';
 import {
   averageCredits,
   buildTemplateCreateInput,
@@ -18,9 +19,6 @@ import {
   jobAttention,
   nextAvailableJobSlug,
   nextScheduledRuns,
-  olderPendingRunLabel,
-  olderPendingRunsFor,
-  parseCron,
   passRate,
   repoBranchLabel,
   repoBranchTone,
@@ -348,7 +346,6 @@ describe('jobs-model', () => {
     expect(jobsModel.healthMetaText(makeJob(), 'Thu 07:30')).toBe('Next fire: Thu 07:30');
     expect(jobsModel.healthMetaText(makeJob({ status: 'paused' }), 'Thu 07:30')).toBe('Schedule paused');
     expect(jobsModel.healthMetaText(makeJob(), undefined)).toBe('Check cron syntax');
-    expect(jobsModel.runSummaryHeading(baseRun)).toContain('Run #3');
     expect(jobsModel.runAriaLabel(baseRun)).toContain('Execution #3');
     expect(jobsModel.runNowTitle(true, true)).toContain('already active');
     expect(jobsModel.runNowTitle(false, false)).toContain('artifact branch');
@@ -458,7 +455,7 @@ describe('jobs-model', () => {
     }
   });
 
-  it('evaluates drift acknowledgement readiness and older pending runs helpers', () => {
+  it('evaluates drift acknowledgement readiness and counts pending drafts', () => {
     const baseDrift: ArtifactBranchDriftResponse = {
       baseSha: 'a'.repeat(40),
       headSha: 'b'.repeat(40),
@@ -486,15 +483,8 @@ describe('jobs-model', () => {
     };
     const r1 = makeExecution({ number: 1, outcome: 'needs_decision', drafts: [draft, { ...draft, id: 'd2', status: 'publishing' }] });
     const r2 = makeExecution({ number: 2, outcome: 'needs_decision', drafts: [] });
-    const r3 = makeExecution({ number: 3, outcome: 'succeeded', drafts: [draft] });
-    const newer = Array.from({ length: 10 }, (_, idx) => makeExecution({ number: idx + 4, outcome: 'succeeded', drafts: [] }));
 
     expect(runPendingDraftCount(r1)).toBe(2);
     expect(runPendingDraftCount(r2)).toBe(0);
-    expect(olderPendingRunsFor(newer)).toEqual([]);
-    expect(olderPendingRunsFor([r1, r2, r3, ...newer]).map((r) => r.number)).toEqual([1, 2, 3]);
-    expect(olderPendingRunLabel(r1)).toBe('Older run #1 · 2 drafts');
-    expect(olderPendingRunLabel(r2)).toBe('Older run #2 · needs decision');
-    expect(olderPendingRunLabel(r3)).toBe('Older run #3 · 1 draft');
   });
 });

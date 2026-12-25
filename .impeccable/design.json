@@ -8,11 +8,11 @@
       "action-hover": {"role":"primary","displayName":"Action Indigo Hover","tonalRamp":["oklch(15% .020 281)","oklch(24% .040 281)","oklch(35% .060 281)","oklch(46% .075 281)","oklch(58% .085 281)","oklch(70% .065 281)","oklch(83% .038 281)","oklch(95% .013 281)"]},
       "on-action": {"role":"primary","displayName":"Action Foreground","tonalRamp":["oklch(15% 0 0)","oklch(24% 0 0)","oklch(35% 0 0)","oklch(46% 0 0)","oklch(58% 0 0)","oklch(70% 0 0)","oklch(83% 0 0)","oklch(95% 0 0)"]},
       "violet-selection": {"role":"primary","displayName":"Violet Selection","tonalRamp":["oklch(15% .020 290)","oklch(24% .027 290)","oklch(35% .027 290)","oklch(46% .027 290)","oklch(58% .027 290)","oklch(70% .027 290)","oklch(83% .027 290)","oklch(95% .013 290)"]},
-      "proof-rail": {"role":"secondary","displayName":"Pale Proof Rail","tonalRamp":["oklch(15% .020 275)","oklch(24% .040 275)","oklch(35% .054 275)","oklch(46% .054 275)","oklch(58% .054 275)","oklch(70% .054 275)","oklch(83% .038 275)","oklch(95% .013 275)"]},
-      "rail-ink": {"role":"secondary","displayName":"Rail Ink","tonalRamp":["oklch(15% .013 286)","oklch(24% .013 286)","oklch(35% .013 286)","oklch(46% .013 286)","oklch(58% .013 286)","oklch(70% .013 286)","oklch(83% .013 286)","oklch(95% .013 286)"]},
-      "rail-muted": {"role":"secondary","displayName":"Muted Rail Ink","tonalRamp":["oklch(15% .020 280)","oklch(24% .040 280)","oklch(35% .045 280)","oklch(46% .045 280)","oklch(58% .045 280)","oklch(70% .045 280)","oklch(83% .038 280)","oklch(95% .013 280)"]},
-      "rail-selection": {"role":"secondary","displayName":"Rail Selection","tonalRamp":["oklch(15% .020 279)","oklch(24% .040 279)","oklch(35% .060 279)","oklch(46% .075 279)","oklch(58% .077 279)","oklch(70% .065 279)","oklch(83% .038 279)","oklch(95% .013 279)"]},
-      "rail-rule": {"role":"secondary","displayName":"Rail Rule","tonalRamp":["oklch(15% .020 277)","oklch(24% .040 277)","oklch(35% .059 277)","oklch(46% .059 277)","oklch(58% .059 277)","oklch(70% .059 277)","oklch(83% .038 277)","oklch(95% .013 277)"]},
+      "proof-rail": {"role":"secondary","displayName":"Pale Proof Rail","tonalRamp":["oklch(15% .012 281)","oklch(24% .012 281)","oklch(35% .012 281)","oklch(46% .012 281)","oklch(58% .012 281)","oklch(70% .012 281)","oklch(83% .012 281)","oklch(95% .012 281)"]},
+      "rail-ink": {"role":"secondary","displayName":"Rail Ink","tonalRamp":["oklch(15% .020 275)","oklch(24% .040 275)","oklch(35% .059 275)","oklch(46% .059 275)","oklch(58% .059 275)","oklch(70% .059 275)","oklch(83% .038 275)","oklch(95% .013 275)"]},
+      "rail-muted": {"role":"secondary","displayName":"Muted Rail Ink","tonalRamp":["oklch(15% .020 272)","oklch(24% .040 272)","oklch(35% .045 272)","oklch(46% .045 272)","oklch(58% .045 272)","oklch(70% .045 272)","oklch(83% .038 272)","oklch(95% .013 272)"]},
+      "rail-selection": {"role":"secondary","displayName":"Rail Selection","tonalRamp":["oklch(15% .020 290)","oklch(24% .027 290)","oklch(35% .027 290)","oklch(46% .027 290)","oklch(58% .027 290)","oklch(70% .027 290)","oklch(83% .027 290)","oklch(95% .013 290)"]},
+      "rail-rule": {"role":"secondary","displayName":"Rail Rule","tonalRamp":["oklch(15% .020 278)","oklch(24% .024 278)","oklch(35% .024 278)","oklch(46% .024 278)","oklch(58% .024 278)","oklch(70% .024 278)","oklch(83% .024 278)","oklch(95% .013 278)"]},
       "lilac-header": {"role":"secondary","displayName":"Lilac Header","tonalRamp":["oklch(15% .015 278)","oklch(24% .015 278)","oklch(35% .015 278)","oklch(46% .015 278)","oklch(58% .015 278)","oklch(70% .015 278)","oklch(83% .015 278)","oklch(95% .013 278)"]},
       "link-blue": {"role":"secondary","displayName":"Link Blue","tonalRamp":["oklch(15% .020 259)","oklch(24% .040 259)","oklch(35% .060 259)","oklch(46% .075 259)","oklch(58% .085 259)","oklch(70% .065 259)","oklch(83% .038 259)","oklch(95% .013 259)"]},
       "question-amber": {"role":"tertiary","displayName":"Question Amber","tonalRamp":["oklch(15% .020 81)","oklch(24% .037 81)","oklch(35% .037 81)","oklch(46% .037 81)","oklch(58% .037 81)","oklch(70% .037 81)","oklch(83% .037 81)","oklch(95% .013 81)"]},
@@ -37,14 +37,16 @@
       "provenance": {"displayName":"Build Provenance","purpose":"Show build provenance in the proof rail."}
     },
     "shadows": [
-      {"name":"ambient-overlay-light","value":"0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent)","purpose":"Elevation for the account menu."}
+      {"name":"ambient-overlay-light","value":"0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent)","purpose":"Elevation for the account menu and the repository scope picker."}
     ],
     "motion": [
       {"name":"motion","value":"140ms ease-out","purpose":"Shared control transitions when reduced motion is not requested."}
     ],
     "breakpoints": [
-      {"name":"laptop-register","value":"1080px"},
-      {"name":"persistent-rail","value":"768px"}
+      {"name":"compact-top-bar","value":"1240px"},
+      {"name":"search-icon","value":"1040px"},
+      {"name":"persistent-rail","value":"768px"},
+      {"name":"phone-header","value":"640px"}
     ]
   },
   "components": [
@@ -52,9 +54,9 @@
       "name":"Freshness Notice",
       "kind":"card",
       "refersTo":"freshness-notice",
-      "description":"Distinguish last-known data from a fresh read.",
-      "html":"<p class=\"ds-freshness\" role=\"status\">Showing the last successful read. Refresh to retry.</p>",
-      "css":".ds-freshness { margin: 0; padding: 1.5rem; border-bottom: 1px solid var(--line, #d4d7e8); background: var(--surface, #fff); color: var(--ink, #242949); font: 650 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; }"
+      "description":"Say that a first read failed instead of showing an empty list.",
+      "html":"<section class=\"ds-freshness\"><p>Issues are unavailable</p></section>",
+      "css":".ds-freshness { margin: 0; padding: 1.5rem; border: 1px solid var(--line, #d4d7e8); border-radius: 4px; background: var(--surface, #fff); color: var(--ink, #242949); font: 650 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; }"
     },
     {
       "name":"Primary Button",
@@ -62,13 +64,13 @@
       "refersTo":"button-primary",
       "description":"Start, save, or send with a filled action.",
       "html":"<button type=\"button\" class=\"ds-primary\">Start run</button>",
-      "css":".ds-primary { cursor: pointer; font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; min-height: 28px; padding: .3rem .7rem; border: 1px solid var(--action, #413a9d); border-radius: 4px; background: linear-gradient(135deg, var(--action, #413a9d), #584cc4); color: var(--surface, #fff); } .ds-primary:hover { background: linear-gradient(135deg, var(--action-hover, #352e82), #4b3fb5); } .ds-primary:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
+      "css":".ds-primary { cursor: pointer; font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; min-height: 28px; padding: .3rem .7rem; border: 1px solid var(--action, #413a9d); border-radius: 4px; background: var(--action, #413a9d); color: var(--surface, #fff); } .ds-primary:hover { border-color: var(--action-hover, #352e82); background: var(--action-hover, #352e82); } .ds-primary:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
     },
     {
       "name":"Secondary Button",
       "kind":"button",
       "refersTo":"button-secondary",
-      "description":"Keep sync, view, and dismiss actions outlined.",
+      "description":"Keep sync, view and cancel actions outlined.",
       "html":"<button type=\"button\" class=\"ds-secondary\">Sync</button>",
       "css":".ds-secondary { cursor: pointer; font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; min-height: 28px; padding: .3rem .7rem; border: 1px solid var(--stroke, #8387a8); border-radius: 4px; background: var(--surface, #fff); color: var(--ink, #242949); } .ds-secondary:hover { background: var(--quiet, #f4f4fa); } .ds-secondary:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
     },
@@ -86,7 +88,7 @@
       "refersTo":"button-danger-tinted",
       "description":"Show the hover treatment for a destructive action before confirmation.",
       "html":"<button type=\"button\" class=\"ds-danger-tinted\">Delete</button>",
-      "css":".ds-danger-tinted { cursor: pointer; font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; min-height: 28px; padding: .3rem .7rem; border: 1px solid var(--danger, #bc2634); border-radius: 4px; background: var(--danger-surface, #fce8ea); color: var(--danger, #bc2634); } .ds-danger-tinted:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
+      "css":".ds-danger-tinted { cursor: pointer; font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; min-height: 28px; padding: .3rem .7rem; border: 1px solid var(--stroke, #8387a8); border-radius: 4px; background: var(--danger-surface, #fce8ea); color: var(--danger, #bc2634); } .ds-danger-tinted:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
     },
     {
       "name":"Destructive Confirmation",
@@ -94,15 +96,15 @@
       "refersTo":"button-destructive",
       "description":"Use the solid destructive fill for the final confirmation.",
       "html":"<button type=\"button\" class=\"ds-destructive\">Delete permanently</button>",
-      "css":".ds-destructive { cursor: pointer; font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; min-height: 28px; padding: .3rem .7rem; border: 1px solid var(--danger, #bc2634); border-radius: 4px; background: var(--danger, #bc2634); color: var(--surface, #fff); } .ds-destructive:hover { filter: brightness(.92); } .ds-destructive:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
+      "css":".ds-destructive { cursor: pointer; font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; min-height: 28px; padding: .3rem .7rem; border: 1px solid var(--danger, #bc2634); border-radius: 4px; background: var(--danger, #bc2634); color: var(--surface, #fff); } .ds-destructive:hover { background: color-mix(in srgb, var(--danger, #bc2634) 86%, black); } .ds-destructive:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
     },
     {
       "name":"Dialog Field",
       "kind":"input",
       "refersTo":"field",
       "description":"Put a visible label above a strong-outlined field.",
-      "html":"<label class=\"ds-field-label\">Extra instructions<textarea class=\"ds-field\" rows=\"3\" placeholder=\"Optional instructions for this run\"></textarea></label>",
-      "css":".ds-field-label { display: grid; gap: 4px; font: 600 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; color: var(--ink, #242949); } .ds-field { box-sizing: border-box; width: 100%; padding: .45rem .65rem; font: inherit; color: inherit; background: var(--surface, #fff); border: 1px solid var(--stroke, #8387a8); border-radius: 4px; } .ds-field::placeholder { opacity: 1; color: var(--muted, #535b76); } .ds-field:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
+      "html":"<label class=\"ds-field-label\">Custom instructions (optional)<textarea class=\"ds-field\" rows=\"3\"></textarea></label>",
+      "css":".ds-field-label { display: grid; gap: 4px; font: 600 12px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; color: var(--muted, #535b76); } .ds-field { box-sizing: border-box; width: 100%; padding: .45rem .65rem; font: 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; color: var(--ink, #242949); background: var(--surface, #fff); border: 1px solid var(--stroke, #8387a8); border-radius: 4px; } .ds-field::placeholder { opacity: 1; color: var(--muted, #535b76); } .ds-field:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; }"
     },
     {
       "name":"Proof Rail Navigation",
@@ -117,7 +119,7 @@
       "kind":"chip",
       "refersTo":"metadata-chip",
       "description":"Keep issue metadata small, wrapped, and neutral.",
-      "html":"<span class=\"ds-meta-chip\">Assigned to: Unassigned</span>",
+      "html":"<span class=\"ds-meta-chip\">Factory-managed</span>",
       "css":".ds-meta-chip { display: inline-flex; font: 600 12px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; padding: 0 .42rem; border: 1px solid var(--line, #d4d7e8); border-radius: 4px; background: var(--quiet, #f4f4fa); color: var(--muted, #535b76); overflow-wrap: anywhere; }"
     },
     {
@@ -125,7 +127,7 @@
       "kind":"chip",
       "refersTo":"question-flag",
       "description":"Use amber only when a person needs to answer.",
-      "html":"<span class=\"ds-question-flag\">Needs your answer</span>",
+      "html":"<span class=\"ds-question-flag\">Needs your decision</span>",
       "css":".ds-question-flag { display: inline-flex; padding: 0 8px; border: 1px solid transparent; border-radius: 4px; background: var(--amber-fill, #fff0d7); color: var(--amber-ink, #81410e); font: 650 12px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; }"
     },
     {
@@ -134,17 +136,17 @@
       "refersTo":"record-list",
       "description":"Open the violet-selected record in place and keep neighboring rows flat.",
       "html":"<section class=\"ds-record-list\" aria-label=\"Issues list\"><details><summary>Fix pagination on large imports</summary><div>Large imports repeat the last record from the previous page.</div></details><details open><summary>Retry stalled imports</summary><div>Retry transient import failures instead of leaving the job stalled.</div></details></section>",
-      "css":".ds-record-list { background: var(--surface, #fff); color: var(--ink, #242949); border: 1px solid var(--line, #d4d7e8); border-radius: 4px; font: 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; overflow-wrap: anywhere; } .ds-record-list details + details, .ds-record-list details div { border-top: 1px solid var(--line, #d4d7e8); } .ds-record-list summary { display: block; cursor: pointer; padding: 6px 8px; font-weight: 600; } .ds-record-list summary:hover { color: var(--link, #2456a5); text-decoration: underline; } .ds-record-list summary:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; } .ds-record-list details[open] summary { background: var(--selection, #e9e7fb); } .ds-record-list details div { padding: 12px; font-size: 14px; line-height: 1.5; }"
+      "css":".ds-record-list { background: var(--surface, #fff); color: var(--ink, #242949); border: 1px solid var(--line, #d4d7e8); border-radius: 4px; font: 13px/1.4 'Segoe UI', Aptos, Calibri, sans-serif; overflow-wrap: anywhere; } .ds-record-list details + details, .ds-record-list details div { border-top: 1px solid var(--line, #d4d7e8); } .ds-record-list summary { display: block; cursor: pointer; padding: 4px 8px; font-weight: 600; } .ds-record-list summary:hover { color: var(--link, #2456a5); text-decoration: underline; } .ds-record-list summary:focus-visible { outline: 2px solid var(--link, #2456a5); outline-offset: 2px; } .ds-record-list details[open] summary { background: var(--selection, #e9e7fb); } .ds-record-list details div { padding: 12px 16px; font-size: 14px; line-height: 1.5; }"
     }
   ],
   "narrative": {
     "northStar":"Production Proof",
-    "overview":"Production Proof is a compact, light-only workbench: a pale proof rail, a lilac header, and clean white record sheets. The shell stays small so more records and their metadata fit on screen.\n\nAn issue opens in place without starting a run. Keep the queue visible and distinguish reading, starting work and confirming a destructive action. Use the shared CSS and portal components for current behavior.",
+    "overview":"Production Proof is a compact, light workbench: a pale proof rail, a lilac header, and clean white record sheets. The shell stays small so more records and their metadata fit on screen.\n\nAn issue opens in place without starting a run. Keep the queue visible and distinguish reading, starting work and confirming a destructive action. Use the shared CSS and portal components for current behavior.",
     "keyCharacteristics":[
       "Pale proof rail, lilac header, and flat, ruled record surfaces.",
       "Violet selection and an inline evidence sheet that keeps the queue in place.",
       "Amber only when a human answer is needed; red for destructive actions.",
-      "One light palette at every width, independent of OS theme."
+      "One light palette at every width, independent of OS theme. Only the raw activity log, the brainstorm star field and tooltips are dark."
     ],
     "rules":[
       {"name":"The Question-Only Amber Rule","body":"Reserve amber for work waiting on a human answer; do not use it for ordinary progress, selection, or emphasis.","section":"colors"},

@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { MAX_AGENT_MD_BYTES } from './constants.js';
 import {
   AGENT_GIT_BRANCH,
   AgentInvalid,
   agentGitPath,
-  agentLimits,
   parseAgentMd,
   renameAgentMd,
   serializeAgentMd,
@@ -72,7 +72,7 @@ describe('agent-format', () => {
 
     expect(fail('no frontmatter')).toEqual([{ field: 'agentMd', code: 'FRONTMATTER_MISSING' }]);
     expect(fail('---\nname: bad\n---\n\u0007bell')).toEqual([{ field: 'agentMd', code: 'TEXT_INVALID' }]);
-    expect(fail(`---\nname: big\ndescription: ok\n---\n${'x'.repeat(agentLimits.agentMdBytes + 1)}`)).toEqual([
+    expect(fail(`---\nname: big\ndescription: ok\n---\n${'x'.repeat(MAX_AGENT_MD_BYTES + 1)}`)).toEqual([
       { field: 'agentMd', code: 'FILE_TOO_LARGE' },
     ]);
     expect(fail('---\nbase: &a hi\nname: *a\ndescription: ok\n---\n')).toEqual([

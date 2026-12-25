@@ -91,6 +91,23 @@ Every decision that shapes how Software Factory is built is written as an archit
 - The Excalidraw sets (`software-factory`, `github-team-runs`, `skill-and-mcp-stores`, `byoc-runner`) become overview art. Facts in them that still matter are redrawn in Mermaid during Waves 1–3, and the diagram index tracks which.
 - Agents get a stop rule (rule 18) instead of guessing between conflicting documents.
 
+## Amendments
+
+- 2026-12-24: `docs/superpowers/research/` and the Excalidraw files are gone. Both are in git
+  history. Mermaid is the only diagram source, so the diagram index tracks no Excalidraw sets.
+- 2026-12-24, owner request ("remove what has been superseded and consolidate all files"): a
+  superseded or deprecated record leaves this folder once the register's [Retired](README.md#retired)
+  table holds its number, what it proposed, its replacement and a link to its full text in git
+  history. Rule 3 stands: a number is never reused. Records in force can keep naming a retired number
+  in their text and front matter.
+- 2026-12-25, owner request ("remove all superpowers/ and translate them into proper ADRs where
+  needed"): `docs/superpowers/` is gone, so rules 2 and 9 and the Context bullet about it now read
+  as follows. A decision belongs in an ADR, and a design the owner has not decided is a `proposed`
+  ADR. What implementers need beyond a decision belongs in the guide for that part of the system,
+  under `docs/architecture/` or `docs/`. A plan is not kept: the pull request that ships the work
+  replaces it, and open work stays in the ADR's follow-ups or in an issue. An ADR that was detailed
+  by a design links the design's full text in git history, as the register's Retired table does.
+
 ## References
 
 - [ADR index](README.md) · [Template](template.md) · [Diagram index](../architecture/diagrams/README.md) · [Glossary](../../GLOSSARY.md)

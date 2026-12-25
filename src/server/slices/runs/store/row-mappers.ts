@@ -11,13 +11,11 @@ import type {
   ConflictStageRecord,
   EffectRecord,
   InsightsMaterial,
-  InsightsPosition,
   InsightsScope,
   LocalFailureCategory,
   LocalPassKind,
   LocalTurnRecord,
   LocalTurnStatus,
-  NewRunCostCheckpoint,
   PieceRecord,
   PieceState,
   Plan,
@@ -134,7 +132,7 @@ export type LocalTurnPatch = Partial<Pick<
   | 'retryCount' | 'toolCallCount' | 'failedToolCount' | 'promptSummary' | 'lastOutputExcerpt' | 'statusHistory'
   | 'agentPackage' | 'agentName' | 'startedAt' | 'endedAt' | 'heartbeatAt'
 >> & { agentSkills?: readonly string[]; agentScripts?: readonly string[] };
-export type { InsightsMaterial, InsightsPosition, InsightsScope, NewRunCostCheckpoint };
+export type { InsightsMaterial, InsightsScope };
 
 export type RunRow = {
   id: string; requester_id: string; connection_id: string; repo_id: string; identity_id: string; connection_generation: number;
