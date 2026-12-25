@@ -73,8 +73,8 @@ describe('scanFunctionViolations', () => {
     expect(summarize(violations)).toEqual(['src/server/a.ts#f src/server/a.ts:1 17 16']);
   });
 
-  it('adds nothing to the complexity for else, default or optional chaining', () => {
-    const extra = '  if (b) void a; else void b;\n  switch (a) { default: break; }\n  void b?.c;';
+  it('adds nothing to the complexity for else, default, optional chaining or logical assignments', () => {
+    const extra = '  if (b) void a; else void b;\n  switch (a) { default: break; }\n  void b?.c;\n  a ??= b; a ||= b; a &&= b;';
     const violations = scan({ 'src/server/a.ts': `export function f(a: any, b: any) {\n${conditions(13)}\n${extra}\n}\n` });
 
     expect(violations).toEqual([]);
