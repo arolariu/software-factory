@@ -251,10 +251,12 @@ Each installation keeps its own SQLite files. They share an
 [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts) coalesces writes, checks remote
 changes and hydrates run snapshots ([S13](diagrams/s13-artifact-sync.md)). A mirrored run is read-only.
 **Take over on this device** verifies ownership and advances the ownership epoch with a conditional write
-([S14](diagrams/s14-run-takeover.md)). If the run it reads before publishing is no longer what the owner previewed, the
-[command](../../src/server/slices/runs/commands/merge-and-takeover.ts) answers `RUN_STATE_CHANGED` and logs
-`RUN_TAKEOVER_REFUSED` with the run and what changed. It gives the same answer without that log when the run changes
-between that read and the conditional write, or when an unfinished earlier takeover by this device rules this one out.
+([S14](diagrams/s14-run-takeover.md)). The [command](../../src/server/slices/runs/commands/merge-and-takeover.ts) logs
+`RUN_TAKEOVER_REFUSED` with the run and what changed when the run it reads before publishing is no longer what the
+owner previewed. It then refreshes the mirror and answers `RUN_STATE_CHANGED`, or the error of the refresh, such as
+`LOCAL_GIT_DRIFT`. It also answers `RUN_STATE_CHANGED`, without that log, when the run changes between that read and the
+conditional write, or when an unfinished earlier takeover by this device rules this one out. Other errors of GitHub or
+Classic Git reach the caller unchanged and are not logged as a refusal.
 The previous installation checks ownership before further writes. On
 GitHub, an unavailable branch or provider does not hold those writes; recorded drift or an unverified change does.
 A disputed run puts an [ownership hold](diagrams/s13-artifact-sync.md) on branch writes that neither a restart nor
