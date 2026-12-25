@@ -22,6 +22,7 @@ scripts/**
 !scripts/run-parallel.mjs
 !scripts/run-svelte-check.mjs
 !scripts/run-ts-entry.mjs
+!scripts/rust-licenses.mjs
 !scripts/ts-loader.mjs
 !AGENTS.md
 !CODE_OF_CONDUCT.md

@@ -678,6 +678,7 @@ describe('scanArchitectureViolations', () => {
       'scripts/bundle-desktop-server.mjs',
       'scripts/desktop-targets.json',
       'scripts/package-desktop-sidecar.sh',
+      'scripts/rust-licenses.mjs',
       'src/server/main.ts',
       'src/web/routes/runs/[runId=opaque]/+page.ts',
       ...documents,

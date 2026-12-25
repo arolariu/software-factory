@@ -178,9 +178,10 @@ few files, because loading thousands of small ones made it slow to start.
 `npm start` and the container run the compiled files. What the bundle loads as it
 runs, such as SQLite, the Copilot SDK and OpenTelemetry, stays in `node_modules`.
 Packaging fails if the server can't load with only what the app ships.
-`licenses/THIRD-PARTY.txt` holds the licenses of all other production packages,
-because their code may be in the server's bundle or in the portal. In the server's
-log, errors point to lines of `desktop-sidecar.js`. It isn't minified, so you can
+In `licenses`, `THIRD-PARTY.txt` holds those of all other production packages,
+because their code may be in the server's bundle or in the portal. `RUST.txt` has those
+of the crates in the app, and `libvips` those of the libraries that come with sharp. In
+the server's log, errors point to lines of `desktop-sidecar.js`. It isn't minified, so you can
 read the code there.
 
 A development build (`npm run desktop:dev`) has [its own identifier](../src-tauri/app/tauri.dev.conf.json),

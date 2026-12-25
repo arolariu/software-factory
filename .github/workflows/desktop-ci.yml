@@ -124,7 +124,13 @@ jobs:
             "$RUNNER_TEMP/desktop-package"
       - name: Test packaged sidecar lifecycle
         run: |
-          export FACTORY_TEST_DESKTOP_STAGE="$GITHUB_WORKSPACE/src-tauri/target/desktop-resources"
+          # From the finished package, and away from the checkout, whose files could stand in for missing ones.
+          FACTORY_TEST_DESKTOP_STAGE=$(
+            bash scripts/unpack-desktop-package.sh \
+              "$RUNNER_TEMP/desktop-package" \
+              "$RUNNER_TEMP/desktop-unpacked"
+          )
+          export FACTORY_TEST_DESKTOP_STAGE
           if [[ $RUNNER_OS == Linux ]]; then
             dbus-run-session -- bash -c '
               set -euo pipefail

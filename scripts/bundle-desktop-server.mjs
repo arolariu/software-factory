@@ -10,7 +10,7 @@ import { rolldown } from 'rolldown';
 const OUTSIDE = /^(better-sqlite3|koffi|sharp|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
 // Leaves out scripts, such as cytoscape's license-update.mjs.
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?!.*\.(?:[cm]?[jt]s|json)$)/i;
-const RULE = '='.repeat(80);
+export const RULE = '='.repeat(80);
 
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
@@ -94,19 +94,23 @@ export function keepOnlyPackages(nodeModules, names) {
   }
 }
 
+/** Returns the texts of a package's license files. Without any, its manifest has to say what its license is. */
+export function licenseTexts(folder, { name, version, license }) {
+  const texts = readdirSync(folder, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && LICENSE_FILE.test(entry.name))
+    .map((entry) => readFileSync(join(folder, entry.name), 'utf8').replaceAll('\r\n', '\n').trim());
+  if (texts.length > 0) return texts;
+  if (!license) throw new Error(`${name} ${version} doesn't say what its license is`);
+  return [`License: ${license}`];
+}
+
 /** Returns the name, version and license text of every installed package that `names` don't need. */
 export function thirdPartyLicenses(nodeModules, names) {
   return unneededFolders(nodeModules, names)
     .map((folder) => {
-      const { name, version, license } = readJson(join(folder, 'package.json'));
-      const texts = readdirSync(folder, { withFileTypes: true })
-        .filter((entry) => entry.isFile() && LICENSE_FILE.test(entry.name))
-        .map((entry) => readFileSync(join(folder, entry.name), 'utf8').replaceAll('\r\n', '\n').trim());
-      if (texts.length === 0) {
-        if (!license) throw new Error(`${name} ${version} doesn't say what its license is`);
-        texts.push(`License: ${license}`);
-      }
-      return [RULE, `${name} ${version}`, RULE, '', texts.join('\n\n'), ''].join('\n');
+      const manifest = readJson(join(folder, 'package.json'));
+      const texts = licenseTexts(folder, manifest);
+      return [RULE, `${manifest.name} ${manifest.version}`, RULE, '', texts.join('\n\n'), ''].join('\n');
     })
     .sort()
     .join('\n');

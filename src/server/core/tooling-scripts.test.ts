@@ -522,6 +522,60 @@ setTimeout(() => process.exit(1), 10000);
   });
 });
 
+interface Crate { name: string; id: string; version: string; license: string | null; source: string | null; manifest_path: string }
+
+interface RustLicenses {
+  shippedCrates: (metadata: { packages: Crate[]; resolve: { nodes: object[] } }, app: string) => Crate[];
+  crateLicenses: (crates: readonly Crate[]) => string;
+}
+
+describe('licenses of the Rust crates', () => {
+  let scripts: RustLicenses;
+  let root: string;
+
+  beforeAll(async () => {
+    scripts = await import(pathToFileURL(resolve(repoRoot, 'scripts/rust-licenses.mjs')).href) as RustLicenses;
+  });
+  beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'sf-rust-licenses-')); });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const crate = (name: string, files: Record<string, string> = {}, license: string | null = 'MIT'): Crate => {
+    mkdirSync(join(root, name));
+    for (const [file, text] of Object.entries(files)) writeFileSync(join(root, name, file), text);
+    return { name, id: name, version: '1.0.0', license, source: 'registry', manifest_path: join(root, name, 'Cargo.toml') };
+  };
+
+  it('counts what the app needs to run, directly or not', () => {
+    const packages = [
+      { ...crate('app'), source: null }, { ...crate('ours'), source: null },
+      crate('direct'), crate('indirect'), crate('for-tests'), crate('for-building'), crate('of-another-app'),
+    ];
+    const node = (id: string, needs: Record<string, (string | null)[]> = {}) => ({
+      id, deps: Object.entries(needs).map(([pkg, kinds]) => ({ pkg, dep_kinds: kinds.map((kind) => ({ kind })) })),
+    });
+    const nodes = [
+      node('app', { ours: [null], direct: [null, 'dev'], 'for-tests': ['dev'], 'for-building': ['build'] }),
+      node('ours', { indirect: [null] }), node('direct', { indirect: [null] }), node('indirect'),
+      node('for-tests'), node('for-building'), node('of-another-app'),
+    ];
+    expect(scripts.shippedCrates({ packages, resolve: { nodes } }, 'app').map(({ name }) => name)).toEqual(['direct', 'indirect']);
+  });
+
+  it('lists each text once, with every crate that has it', () => {
+    const shared = { 'LICENSE-APACHE': 'Invented Apache\r\n' };
+    const crates = [
+      crate('two', { ...shared, 'LICENSE-MIT': 'Copyright the authors of two' }), crate('one', shared), crate('bare', {}, 'Zlib'),
+    ];
+    const line = '='.repeat(80);
+    expect(scripts.crateLicenses(crates)).toBe([
+      line, 'bare 1.0.0', line, '', 'License: Zlib', '',
+      line, 'one 1.0.0', 'two 1.0.0', line, '', 'Invented Apache', '',
+      line, 'two 1.0.0', line, '', 'Copyright the authors of two', '',
+    ].join('\n'));
+    expect(() => scripts.crateLicenses([crate('silent', {}, null)])).toThrow('silent');
+  });
+});
+
 interface DesktopBundler {
   bundleDesktopServer: (options: { input: string; outDir: string; sql: string[] }) => Promise<string[]>;
   keepOnlyPackages: (nodeModules: string, names: readonly string[]) => void;

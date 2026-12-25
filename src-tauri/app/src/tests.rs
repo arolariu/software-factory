@@ -402,7 +402,8 @@ fn declares_exact_cross_platform_bundle_targets() {
                 "targets": ["nsis"],
                 "windows": {
                     "nsis": {
-                        "installMode": "currentUser"
+                        "installMode": "currentUser",
+                        "installerHooks": "installer.nsh"
                     }
                 }
             }
