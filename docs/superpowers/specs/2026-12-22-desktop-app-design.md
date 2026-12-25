@@ -584,8 +584,8 @@ second, and the server ready within 2 seconds.
 
 Don't rebuild the installed-app test and evidence scripts that were removed in
 December. The workflow only starts each finished package once and waits for one line in
-its log. On macOS the window stayed empty, and nothing else could have noticed that. Keep
-the separate 95% coverage gates.
+its log. On macOS the window stayed empty, and nothing else could have noticed that. The
+owner approved this check on 25 December 2026. Keep the separate 95% coverage gates.
 
 **Prove these two early, because the design leans on them:**
 

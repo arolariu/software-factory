@@ -672,7 +672,7 @@ values, and upgrades idle branches that still use them.
 The server tells the desktop app what's waiting for the owner, and the app sends events to
 the portal. The portal can ask for the app's help, but only through the server. Zoom,
 quitting and the copy of its saved view state are the exceptions.
-[ADR 0039](../adr/0039-the-server-drives-the-desktop-app.md) proposes what they're for.
+[ADR 0039](../adr/0039-the-server-drives-the-desktop-app.md) has the rules.
 
 **From the server to the app.** The server's standard output is a pipe that only the app
 reads. The app never answers there. It stops the server by closing the server's input.

@@ -1,6 +1,6 @@
 ---
-status: proposed
-date: 2026-12-24
+status: accepted
+date: 2026-12-25
 supersedes: []
 superseded_by: []
 amends: ["0022 point 16"]
@@ -15,7 +15,7 @@ The portal page, which shows text written by agents and strangers, can't call an
 native. TypeScript and Rust exchange versioned messages with one definition. On the
 desktop, the owner stays signed in until they sign out.
 
-> **Proposed. It's built, and works like this:**
+> **It's built, and works like this:**
 >
 > - The portal page has no native permissions. The window opens on the start screen, the
 >   only page that can call the app.
@@ -51,8 +51,8 @@ desktop, the owner stays signed in until they sign out.
 - On 23 December 2026 the owner approved the
   [design](../superpowers/specs/2026-12-22-desktop-app-design.md). In it the owner chose
   that the server tells the app what's happening, that a desktop session lasts until
-  sign-out, and that messages have a version and can grow. Approving the design doesn't
-  accept this record.
+  sign-out, and that messages have a version and can grow. The owner accepted this record
+  on 25 December 2026, in [#192](https://github.com/arolariu/software-factory/pull/192).
 
 ## Decision
 
