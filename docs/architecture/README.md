@@ -543,7 +543,8 @@ See [artifact data and recovery](data-model.md#artifact-branch).
 
 Classic Git keeps full issues and discussion in Git. Its [checkpoints](../../src/server/slices/runs/local-checkpoint.ts)
 reference immutable plan, decision and verdict records. [Recovery](../../src/server/slices/runs/local-recovery.ts)
-verifies commits and prior writes before an explicit claim or retirement. Separate
+verifies commits and prior writes before an explicit claim or retirement. A refusal answers
+`TAKEOVER_UNAVAILABLE` and logs `RUN_RECOVERY_REFUSED` with the run and the first check that failed. Separate
 copies cannot coordinate writers. Stop the earlier instance first.
 
 ### Schedule a job
