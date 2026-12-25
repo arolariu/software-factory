@@ -87,7 +87,7 @@ it('shuts down telemetry after desktop startup failure and server cleanup', asyn
 });
 
 it.each([
-  ['what waits for the owner', { desktop: { status: () => ({ ...nobody, localSessions: 1 }), ended: () => [] } }, 1],
+  ['what waits for the owner', { desktop: { status: () => ({ ...nobody, localSessions: 1 }), isSignedIn: () => false, ended: () => [] } }, 1],
   ['that nobody is signed in, on a server without a GitHub App', {}, 0],
 ])('tells the app %s, from `ready` until the server closes', async (_what, feed, localSessions) => {
   vi.useFakeTimers();

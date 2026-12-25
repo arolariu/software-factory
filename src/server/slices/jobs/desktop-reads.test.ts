@@ -68,12 +68,16 @@ it('counts the drafts that each job has left to publish, over all its runs', () 
   addRun('paused', 1, { outcome: 'needs_decision', startedAt: at('06:30'), finishedAt: null, drafts: [draft('pending')] });
   addJob('settled');
   addRun('settled', 1, { drafts: [draft('published'), draft('discarded')] });
+  // This version writes no such run, but the portal shows its draft all the same.
+  addJob('odd');
+  addRun('odd', 1, { drafts: [draft('pending')] });
   addJob('deleted', { status: 'deleted', deletedAt: at('10:00') });
   addRun('deleted', 1, { outcome: 'needs_decision', drafts: [draft('pending')] });
   addTheirs({ outcome: 'needs_decision', drafts: [draft('pending')] });
 
   expect(reads.waiting(owner)).toEqual([
     { connectionId: 'c1', jobId: 'daily', name: 'Daily groomer', drafts: 2, runNumber: 4, since: at('07:31') },
+    { connectionId: 'c1', jobId: 'odd', name: 'odd', drafts: 1, runNumber: 1, since: at('07:31') },
     { connectionId: 'c1', jobId: 'paused', name: 'paused', drafts: 1, runNumber: 1, since: at('06:30') },
   ]);
 });

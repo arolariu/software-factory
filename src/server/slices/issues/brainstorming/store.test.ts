@@ -303,6 +303,18 @@ it.each<[string, (board: Board) => void, string | null]>([
     disagree(board);
     act(board, { action: 'post', text: 'All pages' });
   }, null],
+  ['had no round left for guidance that came during the last one', board => {
+    for (let round = 1; round <= 2; round++) finishRound(board, 'object');
+    board.store.beginRound(binding, board.id, 'context');
+    act(board, { action: 'post', text: 'All pages' });
+    expect(board.store.beginRound(binding, board.id, 'context')).toBeNull();
+  }, 'paused'],
+  ['the owner paused in its last round, and then gave guidance', board => {
+    for (let round = 1; round <= 2; round++) finishRound(board, 'object');
+    board.store.beginRound(binding, board.id, 'context');
+    act(board, { action: 'pause' });
+    act(board, { action: 'post', text: 'All pages' });
+  }, null],
   ['the owner paused in its second round', board => {
     finishRound(board, 'object');
     board.store.beginRound(binding, board.id, 'context');

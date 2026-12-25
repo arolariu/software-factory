@@ -33,7 +33,7 @@ const endingOf = (runId: string): DesktopEnded => ({
 let signedIn: boolean;
 let localSessions: number;
 let endings: DesktopEnded[];
-const feed = { status: vi.fn<DesktopFeed['status']>(), ended: vi.fn<DesktopFeed['ended']>() };
+const feed = { status: vi.fn<DesktopFeed['status']>(), ended: vi.fn<DesktopFeed['ended']>(), isSignedIn: vi.fn<DesktopFeed['isSignedIn']>() };
 
 let lines: string[];
 let output: Writable;
@@ -85,6 +85,7 @@ beforeEach(() => {
   endings = [];
   feed.status.mockReset().mockImplementation(() => signedIn ? statusOf(localSessions) : signedOut);
   feed.ended.mockReset().mockImplementation(() => signedIn ? endings.splice(0) : []);
+  feed.isSignedIn.mockReset().mockImplementation(() => signedIn);
   openPipe(true);
 });
 afterEach(() => { vi.useRealTimers(); });
@@ -196,7 +197,7 @@ it.each([
 
 it.each([
   ['the status', false], ['every read', true],
-])('keeps titles waiting when %s fails, because the owner may have signed out', async (_what, everyReadFails) => {
+])('drops titles that wait once the owner has signed out, even if %s fails', async (_what, everyReadFails) => {
   openPipe(false);
   startDesktopStatus(feed, output);
   endings = [endingOf('r2')];
@@ -206,28 +207,35 @@ it.each([
   if (everyReadFails) feed.ended.mockImplementation(failWith('The database is busy.'));
   await readOn();
   await vi.advanceTimersByTimeAsync(5_000);
-  expect(sent()).toEqual([statusOf(0)]);
-
-  feed.status.mockImplementation(() => signedOut);
-  await vi.advanceTimersByTimeAsync(5_000);
   expect(sent().slice(1)).toEqual([signedOut]);
 });
 
 it.each([
-  ['the status', () => { feed.status.mockImplementation(() => statusOf(0)); }, []],
+  ['the owner is signed in', () => {}, []],
   // The feed has no endings for anyone who is signed out.
-  ['a new ending', () => { endings = [endingOf('r3')]; }, [endingOf('r3')]],
-])('sends the titles that waited once %s shows that the owner is still signed in', async (_what, recover, news) => {
+  ['a new ending shows that', () => { endings = [endingOf('r3')]; }, [endingOf('r3')]],
+])('sends titles that wait although the status fails, if %s', async (_what, happen, news) => {
   openPipe(false);
   startDesktopStatus(feed, output);
   endings = [endingOf('r2')];
   await vi.advanceTimersByTimeAsync(5_000);
   feed.status.mockImplementation(failWith('The database is busy.'));
+  happen();
   await readOn();
-  expect(sent()).toEqual([statusOf(0)]);
-  recover();
-  await vi.advanceTimersByTimeAsync(5_000);
   expect(sent().slice(1)).toEqual([endingOf('r2'), ...news]);
+});
+
+it('keeps titles waiting while it cannot tell who is signed in', async () => {
+  openPipe(false);
+  startDesktopStatus(feed, output);
+  endings = [endingOf('r2')];
+  await vi.advanceTimersByTimeAsync(5_000);
+  for (const read of [feed.status, feed.isSignedIn]) read.mockImplementation(failWith('The database is busy.'));
+  await readOn();
+  expect(sent().slice(1)).toEqual([signedOut]);
+  feed.status.mockImplementation(() => statusOf(0));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sent().slice(2)).toEqual([endingOf('r2'), statusOf(0)]);
 });
 
 it('sends an empty status when gathering fails, and carries on', async () => {
@@ -262,6 +270,22 @@ it('leaves the app with the last status while gathering keeps failing, and logs 
   feed.ended.mockImplementationOnce(() => []);
   await vi.advanceTimersByTimeAsync(10_000);
   expect(logged()).toHaveLength(2);
+});
+
+it.each(['nobody is', 'it cannot tell whether somebody is'])('takes the titles away if gathering fails while %s signed in', async (reason) => {
+  startDesktopStatus(feed, output);
+  expect(sent().at(-1)).toEqual(statusOf(0));
+  feed.status.mockImplementation(failWith('The database is busy.'));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(messages()).toHaveLength(1);
+  if (reason === 'nobody is') signedIn = false;
+  else feed.isSignedIn.mockImplementation(failWith('The database is busy.'));
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(sent().slice(1)).toEqual([signedOut]);
+  signedIn = true;
+  feed.status.mockImplementation(() => statusOf(0));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(sent().at(-1)).toEqual(statusOf(0));
 });
 
 it('gives up quietly when the pipe breaks', async () => {

@@ -6,9 +6,10 @@ import { DESKTOP_ENDINGS_MAX, DESKTOP_STATUS_CHECK_MS, DESKTOP_STATUS_REPEAT_MS 
 import type { DesktopFeed } from './types.js';
 
 const signedOut: DesktopStatus = { signedIn: false, waiting: [], waitingTotal: 0, inProgress: 0, localSessions: 0 };
+const signedOutLine = desktopLine(desktopMessage('pipe', 'status', signedOut));
 
 /** For a server without a GitHub App. Nobody can sign in there. */
-const emptyFeed: DesktopFeed = { status: () => signedOut, ended: () => [] };
+const emptyFeed: DesktopFeed = { status: () => signedOut, isSignedIn: () => false, ended: () => [] };
 
 /**
  * Tells the desktop app what waits for the owner, and which runs and jobs end, until `stop`. Every message is one line,
@@ -47,27 +48,28 @@ export function startDesktopStatus(feed: DesktopFeed = emptyFeed, output: Writab
       }
     };
     const ended = attempt(() => feed.ended().map((ending) => desktopLine(desktopMessage('pipe', 'ended', ending))));
-    const status = attempt(() => {
+    const gathered = attempt(() => {
       const message = desktopMessage('pipe', 'status', feed.status());
       return { line: desktopLine(message), signedIn: message.data.signedIn };
     });
+    // If that fails, the app keeps the status it has. Its titles are only for an owner who is still signed in.
+    const signedIn = gathered ? gathered.signedIn : attempt(() => feed.isSignedIn());
+    const status = gathered?.line ?? (signedIn ? undefined : signedOutLine);
     if (errors.length > 0 && !failing) logEvent('error', 'DESKTOP_STATUS_FAILED', {}, errors[0]);
     failing = errors.length > 0;
 
     endings.push(...ended ?? []);
-    if (status?.signedIn === false) endings = [];
+    if (signedIn === false) endings = [];
 
-    if (sent === undefined) writeStatus(status?.line ?? desktopLine(desktopMessage('pipe', 'status', signedOut)));
-    // Endings have titles, so they go out only if this round shows that the owner is signed in. A new ending shows it too,
-    // because the feed has none for anyone else.
-    if (status || ended?.length) {
+    if (sent === undefined) writeStatus(status ?? signedOutLine);
+    // Endings have titles too. A new one shows that the owner is signed in, because the feed has none for anyone else.
+    if (signedIn || ended?.length) {
       while (!behind && endings.length > 0) write(endings.shift()!);
     }
     endings = endings.slice(-DESKTOP_ENDINGS_MAX);
-    // Without a new status, the app keeps the one it has.
     if (behind || !status) return;
     const isDue = checks * DESKTOP_STATUS_CHECK_MS >= DESKTOP_STATUS_REPEAT_MS;
-    if (status.line !== sent || isDue) writeStatus(status.line);
+    if (status !== sent || isDue) writeStatus(status);
   }
 
   const check = () => runWithTelemetrySuppressed(round);

@@ -41,6 +41,8 @@ let signedIn: boolean;
 let time: string;
 let active: Map<string, ActiveRun>;
 let over: Map<string, EndedRun>;
+/** Runs with the time they began. */
+let begun: Map<string, string>;
 let jobs: WaitingJob[];
 let jobRuns: EndedJobRun[];
 let discussions: WaitingDiscussion[];
@@ -48,12 +50,15 @@ let feed: ReturnType<typeof open>;
 
 /** Opens a feed over the data above. Each answer goes through the contract, as it does on its way to the app. */
 function open(patch: Partial<FeedDeps> = {}) {
-  const { status, ended } = createDesktopFeed({
+  const { status, ended, isSignedIn } = createDesktopFeed({
     owner: () => owner,
     signedIn: () => signedIn,
     repositories: () => [{ id: 'c1', name: 'acme/web-portal' }],
     access: () => 'valid',
-    runs: { active: () => [...active.values()], ended: (runId) => over.get(runId) ?? null, localSessions: () => 1 },
+    runs: {
+      active: () => [...active.values()], ended: (runId) => over.get(runId) ?? null, localSessions: () => 1,
+      begunSince: (_owner, since) => [...begun].filter(([, began]) => Date.parse(began) >= since).map(([runId]) => runId),
+    },
     jobs: {
       waiting: () => jobs, endedSince: (_owner, iso) => jobRuns.filter(({ endedAt }) => endedAt >= iso), localSessions: () => 1,
     },
@@ -62,6 +67,7 @@ function open(patch: Partial<FeedDeps> = {}) {
     ...patch,
   });
   return {
+    isSignedIn,
     status: () => desktopMessage('pipe', 'status', status()).data,
     ended: () => ended().map((ending) => desktopMessage('pipe', 'ended', ending).data),
   };
@@ -78,6 +84,7 @@ beforeEach(() => {
     ['r2', { ...runOf('r2', '198', 'Add CSV export'), pending: null }],
   ]);
   over = new Map([['r2', { ...runOf('r2', '198', 'Add CSV export'), outcome: 'failed', endedAt: at('12:00:03') }]]);
+  begun = new Map();
   jobs = [jobOf()];
   jobRuns = [];
   discussions = [discussionOf()];
@@ -143,9 +150,18 @@ it('tells nothing about the work when signed out, but still counts local session
   expect(feed.status()).toMatchObject({ signedIn: false, localSessions: 2 });
 });
 
+it('knows who is signed in even if it cannot count sessions', () => {
+  const broken = () => { throw new Error('The database is busy.'); };
+  feed = open({ jobs: { waiting: broken, endedSince: broken, localSessions: broken } });
+  expect(() => feed.status()).toThrow('busy');
+  expect(feed.isSignedIn()).toBe(true);
+  signedIn = false;
+  expect(feed.isSignedIn()).toBe(false);
+});
+
 it('adds up the local sessions of all three, and does without runs', () => {
   const patch: Partial<FeedDeps> = {
-    runs: { active: () => [], ended: () => null, localSessions: () => 1 },
+    runs: { active: () => [], begunSince: () => [], ended: () => null, localSessions: () => 1 },
     jobs: { waiting: () => [], endedSince: () => [], localSessions: () => 2 },
     discussions: { waiting: () => [], localSessions: () => 4 },
   };
@@ -233,6 +249,36 @@ it.each([
   expect(endedIds()).toEqual(['run:r1', 'job:c1:next:sched-20261224T1159Z']);
 });
 
+it('reports a run that begins and fails between two calls, and only once', () => {
+  feed.ended();
+  begun.set('r3', at('12:00:01'));
+  over.set('r3', { ...runOf('r3', '221', 'Rename the settings'), outcome: 'failed', endedAt: at('12:00:03') });
+  time = at('12:00:05');
+  expect(endedIds()).toEqual(['run:r3']);
+  // This one begins in the same millisecond as the call, and ends later.
+  begun.set('r4', time);
+  active.set('r4', { ...runOf('r4', '222', 'Sort the list'), pending: null });
+  expect(feed.ended()).toEqual([]);
+  time = at('12:00:10');
+  active.delete('r4');
+  over.set('r4', { ...runOf('r4', '222', 'Sort the list'), outcome: 'finished', endedAt: at('12:00:09') });
+  expect(endedIds()).toEqual(['run:r4']);
+  expect(feed.ended()).toEqual([]);
+});
+
+it('looks back two days for jobs that ended, however long the app runs', () => {
+  const asked: string[] = [];
+  const read = { waiting: () => jobs, localSessions: () => 0 };
+  feed = open({ jobs: { ...read, endedSince: (_owner, iso) => { asked.push(iso); return jobRuns.filter(({ endedAt }) => endedAt >= iso); } } });
+  feed.ended();
+  time = '2026-12-30T12:00:00.000Z';
+  // Its branch couldn't be reached for a day.
+  jobRuns = [jobRunOf({ jobId: 'late', endedAt: '2026-12-29T12:00:00.000Z' })];
+  expect(endedIds()).toEqual(['job:c1:late:sched-20261224T1159Z']);
+  expect(feed.ended()).toEqual([]);
+  expect(asked).toEqual([at('12:00:00'), '2026-12-28T12:00:00.000Z', '2026-12-28T12:00:00.000Z']);
+});
+
 it('reports a job that ends after the clock was set back', () => {
   feed.ended();
   time = at('11:00:00');
@@ -268,9 +314,10 @@ it('reports an ending with the next call if a read fails', () => {
 
 it("reads nothing when it's created, and no repositories until something needs a name", () => {
   const unused = () => { throw new Error('Nothing asked for this.'); };
-  const quiet = { active: () => [], ended: () => null, localSessions: () => 0 };
+  const quiet = { active: () => [], begunSince: () => [], ended: () => null, localSessions: () => 0 };
   expect(() => createDesktopFeed({
-    owner: unused, signedIn: unused, repositories: unused, access: unused, runs: { active: unused, ended: unused, localSessions: unused },
+    owner: unused, signedIn: unused, repositories: unused, access: unused,
+    runs: { active: unused, begunSince: unused, ended: unused, localSessions: unused },
     jobs: { waiting: unused, endedSince: unused, localSessions: unused }, discussions: { waiting: unused, localSessions: unused },
   })).not.toThrow();
   jobs = [];

@@ -702,6 +702,8 @@ export type RunWorkspace =
 /** The runs that the desktop app shows. It asks every five seconds, so these only read the database, except `workspace`. */
 export interface RunDesktopReads {
   active(requester: Requester): ActiveRun[];
+  /** The IDs of the runs that began at that time or later, also of those that are over. */
+  begunSince(requester: Requester, at: number): string[];
   /** Null while it's going, and for one the owner stopped or rejected. */
   ended(runId: string): (RunHeadline & { outcome: 'failed' | 'finished'; endedAt: string }) | null;
   localSessions(): number;

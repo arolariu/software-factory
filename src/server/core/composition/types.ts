@@ -113,6 +113,8 @@ export interface ManagementRoutes {
 /** What the server tells the desktop app. It gathers this every five seconds, so all of it comes from the database alone. */
 export interface DesktopFeed {
   status(): DesktopStatus;
+  /** Whether the owner is signed in. This can still tell if gathering a status fails. */
+  isSignedIn(): boolean;
   /**
    * Runs and jobs that ended since the last call, oldest first. There are none while nobody is signed in, and the first
    * call after a start or sign-in only takes stock.

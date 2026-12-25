@@ -23,6 +23,7 @@ export function createRunDesktopReads(
         };
       });
     },
+    begunSince: (requester, at) => store.begunSince(requester.id, at),
     ended(runId) {
       const run = store.run(runId);
       if (run?.state !== 'completed' && run?.state !== 'failed') return null;

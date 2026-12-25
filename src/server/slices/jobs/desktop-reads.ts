@@ -1,4 +1,5 @@
 import type SQLite from 'better-sqlite3';
+import { OPEN_DRAFTS_SQL } from './constants.js';
 import type { EndedJobRun, JobDesktopReads, WaitingJob } from './types.js';
 
 // The table's format. ISO times sort in order only if all of them have milliseconds.
@@ -9,14 +10,13 @@ export function createJobDesktopReads(db: SQLite.Database, now: () => number): J
   // `JobStore.instanceId` writes an ID if this computer has none yet.
   const claimedHere = 'r.claimed_by_instance_id = (SELECT instance_id FROM job_instance_meta WHERE id = 1)';
 
-  // A run is `needs_decision` exactly while it has drafts to settle. Going by the drafts alone would parse every one
-  // ever made, each time.
+  // Goes by the drafts and not by the outcome, like the portal's list.
   const waiting = db.prepare<[string], WaitingJob>(
     `SELECT j.connection_id AS connectionId, j.job_id AS jobId, j.name, count(*) AS drafts,
         max(r.run_number) AS runNumber, min(coalesce(r.finished_at, r.started_at)) AS since
       FROM job_records j JOIN job_runs r ON r.connection_id = j.connection_id AND r.job_id = j.job_id
         JOIN json_each(r.drafts_json) d
-      WHERE j.user_id = ? AND j.status <> 'deleted' AND r.outcome = 'needs_decision'
+      WHERE j.user_id = ? AND j.status <> 'deleted' AND ${OPEN_DRAFTS_SQL}
         AND json_extract(d.value, '$.status') IN ('pending', 'publishing')
       GROUP BY j.connection_id, j.job_id`,
   );

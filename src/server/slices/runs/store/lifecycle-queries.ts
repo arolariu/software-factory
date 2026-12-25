@@ -53,6 +53,7 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       AND (@connectionId IS NULL OR connection_id=@connectionId) AND (@active=0 OR ${NONTERMINAL_RUN_SQL})
     ORDER BY created_at DESC,id`,
   );
+  const begun = db.prepare<[string, number], string>('SELECT id FROM runs WHERE requester_id=? AND created_at>=?').pluck();
   const due = db.prepare<[number, number], RunRow>(
     `SELECT * FROM runs WHERE sync_mode='owned' AND ${NONTERMINAL_RUN_SQL}
       AND (
@@ -327,6 +328,7 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
         })
         .map(toRun);
     },
+    begunSince: (requesterId: string, at: number): string[] => begun.all(requesterId, at),
     nextDue(at: number): RunRecord | undefined {
       const row = due.get(at, at);
       return row && toRun(row);

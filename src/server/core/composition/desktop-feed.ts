@@ -5,6 +5,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import type { DiscussionDesktopReads, WaitingDiscussion } from '../../slices/issues/types.js';
 import type { EndedJobRun, JobDesktopReads, WaitingJob } from '../../slices/jobs/types.js';
 import type { RunDesktopReads } from '../../slices/runs/types.js';
+import { DESKTOP_ENDINGS_LOOKBACK_MS } from './constants.js';
 import type { DesktopFeed } from './types.js';
 
 interface DesktopFeedDeps {
@@ -71,8 +72,8 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
   const newestRuns = new Map<string, number>();
   // Job runs that ended before this are old news.
   let since = now();
-  // What the last call saw: the active runs, and the job runs that were over.
-  let seen: { runs: ReadonlySet<string>; jobRuns: ReadonlySet<string> } | null = null;
+  // What the last call saw, and when: the active runs, those that had just begun, and the job runs that were over.
+  let seen: { at: number; runs: ReadonlySet<string>; begun: ReadonlySet<string>; jobRuns: ReadonlyMap<string, number> } | null = null;
 
   /** Whoever is signed in. If that's nobody, what ends until the next sign-in is old news too. */
   function signedInOwner(): Requester | null {
@@ -111,6 +112,7 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
   }
 
   return {
+    isSignedIn: () => signedInOwner() !== null,
     status() {
       const localSessions = (runs?.localSessions() ?? 0) + jobs.localSessions() + discussions.localSessions();
       const owner = signedInOwner();
@@ -155,19 +157,27 @@ export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed {
     ended() {
       const owner = signedInOwner();
       if (!owner) return [];
-      // If the clock was set back, jobs end before `since` for a while.
-      since = Math.min(since, now());
+      const at = now();
+      // If the clock was set back, jobs end before `since` for a while. The app can run for months, and then this would
+      // go through ever more of them.
+      since = Math.max(Math.min(since, at), at - DESKTOP_ENDINGS_LOOKBACK_MS);
       const jobRuns = jobs.endedSince(owner, new Date(since).toISOString());
+      // A run that began since the last call can be over already.
+      const begun = (seen && runs?.begunSince(owner, Math.min(seen.at, at))) ?? [];
       const current = {
+        at,
+        begun: new Set(begun),
         runs: new Set(runs?.active(owner).map(({ runId }) => runId)),
         // Keeps the earlier ones, because a sync can drop a job run and another can bring it back.
-        jobRuns: new Set([...seen?.jobRuns ?? [], ...jobRuns.map(jobRunId)]),
+        jobRuns: new Map([...seen?.jobRuns ?? [], ...jobRuns.map((run) => [jobRunId(run), Date.parse(run.endedAt)] as const)]
+          .filter(([, endedAt]) => endedAt >= since)),
       };
       // The first call compares this with itself and finds nothing new.
       const before = seen ?? current;
+      const known = new Set([...before.runs, ...begun.filter((runId) => !before.begun.has(runId))]);
       const nameOf = repositoryNames(owner);
       const endings = sendable(DesktopEnded, [
-        ...[...before.runs].filter((runId) => !current.runs.has(runId)).flatMap((runId) => runs?.ended(runId) ?? [])
+        ...[...known].filter((runId) => !current.runs.has(runId)).flatMap((runId) => runs?.ended(runId) ?? [])
           .map(({ runId, connectionId, workItemKey, title, outcome, endedAt }): Dated<DesktopEnded> => ({
             at: endedAt,
             item: {
