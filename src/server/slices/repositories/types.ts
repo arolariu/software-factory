@@ -89,6 +89,7 @@ export type StartedIssueUpdate =
 
 /** Narrow synchronous ledger port decoupling `repository_issue_updates` ownership from `slices/repositories`. */
 export interface IssueUpdatesPort {
+  dispatchCreation(id: string): void;
   pendingCreation(requester: Requester, connectionId: string, workItemKey: string, fingerprint?: string): string | undefined;
   begin(
     requester: Requester,

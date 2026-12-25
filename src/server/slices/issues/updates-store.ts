@@ -48,22 +48,25 @@ export function createIssueUpdates(
   const find = (owner: string, request: string) => lookup.get({ owner, request });
   const alias = db.prepare(`INSERT INTO issue_creation_aliases(requester_id, request_id, receipt_id) VALUES (?,?,?)
     ON CONFLICT(requester_id, request_id) DO UPDATE SET receipt_id=excluded.receipt_id`);
-  const redirect = db.prepare('UPDATE issue_creation_aliases SET receipt_id=? WHERE requester_id=? AND receipt_id=?');
+  const unfinished = db.prepare<[string, string, string, string], UpdateRow>(`SELECT * FROM repository_issue_updates
+    WHERE requester_id=? AND connection_id=? AND work_item_key=? AND request_hash=? AND state <> 'confirmed' LIMIT 1`);
   const insert = db.prepare(`INSERT INTO repository_issue_updates
     (id,requester_id,connection_id,work_item_key,request_id,request_hash,connection_generation,state,
-      created_at,updated_at)
-    VALUES (?,?,?,?,?,?,?,'in_flight',?,?) ON CONFLICT(requester_id,request_id) DO NOTHING`);
+      created_at,updated_at,dispatched)
+    VALUES (?,?,?,?,?,?,?,'in_flight',?,?,?) ON CONFLICT(requester_id,request_id) DO NOTHING`);
   const confirm = db.prepare(`UPDATE repository_issue_updates
     SET state='confirmed',provider_ref=?,result_json=?,problem_code=NULL,updated_at=?
     WHERE id=? AND state IN ('in_flight','uncertain')`);
   const settle = db.prepare(`UPDATE repository_issue_updates SET state=?,problem_code=?,updated_at=?
     WHERE id=? AND state='in_flight'`);
+  const dispatch = db.prepare(`UPDATE repository_issue_updates SET dispatched=1 WHERE id=? AND state='in_flight' AND dispatched=0`);
   const interrupted = db.prepare(`UPDATE repository_issue_updates
-    SET state='uncertain',problem_code='PROVIDER_ERROR',updated_at=? WHERE state='in_flight'`);
-  const retry = db.prepare(`UPDATE repository_issue_updates SET state='in_flight',problem_code=NULL,updated_at=?
+    SET state=CASE WHEN dispatched=0 THEN 'failed' ELSE 'uncertain' END,
+      problem_code='PROVIDER_ERROR',updated_at=? WHERE state='in_flight'`);
+  const retry = db.prepare(`UPDATE repository_issue_updates SET state='in_flight',dispatched=0,problem_code=NULL,updated_at=?
     WHERE id=? AND state='failed'`);
   const pending = db.prepare<[string, string, string, string | null], UpdateRow>(`SELECT * FROM repository_issue_updates
-    WHERE requester_id=? AND connection_id=? AND work_item_key=? AND state IN ('in_flight','uncertain')
+    WHERE requester_id=? AND connection_id=? AND work_item_key=? AND state <> 'confirmed' AND state <> 'failed'
     AND request_hash=coalesce(?,request_hash) LIMIT 1`);
 
   function result(row: UpdateRow): StartedIssueUpdate {
@@ -81,6 +84,9 @@ export function createIssueUpdates(
   }
 
   return {
+    dispatchCreation(id) {
+      if (!dispatch.run(id).changes) throw new ApiFailure('ISSUE_UPDATE_PENDING');
+    },
     pendingCreation(requester, connectionId, workItemKey, fingerprint) {
       return pending.get(requester.id, connectionId, workItemKey, fingerprint ?? null)?.request_id;
     },
@@ -95,18 +101,17 @@ export function createIssueUpdates(
           fingerprint: string;
         },
       ): StartedIssueUpdate => {
-        const existing = find(requester.id, input.requestId);
+        let existing = find(requester.id, input.requestId);
         if (existing) {
           checked(existing, input.fingerprint);
           if (existing.state !== 'failed' || !existing.work_item_key.startsWith('create:')) return result(existing);
         }
         if (input.workItemKey.startsWith('create:')) {
-          const original = pending.get(requester.id, input.connectionId, input.workItemKey, input.fingerprint);
-          if (original) {
-            if (existing) redirect.run(original.id, requester.id, existing.id);
-            alias.run(requester.id, existing?.request_id ?? input.requestId, original.id);
-            return result(original);
-          }
+          const scope = [requester.id, input.connectionId, input.workItemKey, input.fingerprint] as const;
+          const original = unfinished.get(...scope);
+          if (original && !existing) alias.run(requester.id, input.requestId, original.id);
+          if (original && original.state !== 'failed') return result(original);
+          existing ??= original;
         }
         if (existing) {
           retry.run(now(), existing.id);
@@ -124,6 +129,7 @@ export function createIssueUpdates(
           input.connectionGeneration,
           at,
           at,
+          Number(!input.workItemKey.startsWith('create:')),
         );
         const started = find(requester.id, input.requestId)!;
         checked(started, input.fingerprint);

@@ -551,6 +551,24 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       expect(begin('a').state).toBe('uncertain');
       store.confirm(second.id, '42', { issue: sampleIssue });
       expect(begin('x').state).toBe('confirmed');
+      const fresh = (requestId: string) => store.begin(requester, {
+        connectionId: 'c1', connectionGeneration: 1, workItemKey: 'create:', requestId, fingerprint: 'replacement',
+      });
+      const old = fresh('old');
+      if (old.state !== 'perform') throw new Error('Expected reservation');
+      expect(fresh('alias').state).toBe('pending');
+      store.fail(old.id, 'ACCESS_UNVERIFIED');
+      const replacement = fresh('new');
+      if (replacement.state !== 'perform') throw new Error('Expected retry');
+      store.confirm(replacement.id, '42', { issue: sampleIssue });
+      expect(fresh('alias').state).toBe('confirmed');
+      expect(fresh('next').state).toBe('perform');
+      store.recoverInterrupted();
+      const resumed = fresh('next');
+      if (resumed.state !== 'perform') throw new Error('Expected preflight retry');
+      store.dispatchCreation(resumed.id);
+      store.recoverInterrupted();
+      expect(fresh('next').state).toBe('uncertain');
 
       let lost: { title: string; body: string } | undefined;
       let posts = 0;

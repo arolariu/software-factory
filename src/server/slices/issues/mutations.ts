@@ -514,7 +514,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
     try {
       const result = await publish(requester, connectionId, input, {
         composer: true, binding, recheck, since: intent.createdAt, marker: `<!-- software-factory:issue:${intent.id} -->`,
-        beforeDispatch() { sent = true; },
+        beforeDispatch() { updates.dispatchCreation(intent.id); sent = true; },
       });
       updates.confirm(intent.id, result.issue.key, { issue: result.issue });
       return recheck ? { ...result, recovered: true } : result;
