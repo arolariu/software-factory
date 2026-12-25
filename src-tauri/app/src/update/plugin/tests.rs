@@ -59,8 +59,13 @@ fn serve_saying_length(
 /// What the release's update file says: this version, with notes this long, for the three systems
 /// that the app runs on.
 fn manifest(version: &str, port: u16, notes: usize) -> Vec<u8> {
+    manifest_naming(version, &format!("http://127.0.0.1:{port}/package"), notes)
+}
+
+/// Like [`manifest`], with the package at this address.
+fn manifest_naming(version: &str, package: &str, notes: usize) -> Vec<u8> {
     let platform = json!({
-        "url": format!("http://127.0.0.1:{port}/package"),
+        "url": package,
         "signature": NOT_A_SIGNATURE,
     });
     json!({
@@ -199,6 +204,92 @@ fn an_update_file_longer_than_any_release_needs_is_not_read() {
             fs::remove_dir_all(folder).unwrap();
         }
     }
+}
+
+/// The update file isn't signed, so whoever can serve it could send the app to a service on this
+/// computer or its network. The package has to come from where the file did.
+#[test]
+fn a_package_that_is_not_beside_the_update_file_is_not_asked_for() {
+    let elsewhere = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let other_port = elsewhere.local_addr().unwrap().port();
+    elsewhere.set_nonblocking(true).unwrap();
+    let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    serve(
+        listener,
+        vec![
+            (
+                "/port.json",
+                manifest_naming(
+                    "99.0.0",
+                    &format!("http://127.0.0.1:{other_port}/package"),
+                    0,
+                ),
+            ),
+            (
+                "/host.json",
+                manifest_naming("99.0.0", &format!("http://localhost:{port}/package"), 0),
+            ),
+        ],
+    );
+    for file in ["/port.json", "/host.json"] {
+        let (app, folder) = app_with_endpoint(&format!("http://127.0.0.1:{port}{file}"));
+        assert_eq!(
+            source_of(&app, &folder).find().err(),
+            Some(Failure::Download),
+            "{file}"
+        );
+        fs::remove_dir_all(folder).unwrap();
+    }
+    assert!(elsewhere.accept().is_err(), "nothing asked the other port");
+}
+
+#[test]
+fn a_package_of_a_release_comes_from_the_releases_of_the_same_repository() {
+    let endpoint = Url::parse(
+        "https://github.com/arolariu/software-factory/releases/latest/download/latest.json",
+    )
+    .unwrap();
+    for (package, beside) in [
+        (
+            "https://github.com/arolariu/software-factory/releases/download/v0.4.0/app.tar.gz",
+            true,
+        ),
+        (
+            "https://github.com/someone/else/releases/download/v0.4.0/app.tar.gz",
+            false,
+        ),
+        (
+            "https://github.com/arolariu/software-factory/releases/download/../../../someone/else/app",
+            false,
+        ),
+        (
+            "http://github.com/arolariu/software-factory/releases/download/v0.4.0/app.tar.gz",
+            false,
+        ),
+        (
+            "https://github.com:8443/arolariu/software-factory/releases/download/v0.4.0/app",
+            false,
+        ),
+        (
+            "https://127.0.0.1/arolariu/software-factory/releases/download/v0.4.0/app",
+            false,
+        ),
+    ] {
+        let package = Url::parse(package).unwrap();
+        assert_eq!(is_beside(&package, &endpoint), beside, "{package}");
+    }
+    // Where the update file isn't a release's, as in the proof, anything on its server will do.
+    let proof = Url::parse("http://127.0.0.1:18765/latest.json").unwrap();
+    let package = |address: &str| Url::parse(address).unwrap();
+    assert!(is_beside(
+        &package("http://127.0.0.1:18765/app.tar.gz"),
+        &proof
+    ));
+    assert!(!is_beside(
+        &package("http://127.0.0.1:18766/app.tar.gz"),
+        &proof
+    ));
 }
 
 #[test]

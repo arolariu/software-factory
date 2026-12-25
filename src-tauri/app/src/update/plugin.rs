@@ -68,12 +68,19 @@ impl<R: Runtime> Source for PluginSource<R> {
             .build()
             .map_err(|error| failure_of(&error, Failure::Download))?;
         // The updater would read the update file whole, however long it is, so the app reads it.
-        let Some(manifest) = block_on(read_manifest(&self.endpoints()))? else {
+        let Some((manifest, endpoint)) = block_on(read_manifest(&self.endpoints()))? else {
             return Ok(None);
         };
         let found = updater
             .restore_update(manifest)
             .map_err(|error| failure_of(&error, Failure::Download))?;
+        // The file isn't signed, and the updater would ask any address in it before the signature.
+        if let Some(update) = &found
+            && !is_beside(&update.download_url, &endpoint)
+        {
+            log::warn!("The update file names a package elsewhere, so the app didn't ask for it.");
+            return Err(Failure::Download);
+        }
         Ok(found.map(|mut update| {
             update.timeout = Some(DOWNLOAD_TIMEOUT);
             let candidate = PluginCandidate {
@@ -158,8 +165,9 @@ impl Candidate for PluginCandidate {
     }
 }
 
-/// The update file of the first endpoint that has one, or none if it says that there's no update.
-async fn read_manifest(endpoints: &[Url]) -> Result<Option<Value>, Failure> {
+/// The update file of the first endpoint that has one, and that endpoint, or none if it says that
+/// there's no update.
+async fn read_manifest(endpoints: &[Url]) -> Result<Option<(Value, Url)>, Failure> {
     // The updater does the same when it's the first to ask.
     #[allow(
         deprecated,
@@ -173,7 +181,7 @@ async fn read_manifest(endpoints: &[Url]) -> Result<Option<Value>, Failure> {
         .map_err(|_| Failure::Download)?;
     for endpoint in endpoints {
         match read_manifest_at(&client, endpoint).await {
-            Ok(manifest) => return Ok(manifest),
+            Ok(manifest) => return Ok(manifest.map(|manifest| (manifest, endpoint.clone()))),
             Err(problem) => log::warn!("The update file {problem}."),
         }
     }
@@ -211,6 +219,17 @@ async fn read_manifest_at(client: &Client, endpoint: &Url) -> Result<Option<Valu
     serde_json::from_slice(&body)
         .map(Some)
         .map_err(|_| "isn't JSON")
+}
+
+/// Whether the package comes from where the update file did: the same server and, for a release, the
+/// same repository's releases.
+fn is_beside(package: &Url, endpoint: &Url) -> bool {
+    let path = endpoint.path();
+    let releases = path.find("/releases/").map_or_else(
+        || "/".to_owned(),
+        |at| format!("{}/releases/download/", &path[..at]),
+    );
+    package.origin() == endpoint.origin() && package.path().starts_with(&releases)
 }
 
 /// The whole percent of `total` that came, and never more than all of it.
