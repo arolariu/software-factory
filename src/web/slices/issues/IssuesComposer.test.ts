@@ -222,6 +222,32 @@ async function openDraft(context: Map<unknown, unknown>, writes: string[], uploa
   return items;
 }
 
+it('rechecks an uncertain GitHub publication with the original request ID', async () => {
+  await openDraft(shellContext({}), []);
+  const ids: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/issues')) ids.push(JSON.parse(String(init?.body)).requestId);
+    return Response.json({ code: 'ISSUE_UPDATE_UNCERTAIN' }, { status: 409 });
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Check outcome');
+  await button('Create work item').click();
+  await expect.poll(() => ids.length).toBe(1);
+  expect(ids[0]).toEqual(expect.any(String));
+  await expect.element(page.getByText(/recheck/i)).toBeVisible();
+  await button('Create work item').click();
+  await expect.poll(() => ids).toEqual([ids[0], ids[0]]);
+  const transport = globalThis.fetch;
+  await unmount(instance!);
+  await openDraft(shellContext({}), []);
+  vi.stubGlobal('fetch', transport);
+  await page.getByLabelText('Title', { exact: true }).fill('Check outcome');
+  await button('Create work item').click();
+  await expect.poll(() => ids.length).toBe(3);
+  expect(ids[2]).toBe(ids[0]);
+  expect(JSON.stringify(sessionStorage)).not.toContain('Check outcome');
+});
+
 it('minimize retains a draft; discard requires consent', async () => {
   const ask = vi.fn().mockResolvedValue(false);
   const writes: string[] = [];

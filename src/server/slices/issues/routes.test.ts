@@ -120,7 +120,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     const closeIssue = vi.fn(() => ({ issue: { ...sampleIssue, state: 'closed' as const } }));
 
     const server = await buildRoutesApp(
-      basePort({ issueCreateOptions, createIssue, updateIssue, authorizeClose, closeIssue }),
+      basePort({ issueCreateOptions, createIssue, updateIssue, authorizeClose, closeIssue, reopenIssue: async () => ({ issue: sampleIssue }) }),
     );
 
     expect((await server.inject({ url: '/api/connections/c1/issues?state=open' })).statusCode).toBe(401);
@@ -178,6 +178,10 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     expect(closeRes.statusCode).toBe(200);
     expect(authorizeClose).toHaveBeenCalledWith(requester, 'c1', '42');
     expect(closeIssue).toHaveBeenCalledWith(requester, 'c1', '42', { confirmed: true });
+    const reopened = await server.inject({ method: 'POST', url: '/api/connections/c1/issues/42/reopen',
+      headers: writeHeaders, payload: { requestId: 'open', confirmed: true, expectedRevision: 'rev-2' } });
+    expect(reopened.statusCode).toBe(200);
+    expect(reopened.json().issue.state).toBe('open');
 
     await server.close();
     const unconfigured = await buildRoutesApp(undefined);
@@ -534,8 +538,44 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       }
       expect(store.existing(requester, 'u-3', fp)?.state).toBe('uncertain');
 
+      const begin = (requestId: string) => store.begin(requester, {
+        connectionId: 'c1', connectionGeneration: 1, workItemKey: 'create:', requestId, fingerprint: 'same',
+      });
+      const first = begin('a');
+      expect(begin('x').state).toBe('pending');
+      if (first.state !== 'perform') throw new Error('Expected reservation');
+      store.fail(first.id, 'ACCESS_UNVERIFIED');
+      const second = begin('b');
+      if (second.state !== 'perform') throw new Error('Expected fresh reservation');
+      store.uncertain(second.id, 'PROVIDER_ERROR');
+      expect(begin('a').state).toBe('uncertain');
+      store.confirm(second.id, '42', { issue: sampleIssue });
+      expect(begin('x').state).toBe('confirmed');
+      const fresh = (requestId: string) => store.begin(requester, {
+        connectionId: 'c1', connectionGeneration: 1, workItemKey: 'create:', requestId, fingerprint: 'replacement',
+      });
+      const old = fresh('old');
+      if (old.state !== 'perform') throw new Error('Expected reservation');
+      expect(fresh('alias').state).toBe('pending');
+      store.fail(old.id, 'ACCESS_UNVERIFIED');
+      const replacement = fresh('new');
+      if (replacement.state !== 'perform') throw new Error('Expected retry');
+      store.confirm(replacement.id, '42', { issue: sampleIssue });
+      expect(fresh('alias').state).toBe('confirmed');
+      expect(fresh('next').state).toBe('perform');
+      store.recoverInterrupted();
+      const resumed = fresh('next');
+      if (resumed.state !== 'perform') throw new Error('Expected preflight retry');
+      store.dispatchCreation(resumed.id);
+      store.recoverInterrupted();
+      expect(fresh('next').state).toBe('uncertain');
+
+      let lost: { title: string; body: string } | undefined;
+      let posts = 0;
+      let offline = false;
       const connection = {
         id: 'c1',
+        subject: '7',
         repoId: 'r1',
         generation: 1,
         grantId: 'g1',
@@ -549,10 +589,19 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         connections: () => ({ items: [] }),
         fetcher: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const href = String(input);
-          if (href.endsWith('/repos/contoso/api')) return Response.json({ id: 999 });
+          if (href.endsWith('/repos/contoso/api')) return offline ? new Response(null, { status: 503 }) : Response.json({ id: 999 });
           if (href.includes('/labels')) return Response.json([{ name: 'frontend' }]);
+          if (href.includes('/issues?')) return Response.json([
+            { ...lost, number: 78, created_at: sampleIssue.createdAt, user: { id: 7 } },
+            { ...lost, number: 79, created_at: sampleIssue.createdAt, user: { id: 8 } },
+          ]);
           if (href.endsWith('/repos/contoso/api/issues') && init?.method === 'POST') {
             const parsed = JSON.parse(String(init.body)) as { title: string; body?: string };
+            if (parsed.title === 'Lost') {
+              posts++;
+              lost = { title: parsed.title, body: parsed.body ?? '' };
+              throw new Error('lost response');
+            }
             return Response.json({
               number: 77,
               title: parsed.title,
@@ -579,7 +628,9 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         },
         repositories: {
           issues: () => sampleSnapshot,
-          issue: async () => sampleDetail,
+          issue: async (_owner, _id, key) => key === '78'
+            ? { ...sampleDetail, issue: { ...sampleIssue, key }, description: { format: 'markdown', content: 'Authoritative' } }
+            : sampleDetail,
           updateIssue: async () => ({ issue: sampleIssue }),
           sync: () => ({ operationId: 'op-1' }),
         },
@@ -630,6 +681,35 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       });
       expect(createdOut.issue.key).toBe('77');
       expect(createdOut.description.content).toContain('## Before and after');
+      await expect(module.createIssue(requester, 'c1', { title: 'Long', requestId: 'long', body: 'a'.repeat(65_536) }))
+        .rejects.toMatchObject({ code: 'INVALID_REQUEST', fields: [{ field: 'body', code: 'TOO_LONG' }] });
+      offline = true;
+      const retry = { title: 'Retry', requestId: 'preflight' };
+      await expect(module.createIssue(requester, 'c1', retry)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+      offline = false;
+      expect((await module.createIssue(requester, 'c1', retry)).issue.key).toBe('77');
+      const attempt = { title: 'Lost', requestId: 'intent' };
+      const refused = { ...attempt, requestId: 'refused' };
+      offline = true;
+      await expect(module.createIssue(requester, 'c1', refused)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+      offline = false;
+      await expect(module.createIssue(requester, 'c1', attempt)).rejects.toMatchObject({ code: 'ISSUE_UPDATE_UNCERTAIN' });
+      expect(lost?.body).toContain('<!-- software-factory:issue:');
+      await expect(module.createIssue(requester, 'c1', { ...attempt, title: 'Other' }))
+        .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+      offline = true;
+      await expect(module.createIssue(requester, 'c1', { ...attempt, requestId: 'after-reload' })).rejects.toThrow();
+      offline = false;
+      const recovered = await module.createIssue(requester, 'c1', refused);
+      expect(await module.createIssue(requester, 'c1', refused)).toMatchObject({ issue: { key: '78' }, recovered: true });
+      expect(recovered).toMatchObject({ issue: { key: '78' }, recovered: true });
+      expect(await module.createIssue(requester, 'c1', { ...attempt, requestId: 'after-reload' }))
+        .toMatchObject({ issue: { key: '78' }, recovered: true });
+      expect((await module.createIssue(requester, 'c1', attempt)).description.content).toBe('Authoritative');
+      connection.generation++;
+      await expect(module.createIssue(requester, 'c1', attempt)).rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+      connection.generation--;
+      expect(posts).toBe(1);
 
       const optionsOut = await module.issueCreateOptions(requester, 'c1');
       expect(optionsOut).toEqual({ labels: ['frontend'], hasMore: false });

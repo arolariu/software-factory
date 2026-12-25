@@ -305,17 +305,6 @@ export function createConfiguredPortal(
       })
     : undefined;
 
-  const disabled = (): never => {
-    throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-  };
-
-  function authorizeEffect(requester: Requester, connectionId: string): void {
-    if (!identity.connections(requester).items.some(({ id }) => id === connectionId)) {
-      throw new ApiFailure('NOT_FOUND');
-    }
-    disabled();
-  }
-
   function withRuns(requester: Requester, connectionId: string): (row: IssueRowDto) => IssueRowDto {
     return teamRuns?.issueRows(requester, connectionId) ?? ((row) => row);
   }
@@ -345,8 +334,9 @@ export function createConfiguredPortal(
     draftWorkItem,
     draftWorkItemField,
     decorateIssueRow: (requester, connectionId, row) => withRuns(requester, connectionId)(row),
-    authorizeClose: authorizeEffect,
-    closeIssue: disabled,
+    authorizeClose(requester, id) {
+      if (!identity.connections(requester).items.some(item => item.id === id)) throw new ApiFailure('NOT_FOUND');
+    },
   });
 
   async function resolveJobsRepository(

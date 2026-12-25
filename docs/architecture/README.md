@@ -35,7 +35,8 @@ code, never data or commands.
 **What the browser keeps.** The [shell](../../src/web/shell/context.ts) holds unsaved edits
 and queue selections in memory. A [history entry](../../src/web/shell/routing/navigation.svelte.ts)
 holds the scope and an opaque return key, never filters, file contents or drafts.
-`sessionStorage` holds the chosen repository ID and Kit's scroll offsets; `localStorage` holds
+`sessionStorage` holds the chosen repository ID, Kit's scroll offsets and an opaque issue request ID
+per connection generation until success or discard. It stores no draft content. `localStorage` holds
 [display preferences](../../src/web/shell/ui/preferences.svelte.ts). Signing out or changing
 owner clears all drafts. Losing access to a repository, or a new connection generation, clears
 what belongs to that connection. An **unchecked** repository counts as lost access. A failed
@@ -143,6 +144,13 @@ branch **before** the issue exists. Pasted and dropped files wait in a
 [issue editor](../../src/web/slices/issues/IssueEditDialog.svelte) can apply a reviewed draft or a
 single-field suggestion, but never saves on its own. [S4](diagrams/s4-draft-and-publish-a-work-item.md)
 shows the sequence, including suggestion review, save conflicts and request-ID reuse.
+
+The composer reuses the same request ID for an unchanged draft. Classic Git records the issue
+on the artifact branch. GitHub receives an opaque HTML comment tied to an Issues receipt.
+After a lost reply, resubmitting the same draft checks for a single issue by the expected author
+with that marker; an incomplete search cannot confirm it. A recovered GitHub creation never
+starts a run. Closing or reopening requires confirmation and the displayed revision. GitHub
+checks the revision immediately before PATCH, not atomically with it.
 
 Creating an issue and starting a run are separate operations. A failed start does not undo the issue,
 and no start path publishes it again.

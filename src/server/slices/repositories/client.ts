@@ -119,7 +119,8 @@ export function createProviderClient(
         redirect: 'error',
         signal: AbortSignal.timeout(PROVIDER_REQUEST_TIMEOUT_MS),
       });
-    } catch {
+    } catch (error) {
+      if (error instanceof ApiFailure) throw error;
       throw invalid();
     }
     const limited = rateLimitFailure(response);

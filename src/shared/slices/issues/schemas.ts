@@ -256,6 +256,7 @@ export const DraftedIssueFieldResponse = Type.Union([
 
 /** `201 Created` response schema for `POST /api/connections/:id/issues`. */
 export const IssueCreatedResponse = strictObject({
+  recovered: Type.Optional(Type.Literal(true)),
   issue: IssueRowSchema,
   description: IssueBodyTextSchema,
 });

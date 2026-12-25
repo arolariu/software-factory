@@ -86,14 +86,16 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
 
   async function change(key: string, requestId: string, expected: string, command:
     | { kind: 'update'; changes: UpdateIssueDto['changes'] }
-    | { kind: 'comment'; body: string } | { kind: 'close' }) {
+    | { kind: 'comment'; body: string } | { kind: 'close' } | { kind: 'reopen' }) {
     const result = await tracker.write(`issue:${requestId}`, [key, expected, command], async (head) => {
       const item = await read(head, key);
-      if (item.closedAt || String(item.revision) !== expected) throw new ApiFailure('ISSUE_CHANGED');
+      if (Boolean(item.closedAt) !== (command.kind === 'reopen') || String(item.revision) !== expected) {
+        throw new ApiFailure('ISSUE_CHANGED');
+      }
       const now = new Date().toISOString();
       const entries = [];
-      if (command.kind === 'close') {
-        item.closedAt = now;
+      if (command.kind === 'close' || command.kind === 'reopen') {
+        item.closedAt = command.kind === 'close' ? now : null;
       } else if (command.kind === 'comment') {
         const body = neutralizeGitHubText(command.body);
         const comment = { schemaVersion: 1, key: String(item.nextComment++), issueKey: key, body, createdAt: now };
@@ -130,6 +132,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
     update: (key: string, input: UpdateIssueDto) =>
       change(key, input.requestId, input.expectedRevision, { kind: 'update', changes: input.changes }),
     close: (key: string, revision: string, requestId: string) => change(key, requestId, revision, { kind: 'close' }),
+    reopen: (key: string, revision: string, requestId: string) => change(key, requestId, revision, { kind: 'reopen' }),
     async comment(key: string, input: IssueCommentDto) {
       await change(key, input.requestId, input.expectedRevision, { kind: 'comment', body: input.body });
     },
