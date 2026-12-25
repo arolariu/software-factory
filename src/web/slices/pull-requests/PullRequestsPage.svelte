@@ -153,7 +153,7 @@
     notice = message;
     const view = syncView;
     try {
-      const result = await syncConnections([connection], loader.signal, true);
+      const result = await syncConnections([connection], loader.signal, true, { trigger: 'automatic' });
       if (view !== syncView) return;
       if (!result.successful) notice = `${message} Sync the queue again to see the change.`;
       await loader.load(false, 'poll');
