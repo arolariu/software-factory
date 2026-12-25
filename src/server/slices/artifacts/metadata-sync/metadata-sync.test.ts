@@ -1366,7 +1366,7 @@ it('handles hydration edge cases, outbox deferral branches, and abort/error resi
   db.exec(`
     INSERT INTO repository_sources (connection_id, source, generation, revision, fetched_at, failed)
       VALUES ('conn-1', 'work_items', 1, 'r1', 1, 0);
-    INSERT INTO repository_rows (connection_id, source, view_state, ordinal, payload)
+    INSERT INTO repository_rows (connection_id, source, view_state, ordinal, payload_json)
       VALUES ('conn-1', 'work_items', 'open', 0, '{"key":"55","title":"${'🚀'.repeat(600)}"}');
     INSERT INTO attachment_batches (user_id, connection_id, batch_id, state, issue_url, created_at, updated_at)
       VALUES ('user-1', 'conn-1', 'b-bad', 'published', 'https://github.com/octo/widgets/pulls/9', 1, 1),
@@ -2387,6 +2387,26 @@ it('prefers the newest owned run, then the newest work item, for a format upgrad
   run = { runId: 'run-9', snapshotVersion: 4 };
   expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(true);
   expect(queued()).toEqual([['run', 'run-9', 4]]);
+});
+
+it("keeps draft details and attachments that an update doesn't mention, and replaces those it does", () => {
+  const metadata = createMetadataStore(db, () => clock);
+  const base = {
+    connectionId: 'conn-1', workItemKey: '7', userId: 'user-1', repoId: 'repo-1', createdInFactory: true, origin: 'composer',
+    issueUrl: 'https://github.com/octo/widgets/issues/7', title: 'Item',
+  } as const;
+  const attachment = (name: string) => ({ repositoryPath: `attachments/${name}`, commitSha: sha('c'), mimeType: 'image/png', displayName: name });
+  const draftMeta = { enhancedWithCopilot: false, visualEvidenceIncluded: true };
+  expect(metadata.upsertWorkItem(base)).toMatchObject({ draftMeta: null, attachments: [] });
+  const attachments = [attachment('z.png'), attachment('a.png')];
+  expect(metadata.upsertWorkItem({ ...base, draftMeta, attachments })).toMatchObject({ draftMeta, attachments });
+  expect(metadata.upsertWorkItem({ ...base, title: 'Renamed' })).toMatchObject({ title: 'Renamed', draftMeta, attachments });
+  expect(metadata.getWorkItem('conn-1', '7')).toMatchObject({ draftMeta, attachments });
+  expect(metadata.newestWorkItem('conn-1')).toMatchObject({ draftMeta, attachments });
+  metadata.upsertWorkItem({ ...base, attachments: [attachment('b.png')] });
+  expect(metadata.getWorkItem('conn-1', '7')).toMatchObject({ draftMeta, attachments: [attachment('b.png')] });
+  metadata.upsertWorkItem({ ...base, draftMeta: null, attachments: [] });
+  expect(metadata.getWorkItem('conn-1', '7')).toMatchObject({ draftMeta: null, attachments: [] });
 });
 
 const publishedVersion = (github: ReturnType<typeof fakeGitHub>) =>

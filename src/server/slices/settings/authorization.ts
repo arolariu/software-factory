@@ -30,19 +30,16 @@ import {
 import { sessionHash, type SetupStore } from './setup.js';
 import type { AuthorizationIdentityPort, VerifiedPortalAccount } from './types.js';
 
-type Context = {
-  host: string;
-  binding: string;
-  intent: Intent;
-  purpose: ReturnType<typeof purposeOf>;
-  requesterId: string | null;
-};
 type PendingSecret = { userCode: string; deviceCode: string } | { userCode: string; tokens: Tokens };
 type ReadySecret = { userCode: string; proof: VerifiedAuthorization };
 type Row = {
   id: string;
   state: FlowStatus['state'];
-  context: string;
+  host: string;
+  binding: string;
+  purpose: ReturnType<typeof purposeOf>;
+  requester_id: string | null;
+  intent_json: string;
   credential_ref: string | null;
   expires_at: number;
   next_poll: number;
@@ -80,7 +77,7 @@ export function createAuthorizationService({
   repositoryAllowed = () => true,
   copilotEnabled = false,
 }: AuthorizationServiceOptions) {
-  const data = (row: Row) => JSON.parse(row.context) as Context;
+  const intentOf = (row: Row) => JSON.parse(row.intent_json) as Intent;
   const binding = (id: string) => `management-flow:${id}`;
   const find = db.prepare<[string, string], Row>(
     'SELECT * FROM management_flows WHERE id=? AND session_hash=?',
@@ -102,13 +99,14 @@ export function createAuthorizationService({
     "SELECT 1 FROM management_flows WHERE session_hash=? AND state IN ('pending','ready')",
   );
   const countActiveFlows = db.prepare<[], { total: number; anonymous: number }>(`SELECT count(*) AS total,
-    count(*) FILTER (WHERE json_extract(context,'$.requesterId') IS NULL) AS anonymous
+    count(*) FILTER (WHERE requester_id IS NULL) AS anonymous
     FROM management_flows WHERE state IN ('pending','ready')`);
   const admitFlow = db.prepare<[number], { attempts: number }>(`INSERT INTO management_flow_admission (singleton,window,attempts) VALUES (1,?,1)
     ON CONFLICT(singleton) DO UPDATE SET attempts=CASE WHEN window=excluded.window THEN attempts+1 ELSE 1 END,
     window=excluded.window RETURNING attempts`);
   const insertFlow = db.prepare(`INSERT INTO management_flows
-    (id,session_hash,state,context,credential_ref,expires_at,next_poll,interval_ms) VALUES (?,?,'pending',?,NULL,?,?,0)`);
+    (id,session_hash,state,host,binding,purpose,requester_id,intent_json,credential_ref,expires_at,next_poll,interval_ms)
+    VALUES (?,?,'pending',?,?,?,?,?,NULL,?,?,0)`);
   const startPolling = db.prepare(`UPDATE management_flows SET credential_ref=?,expires_at=?,next_poll=?,interval_ms=?
     WHERE id=? AND state='pending' AND expires_at>?`);
   const currentFlow = db.prepare<[string, number], Row>(`SELECT * FROM management_flows WHERE session_hash=? AND expires_at>?
@@ -116,7 +114,7 @@ export function createAuthorizationService({
   const completeFlow = db.prepare(`UPDATE management_flows SET state='complete',credential_ref=NULL
     WHERE id=? AND state='ready' AND expires_at>? AND credential_ref=?`);
   const nextFlow = db.prepare<[number], Row>(`SELECT * FROM management_flows WHERE state='pending' AND next_poll<=? AND credential_ref IS NOT NULL
-    ORDER BY (json_extract(context,'$.requesterId') IS NULL),next_poll LIMIT 1`);
+    ORDER BY (requester_id IS NULL),next_poll LIMIT 1`);
   const reschedulePoll = db.prepare("UPDATE management_flows SET next_poll=?,interval_ms=? WHERE id=? AND state='pending'");
   const checkpointTokens = db.prepare(`UPDATE management_flows SET credential_ref=?
     WHERE id=? AND state='pending' AND expires_at>? AND credential_ref=?`);
@@ -169,13 +167,6 @@ export function createAuthorizationService({
       }
       sweep();
       const id = randomUUID();
-      const context = {
-        host: registration.hostId,
-        binding: registration.binding,
-        intent: pending,
-        purpose,
-        requesterId: requester?.id ?? null,
-      } satisfies Context;
       const admission = db
         .transaction(() => {
           if (
@@ -199,7 +190,11 @@ export function createAuthorizationService({
           insertFlow.run(
             id,
             sessionHash(sessionId),
-            JSON.stringify(context),
+            registration.hostId,
+            registration.binding,
+            purpose,
+            requester?.id ?? null,
+            JSON.stringify(pending),
             expiresAt,
             expiresAt,
           );
@@ -254,22 +249,21 @@ export function createAuthorizationService({
       if (stateOf(row) !== 'ready' || !row.credential_ref) {
         throw new ApiFailure('AUTH_FLOW_NOT_READY');
       }
-      const context = data(row);
-      if (context.purpose === 'repository' && !repositoryAllowed()) {
+      if (row.purpose === 'repository' && !repositoryAllowed()) {
         throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       }
-      const registration = registry.bound(context.host, context.purpose, context.binding);
+      const registration = registry.bound(row.host, row.purpose, row.binding);
       const proof = vault.get<ReadySecret>(row.credential_ref, binding(id))?.proof;
       if (!registration || !proof) throw new ApiFailure('AUTH_FLOW_NOT_READY');
       const completed = identity.persistAuthorization(
         sessionId,
-        context.intent,
+        intentOf(row),
         registration,
         proof,
         () => {
           const matched = completeFlow.run(id, clock(), row.credential_ref);
           if (!matched.changes) throw new ApiFailure('AUTH_FLOW_NOT_READY');
-          if (context.purpose !== 'portal') return;
+          if (row.purpose !== 'portal') return;
           const account = {
             provider: 'github',
             host: registration.hostId,
@@ -295,17 +289,17 @@ export function createAuthorizationService({
       sweep();
       const row = nextFlow.get(clock());
       if (!row || !row.credential_ref) return;
-      const context = data(row);
-      if (context.purpose === 'repository' && !repositoryAllowed()) {
+      if (row.purpose === 'repository' && !repositoryAllowed()) {
         finish(row, 'failed');
         return;
       }
-      const registration = registry.bound(context.host, context.purpose, context.binding);
+      const registration = registry.bound(row.host, row.purpose, row.binding);
       const deviceSecret = vault.get<PendingSecret>(row.credential_ref, binding(row.id));
       if (!registration || !deviceSecret) {
         finish(row, 'failed');
         return;
       }
+      const intent = intentOf(row);
       const retry = (delay: number) => reschedulePoll.run(clock() + delay, delay, row.id);
       try {
         retry(row.interval_ms);
@@ -336,7 +330,7 @@ export function createAuthorizationService({
         const proof = await transport.verifyIdentity(
           registration,
           secret.tokens,
-          context.intent.target,
+          intent.target,
         );
         const ref = vault.put(binding(row.id), {
           userCode: secret.userCode,
@@ -345,12 +339,12 @@ export function createAuthorizationService({
         const changed = readyFlow.run(ref, row.id, clock(), row.credential_ref);
         vault.delete(changed.changes ? row.credential_ref : ref);
       } catch (error) {
-        if (error instanceof RepositoryAuthorizationDenied && context.requesterId) {
-          const requester = { id: context.requesterId };
+        if (error instanceof RepositoryAuthorizationDenied && row.requester_id) {
+          const requester = { id: row.requester_id };
           db.transaction(() => {
             const pending = pollingFlow.get(row.id, row.session_hash, clock(), row.credential_ref);
             if (pending && identity.isRequesterSession(row.session_hash, requester)) {
-              identity.recordRepositoryDenial(requester, context.intent, error.subject);
+              identity.recordRepositoryDenial(requester, intent, error.subject);
             }
           }).immediate();
         }

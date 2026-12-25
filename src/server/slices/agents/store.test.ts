@@ -16,8 +16,8 @@ import { createAgentStore, type AgentStoreDeps } from './store.js';
 const owner = { id: 'owner-1' };
 const outsider = { id: 'other-1' };
 
-function setupDb() {
-  const db = openMigratedTestDb();
+function setupDb(verbose?: () => void) {
+  const db = openMigratedTestDb({ verbose });
   db.exec(`INSERT INTO users VALUES ('owner-1'), ('other-1');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('owner-id','owner-1','github','portal:github.com','42');
     INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
@@ -158,6 +158,34 @@ describe('agent-store', () => {
     }
   });
 
+  it('reads the skills and tools of a page together, in order and from the latest version', () => {
+    let statements = 0;
+    const db = setupDb(() => { statements += 1; });
+    try {
+      const store = makeStore(db);
+      const md = (name: string, skills: string[], tools: string[]) =>
+        serializeAgentMd({ name, description: 'd', phase: 'general', model: null, skills, tools, body: 'b' });
+      const statementsForList = () => {
+        const before = statements;
+        store.list(owner, { limit: 50 });
+        return statements - before;
+      };
+      const add = (name: string) => {
+        const { id } = store.create(owner, { agentMd: md(name, ['old'], ['old']) }).detail.agent;
+        return store.addVersion(owner, id, { baseVersion: 1, agentMd: md(name, ['zeta', `skill-${name}`, 'alpha'], ['view', 'grep']) }).detail.agent;
+      };
+      const first = add('agent-00');
+      expect(first).toMatchObject({ skills: ['zeta', 'skill-agent-00', 'alpha'], tools: ['view', 'grep'] });
+      const forOne = statementsForList();
+      const all = [first, ...Array.from({ length: 29 }, (_, index) => add(`agent-${String(index + 1).padStart(2, '0')}`))];
+      expect(statementsForList()).toBe(forOne);
+      expect(store.list(owner, { limit: 50 }).items).toEqual(all);
+      expect(all.map(({ id }) => store.detail(owner, id).agent)).toEqual(all);
+    } finally {
+      db.close();
+    }
+  });
+
   it('rejects reserved built-in names before seeding, invalid duplicates, and warns if an owner holds a built-in name', () => {
     const db = setupDb();
     const exporter = new InMemoryLogRecordExporter();
@@ -193,9 +221,9 @@ describe('agent-store', () => {
       }
 
       db.prepare("INSERT INTO agents (id, name, origin, source_agent, created_at) VALUES ('o1', 'planner', 'owner', NULL, 1)").run();
-      db.prepare(`INSERT INTO agent_versions (agent_id, version, content_hash, description, phase, model, skills_json, tools_json,
-        agent_md, hidden_characters, author, source_release, note, git_branch, git_path, git_commit_sha, created_at)
-        VALUES ('o1', 1, '${'a'.repeat(64)}', 'Custom', 'planning', NULL, '[]', '[]', '---\nname: planner\ndescription: Custom\n---\n',
+      db.prepare(`INSERT INTO agent_versions (agent_id, version, content_hash, description, phase, model, agent_md,
+         hidden_characters, author, source_release, note, git_branch, git_path, git_commit_sha, created_at)
+        VALUES ('o1', 1, '${'a'.repeat(64)}', 'Custom', 'planning', NULL, '---\nname: planner\ndescription: Custom\n---\n',
         0, 'owner', NULL, NULL, 'software-factory/agents', 'agents/planner.agent.md', NULL, 1)`).run();
       store.seedBuiltIns(builtInAgents, 'rel-1');
       expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({

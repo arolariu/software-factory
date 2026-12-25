@@ -2,5 +2,5 @@
   "tags": ["server/agents"],
   "exports": ["module", { "modules": "routes", "accessibleTo": "server/composition" }],
   "imports": ["server/settings", "server/skills"],
-  "tables": ["agent_versions", "agents"]
+  "tables": ["agent_version_skills", "agent_version_tools", "agent_versions", "agents"]
 }

@@ -23,6 +23,8 @@ it('creates an orphan, reconciles a lost response and never changes the checkout
   expect(git('rev-list', '--parents', '-1', artifactBranch)).toBe(head);
   expect(git('ls-tree', '-r', '--name-only', head).split('\n')).toEqual(['local/counters.json', 'manifest.json']);
   expect((await tracker.readTracker(head)).manifest.repositoryId).toBe(target.repositoryId);
+  // As if the process stopped after the write and before its confirmation.
+  db.exec('DROP TRIGGER local_git_operations_confirmed_final');
   db.exec("UPDATE local_git_operations SET state='prepared' WHERE request_id='init'");
   expect(await tracker.publish(null, 'init', entries)).toBe(head);
   expect(git('rev-list', '--count', artifactBranch)).toBe('1');
@@ -73,6 +75,8 @@ it('reconciles a prepared branch publication only when every written ref agrees 
   expect(git('rev-parse', binding.artifactBranch)).toBe(binding.head);
   const result = await mutation();
   expect(result.value).toBe(next);
+  // As if the process stopped after the write and before its confirmation.
+  db.exec('DROP TRIGGER local_git_operations_confirmed_final');
   db.prepare("UPDATE local_git_operations SET state='prepared' WHERE request_id='push'").run();
   db.prepare('UPDATE local_git_bindings SET head=?').run(binding.head);
   git('branch', '-f', 'work', initial);

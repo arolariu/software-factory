@@ -1317,7 +1317,7 @@ test('hydrates a Factory-created work item and mirrored active run across device
           (connection_id, source, generation, revision, fetched_at, failed)
           VALUES (?, 'work_items', ?, 'rev-1', ?, 0)`).run(connection.id, 1, now);
         db.prepare(`INSERT OR REPLACE INTO repository_rows
-          (connection_id, source, view_state, ordinal, payload)
+          (connection_id, source, view_state, ordinal, payload_json)
           VALUES (?, 'work_items', 'open', 0, ?)`).run(
           connection.id,
           JSON.stringify({

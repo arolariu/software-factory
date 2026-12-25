@@ -21,6 +21,7 @@ const readMigration = (file: string) => readFileSync(new URL(`./migrations/${fil
 export const migrations: readonly Migration[] = [
   { version: 57, sql: readMigration('20261224120000-core-one-schema.sql') },
   { version: 58, sql: readMigration('20261224210000-runs-lists-and-rules.sql') },
+  { version: 59, sql: readMigration('20261225000000-core-remaining-lists.sql') },
 ];
 
 /** Current SQLite `user_version` schema revision. */

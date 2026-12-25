@@ -2,5 +2,5 @@
   "tags": ["server/repositories"],
   "exports": ["module", "types", { "modules": "routes", "accessibleTo": "server/composition" }],
   "imports": ["server/identity"],
-  "tables": ["repository_rows", "repository_sources", "repository_sync"]
+  "tables": ["repository_rows", "repository_sources", "repository_sync", "repository_sync_sources"]
 }

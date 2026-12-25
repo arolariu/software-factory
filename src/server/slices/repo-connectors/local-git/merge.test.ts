@@ -54,6 +54,8 @@ it('refuses a clean or linked checkout, then merges both reviewed tips once with
   expect(git('branch', '--show-current')).toBe('idle');
   const artifact = git('rev-parse', binding.artifactBranch);
   expect(JSON.parse(git('show', `${artifact}:pull-requests/1.json`))).toMatchObject({ state: 'merged', mergedSha: sha });
+  // As if the process stopped after the write and before its confirmation.
+  db.exec('DROP TRIGGER local_git_operations_confirmed_final');
   db.prepare("UPDATE local_git_operations SET state='prepared' WHERE intended_head=?").run(artifact);
   db.prepare('UPDATE local_git_bindings SET head=?').run(git('rev-parse', `${artifact}^`));
   expect(await merger.merge(candidate, 'merge')).toEqual({ sha });

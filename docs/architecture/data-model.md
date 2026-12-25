@@ -67,9 +67,9 @@ with the immutable version; only one version can exist per round.
 Each board pins the owner, original
 connection generation, provider, repository and Copilot account. Reconnecting
 does not transfer access. Shared posts, immutable versions and votes are
-application records, not SDK history. The private seed JSON can also name
-unverified recent issues, documentation or labels. These read statuses are not owner input
-and are refreshed when a discussion continues. The roster records each peer's
+application records, not SDK history. A board also lists the recent issues,
+documentation or labels that could not be read. This is not owner input
+and is refreshed when a discussion continues. A row for each peer records its
 measured credits and gaps even when a turn was interrupted or its reply was
 invalid. Approval requires the completed round's unanimous verdicts and
 matching version under current guidance. Older ballots still refer to a
@@ -89,7 +89,7 @@ is uncertain. The [service](../../src/server/slices/issues/brainstorming/service
 checks on startup and hourly, pruning at most 50 boards per transaction and
 yielding between full batches. A failed sweep logs a safe error code and
 retries on the next hourly tick. After 30 days from confirmation
-it clears the seed, private title and display name, posts, votes, checkpoints,
+it clears the seed, missing context, private title and display name, posts, votes, checkpoints,
 recaps and versions, retaining the board
 identity, roster and receipts. Archives and unresolved publications do not
 expire. Protect backups separately: pruning the database does not edit them.

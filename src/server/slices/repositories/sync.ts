@@ -81,7 +81,6 @@ type Job = {
   generation: number;
   state: OperationDto['state'];
   problem_code: string | null;
-  sources: string | null;
   provision_artifact_branch: number;
 };
 type SettledSources = [PromiseSettledResult<IssueRowDto[]>, PromiseSettledResult<PullRequestRowDto[]>];
@@ -294,9 +293,9 @@ export function createRepositoryService({
   );
   const sourceRows = db.prepare<
     [string, Source, string, number, number],
-    { ordinal: number; payload: string }
+    { ordinal: number; payload_json: string }
   >(`
-    SELECT ordinal,payload FROM repository_rows WHERE connection_id=? AND source=? AND view_state=? AND ordinal>?
+    SELECT ordinal,payload_json FROM repository_rows WHERE connection_id=? AND source=? AND view_state=? AND ordinal>?
     ORDER BY ordinal LIMIT ?`);
   const activeJob = db.prepare<[string, number], { id: string; state: string }>(
     `SELECT id, state FROM repository_sync
@@ -321,14 +320,14 @@ export function createRepositoryService({
 
   const requestArtifactBranch = db.prepare('UPDATE repository_sync SET provision_artifact_branch=1 WHERE id=?');
   const insertSync = db.prepare(`INSERT INTO repository_sync
-    (id,connection_id,user_id,generation,state,problem_code,sources,created_at,provision_artifact_branch)
-    VALUES (?,?,?,?,'queued',NULL,NULL,?,?)`);
+    (id,connection_id,user_id,generation,state,problem_code,created_at,provision_artifact_branch)
+    VALUES (?,?,?,?,'queued',NULL,?,?)`);
   const saveSource = db.prepare(`INSERT INTO repository_sources (connection_id,source,generation,revision,fetched_at,failed)
     VALUES (?,?,?,?,?,0) ON CONFLICT(connection_id,source) DO UPDATE SET
     generation=excluded.generation,revision=excluded.revision,fetched_at=excluded.fetched_at,failed=0`);
   const deleteRows = db.prepare('DELETE FROM repository_rows WHERE connection_id=? AND source=?');
   const insertRow = db.prepare(
-    'INSERT INTO repository_rows (connection_id,source,view_state,ordinal,payload) VALUES (?,?,?,?,?)',
+    'INSERT INTO repository_rows (connection_id,source,view_state,ordinal,payload_json) VALUES (?,?,?,?,?)',
   );
   const markSourceFailed = db.prepare(`INSERT INTO repository_sources (connection_id,source,generation,revision,fetched_at,failed)
     VALUES (?,?,?,NULL,NULL,1) ON CONFLICT(connection_id,source) DO UPDATE SET
@@ -336,11 +335,16 @@ export function createRepositoryService({
     fetched_at=CASE WHEN generation=excluded.generation THEN fetched_at END,
     generation=excluded.generation,failed=1`);
   const requeueSync = db.prepare(
-    "UPDATE repository_sync SET state='queued',problem_code=NULL,sources=NULL,created_at=? WHERE id=? AND state='running'",
+    "UPDATE repository_sync SET state='queued',problem_code=NULL,created_at=? WHERE id=? AND state='running'",
   );
   const finishSync = db.prepare(
-    "UPDATE repository_sync SET state=?,problem_code=?,sources=? WHERE id=? AND state='running'",
+    "UPDATE repository_sync SET state=?,problem_code=? WHERE id=? AND state='running'",
   );
+  const resultsOf = db.prepare<[string], SourceResults[number]>(
+    'SELECT name,state FROM repository_sync_sources WHERE sync_id=? ORDER BY ordinal',
+  );
+  const deleteResults = db.prepare('DELETE FROM repository_sync_sources WHERE sync_id=?');
+  const insertResult = db.prepare('INSERT INTO repository_sync_sources (sync_id,ordinal,name,state) VALUES (?,?,?,?)');
   const claimNextSync = db.prepare<[], Job>(`UPDATE repository_sync SET state='running' WHERE id=(
       SELECT id FROM repository_sync WHERE state='queued' ORDER BY created_at,id LIMIT 1
     ) RETURNING *`);
@@ -435,7 +439,7 @@ export function createRepositoryService({
     return {
       freshness: meta.failed ? 'stale' : 'current',
       items: rows.slice(0, limit).map((row) => {
-        const payload = JSON.parse(row.payload) as Record<string, unknown>;
+        const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
         if (kind === 'pull_requests') delete payload['checks'];
         if (
           factoryWorkItems &&
@@ -484,6 +488,12 @@ export function createRepositoryService({
     return { name: kind, state: retained ? 'unchanged' : 'failed' };
   }
 
+  const finishWithResults = db.transaction((id: string, state: Job['state'], problem: string | null, results: SourceResults) => {
+    if (!finishSync.run(state, problem, id).changes) return;
+    deleteResults.run(id);
+    results.forEach((result, index) => insertResult.run(id, index + 1, result.name, result.state));
+  });
+
   function finish(
     job: Job,
     state: Job['state'],
@@ -498,7 +508,7 @@ export function createRepositoryService({
       requeueSync.run(now(), job.id);
       return false;
     }
-    finishSync.run(state, problem, sources ? JSON.stringify(sources) : null, job.id);
+    finishWithResults.immediate(job.id, state, problem, sources ?? []);
     return true;
   }
 
@@ -780,12 +790,13 @@ export function createRepositoryService({
       if (!job || job.user_id !== requester.id) throw new ApiFailure('NOT_FOUND');
       const { found } = connection(job.connection_id, requester);
       if (found.generation !== job.generation) throw new ApiFailure('NOT_FOUND');
+      const sources = resultsOf.all(id);
       return {
         id,
         kind: 'sync_connection',
         state: job.state,
         problemCode: job.problem_code,
-        ...(job.sources && { sources: JSON.parse(job.sources) as SourceResults }),
+        ...(sources.length > 0 && { sources }),
       };
     },
     recoverInterrupted() {

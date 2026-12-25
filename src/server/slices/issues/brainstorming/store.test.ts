@@ -21,7 +21,7 @@ function setup() {
   const store = createBrainstormStore(db);
   const { id } = store.start(binding, input);
   const propose = (key: RoundKey) => { for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'All pages.' }); };
-  return { store, id, propose, read: () => store.read(binding, id) };
+  return { db, store, id, propose, read: () => store.read(binding, id) };
 }
 
 it('preserves formatted JSON in the seed and guidance but rejects nested credentials', () => {
@@ -385,6 +385,66 @@ it('recovers an interrupted discussion, leaves archives private and resumes only
   expect(recovered.read(binding, archived.id).state).toBe('archived');
   recovered.command(binding, archived.id, { action: 'resume', requestId: 'open', expectedSequence: 2 });
   expect(recovered.read(binding, archived.id)).toMatchObject({ state: 'paused', posts: [{ kind: 'idea' }] });
+});
+
+it('raises the sequence only when the missing context changes', () => {
+  const { store, id, read } = setup();
+  const notices: number[] = [];
+  store.subscribe(id, ({ sequence }) => notices.push(sequence));
+  store.setMissingContext(id);
+  expect(read().missingContext).toBeUndefined();
+  store.setMissingContext(id, ['recent_issues', 'documentation']);
+  store.setMissingContext(id, ['recent_issues', 'documentation']);
+  expect(read()).toMatchObject({ sequence: 2, missingContext: ['recent_issues', 'documentation'] });
+  store.setMissingContext(id, ['labels']);
+  expect(read()).toMatchObject({ sequence: 3, missingContext: ['labels'] });
+  store.setMissingContext(id, []);
+  expect(read().missingContext).toBeUndefined();
+  expect(notices).toEqual([2, 3, 4]);
+  store.pauseIfDiscussing(id, 'DRAFT_CANCELLED');
+  store.setMissingContext(id, ['labels']);
+  expect(read()).toMatchObject({ state: 'paused', sequence: 5 });
+  expect(read().missingContext).toBeUndefined();
+});
+
+it('counts credits for one peer, and marks usage that nobody measured', () => {
+  const { store, id, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  const other = read().roster[0];
+  for (const credits of [0.5, 0.25]) expect(store.record(key, { kind: 'usage', peer: 2, credits })).toBe(true);
+  expect(read().roster).toEqual([other, { peer: 2, model: 'claude', reasoningEffort: null, credits: 0.75, usageIncomplete: false }]);
+  expect(store.record(key, { kind: 'usage', peer: 2, credits: null })).toBe(true);
+  expect(store.record(key, { kind: 'usage', peer: 2, credits: null })).toBe(false);
+  store.record(key, { kind: 'usage', peer: 2, credits: 1 });
+  expect(read().roster[1]).toMatchObject({ credits: 1.75, usageIncomplete: true });
+  for (const peer of [0, 3]) expect(store.record(key, { kind: 'usage', peer, credits: 1 })).toBe(false);
+});
+
+it('marks only the peers that were answering when the server stopped', () => {
+  const { store, id, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  store.record(key, { kind: 'proposal', peer: 1, text: 'All pages.', credits: 1 });
+  store.record(key, { kind: 'progress', stage: 'propose', peer: 2, status: 'working' });
+  store.recoverInterrupted();
+  expect(read()).toMatchObject({ state: 'paused', roster: [{ usageIncomplete: false }, { usageIncomplete: true }],
+    progress: { steps: [{ status: 'submitted' }, { status: 'failed', problem: 'DRAFT_CANCELLED' }] } });
+});
+
+it('erases missing context with the private idea', () => {
+  const { db, store, id, propose, read } = setup();
+  store.setMissingContext(id, ['labels']);
+  const key = store.beginRound(binding, id, 'context')!;
+  propose(key);
+  for (const peer of [1, 2]) store.record(key, { ...vote, peer });
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
+  store.command(binding, id, { action: 'approve', requestId: 'publish', version: 1, expectedSequence: read().sequence });
+  store.publication.confirm(store.publication.begin(id), { key: '5', url: 'https://github.com/org/app/issues/5', missingLabels: [], unverified: [] });
+  expect(read()).toMatchObject({ state: 'published', missingContext: ['labels'] });
+  const { roster } = read();
+  expect(store.prunePublished(Date.now() + 1)).toBe(1);
+  expect(read().missingContext).toBeUndefined();
+  expect(db.prepare('SELECT count(*) FROM issue_brainstorm_missing_context').pluck().get()).toBe(0);
+  expect(read().roster).toEqual(roster);
 });
 
 it('rejects stale guidance, non-members and invalid commands without consuming the last round or its receipt', () => {

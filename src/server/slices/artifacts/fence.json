@@ -9,6 +9,7 @@
     "artifact_ownership_holds",
     "attachment_batches",
     "synced_artifact_blobs",
+    "work_item_attachments",
     "work_item_metadata"
   ]
 }

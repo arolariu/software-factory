@@ -44,8 +44,8 @@ it('rebinds the existing owner only after fresh approval of the replacement app'
     vault.close();
     f.db.prepare('INSERT INTO portal_sessions VALUES (?,?,?,?,?,?,?)')
       .run('anonymous','csrf',null,null,null,null,Date.now() + 60_000);
-    f.db.prepare('INSERT INTO management_flows VALUES (?,?,?,?,?,?,?,?)')
-      .run('old-flow','anonymous','ready',JSON.stringify({ host: 'github.com', binding: binding('old-app') }),
+    f.db.prepare('INSERT INTO management_flows VALUES (?,?,?,?,?,?,?,?,?,?,?,?)')
+      .run('old-flow','anonymous','ready','github.com',binding('old-app'),'portal',null,'{}',
         ref,Date.now() + 60_000,0,5000);
     const approve = vi.fn(async () => '42');
     await rebindManagedOwner(f.directory, origin, 'old-app', 'new-app', true, vi.fn(), approve);

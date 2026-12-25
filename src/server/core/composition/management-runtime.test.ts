@@ -30,7 +30,7 @@ it.each(['missing key', 'blank', 'unmarked', 'missing entries table', 'wrong key
   'requires a complete matching hosted vault for a saved setup flow (%s)',
   async (failure) => {
     const { root, db } = workspace();
-    db.exec("INSERT INTO management_flows VALUES ('flow','session','pending','{}','live-ref',1,1,1)");
+    db.exec("INSERT INTO management_flows VALUES ('flow','session','pending','github.com','app','portal',NULL,'{}','live-ref',1,1,1)");
     const path = join(root, 'credentials.sqlite');
     const keyPath = join(root, 'management-vault.key');
     const key = Buffer.alloc(32, 1);

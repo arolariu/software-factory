@@ -674,12 +674,13 @@ Listing a server's tools does not authorize any session to invoke them.
    key is not in that folder. Startup then upgrades old data without asking.
    This is safe to repeat. The desktop app waits for it, however long it takes.
 
-| Old data | After the upgrade to schema v58 |
+| Old data | After the upgrade to schema v59 |
 |---|---|
 | Plans and review verdicts in the first format | Rewritten in the current one. Approvals, feedback, commits and dates stay the same. Values that were never recorded are neutral, and missing check results stay empty. |
 | Runs held only because their plan was in the first format | GitHub-managed runs resume. No other run changes state. |
 | Tool listings from the removed runner | Deleted, together with the older listings they replaced. If they were the accepted ones, use **List tools** and accept them again. |
-| Lists of a run, such as the checks of a piece | Moved to tables of their own. The portal and published snapshots stay the same. |
+| Lists and small records, such as the checks of a piece, the drafts of a job run or the agents in a discussion | Moved to tables and columns of their own. The portal and published files stay the same. |
+| Times of scheduled jobs | Stored as numbers. Job files keep their readable times. |
 | Unused space in the database file | Returned to the disk. The first start can take a few seconds longer. It needs free disk space of about twice the file's size, and about as much memory as the file is large. A file with more than 256 MB of data is left as it is. |
 | Artifact branches with an older manifest or run schema | Upgraded by one metadata commit once the factory next checks the idle branch, usually within a few minutes. |
 
