@@ -184,6 +184,9 @@ async function showTrace(id) {
 /** A run that another device mirrored can have any text as its code, so this shows only what looks like one. */
 const safeCode = (code) => (code === null ? '' : /^[A-Z][A-Z0-9_]{0,79}$/.test(code) ? code : '(not a code)');
 
+/** The SDK and its tools choose these names, so this shows only what looks like one. */
+const safeName = (name) => (name === null ? '' : /^[\w.:/-]{1,128}$/.test(name) ? name : '(not a name)');
+
 async function open() {
   const { default: SQLite } = await import('better-sqlite3');
   const file = join(data, 'factory.sqlite');
@@ -218,7 +221,7 @@ async function run(id) {
     .forEach((write) => console.log(`write  ${clock(write.at)}  ${write.kind} ${write.state} ${safeCode(write.code)} attempts=${write.attempts}`));
   const levels = ['', 'error', 'warn', 'info', 'debug', 'trace'];
   for (const event of db.prepare("SELECT seq, level, category, sdk_type AS type, status, payload_json ->> '$.toolName' AS tool, occurred_at AS at FROM run_activity_events WHERE run_id = ? ORDER BY seq").iterate(id)) {
-    console.log(`${event.seq}  ${clock(event.at)}  ${levels[event.level]}  ${event.category}  ${event.type} ${event.status} ${event.tool ?? ''}`);
+    console.log(`${event.seq}  ${clock(event.at)}  ${levels[event.level]}  ${event.category}  ${safeName(event.type)} ${event.status} ${safeName(event.tool)}`);
   }
   db.close();
 }

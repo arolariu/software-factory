@@ -51,8 +51,9 @@ processes() {
     powershell.exe -NoProfile -NonInteractive -Command '
       $ErrorActionPreference = "Stop"
       [Console]::OutputEncoding = [Text.Encoding]::UTF8
-      Get-CimInstance Win32_Process | Where-Object { $_.Name -in "node.exe", "software-factory.exe" -and $_.ExecutablePath } | ForEach-Object {
-        $command = if ($_.CommandLine) { $_.CommandLine } else { $_.ExecutablePath }
+      Get-CimInstance Win32_Process | Where-Object { $_.Name -eq "node.exe" -or ($_.Name -eq "software-factory.exe" -and $_.ExecutablePath) } | ForEach-Object {
+        $program = if ($_.ExecutablePath) { $_.ExecutablePath } else { "?" }
+        $command = if ($_.CommandLine) { $_.CommandLine } else { $program }
         $folder = "-"
         if ($command -match "dist[/\\]server[/\\]main\.js") {
           try {
@@ -60,7 +61,7 @@ processes() {
             if ($library) { $folder = $library -replace "[/\\]node_modules[/\\]better-sqlite3[/\\].*", "" }
           } catch { $folder = "?" }
         }
-        "{0}`t{1:yyyy-MM-dd HH:mm}`t{2}`t{3}`t{4}" -f $_.ProcessId, $_.CreationDate, $_.ExecutablePath, $folder, $command
+        "{0}`t{1:yyyy-MM-dd HH:mm}`t{2}`t{3}`t{4}" -f $_.ProcessId, $_.CreationDate, $program, $folder, $command
       }' | tr -d '\r' | tr '\\' '/'
     return
   fi
@@ -127,6 +128,8 @@ instances() {
     else
       [[ $program =~ $app ]] || continue
       checkout=${BASH_REMATCH[1]}
+      # A new build can have replaced the file while the old one runs. Linux still has the old one.
+      [[ $platform != linux ]] || program=/proc/$pid/exe
       grep -qsaF "$dev_id" "$program" || continue
     fi
     checkout=$(real_path "$checkout") && is_checkout "$checkout" || continue
@@ -144,29 +147,56 @@ runs_here() {
 # Prints the first process that serves the files of this checkout, or that may do so. Unlike the list of what can be stopped,
 # this takes a server with any options, and one that this user can't look into.
 server_here() {
-  local all pid started program folder command path
+  local all pid started program folder command rest path checkout is_absolute is_unsure=''
   all=$(processes) || fail 'Could not list the running processes.'
   while IFS=$'\t' read -r pid started program folder command; do
+    if [[ $command == '?' ]]; then
+      # Windows hides everything about a process of an administrator, but not its ports.
+      if is_factory "$pid"; then printf '%s' "$pid"; return; fi
+      continue
+    fi
     [[ $program == '?' || $program =~ /node(js)?(\.exe)?$ ]] || continue
     # A container has its own files.
     [[ $command =~ (^|[\ \"/])dist/server/main\.js\"?(\ |$) && $command != *' --container' ]] || continue
-    path=${command%%dist/server/main.js*}
-    if [[ $platform != windows && $path =~ [\ \"=]/[^\"]*$ ]]; then
-      # An option can hold a path too, so try each place where one can begin.
-      folder=-
-      while [[ $path == *[\ \"=]/* ]]; do
-        path=/${path#*[ \"=]/}
-        if [[ -f $path/dist/server/main.js ]]; then folder=$path; break; fi
-      done
-    elif [[ $platform != windows && $folder != '?' ]]; then
-      folder=$folder/${path##*[ \"]}
+    rest=${command%%dist/server/main.js*}
+    [[ ${rest##*[ \"]} =~ ^(/|[A-Za-z]:/) ]] && is_absolute=yes || is_absolute=''
+    # Paths and options can have spaces, so try each place where the path can begin.
+    checkout=''
+    while true; do
+      if [[ $rest =~ ^(/|[A-Za-z]:/) ]]; then path=$rest; else path=$folder/$rest; fi
+      if [[ -f $path/dist/server/main.js ]]; then checkout=$path; break; fi
+      [[ $rest == *[\ \"=]* ]] || break
+      rest=${rest#*[ \"=]}
+    done
+    if [[ -z $checkout ]]; then
+      # An absolute path that isn't there is no file of this checkout.
+      [[ -z $is_absolute ]] || continue
+      # On Windows, the folder is the checkout.
+      checkout=$folder
+      if [[ $folder == - ]]; then is_unsure=yes; fi
     fi
-    [[ $folder == '?' ]] || folder=$(real_path "$folder") || continue
-    if [[ $folder == '?' ]] || grep -qixF -e "$repo" <<< "$folder"; then
+    [[ $checkout == '?' ]] || checkout=$(real_path "$checkout") || continue
+    if [[ $checkout == '?' ]] || grep -qixF -e "$repo" <<< "$checkout"; then
       printf '%s' "$pid"
       return
     fi
   done <<< "$all"
+  # A server on Windows shows its checkout only once it has loaded its library.
+  if [[ -n $is_unsure && ${1:-} != again ]]; then
+    sleep 3
+    server_here again
+  fi
+}
+
+# Tells whether a process answers like our server.
+is_factory() {
+  local listening ports number
+  listening=$(listeners) || fail 'Could not list the ports in use.'
+  ports=$(awk -F '\t' -v pid="$1" '$1 == pid { print $2 }' <<< "$listening")
+  for number in $ports; do
+    if [[ $(curl -fsS -m 3 "http://127.0.0.1:$number/api/build" 2>/dev/null) == *'"builtAt"'* ]]; then return 0; fi
+  done
+  return 1
 }
 
 # Tells whether a process is a start of this script. Its number can belong to another process by now.
