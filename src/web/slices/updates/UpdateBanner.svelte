@@ -7,7 +7,7 @@
   import CopyButton from '../../shell/ui/CopyButton.svelte';
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import { checkUpdateNow, readUpdate } from './api.js';
-  import { UPDATE_FIRST_CHECK_RETRY_MS, UPDATE_POLL_MS, UPDATE_REFRESH_MS, UPDATE_REQUEST_MS, UPDATE_TELEMETRY_COMPONENT } from './constants.js';
+  import { UPDATE_APP_RETRY_MS, UPDATE_FIRST_CHECK_RETRY_MS, UPDATE_POLL_MS, UPDATE_REFRESH_MS, UPDATE_REQUEST_MS, UPDATE_TELEMETRY_COMPONENT } from './constants.js';
   import { dismiss, forgetDismissed, readDismissed, reasonText, shouldShow } from './model.js';
 
   /** `desktop` is true in the desktop app, which can install the update itself. */
@@ -23,6 +23,8 @@
   let app = $state.raw<DesktopUpdateView | null>(null);
   let showCommand = $state(false);
   let starting = false;
+  /** The app's answer was unreadable once already, which the log needs to hear only once. */
+  let unreadable = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let firstCheck: ReturnType<typeof setTimeout> | undefined;
 
@@ -66,8 +68,11 @@
 
   function followProgress() {
     clearTimeout(timer);
+    if (lifetime.signal.aborted) return;
     const underWay = app && (app.state === 'downloading' || app.state === 'asking' || app.state === 'installing');
-    if (underWay && !lifetime.signal.aborted) timer = setTimeout(() => void follow(), UPDATE_POLL_MS);
+    if (underWay) timer = setTimeout(() => void follow(), UPDATE_POLL_MS);
+    // An app that hasn't answered yet is asked again, so that the button comes once the server is back.
+    else if (app === null && shown && byApp) timer = setTimeout(() => void follow(), UPDATE_APP_RETRY_MS);
   }
 
   async function follow() {
@@ -76,7 +81,8 @@
     } catch (error) {
       if (lifetime.signal.aborted) return;
       // The server stops while the app installs, and the last answer stays until it is back.
-      if (app === null) logUiEvent('warn', 'UI_UPDATE_APP_UNREADABLE', attrs, error);
+      if (app === null && !unreadable) logUiEvent('warn', 'UI_UPDATE_APP_UNREADABLE', attrs, error);
+      unreadable = true;
     }
     followProgress();
   }

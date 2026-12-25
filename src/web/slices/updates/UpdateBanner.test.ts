@@ -10,7 +10,7 @@ import '../../portal.css';
 // The page asks the app every second, and a page that came before the server's first check asks again after
 // about a minute. The tests don't wait that long.
 vi.mock('./constants.js', async (importOriginal) => ({
-  ...await importOriginal<typeof import('./constants.js')>(), UPDATE_POLL_MS: 20, UPDATE_FIRST_CHECK_RETRY_MS: 250,
+  ...await importOriginal<typeof import('./constants.js')>(), UPDATE_POLL_MS: 20, UPDATE_FIRST_CHECK_RETRY_MS: 250, UPDATE_APP_RETRY_MS: 30,
 }));
 
 const release = 'https://github.com/arolariu/software-factory/releases/tag/v0.4.0';
@@ -273,13 +273,28 @@ it('shows no button for an app that cannot be updated, and says why', async () =
   expect(buttons()).toEqual(['Later']);
 });
 
-it('shows no button for an app that does not answer', async () => {
+it('shows no button for an app that does not answer, and offers it once the app answers', async () => {
   update = desktop;
   view = () => new Response('', { status: 502 });
   show(true);
-  await expect.poll(() => reads).toBe(1);
+  await expect.poll(() => reads).toBeGreaterThan(1);
   await expect.element(page.getByText(headline)).toBeVisible();
   expect(buttons()).toEqual(['Later']);
+
+  view = idle;
+  await expect.element(button('Download & install')).toBeVisible();
+});
+
+it('stops asking an app that does not answer once the owner puts the update off', async () => {
+  update = desktop;
+  view = () => new Response('', { status: 502 });
+  show(true);
+  await expect.poll(() => reads).toBeGreaterThan(1);
+  await button('Later').click();
+  await expect.element(page.getByText(headline)).not.toBeInTheDocument();
+  const after = reads;
+  await new Promise((resolve) => setTimeout(resolve, 200));
+  expect(reads).toBeLessThanOrEqual(after + 1);
 });
 
 it('does not offer to install in a browser, whichever the installation', async () => {
