@@ -105,8 +105,14 @@ function world(options: { port?: 'github' | 'local' | 'none'; identity?: boolean
   const store = createRunStore(db, () => NOW);
   const calls: string[] = [];
   const commits: CommitInput[] = [];
-  const state: { remote: Remote | null; onCommit?: (input: CommitInput) => void } = {
+  const state: {
+    remote: Remote | null;
+    onCommit?: (input: CommitInput) => void;
+    /** Makes the port wait for these before it answers. */
+    held: { validate?: Promise<void>; commit?: Promise<void> };
+  } = {
     remote: { snapshot: snapshot('run-1'), blobSha: sha('b'), headSha: sha('d') },
+    held: {},
   };
   const fake: RunTakeoverPort = {
     async readRemoteSnapshot() { calls.push('read'); return structuredClone(state.remote); },
@@ -115,9 +121,14 @@ function world(options: { port?: 'github' | 'local' | 'none'; identity?: boolean
       calls.push('commit');
       commits.push(input);
       state.onCommit?.(input);
+      await state.held.commit;
       return { commitSha: sha('e'), blobSha: gitBlobSha(input.bytes) };
     },
-    validateAccount() { calls.push('validate'); return { connectionGeneration: 2 }; },
+    validateAccount() {
+      calls.push('validate');
+      const connection = { connectionGeneration: 2 };
+      return state.held.validate ? state.held.validate.then(() => connection) : connection;
+    },
     hydrateRemote() { calls.push('hydrate'); },
     recordCommitted() { calls.push('recorded'); },
   };
@@ -213,6 +224,24 @@ it('resumes a run while another device runs the same issue', async () => {
   await commands.takeover(alice, 'run-1', resume());
   expect(store.run('run-1')).toMatchObject({ syncMode: 'owned', ownerDeviceId: 'device-local', ownershipEpoch: 2 });
   expect(store.run('run-other')).toMatchObject({ syncMode: 'mirrored' });
+});
+
+it('records a takeover as soon as its commit returns, so a resume of the same issue that answers then is refused', async () => {
+  const { store, calls, commits, state, commands } = world();
+  mirror(store, 'run-2');
+  let release!: () => void;
+  const answers = new Promise<void>((resolve) => { release = resolve; });
+  state.held.commit = answers;
+  const first = commands.takeover(alice, 'run-1', resume());
+  await vi.waitFor(() => expect(commits).toHaveLength(1));
+  state.held.validate = answers;
+  const second = commands.takeover(alice, 'run-2', resume({ requestId: 'req-2' }));
+  await vi.waitFor(() => expect(calls.filter((call) => call === 'validate')).toHaveLength(2));
+  release();
+  await first;
+  await expect(second).rejects.toMatchObject({ code: 'RUN_ALREADY_ACTIVE' });
+  expect(commits).toHaveLength(1);
+  expect(store.run('run-2')).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 1 });
 });
 
 it('takes over a Classic Git run with a checkpoint and the proof the owner confirmed', async () => {

@@ -492,10 +492,11 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
   }
 
   /**
-   * Saves the intent before it publishes `next`, so that a crash in between can be repaired. Returns the commit, or `null`
-   * when the run moved during the commit but shows it after all, and the takeover is already recorded.
+   * Saves the intent before it publishes `next`, so that a crash in between can be repaired. Records the takeover as soon
+   * as the commit returns, before any other request runs, so that none sees the run published here but not owned here.
+   * When the run moved during the commit but shows it after all, the takeover is recorded from the intent instead.
    */
-  async function publishTakeover(attempt: TakeoverAttempt, next: TakeoverSnapshot) {
+  async function publishTakeover(attempt: TakeoverAttempt, next: TakeoverSnapshot): Promise<void> {
     const { requester, run, port, device, input, choice, signed, remote } = attempt;
     const savedIntent = store.saveTakeoverIntent({
       runId: run.id, requesterId: requester.id, requestId: input.requestId, fingerprint: signed,
@@ -507,8 +508,9 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
     const commitMessage = choice.intent === 'stop'
       ? `Stop run ${run.id} from ${device.deviceLabel} (epoch ${next.nextEpoch})`
       : `Take over run ${run.id} on ${device.deviceLabel} (epoch ${next.nextEpoch})`;
+    let committed: PublishedTakeover;
     try {
-      return await port.commitSnapshot(requester, run, {
+      committed = await port.commitSnapshot(requester, run, {
         snapshot: next.snapshot,
         ...(remote.local && { local: remote.local }),
         bytes: next.bytes,
@@ -517,9 +519,10 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
       });
     } catch (error) {
       const moved = error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED';
-      if (moved && await settleMovedCommit(attempt, savedIntent)) return null;
+      if (moved && await settleMovedCommit(attempt, savedIntent)) return;
       throw error;
     }
+    await recordTakeover(attempt, next, committed);
   }
 
   /** Records the takeover in one transaction, unless the same request finished while this one waited for the commit. */
@@ -664,8 +667,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         remote, run: initial, device, intent: choice.intent, clearGuidance: choice.clearGuidance,
         expectedEpoch: input.expectedEpoch, at: now(),
       });
-      const committed = await publishTakeover(attempt, next);
-      if (committed) await recordTakeover(attempt, next, committed);
+      await publishTakeover(attempt, next);
     },
   };
 }
