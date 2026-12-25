@@ -210,14 +210,24 @@ it('recovers from empty sources and cancels without writing', async () => {
 it('protects an untitled local draft and replays the same tracker operation after a lost reply', async () => {
   const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
   const writes: { requestId: string }[] = [];
+  const refreshes: unknown[] = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [local] });
-    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.includes('/pull-requests?')) {
+      const items = refreshes.length ? [{ ...samplePull, key: '8', title: 'New topic', session: null,
+        url: '/pull-requests?repo=r1&pull=8', sourceBranch: 'topic', author: null }] : [];
+      return Response.json({ freshness: 'current', items, nextCursor: null });
+    }
+    if (url.endsWith('/sync')) {
+      refreshes.push(JSON.parse(String(init?.body)));
+      return Response.json({ operationId: 'refresh' });
+    }
+    if (url.endsWith('/operations/refresh')) return Response.json({ state: 'completed', problemCode: null });
     if (url.endsWith('/branches')) return Response.json({ sources: ['topic'], target: 'main', generation: 1, complete: true });
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
     if (url.endsWith('/pull-requests')) {
       writes.push(JSON.parse(String(init?.body)));
-      if (writes.length === 1) throw new TypeError('Disconnected');
+      if (writes.length === 1) return new Response(null, { status: 204 });
       return Response.json({ key: '8' });
     }
     return Response.json({ runs: [] });
@@ -243,9 +253,47 @@ it('protects an untitled local draft and replays the same tracker operation afte
   await expect.element(button('Create pull request')).toBeDisabled();
   await button('Recheck request').click();
   await expect.element(page.getByText(/Created pull request #8/)).toBeVisible();
+  await button('New topic').click();
+  await expect.element(page.getByText(/Author:.*Unknown/)).toBeVisible();
+  expect(refreshes).toEqual([{ trigger: 'automatic' }]);
+  await expect.element(page.getByText(/Sync the queue again/)).not.toBeInTheDocument();
   expect(writes).toHaveLength(2);
   expect(writes[0]).toMatchObject({ action: 'create', source: 'topic', requestId: expect.any(String) });
   expect(writes[1]).toEqual(writes[0]);
+});
+
+it('keeps two unresolved hosted creations separate when one is confirmed', async () => {
+  const calls: { requestId: string }[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/branches')) return Response.json({ sources: ['one', 'two'], target: 'main', generation: 7, complete: true });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/pull-requests') || url.endsWith('/recheck')) {
+      calls.push(JSON.parse(String(init?.body)));
+      if (url.endsWith('/recheck')) return Response.json({ key: calls.length === 3 ? '10' : '11' });
+      return Response.json({ code: 'PULL_WRITE_UNCERTAIN' }, { status: 409 });
+    }
+    return Response.json({ runs: [] });
+  });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await button('New pull request').click();
+  const source = page.getByRole('combobox', { name: 'Source branch' });
+  for (const branch of ['one', 'two']) {
+    await source.selectOptions(branch);
+    await page.getByLabelText('PR title').fill(branch);
+    await button('Create pull request').click();
+    await expect.element(button('Recheck request')).toBeVisible();
+  }
+  await source.selectOptions('one');
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Created pull request #10/)).toBeVisible();
+  await button('New pull request').click();
+  await button('Recheck request').click();
+  await expect.element(page.getByText(/Created pull request #11/)).toBeVisible();
+  expect(calls[0]!.requestId).not.toBe(calls[1]!.requestId);
+  expect(calls.slice(2)).toEqual(calls.slice(0, 2).map(({ requestId }) => ({ requestId, generation: 7 })));
 });
 
 it('keeps standalone and Factory PRs distinct through filtering and shows both closed outcomes', async () => {
@@ -272,6 +320,13 @@ it('keeps standalone and Factory PRs distinct through filtering and shows both c
   const row = (title: string) => page.getByRole('row').filter({ hasText: title });
   await expect.element(row(mine.title).getByText('Merged', { exact: true })).toBeVisible();
   await expect.element(row(samplePull.title).getByText('Closed', { exact: true })).toBeVisible();
+  await button('Filters').click();
+  await page.getByLabelText('PR status').selectOptions('Merged');
+  await expect.element(button(samplePull.title)).not.toBeInTheDocument();
+  await expect.element(button(mine.title)).toBeVisible();
+  await button('Active').click();
+  await expect.element(page.getByLabelText('PR status')).toHaveValue('');
+  await expect.element(button(samplePull.title)).toBeVisible();
 });
 
 it('opens a linked standalone local PR and blocks a stale or incomplete merge', async () => {
@@ -288,7 +343,8 @@ it('opens a linked standalone local PR and blocks a stale or incomplete merge', 
     if (url.endsWith('/pull-requests/84')) return Response.json(review);
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
     if (url.endsWith('/pull-requests')) {
-      if (!review.draft) return Response.json({ code: errors.shift() }, { status: 409 });
+      if (!review.draft && errors.length) return Response.json({ code: errors.shift() }, { status: 409 });
+      if (!review.draft) review.state = 'merged';
       review.draft = false;
       return Response.json({ key: '84' });
     }
@@ -317,6 +373,10 @@ it('opens a linked standalone local PR and blocks a stale or incomplete merge', 
       await expect.element(page.getByText(text)).toBeVisible();
       await button('Refresh review').click();
     }
+    await button('Merge pull request').click();
+    await button('Confirm merge').click();
+    await expect.element(page.getByText(/Merged pull request #84/)).toBeVisible();
+    await expect.element(button('Merge pull request')).not.toBeInTheDocument();
   } finally { history.replaceState(null, '', previous); }
 });
 
@@ -601,12 +661,18 @@ it('separates no run, awaiting approval, passed and missing checks when cross-fi
   const status = page.getByLabelText('PR status');
   const checks = page.getByRole('combobox', { name: 'Recorded checks' });
   await association.selectOptions('pending');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Remove Run: Needs you' })).toBeVisible();
+  await page.getByRole('button', { name: 'Filters (1)' }).click();
   await status.selectOptions('Draft');
   await page.getByRole('button', { name: 'Needs approval' }).click();
   await expect.element(page.getByText('Plan: Review revision two')).toBeVisible();
   await expect.element(page.getByText('Recorded piece checks: Pending')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open run', exact: true })).toHaveAttribute('href', '/runs/run-101');
   await association.selectOptions('linked');
+  await page.getByRole('button', { name: 'Filters', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Remove Run: Linked' })).toBeVisible();
+  await page.getByRole('button', { name: 'Filters (2)' }).click();
   await status.selectOptions('Open');
   await checks.selectOptions('Passed');
   await expect.element(page.getByRole('button', { name: 'Passed', exact: true })).toBeVisible();
