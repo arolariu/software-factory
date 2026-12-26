@@ -204,10 +204,10 @@ Help the owner edit the notes on GitHub. Say what changed for them. Say whether 
 ## 9. Publish
 
 ```bash
-gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[].tagName'
+gh release view --json tagName --jq .tagName
 ```
 
-That is the latest published release, or nothing before the first. If it is higher than vX.Y.Z, stop and tell the owner. `--latest` would point `latest.json` back at X.Y.Z, and copies would stop being offered the newer release.
+Without a tag, `gh release view` reads the release marked **Latest**, the one whose `latest.json` installed copies read. Before the first release it says `release not found`. On any other error, stop and try again. If the latest is higher than vX.Y.Z, stop and tell the owner. `--latest` would point `latest.json` back at X.Y.Z, and copies would stop being offered the newer release.
 
 Otherwise ask: "Publish vX.Y.Z as the latest release? Installed copies will offer it within a day, or at **Check for updates**." On yes:
 
