@@ -9,17 +9,85 @@ version: 1
 claimedByInstanceId: inst-bed6d39c
 leaseExpiresAt: 2026-12-26T09:45:06.809Z
 startedAt: 2026-12-26T09:00:06.809Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-26T09:00:40.621Z
+durationSec: 34
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 11.2252
+outcome: needs_decision
+summary: "Two Cargo zip update failures warrant a focused investigation, including one at the reported main HEAD. The 13
+  Desktop failures belong on existing issue #163. Source files were unavailable, so no code-level refactorings were
+  verified."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (e66ae9d): 20 open PRs, 20 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 9bd5f9eec6b5e3fdf193e2fc177f8e931e33fd115690673b8ba31d7c7c399f6f
+output:
+  reportMarkdown: >-
+    ## Daily grooming — 2026-12-26
+
+
+    **One new draft:** investigate the `/src-tauri` zip dependency update. It failed on two revisions, including the
+    `0.0.1` release merge. A Desktop run also failed on the earlier revision, but the snapshot contains no logs showing
+    that the failures share a cause.
+
+
+    | Area | Evidence | Disposition |
+
+    | --- | --- | --- |
+
+    | Desktop CI | 13 failed runs on distinct revisions from Dec 23–26; [latest listed
+    failure](https://github.com/arolariu/software-factory/actions/runs/51869132300) | Use #163 and its planning PR #164
+    rather than opening another Desktop issue. No BYOC failure is listed in this snapshot. |
+
+    | Core simplification | PR #167 already proposes replacing custom diff, YAML, cache, queue and cron logic. | Review
+    that diff before proposing further replacements. |
+
+    | Run instructions | PR #165 changes how instructions are generated; PR #170 changes their content. | Review the
+    generated instructions with both changes applied before treating any overlap as duplication. |
+
+
+    **Scope:** The snapshot reports `main` at `e66ae9d923c4`. No checkout, source files or workflow logs were available
+    for inspection. Latest `main` was not independently pulled, and the project-by-project source review remains
+    incomplete.
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Diagnose the recurring Cargo zip update failure in /src-tauri
+    summary: Compare the two failed zip update jobs, identify the first actionable error in each, and determine whether the
+      fix belongs in dependency maintenance or the existing Desktop CI issue.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      The `/src-tauri` Cargo update for `zip` failed at
+      [`1492db62b34a`](https://github.com/arolariu/software-factory/actions/runs/51869144436) and again at the [`0.0.1`
+      release merge](https://github.com/arolariu/software-factory/actions/runs/51874619072). [Desktop also
+      failed](https://github.com/arolariu/software-factory/actions/runs/51869132300) at the first revision. The shared
+      revision alone does not establish a shared cause.
+
+
+      **Acceptance criteria**
+
+      - Record the first actionable error and failing step from each update log, omitting credentials and other
+      sensitive values.
+
+      - Compare those errors with the same-revision Desktop failure. If #163 covers the same cause, attach the evidence
+      there and close this as a duplicate.
+
+      - Otherwise, apply the smallest correction supported by the logs and link a successful `/src-tauri` zip update
+      check. A passing Desktop build alone does not verify the updater.
+    labels:
+      - dependencies
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
