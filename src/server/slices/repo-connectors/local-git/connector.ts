@@ -19,6 +19,7 @@ import { localWorkItems } from './work-items.js';
 import { localStandalone } from './standalone.js';
 import { createLocalMedia } from './media.js';
 import { createLocalSource } from './source.js';
+import { informationSource } from './information-source.js';
 import { createLocalRunHost } from './pulls.js';
 import { localCheckpoints } from './checkpoints.js';
 import type { RunRecord } from '../../runs/types.js';
@@ -214,7 +215,7 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
 
   return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems,
     standalone: (binding: LocalBinding) => localStandalone(binding, tracker(binding)),
-    media, image, documentation, runHost, checkpoints,
+    media, image, documentation, informationSource, runHost, checkpoints,
     bindRunHistory(handler: NonNullable<typeof importer>) { importer = handler; },
   };
 }

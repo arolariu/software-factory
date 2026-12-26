@@ -21,7 +21,7 @@ function validatePath(path: string) {
   }
 }
 
-function parseTree(line: string) {
+export function parseTree(line: string) {
   const match = /^100(?:644|755) blob ([a-f0-9]{40}) +(\d+)\t(.+)$/.exec(line);
   if (!match?.[1] || !match[3]) return null;
   return { sha: match[1], size: Number(match[2]), path: match[3] };
