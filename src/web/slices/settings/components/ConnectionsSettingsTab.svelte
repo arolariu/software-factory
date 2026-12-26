@@ -34,6 +34,7 @@
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import When from '../../../shell/ui/When.svelte';
   import LocalGitConnect from '../../repo-connectors/LocalGitConnect.svelte';
+  import RepositoryIndex from '../../repository-information/RepositoryIndex.svelte';
   import {
     ARTIFACT_BRANCH_FAMILIES,
     ARTIFACT_BRANCH_REASON_TEXT,
@@ -61,6 +62,7 @@
     onSignOut,
     onStartFlow,
     onDisconnectConnection,
+    confirm,
     onLocalConnected,
     onRunArtifactBranchAction,
     onCheckCatalog,
@@ -81,6 +83,7 @@
     onSignOut: () => void;
     onStartFlow: (intent: AuthorizationIntent) => void;
     onDisconnectConnection: (connectionId: string) => void;
+    confirm: ((request: ConfirmRequest) => Promise<boolean>) | undefined;
     onLocalConnected: () => Promise<void>;
     onRunArtifactBranchAction: (connectionId: string, action: ArtifactBranchAction) => void;
     onCheckCatalog: (accountId: string) => void;
@@ -235,6 +238,11 @@
                 </div>
                 {#if reason}<p class="muted artifact-branch-reason">{reason}</p>{/if}
               </div>
+              {#if active && connection.state === 'connected' && connection.access !== 'denied'}
+                {#key disconnectBinding(connection)}
+                  <RepositoryIndex {connection} {confirm} {busy} />
+                {/key}
+              {/if}
             {/if}
           </li>
         {/each}
