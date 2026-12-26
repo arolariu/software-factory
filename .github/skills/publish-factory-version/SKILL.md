@@ -224,4 +224,9 @@ gh release edit vX.Y.Z --draft=true
 curl -fsSL https://github.com/arolariu/software-factory/releases/latest/download/latest.json | grep -m1 '"version"'
 ```
 
-`latest.json` now names the release before it. Nobody is offered X.Y.Z any more, and copies that already updated stay updated. Fix the cause on main, and release a higher version from step 2 with a new tag.
+`latest.json` now names the newest release that is still published, and `curl` fails with a 404 if none is. Tell the owner what that changes:
+- A copy stops offering X.Y.Z at its next check, within a day or at **Check for updates**. Until then, a web checkout's command can still install it, because the tag stays.
+- If no release is left, those checks fail, and copies offer X.Y.Z until their server restarts.
+- Copies that already updated stay updated.
+
+Fix the cause on main, and release a higher version from step 2 with a new tag.
