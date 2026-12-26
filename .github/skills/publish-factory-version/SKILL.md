@@ -30,8 +30,8 @@ Check the one-time setup. These commands only read:
 ```bash
 gh api 'repos/{owner}/{repo}/environments/release' --jq '[.protection_rules[] | select(.type == "required_reviewers") | {reviewers: [.reviewers[] | .type + " " + (.reviewer.login // .reviewer.slug)], prevent_self_review}]'
 gh api 'repos/{owner}/{repo}/environments/release/deployment-branch-policies' --jq '[.branch_policies[] | .type + " " + .name]'
-gh api 'repos/{owner}/{repo}/environments/release/secrets' --jq '[.secrets[].name]'
-gh api 'repos/{owner}/{repo}/actions/secrets' --jq '[.secrets[].name]'
+gh api --paginate 'repos/{owner}/{repo}/environments/release/secrets' --jq '.secrets[].name'
+gh api --paginate 'repos/{owner}/{repo}/actions/secrets' --jq '.secrets[].name'
 gh api 'repos/{owner}/{repo}/rulesets' --jq '[.[] | select(.target == "tag") | {id, name, enforcement}]'
 gh api 'repos/{owner}/{repo}/rulesets/<id>' --jq '{enforcement, include: .conditions.ref_name.include, exclude: .conditions.ref_name.exclude, rules: [.rules[].type], bypass: [(.bypass_actors // [])[] | .actor_type + " " + (.actor_id | tostring)]}'
 ```
