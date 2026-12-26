@@ -10,7 +10,7 @@ export function eligiblePath(path: string) {
   if (path.length > 1024 || /[\\:\x00-\x1f\x7f]/u.test(path) || redactSecrets(path) !== path) return false;
   if (path.split('/').some(part => !part || part.startsWith('.') || excluded.test(part))) return false;
   if (/\.(?:g|generated|designer|min)\.(?:cs|tsx?)$/iu.test(path)) return false;
-  return rootGuides.has(path) || /^(?:docs|adr|adrs)\/.+\.md$/iu.test(path) || /\.(?:cs|tsx?)$/iu.test(path);
+  return rootGuides.has(path) || /^(?:docs|adr|adrs)\/.+\.md$/iu.test(path) || /\.(?:cs|tsx?)$/u.test(path);
 }
 
 export function safeText(bytes: Uint8Array): string | null {

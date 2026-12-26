@@ -34,4 +34,5 @@ export interface ExtractedFile {
   records: EvidenceRecord[];
   inputs: string[];
   links: string[];
+  parseFailed?: boolean;
 }
