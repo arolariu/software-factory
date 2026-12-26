@@ -49,7 +49,7 @@ A newer version without a published release means a release is under way. Go on 
 | A draft release | 8 |
 | A published release that nobody has updated to yet | 10 |
 
-Check a tag that is already pushed as in step 5, with the tag in place of `<sha>`. If it isn't on main, it's a tag on the wrong commit: see step 6. If the owner asks for a higher version than a release under way, leave the older tag as it is and start at step 2.
+For a tag that is already pushed, `<sha>` is the version PR's merge, from `gh pr list --state merged --head release/X.Y.Z --json number,mergeCommit`. `git rev-parse 'vX.Y.Z^{commit}'` must print that SHA. Otherwise the tag is on the wrong commit: see step 6. If there's no such PR, ask the owner which merge set the version. If the owner asks for a higher version than a release under way, leave the older tag as it is and start at step 2.
 
 Done when you can tell the owner main's version, the newest tag and release, any run in progress, and what the setup lacks.
 
