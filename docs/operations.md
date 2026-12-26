@@ -403,7 +403,8 @@ by hand once.
 ### Release a version
 
 A release is made by [one workflow](../.github/workflows/release.yml), which stops at a draft.
-Nothing publishes it but you.
+Nothing publishes it but you. In Copilot, [`/publish-factory-version`](../.github/skills/publish-factory-version/SKILL.md)
+goes through these steps with you, and asks before each one that can't be undone.
 
 **Once, before the first release.** Only you do these, in the repository's settings on GitHub.
 
@@ -413,13 +414,15 @@ Nothing publishes it but you.
    in the repository. If you lose it, installed apps can never update, and each owner must install
    a release by hand. [ADR 0042](adr/0042-releases-and-updates-from-github.md) has the reasons.
 2. **The `release` environment.** In **Settings → Environments**, create `release`. Add yourself
-   as a required reviewer, and leave **Prevent self-review** off, because you are the only one
+   as its only required reviewer, and leave **Prevent self-review** off, because you are the only one
    who can approve your own release. Restrict its deployments to tags that match `v*`.
 3. **Its two secrets.** In `release`, add `TAURI_SIGNING_PRIVATE_KEY` (the content of the private
    key file) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Don't add them as repository secrets: a pull
    request's workflow could then reach them.
-4. **A tag rule.** In **Settings → Rules → Rulesets**, protect tags that match `v*`, so that only
-   you can create them, and nobody can move or delete one.
+4. **A tag rule.** In **Settings → Rules → Rulesets**, choose **New ruleset → New tag ruleset**. Set
+   it **Active**, target tags that match `v*`, turn on **Restrict creations**, **Restrict updates**
+   and **Restrict deletions**, and add **Repository admin** as the only bypass. Then only you can
+   create, move or delete a release tag.
 
 **For each release.**
 
@@ -442,7 +445,9 @@ Nothing publishes it but you.
    a day, or at **Check for updates**.
 7. **Update from the previous release** on each system, as in
    [Try the app by hand](#try-the-app-by-hand). If that fails, set the release back to a draft with
-   `gh release edit v0.4.0 --draft=true`. Nobody is offered it any more, and installations that
+   `gh release edit v0.4.0 --draft=true --title "Withdrawn: Software Factory 0.4.0"`, so that the
+   draft isn't taken for one that waits to be published. Installations stop offering it at their
+   next check, within a day, or after a restart if no other release is published. Those that
    already updated stay updated. Fix the cause and release the next version, with a new tag.
 
 **The first two releases rehearse the real path.** Install the first one by hand, then update to
