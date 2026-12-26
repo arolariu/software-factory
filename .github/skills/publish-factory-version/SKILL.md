@@ -7,7 +7,7 @@ description: Use when the owner of this repository wants to publish a new versio
 
 Takes a version number to a published release that installed copies update to. [Release a version](../../../docs/operations.md#release-a-version) says why each step exists. This skill gives the order, the commands and the checks.
 
-You do the work. The owner decides, in this conversation, at four points: merging the version PR, pushing the tag, publishing the draft and withdrawing a release. Stop at each, say what will happen, and wait for a yes. Ask at each point even after "just do it all": each one is public and hard to undo.
+You do the work. The owner decides, in this conversation, at these points: merging the version PR, pushing the tag, cancelling a run or deleting a tag, publishing the draft and withdrawing a release. Stop at each, say what will happen, and wait for a yes. Ask at each point even after "just do it all": each one is public and hard to undo.
 
 The owner also approves the `release` environment on GitHub, by hand, because that approval lets the workflow use the signing key. Send them the link and wait. Never approve it for them with `gh api`.
 
@@ -132,15 +132,26 @@ The run appears a few seconds after the push. Done when it's listed. Note its id
 
 ## 6. The owner approves
 
-`verify` takes about a minute. It checks that the tag names the version in `package.json`, that the version files agree, and `npm run check`. It doesn't check that the tag is on main. If it fails, nothing was signed. Read `gh run view <run> --log-failed`. For a tag on the wrong commit, ask the owner whether to delete it and tag the version's merge on main (`git push origin --delete vX.Y.Z`, which a tag ruleset may refuse), or to take the next version from step 2.
-
-Then the three package jobs wait for the `release` environment:
-
 ```bash
+gh run view <run> --json headSha --jq .headSha
 gh api 'repos/{owner}/{repo}/actions/runs/<run>/pending_deployments' --jq '[.[].environment.name]'
 ```
 
-It prints `[]` while `verify` runs, and `["release"]` once the run waits. Tell the owner: open the run's URL, choose **Review deployments**, tick **release**, and choose **Approve and deploy**. One approval starts all three. Done when the package jobs run.
+The run must build the merge: its `headSha` is `<sha>`. If it isn't, the tag is on the wrong commit. See below, and tell the owner not to approve the run, because the approval would sign that commit.
+
+`verify` takes about a minute. It checks that the tag names the version in `package.json`, that the version files agree, and `npm run check`. It doesn't check that the tag is on main. If it fails, nothing was signed. Read `gh run view <run> --log-failed`.
+
+Then the three package jobs wait for the `release` environment. `pending_deployments` prints `[]` while `verify` runs, and `["release"]` once the run waits. Tell the owner: open the run's URL, choose **Review deployments**, tick **release**, and choose **Approve and deploy**. One approval starts all three. Done when the package jobs run.
+
+**A tag on the wrong commit.** Ask the owner whether to move the tag to the version's merge on main, or to leave it and take the next version from step 2. Either way, cancel its run first. Until it ends, a new run for the same tag waits behind it. To move the tag, on yes:
+
+```bash
+gh run cancel <run>
+git push origin --delete vX.Y.Z
+git tag -d vX.Y.Z
+```
+
+Then tag the merge from step 5. A tag ruleset may refuse the deletion. Then take the next version.
 
 ## 7. Watch the run
 
