@@ -373,15 +373,40 @@ encodes at most 16 inputs from one file per batch: changing batch membership
 can change INT8 inference. The resulting vectors stay Float32.
 
 The [ranker](../../src/server/slices/repository-information/ranking.ts)
-shares slots between independent lists, preferring documents unless a
-declaration name matches exactly. Candidate sections need similarity of
-at least 0.50 with a shared search term, or 0.65 without one. Explicit
-identifiers and likely names must occur in the candidate's terms. These
-heuristics can miss lowercase names and reject useful paraphrases. Neither
-similarity nor a term match proves a claim. No eligible candidates yields
-no match; candidates failing support checks yield below threshold.
-Resolution reads only
-the selected pinned blob, returning a Markdown span or a sanitized declaration.
+selects from up to 64 distinct candidates per channel. Full declaration
+names come first (literal case, then folded case), then qualified suffixes,
+then descriptive BM25 matches. Overloads keep separate evidence IDs. Prose
+needs cosine of at least 0.50, or 0.65 for semantic-only context. Rare
+original terms, heading agreement and a bounded stop/cancel heading boost
+affect prose order, not support. The cache counts up to 65,536 additional
+term-frequency entries per corpus. After exact names, strong symbol coverage
+favors two declarations per passage; otherwise three passages per declaration.
+The reader skips duplicates and overlapping spans and returns up to eight
+hits by default (maximum 20), without filling empty slots with rejected hits.
+For exclusion and deduplication, passages with the same ordered list of
+indexed terms count as equivalent even across files. This conservative
+test can group passages that differ only in punctuation or repeated words.
+For cancellation requests, a declaration needs both action and object;
+the heading boost also requires object agreement.
+
+[Admission](../../src/server/slices/repository-information/admission.ts)
+is separate from ordering. `direct` requires a literal declaration or
+corroboration of the original specific terms together in one record. A
+component of a longer identifier cannot establish a quoted name. For a
+from/to mapping the indexed terms must preserve that direction. This is
+not a factual entailment check. `related` includes useful partial evidence,
+expansion-only matches and strong paraphrases. Neither a path nor an expansion
+establishes a missing name. A direct set may contain related hits; several
+related hits never add up to a direct one. A related-only result carries
+`PARTIAL_EVIDENCE`. When a named constraint can be identified reliably,
+`gaps` points into the original query (half-open UTF-16 offsets). Otherwise
+the warning is general. Only returned records inform these gaps.
+
+`none` retains the reason: empty index, no match, below threshold or the
+specific operational failure. Query policy 1 is independent of the stored
+ranking metadata (version 2). Search never reads source blobs to rerank.
+Resolution reads only the selected pinned blob, returning a Markdown span
+(UTF-8 byte offsets) or a sanitized declaration.
 Stale, absent, unverified, empty and weak results are not grounded evidence.
 Neither the issue composer nor its drafting sessions depend on this index.
 

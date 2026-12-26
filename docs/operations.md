@@ -532,6 +532,13 @@ offline. If the model is missing or damaged, restore the installation or
 substitute. Cancellation during inference waits for at most the current
 native batch before the indexer checks again.
 
+Changing search order or [evidence support rules](architecture/README.md#repository-information)
+does not require refreshing an otherwise current BGE index. The server can
+return related material without establishing the whole request. For example,
+an importer guide can help plan a new integration without confirming support
+for that integration. Missing evidence is not proof that a feature is absent.
+No search result triggers a refresh or a switch in drafting behavior.
+
 **Upgrade:** an index made by the previous encoder is **Out of date** even
 at the same commit. Choose **Re-index repository** in the installation that
 trusts that head. The first refresh recomputes all vectors and can take

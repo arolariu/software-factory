@@ -76,11 +76,22 @@ reads use local authorization only.
 `INFORMATION_SEARCH` reports elapsed time, candidate and selection counts,
 maximum score and outcome. Scores are channel-specific, not probabilities:
 cosine for prose, normalized BM25 for symbols and 1 for exact symbols.
+These scores exclude reranking bonuses. Both direct and related results
+count as successful searches; success does not establish support. The
+reader does not log missing names or query offsets.
 Look for `INFORMATION_OPERATION_FAILED`,
 `INFORMATION_INSPECTION_FAILED` and `INFORMATION_SEARCH_STOPPED` when a check
 fails. Do not attach queries, paths, Git authors, excerpts or vectors to logs.
 The [synthetic evaluation](../src/server/slices/repository-information/evaluation.test.ts)
 measures cold and warm queries separately; its scores are not rollout gates.
+The [v3 evaluation](../src/server/slices/repository-information/evaluation-v3.test.ts)
+compares resolved answers with a frozen baseline. Run `npm test -- evaluation-v3 --silent=false`
+for aggregate first, top-three, top-eight and mean reciprocal rank (misses
+score zero). The held-out groups each retained six of six answers in eight.
+First-place code answers rose from zero to six; first-place prose answers
+fell from six to four, with all six still in three. The suite also checks
+abstentions and partial results independently of answer rank. It measures
+retrieval, not the quality of generated issues.
 
 The following two measurements used the **previous encoder**, not BGE.
 One Windows x64 run on an AMD EPYC 7763 with 64 GiB RAM and four synthetic

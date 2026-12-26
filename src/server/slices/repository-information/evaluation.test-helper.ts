@@ -13,7 +13,7 @@ export const corpusV1 = new Map([
 
 export async function evaluationFixture(texts = corpusV1) {
   const { db, binding, owner, connectionId } = await connectedFixture();
-  const state = { allowed: true, reads: 0, lists: 0, writes: 0, head: null as string | null,
+  const state = { allowed: true, reads: 0, sourceReads: 0, lists: 0, writes: 0, head: null as string | null,
     source: 'b'.repeat(40), tree: new Map<string, string>(), generation: binding.generation };
   const reader: SourceReader = {
     pin: async () => ({ repositoryId: '42', ref: 'refs/heads/trunk', commit: state.source }),
@@ -21,7 +21,10 @@ export async function evaluationFixture(texts = corpusV1) {
       state.lists++;
       return [...texts].map(([path, text]) => ({ path, blob: sha256Hex(text).slice(0, 40), size: Buffer.byteLength(text) }));
     },
-    read: async (_, file) => Buffer.from(texts.get(file.path)!),
+    read: async (_, file) => {
+      state.sourceReads++;
+      return Buffer.from(texts.get(file.path)!);
+    },
   };
   let commit = { message: '', parents: [] as string[], author: 'Fixture' };
   const git = {

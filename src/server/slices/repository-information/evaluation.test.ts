@@ -17,7 +17,7 @@ it('retrieves supported answers in corpus v2 and abstains on absent names despit
   const search = (text: string) => service.search(owner, id, { text }, signal);
   expect((await index()).state).toBe('current');
   for (const name of ['cancelQueuedJob', 'synchronizeIssues', 'openImportQueue', 'load_queue', 'or']) {
-    expect((await search(name)).hits[0]?.title).toBe(name);
+    expect((await search(name)).hits[0]).toMatchObject({ title: name, support: 'direct' });
   }
   for (const [text, answer] of [
     ['cancel the queued job', 'cancelQueuedJob()'],
@@ -25,6 +25,7 @@ it('retrieves supported answers in corpus v2 and abstains on absent names despit
     ['how to synchronize issues with ExampleDesk', 'Synchronize issues with ExampleDesk'],
   ] as const) {
     const result = await search(text);
+    expect(result.support).toBe('direct');
     const spans: string[] = [];
     expect(result.hits.length).toBeLessThanOrEqual(8);
     for (const hit of result.hits) {
@@ -35,7 +36,8 @@ it('retrieves supported answers in corpus v2 and abstains on absent names despit
     }
     expect(spans.some(span => span.includes(answer))).toBe(true);
   }
-  for (const text of ['how to synchronize issues with Nimbus', 'synchronize issues with `missingAdapter`',
+  for (const text of ['how to synchronize issues with Nimbus', 'how to synchronize issues with nimbus',
+    'synchronize issues with `missingAdapter`', 'nimbus import queue',
     'how to bake a sourdough loaf', 'zzzzzzzz', 'the and to', 'how to open the ZETA import queue', 'Nimbus import queue']) {
     expect((await search(text)).hits).toHaveLength(0);
   }
