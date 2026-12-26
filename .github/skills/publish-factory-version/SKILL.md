@@ -7,7 +7,7 @@ description: Use when the owner of this repository wants to publish a new versio
 
 Takes a version number to a published release that installed copies update to. [Release a version](../../../docs/operations.md#release-a-version) says why each step exists. This skill gives the order, the commands and the checks.
 
-You do the work. The owner decides, in this conversation, at these points: merging the version PR, pushing the tag, cancelling a run or deleting a tag, deleting or publishing the draft and withdrawing a release. Stop at each, say what will happen, and wait for a yes. Ask at each point even after "just do it all": each one is public and hard to undo.
+You do the work. The owner decides, in this conversation, at these points: merging the version PR, pushing the tag, cancelling a run, deleting a tag or a branch, deleting or publishing the draft and withdrawing a release. Stop at each, say what will happen, and wait for a yes. Ask at each point even after "just do it all": each one is public and hard to undo.
 
 The owner also approves the `release` environment on GitHub, by hand, because that approval lets the workflow use the signing key. Send them the link and wait. Never approve it for them with `gh api`.
 
@@ -67,7 +67,7 @@ Propose the next version, usually the newest tag plus one in the last number, an
 
 - **Three numbers**, like `0.4.0`, without `v` or a suffix. The workflow builds no pre-releases.
 - **Higher than every copy that should update to it.** A copy offers only a release that is higher than its own version, number by number. A build from `main` reports main's version.
-- **New**: `git ls-remote --tags origin vX.Y.Z` prints nothing, and no PR from `release/X.Y.Z` is open. Resume an open one, or ask the owner to close it.
+- **New**: `git ls-remote --tags origin vX.Y.Z` prints nothing. If a branch `release/X.Y.Z` exists, shown by `git ls-remote --heads origin release/X.Y.Z` or `git branch --list release/X.Y.Z`, resume its open PR. If its PR is closed, ask the owner whether to delete the old branches with `git push origin --delete release/X.Y.Z` and `git branch -D release/X.Y.Z`, or to take another version.
 
 `set-version.sh` checks only the format, so you check the rest.
 
