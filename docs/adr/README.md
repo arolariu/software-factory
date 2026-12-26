@@ -55,6 +55,7 @@ new record from the [template](template.md).
 | [0040](0040-stored-json-is-checked-before-it-gets-a-type.md) | Check stored JSON before it gets a type, and stop only the work that needs a bad row | Not built: the baseline still lists 34 unchecked reads. See [Contributing](../../CONTRIBUTING.md#where-types-live) |
 | [0041](0041-standalone-pull-requests.md) | Review and merge standalone pull requests without a run | [Portal commands](../operations.md#standalone-pull-requests) |
 | [0042](0042-releases-and-updates-from-github.md) | Releases and updates come from GitHub, and the desktop app installs only what its own key signed | Built, but no release has been made yet, so the release workflow has not run for real. Extends 0023 with the boundary from GitHub to the owner's computer, and builds on 0039. See [the banner, the check and the web command](../operations.md#update-the-app), [how to release a version](../operations.md#release-a-version), the [desktop update](../architecture/diagrams/s16-update-the-desktop-app.md) and [threats](../architecture/threat-model.md) B13.1 to B13.4 |
+| [0043](0043-repository-information-branch.md) | Publish a repository information index on an independent Git branch | Proposed. The manifest and command contracts are defined; indexing and publication are not yet available. |
 
 ## Retired
 

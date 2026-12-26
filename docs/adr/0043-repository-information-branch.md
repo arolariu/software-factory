@@ -1,0 +1,58 @@
+---
+status: proposed
+date: 2026-12-26
+supersedes: []
+superseded_by: []
+amends: []
+amended_by: []
+---
+
+# A repository keeps its reusable information index on a separate branch
+
+The owner publishes an index of committed documentation and declarations to
+`software-factory-information`. The factory can search that snapshot without
+rebuilding it for each draft. It does not replace ordinary issue drafting.
+
+## Context
+
+The existing documentation reader ranks bounded excerpts on demand. A richer
+index costs more to prepare. It can benefit another installation, but neither
+the owner-specific artifact branch nor a draft is a suitable place for shared
+repository information.
+
+## Decision
+
+1. Only an explicit owner command MAY create or refresh the information branch.
+   It MUST have its own root commit. Publication MUST check the source and
+   destination revisions, use a guarded ref write and reconcile uncertain outcomes.
+   The factory MUST NOT force-push or replace an unfamiliar branch.
+2. An index MUST describe one pinned default or configured target revision.
+   Inputs MUST be restricted to approved files in that repository. The index
+   MAY include locations, links, sanitized declarations, lexical statistics and
+   locally computed vectors. It MUST NOT contain source files, secrets, prompts,
+   personal search history or model weights. The packaged model and tokenizer
+   MUST be versioned and available offline.
+3. A versioned manifest MUST record source identity, indexing time, Git author,
+   processing versions, coverage and shard digests. Author names are audit
+   information, not proof of authority. A different installation MUST verify
+   the snapshot against the source and obtain explicit adoption before use.
+4. Readers MUST verify access, freshness and the trusted information head.
+   Missing or stale evidence MUST NOT trigger a write or automatic fallback.
+   A drafting session MUST remain tool-free.
+
+## Considered options
+
+A local-only index cannot be reused by another installation. Extending the
+artifact branch couples an owner-specific write history to a repository-wide
+index. Rebuilding during generation adds work to every request.
+
+## Consequences
+
+Everyone with repository access may see derived data, including terms and
+vectors, even after re-indexing removes them from the latest tree. Git history
+grows. Reusing unchanged inputs limits that growth. Manual refresh can leave
+an index stale. The portal must explain the remedy and the visibility of writes.
+
+See [owner intent](0011-one-owner-per-factory-and-every-capability-on.md),
+[tool-free drafting](0037-two-execution-runtimes.md) and
+[schema upgrades](0038-one-schema-and-upgrades-from-v56.md).
