@@ -230,6 +230,8 @@ export const ALLOWED_ATTRIBUTE_KEYS = new Set([
   'error.category',
   'count',
   'duration_ms',
+  'bytes.count', 'files.reused', 'files.count', 'candidate.count', 'selected.count', 'score.max',
+  'limit.actual', 'limit.maximum', 'limit.resource', 'index.phase', 'cache.hit',
   'cache',
   'ui.route',
   'ui.route.from',

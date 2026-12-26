@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
+import { openLocalModel } from './embeddings.js';
 import type { SourceReader } from './types.js';
 
 const signal = new AbortController().signal;
@@ -11,6 +12,23 @@ const reader: SourceReader = {
   list: async () => [...texts].map(([path, text]) => ({ path, blob: sha256Hex(text).slice(0, 40), size: Buffer.byteLength(text) })),
   read: async (_, file) => Buffer.from(texts.get(file.path)!),
 };
+
+it('indexes a large mixed inventory with workers, omitting empty, malformed and binary inputs', async () => {
+  const model = await openLocalModel();
+  const entries = new Map(Array.from({ length: 128 }, (_, i) => [`docs/empty-${i}.md`, ' ']));
+  entries.set('README.md', '# Home');
+  entries.set('docs/binary.md', '\0');
+  entries.set('empty.ts', '// no declarations');
+  entries.set('broken.ts', 'function {');
+  const mixed: SourceReader = {
+    pin: reader.pin,
+    list: async () => [...entries].map(([path, text]) => ({ path, blob: sha256Hex(text).slice(0, 40), size: text.length })),
+    read: async (_, file) => Buffer.from(entries.get(file.path)!),
+  };
+  const result = await buildSnapshot({ reader: mixed, pin, author: 'Fixture', model, prior: null, now: () => new Date(0) }, signal);
+  expect(result.manifest.indexMetadata.counts).toMatchObject({ files: 1, vectors: 1, skipped: 131 });
+  expect(validateSnapshot(result.tree).files[0]?.file.path).toBe('README.md');
+});
 
 it('rejects internally inconsistent evidence even when the shard digest is recomputed', async () => {
   const model = {

@@ -62,7 +62,16 @@ The query schema supports `signal`, `source`, `traceId`, `level`, `namePrefix`,
 
 ## Repository indexing
 
-`INFORMATION_STAGED` reports aggregate file, reuse and byte counts.
+`REPOSITORY_CACHE_READY` reports elapsed time (`duration_ms`) and whether
+the default branch was already at the advertised tip (`cache.hit`).
+`REPOSITORY_CACHE_FAILED` and `INFORMATION_FETCH_FAILED` distinguish a
+cache failure from a failed optional information-branch fetch.
+`INFORMATION_STAGED` reports `files.count`, `files.reused` and `bytes.count`.
+`INFORMATION_STAGE_REUSED` indicates an explicit retry reused staged files.
+`INFORMATION_PHASE` aggregates `duration_ms` by `index.phase` across files,
+not one event per file. Index failures include `index.phase` and, for measured
+limits, `limit.resource`, `limit.actual` and `limit.maximum`. Active progress
+reads use local authorization only.
 `INFORMATION_OPERATION` reports elapsed milliseconds and the outcome.
 `INFORMATION_SEARCH` reports elapsed time, candidate and selection counts,
 maximum score and outcome. Look for `INFORMATION_OPERATION_FAILED`,
@@ -77,6 +86,16 @@ second. The initial tree was 15,689 bytes; changing one file changed 3,534
 bytes of uncompressed content including the manifest. Process RSS increased
 by about 37 MiB over the exercise. These are in-process fixture observations,
 not Git storage sizes, provider latencies or production targets.
+
+An offline Windows x64 replay of `e66ae9d923` used a disposable Git remote,
+scripted provider checks and the packaged encoder. The initial transfer took
+7.8 s locally. With that copy ready, indexing 994 eligible files took 45.4 s
+and published 798 paths (22,024,854 bytes) using Git. An unchanged check took
+3.1 s; a one-file update forced through the same Git transport took 9.6 s.
+There were two source batches, no per-file REST reads and no provider calls
+for active progress. These timings exclude real GitHub latency. A trial
+Int8 conversion changed ranked results on two of ten queries and candidate
+counts on all ten, so the index keeps Float32 vectors.
 
 ## Configure export
 

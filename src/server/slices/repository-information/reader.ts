@@ -58,7 +58,7 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       const { hits, candidates } = rank(corpus, query, vector!);
       await verify();
       const reason = hits.length ? null : candidates ? 'BELOW_THRESHOLD' as const : 'NO_MATCH' as const;
-      logEvent('info', 'INFORMATION_SEARCH', { 'duration.ms': Date.now() - start, 'candidate.count': candidates,
+      logEvent('info', 'INFORMATION_SEARCH', { duration_ms: Date.now() - start, 'candidate.count': candidates,
         'selected.count': hits.length, 'score.max': hits[0]?.score ?? 0, 'operation.outcome': reason ?? 'success' });
       return { snapshot, hits, reason };
     } catch (error) {

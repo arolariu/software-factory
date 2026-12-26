@@ -158,6 +158,30 @@ describe('runBranchName', () => {
 });
 
 describe.concurrent('createGitWorkspacePort', () => {
+  it('refreshes a stale seed before checkout and rejects an interrupted clone with the wrong origin', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const { port, bareRemote, root, seedDir } = fixture;
+    const auth = { ...testAuth, seed: async (path: string) => {
+      await runGit(['clone', '--no-checkout', bareRemote, path], { cwd: root });
+      await pushRemoteCommit(fixture, 'main', { 'next.md': 'new' }, 'advance');
+      return true;
+    } };
+    const runId = 'run_1234567890abcdef';
+    const input = { runId, remoteUrl: bareRemote, defaultBranch: 'main', branchName: runBranchName(42, runId), auth };
+    const { workspacePath, baseSha } = await port.ensureWorkspace(input);
+    expect(baseSha).not.toBe(fixture.initialSha);
+    expect(readFileSync(join(workspacePath, 'next.md'), 'utf8')).toBe('new');
+    await runGit(['remote', 'set-url', 'origin', seedDir], { cwd: workspacePath });
+    await expect(port.ensureWorkspace(input)).rejects.toThrow('origin');
+  });
+
+  it('does not bypass a connection refusal by cloning directly', async ({ onTestFinished }) => {
+    const { port, bareRemote } = createRepoFixture(onTestFinished);
+    const auth = { ...testAuth, seed: async () => { throw new Error('Access lost'); } };
+    const runId = 'run_1234567890abcdef';
+    await expect(port.ensureWorkspace({ runId, remoteUrl: bareRemote, defaultBranch: 'main',
+      branchName: runBranchName(42, runId), auth })).rejects.toThrow('Access lost');
+  });
   it('stops before checkout when local refs change during refresh or the workspace was replaced', async ({ onTestFinished }) => {
     const { initialSha, port, seedDir, workspacesRoot } = createRepoFixture(onTestFinished);
     const runId = 'local_12345678';

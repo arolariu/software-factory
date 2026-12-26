@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { registerArtifactRoutes } from '../../slices/artifacts/routes.js';
 import { registerInformationRoutes } from '../../slices/repository-information/routes.js';
+import { registerGitHubCacheRoutes } from '../../slices/repo-connectors/routes.js';
 import { registerIdentityRoutes } from '../../slices/identity/routes.js';
 import type { IdentityPort } from '../../slices/identity/types.js';
 import { registerInsightsRoutes } from '../../slices/insights/routes.js';
@@ -58,6 +59,7 @@ export function registerPortalRoutes(
     guards,
   });
   registerInformationRoutes(app, guards, options?.slices.repositoryInformation);
+  if (options?.slices.githubCache) registerGitHubCacheRoutes(app, guards, options.slices.githubCache);
   registerRepositoryRoutes(app, {
     repositories: options?.slices.repositories,
     readRunOperation: options?.slices.readRunOperation,

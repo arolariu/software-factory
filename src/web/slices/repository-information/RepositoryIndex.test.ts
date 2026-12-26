@@ -27,6 +27,21 @@ afterEach(() => vi.unstubAllGlobals());
 
 const recheck = () => page.getByRole('button', { name: 'Recheck repository index for Catalog' }).click();
 
+it('explains an exact indexing limit and the previous ref before a branch change', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ ...status, source: { ...source, ref: 'refs/heads/new' },
+    reason: 'LIMIT_EXCEEDED', limit: { resource: 'Ignore files', actual: 257, maximum: 256, unit: 'items' } }));
+  const confirm = vi.fn(async () => false);
+  const dispose = render(confirm);
+  try {
+    await expect.element(page.getByRole('status')).toMatchTextContent(/Ignore files: 257 items exceeds the limit of 256/);
+    await page.getByRole('button', { name: 'Re-index repository' }).click();
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      detail: expect.stringContaining('Previous source: refs/heads/trunk'),
+      message: expect.stringContaining('unsigned Git commits'),
+    }));
+  } finally { await dispose(); }
+});
+
 it('withholds actions and audit details for a response from a different generation', async () => {
   vi.stubGlobal('fetch', async () => Response.json({ ...status, generation: 2 }));
   const dispose = render(async () => true);

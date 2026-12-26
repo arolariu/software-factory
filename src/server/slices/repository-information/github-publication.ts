@@ -37,14 +37,18 @@ async function readTree(api: Client, head: string) {
   return result;
 }
 
-export function githubPublication(api: Client) {
+export function githubPublication(api: Client, objects?: {
+  readTree(head: string): Promise<Map<string, string>>;
+  publish(candidate: { parent: string | null; source: string; files: SnapshotTree; author: string;
+    message: string; dispatch: (() => void) | undefined; sourceRef: string | undefined }): Promise<string>;
+}, author?: string) {
   return {
     async head() {
       const ref = await api.ref(INFORMATION_BRANCH);
       if (ref === 'not_modified') throw new Error('Missing information head');
       return ref?.sha ?? null;
     },
-    readTree: (head: string) => readTree(api, head),
+    readTree: (head: string) => objects ? objects.readTree(head) : readTree(api, head),
     async commit(head: string) {
       const value = payload(Type.Object({
         sha, parents: Type.Array(object), message: Type.String(), author: Type.Object({ name: Type.String() }),
@@ -52,12 +56,14 @@ export function githubPublication(api: Client) {
       if (value.sha !== head) throw new Error('HEAD_CHANGED');
       return { parents: value.parents.map(p => p.sha), author: value.author.name, message: value.message.trimEnd() };
     },
-    async write(parent: string | null, _source: string, files: SnapshotTree, message: string, previous: SnapshotTree,
-      dispatch?: () => void) {
+    async write(parent: string | null, source: string, files: SnapshotTree, message: string, previous: SnapshotTree,
+      dispatch?: () => void, sourceRef?: string) {
       const changes = [...files].filter(([path, text]) => previous.get(path) !== text);
       const deletions = [...previous.keys()].filter(path => !files.has(path)).map(path => ({ path }));
-      if (changes.length + deletions.length > 1000 ||
-        changes.reduce((n, [, text]) => n + Buffer.byteLength(text), 0) > 10 * 1024 * 1024) throw new Error('LIMIT_EXCEEDED');
+      const large = changes.length + deletions.length > 1000 ||
+        changes.reduce((n, [, text]) => n + Buffer.byteLength(text), 0) > 10 * 1024 * 1024;
+      if (objects && author && (!parent || large)) return objects.publish({ parent, source, sourceRef, files, author, message, dispatch });
+      if (large) throw new Error('LIMIT_EXCEEDED');
       if (parent) {
         const additions = changes.map(([path, text]) => ({ path, contentsBase64: Buffer.from(text).toString('base64') }));
         dispatch?.();

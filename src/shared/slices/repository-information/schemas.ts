@@ -21,10 +21,14 @@ export const informationStatus = strictObject({
   operationId: nullable(id),
   done: Type.Integer({ minimum: 0 }),
   total: Type.Integer({ minimum: 0 }),
+  limit: Type.Optional(strictObject({
+    resource: names('Ignore files', 'Source files', 'Source entries', 'Declarations', 'Index shards', 'Index shard', 'Index'),
+    unit: names('bytes', 'items'), actual: Type.Integer({ minimum: 0 }), maximum: Type.Integer({ minimum: 1 }),
+  })),
   reason: nullable(names(
     'ACCESS_DENIED', 'ADOPTION_REQUIRED', 'INCOMPATIBLE', 'FOREIGN_BRANCH', 'BRANCH_DELETED',
     'MODEL_UNAVAILABLE', 'SOURCE_CHANGED', 'HEAD_CHANGED', 'LIMIT_EXCEEDED', 'UNVERIFIED',
-    'CANCELLED', 'TIMEOUT', 'FAILED', 'BRANCH_OCCUPIED',
+    'CANCELLED', 'TIMEOUT', 'FAILED', 'BRANCH_OCCUPIED', 'PUSH_REFUSED',
   )),
 });
 

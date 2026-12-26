@@ -2,10 +2,10 @@ import { canonicalJson } from '../../core/security/digest.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import type { SnapshotTree, SourcePin } from './types.js';
 
-export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string) {
+export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, trusted = false) {
   const snapshot = validateSnapshot(tree);
   const { manifest } = snapshot;
-  if (manifest.repositoryId !== pin.repositoryId || manifest.source.ref !== pin.ref ||
+  if (manifest.repositoryId !== pin.repositoryId || (!trusted && manifest.source.ref !== pin.ref) ||
     manifest.lastIndexedBy.name !== author) throw new Error('FOREIGN_BRANCH');
   return snapshot;
 }

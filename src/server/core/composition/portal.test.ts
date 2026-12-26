@@ -168,7 +168,7 @@ const teamRunPlan: Plan = planOf({
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
 async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter, inspectCopilot?: CatalogInspection,
-  fieldDraft?: WorkItemFieldDrafter) {
+  fieldDraft?: WorkItemFieldDrafter, withCache = false) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
   const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
@@ -192,7 +192,8 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
       created_at: '2026-11-26T22:00:00.000Z', updated_at: '2026-11-26T22:00:00.000Z',
     });
   });
-  const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+  const auth = createConfiguredPortal(data, { origin, registry, ...(withCache && { repositoriesRoot: join(root, 'repositories') }) },
+    openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
     randomBytes(32), transport, inspectCopilot, { settings, workspacesRoot: join(root, 'workspaces') }, undefined, draft, fieldDraft);
   const server = await buildApp({ db: data, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
@@ -234,6 +235,40 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     },
   };
 }
+
+it('starts GitHub preparation independently and retires the local status on disconnect', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, undefined, true);
+  const { server, auth, connection, principal, headers, transport } = world;
+  const url = `/api/connections/${connection.id}/github-cache`;
+  const pending = Promise.withResolvers<void>();
+  transport.mockImplementation(async () => { await pending.promise; return new Response('', { status: 503 }); });
+  try {
+    auth.initializeArtifactBranch(principal, connection.id);
+    expect((await server.inject({ headers, url })).json().state).toBe('preparing');
+    pending.resolve();
+    await vi.waitFor(async () => expect((await server.inject({ headers, url })).json().state).toBe('failed'));
+    const retry = await server.inject({ method: 'POST', headers, url, payload: { generation: connection.generation } });
+    expect(retry.json().state).toBe('preparing');
+    auth.disconnectRepository(connection.id, principal);
+    expect((await server.inject({ headers, url })).statusCode).not.toBe(200);
+  } finally { pending.resolve(); await world.close(); }
+});
+
+it('retires the exact generation on a definitive cache authorization denial', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, undefined, true);
+  const { server, connection, headers, transport, data } = world;
+  const url = `/api/connections/${connection.id}/github-cache`;
+  transport.mockImplementation(async () => new Response(null, { status: 404 }));
+  try {
+    const refresh = (generation: number) => server.inject({ method: 'POST', headers, url, payload: { generation } });
+    expect((await refresh(connection.generation + 1)).json().code).toBe('ACTION_UNAVAILABLE');
+    expect((await refresh(connection.generation)).statusCode).toBe(202);
+    await vi.waitFor(async () => expect((await server.inject({ headers, url })).json().state).not.toBe('preparing'));
+    expect(data.prepare('SELECT denied_at FROM connection_access WHERE connection_id=?').get(connection.id))
+      .toMatchObject({ denied_at: expect.any(Number) });
+    expect((await server.inject({ headers, url })).json().code).toBe('ACCESS_DENIED');
+  } finally { await world.close(); }
+});
 
 it('withholds a standalone PR review when repository access expires during the file read', async () => {
   const world = await teamRunPortal(() => ({ mode: 'off' }));
