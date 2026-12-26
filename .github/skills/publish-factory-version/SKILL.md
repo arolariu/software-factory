@@ -90,7 +90,7 @@ npm run check
 - If `node_modules` is missing, run `npm ci --ignore-scripts --strict-peer-deps` first.
 - `cargo metadata --locked` checks the lock file without a build. If Cargo isn't installed, skip it and say so in the PR.
 
-Commit those files with `git add -u` and the message `Set the version to X.Y.Z`. Done when the commit holds exactly the 8 files and all three checks passed.
+Commit those files with `git add -u` and the message `Set the version to X.Y.Z`. On a branch that already holds that commit, run only the checks. Done when all three passed and `git diff --name-only origin/main...HEAD` lists exactly the 8 files.
 
 ## 4. Merge the version PR
 
