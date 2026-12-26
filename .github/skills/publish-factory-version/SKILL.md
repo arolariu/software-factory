@@ -202,7 +202,9 @@ Installed copies read that `latest.json`, and don't see drafts or pre-releases. 
 
 ## 10. Update an installed copy
 
-With a copy of the previous release:
+If no earlier release was published, this is the first. The owner installs X.Y.Z by hand from the release page, as in [Install, update or remove the app](../../../docs/operations.md#install-update-or-remove-the-app), and **Check for updates** says `Up to date (X.Y.Z).` The banner gets its first try with the next release.
+
+Otherwise, with a copy of the previous release:
 
 - **Desktop**: **Check for updates** in the command palette says `Version X.Y.Z is available.`, and the banner says `Version X.Y.Z is available. You have <old>.` **Download & install** restarts the app as X.Y.Z, with the same data and sign-in. **Settings → Desktop** shows the version.
 - **Web checkout**: stop the server, run `bash scripts/update.sh vX.Y.Z`, and start the server.
