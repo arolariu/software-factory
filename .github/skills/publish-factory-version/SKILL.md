@@ -132,10 +132,10 @@ Ask: "Push the tag vX.Y.Z on <sha>, the merge of PR #<pr>? That starts the Relea
 ```bash
 git tag vX.Y.Z <sha>
 git push origin vX.Y.Z
-gh run list --workflow release.yml --branch vX.Y.Z --limit 1
+gh run list --workflow release.yml --commit <sha> --limit 1
 ```
 
-The run appears a few seconds after the push. Done when it's listed. Note its id and URL.
+The run appears a few seconds after the push. Done when a run for `<sha>` is listed. Note its id and URL.
 
 ## 6. The owner approves
 
