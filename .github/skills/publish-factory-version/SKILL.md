@@ -113,7 +113,7 @@ gh pr view <pr> --json headRefOid --jq .headRefOid
 gh pr checks <pr> --watch
 ```
 
-Every check must pass. Until the workflows start, `gh pr checks` says `no checks reported`: wait half a minute and run it again. For a failed check, `gh pr checks` links its run. Read `gh run view <run> --log-failed`:
+Every check must pass. Until the workflows start, `gh pr checks` says `no checks reported`: wait half a minute and run it again. For a failed check, `gh pr checks` links its run. Once that run has completed, read `gh run view <run> --log-failed`:
 - **The version files are wrong.** Fix them in this PR. `gh pr checkout <pr>` gets its branch. Run step 3's checks before you push, then note the new `<head>`.
 - **A runner or a service failed**, as in step 7. Run `gh run rerun <run> --failed`. `<head>` stays the same.
 - **Main is broken.** Stop and tell the owner. The fix goes to main through its own PR, so that this one changes only the version. Once that is merged, `gh pr update-branch <pr>` merges main into this branch. Note the new `<head>` and watch its checks.
@@ -179,7 +179,7 @@ gh run view <run> --json status,conclusion,jobs --jq '{status, conclusion, jobs:
 
 Each package takes about 10 minutes. Then each system proves the update: it installs an old build of the same commit, updates it to the new package, and refuses a damaged one. Last, `draft` makes the draft release. All three systems must pass, because a release can't leave one out.
 
-When a job fails or is cancelled, `gh run view <run>` lists the reasons under ANNOTATIONS, and `--log-failed` adds the failed steps.
+When a job fails or is cancelled, `gh run view <run>` lists the reasons under ANNOTATIONS at once. `--log-failed` adds the failed steps, but only once the run's `status` is `completed`, because the other jobs go on after one fails.
 
 - **The runner or a service failed, not the release.** It says `The job was not acquired by Runner of type hosted even after multiple attempts`, or on macOS `hdiutil: create failed - Resource busy`. Or a download, a package registry or GitHub timed out or answered with a 5xx error. Tell the owner. Once the run's `status` is `completed`, run `gh run rerun <run> --failed`. It runs the failed and cancelled jobs and the ones after them again. If a package job is among them, it waits for approval again: go back to step 6. Otherwise stay here. If a job fails the same way again, wait an hour and re-run. Keep the tag and the run while it repeats: GitHub allows re-runs for 30 days after the run started, and only after that does the release need the next version.
 - **`draft` failed after it made the draft.** `gh release view vX.Y.Z` shows a draft, perhaps without `latest.json`. Delete it before a re-run, so that only one release has the tag. Ask the owner, delete the draft with `gh release delete vX.Y.Z --yes`, which keeps the tag, and re-run as above.
