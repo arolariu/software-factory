@@ -273,3 +273,4 @@ export function createArtifactsModule(options: ArtifactsModuleOptions): Artifact
     acknowledgeDrift,
   };
 }
+export type { GitDataApiClient } from './github/types.js';
