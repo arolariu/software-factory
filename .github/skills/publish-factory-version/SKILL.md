@@ -1,0 +1,206 @@
+---
+name: publish-factory-version
+description: Use when the owner of this repository wants to publish a new version of Software Factory, tag vX.Y.Z, test the updater with a real release, or resume, re-run or withdraw a release that is under way.
+---
+
+# Publish a version
+
+Takes a version number to a published release that installed copies update to. [Release a version](../../../docs/operations.md#release-a-version) says why each step exists. This skill gives the order, the commands and the checks.
+
+You do the work. The owner decides, in this conversation, at four points: merging the version PR, pushing the tag, publishing the draft and withdrawing a release. Stop at each, say what will happen, and wait for a yes. Ask at each point even after "just do it all": each one is public and hard to undo.
+
+The owner also approves the `release` environment on GitHub, by hand, because that approval lets the workflow use the signing key. Send them the link and wait. Never approve it for them with `gh api`.
+
+Run everything in Bash from the root of a checkout whose `origin` is `arolariu/software-factory`. On Windows that is Git Bash. `gh` takes the repository from `origin`, and `gh api` fills in `{owner}/{repo}`. Replace `X.Y.Z`, `<pr>`, `<sha>` and `<run>` with the real values.
+
+## 1. Look
+
+```bash
+git fetch origin --tags
+git status --short
+git show origin/main:package.json | grep -m1 '"version"'
+git tag --list 'v*' --sort=-version:refname | head -3
+gh release list --limit 3
+gh run list --workflow release.yml --limit 3
+```
+
+Check the one-time setup. These commands only read:
+
+```bash
+gh api 'repos/{owner}/{repo}/environments/release' --jq '[.protection_rules[] | select(.type == "required_reviewers") | {reviewers: [.reviewers[].reviewer.login], prevent_self_review}]'
+gh api 'repos/{owner}/{repo}/environments/release/deployment-branch-policies' --jq '[.branch_policies[] | .type + " " + .name]'
+gh api 'repos/{owner}/{repo}/environments/release/secrets' --jq '[.secrets[].name]'
+gh api 'repos/{owner}/{repo}/rulesets' --jq '[.[] | .target + ": " + .name]'
+```
+
+The setup is complete when the owner is the reviewer with `prevent_self_review` false, the policy is `tag v*`, both `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are there, and a tag ruleset exists. If the environment, the reviewer or a secret is missing, stop and walk the owner through **Once, before the first release** in the guide. Only they have the private key. Without a tag ruleset, anyone with write access can move or delete a pushed tag. Tell the owner, and go on if they want.
+
+If `git status` shows changes, they aren't part of the release. Do steps 3 and 4 in a new worktree: `git worktree add <folder> origin/main`.
+
+A newer version without a published release means a release is under way. Go on from the step it reached:
+
+| What you saw | Go to |
+|---|---|
+| An open PR from `release/X.Y.Z` | 4 |
+| Main names a version that has no tag | 5. Find the merge with `gh pr list --state merged --head release/X.Y.Z --json number,mergeCommit` |
+| A run for the tag waits or runs | 6 |
+| That run failed | 7 |
+| A draft release | 8 |
+| A published release that nobody has updated to yet | 10 |
+
+Check a tag that is already pushed as in step 5, with the tag in place of `<sha>`. If it isn't on main, it's a tag on the wrong commit: see step 6. If the owner asks for a higher version than a release under way, leave the older tag as it is and start at step 2.
+
+Done when you can tell the owner main's version, the newest tag and release, any run in progress, and what the setup lacks.
+
+## 2. Choose the version
+
+Propose the next version, usually the newest tag plus one in the last number, and ask the owner. The version must be:
+
+- **Three numbers**, like `0.4.0`, without `v` or a suffix. The workflow builds no pre-releases.
+- **Higher than every copy that should update to it.** A copy offers only a release that is higher than its own version, number by number. A build from `main` reports main's version.
+- **New**: `git ls-remote --tags origin vX.Y.Z` prints nothing.
+
+`set-version.sh` checks only the format, so you check the rest.
+
+Every release from 0.0.1 on checks for updates. To try the updater, the owner installs the previous release by hand, then updates it to this one from the banner in step 10.
+
+Done when the owner has named X.Y.Z and it passes all three.
+
+## 3. Set the version
+
+```bash
+git switch -c release/X.Y.Z origin/main
+bash scripts/set-version.sh X.Y.Z
+git status --short
+npx vitest run src/server/core/version-sync.test.ts
+cargo metadata --locked --format-version 1 --manifest-path src-tauri/Cargo.toml > /dev/null
+npm run check
+```
+
+- `git status` lists exactly 8 files: `package.json`, `package-lock.json`, `src-tauri/app/tauri.conf.json`, `src-tauri/Cargo.lock` and the `Cargo.toml` of `app`, `protocol`, `supervisor` and `vault-key`.
+- If `node_modules` is missing, run `npm ci --ignore-scripts --strict-peer-deps` first.
+- `cargo metadata --locked` checks the lock file without a build. If Cargo isn't installed, skip it and say so in the PR.
+
+Commit those files with `git add -u` and the message `Set the version to X.Y.Z`. Done when the commit holds exactly the 8 files and all three checks passed.
+
+## 4. Merge the version PR
+
+Title the PR `Release: Set the version to X.Y.Z`. Fill in [the PR template](../../PULL_REQUEST_TEMPLATE.md) and keep its headings and comments:
+
+- **What changed and why**: the version is X.Y.Z, set by `bash scripts/set-version.sh X.Y.Z` in the 8 files, and nothing else changed. Why this release, in the owner's words.
+- **Decisions and documentation**: the PR follows Release a version in `docs/operations.md` and ADR 0042. No document changes.
+- **Evidence**: a table of each command from step 3 with its result.
+- **Rollout and recovery**: none by itself. After the merge, the tag `vX.Y.Z` on the merge commit starts the Release workflow, which waits for the owner's approval and stops at a draft.
+
+```bash
+git push -u origin release/X.Y.Z
+gh pr create --base main --title "Release: Set the version to X.Y.Z" --body-file <file>
+gh pr checks <pr> --watch
+```
+
+Every check must pass. A failure means that main is broken or the version change is wrong. Fix it in this PR, or stop and tell the owner.
+
+Then ask: "PR #<pr> passed every check. Merge it?" On yes:
+
+```bash
+gh pr merge <pr> --merge --match-head-commit "$(git rev-parse HEAD)"
+gh pr view <pr> --json mergeCommit --jq .mergeCommit.oid
+```
+
+`--match-head-commit` needs the full SHA, and refuses if the PR changed after your checks. This repository merges with a merge commit. Done when the PR is merged and you have the merge commit's full SHA.
+
+## 5. Tag the merge commit
+
+```bash
+git fetch origin
+git merge-base --is-ancestor <sha> origin/main && echo "on main"
+git show <sha>:package.json | grep -m1 '"version"'
+git show <sha>:src-tauri/app/tauri.conf.json | grep -m1 '"version"'
+```
+
+Tag that SHA once these commands show that it is on main and that both files name X.Y.Z. Use the SHA, because `main` may have moved on since the merge.
+
+Ask: "Push the tag vX.Y.Z on <sha>, the merge of PR #<pr>? That starts the Release workflow." On yes:
+
+```bash
+git tag vX.Y.Z <sha>
+git push origin vX.Y.Z
+gh run list --workflow release.yml --branch vX.Y.Z --limit 1
+```
+
+The run appears a few seconds after the push. Done when it's listed. Note its id and URL.
+
+## 6. The owner approves
+
+`verify` takes about a minute. It checks that the tag names the version in `package.json`, that the version files agree, and `npm run check`. It doesn't check that the tag is on main. If it fails, nothing was signed. Read `gh run view <run> --log-failed`. For a tag on the wrong commit, ask the owner whether to delete it and tag the version's merge on main (`git push origin --delete vX.Y.Z`, which a tag ruleset may refuse), or to take the next version from step 2.
+
+Then the three package jobs wait for the `release` environment:
+
+```bash
+gh api 'repos/{owner}/{repo}/actions/runs/<run>/pending_deployments' --jq '[.[].environment.name]'
+```
+
+It prints `[]` while `verify` runs, and `["release"]` once the run waits. Tell the owner: open the run's URL, choose **Review deployments**, tick **release**, and choose **Approve and deploy**. One approval starts all three. Done when the package jobs run.
+
+## 7. Watch the run
+
+```bash
+gh run view <run> --json status,conclusion,jobs --jq '{status, conclusion, jobs: [.jobs[] | .name + ": " + .status + " " + .conclusion]}'
+```
+
+Each package takes about 10 minutes. Then each system proves the update: it installs an old build of the same commit, updates it to the new package, and refuses a damaged one. Last, `draft` makes the draft release. All three systems must pass, because a release can't leave one out.
+
+When a job fails or is cancelled, `gh run view <run>` lists the reasons under ANNOTATIONS, and `--log-failed` adds the failed steps.
+
+- **The runner failed, not the release.** It says `The job was not acquired by Runner of type hosted even after multiple attempts`, or on macOS `hdiutil: create failed - Resource busy`. Tell the owner, and run `gh run rerun <run> --failed`. It runs the failed and cancelled jobs and the ones after them again. The package jobs then wait for approval again, so go back to step 6. If a job fails the same way again, wait an hour and re-run.
+- **Any other failure** is a fault in this commit. Show the owner the failed step. Fix it on main through a normal PR, then release the next version from step 2. The tag stays, without a release.
+
+Done when every job succeeded.
+
+## 8. Check the draft
+
+```bash
+gh release view vX.Y.Z --json isDraft,isPrerelease,assets --jq '{isDraft, isPrerelease, assets: [.assets[].name]}'
+gh release view vX.Y.Z
+```
+
+It's a draft, not a pre-release, with 9 files:
+- `software-factory_X.Y.Z_linux_x64.AppImage`, `…_windows_x64.exe` and `…_macos_arm64.app.tar.gz`, each with its `.sig`
+- `…_macos_arm64.dmg`
+- `SHA256SUMS` and `latest.json`
+
+Help the owner edit the notes on GitHub. Say what changed for them. Say whether the artifact branch format changed, because installations that share an artifact branch must then update together. They can download a package from the draft to try it. Done when the draft has all 9 files and the owner has read the notes.
+
+## 9. Publish
+
+Ask: "Publish vX.Y.Z as the latest release? Installed copies will offer it within a day, or at **Check for updates**." On yes:
+
+```bash
+gh release edit vX.Y.Z --draft=false --latest
+curl -fsSL https://github.com/arolariu/software-factory/releases/latest/download/latest.json | grep -m1 '"version"'
+```
+
+Installed copies read that `latest.json`, and don't see drafts or pre-releases. While no release is published, `curl` fails with a 404. Done when it names X.Y.Z, which can take a minute.
+
+## 10. Update an installed copy
+
+With a copy of the previous release:
+
+- **Desktop**: **Check for updates** in the command palette says `Version X.Y.Z is available.`, and the banner says `Version X.Y.Z is available. You have <old>.` **Download & install** restarts the app as X.Y.Z, with the same data and sign-in. **Settings → Desktop** shows the version.
+- **Web checkout**: stop the server, run `bash scripts/update.sh vX.Y.Z`, and start the server.
+- **Container**: the banner has no button. Build the new version from the tag.
+
+`Up to date (<version>).` means the copy is at or above the release. `Could not check for updates. Try again later.` means it couldn't read `latest.json`, because nothing is published or GitHub can't be reached. The server then logs `UPDATE_CHECK_FAILED` with a reason.
+
+**An update from the previous release** in [Try the app by hand](../../../docs/operations.md#try-the-app-by-hand) lists what else to try on each system. Done when the owner reports a copy that runs X.Y.Z. Then sum up the version, PR, merge commit, tag, run and release.
+
+## Withdraw a release
+
+If a published release breaks something, ask the owner, then:
+
+```bash
+gh release edit vX.Y.Z --draft=true
+curl -fsSL https://github.com/arolariu/software-factory/releases/latest/download/latest.json | grep -m1 '"version"'
+```
+
+`latest.json` now names the release before it. Nobody is offered X.Y.Z any more, and copies that already updated stay updated. Fix the cause on main, and release a higher version from step 2 with a new tag.

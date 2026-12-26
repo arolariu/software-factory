@@ -33,6 +33,8 @@ does not watch for changes, so build again after an edit. In Copilot,
 [`/launch-desktop-app`](.github/skills/launch-desktop-app/SKILL.md) build and start the apps for you.
 They ask before they stop an older copy, and they record telemetry at full detail.
 [`/investigate-factory-telemetry`](.github/skills/investigate-factory-telemetry/SKILL.md) finds the cause of a problem in it.
+[`/publish-factory-version`](.github/skills/publish-factory-version/SKILL.md) takes a version from `set-version.sh` to a published
+release, and asks the owner before each step that can't be undone.
 [First-time setup](README.md#quick-start) is needed only to sign in.
 
 ## Find the right code

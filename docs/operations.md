@@ -403,7 +403,8 @@ by hand once.
 ### Release a version
 
 A release is made by [one workflow](../.github/workflows/release.yml), which stops at a draft.
-Nothing publishes it but you.
+Nothing publishes it but you. In Copilot, [`/publish-factory-version`](../.github/skills/publish-factory-version/SKILL.md)
+goes through these steps with you, and asks before each one that can't be undone.
 
 **Once, before the first release.** Only you do these, in the repository's settings on GitHub.
 

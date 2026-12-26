@@ -54,6 +54,9 @@ scripts/licenses/**
 !.github/skills/launch-web-app/
 .github/skills/launch-web-app/**
 !.github/skills/launch-web-app/SKILL.md
+!.github/skills/publish-factory-version/
+.github/skills/publish-factory-version/**
+!.github/skills/publish-factory-version/SKILL.md
 !.github/workflows/
 .github/workflows/**
 !.github/workflows/release.yml
