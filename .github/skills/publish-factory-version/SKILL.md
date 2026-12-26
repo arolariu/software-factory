@@ -40,7 +40,7 @@ The last command takes each `id` that the one before it lists. The setup is comp
 - both `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are there
 - an `active` tag ruleset includes `refs/tags/v*` or `~ALL`, excludes nothing, has the rules `creation`, `update` and `deletion`, and lets only `RepositoryRole 5` bypass. That is the admin role, so only the owner can push a release tag.
 
-ADR 0042 requires all four. If one is missing, walk the owner through **Once, before the first release** in the guide. Only they have the private key and the settings. Steps 2 to 4 can go on meanwhile. Step 5 pushes the tag only when the setup is complete.
+ADR 0042 requires all four. If one is missing, walk the owner through **Once, before the first release** in the guide. Only they have the private key and the settings. Steps 2 to 4 can go on meanwhile. Nothing from step 5 on goes ahead until the setup is complete: no tag, approval, re-run or publication, also when you resume a release that is under way.
 
 If `git status` shows changes, they aren't part of the release. Do steps 3 and 4 in a new worktree: `git worktree add <folder> origin/main`.
 
