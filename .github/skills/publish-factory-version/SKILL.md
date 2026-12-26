@@ -31,10 +31,16 @@ gh api 'repos/{owner}/{repo}/environments/release' --jq '[.protection_rules[] | 
 gh api 'repos/{owner}/{repo}/environments/release/deployment-branch-policies' --jq '[.branch_policies[] | .type + " " + .name]'
 gh api 'repos/{owner}/{repo}/environments/release/secrets' --jq '[.secrets[].name]'
 gh api 'repos/{owner}/{repo}/rulesets' --jq '[.[] | select(.target == "tag") | {id, name, enforcement}]'
-gh api 'repos/{owner}/{repo}/rulesets/<id>' --jq '.conditions.ref_name.include'
+gh api 'repos/{owner}/{repo}/rulesets/<id>' --jq '{enforcement, include: .conditions.ref_name.include, exclude: .conditions.ref_name.exclude, rules: [.rules[].type], bypass: [(.bypass_actors // [])[] | .actor_type + " " + (.actor_id | tostring)]}'
 ```
 
-The last command takes each `id` that the one before it lists. The setup is complete when the owner is the reviewer with `prevent_self_review` false, the policy is `tag v*`, both `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are there, and an `active` tag ruleset includes `refs/tags/v*`. ADR 0042 requires all four. If one is missing, walk the owner through **Once, before the first release** in the guide. Only they have the private key and the settings. Steps 2 to 4 can go on meanwhile. Step 5 pushes the tag only when the setup is complete.
+The last command takes each `id` that the one before it lists. The setup is complete when:
+- the owner is the reviewer, with `prevent_self_review` false
+- the policy is `tag v*`
+- both `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are there
+- an `active` tag ruleset includes `refs/tags/v*` or `~ALL`, excludes nothing, has the rules `creation`, `update` and `deletion`, and lets only `RepositoryRole 5` bypass. That is the admin role, so only the owner can push a release tag.
+
+ADR 0042 requires all four. If one is missing, walk the owner through **Once, before the first release** in the guide. Only they have the private key and the settings. Steps 2 to 4 can go on meanwhile. Step 5 pushes the tag only when the setup is complete.
 
 If `git status` shows changes, they aren't part of the release. Do steps 3 and 4 in a new worktree: `git worktree add <folder> origin/main`.
 
