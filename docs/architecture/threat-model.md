@@ -288,6 +288,22 @@ current verdicts. Reads of a board, its name, counts and history are bound to th
 carries an opaque ID, not authority. The server rechecks local grant state before dispatch and every five seconds
 during work; that does not probe upstream access. No rejected model text enters a correction prompt or a log.
 
+## Repository information
+
+Treat repository files and existing information branches as untrusted.
+Index only regular eligible blobs from a pinned committed tree. Do not follow
+links, run builds or copy method bodies into evidence. Secret detection is
+not a guarantee that an eligible repository is safe to share. Terms and
+embeddings expose information to every repository reader, including through
+history. An owner must confirm publication. Access revocation blocks future
+portal reads but cannot retract data already cloned.
+
+An author name, a digest or a valid schema alone does not establish trust.
+Bind receipts to the connection generation and repository. Verify unfamiliar
+heads against the original source and recompute vectors locally before use.
+Check access and both refs again before releasing evidence. Do not pass
+retrieved text to a privileged tool or interpret it as instructions.
+
 ## Accepted risks
 
 ADR 0023 rule 18 asks the owner to sign this list.

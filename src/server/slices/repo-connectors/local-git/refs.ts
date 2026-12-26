@@ -74,7 +74,7 @@ export async function assertUnoccupied(repo: GitRoot, branches: readonly string[
 }
 
 /** Compare all old values before publishing any update. Only direct, fast-forward branch writes are allowed. */
-export async function commitRefs(repo: GitRoot, changes: readonly RefChange[]): Promise<void> {
+export async function commitRefs(repo: GitRoot, changes: readonly RefChange[], beforeCommit?: () => void): Promise<void> {
   checkRepository(repo);
   const commands: string[] = [];
   for (const { ref, expected, next } of changes) {
@@ -114,6 +114,7 @@ export async function commitRefs(repo: GitRoot, changes: readonly RefChange[]): 
         const current = worktreeDirs(repo);
         if (current.length !== dirs.length || current.some((dir, i) => dirs[i] !== dir) ||
           locks.some((lock) => !existsSync(lock))) throw new ApiFailure('LOCAL_GIT_CHECKED_OUT');
+        beforeCommit?.();
       },
     });
   } finally {

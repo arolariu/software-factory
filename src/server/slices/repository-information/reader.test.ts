@@ -1,0 +1,69 @@
+import { expect, it } from 'vitest';
+import { evaluationFixture } from './evaluation.test-helper.js';
+import { createRepositoryInformationModule } from './module.js';
+
+it('rejects invalid bounds, disconnected bindings, deleted branches and malformed cold snapshots', async () => {
+  const { service, owner, connectionId: id, state, index, deps } = await evaluationFixture();
+  const signal = new AbortController().signal;
+  for (const query of [{ text: 'x', limit: 0 }, { text: 'x', limit: 0.5 }, { text: 'x'.repeat(8193) },
+    { text: 'x', expanded: ['x'.repeat(129)] }, { text: 'x', expanded: Array<string>(33).fill('a') }]) {
+    await expect(service.search(owner, id, query, signal)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  const query = { text: 'cancel' };
+  await index();
+  const search = () => service.search(owner, id, query, signal);
+  const result = await search();
+  const hit = result.hits[0]!;
+  const selection = { snapshot: result.snapshot!, id: hit.id };
+  await expect(service.resolve(owner, id, { ...selection, snapshot: 'earlier' }, signal)).rejects.toThrow();
+  await expect(service.resolve(owner, id, { ...selection, id: 'unknown' }, signal)).rejects.toThrow();
+  await expect(service.resolve(owner, id, { ...selection, excluded: [hit.sourceId] }, signal)).rejects.toThrow();
+  state.allowed = false;
+  expect((await search()).reason).toBe('ACCESS_DENIED');
+  state.allowed = true;
+  state.generation++;
+  expect((await search()).reason).toBe('UNVERIFIED');
+  state.generation--;
+  const original = state.head;
+  state.head = null;
+  expect((await service.status(owner, id)).reason).toBe('BRANCH_DELETED');
+  await expect(index()).rejects.toThrow();
+  expect((await search()).reason).toBe('UNVERIFIED');
+  state.head = original;
+  state.tree.set('unknown', 'unlisted');
+  expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  expect((await createRepositoryInformationModule(deps).search(owner, id, query, signal)).reason).toBe('FAILED');
+});
+
+it('refuses a revoked warm result before resolve and never rescans or writes on warm search', async () => {
+  const { service, index, state, owner, connectionId: id, deps } = await evaluationFixture();
+  const signal = new AbortController().signal;
+  const query = { text: 'stop a running task' };
+  expect((await service.search(owner, id, query, signal)).reason).toBe('NOT_INDEXED');
+  expect((await index()).state).toBe('current');
+  const cold = await service.search(owner, id, query, signal);
+  expect(cold.hits).toHaveLength(1);
+  expect(cold.hits[0]?.lexical).toBe(0);
+  const { reads, lists } = state;
+  expect(await service.search(owner, id, query, signal)).toEqual(cold);
+  expect(state).toMatchObject({ reads, lists, writes: 1 });
+  const selection = { snapshot: cold.snapshot!, id: cold.hits[0]!.id };
+  expect((await service.resolve(owner, id, selection, signal)).text).toBe('cancel ongoing work');
+  const excluded = [selection.id];
+  expect((await service.search(owner, id, { ...query, excluded }, signal)).hits).toHaveLength(0);
+  await expect(service.resolve(owner, id, { ...selection, excluded }, signal)).rejects.toThrow();
+  const expanded = await service.search(owner, id, { text: 'xqzyzx', expanded: ['ReconcileWriter'], limit: 1 }, signal);
+  expect(expanded.hits[0]?.kind).toBe('declaration');
+  const declaration = { snapshot: expanded.snapshot!, id: expanded.hits[0]!.id };
+  expect((await service.resolve(owner, id, declaration, signal)).text).toBe('ReconcileWriter()');
+  expect(await createRepositoryInformationModule(deps).search(owner, id, query, signal)).toEqual(cold);
+  state.allowed = false;
+  await expect(service.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
+  state.allowed = true;
+  state.source = 'f'.repeat(40);
+  expect((await service.search(owner, id, query, signal)).reason).toBe('STALE');
+  await expect(service.resolve(owner, id, selection, signal)).rejects.toThrow();
+  state.head = 'e'.repeat(40);
+  expect((await service.search(owner, id, query, signal)).reason).toBe('UNVERIFIED');
+  expect((await service.search(owner, id, query, AbortSignal.abort())).reason).toBe('CANCELLED');
+});

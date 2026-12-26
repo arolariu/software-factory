@@ -229,6 +229,19 @@ head without making the branch writable. Only verification of every held
 path at that head clears the holds and advances the watermark in one
 transaction. A verified takeover cancels the previous owner's update.
 
+## Repository information branch
+
+`software-factory-information` has an independent root. The
+[manifest](../../src/shared/slices/repository-information/manifest.ts) binds
+the repository, ref and source commit to build time, Git author, parser,
+model, ranking and policy versions, counts and shard digests. `schema.json`
+describes the manifest and records. Each numbered JSON shard represents one
+file with blob-relative byte ranges, terms, links, static signals and
+base64 little-endian float32 vectors. Git supplies the information commit ID.
+The [operation receipts](database.md#repository-information) retain local
+trust, not a second copy of the corpus. Replacing a connection or an information
+head requires verification again.
+
 ## Files and backups
 
 | Location in the data directory | Handling |

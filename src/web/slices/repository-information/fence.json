@@ -1,0 +1,5 @@
+{
+  "tags": ["web/repository-information"],
+  "exports": [{ "modules": "RepositoryIndex.svelte", "accessibleTo": "web/settings" }],
+  "imports": []
+}

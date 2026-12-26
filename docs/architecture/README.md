@@ -360,6 +360,17 @@ registration still finishes before Fastify loads ([T2](diagrams/t2-telemetry-flo
 The [client entry hook](../../src/web/hooks.client.ts) initializes browser telemetry
 before the first layout and route reads. Navigation events use route templates, not raw URLs.
 
+### Repository information
+
+The [repository information slice](../../src/server/slices/repository-information/module.ts)
+owns [manual publication](../operations.md#index-a-repository) and server-only
+search and resolution. A bounded process cache holds validated lexical counts
+and vectors for an exact binding and pair of commits. Search combines weighted
+term matches, vector similarity and inbound references. Resolution reads only
+the selected pinned blob, returning a Markdown span or a sanitized declaration.
+Stale, absent, unverified, empty and weak results are not grounded evidence.
+Neither the issue composer nor its drafting sessions depend on this index.
+
 ## Deployment
 
 | Entry point | Process and storage |

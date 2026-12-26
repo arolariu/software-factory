@@ -60,6 +60,24 @@ The query schema supports `signal`, `source`, `traceId`, `level`, `namePrefix`,
 `GET /api/telemetry/config` and submits browser batches to
 `POST /api/telemetry/ingest`. The browser never needs collector credentials.
 
+## Repository indexing
+
+`INFORMATION_STAGED` reports aggregate file, reuse and byte counts.
+`INFORMATION_OPERATION` reports elapsed milliseconds and the outcome.
+`INFORMATION_SEARCH` reports elapsed time, candidate and selection counts,
+maximum score and outcome. Look for `INFORMATION_OPERATION_FAILED`,
+`INFORMATION_INSPECTION_FAILED` and `INFORMATION_SEARCH_STOPPED` when a check
+fails. Do not attach queries, paths, Git authors, excerpts or vectors to logs.
+The [synthetic evaluation](../src/server/slices/repository-information/evaluation.test.ts)
+measures cold and warm queries separately; its scores are not rollout gates.
+
+One Windows x64 run on an AMD EPYC 7763 with 64 GiB RAM and four synthetic
+files took 693 ms to index, 31 ms for the first query and 6.5 ms for the
+second. The initial tree was 15,689 bytes; changing one file changed 3,534
+bytes of uncompressed content including the manifest. Process RSS increased
+by about 37 MiB over the exercise. These are in-process fixture observations,
+not Git storage sizes, provider latencies or production targets.
+
 ## Configure export
 
 Supply settings to the server at startup. For a trusted local HTTP receiver:

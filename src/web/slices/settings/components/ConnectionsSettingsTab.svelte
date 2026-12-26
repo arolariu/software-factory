@@ -5,7 +5,7 @@
   export function disconnectBinding(connection: ConnectionItemDto | undefined) {
     if (!connection) return;
     const { id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access } = connection;
-    return JSON.stringify([id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access,
+    return JSON.stringify([id, repoId, connection.generation, name, provider, host, repositoryUrl, accountLabel, state, access,
       'repositoryId' in connection && connection.repositoryId, 'targetBranch' in connection && connection.targetBranch]);
   }
 
@@ -34,6 +34,7 @@
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import When from '../../../shell/ui/When.svelte';
   import LocalGitConnect from '../../repo-connectors/LocalGitConnect.svelte';
+  import RepositoryIndex from '../../repository-information/RepositoryIndex.svelte';
   import {
     ARTIFACT_BRANCH_FAMILIES,
     ARTIFACT_BRANCH_REASON_TEXT,
@@ -61,6 +62,7 @@
     onSignOut,
     onStartFlow,
     onDisconnectConnection,
+    confirm,
     onLocalConnected,
     onRunArtifactBranchAction,
     onCheckCatalog,
@@ -81,6 +83,7 @@
     onSignOut: () => void;
     onStartFlow: (intent: AuthorizationIntent) => void;
     onDisconnectConnection: (connectionId: string) => void;
+    confirm: ((request: ConfirmRequest) => Promise<boolean>) | undefined;
     onLocalConnected: () => Promise<void>;
     onRunArtifactBranchAction: (connectionId: string, action: ArtifactBranchAction) => void;
     onCheckCatalog: (accountId: string) => void;
@@ -89,6 +92,7 @@
   } = $props();
   let localGit: ReturnType<typeof LocalGitConnect>;
   let repositoryHeading: HTMLHeadingElement;
+  let selectedIndex = $state<string>();
 
   export function returnDisconnectFocus(trigger: Element | null) {
     if (!active || document.activeElement !== document.body) return;
@@ -186,6 +190,9 @@
     {:else if connections.length > 0}
       <ul class="wire-list">
         {#each connections as connection (connection.id)}
+          {@const binding = disconnectBinding(connection)}
+          {@const indexAvailable = (connection.provider === 'github' || connection.provider === 'local_git') &&
+            connection.state === 'connected' && connection.access !== 'denied'}
           <li class="wire-row">
             <div class="wire-top">
               <div class="connection-name">
@@ -193,6 +200,11 @@
                 <span class="status" data-family={connection.state === 'connected' ? 'ready' : 'action'}>{connection.state}</span>
               </div>
               <div class="controls">
+                {#if indexAvailable}
+                  <button type="button" aria-expanded={selectedIndex === binding}
+                    aria-label={`Repository index for ${connection.name}`}
+                    onclick={() => selectedIndex = selectedIndex === binding ? undefined : binding}>Repository index</button>
+                {/if}
                 <button type="button" disabled={busy || (connection.provider !== 'local_git' && !settings.repositoryEnabled)}
                   onclick={() => connection.provider === 'local_git' ? void localGit.show(connection)
                     : onStartFlow({ intent: 'reconnect', connectionId: connection.id })}>{`Reconnect ${connection.name}`}</button>
@@ -235,6 +247,11 @@
                 </div>
                 {#if reason}<p class="muted artifact-branch-reason">{reason}</p>{/if}
               </div>
+              {#if active && indexAvailable && selectedIndex === binding}
+                {#key binding}
+                  <RepositoryIndex {connection} {confirm} {busy} />
+                {/key}
+              {/if}
             {/if}
           </li>
         {/each}

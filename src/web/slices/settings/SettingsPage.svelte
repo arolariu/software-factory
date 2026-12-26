@@ -419,6 +419,7 @@
           {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy} bind:repo
           onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
           onStartFlow={start} onDisconnectConnection={reviewDisconnect} onRunArtifactBranchAction={runArtifactBranchAction}
+          confirm={shell.confirm}
           onLocalConnected={async () => {
             disconnectReview = undefined;
             const refreshed = await refreshSettings();
