@@ -47,6 +47,7 @@
     "@opentelemetry/sdk-metrics": "3.1.2",
     "@opentelemetry/sdk-node": "0.302.0",
     "@opentelemetry/sdk-trace": "3.1.2",
+    "@ternlight/base": "0.1.1",
     "@vscode/tree-sitter-wasm": "0.3.1",
     "better-sqlite3": "13.2.0",
     "croner": "11.1.0",

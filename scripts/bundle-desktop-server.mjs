@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
 
 // Native packages have files of their own. Telemetry loads its packages by name, where a bundler can't see it.
-const OUTSIDE = /^(better-sqlite3|koffi|sharp|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
+const OUTSIDE = /^(better-sqlite3|koffi|sharp|@ternlight\/base|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
 // Leaves out scripts, such as cytoscape's license-update.mjs.
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?!.*\.(?:[cm]?[jt]s|json)$)/i;
 export const RULE = '='.repeat(80);

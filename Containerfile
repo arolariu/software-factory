@@ -41,6 +41,7 @@ ENV NODE_ENV=production PORT=3000 FACTORY_DATA_DIR=/data
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
+RUN --network=none node --input-type=module -e 'import { embed } from "@ternlight/base"; if (embed("offline").length !== 384) process.exit(1)'
 COPY scripts/healthcheck.sh ./healthcheck.sh
 USER node
 EXPOSE 3000
