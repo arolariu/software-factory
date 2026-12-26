@@ -41,7 +41,7 @@ A newer version without a published release means a release is under way. Go on 
 
 | What you saw | Go to |
 |---|---|
-| An open PR from `release/X.Y.Z` | 4 |
+| An open PR from `release/X.Y.Z` | 4, from `gh pr checks` |
 | Main names a version that has no tag | 5. Find the merge with `gh pr list --state merged --head release/X.Y.Z --json number,mergeCommit` |
 | A run for the tag waits or runs | 6 |
 | That run failed | 7 |
@@ -95,19 +95,25 @@ Title the PR `Release: Set the version to X.Y.Z`. Fill in [the PR template](../.
 ```bash
 git push -u origin release/X.Y.Z
 gh pr create --base main --title "Release: Set the version to X.Y.Z" --body-file <file>
+```
+
+Note the PR's head, the commit whose checks you watch:
+
+```bash
+head=$(gh pr view <pr> --json headRefOid --jq .headRefOid)
 gh pr checks <pr> --watch
 ```
 
-Every check must pass. A failure means that main is broken or the version change is wrong. Fix it in this PR, or stop and tell the owner.
+Every check must pass. A failure means that main is broken or the version change is wrong. Fix it in this PR, or stop and tell the owner. `gh pr checkout <pr>` gets its branch. Run step 3's checks before you push, then read `head` again.
 
 Then ask: "PR #<pr> passed every check. Merge it?" On yes:
 
 ```bash
-gh pr merge <pr> --merge --match-head-commit "$(git rev-parse HEAD)"
+gh pr merge <pr> --merge --match-head-commit "$head"
 gh pr view <pr> --json mergeCommit --jq .mergeCommit.oid
 ```
 
-`--match-head-commit` needs the full SHA, and refuses if the PR changed after your checks. This repository merges with a merge commit. Done when the PR is merged and you have the merge commit's full SHA.
+`--match-head-commit` needs the full SHA, and refuses if the PR changed after its checks. This repository merges with a merge commit. Done when the PR is merged and you have the merge commit's full SHA.
 
 ## 5. Tag the merge commit
 
