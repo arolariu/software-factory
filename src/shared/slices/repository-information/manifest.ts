@@ -39,7 +39,7 @@ export const informationManifest = strictObject({
     shards: Type.Array(shard, { maxItems: 4096 }),
   }),
 });
-type InformationManifestDto = Static<typeof informationManifest>;
+export type InformationManifestDto = Static<typeof informationManifest>;
 
 export function parseInformationManifest(value: unknown): InformationManifestDto {
   const invalid = new Error('Invalid repository information manifest');

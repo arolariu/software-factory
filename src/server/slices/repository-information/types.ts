@@ -1,3 +1,5 @@
+import type { InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
+
 export interface SourcePin {
   repositoryId: string;
   ref: string;
@@ -36,3 +38,10 @@ export interface ExtractedFile {
   links: string[];
   parseFailed?: boolean;
 }
+
+export interface EmbeddingModel {
+  descriptor: InformationManifestDto['indexMetadata']['embedding'];
+  embed(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>;
+}
+
+export type SnapshotTree = ReadonlyMap<string, string>;

@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { extractDocument, resolveReferences } from './documents.js';
+import { extractDocument, referenceKeys, resolveReferences } from './documents.js';
 
 function extract(path: string, text: string) {
   return extractDocument({ path, size: Buffer.byteLength(text), blob: 'a'.repeat(40) }, text);
@@ -12,7 +12,8 @@ it('pins duplicate headings and resolves only repository links', () => {
   const home = extract('README.md', '[guide](docs/a.md) [missing](docs/b.md) [intro](docs/a.md#intro) [external](https://example.org)');
   expect(new Set(guide.records.map(r => r.id)).size).toBe(2);
   expect(guide.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString())).toEqual([first, '# Intro\r\nSecond']);
-  expect(resolveReferences([home, guide]).map(edge => edge.state)).toEqual(['resolved', 'missing', 'ambiguous']);
+  const graph = resolveReferences([home, guide].map(doc => ({ ...doc, links: referenceKeys(doc) })));
+  expect(graph[0]!.edges.map(edge => edge.state)).toEqual(['resolved', 'missing', 'ambiguous']);
   expect(extract('docs/a.md', text)).toEqual(guide);
 });
 

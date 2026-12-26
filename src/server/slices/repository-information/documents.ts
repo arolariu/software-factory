@@ -2,7 +2,7 @@ import { posix } from 'node:path';
 import { marked } from 'marked';
 import { sha256Hex } from '../../core/security/digest.js';
 import { evidenceIds, terms } from './lexical.js';
-import type { ExtractedFile, SourceFile } from './types.js';
+import type { EvidenceRecord, ExtractedFile, SourceFile } from './types.js';
 
 function sectionStarts(text: string, path: string) {
   const tokens = marked.lexer(text);
@@ -58,29 +58,28 @@ export function extractDocument(file: SourceFile, text: string): ExtractedFile {
   return result;
 }
 
-interface ReferenceEdge {
-  from: string;
-  state: 'resolved' | 'ambiguous' | 'missing';
-  target: string | null;
+export function referenceKeys({ file, links }: ExtractedFile) {
+  return links.map(link => {
+    const [relative, anchor] = link.split('#');
+    const path = relative ? posix.join(posix.dirname(file.path), relative) : file.path;
+    return { pathId: sha256Hex(path), anchorId: anchor ? sha256Hex(anchor.toLowerCase()) : null };
+  });
 }
 
-export function resolveReferences(files: readonly Pick<ExtractedFile, 'file' | 'records' | 'links'>[]): ReferenceEdge[] {
-  const paths = new Map(files.map(entry => [entry.file.path, entry.records]));
-  const edges: ReferenceEdge[] = [];
-  for (const { file, links } of files) {
-    for (const link of links) {
-      const [relative, anchor] = link.split('#');
-      const path = relative ? posix.join(posix.dirname(file.path), relative) : file.path;
-      const records = paths.get(path);
-      const from = sha256Hex(file.path);
-      if (!anchor || !records) {
-        edges.push({ from, state: records ? 'resolved' : 'missing', target: records ? sha256Hex(path) : null });
-        continue;
-      }
-      const hits = records.filter(record => terms(record.title).join('-') === anchor.toLowerCase());
-      const state = hits.length === 1 ? 'resolved' : hits.length ? 'ambiguous' : 'missing';
-      edges.push({ from, state, target: state === 'resolved' ? hits[0]!.id : null });
+export function resolveReferences(files: readonly {
+  file: SourceFile; records: EvidenceRecord[]; links: ReturnType<typeof referenceKeys>;
+}[]) {
+  const paths = new Map(files.map(entry => [sha256Hex(entry.file.path), entry]));
+  const inbound = new Map<string, number>();
+  const edges = files.map(({ links }) => links.map(({ pathId, anchorId }) => {
+    const dest = paths.get(pathId);
+    if (!dest) return { state: 'missing' as const, target: null };
+    const hits = anchorId ? dest.records.filter(r => sha256Hex(terms(r.title).join('-')) === anchorId) : [];
+    if (anchorId && hits.length !== 1) {
+      return { state: hits.length ? 'ambiguous' as const : 'missing' as const, target: null };
     }
-  }
-  return edges;
+    inbound.set(pathId, (inbound.get(pathId) ?? 0) + 1);
+    return { state: 'resolved' as const, target: hits[0]?.id ?? pathId };
+  }));
+  return files.map((entry, i) => ({ edges: edges[i]!, inbound: inbound.get(sha256Hex(entry.file.path)) ?? 0 }));
 }
