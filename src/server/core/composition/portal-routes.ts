@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { registerArtifactRoutes } from '../../slices/artifacts/routes.js';
+import { registerInformationRoutes } from '../../slices/repository-information/routes.js';
 import { registerIdentityRoutes } from '../../slices/identity/routes.js';
 import type { IdentityPort } from '../../slices/identity/types.js';
 import { registerInsightsRoutes } from '../../slices/insights/routes.js';
@@ -56,6 +57,7 @@ export function registerPortalRoutes(
     artifacts: options ? (options.slices.artifacts ?? {}) : undefined,
     guards,
   });
+  registerInformationRoutes(app, guards, options?.slices.repositoryInformation);
   registerRepositoryRoutes(app, {
     repositories: options?.slices.repositories,
     readRunOperation: options?.slices.readRunOperation,

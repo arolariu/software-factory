@@ -1,4 +1,19 @@
 import type { InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
+import type { Requester } from '../../../shared/core/types.js';
+import type SQLite from 'better-sqlite3';
+import type { githubPublication } from './github-publication.js';
+
+export interface InformationDeps {
+  db: SQLite.Database;
+  access(owner: Requester, id: string): Promise<{
+    reader: SourceReader;
+    git: ReturnType<typeof githubPublication>;
+    author: string;
+    writable: boolean;
+    generation: number;
+    host?: string;
+  }>;
+}
 
 export interface SourcePin {
   repositoryId: string;

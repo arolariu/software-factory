@@ -3,7 +3,8 @@ import { repositoryLabel } from '../../../shared/core/repository-label.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
-import { createArtifactsModule } from '../../slices/artifacts/module.js';
+import { createArtifactsModule, createGitHubAccessCoordinator } from '../../slices/artifacts/module.js';
+import { createRepositoryInformationModule, githubPublication, githubSource } from '../../slices/repository-information/module.js';
 import {
   createCopilotCatalog,
   createIdentity,
@@ -111,6 +112,42 @@ export function createConfiguredPortal(
   let jobsModule!: ReturnType<typeof createJobsModule>;
   let workers!: PortalWorkers;
 
+  async function resolveGitHub(requester: Requester, connectionId: string) {
+    const connection = identity.repositoryContext(connectionId, requester);
+    if (!connection) throw new ApiFailure('NOT_FOUND');
+    const access = identity.readGrant(connectionId, requester);
+    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+    const token = connection.provider === 'github' ? (await identity.readTokens(connection.grantId, requester)).accessToken : '';
+    return { connection, token, subject: connection.subject };
+  }
+  const coordinator = createGitHubAccessCoordinator({ resolve: resolveGitHub, fetcher: request, now: Date.now });
+  const repositoryInformation = createRepositoryInformationModule({
+    db,
+    async access(owner, id) {
+      if (localGit?.resolve(id, owner)) {
+        await localGit.verify(id, owner);
+        const binding = localGit.requireBinding(id, owner);
+        return { generation: binding.generation, writable: true, author: 'Software Factory',
+          reader: localGit.informationSource(binding), git: localGit.informationPublication(binding) };
+      }
+      const resolved = await coordinator.resolveAccess(owner, id);
+      if (resolved.kind !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const { connection, subject, token } = resolved;
+      const { host } = connection.target;
+      const api = coordinator.client(connection, token, owner, id, 6 * 1024 ** 2, 32 * 1024 ** 2, subject);
+      const { pushAllowed } = await api.verifyRepository();
+      const registration = setup.registry.registration(host, 'repository');
+      const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);
+      if (profile.subject !== subject) throw new ApiFailure('ACCESS_DENIED');
+      const reader = githubSource(connection.repositoryId, (path, signal) => {
+        signal.throwIfAborted();
+        return api.request(path);
+      });
+      return { reader, git: githubPublication(api), generation: connection.generation,
+        author: profile.label, writable: pushAllowed === true, host };
+    },
+  });
   const artifactsModule = createArtifactsModule({
     db,
     mediaFor: (owner, id) => localGit?.resolve(id, owner) ? localGit.media : undefined,
@@ -124,18 +161,7 @@ export function createConfiguredPortal(
       workers.scheduleMetadataHydration(requester, connectionId, headSha);
     },
     fetcher: request,
-    async resolve(requester, connectionId) {
-      const connection = identity.repositoryContext(connectionId, requester);
-      if (!connection) throw new ApiFailure('NOT_FOUND');
-      const access = identity.readGrant(connectionId, requester);
-      if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
-      if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
-      if (connection.provider !== 'github') {
-        return { connection, token: '', subject: connection.subject };
-      }
-      const { accessToken } = await identity.readTokens(connection.grantId, requester);
-      return { connection, token: accessToken, subject: connection.subject };
-    },
+    resolve: resolveGitHub,
     ...(runs && {
       listWorkItemRuns: (connectionId, workItemKey) =>
         teamRuns?.listWorkItemRuns(connectionId, workItemKey) ?? [],
@@ -459,6 +485,7 @@ export function createConfiguredPortal(
     // The window's cookie lasts as long as the server's session, or the two would disagree on who is signed in.
     cookieMaxAge: setup.keepSignedIn && DESKTOP_SESSION_COOKIE_MAX_AGE,
     slices: {
+      repositoryInformation,
       identity: { ...identity, ...(catalog && { copilotCatalog: catalog }) },
       artifacts: {
         getBranch: artifactsModule.getBranch,

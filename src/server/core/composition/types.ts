@@ -12,6 +12,7 @@ import type {
   MetadataSyncService,
 } from '../../slices/artifacts/module.js';
 import type { ArtifactRoutesPort } from '../../slices/artifacts/routes.js';
+import type { createRepositoryInformationModule } from '../../slices/repository-information/module.js';
 import type { CatalogInspection } from '../../slices/identity/module.js';
 import type { IdentityPort } from '../../slices/identity/types.js';
 import type { InsightsRoutesPort } from '../../slices/insights/routes.js';
@@ -45,6 +46,7 @@ import type { MarkdownGenerator } from '../copilot/generation.js';
 export interface PortalSlicePorts {
   readonly identity: IdentityPort;
   readonly artifacts?: ArtifactRoutesPort | undefined;
+  readonly repositoryInformation?: ReturnType<typeof createRepositoryInformationModule>;
   readonly repositories: RepositoryRoutesPort;
   readonly readRunOperation?:
     | ((requester: Requester, operationId: string) => MaybePromise<OperationDto | undefined>)

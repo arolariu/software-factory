@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { sha256Hex } from '../../core/security/digest.js';
 import { githubPublication } from './github-publication.js';
 import { publication, treeDigest } from './publication.js';
 
@@ -39,7 +40,7 @@ it('requires the expected GitHub parent and does not retry a conflicting write',
 
 it('confirms a lost acknowledgement by marker, parent and exact contents, not author alone', async () => {
   const tree = new Map([['manifest.json', '{}']]);
-  const receipt = { parent: null, source: 'a'.repeat(40), digest: treeDigest(tree), marker: 'b'.repeat(64), author: 'Fixture' };
+  const receipt = { parent: null, source: 'a'.repeat(40), digest: treeDigest(tree), marker: 'b'.repeat(64), authorHash: sha256Hex('Fixture') };
   let message = '';
   const head = 'c'.repeat(40);
   const transport = {

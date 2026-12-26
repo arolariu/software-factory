@@ -1,13 +1,15 @@
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
+import { ApiFailure } from '../../core/http/problems.js';
+import { ArtifactStaleHeadError, BeforeDispatchFailure, ProviderFailure } from '../artifacts/module.js';
 import type { githubPublication } from './github-publication.js';
 import type { SnapshotTree } from './types.js';
 
-interface WriteReceipt {
+export interface WriteReceipt {
   parent: string | null;
   source: string;
   digest: string;
   marker: string;
-  author: string;
+  authorHash: string;
 }
 
 export function treeDigest(tree: SnapshotTree) {
@@ -25,7 +27,7 @@ export function publication(git: ReturnType<typeof githubPublication>) {
       const entry = await git.commit(head);
       if (entry.parents.length > 1) return null;
       const parent = entry.parents[0] ?? null;
-      if (parent === receipt.parent && entry.author === receipt.author && entry.message === message(receipt.marker)) {
+      if (parent === receipt.parent && sha256Hex(entry.author) === receipt.authorHash && entry.message === message(receipt.marker)) {
         return treeDigest(await git.readTree(head)) === receipt.digest ? head : null;
       }
       head = parent;
@@ -34,9 +36,17 @@ export function publication(git: ReturnType<typeof githubPublication>) {
   }
   return {
     ...git, reconcile,
-    async publish(receipt: WriteReceipt, files: SnapshotTree, previous: SnapshotTree) {
+    async publish(receipt: WriteReceipt, files: SnapshotTree, previous: SnapshotTree,
+      dispatch?: () => void, refused?: () => void) {
       if (await git.head() !== receipt.parent || treeDigest(files) !== receipt.digest) throw new Error('HEAD_CHANGED');
-      const head = await git.write(receipt.parent, receipt.source, files, message(receipt.marker), previous);
+      dispatch?.();
+      const head = await git.write(receipt.parent, receipt.source, files, message(receipt.marker), previous).catch((error: unknown) => {
+        if (error instanceof BeforeDispatchFailure || error instanceof ArtifactStaleHeadError ||
+          (error instanceof ProviderFailure && [400, 401, 403, 404, 409, 422].includes(error.status)) ||
+          (error instanceof ApiFailure && ['LOCAL_GIT_CHECKED_OUT', 'LOCAL_GIT_DRIFT'].includes(error.code)) ||
+          (error instanceof Error && error.message === 'LIMIT_EXCEEDED')) refused?.();
+        throw error;
+      });
       if (await reconcile(receipt) !== head) throw new Error('UNVERIFIED');
       return head;
     },

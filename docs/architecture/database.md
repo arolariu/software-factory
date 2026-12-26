@@ -20,7 +20,7 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v61**. The oldest version that can be upgraded is v56.
+The current version is **v62**. The oldest version that can be upgraded is v56.
 Version 60 adds recovery aliases and a partial index for pending issue receipts. Re-entering an unchanged
 submission after a reload can find its unresolved write without storing the draft body.
 Version 61 adds receipts for standalone GitHub pull request writes and a unique index
@@ -89,6 +89,14 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `repository_sources` | When the issues and pull requests of a connection were last read | Kept |
 | `repository_rows` | Issues and pull requests as the provider returned them | The next Sync replaces them |
 | `repository_sync`, `repository_sync_sources` | Sync requests, and what each one found. Only one can be in progress for each connection generation. | Kept |
+
+### Repository information
+
+[Schema](../../src/server/core/persistence/schema/repository-information.sql) · [Code](../../src/server/slices/repository-information/)
+
+| Table | What it holds | Kept until |
+|---|---|---|
+| `repository_information_operations` | Index publication receipts and locally verified information heads, scoped to one connection generation. No document text or vectors. | The connection is deleted |
 
 ### Connectors
 
