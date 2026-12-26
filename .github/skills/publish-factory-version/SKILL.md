@@ -27,7 +27,7 @@ gh run list --workflow release.yml --limit 3
 Check the one-time setup. These commands only read:
 
 ```bash
-gh api 'repos/{owner}/{repo}/environments/release' --jq '[.protection_rules[] | select(.type == "required_reviewers") | {reviewers: [.reviewers[].reviewer.login], prevent_self_review}]'
+gh api 'repos/{owner}/{repo}/environments/release' --jq '[.protection_rules[] | select(.type == "required_reviewers") | {reviewers: [.reviewers[] | .type + " " + (.reviewer.login // .reviewer.slug)], prevent_self_review}]'
 gh api 'repos/{owner}/{repo}/environments/release/deployment-branch-policies' --jq '[.branch_policies[] | .type + " " + .name]'
 gh api 'repos/{owner}/{repo}/environments/release/secrets' --jq '[.secrets[].name]'
 gh api 'repos/{owner}/{repo}/rulesets' --jq '[.[] | select(.target == "tag") | {id, name, enforcement}]'
@@ -35,7 +35,7 @@ gh api 'repos/{owner}/{repo}/rulesets/<id>' --jq '{enforcement, include: .condit
 ```
 
 The last command takes each `id` that the one before it lists. The setup is complete when:
-- the owner is the reviewer, with `prevent_self_review` false
+- the only reviewer is `User <owner>`, with `prevent_self_review` false. Any one reviewer can approve, so another user or a team could unlock the signing key.
 - the policy is `tag v*`
 - both `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` are there
 - an `active` tag ruleset includes `refs/tags/v*` or `~ALL`, excludes nothing, has the rules `creation`, `update` and `deletion`, and lets only `RepositoryRole 5` bypass. That is the admin role, so only the owner can push a release tag.
