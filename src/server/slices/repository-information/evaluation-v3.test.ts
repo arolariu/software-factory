@@ -100,15 +100,15 @@ it('compares v3 answer ranks using only resolved evidence at the pinned revision
       expect(entry.text).toBe(hit.kind === 'section' ? span : `${span}()`);
       answers.push(entry);
     }
-    return answers;
+    return { answers, result };
   }
   try {
     const groups = { development, prose, code };
     for (const name of ['development', 'prose', 'code'] as const) {
       const ranks = [];
       for (const [text, path, answer] of groups[name]) {
-        const entries = await selections(text!);
-        ranks.push(1 + entries.findIndex(entry => entry.path === path && entry.text.includes(answer!)));
+        const { answers } = await selections(text!);
+        ranks.push(1 + answers.findIndex(entry => entry.path === path && entry.text.includes(answer!)));
       }
       const measured = metrics(ranks);
       expect(measured.top8).toBeGreaterThanOrEqual(baseline[name].top8);
@@ -117,11 +117,62 @@ it('compares v3 answer ranks using only resolved evidence at the pinned revision
     const negatives = ['how to bake sourdough', 'zzzzzzzz', 'queue_load', 'the and to', ''];
     const partial = ['Add Nimbus sync to the issue importer', 'add nimbus sync to the issue importer',
       'Add `nimbus` sync to the issue importer', 'send notifications to the issue importer'];
-    for (const [name, queries] of Object.entries({ negatives, partial })) {
-      let returned = 0;
-      for (const text of queries) if ((await selections(text)).length) returned++;
-      if (name === 'negatives') expect(returned).toBe(0);
-      console.info('Evidence v3', name, { returned, total: queries.length });
+    for (const text of negatives) {
+      expect((await selections(text)).result).toMatchObject({ support: 'none', hits: [], warning: null, gaps: [] });
     }
+    for (const text of partial) {
+      const { answers, result } = await selections(text);
+      expect(result).toMatchObject({ support: 'related', warning: 'PARTIAL_EVIDENCE', reason: null });
+      expect(result.hits.every(hit => hit.support === 'related')).toBe(true);
+      expect(answers.some(answer => answer.text.includes('reads tickets'))).toBe(true);
+    }
+    console.info('Evidence v3', { abstentions: negatives.length, related: partial.length, harmfulDirect: 0 });
+  } finally { service.stop(); }
+});
+
+it('does not turn unknown integrations into support or guess ambiguous gaps', async () => {
+  const { service, index, owner, connectionId } = await evaluationFixture(texts);
+  const signal = new AbortController().signal;
+  const search = (text: string) => service.search(owner, connectionId, { text }, signal);
+  await index();
+  try {
+    for (const name of ['Nimbus', 'nimbus', 'NIMBUS', 'NiMbUs']) {
+      const text = `Add ${name} sync to the issue importer`;
+      const result = await search(text);
+      expect(result).toMatchObject({ support: 'related', gaps: [{ start: 4, end: 10 }] });
+      expect(result.hits.some(hit => hit.support === 'direct')).toBe(false);
+      expect((await search(`sync issues with ${name}`)).hits).toEqual([]);
+      expect((await search(name)).hits).toEqual([]);
+    }
+    const quoted = '📦 Add `abc` and `abc` to the issue importer';
+    expect((await search(quoted)).gaps).toEqual([{ start: 8, end: 11 }, { start: 18, end: 21 }]);
+    for (const text of ['send notifications to the issue importer', 'add multi-region support to the issue importer']) {
+      expect(await search(text)).toMatchObject({ support: 'related', warning: 'PARTIAL_EVIDENCE', gaps: [] });
+    }
+    for (const text of ['issues', 'queue_load', 'calendar.ts', 'importerUnseen']) {
+      expect(await search(text)).toMatchObject({ support: 'none', hits: [] });
+    }
+  } finally { service.stop(); }
+});
+
+it('uses only returned evidence to support or identify gaps, including after exclusions', async () => {
+  const body = '# Issue importer\nThe issue importer can sync with Nimbus.';
+  const { service, index, owner, connectionId } = await evaluationFixture(new Map([
+    ['docs/one.md', body], ['docs/copy.md', body], ['docs/two.md', '# Issue importer\nThe issue importer reads tickets.'],
+  ]));
+  const signal = new AbortController().signal;
+  const text = 'issue importer sync with `Nimbus`';
+  const search = (excluded: string[]) => service.search(owner, connectionId, { text, excluded }, signal);
+  await index();
+  try {
+    const all = await search([]);
+    expect(all).toMatchObject({ support: 'direct', warning: null, gaps: [] });
+    expect(all.hits.map(hit => hit.support).sort()).toEqual(['direct', 'related']);
+    const direct = all.hits.find(hit => hit.support === 'direct')!;
+    const excluded = [direct.sourceId];
+    const partial = await search(excluded);
+    expect(partial).toMatchObject({ support: 'related', gaps: [{ start: 26, end: 32 }], hits: [{ path: 'docs/two.md' }] });
+    await expect(service.resolve(owner, connectionId, { snapshot: all.snapshot!, id: direct.id, excluded }, signal))
+      .rejects.toThrow();
   } finally { service.stop(); }
 });

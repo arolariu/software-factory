@@ -49,7 +49,7 @@ it('rejects invalid bounds, disconnected bindings, deleted branches and malforme
   await expect(service.resolve(owner, id, { ...selection, id: 'unknown' }, signal)).rejects.toThrow();
   await expect(service.resolve(owner, id, { ...selection, excluded: [hit.sourceId] }, signal)).rejects.toThrow();
   state.allowed = false;
-  expect((await search()).reason).toBe('ACCESS_DENIED');
+  expect(await search()).toMatchObject({ reason: 'ACCESS_DENIED', support: 'none', gaps: [], hits: [], warning: null });
   state.allowed = true;
   state.generation++;
   expect((await search()).reason).toBe('UNVERIFIED');
@@ -74,6 +74,7 @@ it('refuses a revoked warm result before resolve and never rescans or writes on 
   const cold = await service.search(owner, id, query, signal);
   expect(cold.hits).toHaveLength(1);
   expect(cold.hits[0]?.lexical).toBe(0);
+  expect(cold).toMatchObject({ support: 'related', hits: [{ support: 'related' }], warning: 'PARTIAL_EVIDENCE', gaps: [] });
   const { reads, lists } = state;
   expect(await service.search(owner, id, query, signal)).toEqual(cold);
   expect(state).toMatchObject({ reads, lists, writes: 1 });
@@ -84,6 +85,7 @@ it('refuses a revoked warm result before resolve and never rescans or writes on 
   await expect(service.resolve(owner, id, { ...selection, excluded }, signal)).rejects.toThrow();
   const expanded = await service.search(owner, id, { text: 'xqzyzx', expanded: ['ReconcileWriter'], limit: 1 }, signal);
   expect(expanded.hits[0]?.kind).toBe('declaration');
+  expect(expanded).toMatchObject({ support: 'related', hits: [{ support: 'related' }], warning: 'PARTIAL_EVIDENCE' });
   const declaration = { snapshot: expanded.snapshot!, id: expanded.hits[0]!.id };
   expect((await service.resolve(owner, id, declaration, signal)).text).toBe('ReconcileWriter()');
   expect(await createRepositoryInformationModule(deps).search(owner, id, query, signal)).toEqual(cold);
@@ -91,7 +93,7 @@ it('refuses a revoked warm result before resolve and never rescans or writes on 
   await expect(service.resolve(owner, id, selection, signal)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
   state.allowed = true;
   state.source = 'f'.repeat(40);
-  expect((await service.search(owner, id, query, signal)).reason).toBe('STALE');
+  expect(await service.search(owner, id, query, signal)).toMatchObject({ reason: 'STALE', support: 'none', gaps: [], hits: [] });
   await expect(service.resolve(owner, id, selection, signal)).rejects.toThrow();
   state.head = 'e'.repeat(40);
   expect((await service.search(owner, id, query, signal)).reason).toBe('UNVERIFIED');

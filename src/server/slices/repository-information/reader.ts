@@ -1,6 +1,7 @@
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { logEvent } from '../../core/telemetry/logger.js';
+import { supportFor } from './admission.js';
 import { handle, snapshotCache } from './cache.js';
 import { readEligible } from './inventory.js';
 import { admitted, observe } from './operations.js';
@@ -58,20 +59,20 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     try {
       using lease = await current(owner, id, signal);
       const { corpus, snapshot, model, verify } = lease;
-      if (!corpus.entries.length) return { snapshot, hits: [], reason: 'EMPTY' as const };
-      if (!query.text.trim()) return { snapshot, hits: [], reason: 'NO_MATCH' as const };
+      if (!corpus.entries.length) return { snapshot, hits: [], reason: 'EMPTY' as const, ...supportFor([]) };
+      if (!query.text.trim()) return { snapshot, hits: [], reason: 'NO_MATCH' as const, ...supportFor([]) };
       const vector = await model.query(query.text, signal);
-      const { hits, candidates } = rank(corpus, query, vector, model.similarity);
+      const { hits, candidates, ...support } = rank(corpus, query, vector, model.similarity);
       await verify();
       const reason = hits.length ? null : candidates ? 'BELOW_THRESHOLD' as const : 'NO_MATCH' as const;
       logEvent('info', 'INFORMATION_SEARCH', { duration_ms: Date.now() - start, 'candidate.count': candidates,
         'selected.count': hits.length, 'score.max': Math.max(0, ...hits.map(hit => hit.score)), 'operation.outcome': reason ?? 'success' });
-      return { snapshot, hits, reason };
+      return { snapshot, hits, reason, ...support };
     } catch (error) {
       cache.clear();
       const reason = reasonFor(error, signal);
       logEvent('warn', 'INFORMATION_SEARCH_STOPPED', { 'reason.code': reason }, error);
-      return { snapshot: null, hits: [], reason };
+      return { snapshot: null, hits: [], reason, ...supportFor([]) };
     }
   }
   async function resolve(owner: Requester, id: string, selection: EvidenceSelection, signal: AbortSignal) {
