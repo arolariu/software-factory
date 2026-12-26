@@ -7,7 +7,7 @@ description: Use when the owner of this repository wants to publish a new versio
 
 Takes a version number to a published release that installed copies update to. [Release a version](../../../docs/operations.md#release-a-version) says why each step exists. This skill gives the order, the commands and the checks.
 
-You do the work. The owner decides, in this conversation, at these points: merging the version PR, pushing the tag, cancelling a run or deleting a tag, publishing the draft and withdrawing a release. Stop at each, say what will happen, and wait for a yes. Ask at each point even after "just do it all": each one is public and hard to undo.
+You do the work. The owner decides, in this conversation, at these points: merging the version PR, pushing the tag, cancelling a run or deleting a tag, deleting or publishing the draft and withdrawing a release. Stop at each, say what will happen, and wait for a yes. Ask at each point even after "just do it all": each one is public and hard to undo.
 
 The owner also approves the `release` environment on GitHub, by hand, because that approval lets the workflow use the signing key. Send them the link and wait. Never approve it for them with `gh api`.
 
@@ -169,8 +169,9 @@ Each package takes about 10 minutes. Then each system proves the update: it inst
 
 When a job fails or is cancelled, `gh run view <run>` lists the reasons under ANNOTATIONS, and `--log-failed` adds the failed steps.
 
-- **The runner failed, not the release.** It says `The job was not acquired by Runner of type hosted even after multiple attempts`, or on macOS `hdiutil: create failed - Resource busy`. Tell the owner. Once the run's `status` is `completed`, run `gh run rerun <run> --failed`. It runs the failed and cancelled jobs and the ones after them again. If a package job is among them, it waits for approval again: go back to step 6. Otherwise stay here. If a job fails the same way again, wait an hour and re-run.
-- **Any other failure** is a fault in this commit. Show the owner the failed step. Fix it on main through a normal PR, then release the next version from step 2. The tag stays, without a release.
+- **The runner or a service failed, not the release.** It says `The job was not acquired by Runner of type hosted even after multiple attempts`, or on macOS `hdiutil: create failed - Resource busy`. Or a download, a package registry or GitHub timed out or answered with a 5xx error. Tell the owner. Once the run's `status` is `completed`, run `gh run rerun <run> --failed`. It runs the failed and cancelled jobs and the ones after them again. If a package job is among them, it waits for approval again: go back to step 6. Otherwise stay here. If a job fails the same way again, wait an hour and re-run.
+- **`draft` failed after it made the draft.** `gh release view vX.Y.Z` shows a draft, perhaps without `latest.json`. Delete it before a re-run, so that only one release has the tag. Ask the owner, delete the draft with `gh release delete vX.Y.Z --yes`, which keeps the tag, and re-run as above.
+- **A check, a build or the proof failed because of the code**, or a failure above repeats after an hour. That is a fault in this commit. Show the owner the failed step. Fix it on main through a normal PR, then release the next version from step 2. The tag stays, without a release.
 
 Done when every job succeeded.
 
