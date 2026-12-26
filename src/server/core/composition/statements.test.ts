@@ -15,6 +15,8 @@ import { openMigratedTestDb } from '../persistence/test-db.test-helper.js';
 const oneTime = [
   'core/persistence/', 'core/telemetry/sqlite.ts', 'slices/identity/credentials.ts', 'slices/settings/owner-rebind.ts',
   'slices/repo-connectors/local-git/selection.ts#registerLocalRepository', 'slices/settings/setup.ts#assertManagementData',
+  // Prepared once per disposable in-memory FTS5 store, never against the application schema.
+  'slices/repository-information/ranking.ts#prepareCorpus',
 ];
 
 /** These filters are the only SQL that is put together from parts at run time. */

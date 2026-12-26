@@ -755,4 +755,12 @@ describe('desktop server bundle', () => {
     writeFileSync(join(nodeModules, 'mermaid/package.json'), '{"name":"mermaid","version":"1.0.0"}');
     expect(() => thirdPartyLicenses(nodeModules, [])).toThrow('mermaid');
   });
+
+  it('includes notices for dependencies with a legacy licenses array', () => {
+    install({ formatter: [] });
+    writeFileSync(join(nodeModules, 'formatter/package.json'), JSON.stringify({
+      name: 'formatter', version: '1.0.0', licenses: [{ type: 'MIT' }], author: 'Fixture',
+    }));
+    expect(thirdPartyLicenses(nodeModules, [])).toContain('Copyright (c) Fixture');
+  });
 });

@@ -53,7 +53,8 @@ status. The server sends the HTML shell only for page navigations.
 
 ## Linux container
 
-The [Containerfile](../Containerfile) builds the portal and server.
+The [Containerfile](../Containerfile) builds the portal and server. The build needs
+Hugging Face access to provision the pinned encoder before the offline tests.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -521,10 +522,25 @@ includes Markdown under `docs/`, `adr/` and `adrs/`, root README, PRODUCT,
 DESIGN and CONTRIBUTING Markdown guides, and TypeScript, TSX and C# declarations.
 Committed ignore rules, generated and vendor exclusions, text and secret
 screening apply. A skipped file is not evidence. The parser does not execute
-the project. The packaged Tree-sitter grammars and local `@ternlight/base`
-encoder must be available offline. No hosted model substitutes for a missing
-or damaged asset. The encoder has a 128-token window; long sections may match
-lexically even when their later terms have little influence on the vector.
+the project. Markdown frontmatter and delimiter-only spans are not evidence.
+Each section is split into spans of at most 4,096 UTF-8 bytes and 384 BGE tokens.
+Links target the first span of the heading, including numbered duplicate headings.
+
+The packaged Tree-sitter grammars and BGE-small-en-v1.5 must be available
+offline. If the model is missing or damaged, restore the installation or
+[prepare a clean build](../CONTRIBUTING.md#work-locally). There is no hosted
+substitute. Cancellation during inference waits for at most the current
+native batch before the indexer checks again.
+
+**Upgrade:** an index made by the previous encoder is **Out of date** even
+at the same commit. Choose **Re-index repository** in the installation that
+trusts that head. The first refresh recomputes all vectors and can take
+longer than an incremental refresh. Other installations must verify and adopt
+the new head. An unfamiliar incompatible branch stays blocked; the factory
+does not replace it. To roll back, stop using the index and restore the
+previous application build. Ordinary issue drafting remains available.
+The older reader cannot search new vectors; re-index explicitly with a
+compatible trusted installation before using retrieval again.
 
 Limits include 100,000 tree entries, 5,000 eligible files, 512 KiB per source,
 64 MiB total source data, 4,096 record shards and 64 MiB of shards. GitHub.com

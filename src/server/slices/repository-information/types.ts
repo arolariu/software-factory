@@ -53,13 +53,14 @@ export interface ExtractedFile {
   records: EvidenceRecord[];
   inputs: string[];
   links: string[];
+  anchors?: Map<string, string>;
   parseFailed?: boolean;
 }
 
 export interface EmbeddingModel {
   descriptor: InformationManifestDto['indexMetadata']['embedding'];
   embed(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>;
-  parallel?(): { embed: EmbeddingModel['embed']; close(): Promise<void> };
+  countTokens(text: string): number;
 }
 
 export type SnapshotTree = ReadonlyMap<string, string>;

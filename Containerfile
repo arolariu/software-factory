@@ -16,6 +16,7 @@ RUN --mount=type=secret,id=npm_config,required=true \
     NPM_CONFIG_USERCONFIG=/run/secrets/npm_config \
     npm ci --include=dev --ignore-scripts --strict-peer-deps --no-audit --no-fund
 COPY . .
+RUN npm run model:prepare
 ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
 ARG BUILD_RUN_URL=
@@ -29,6 +30,7 @@ FROM npm-base AS prod-deps
 RUN --mount=type=secret,id=npm_config,required=true \
     NPM_CONFIG_USERCONFIG=/run/secrets/npm_config \
     npm ci --omit=dev --include=optional --ignore-scripts --strict-peer-deps --no-audit --no-fund
+RUN rm -rf node_modules/onnxruntime-web/dist node_modules/onnxruntime-node/bin/napi-v6/darwin node_modules/onnxruntime-node/bin/napi-v6/win32
 
 FROM ${NODE_IMAGE} AS runtime
 # OpenSSL verifies TLS for the Copilot SDK runtime; Debian Bookworm's git (2.39.x >= 2.38)
@@ -41,7 +43,7 @@ ENV NODE_ENV=production PORT=3000 FACTORY_DATA_DIR=/data
 COPY --from=prod-deps /app/node_modules ./node_modules
 COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
-RUN --network=none node --input-type=module -e 'import { embed } from "@ternlight/base"; if (embed("offline").length !== 384) process.exit(1)'
+RUN --network=none node --input-type=module -e 'import { openLocalModel } from "./dist/server/slices/repository-information/embeddings.js"; if ((await (await openLocalModel()).query("offline", AbortSignal.timeout(30000))).length !== 384) process.exit(1)'
 COPY scripts/healthcheck.sh ./healthcheck.sh
 USER node
 EXPOSE 3000

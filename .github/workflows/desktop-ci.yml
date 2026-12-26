@@ -60,6 +60,7 @@ jobs:
       - run: npm install --global npm@12.2.3
       - run: npm ci --ignore-scripts --strict-peer-deps
       - run: npm exec -- playwright install --with-deps chromium
+      - run: npm run model:prepare
       - run: npm run coverage
 
   package:

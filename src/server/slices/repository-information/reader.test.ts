@@ -2,6 +2,35 @@ import { expect, it } from 'vitest';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { createRepositoryInformationModule } from './module.js';
 
+it('hydrates concurrent cold searches once and lets one borrower cancel independently', async () => {
+  const { service, owner, connectionId: id, index, state } = await evaluationFixture();
+  await index();
+  const reads = state.reads;
+  const controller = new AbortController();
+  const query = (signal = new AbortController().signal) => service.search(owner, id, { text: 'ReconcileWriter' }, signal);
+  const cold = Promise.all([query(), query(), query(controller.signal)]);
+  controller.abort();
+  const [first, second, cancelled] = await cold;
+  expect(first.hits[0]?.title).toBe('ReconcileWriter');
+  expect(second).toEqual(first);
+  expect(cancelled.reason).toBe('CANCELLED');
+  expect(state.reads - reads).toBe(1);
+  service.stop();
+});
+
+it('cancels a pending search on shutdown and releases the warm index', async () => {
+  const { service, owner, connectionId: id, index, state } = await evaluationFixture();
+  const query = () => service.search(owner, id, { text: 'ReconcileWriter' }, new AbortController().signal);
+  await index();
+  expect((await query()).hits[0]?.title).toBe('ReconcileWriter');
+  const pending = query();
+  service.stop();
+  expect(await pending).toMatchObject({ reason: 'CANCELLED', hits: [] });
+  const reads = state.reads;
+  expect((await query()).hits[0]?.title).toBe('ReconcileWriter');
+  expect(state.reads).toBeGreaterThan(reads);
+});
+
 it('rejects invalid bounds, disconnected bindings, deleted branches and malformed cold snapshots', async () => {
   const { service, owner, connectionId: id, state, index, deps } = await evaluationFixture();
   const signal = new AbortController().signal;
@@ -11,6 +40,7 @@ it('rejects invalid bounds, disconnected bindings, deleted branches and malforme
   }
   const query = { text: 'cancel' };
   await index();
+  expect((await service.search(owner, id, { text: 'word '.repeat(600) }, signal)).reason).toBe('LIMIT_EXCEEDED');
   const search = () => service.search(owner, id, query, signal);
   const result = await search();
   const hit = result.hits[0]!;

@@ -14,7 +14,9 @@ function reasonFor(error: unknown, signal: AbortSignal) {
   if (signal.aborted) return 'CANCELLED';
   if (error instanceof ApiFailure) return 'ACCESS_DENIED';
   if (error instanceof Error) {
+    if ('code' in error && error.code === 'MODEL_UNAVAILABLE') return 'MODEL_UNAVAILABLE';
     switch (error.message) {
+      case 'LIMIT_EXCEEDED': return error.message;
       case 'UNVERIFIED': case 'BUILDING': case 'STALE': case 'NOT_INDEXED': case 'INCOMPATIBLE': return error.message;
     }
   }
@@ -29,9 +31,11 @@ function checkQuery(query: EvidenceQuery) {
 
 export function evidenceReader(deps: InformationDeps, store: Store) {
   const cache = snapshotCache();
+  let shutdown = new AbortController();
   async function current(owner: Requester, id: string, signal: AbortSignal) {
     signal.throwIfAborted();
     const ctx = await observe(deps, owner, id);
+    signal.throwIfAborted();
     const pending = store.pending(ctx.key);
     if (pending) throw new Error(pending.state === 'sent' ? 'UNVERIFIED' : 'BUILDING');
     if (!ctx.head && !store.published(ctx.key)) throw new Error('NOT_INDEXED');
@@ -49,17 +53,19 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
   }
   async function search(owner: Requester, id: string, query: EvidenceQuery, signal: AbortSignal) {
     checkQuery(query);
+    signal = AbortSignal.any([signal, shutdown.signal]);
     const start = Date.now();
     try {
-      const { corpus, snapshot, model, verify } = await current(owner, id, signal);
+      using lease = await current(owner, id, signal);
+      const { corpus, snapshot, model, verify } = lease;
       if (!corpus.entries.length) return { snapshot, hits: [], reason: 'EMPTY' as const };
       if (!query.text.trim()) return { snapshot, hits: [], reason: 'NO_MATCH' as const };
-      const [vector] = await model.embed([query.text], signal);
-      const { hits, candidates } = rank(corpus, query, vector!);
+      const vector = await model.query(query.text, signal);
+      const { hits, candidates } = rank(corpus, query, vector, model.similarity);
       await verify();
       const reason = hits.length ? null : candidates ? 'BELOW_THRESHOLD' as const : 'NO_MATCH' as const;
       logEvent('info', 'INFORMATION_SEARCH', { duration_ms: Date.now() - start, 'candidate.count': candidates,
-        'selected.count': hits.length, 'score.max': hits[0]?.score ?? 0, 'operation.outcome': reason ?? 'success' });
+        'selected.count': hits.length, 'score.max': Math.max(0, ...hits.map(hit => hit.score)), 'operation.outcome': reason ?? 'success' });
       return { snapshot, hits, reason };
     } catch (error) {
       cache.clear();
@@ -69,8 +75,10 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     }
   }
   async function resolve(owner: Requester, id: string, selection: EvidenceSelection, signal: AbortSignal) {
+    signal = AbortSignal.any([signal, shutdown.signal]);
     try {
-      const { ctx, corpus, snapshot, verify } = await current(owner, id, signal);
+      using lease = await current(owner, id, signal);
+      const { ctx, corpus, snapshot, verify } = lease;
       const entry = corpus.entries.find(item => item.record.id === selection.id);
       if (!entry || snapshot !== selection.snapshot || exclusions(corpus, selection.excluded).has(entry.key)) {
         throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -88,5 +96,10 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
       throw error;
     }
   }
-  return { search, resolve };
+  function stop() {
+    shutdown.abort();
+    shutdown = new AbortController();
+    cache.clear();
+  }
+  return { search, resolve, clear: cache.clear, stop };
 }

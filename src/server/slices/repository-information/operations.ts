@@ -8,7 +8,7 @@ import { inspectTree, rebuildImported } from './adoption.js';
 import { openLocalModel } from './embeddings.js';
 import { IndexLimit } from './inventory.js';
 import { publication, treeDigest } from './publication.js';
-import { buildSnapshot, validateSnapshot, versions } from './snapshot.js';
+import { buildSnapshot, compatible, validateSnapshot } from './snapshot.js';
 import type { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
@@ -86,7 +86,8 @@ async function previousSnapshot(ctx: Context, adopted: boolean, action: Informat
   const previous = await ctx.git.readTree(ctx.head);
   const prior = inspectTree(previous, ctx.pin, (await ctx.git.commit(ctx.head)).author, action === 'reindex');
   const { source } = prior.manifest;
-  const rebuild = source.ref !== ctx.pin.ref || (action === 'reindex' && adopted && source.commit !== ctx.pin.commit);
+  if (action === 'adopt' && !compatible(prior.manifest)) throw new Error('INCOMPATIBLE');
+  const rebuild = source.ref !== ctx.pin.ref || !compatible(prior.manifest) || (adopted && source.commit !== ctx.pin.commit && action === 'reindex');
   return { previous, prior: rebuild ? null : prior };
 }
 
@@ -94,10 +95,7 @@ async function stage(ctx: Context, job: Job, adopted: boolean, action: Informati
   const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(15 * 60_000)]);
   const { previous, prior } = await previousSnapshot(ctx, adopted, action);
   const model = await openLocalModel();
-  if (prior && !adopted && prior.manifest.source.commit === ctx.pin.commit) {
-    const { counts: _counts, shards: _shards, ...metadata } = prior.manifest.indexMetadata;
-    if (canonicalJson(metadata) === canonicalJson(versions(model))) return null;
-  }
+  if (prior && !adopted && prior.manifest.source.commit === ctx.pin.commit) return null;
   const input: Parameters<typeof buildSnapshot>[0] = {
     reader: ctx.reader, pin: ctx.pin, author: ctx.author, model, prior, now: () => new Date(),
     progress(phase, done, total) {
@@ -174,6 +172,21 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
   return store.finish(job.sequence, head);
 }
 
+function inspectedStatus(status: InformationStatusDto, trusted: boolean, writable: boolean,
+  manifest: ReturnType<typeof inspectTree>['manifest']): InformationStatusDto {
+  const { lastIndexedAt, lastIndexedBy, indexMetadata } = manifest;
+  status.audit = { lastIndexedAt, lastIndexedBy, source: manifest.source };
+  status.counts = indexMetadata.counts;
+  if (!compatible(manifest)) {
+    return { ...status, state: trusted ? 'stale' : 'blocked', reason: trusted && !writable ? 'ACCESS_DENIED' : 'INCOMPATIBLE' };
+  }
+  if (!trusted) return { ...status, reason: 'ADOPTION_REQUIRED' };
+  status.state = canonicalJson(manifest.source) !== canonicalJson(status.source)
+    ? 'stale' : status.counts.files ? 'current' : 'empty';
+  if (!writable) status.reason = 'ACCESS_DENIED';
+  return status;
+}
+
 async function describe(store: Store, ctx: Context, job?: Job): Promise<InformationStatusDto> {
   const { head, source, generation } = ctx;
   const status: InformationStatusDto = {
@@ -189,14 +202,7 @@ async function describe(store: Store, ctx: Context, job?: Job): Promise<Informat
   try {
     const trusted = !!admitted(store, ctx);
     const { manifest } = inspectTree(await ctx.git.readTree(head), ctx.pin, (await ctx.git.commit(head)).author, trusted);
-    const { lastIndexedAt, lastIndexedBy, indexMetadata } = manifest;
-    status.audit = { lastIndexedAt, lastIndexedBy, source: manifest.source };
-    status.counts = indexMetadata.counts;
-    if (!trusted) return { ...status, reason: 'ADOPTION_REQUIRED' };
-    status.state = canonicalJson(manifest.source) !== canonicalJson(source)
-      ? 'stale' : status.counts.files ? 'current' : 'empty';
-    if (!ctx.writable) status.reason = 'ACCESS_DENIED';
-    return status;
+    return inspectedStatus(status, trusted, ctx.writable, manifest);
   } catch (error) {
     logEvent('warn', 'INFORMATION_INSPECTION_FAILED', {}, error);
     return { ...status, reason: 'FOREIGN_BRANCH' };

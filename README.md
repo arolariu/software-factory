@@ -60,6 +60,8 @@ the [Linux container](docs/operations.md#linux-container). To run it in its own 
 You need Bash (Git Bash on Windows) and the exact Node.js and npm versions in
 [package.json](package.json). Node.js comes with a different npm, so install the right one with
 `npm install --global npm@<version>`. Factory-managed runs also need Git 2.38 or later.
+The first build downloads and [verifies the offline indexing model](CONTRIBUTING.md#work-locally)
+from Hugging Face (about 35 MB). The running factory never downloads model files.
 
 ```bash
 git clone https://github.com/arolariu/software-factory.git

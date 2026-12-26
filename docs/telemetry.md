@@ -74,12 +74,15 @@ limits, `limit.resource`, `limit.actual` and `limit.maximum`. Active progress
 reads use local authorization only.
 `INFORMATION_OPERATION` reports elapsed milliseconds and the outcome.
 `INFORMATION_SEARCH` reports elapsed time, candidate and selection counts,
-maximum score and outcome. Look for `INFORMATION_OPERATION_FAILED`,
+maximum score and outcome. Scores are channel-specific, not probabilities:
+cosine for prose, normalized BM25 for symbols and 1 for exact symbols.
+Look for `INFORMATION_OPERATION_FAILED`,
 `INFORMATION_INSPECTION_FAILED` and `INFORMATION_SEARCH_STOPPED` when a check
 fails. Do not attach queries, paths, Git authors, excerpts or vectors to logs.
 The [synthetic evaluation](../src/server/slices/repository-information/evaluation.test.ts)
 measures cold and warm queries separately; its scores are not rollout gates.
 
+The following two measurements used the **previous encoder**, not BGE.
 One Windows x64 run on an AMD EPYC 7763 with 64 GiB RAM and four synthetic
 files took 693 ms to index, 31 ms for the first query and 6.5 ms for the
 second. The initial tree was 15,689 bytes; changing one file changed 3,534
