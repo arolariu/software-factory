@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "factory-desktop-app"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "bytes",
  "cookie",
@@ -1159,7 +1159,7 @@ dependencies = [
 
 [[package]]
 name = "factory-desktop-protocol"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "factory-desktop-supervisor"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "dunce",
  "factory-desktop-protocol",
@@ -1182,7 +1182,7 @@ dependencies = [
 
 [[package]]
 name = "factory-desktop-vault-key"
-version = "0.1.0"
+version = "0.0.1"
 dependencies = [
  "getrandom 0.3.4",
  "keyring",
