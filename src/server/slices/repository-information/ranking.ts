@@ -1,5 +1,6 @@
 import SQLite from 'better-sqlite3';
-import { analyzeQuery, classify, supportFor } from './admission.js';
+import { sha256Hex } from '../../core/security/digest.js';
+import { analyzeQuery, cancellationTerm, classify, matchesObject, supportFor } from './admission.js';
 import { terms, tokens } from './lexical.js';
 import { decodeVector, type IndexedFile } from './shards.js';
 import type { EvidenceQuery } from './types.js';
@@ -9,7 +10,11 @@ type Query = ReturnType<typeof analyzeQuery>;
 
 export function prepareCorpus(files: IndexedFile[], dimensions: number) {
   const entries = files.flatMap(({ file, records, vectors }) => records.map((record, index) => ({
-    file, record, key: `${file.blob}:${record.start}:${record.end}`,
+    file, record,
+    // The same passage can be copied into a different blob or embedded in a
+    // different batch. Neither the blob nor the quantized vector identifies it.
+    key: record.kind === 'section' && record.terms.length ? sha256Hex(JSON.stringify(record.terms)) :
+      `${file.blob}:${record.start}:${record.end}`,
     vector: record.kind === 'section' ? decodeVector(vectors[index]!, dimensions) : null,
   })));
   const frequencies = new Map<string, number>();
@@ -126,12 +131,6 @@ function symbolsFor(corpus: Corpus, query: Query, excluded: Set<string>) {
   return { code, candidates };
 }
 
-function actionBoost(heading: string[], words: string[], objects: string[], semantic: number) {
-  if (!objects.length || !heading.some(term => term === 'cancel' || term === 'stop' || term === 'cancellation')) return 0;
-  if (objects.some(word => words.includes(word) || words.includes(`${word}s`))) return 0.09;
-  return semantic >= 0.65 ? 0.04 : 0;
-}
-
 function proseScore(corpus: Corpus, query: Query) {
   const weights = query.required.slice(0, 64).map(word => ({
     word, weight: Math.log1p(corpus.sections / (1 + (corpus.frequencies.get(word) ?? 1))),
@@ -139,13 +138,14 @@ function proseScore(corpus: Corpus, query: Query) {
   const total = weights.reduce((sum, item) => sum + item.weight, 0) || 1;
   const coverage = (words: string[]) =>
     weights.reduce((sum, item) => words.includes(item.word) ? sum + item.weight : sum, 0) / total;
-  const action = query.required.find(word => word === 'cancel' || word === 'stop');
-  const objects = action ? query.required.filter(word => word !== action && word !== 'running') : [];
+  const { objects } = query;
   return (entry: Entry, semantic: number) => {
     const { record, file } = entry;
+    // Matching the action without its object must not promote a different operation.
+    if (objects.length && !matchesObject(record.terms, objects)) return semantic;
     const heading = record.title === file.path ? [] : terms(record.title);
-    return semantic + 0.07 * coverage(record.terms) + 0.04 * coverage(heading) +
-      actionBoost(heading, record.terms, objects, semantic);
+    const bonus = objects.length && heading.some(cancellationTerm) ? 0.09 : 0;
+    return semantic + 0.07 * coverage(record.terms) + 0.04 * coverage(heading) + bonus;
   };
 }
 

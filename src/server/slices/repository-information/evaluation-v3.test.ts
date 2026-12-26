@@ -218,6 +218,7 @@ it('uses only returned evidence to support or identify gaps, including after exc
   const body = '# Issue importer\nThe issue importer can sync with Nimbus.';
   const { service, index, owner, connectionId } = await evaluationFixture(new Map([
     ['docs/one.md', body], ['docs/copy.md', body], ['docs/two.md', '# Issue importer\nThe issue importer reads tickets.'],
+    ['docs/more.md', `${body}\n# Unrelated\nVersions and formats.`],
   ]));
   const signal = new AbortController().signal;
   const text = 'issue importer sync with `Nimbus`';
@@ -226,12 +227,74 @@ it('uses only returned evidence to support or identify gaps, including after exc
   try {
     const all = await search([]);
     expect(all).toMatchObject({ support: 'direct', warning: null, gaps: [] });
-    expect(all.hits.map(hit => hit.support).sort()).toEqual(['direct', 'related']);
+    expect.soft(all.hits.map(hit => hit.support).sort()).toEqual(['direct', 'related']);
     const direct = all.hits.find(hit => hit.support === 'direct')!;
     const excluded = [direct.sourceId];
     const partial = await search(excluded);
     expect(partial).toMatchObject({ support: 'related', gaps: [{ start: 26, end: 32 }], hits: [{ path: 'docs/two.md' }] });
     await expect(service.resolve(owner, connectionId, { snapshot: all.snapshot!, id: direct.id, excluded }, signal))
       .rejects.toThrow();
+  } finally { service.stop(); }
+});
+
+it('requires whole quoted identifiers, not camel-case pieces or stripped punctuation', async () => {
+  const { service, index, owner, connectionId } = await evaluationFixture(new Map([
+    ['src/sync.ts', 'function ReconcileWriter() {}\nfunction syncIssuesWithAdapter() {}'],
+    ['docs/sync.md', '# Format\nUse ReconcileWriter to save files.'],
+  ]));
+  const signal = new AbortController().signal;
+  await index();
+  try {
+    const search = (text: string, expanded: string[] = []) =>
+      service.search(owner, connectionId, { text, expanded }, signal);
+    const expanded = await search('`Writer`', ['ReconcileWriter']);
+    expect.soft(expanded).toMatchObject({ support: 'related', gaps: [{ start: 1, end: 7 }] });
+    expect.soft((await search('sync issues with `$adapter`')).support).not.toBe('direct');
+    expect.soft((await search('`Writer`')).hits).toHaveLength(0);
+    expect((await search('`ReconcileWriter`')).support).toBe('direct');
+  } finally { service.stop(); }
+});
+
+it('does not infer a directed relationship from the reverse mapping', async () => {
+  const { service, index, owner, connectionId } = await evaluationFixture(new Map([
+    ['src/sync.ts', 'function syncIssuesFromNimbusToAtlas() {}'],
+    ['docs/sync.md', '# Transfer\nSync issues from Nimbus to Atlas.'],
+  ]));
+  const signal = new AbortController().signal;
+  await index();
+  try {
+    const search = (text: string) => service.search(owner, connectionId, { text }, signal);
+    const reversed = await search('sync issues from Atlas to Nimbus');
+    expect(reversed.support).toBe('related');
+    expect(reversed.hits.some(hit => hit.support === 'direct')).toBe(false);
+    expect((await search('sync issues from Nimbus to Atlas')).support).toBe('direct');
+  } finally { service.stop(); }
+});
+
+it('does not boost uploads over a relevant run guide when only the action matches', async () => {
+  const noise = Array.from({ length: 8 }, (_, i) =>
+    `# Upload cancellation\nCancel a running upload to destination ${i}.`);
+  const { service, index, owner, connectionId } = await evaluationFixture(new Map([
+    ['docs/jobs.md', '# Run control\nChoose Stop to end an active run. The remote task may continue.'],
+    ...noise.map((section, i): [string, string] => [`docs/transfer-${i}.md`, section]),
+  ]));
+  const signal = new AbortController().signal;
+  await index();
+  try {
+    const result = await service.search(owner, connectionId, { text: 'How do I cancel a running task?' }, signal);
+    expect(result.hits[0]?.path).toBe('docs/jobs.md');
+  } finally { service.stop(); }
+});
+
+it('does not fill slots with declarations missing the requested action or object', async () => {
+  const { service, index, owner, connectionId } = await evaluationFixture(new Map([
+    ['docs/work.md', '# Stop runs\nStop an active run without closing the review.'],
+    ['src/controls.ts', 'function cancelUpload() {}\nfunction isRunning() {}\nfunction getTask() {}\nfunction cancelTask() {}'],
+  ]));
+  await index();
+  try {
+    const result = await service.search(owner, connectionId, { text: 'How do I cancel a running task?' },
+      new AbortController().signal);
+    expect(result.hits.map(hit => hit.title).sort()).toEqual(['Stop runs', 'cancelTask']);
   } finally { service.stop(); }
 });

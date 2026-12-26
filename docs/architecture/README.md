@@ -383,10 +383,17 @@ term-frequency entries per corpus. After exact names, strong symbol coverage
 favors two declarations per passage; otherwise three passages per declaration.
 The reader skips duplicates and overlapping spans and returns up to eight
 hits by default (maximum 20), without filling empty slots with rejected hits.
+For exclusion and deduplication, passages with the same ordered list of
+indexed terms count as equivalent even across files. This conservative
+test can group passages that differ only in punctuation or repeated words.
+For cancellation requests, a declaration needs both action and object;
+the heading boost also requires object agreement.
 
 [Admission](../../src/server/slices/repository-information/admission.ts)
 is separate from ordering. `direct` requires a literal declaration or
-corroboration of the original specific terms together in one record. It is
+corroboration of the original specific terms together in one record. A
+component of a longer identifier cannot establish a quoted name. For a
+from/to mapping the indexed terms must preserve that direction. This is
 not a factual entailment check. `related` includes useful partial evidence,
 expansion-only matches and strong paraphrases. Neither a path nor an expansion
 establishes a missing name. A direct set may contain related hits; several
