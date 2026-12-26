@@ -67,7 +67,7 @@ Propose the next version, usually the newest tag plus one in the last number, an
 
 - **Three numbers**, like `0.4.0`, without `v` or a suffix. The workflow builds no pre-releases.
 - **Higher than every copy that should update to it.** A copy offers only a release that is higher than its own version, number by number. A build from `main` reports main's version.
-- **New**: `git ls-remote --tags origin vX.Y.Z` prints nothing. If a branch `release/X.Y.Z` exists, shown by `git ls-remote --heads origin release/X.Y.Z` or `git branch --list release/X.Y.Z`, resume its open PR. If its PR is closed, ask the owner whether to delete the old branches with `git push origin --delete release/X.Y.Z` and `git branch -D release/X.Y.Z`, or to take another version.
+- **New**: `git ls-remote --tags origin vX.Y.Z` prints nothing. If a branch `release/X.Y.Z` exists, shown by `git ls-remote --heads origin release/X.Y.Z` or `git branch --list release/X.Y.Z`, resume its open PR. If it has no PR, `git switch release/X.Y.Z`. If `git log --oneline origin/main..HEAD` then shows only `Set the version to X.Y.Z`, go on from step 3's checks. If its PR is closed, or it holds other commits, ask the owner whether to delete the old branches with `git push origin --delete release/X.Y.Z` and `git branch -D release/X.Y.Z`, or to take another version.
 
 `set-version.sh` checks only the format, so you check the rest.
 
