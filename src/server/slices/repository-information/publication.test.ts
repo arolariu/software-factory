@@ -51,6 +51,22 @@ it('sends only changed paths on GitHub and refuses an oversized diff before disp
   expect(changes).toMatchObject([{ expectedHeadOid: parent, additions: [{ path: 'b' }], deletions: [{ path: 'c' }] }]);
 });
 
+it('retains signed conditional updates for a small diff even with the pack transport available', async () => {
+  const parent = 'a'.repeat(40);
+  const head = 'b'.repeat(40);
+  const unexpected = async (): Promise<never> => { throw new Error('Unexpected pack or REST write'); };
+  const git = githubPublication({
+    ref: unexpected, request: unexpected,
+    async createCommitOnBranch(input) {
+      expect(input.expectedHeadOid).toBe(parent);
+      expect(input.additions?.map(entry => entry.path)).toEqual(['manifest.json']);
+      return { commitSha: head };
+    },
+  }, { publish: unexpected, readTree: unexpected }, 'Fixture');
+  const previous = new Map([['records/0001.json', 'unchanged']]);
+  expect(await git.write(parent, 'c'.repeat(40), new Map(previous).set('manifest.json', '{}'), 'index', previous)).toBe(head);
+});
+
 it('creates a GitHub root with no parents and never changes an existing ref to initialize it', async () => {
   const head = 'a'.repeat(40);
   const requests: unknown[] = [];

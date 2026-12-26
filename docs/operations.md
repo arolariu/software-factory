@@ -474,6 +474,27 @@ Connecting a writable GitHub repository **also** creates its
 the connection has no record of that branch. Automatic recovery never creates it.
 Inspect unexpected branch changes before acknowledging drift.
 
+### Local GitHub copy
+
+Connecting or reconnecting a GitHub.com repository starts a background
+download of the default branch with its **full history**, plus
+`software-factory-information` if present. Existing connections fetch on
+first use. In **Settings → Connections → Repository index** check the local
+copy, refresh it or retry a failed download. A missing information branch
+is normal before the first index. Downloading one does not adopt or publish
+it. A download failure does not disable issue sync or ordinary drafting.
+
+Use Git 2.38 or newer. Check network access, repository contents permissions
+and free space. The connector checks for 1 GiB free and limits cached packs
+to 2 GiB per repository and 8 GiB overall, evicting other copies first.
+These limits include temporary publication packs. The connector checks space
+before and after transfers and samples it every 250 ms during writes. Allow
+extra space for transfers and run workspaces. Refresh checks Git connectivity
+and rebuilds a damaged copy if objects are missing. The factory only removes
+copies it marked as its own. Protect the data directory:
+the clone includes tracked files and history outside the indexing policy.
+Disconnect to retire the local copy. Classic Git uses its existing repository.
+
 ## Index a repository
 
 In **Settings → Connections**, expand **Repository index** for the selected
@@ -506,10 +527,14 @@ or damaged asset. The encoder has a 128-token window; long sections may match
 lexically even when their later terms have little influence on the vector.
 
 Limits include 100,000 tree entries, 5,000 eligible files, 512 KiB per source,
-64 MiB total source data, 4,096 record shards and 64 MiB of shards. GitHub
-publication also limits one change to 1,000 paths and 10 MiB of added content.
-Large repositories may exceed those limits. Check access and branch rules;
+64 MiB total source data, 4,096 record shards and 64 MiB of shards. GitHub.com
+uses a single guarded Git push for a new index and for updates exceeding
+1,000 paths or 10 MiB of added content. These commits are unsigned. Smaller
+updates use GitHub's conditional GraphQL commit. Check access and branch rules;
 on Classic Git, switch away from the information branch in every worktree.
+After a definite publication failure, retry within five minutes to reuse
+the latest in-memory staging result for the same connection and revisions.
+Review a renamed default branch before re-indexing: it requires a full rebuild.
 
 - **Cancel indexing** stops staging. Publication cannot be undone by cancellation.
 - **Recheck index** reads the refs and reconciles interrupted work. A lost reply

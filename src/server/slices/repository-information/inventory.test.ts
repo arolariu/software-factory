@@ -24,7 +24,9 @@ it('rejects incomplete or ambiguous inventories and never reads a denied selecti
     read: async () => Buffer.from([0]) }, pin, signal);
   await expect(load([byte, byte])).rejects.toThrow('Unsupported repository tree');
   await expect(load([ignored])).rejects.toThrow('Invalid ignore rules');
-  await expect(load(Array.from({ length: 257 }, (_, i) => file(`${i}/.gitignore`)))).rejects.toThrow('LIMIT_EXCEEDED');
+  await expect(load(Array.from({ length: 257 }, (_, i) => file(`${i}/.gitignore`)))).rejects.toMatchObject({
+    limit: { resource: 'Ignore files', unit: 'items', actual: 257, maximum: 256 },
+  });
   await expect(readEligible(reader, pin, byte, signal)).rejects.toThrow('Incomplete source blob');
   expect(await readEligible(reader, pin, file('private.txt'), signal)).toBeNull();
   expect(await readEligible(reader, pin, { ...byte, size: 1024 ** 2 }, signal)).toBeNull();
@@ -91,4 +93,26 @@ it('reads an exact GitHub blob and skips non-regular entries', async () => {
   const inventory = await collectInventory(source, pin, signal);
   expect(inventory.files).toHaveLength(1);
   expect(await readEligible(source, pin, inventory.files[0]!, signal)).toBe('ok');
+});
+it('batches ignored-policy and eligible blobs without a per-file API read', async () => {
+  const signal = new AbortController().signal;
+  const files = ['.gitignore', 'README.md', 'docs/private.md'].map((path, i) =>
+    ({ path, size: i ? 1 : 15, blob: String(i).repeat(40) }));
+  const batches: string[][] = [];
+  const source = githubSource('42', async () => { throw new Error('No REST blob reads'); }, {
+    list: async () => files,
+    async batch(items) {
+      batches.push(items.map(item => item.path));
+      return items.map(item => Buffer.from(item.path === '.gitignore' ? 'docs/private.md' : 'x'));
+    },
+  });
+  const pin = { repositoryId: '42', ref: 'refs/heads/main', commit: 'a'.repeat(40) };
+  const inventory = await collectInventory(source, pin, signal);
+  expect(await readEligible(source, pin, inventory.files[0]!, signal)).toBe('x');
+  expect(batches).toEqual([['.gitignore'], ['README.md']]);
+  const fresh = githubSource('42', async () => { throw new Error('Unexpected REST request'); }, {
+    list: async () => { throw new Error('Unexpected rescan'); },
+    batch: async items => items.map(file => Buffer.from(file.path === 'README.md' ? 'y' : 'z')),
+  });
+  expect(await readEligible(fresh, pin, inventory.files[0]!, signal)).toBe('y');
 });

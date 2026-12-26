@@ -251,6 +251,7 @@ head requires verification again.
 | `backups/pre-migration-v<from>-to-v<to>-<timestamp>/` | Automatic SQLite backups before upgrading an existing schema. Includes the vault if present, never the key. No built-in three-backup rotation. |
 | `.factory-instance.sqlite` | Instance lock, not application data. |
 | `workspaces/<run-id>/` | Local Git workspace. Deleted when the run ends, or 24 hours after it needs attention. Not a source for restoring run state. |
+| `repositories/<opaque-key>.git/` | Disposable GitHub default and optional information branch histories. Protect as source, exclude from backup and retire on disconnect. No working tree or stored token. See [ADR 0044](../adr/0044-github-repository-cache.md). |
 | `agents-git/` | [Local agent Git history](../../src/server/slices/agents/git-mirror.ts). Protect it as repository content. |
 | `telemetry/otel.ndjson` | Rolling diagnostic output. Treat it as private even after sanitization. |
 | `telemetry/desktop.log` | The desktop app's own log. It says when and why the server stopped and, up to a limit, when a run or job ended. It holds no titles or tokens. |

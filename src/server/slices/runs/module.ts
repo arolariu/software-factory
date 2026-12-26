@@ -108,6 +108,7 @@ const NO_DEFAULTS: RunDefaultsDto = {
 /** Dependencies required to compose the `runs` vertical slice module via {@link createRuns}. */
 interface CreateRunsDeps {
   db: SQLite.Database;
+  seedWorkspace?: Parameters<typeof createRunAccess>[0]['seedWorkspace'];
   localGit?: LocalGitPort | undefined;
   options: RunsOptions;
   fetcher: typeof fetch;
@@ -149,7 +150,8 @@ export function createRuns(deps: CreateRunsDeps) {
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
-  const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher, localGit: deps.localGit });
+  const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher, localGit: deps.localGit,
+    seedWorkspace: deps.seedWorkspace });
   const requestKey = createHmac('sha256', cursorKey).update(RUN_REQUEST_KEY_DOMAIN).digest();
   const activityBus = deps.activityBus ?? createActivityEventBus();
   const activityIngest = createActivityIngest({ store, bus: activityBus, now });

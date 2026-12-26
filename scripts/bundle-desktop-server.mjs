@@ -136,6 +136,8 @@ if (import.meta.main) {
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });
+  cpSync(join(server, 'slices/repository-information/embedding-worker.js'),
+    join(stage, 'dist/server/core/composition/embedding-worker.js'));
   // The code of what goes may be in the server's bundle or the portal's, so its license stays.
   mkdirSync(join(stage, 'licenses'), { recursive: true });
   writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, names));

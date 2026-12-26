@@ -1,6 +1,24 @@
 import { expect, it, vi } from 'vitest';
 import { openLocalModel } from './embeddings.js';
 
+it('keeps exact serial vectors in input order across workers and cancels an in-flight batch', async () => {
+  const local = await openLocalModel();
+  const pool = local.parallel();
+  const texts = Array.from({ length: 17 }, (_, i) => `document section ${i}`);
+  const controller = new AbortController();
+  try {
+    const tooMany = Array<string>(65).fill('section');
+    await expect(local.embed(tooMany, controller.signal)).rejects.toThrow('LIMIT_EXCEEDED');
+    await expect(pool.embed(tooMany, controller.signal)).rejects.toThrow('LIMIT_EXCEEDED');
+    const expected = await local.embed(texts, controller.signal);
+    expect(await pool.embed(texts, controller.signal)).toEqual(expected);
+    const work = pool.embed(texts, controller.signal);
+    controller.abort();
+    await expect(work).rejects.toMatchObject({ name: 'AbortError' });
+  } finally { await pool.close(); }
+  await expect(pool.embed(texts, new AbortController().signal)).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+}, 30_000);
+
 it('embeds documents and queries offline and matches a paraphrase over an unrelated term', async () => {
   const network = vi.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('offline'));
   try {

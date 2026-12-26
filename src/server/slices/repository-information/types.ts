@@ -5,6 +5,7 @@ import type { githubPublication } from './github-publication.js';
 
 export interface InformationDeps {
   db: SQLite.Database;
+  localGeneration?(owner: Requester, id: string): number | undefined;
   access(owner: Requester, id: string): Promise<{
     reader: SourceReader;
     git: ReturnType<typeof githubPublication>;
@@ -28,6 +29,7 @@ export interface SourceFile {
 }
 
 export interface SourceReader {
+  preload?(files: readonly SourceFile[], signal: AbortSignal): Promise<void>;
   pin(signal: AbortSignal): Promise<SourcePin>;
   list(pin: SourcePin, signal: AbortSignal): Promise<readonly SourceFile[]>;
   read(pin: SourcePin, file: SourceFile, signal: AbortSignal): Promise<Uint8Array>;
@@ -57,6 +59,7 @@ export interface ExtractedFile {
 export interface EmbeddingModel {
   descriptor: InformationManifestDto['indexMetadata']['embedding'];
   embed(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>;
+  parallel?(): { embed: EmbeddingModel['embed']; close(): Promise<void> };
 }
 
 export type SnapshotTree = ReadonlyMap<string, string>;

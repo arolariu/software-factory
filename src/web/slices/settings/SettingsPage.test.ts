@@ -584,14 +584,20 @@ function mountConnections(context: ReturnType<typeof shellContext>) {
 }
 
 it('only inspects the expanded repository and retires the panel when it closes', async () => {
-  const writes = disconnectFixture([hosted, { ...local, id: 'c2', name: 'Reports' }]);
+  const writes = disconnectFixture([{ ...hosted, generation: 1 }, { ...local, id: 'c2', name: 'Reports' }]);
+  const base = fetch;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => url.endsWith('/github-cache')
+    ? json({ state: 'failed', generation: 1, information: 'unknown', problem: 'CACHE_FULL' }) : base(url, init));
   mountConnections(shellContext({ confirm: async () => false }));
   const open = page.getByRole('button', { name: 'Repository index for Catalog' });
   await open.click();
   await expect.element(open).toHaveAttribute('aria-expanded', 'true');
+  await expect.element(page.getByRole('button', { name: 'Retry download' })).toBeVisible();
+  expect(document.body.textContent).toContain('disk space');
   const other = page.getByRole('button', { name: 'Repository index for Reports' });
   await other.click();
   await expect.element(open).toHaveAttribute('aria-expanded', 'false');
+  expect(document.body.textContent).not.toContain('Retry download');
   await other.click();
   await expect.element(other).toHaveAttribute('aria-expanded', 'false');
   expect(writes).toEqual([]);

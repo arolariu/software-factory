@@ -1,4 +1,6 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import * as logger from '../../core/telemetry/logger.js';
+import { ProviderFailure } from '../artifacts/module.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import { createRepositoryInformationModule } from './module.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
@@ -7,6 +9,210 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
 import { githubPublication } from './github-publication.js';
+
+it('never consumes a failed reindex as permission to write during adoption', async () => {
+  const { deps, owner, connectionId: id, index, state } = await evaluationFixture();
+  const initial = await index();
+  const access = await deps.access(owner, id);
+  let refuse = true;
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, git: {
+    ...access.git, async write(...args) {
+      if (refuse) throw new Error('PUSH_REFUSED');
+      return access.git.write(...args);
+    },
+  } }) });
+  state.source = 'f'.repeat(40);
+  const command = { expectedHead: initial.head, expectedSource: { ...initial.source!, commit: state.source },
+    generation: state.generation };
+  expect((await service.start(owner, id, { ...command, action: 'reindex', requestId: 'denied' })).reason).toBe('PUSH_REFUSED');
+  refuse = false;
+  state.head = 'e'.repeat(40);
+  await service.start(owner, id, { ...command, action: 'adopt', expectedHead: state.head, requestId: 'other' });
+  state.head = initial.head;
+  const adopted = await service.start(owner, id, { ...command, action: 'adopt', requestId: 'restored' });
+  expect(state.writes).toBe(1);
+  expect(adopted.state).toBe('stale');
+});
+
+it('rebuilds an adopted index without requiring access to discarded source history', async () => {
+  const { deps, owner, connectionId: id, index, state, service } = await evaluationFixture();
+  const first = await index();
+  state.head = 'e'.repeat(40);
+  await service.start(owner, id, { action: 'adopt', requestId: 'initial', generation: state.generation,
+    expectedHead: state.head, expectedSource: first.source! });
+  const access = await deps.access(owner, id);
+  const reader = { ...access.reader, async list(...args: Parameters<typeof access.reader.list>) {
+    if (args[0].commit !== state.source) throw new Error('SOURCE_CHANGED');
+    return access.reader.list(...args);
+  } };
+  state.source = 'f'.repeat(40);
+  const fresh = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, reader }) });
+  const result = await fresh.start(owner, id, { action: 'reindex', requestId: 'force-updated', generation: state.generation,
+    expectedSource: { ...first.source!, commit: state.source }, expectedHead: state.head });
+  expect(result.state).toBe('current');
+  expect(result.audit?.source.commit).toBe(state.source);
+});
+
+it('cancels staging at shutdown before publication', async () => {
+  const { deps, owner, connectionId: id, state } = await evaluationFixture();
+  const access = await deps.access(owner, id);
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const reader = { ...access.reader, async list(...args: Parameters<typeof access.reader.list>) {
+    started.resolve();
+    await resume.promise;
+    return access.reader.list(...args);
+  } };
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, reader }) });
+  const source = (await service.status(owner, id)).source!;
+  const work = service.start(owner, id, { requestId: 'shutdown', generation: state.generation,
+    action: 'index', expectedSource: source, expectedHead: null });
+  await started.promise;
+  try { service.stop(); } finally { resume.resolve(); await work; }
+  expect((await work).reason).toBe('CANCELLED');
+  expect(state.writes).toBe(0);
+});
+
+it('does not cancel a dispatched write or reuse it after an unconfirmed reply', async () => {
+  const { deps, owner, connectionId: id, state } = await evaluationFixture();
+  const access = await deps.access(owner, id);
+  const sent = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, git: {
+    ...access.git, async write(...args) {
+      args[5]?.();
+      sent.resolve();
+      await resume.promise;
+      return 'e'.repeat(40);
+    },
+  } }) });
+  const expectedSource = (await service.status(owner, id)).source!;
+  const command = { requestId: 'pending', action: 'index' as const, generation: state.generation, expectedHead: null, expectedSource };
+  const result = service.start(owner, id, command);
+  await sent.promise;
+  try {
+    expect((await service.status(owner, id)).phase).toBe('publishing');
+    expect((await service.cancel(owner, id, command.requestId)).phase).toBe('publishing');
+    service.stop();
+  } finally { resume.resolve(); await result; }
+  expect((await result).reason).toBe('UNVERIFIED');
+  expect((await service.recheck(owner, id)).reason).toBe('UNVERIFIED');
+  const search = await service.search(owner, id, { text: 'cancel' }, new AbortController().signal);
+  expect(search.reason).toBe('UNVERIFIED');
+  await expect(service.start(owner, id, { ...command, requestId: 'second' })).rejects.toThrow();
+});
+
+it('invalidates refused staging after source drift and blocks read-only writes on the resulting index', async () => {
+  const { deps, owner, connectionId: id, state } = await evaluationFixture();
+  const access = await deps.access(owner, id);
+  let writable = true;
+  let refused = false;
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, writable, git: {
+    ...access.git, async write(...args) {
+      if (refused) return access.git.write(...args);
+      args[5]?.();
+      refused = true;
+      throw new ProviderFailure(422);
+    },
+  } }) });
+  const command = { action: 'index' as const, generation: state.generation, expectedHead: null,
+    expectedSource: (await service.status(owner, id)).source! };
+  expect((await service.start(owner, id, { ...command, requestId: 'first' })).reason).toBe('FAILED');
+  state.source = 'a'.repeat(40);
+  const retry = { ...command, expectedSource: { ...command.expectedSource, commit: state.source }, requestId: 'retry' };
+  expect((await service.start(owner, id, retry)).audit?.source.commit).toBe(state.source);
+  expect(state.lists).toBe(2);
+  writable = false;
+  expect((await service.status(owner, id)).reason).toBe('ACCESS_DENIED');
+});
+
+it('rebuilds on processing-version drift even at an unchanged source commit', async () => {
+  const { index, state, owner, connectionId: id, service } = await evaluationFixture();
+  await index();
+  const { manifest } = validateSnapshot(state.tree);
+  manifest.indexMetadata.embedding.modelRevision = 'earlier';
+  state.tree.set('manifest.json', canonicalJson(manifest));
+  expect((await service.search(owner, id, { text: 'cancel' }, new AbortController().signal)).reason).toBe('INCOMPATIBLE');
+  expect((await index()).state).toBe('current');
+  expect(state.writes).toBe(2);
+  expect(validateSnapshot(state.tree).manifest.indexMetadata.embedding.modelRevision).not.toBe('earlier');
+});
+
+it('aggregates repeated file phases and reports the measured failure category before publication', async () => {
+  const { deps, owner, connectionId: id, index, state } = await evaluationFixture();
+  const log = vi.spyOn(logger, 'logEvent');
+  try {
+    await index();
+    const phases = log.mock.calls.filter(call => call[1] === 'INFORMATION_PHASE');
+    expect(phases.map(call => call[2]?.['index.phase'])).toEqual(['reading', 'extracting', 'embedding', 'verifying', 'publishing']);
+    for (const call of phases) expect(call[2]?.['duration_ms']).toEqual(expect.any(Number));
+    const access = await deps.access(owner, id);
+    state.source = 'f'.repeat(40);
+    const reader = { ...access.reader, list: async () => Array.from({ length: 5001 }, (_, i) =>
+      ({ path: `docs/${i}.md`, blob: state.source, size: 10 })) };
+    const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, reader }) });
+    const status = await service.status(owner, id);
+    const result = await service.start(owner, id, { action: 'reindex', expectedSource: status.source!,
+      expectedHead: state.head, generation: state.generation, requestId: 'too-many' });
+    expect(result.limit).toEqual({ resource: 'Source files', actual: 5001, maximum: 5000, unit: 'items' });
+    const failed = log.mock.calls.find(call => call[1] === 'INFORMATION_OPERATION_FAILED');
+    expect(failed?.[2]).toMatchObject({ 'index.phase': 'reading', 'limit.resource': 'Source files', 'limit.actual': 5001 });
+    expect(state.writes).toBe(1);
+  } finally { log.mockRestore(); }
+});
+
+it('polls locally while active and reuses verified staging only after a definite refusal', async () => {
+  const { deps, owner, connectionId: id, state } = await evaluationFixture();
+  const access = await deps.access(owner, id);
+  const waiting = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  let calls = 0;
+  let attempts = 0;
+  let live = true;
+  const service = createRepositoryInformationModule({
+    ...deps, localGeneration: () => live ? state.generation : undefined,
+    async access() {
+      calls++;
+      return { ...access, git: { ...access.git, async write(...args) {
+        if (attempts++ === 0) {
+          entered.resolve();
+          await waiting.promise;
+          throw new Error('declined');
+        }
+        return access.git.write(...args);
+      } } };
+    },
+  });
+  const command = { expectedSource: (await service.status(owner, id)).source!, generation: state.generation,
+    expectedHead: null, action: 'index' as const };
+  const pending = service.start(owner, id, { ...command, requestId: 'attempt' });
+  await entered.promise;
+  try {
+    const before = calls;
+    expect((await service.status(owner, id)).operationId).toBe('attempt');
+    expect(calls).toBe(before);
+    expect((await service.status(owner, 'unrelated')).operationId).toBeNull();
+    live = false;
+    await expect(service.status(owner, id)).rejects.toThrow();
+    live = true;
+  } finally { waiting.resolve(); await pending; }
+  expect((await service.start(owner, id, { ...command, requestId: 'retry' })).state).toBe('current');
+  expect(state.lists).toBe(1);
+  expect(state.writes).toBe(1);
+});
+
+it('requires explicit refresh for a renamed trusted branch even when the commit is unchanged', async () => {
+  const { deps, owner, connectionId: id, state, index } = await evaluationFixture();
+  await index();
+  const access = await deps.access(owner, id);
+  const reader = { ...access.reader, pin: async () => ({ repositoryId: '42', ref: 'refs/heads/main', commit: state.source }) };
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, reader }) });
+  const status = await service.status(owner, id);
+  expect(status.state).toBe('stale');
+  expect((await service.start(owner, id, { action: 'reindex', expectedSource: status.source!, expectedHead: state.head,
+    generation: state.generation, requestId: 'rename' })).state).toBe('current');
+  expect(state.writes).toBe(2);
+});
 
 it('leaves a rate-limited GitHub root preparation retryable without an uncertain ref', async () => {
   const { deps, owner, connectionId: id, state, index } = await evaluationFixture();

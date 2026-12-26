@@ -290,6 +290,14 @@ during work; that does not probe upstream access. No rejected model text enters 
 
 ## Repository information
 
+The [GitHub cache](../adr/0044-github-repository-cache.md) stores **unfiltered**
+history on the factory host. Restrict host and backup access accordingly.
+Local Git objects are not proof of current authorization. Check the binding
+and live refs; never lend the bare store to a run as a working directory or
+permanent alternate. A separate clone is not an operating-system sandbox.
+Disconnect and known revocation retire cached data; a remote revocation is
+not detectable until an access check. Local progress polling is not one.
+
 Treat repository files and existing information branches as untrusted.
 Index only regular eligible blobs from a pinned committed tree. Do not follow
 links, run builds or copy method bodies into evidence. Secret detection is

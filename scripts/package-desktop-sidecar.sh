@@ -330,7 +330,14 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
   "$stage/$node_executable" --input-type=module -e '
     import sharp from "sharp";
     import { embed } from "@ternlight/base";
+    import { Worker } from "node:worker_threads";
+    import { once } from "node:events";
     if (embed("offline").length !== 384) throw new Error("Offline embedding failed");
+    const encoder = new Worker("./dist/server/core/composition/embedding-worker.js", { execArgv: [] });
+    encoder.postMessage(["offline"]);
+    const [[vector]] = await once(encoder, "message");
+    await encoder.terminate();
+    if (vector.length !== 384) throw new Error("Offline embedding worker failed");
     await sharp({
       create: { width: 1, height: 1, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } },
     }).png().toBuffer();

@@ -2,7 +2,7 @@ import { parseInformationManifest } from '../../../shared/slices/repository-info
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { extractDeclarations } from './declarations.js';
 import { extractDocument, referenceKeys, resolveReferences } from './documents.js';
-import { collectInventory, readEligible } from './inventory.js';
+import { bound, collectInventory, readEligible } from './inventory.js';
 import { policyVersion } from './policy.js';
 import { countsFor, schemaText, validateSnapshot, type IndexedFile } from './shards.js';
 import type { EmbeddingModel, SourceFile, SourcePin, SourceReader } from './types.js';
@@ -44,7 +44,7 @@ async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal,
   // A previously suppressed link can become eligible without a change to the referring document.
   const links = referenceKeys(doc, inventory.allowed);
   if (existing) return { ...existing, links };
-  if (doc.inputs.length > 4096) throw new Error('LIMIT_EXCEEDED');
+  bound('Declarations', 'items', doc.inputs.length, 4096);
   input.progress?.('embedding', index, inventory.files.length);
   const vectors: string[] = [];
   for (let i = 0; i < doc.inputs.length; i += 64) {
@@ -60,9 +60,14 @@ async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal,
 
 function pack(input: BuildInput, files: IndexedFile[], skipped: number, unchanged: boolean) {
   const tree = new Map([['schema.json', schemaText]]);
+  bound('Index shards', 'items', files.length, 4096);
+  let size = 0;
   const shards = files.map((file, index) => {
     const path = `records/${String(index).padStart(4, '0')}.json`;
     const text = canonicalJson(file);
+    bound('Index shard', 'bytes', Buffer.byteLength(text), 4 * 1024 ** 2);
+    size += Buffer.byteLength(text);
+    bound('Index', 'bytes', size, 64 * 1024 ** 2);
     tree.set(path, text);
     return { path, kind: 'records', bytes: Buffer.byteLength(text), digest: sha256Hex(text) };
   });
@@ -80,9 +85,18 @@ function pack(input: BuildInput, files: IndexedFile[], skipped: number, unchange
 }
 
 export async function buildSnapshot(input: BuildInput, signal: AbortSignal) {
-  const { reader, pin, prior, progress } = input;
+  const { reader, pin, progress } = input;
   progress?.('reading', 0, 0);
   const inventory = await collectInventory(reader, pin, signal);
+  const pool = inventory.files.length >= 128 ? input.model.parallel?.() : undefined;
+  try {
+    const model = pool ? { descriptor: input.model.descriptor, embed: pool.embed } : input.model;
+    return await assemble({ ...input, model }, inventory, signal);
+  } finally { await pool?.close(); }
+}
+
+async function assemble(input: BuildInput, inventory: Awaited<ReturnType<typeof collectInventory>>, signal: AbortSignal) {
+  const { prior, progress, pin } = input;
   const old = new Map(canReuse(input) ? prior?.files.map(f => [f.file.path, f]) : []);
   const entries = [];
   let skipped = inventory.skipped;
@@ -97,7 +111,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal) {
       continue;
     }
     size += Buffer.byteLength(canonicalJson(entry));
-    if (size > 64 * 1024 * 1024) throw new Error('LIMIT_EXCEEDED');
+    bound('Index', 'bytes', size, 64 * 1024 ** 2);
     entries.push(entry);
   }
   signal.throwIfAborted();

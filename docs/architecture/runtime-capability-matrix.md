@@ -33,6 +33,9 @@ Local repositories do not dispatch scheduled jobs.
 | Source and sequence | [GitHub phases](../../src/server/slices/runs/runtimes/github-managed/) · [S5](diagrams/s5-github-managed-run.md) | [Local phases](../../src/server/slices/runs/runtimes/factory-managed/) · [S6](diagrams/s6-factory-managed-run.md) |
 
 Both modes use a single branch and draft PR for the run.
+For GitHub.com, a new factory-managed workspace can start from the
+[local copy](../operations.md#local-github-copy). Its Git objects are
+independent, and its origin remains GitHub. The cache is not a workspace.
 Review documents live beside the plan in
 `docs/plans/issue-<number>/reviews/`. A run never silently changes runtimes.
 

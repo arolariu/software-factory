@@ -28,6 +28,7 @@ sequenceDiagram
     Factory->>Repo: Verify identity and access
     Portal->>Factory: Complete the approved flow
     Factory->>Factory: Record the grant and connection
+    Factory->>Repo: Fetch default history and optional information ref in background
   end
   Factory->>Queue: Schedule Sync
   opt Writable GitHub.com repository

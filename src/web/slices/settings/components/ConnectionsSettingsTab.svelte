@@ -34,6 +34,7 @@
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import When from '../../../shell/ui/When.svelte';
   import LocalGitConnect from '../../repo-connectors/LocalGitConnect.svelte';
+  import GitHubCache from '../../repo-connectors/GitHubCache.svelte';
   import RepositoryIndex from '../../repository-information/RepositoryIndex.svelte';
   import {
     ARTIFACT_BRANCH_FAMILIES,
@@ -175,7 +176,7 @@
     <div class="band-head">
       <div>
         <h2 tabindex="-1" bind:this={repositoryHeading}>Repository connections</h2>
-        <p class="muted desc">For GitHub repositories, install the GitHub App before connecting.</p>
+        <p class="muted desc">Install the GitHub App first. Connecting saves the default branch’s full history and any index locally.</p>
       </div>
     </div>
     <form class="connect-form" onsubmit={(event) => { event.preventDefault(); onStartFlow({ intent: 'connect', repositoryUrl: repo }); }}>
@@ -249,6 +250,9 @@
               </div>
               {#if active && indexAvailable && selectedIndex === binding}
                 {#key binding}
+                  {#if !local && connection.host === 'github.com' && connection.generation}
+                    <GitHubCache id={connection.id} generation={connection.generation} {busy} />
+                  {/if}
                   <RepositoryIndex {connection} {confirm} {busy} />
                 {/key}
               {/if}

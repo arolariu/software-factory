@@ -1,12 +1,28 @@
 import type { FastifyInstance } from 'fastify';
 import Type from 'typebox';
-import { EmptySchema, id, strictObject } from '../../../shared/core/schemas.js';
+import { ByIdParams, EmptySchema, id, strictObject } from '../../../shared/core/schemas.js';
+import { GitHubCacheStatus } from '../../../shared/slices/repositories/schemas.js';
+import type { createGitHubCache } from './github-cache.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { InspectLocal, LocalConnect, LocalConnectionResult, LocalInspection, LocalSelections } from '../../../shared/slices/repo-connectors/local-git.js';
 import type { HttpSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createRouteRegistrar } from '../../core/http/route-builder.js';
 import type { LocalGitConnector } from './local-git/connector.js';
+
+export function registerGitHubCacheRoutes(app: FastifyInstance, guards: HttpSessionGuards, cache: ReturnType<typeof createGitHubCache>) {
+  const { route, sendJson } = createRouteRegistrar(app, guards);
+  const url = '/api/connections/:id/github-cache';
+  const options = { access: 'owner' as const, params: ByIdParams };
+  route('GET', url, options, async (req, reply, { requester }) =>
+    sendJson(reply, 200, GitHubCacheStatus, cache.status(requester, req.params.id)));
+  route('POST', url, { ...options, body: Type.Pick(GitHubCacheStatus, ['generation']) }, async (req, reply, { requester }) => {
+    const id = req.params.id;
+    if (cache.status(requester, id).generation !== req.body.generation) throw new ApiFailure('ACTION_UNAVAILABLE');
+    void cache.prepare(requester, id).catch(() => {}); // Failure is logged and exposed by the connector.
+    return sendJson(reply, 202, GitHubCacheStatus, cache.status(requester, id));
+  });
+}
 
 export function registerLocalGitRoutes(app: FastifyInstance, options: {
   guards: HttpSessionGuards;

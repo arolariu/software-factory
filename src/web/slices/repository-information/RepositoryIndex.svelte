@@ -24,6 +24,7 @@
     FOREIGN_BRANCH: 'The branch could not be verified. Check its contents before rechecking.',
     BRANCH_DELETED: 'The index branch is missing. Restore the verified branch, then recheck.',
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',
+    PUSH_REFUSED: 'GitHub refused the update. Check branch rules, signing requirements and write access, then recheck the index.',
     MODEL_UNAVAILABLE: 'Restore the packaged local embedding model, then try again.',
     SOURCE_CHANGED: 'The source changed. Review the latest revision before retrying.',
     HEAD_CHANGED: 'The index changed. Recheck before continuing.',
@@ -87,9 +88,11 @@
     return {
       title: `${labels[intent]}?`, confirmLabel: labels[intent], cancelLabel: 'Cancel',
       message: adopting ? 'Verify the existing index against committed files. This does not change Git history.' :
-        'Everyone with repository access can read the derived terms, declarations and embeddings in Git history.',
+        'Everyone with repository access can read the derived terms, declarations and embeddings in Git history.' +
+        (connection.provider === 'github' ? ' The first index and large updates use unsigned Git commits.' : ''),
       detail: `${connection.name}: ${source?.ref} at ${source?.commit}. Target: ${INFORMATION_BRANCH}` +
-        (head ? ` at ${head}` : '') + (adopting && audit ? `. ${audit.lastIndexedBy.name}, ${audit.lastIndexedAt}` : ''),
+        (head ? ` at ${head}` : '') + (adopting && audit ? `. ${audit.lastIndexedBy.name}, ${audit.lastIndexedAt}` : '') +
+        (audit && audit.source.ref !== source?.ref ? `. Previous source: ${audit.source.ref}.` : ''),
     };
   }
   async function start() {
@@ -139,7 +142,10 @@
         {#if status?.total} {status.done}/{status.total}{/if}
       {:else if status}
         {status.reason === 'ADOPTION_REQUIRED' ? 'Existing index' : states[status.state]}
-        {#if status.reason} {messages[status.reason]}{/if}
+        {#if status.limit}
+          {status.limit.resource}: {status.limit.actual.toLocaleString()} {status.limit.unit} exceeds
+          the limit of {status.limit.maximum.toLocaleString()}. Reduce eligible content and retry.
+        {:else if status.reason} {messages[status.reason]}{/if}
       {:else}Checking index{/if}
     </span>
     <div class="actions">
