@@ -7,7 +7,7 @@ description: Use when the owner of this repository wants to publish a new versio
 
 Takes a version number to a published release that installed copies update to. [Release a version](../../../docs/operations.md#release-a-version) says why each step exists. This skill gives the order, the commands and the checks.
 
-You do the work. The owner decides, in this conversation, at these points: merging the version PR, pushing the tag, cancelling a run, deleting a tag or a branch, deleting or publishing the draft and withdrawing a release. Stop at each, say what will happen, and wait for a yes. Ask at each point even after "just do it all": each one is public and hard to undo.
+You do the work. The owner decides, in this conversation, at these points: merging the version PR, pushing the tag, cancelling a run, deleting a tag or a branch, deleting, publishing or withdrawing the draft, and withdrawing a release. Stop at each, say what will happen, and wait for a yes. Ask at each point even after "just do it all": each one is public and hard to undo.
 
 The owner also approves the `release` environment on GitHub, by hand, because that approval lets the workflow use the signing key. Send them the link and wait. Never approve it for them with `gh api`.
 
@@ -201,13 +201,21 @@ It's a draft, not a pre-release, with 9 files:
 
 Help the owner edit the notes on GitHub. Say what changed for them. Say whether the artifact branch format changed, because installations that share an artifact branch must then update together. They can download a package from the draft to try it. Done when the draft has all 9 files and the owner has read the notes.
 
+If the owner rejects the draft, for example because a package fails, it isn't published. Ask the owner, then mark it, so that no later session takes it for a release under way:
+
+```bash
+gh release edit vX.Y.Z --title "Withdrawn: Software Factory X.Y.Z"
+```
+
+Fix the cause on main and release the next version from step 2.
+
 ## 9. Publish
 
 ```bash
 gh release view --json tagName --jq .tagName
 ```
 
-Without a tag, `gh release view` reads the release marked **Latest**, the one whose `latest.json` installed copies read. Before the first release it says `release not found`. On any other error, stop and try again. If the latest is higher than vX.Y.Z, stop and tell the owner. `--latest` would point `latest.json` back at X.Y.Z, and copies would stop being offered the newer release.
+Without a tag, `gh release view` reads the release marked **Latest**, the one whose `latest.json` installed copies read. Before the first release it says `release not found`. On any other error, stop and try again. If the latest is higher than vX.Y.Z, stop and tell the owner, and offer to mark the draft as in step 8. `--latest` would point `latest.json` back at X.Y.Z, and copies would stop being offered the newer release.
 
 Otherwise ask: "Publish vX.Y.Z as the latest release? Installed copies will offer it within a day, or at **Check for updates**." On yes:
 
