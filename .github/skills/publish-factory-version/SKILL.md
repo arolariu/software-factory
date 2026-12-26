@@ -104,7 +104,7 @@ head=$(gh pr view <pr> --json headRefOid --jq .headRefOid)
 gh pr checks <pr> --watch
 ```
 
-Every check must pass. A failure means that main is broken or the version change is wrong. Fix it in this PR, or stop and tell the owner. `gh pr checkout <pr>` gets its branch. Run step 3's checks before you push, then read `head` again.
+Every check must pass. Until the workflows start, `gh pr checks` says `no checks reported`: wait half a minute and run it again. A failed check means that main is broken or the version change is wrong. Fix it in this PR, or stop and tell the owner. `gh pr checkout <pr>` gets its branch. Run step 3's checks before you push, then read `head` again.
 
 Then ask: "PR #<pr> passed every check. Merge it?" On yes:
 
