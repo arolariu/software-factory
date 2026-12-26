@@ -75,9 +75,9 @@ it('refuses a revoked warm result before resolve and never rescans or writes on 
   expect(cold.hits).toHaveLength(1);
   expect(cold.hits[0]?.lexical).toBe(0);
   expect(cold).toMatchObject({ support: 'related', hits: [{ support: 'related' }], warning: 'PARTIAL_EVIDENCE', gaps: [] });
-  const { reads, lists } = state;
+  const { reads, lists, sourceReads } = state;
   expect(await service.search(owner, id, query, signal)).toEqual(cold);
-  expect(state).toMatchObject({ reads, lists, writes: 1 });
+  expect(state).toMatchObject({ reads, lists, sourceReads, writes: 1 });
   const selection = { snapshot: cold.snapshot!, id: cold.hits[0]!.id };
   expect((await service.resolve(owner, id, selection, signal)).text).toBe('cancel ongoing work');
   const excluded = [selection.id];

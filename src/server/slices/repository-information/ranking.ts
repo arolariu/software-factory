@@ -1,14 +1,27 @@
 import SQLite from 'better-sqlite3';
 import { analyzeQuery, classify, supportFor } from './admission.js';
-import { tokens } from './lexical.js';
+import { terms, tokens } from './lexical.js';
 import { decodeVector, type IndexedFile } from './shards.js';
 import type { EvidenceQuery } from './types.js';
+
+const poolSize = 64;
+type Query = ReturnType<typeof analyzeQuery>;
 
 export function prepareCorpus(files: IndexedFile[], dimensions: number) {
   const entries = files.flatMap(({ file, records, vectors }) => records.map((record, index) => ({
     file, record, key: `${file.blob}:${record.start}:${record.end}`,
     vector: record.kind === 'section' ? decodeVector(vectors[index]!, dimensions) : null,
   })));
+  const frequencies = new Map<string, number>();
+  let sections = 0;
+  for (const { record } of entries) {
+    if (record.kind !== 'section') continue;
+    sections++;
+    for (const word of record.terms) {
+      const count = frequencies.get(word);
+      if (count || frequencies.size < 65_536) frequencies.set(word, (count ?? 0) + 1);
+    }
+  }
   const db = new SQLite(':memory:');
   try {
     db.exec("PRAGMA temp_store=MEMORY; CREATE VIRTUAL TABLE symbols USING fts5(title,path,signature,content='')");
@@ -22,7 +35,8 @@ export function prepareCorpus(files: IndexedFile[], dimensions: number) {
     const symbols = db.prepare<[string], { rowid: number; weight: number }>(
       'SELECT rowid, -bm25(symbols,4,1,1) AS weight FROM symbols WHERE symbols MATCH ? ORDER BY weight DESC,rowid');
     const bytes = Number(db.pragma('page_count', { simple: true })) * Number(db.pragma('page_size', { simple: true }));
-    return { entries, symbols, bytes, close: () => db.close() };
+    // Keys reuse indexed term strings. Charge the cache for the additional map slots.
+    return { entries, symbols, sections, frequencies, bytes: bytes + frequencies.size * 64, close: () => db.close() };
   } catch (error) {
     db.close();
     throw error;
@@ -60,34 +74,79 @@ function distinct(items: Candidate[], limit: number) {
   return results;
 }
 
-function combine(docs: Candidate[], code: Candidate[], limit: number) {
-  // Scores are local to each channel. Share space, filling unused slots from the other list.
-  const [first, second] = code[0]?.exact ? [code, docs] : [docs, code];
-  const take = Math.max(Math.ceil(limit / 2), limit - second.length);
-  return [...first.slice(0, take), ...second].slice(0, limit);
+function combine(docs: Candidate[], code: Candidate[], limit: number, query: Query) {
+  const selected = code.filter(item => item.exact);
+  const descriptive = code.slice(selected.length);
+  const top = descriptive[0];
+  const matched = query.required.filter(term => top?.record.terms.includes(term)).length;
+  const preferCode = matched >= 2 && matched >= query.required.length * 0.75 && !query.text.endsWith('?');
+  const [primary, secondary] = preferCode ? [descriptive, docs] : [docs, descriptive];
+  const stride = preferCode ? 2 : 3;
+  // Compare strength within channels only. Don't reserve space for absent matches.
+  for (let i = 0; selected.length < limit && (i * stride < primary.length || i < secondary.length); i++) {
+    selected.push(...primary.slice(i * stride, (i + 1) * stride));
+    const next = secondary[i];
+    if (next) selected.push(next);
+  }
+  return selected.slice(0, limit);
 }
 
-function symbolsFor(corpus: Corpus, query: ReturnType<typeof analyzeQuery>, excluded: Set<string>) {
-  const text = query.text.toLowerCase();
+function literalSymbols(corpus: Corpus, text: string, excluded: Set<string>) {
+  const folded = text.toLowerCase();
+  const matches = [];
+  for (const entry of corpus.entries) {
+    const { record, key } = entry;
+    if (record.kind !== 'declaration' || excluded.has(key)) continue;
+    const title = record.title.toLowerCase();
+    if (title !== folded && !title.endsWith(`.${folded}`)) continue;
+    const priority = record.title === text ? 0 : title === folded ? 1 : 2;
+    matches.push({ entry, priority });
+  }
+  matches.sort((a, b) => a.priority - b.priority || (a.entry.record.id < b.entry.record.id ? -1 : 1));
+  return distinct(matches.map(({ entry }) => candidate(entry, 1, 0, 'direct', true)), poolSize);
+}
+
+function symbolsFor(corpus: Corpus, query: Query, excluded: Set<string>) {
   const { words } = query;
-  // Look up exact names before the candidate cap, including reserved words and short names.
-  const code = corpus.entries.filter(({ record, key }) => record.kind === 'declaration' && !excluded.has(key) &&
-    (record.title.toLowerCase() === text || record.title.toLowerCase().endsWith(`.${text}`)))
-    .slice(0, 64).map(entry => candidate(entry, 1, 0, 'direct', true));
-  const exact = new Set(code.map(item => item.hit.id));
+  const code = literalSymbols(corpus, query.text, excluded);
+  const seen = new Set(code.map(item => item.key));
   let candidates = code.length;
-  if (!words.length || code.length === 64) return { code, candidates };
+  if (!words.length || code.length === poolSize) return { code, candidates };
   const expression = words.map(word => `"${word}"`).join(' OR ');
   for (const { rowid, weight } of corpus.symbols.iterate(expression)) {
     const entry = corpus.entries[rowid]!;
-    if (excluded.has(entry.key) || exact.has(entry.record.id)) continue;
+    if (excluded.has(entry.key) || seen.has(entry.key)) continue;
     candidates++;
     const support = classify(entry.record, query, 0);
     if (!support) continue;
+    seen.add(entry.key);
     code.push(candidate(entry, weight / (1 + weight), 0, support));
-    if (code.length === 64) break;
+    if (code.length === poolSize) break;
   }
   return { code, candidates };
+}
+
+function actionBoost(heading: string[], words: string[], objects: string[], semantic: number) {
+  if (!objects.length || !heading.some(term => term === 'cancel' || term === 'stop' || term === 'cancellation')) return 0;
+  if (objects.some(word => words.includes(word) || words.includes(`${word}s`))) return 0.09;
+  return semantic >= 0.65 ? 0.04 : 0;
+}
+
+function proseScore(corpus: Corpus, query: Query) {
+  const weights = query.required.slice(0, 64).map(word => ({
+    word, weight: Math.log1p(corpus.sections / (1 + (corpus.frequencies.get(word) ?? 1))),
+  }));
+  const total = weights.reduce((sum, item) => sum + item.weight, 0) || 1;
+  const coverage = (words: string[]) =>
+    weights.reduce((sum, item) => words.includes(item.word) ? sum + item.weight : sum, 0) / total;
+  const action = query.required.find(word => word === 'cancel' || word === 'stop');
+  const objects = action ? query.required.filter(word => word !== action && word !== 'running') : [];
+  return (entry: Entry, semantic: number) => {
+    const { record, file } = entry;
+    const heading = record.title === file.path ? [] : terms(record.title);
+    return semantic + 0.07 * coverage(record.terms) + 0.04 * coverage(heading) +
+      actionBoost(heading, record.terms, objects, semantic);
+  };
 }
 
 export function rank(corpus: Corpus, query: EvidenceQuery, vector: Float32Array,
@@ -96,7 +155,8 @@ export function rank(corpus: Corpus, query: EvidenceQuery, vector: Float32Array,
   const filters = analyzeQuery(query);
   const { words } = filters;
   const excluded = exclusions(corpus, query.excluded);
-  const docs: Candidate[] = [];
+  const docs: (Candidate & { priority: number })[] = [];
+  const priority = proseScore(corpus, filters);
   const { code, candidates } = symbolsFor(corpus, filters, excluded);
   let count = candidates;
   for (const entry of corpus.entries) {
@@ -106,9 +166,9 @@ export function rank(corpus: Corpus, query: EvidenceQuery, vector: Float32Array,
     count++;
     const overlap = words.some(term => entry.record.terms.includes(term));
     const support = classify(entry.record, filters, semantic);
-    if (support) docs.push(candidate(entry, Number(overlap), semantic, support));
+    if (support) docs.push({ ...candidate(entry, Number(overlap), semantic, support), priority: priority(entry, semantic) });
   }
-  docs.sort((a, b) => b.hit.score - a.hit.score || (a.hit.id < b.hit.id ? -1 : 1));
-  const selected = combine(distinct(docs, limit), distinct(code, limit), limit);
+  docs.sort((a, b) => b.priority - a.priority || (a.hit.id < b.hit.id ? -1 : 1));
+  const selected = combine(distinct(docs, poolSize), distinct(code, poolSize), limit, filters);
   return { hits: selected.map(item => item.hit), candidates: count, ...supportFor(selected, filters.names) };
 }

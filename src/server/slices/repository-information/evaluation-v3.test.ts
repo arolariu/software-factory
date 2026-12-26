@@ -104,6 +104,7 @@ it('compares v3 answer ranks using only resolved evidence at the pinned revision
   }
   try {
     const groups = { development, prose, code };
+    let improved = false;
     for (const name of ['development', 'prose', 'code'] as const) {
       const ranks = [];
       for (const [text, path, answer] of groups[name]) {
@@ -112,8 +113,12 @@ it('compares v3 answer ranks using only resolved evidence at the pinned revision
       }
       const measured = metrics(ranks);
       expect(measured.top8).toBeGreaterThanOrEqual(baseline[name].top8);
+      if (name !== 'development' && (measured.first > baseline[name].first || measured.top3 > baseline[name].top3)) {
+        improved = true;
+      }
       console.info('Evidence v3', name, measured);
     }
+    expect(improved).toBe(true);
     const negatives = ['how to bake sourdough', 'zzzzzzzz', 'queue_load', 'the and to', ''];
     const partial = ['Add Nimbus sync to the issue importer', 'add nimbus sync to the issue importer',
       'Add `nimbus` sync to the issue importer', 'send notifications to the issue importer'];
@@ -127,6 +132,60 @@ it('compares v3 answer ranks using only resolved evidence at the pinned revision
       expect(answers.some(answer => answer.text.includes('reads tickets'))).toBe(true);
     }
     console.info('Evidence v3', { abstentions: negatives.length, related: partial.length, harmfulDirect: 0 });
+  } finally { service.stop(); }
+});
+
+it('prefers literal titles before the cap and preserves distinct overloads', async () => {
+  const earlier = Array.from({ length: 65 }, (_, i) => `class Handler${i} { sendJson() {} }`);
+  const { service, index, owner, connectionId, state } = await evaluationFixture(new Map([
+    ['src/api.ts', [...earlier, 'function SendJson() {}', 'function sendJson(i: number) {}',
+      'function sendJson(i: string) {}'].join('\n')],
+  ]));
+  const signal = new AbortController().signal;
+  const search = (text: string, limit = 8) => service.search(owner, connectionId, { text, limit }, signal);
+  await index();
+  try {
+    const result = await search('sendJson');
+    expect(result.hits.slice(0, 3).map(hit => hit.title)).toEqual(['sendJson', 'sendJson', 'SendJson']);
+    expect(result.hits[3]?.title).toMatch(/^Handler\d+\.sendJson$/);
+    expect(result.hits).toHaveLength(8);
+    expect(new Set(result.hits.map(hit => hit.id)).size).toBe(result.hits.length);
+    const { reads, sourceReads } = state;
+    expect(await search('sendJson')).toEqual(result);
+    for (const title of ['SendJson', 'Handler1.sendJson', 'sendJson']) {
+      expect((await search(title, 1)).hits).toMatchObject([{ title, support: 'direct' }]);
+    }
+    expect((await search('SENDJSON', 100)).hits).toHaveLength(20);
+    expect(state).toMatchObject({ reads, sourceReads });
+    const signatures = await Promise.all(result.hits.slice(0, 2).map(async hit =>
+      (await service.resolve(owner, connectionId, { snapshot: result.snapshot!, id: hit.id }, signal)).text));
+    expect(signatures.sort()).toEqual(['sendJson(i: number)', 'sendJson(i: string)']);
+  } finally { service.stop(); }
+});
+
+it('recovers stopping without conflating uploads or treating aliases as direct support', async () => {
+  const noisy = Array.from({ length: 8 }, (_, i) => `# File ${i}\nCancel a running upload to destination ${i}.`);
+  const { service, index, owner, connectionId } = await evaluationFixture(new Map([
+    ['docs/noise.md', noisy.join('\n')], ...texts,
+  ]));
+  const signal = new AbortController().signal;
+  await index();
+  try {
+    for (const verb of ['cancel', 'stop']) {
+      for (const object of ['task', 'upload']) {
+        const text = `How do I ${verb} a running ${object}?`;
+        const result = await service.search(owner, connectionId, { text }, signal);
+        const target = object === 'task' ? 'remote task may continue' : 'without affecting other transfers';
+        const snippets = [];
+        for (const hit of result.hits) {
+          const entry = await service.resolve(owner, connectionId, { id: hit.id, snapshot: result.snapshot! }, signal);
+          if (hit.support === 'direct') expect(entry.text.toLowerCase()).toContain(object);
+          if (object === 'task' && verb === 'cancel' && entry.text.includes(target)) expect(hit.support).toBe('related');
+          snippets.push(entry.text);
+        }
+        expect(snippets.some(text => text.includes(target)), `${verb} ${object}`).toBe(true);
+      }
+    }
   } finally { service.stop(); }
 });
 

@@ -55,5 +55,5 @@ export function supportFor(selected: { record: EvidenceRecord; hit: { support: '
   const warning = support === 'related' ? 'PARTIAL_EVIDENCE' as const : null;
   const gaps = warning ? names.filter(({ term }) => !selected.some(item => item.record.terms.includes(term)))
     .map(({ start, end }) => ({ start, end })) : [];
-  return { support, warning, gaps };
+  return { queryPolicyVersion: 1, support, warning, gaps };
 }
