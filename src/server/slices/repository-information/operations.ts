@@ -8,7 +8,7 @@ import { inspectTree, rebuildImported } from './adoption.js';
 import { openLocalModel } from './embeddings.js';
 import { publication, treeDigest } from './publication.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
-import { informationStore } from './store.js';
+import type { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
@@ -20,7 +20,7 @@ interface Job extends Progress {
   sent: boolean;
 }
 
-async function observe(deps: InformationDeps, owner: Requester, id: string) {
+export async function observe(deps: InformationDeps, owner: Requester, id: string) {
   const access = await deps.access(owner, id);
   const git = publication(access.git);
   const pin = await access.reader.pin(AbortSignal.timeout(30_000));
@@ -46,7 +46,7 @@ function failure(error: unknown): InformationStatusDto['reason'] {
   return 'FAILED';
 }
 
-function admitted(store: Store, ctx: Context) {
+export function admitted(store: Store, ctx: Context) {
   const latest = store.latest(ctx.id, ctx.generation);
   if (latest?.repositoryKey !== ctx.key || !ctx.head || latest.head !== ctx.head) return null;
   return latest;
@@ -144,8 +144,7 @@ async function describe(store: Store, ctx: Context, job?: Job): Promise<Informat
   }
 }
 
-export function operations(deps: InformationDeps) {
-  const store = informationStore(deps.db);
+export function operations(deps: InformationDeps, store: Store) {
   const active = new Map<string, Job>();
   const context = (owner: Requester, id: string) => observe(deps, owner, id);
   const status = async (owner: Requester, id: string) => {

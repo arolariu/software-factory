@@ -60,3 +60,16 @@ export interface EmbeddingModel {
 }
 
 export type SnapshotTree = ReadonlyMap<string, string>;
+
+export interface EvidenceQuery {
+  text: string;
+  expanded?: readonly string[];
+  excluded?: readonly string[];
+  limit?: number;
+}
+
+export interface EvidenceSelection {
+  snapshot: string;
+  id: string;
+  excluded?: readonly string[];
+}

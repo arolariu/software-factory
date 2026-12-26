@@ -19,7 +19,7 @@ interface BuildInput {
   progress?: (phase: 'reading' | 'extracting' | 'embedding', done: number, total: number) => void;
 }
 
-function versions(model: EmbeddingModel) {
+export function versions(model: EmbeddingModel) {
   return {
     policyVersion, chunkerVersion: 1, rankingVersion: 1,
     parserVersions: { markdown: 1, typescript: 1, csharp: 1 },
