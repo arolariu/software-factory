@@ -445,9 +445,10 @@ goes through these steps with you, and asks before each one that can't be undone
    a day, or at **Check for updates**.
 7. **Update from the previous release** on each system, as in
    [Try the app by hand](#try-the-app-by-hand). If that fails, set the release back to a draft with
-   `gh release edit v0.4.0 --draft=true`. Installations stop offering it at their next check, within
-   a day, or after a restart if no other release is published. Those that already updated stay
-   updated. Fix the cause and release the next version, with a new tag.
+   `gh release edit v0.4.0 --draft=true --title "Withdrawn: Software Factory 0.4.0"`, so that the
+   draft isn't taken for one that waits to be published. Installations stop offering it at their
+   next check, within a day, or after a restart if no other release is published. Those that
+   already updated stay updated. Fix the cause and release the next version, with a new tag.
 
 **The first two releases rehearse the real path.** Install the first one by hand, then update to
 the second from the banner on each system, before you tell anyone else. The workflow, the real

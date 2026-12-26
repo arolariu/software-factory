@@ -54,10 +54,10 @@ An open version PR, or a newer version without a published release, means a rele
 | Main names a version that has no tag | 5. Find the merge with `gh pr list --state merged --head release/X.Y.Z --json number,mergeCommit` |
 | A run for the tag waits or runs | 6 |
 | That run failed | 7 |
-| A draft release | 8 |
+| A draft release whose title doesn't start with `Withdrawn:` | 8 |
 | A published release that nobody has updated to yet | 10 |
 
-For a tag that is already pushed, `<sha>` is the version PR's merge, from `gh pr list --state merged --head release/X.Y.Z --json number,mergeCommit`. `git rev-parse 'vX.Y.Z^{commit}'` must print that SHA. Otherwise the tag is on the wrong commit: see step 6. If there's no such PR, ask the owner which merge set the version. If the owner asks for a higher version than a release under way, leave the older tag as it is and start at step 2.
+For a tag that is already pushed, `<sha>` is the version PR's merge, from `gh pr list --state merged --head release/X.Y.Z --json number,mergeCommit`. `git rev-parse 'vX.Y.Z^{commit}'` must print that SHA. Otherwise the tag is on the wrong commit: see step 6. If there's no such PR, ask the owner which merge set the version. A withdrawn release isn't under way, even though main still names its version: start at step 2 with a higher version. If the owner asks for a higher version than a release under way, leave the older tag as it is and start at step 2.
 
 Done when you can tell the owner main's version, any open version PR, the newest tag and release, any run in progress, and what the setup lacks.
 
@@ -234,11 +234,11 @@ Otherwise, with a copy of the previous release:
 If a published release breaks something, ask the owner, then:
 
 ```bash
-gh release edit vX.Y.Z --draft=true
+gh release edit vX.Y.Z --draft=true --title "Withdrawn: Software Factory X.Y.Z"
 curl -fsSL https://github.com/arolariu/software-factory/releases/latest/download/latest.json | grep -m1 '"version"'
 ```
 
-`latest.json` now names the newest release that is still published, and `curl` fails with a 404 if none is. Tell the owner what that changes:
+The title marks the draft, so that nobody resumes and publishes it again. `latest.json` now names the newest release that is still published, and `curl` fails with a 404 if none is. Tell the owner what that changes:
 - A copy stops offering X.Y.Z at its next check, within a day or at **Check for updates**. Until then, a web checkout's command can still install it, because the tag stays.
 - If no release is left, those checks fail, and copies offer X.Y.Z until their server restarts.
 - Copies that already updated stay updated.
