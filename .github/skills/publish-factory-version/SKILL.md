@@ -147,7 +147,7 @@ The run must build the merge: its `headSha` is `<sha>`. If it isn't, the tag is 
 
 `verify` takes about a minute. It checks that the tag names the version in `package.json`, that the version files agree, and `npm run check`. It doesn't check that the tag is on main. If it fails, nothing was signed. Read `gh run view <run> --log-failed`.
 
-Then the three package jobs wait for the `release` environment. `pending_deployments` prints `[]` while `verify` runs, and `["release"]` once the run waits. Tell the owner: open the run's URL, choose **Review deployments**, tick **release**, and choose **Approve and deploy**. One approval starts all three. Done when the package jobs run.
+Then the three package jobs wait for the `release` environment. `pending_deployments` prints `[]` while `verify` runs, and `["release"]` once the run waits. Tell the owner: open the run's URL, choose **Review deployments**, tick **release**, and choose **Approve and deploy**. One approval starts all three. Only the package jobs use the environment. Done when they run or have run.
 
 **A tag on the wrong commit.** Ask the owner whether to move the tag to the version's merge on main, or to leave it and take the next version from step 2. Either way, cancel its run first. Until it ends, a new run for the same tag waits behind it. To move the tag, on yes:
 
@@ -169,7 +169,7 @@ Each package takes about 10 minutes. Then each system proves the update: it inst
 
 When a job fails or is cancelled, `gh run view <run>` lists the reasons under ANNOTATIONS, and `--log-failed` adds the failed steps.
 
-- **The runner failed, not the release.** It says `The job was not acquired by Runner of type hosted even after multiple attempts`, or on macOS `hdiutil: create failed - Resource busy`. Tell the owner, and run `gh run rerun <run> --failed`. It runs the failed and cancelled jobs and the ones after them again. The package jobs then wait for approval again, so go back to step 6. If a job fails the same way again, wait an hour and re-run.
+- **The runner failed, not the release.** It says `The job was not acquired by Runner of type hosted even after multiple attempts`, or on macOS `hdiutil: create failed - Resource busy`. Tell the owner. Once the run's `status` is `completed`, run `gh run rerun <run> --failed`. It runs the failed and cancelled jobs and the ones after them again. If a package job is among them, it waits for approval again: go back to step 6. Otherwise stay here. If a job fails the same way again, wait an hour and re-run.
 - **Any other failure** is a fault in this commit. Show the owner the failed step. Fix it on main through a normal PR, then release the next version from step 2. The tag stays, without a release.
 
 Done when every job succeeded.
