@@ -27,6 +27,25 @@ afterEach(() => vi.unstubAllGlobals());
 
 const recheck = () => page.getByRole('button', { name: 'Recheck repository index for Catalog' }).click();
 
+it('offers an explicit model upgrade only for the already trusted index', async () => {
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    return Response.json({ ...status, state: ++reads === 1 ? 'blocked' : 'stale', reason: 'INCOMPATIBLE' });
+  });
+  const ask = vi.fn(async () => false);
+  const dispose = render(ask);
+  try {
+    await expect.element(page.getByRole('status')).toMatchTextContent(/Blocked.*already trusts/);
+    expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+    await recheck();
+    await expect.element(page.getByRole('status')).toMatchTextContent(/Out of date.*Re-index/);
+    await page.getByRole('button', { name: 'Re-index repository' }).click();
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining(status.head!) }));
+    expect(reads).toBe(2);
+  } finally { await dispose(); }
+});
+
 it('explains an exact indexing limit and the previous ref before a branch change', async () => {
   vi.stubGlobal('fetch', async () => Response.json({ ...status, source: { ...source, ref: 'refs/heads/new' },
     reason: 'LIMIT_EXCEEDED', limit: { resource: 'Ignore files', actual: 257, maximum: 256, unit: 'items' } }));

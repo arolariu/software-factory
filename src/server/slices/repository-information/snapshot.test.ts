@@ -6,14 +6,14 @@ import type { SourceReader } from './types.js';
 
 const signal = new AbortController().signal;
 const pin = { repositoryId: '42', ref: 'refs/heads/main', commit: 'b'.repeat(40) };
-const texts = new Map([['README.md', '# Home\n[Guide](docs/a.md)'], ['docs/a.md', '# Guide\nUnique paragraph']]);
+const texts = new Map([['README.md', '# Home\n[Guide](docs/a.md#guide)'], ['docs/a.md', '# Guide\nUnique paragraph']]);
 const reader: SourceReader = {
   pin: async () => pin,
   list: async () => [...texts].map(([path, text]) => ({ path, blob: sha256Hex(text).slice(0, 40), size: Buffer.byteLength(text) })),
   read: async (_, file) => Buffer.from(texts.get(file.path)!),
 };
 
-it('indexes a large mixed inventory with workers, omitting empty, malformed and binary inputs', async () => {
+it('indexes a large mixed inventory, omitting empty, malformed and binary inputs', async () => {
   const model = await openLocalModel();
   const entries = new Map(Array.from({ length: 128 }, (_, i) => [`docs/empty-${i}.md`, ' ']));
   entries.set('README.md', '# Home');
@@ -32,6 +32,7 @@ it('indexes a large mixed inventory with workers, omitting empty, malformed and 
 
 it('rejects internally inconsistent evidence even when the shard digest is recomputed', async () => {
   const model = {
+    countTokens: (text: string) => text.length,
     descriptor: { modelId: 'fixture', modelRevision: '1', tokenizerVersion: '1', dimensions: 2 },
     embed: async (inputs: readonly string[]) => inputs.map(() => Float32Array.of(1, 0)),
   };
@@ -59,6 +60,7 @@ it('rejects internally inconsistent evidence even when the shard digest is recom
 it('reuses unchanged vectors, drops ignored files, updates references and matches a clean rebuild', async () => {
   const embedded: string[] = [];
   const model = {
+    countTokens: (text: string) => text.length,
     descriptor: { modelId: 'fixture', modelRevision: '1', tokenizerVersion: '1', dimensions: 2 },
     embed: async (inputs: readonly string[]) => {
       embedded.push(...inputs);
@@ -72,7 +74,9 @@ it('reuses unchanged vectors, drops ignored files, updates references and matche
   expect([...first.tree.values()].join('')).not.toContain('Unique paragraph');
   expect((await buildSnapshot({ ...input, prior }, signal)).kind).toBe('unchanged');
   const moved = { ...input, pin: { ...pin, commit: 'c'.repeat(40) } };
-  expect((await buildSnapshot({ ...moved, prior }, signal)).kind).toBe('prepared');
+  const refreshed = await buildSnapshot({ ...moved, prior }, signal);
+  expect(refreshed.kind).toBe('prepared');
+  expect(validateSnapshot(refreshed.tree).files[0]!.edges[0]?.target).toBe(prior.files[1]!.records[0]!.id);
   expect(embedded).toHaveLength(2);
   texts.set('.gitignore', 'docs/a.md');
   texts.set('docs/b.md', '# Replacement');

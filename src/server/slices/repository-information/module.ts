@@ -9,5 +9,11 @@ export { githubPublication, githubSource };
 
 export function createRepositoryInformationModule(deps: InformationDeps) {
   const store = informationStore(deps.db);
-  return { ...operations(deps, store), ...evidenceReader(deps, store) };
+  const jobs = operations(deps, store);
+  const reader = evidenceReader(deps, store);
+  return {
+    ...jobs, search: reader.search, resolve: reader.resolve,
+    stop() { jobs.stop(); reader.stop(); },
+    clearRetry() { jobs.clearRetry(); reader.clear(); },
+  };
 }

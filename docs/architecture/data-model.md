@@ -238,6 +238,10 @@ model, ranking and policy versions, counts and shard digests. `schema.json`
 describes the manifest and records. Each numbered JSON shard represents one
 file with blob-relative byte ranges, terms, links, static signals and
 base64 little-endian float32 vectors. Git supplies the information commit ID.
+The JSON envelope is unchanged across the BGE upgrade. Parser, chunker,
+ranking and encoder versions determine reuse, not vector length alone.
+The SQLite FTS5 index is disposable process memory, never a published shard
+or part of the factory database.
 The [operation receipts](database.md#repository-information) retain local
 trust, not a second copy of the corpus. Replacing a connection or an information
 head requires verification again.

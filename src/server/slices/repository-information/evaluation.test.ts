@@ -5,6 +5,48 @@ import { githubSource } from './github-source.js';
 import { createRepositoryInformationModule } from './module.js';
 import { sha256Hex } from '../../core/security/digest.js';
 
+it('retrieves supported answers in corpus v2 and abstains on absent names despite matching workflows', async () => {
+  const texts = new Map([
+    ['docs/catalog.md', '# Import\n' + 'pending queue '.repeat(260) + '\n\nSynchronize issues with ExampleDesk using the import queue.'],
+    ['docs/runs.md', '# Job control\nCancel ongoing work.'],
+    ['src/jobs.ts', 'export function cancelQueuedJob() {}\nexport function synchronizeIssues() {}'],
+    ['src/catalog.ts', 'export function openImportQueue() {}\nexport function or() {}\nexport function load_queue() {}'],
+  ]);
+  const { service, index, owner, connectionId: id } = await evaluationFixture(texts);
+  const signal = new AbortController().signal;
+  const search = (text: string) => service.search(owner, id, { text }, signal);
+  expect((await index()).state).toBe('current');
+  for (const name of ['cancelQueuedJob', 'synchronizeIssues', 'openImportQueue', 'load_queue', 'or']) {
+    expect((await search(name)).hits[0]?.title).toBe(name);
+  }
+  for (const [text, answer] of [
+    ['cancel the queued job', 'cancelQueuedJob()'],
+    ['open the import queue', 'openImportQueue()'],
+    ['how to synchronize issues with ExampleDesk', 'Synchronize issues with ExampleDesk'],
+  ] as const) {
+    const result = await search(text);
+    const spans: string[] = [];
+    expect(result.hits.length).toBeLessThanOrEqual(8);
+    for (const hit of result.hits) {
+      const selection = await service.resolve(owner, id, { snapshot: result.snapshot!, id: hit.id }, signal);
+      expect(selection).toMatchObject({ path: hit.path, start: hit.start, end: hit.end });
+      if (hit.kind === 'section') expect(selection.text).toBe(Buffer.from(texts.get(hit.path)!).subarray(hit.start, hit.end).toString());
+      spans.push(selection.text);
+    }
+    expect(spans.some(span => span.includes(answer))).toBe(true);
+  }
+  for (const text of ['how to synchronize issues with Nimbus', 'synchronize issues with `missingAdapter`',
+    'how to bake a sourdough loaf', 'zzzzzzzz', 'the and to', 'how to open the ZETA import queue', 'Nimbus import queue']) {
+    expect((await search(text)).hits).toHaveLength(0);
+  }
+  expect((await service.search(owner, id, { text: 'sync with Nimbus', expanded: ['synchronizeIssues'] }, signal)).reason)
+    .toBe('BELOW_THRESHOLD');
+  expect.soft((await search('queue_load')).hits.length).toBe(0);
+  expect.soft((await search('which jobs require a nursing degree')).hits.length).toBe(0);
+  expect((await search('" OR NOT * : ( )')).reason).toBe('NO_MATCH');
+  service.stop();
+});
+
 it('indexes a scripted GitHub default branch, refuses stale evidence and resolves a guarded refresh', async () => {
   const { deps, owner, connectionId: id } = await evaluationFixture();
   const signal = new AbortController().signal;

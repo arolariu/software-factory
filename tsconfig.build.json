@@ -10,7 +10,6 @@
     "src/server/main.ts",
     "src/server/core/composition/desktop-sidecar.ts",
     "src/server/slices/identity/copilot-access.ts",
-    "src/server/slices/repository-information/embedding-worker.ts",
     "src/server/slices/runs/proofs/prove-team-runs.ts"
   ]
 }

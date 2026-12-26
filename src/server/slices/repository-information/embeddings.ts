@@ -1,98 +1,82 @@
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
-import { availableParallelism } from 'node:os';
-import { Worker } from 'node:worker_threads';
-import { dirname, join } from 'node:path';
-import { setImmediate } from 'node:timers/promises';
+import { join, resolve, sep } from 'node:path';
+import pLimit from 'p-limit';
+import { assets, descriptor } from './model-assets.js';
 
-const descriptor = {
-  modelId: '@ternlight/base', modelRevision: '0.1.1', tokenizerVersion: '0.1.1', dimensions: 384,
-};
-const wasmDigest = '27819b70b83fb24a493792db7bdf6b9cae4a1531df408809d1e57d580a3e9087';
+const models = resolve(import.meta.dirname, '../../..', import.meta.url.endsWith('.ts') ? '../dist/models' : 'models');
+const prefix = 'Represent this sentence for searching relevant passages: ';
+const readAsset = (file: string) => readFile(join(models, 'bge', file));
 
-function modelBytes() {
-  const root = dirname(createRequire(import.meta.url).resolve('@ternlight/base/package.json'));
-  return readFile(join(root, 'pkg-node', 'tern_engine_bg.wasm'));
+// The upstream declarations pull in browser-only APIs and extensionless ESM imports.
+// Keep the Node text-only boundary narrow, without disabling project library checks.
+interface TextEncoderPipeline {
+  tokenizer: { encode(text: string): number[] };
+  (texts: readonly string[], options: { pooling: 'cls'; normalize: true }): Promise<{ data: unknown }>;
 }
 
-function encoder() {
-  const file = import.meta.url.endsWith('.ts') ? './embedding-worker.ts' : './embedding-worker.js';
-  const worker = new Worker(new URL(file, import.meta.url), { env: {}, execArgv: [] });
-  let failure: Error | undefined;
-  let pending: { resolve(vectors: Float32Array[]): void; reject(reason: unknown): void } | undefined;
-  function fail() {
-    failure = Object.assign(new Error('Embedding worker stopped'), { code: 'MODEL_UNAVAILABLE' });
-    pending?.reject(failure);
-  }
-  worker.on('error', fail).on('exit', fail);
-  worker.on('message', (vectors: Float32Array[]) => pending?.resolve(vectors));
-  return {
-    async run(inputs: readonly string[], signal: AbortSignal) {
-      if (failure) throw failure;
-      const batch = Promise.withResolvers<Float32Array[]>();
-      pending = batch;
-      const abort = () => pending?.reject(signal.reason);
-      signal.addEventListener('abort', abort, { once: true });
-      try {
-        worker.postMessage(inputs);
-        const vectors = await batch.promise;
-        if (vectors.length !== inputs.length || vectors.some(v => v.length !== descriptor.dimensions || !v.every(Number.isFinite))) {
-          throw new Error('Invalid embedding');
-        }
-        return vectors;
-      } finally {
-        signal.removeEventListener('abort', abort);
-        pending = undefined;
-      }
-    },
-    stop: () => worker.terminate(),
+function unavailable(cause: unknown) {
+  return Object.assign(new Error('Local embedding model unavailable', { cause }), { code: 'MODEL_UNAVAILABLE' });
+}
+
+async function loadEncoder() {
+  const packageName = '@huggingface/transformers';
+  const { env, pipeline, cos_sim } = await import(packageName) as {
+    env: { allowRemoteModels: boolean; useFSCache: boolean; localModelPath: string };
+    pipeline(task: 'feature-extraction', model: string, options: {
+      dtype: 'int8'; device: 'cpu'; local_files_only: true;
+      session_options: { intraOpNumThreads: number; interOpNumThreads: number };
+    }): Promise<TextEncoderPipeline>;
+    cos_sim(a: Float32Array, b: Float32Array): number;
   };
-}
-
-function parallel() {
-  const count = Math.min(4, Math.max(1, availableParallelism() - 1));
-  const workers: ReturnType<typeof encoder>[] = [];
-  return {
-    async embed(texts: readonly string[], signal: AbortSignal) {
+  env.allowRemoteModels = false;
+  env.useFSCache = false;
+  env.localModelPath = models + sep;
+  const encoder = await pipeline('feature-extraction', 'bge', {
+    dtype: 'int8', device: 'cpu', local_files_only: true,
+    session_options: { intraOpNumThreads: 2, interOpNumThreads: 1 },
+  });
+  const run = pLimit(1);
+  const countTokens = (text: string) => encoder.tokenizer.encode(text).length;
+  async function embed(texts: readonly string[], signal: AbortSignal) {
+    signal.throwIfAborted();
+    if (texts.length > 64) throw new Error('LIMIT_EXCEEDED');
+    const vectors: Float32Array[] = [];
+    // Dynamic INT8 quantization depends on adjacent inputs. Never batch across files or requests.
+    for (let i = 0; i < texts.length; i += 16) {
+      const batch = texts.slice(i, i + 16);
+      await run(async () => {
+        signal.throwIfAborted();
+        const output = await encoder(batch, { pooling: 'cls', normalize: true });
+        const { data } = output;
+        if (!(data instanceof Float32Array) || data.length !== batch.length * descriptor.dimensions || !data.every(Number.isFinite)) {
+          throw unavailable(new Error('Invalid embedding'));
+        }
+        for (let j = 0; j < data.length; j += descriptor.dimensions) vectors.push(data.slice(j, j + descriptor.dimensions));
+      });
       signal.throwIfAborted();
-      if (texts.length > 64) throw new Error('LIMIT_EXCEEDED');
-      const width = Math.ceil(texts.length / count);
-      const batches: Promise<Float32Array[]>[] = [];
-      for (let i = 0; i < texts.length; i += width) {
-        const worker = workers[batches.length] ??= encoder();
-        batches.push(worker.run(texts.slice(i, i + width), signal));
-      }
-      return (await Promise.all(batches)).flat();
-    },
-    async close() { await Promise.all(workers.map(worker => worker.stop())); },
-  };
+    }
+    return vectors;
+  }
+  async function query(text: string, signal: AbortSignal) {
+    if (countTokens(prefix + text) > 512) throw new Error('LIMIT_EXCEEDED');
+    return (await embed([prefix + text], signal))[0]!;
+  }
+  return { descriptor, embed, query, countTokens, similarity: cos_sim };
 }
 
-export async function openLocalModel(load = modelBytes) {
+let session: ReturnType<typeof loadEncoder> | undefined;
+
+export async function openLocalModel(load = readAsset) {
   try {
-    const digest = createHash('sha256').update(await load()).digest('hex');
-    if (digest !== wasmDigest) throw new Error('Unexpected model revision');
-    const { embed } = await import('@ternlight/base');
-    return {
-      descriptor,
-      parallel,
-      async embed(texts: readonly string[], signal: AbortSignal) {
-        if (texts.length > 64) throw new Error('LIMIT_EXCEEDED');
-        const vectors: Float32Array[] = [];
-        for (const text of texts) {
-          signal.throwIfAborted();
-          const vector = embed(text);
-          if (vector.length !== descriptor.dimensions || !vector.every(Number.isFinite)) {
-            throw new Error('Invalid embedding');
-          }
-          vectors.push(vector);
-          await setImmediate(undefined, { signal });
-        }
-        return vectors;
-      },
-    };
+    if (!session || load !== readAsset) {
+      for (const [file, digest] of Object.entries(assets)) {
+        if (createHash('sha256').update(await load(file)).digest('hex') !== digest) throw new Error('Unexpected model revision');
+      }
+    }
+    return await (session ??= loadEncoder());
   } catch (cause) {
-    throw Object.assign(new Error('Local embedding model unavailable', { cause }), { code: 'MODEL_UNAVAILABLE' });
+    session = undefined;
+    throw unavailable(cause);
   }
 }

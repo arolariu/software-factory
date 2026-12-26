@@ -132,10 +132,27 @@ it('rebuilds on processing-version drift even at an unchanged source commit', as
   const { manifest } = validateSnapshot(state.tree);
   manifest.indexMetadata.embedding.modelRevision = 'earlier';
   state.tree.set('manifest.json', canonicalJson(manifest));
+  expect(await service.status(owner, id)).toMatchObject({ state: 'stale', reason: 'INCOMPATIBLE' });
   expect((await service.search(owner, id, { text: 'cancel' }, new AbortController().signal)).reason).toBe('INCOMPATIBLE');
   expect((await index()).state).toBe('current');
   expect(state.writes).toBe(2);
   expect(validateSnapshot(state.tree).manifest.indexMetadata.embedding.modelRevision).not.toBe('earlier');
+});
+
+it('requires trust before an explicit processing upgrade of a previously adopted index', async () => {
+  const { index, state, owner, connectionId: id, service } = await evaluationFixture();
+  const initial = await index();
+  state.head = 'e'.repeat(40);
+  const { manifest } = validateSnapshot(state.tree);
+  const command = { generation: state.generation, expectedHead: state.head, expectedSource: initial.source! };
+  await expect(service.start(owner, id, { ...command, action: 'reindex', requestId: 'untrusted' })).rejects.toThrow();
+  expect((await service.start(owner, id, { ...command, action: 'adopt', requestId: 'verify' })).state).toBe('current');
+  expect(state.writes).toBe(1);
+  manifest.indexMetadata.chunkerVersion = 1;
+  state.tree.set('manifest.json', canonicalJson(manifest));
+  expect((await service.status(owner, id)).state).toBe('stale');
+  expect((await index()).state).toBe('current');
+  expect(state.writes).toBe(2);
 });
 
 it('aggregates repeated file phases and reports the measured failure category before publication', async () => {

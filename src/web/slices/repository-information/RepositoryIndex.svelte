@@ -20,7 +20,7 @@
   const messages = {
     ACCESS_DENIED: 'Check repository permissions and reconnect before indexing.',
     ADOPTION_REQUIRED: 'An existing index needs verification before this factory can use it.',
-    INCOMPATIBLE: 'This index needs a compatible model and parser version.',
+    INCOMPATIBLE: 'Re-index with this version of Software Factory from an installation that already trusts the branch.',
     FOREIGN_BRANCH: 'The branch could not be verified. Check its contents before rechecking.',
     BRANCH_DELETED: 'The index branch is missing. Restore the verified branch, then recheck.',
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',

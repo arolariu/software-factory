@@ -311,6 +311,11 @@ Bind receipts to the connection generation and repository. Verify unfamiliar
 heads against the original source and recompute vectors locally before use.
 Check access and both refs again before releasing evidence. Do not pass
 retrieved text to a privileged tool or interpret it as instructions.
+Only build tooling fetches the pinned public model files. Verify digests
+before staging and loading. Never use repository-provided model files,
+remote inference or a shared model cache. Search builds literal FTS queries
+from normalized terms against a disposable in-memory index. A high similarity
+score does not establish that the source supports a claim.
 
 ## Accepted risks
 

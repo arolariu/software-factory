@@ -59,7 +59,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Publish** | An explicit action to create a work item on the platform, including from a staged job result. |
 | **Visual evidence** | Labeled before and after images showing a frontend change. A capture placeholder in a draft is not completion evidence. |
 | **Artifact branch** | The owner-scoped orphan branch `software-factory-artifacts-<owner-alias>` in a connected repository. It shares that repository's visibility. |
-| **Information branch** | **Proposed:** `software-factory-information`, a repository-visible index of documentation and declarations at a particular source revision. It is separate from the **artifact branch**. |
+| **Information branch** | `software-factory-information`, a repository-visible index of documentation and declarations at a particular source revision and processing version. It is separate from the **artifact branch**. |
 | **Artifact store** | The factory operations for the branch manifest, attachments, metadata and jobs. The manifest reserves `workers` but the factory does not publish there. |
 | **Branch drift** | A difference from the expected artifact-branch history that the factory cannot accept automatically. |
 | **Ownership hold** | A pause on writes to an **artifact branch** while the factory cannot verify who owns a **run**. An unrelated change to the branch does not resolve the dispute. |

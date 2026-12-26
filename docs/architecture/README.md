@@ -364,9 +364,23 @@ before the first layout and route reads. Navigation events use route templates, 
 
 The [repository information slice](../../src/server/slices/repository-information/module.ts)
 owns [manual publication](../operations.md#index-a-repository) and server-only
-search and resolution. A bounded process cache holds validated lexical counts
-and vectors for an exact binding and pair of commits. Search combines weighted
-term matches, vector similarity and inbound references. Resolution reads only
+search and resolution. A bounded process cache holds validated vectors and
+a contentless, in-memory SQLite FTS5 table for an exact binding and pair of
+commits. FTS5 ranks declaration names, paths and sanitized signatures with
+BM25 (weights 4:1:1). A query instruction is added only for search. Documents
+use cosine similarity over normalized BGE CLS vectors. A native CPU session
+encodes at most 16 inputs from one file per batch: changing batch membership
+can change INT8 inference. The resulting vectors stay Float32.
+
+The [ranker](../../src/server/slices/repository-information/ranking.ts)
+shares slots between independent lists, preferring documents unless a
+declaration name matches exactly. Candidate sections need similarity of
+at least 0.50 with a shared search term, or 0.65 without one. Explicit
+identifiers and likely names must occur in the candidate's terms. These
+heuristics can miss lowercase names and reject useful paraphrases. Neither
+similarity nor a term match proves a claim. No eligible candidates yields
+no match; candidates failing support checks yield below threshold.
+Resolution reads only
 the selected pinned blob, returning a Markdown span or a sanitized declaration.
 Stale, absent, unverified, empty and weak results are not grounded evidence.
 Neither the issue composer nor its drafting sessions depend on this index.
