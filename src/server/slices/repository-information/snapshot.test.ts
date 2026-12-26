@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { sha256Hex } from '../../core/security/digest.js';
+import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import type { SourceReader } from './types.js';
 
@@ -11,6 +11,32 @@ const reader: SourceReader = {
   list: async () => [...texts].map(([path, text]) => ({ path, blob: sha256Hex(text).slice(0, 40), size: Buffer.byteLength(text) })),
   read: async (_, file) => Buffer.from(texts.get(file.path)!),
 };
+
+it('rejects internally inconsistent evidence even when the shard digest is recomputed', async () => {
+  const model = {
+    descriptor: { modelId: 'fixture', modelRevision: '1', tokenizerVersion: '1', dimensions: 2 },
+    embed: async (inputs: readonly string[]) => inputs.map(() => Float32Array.of(1, 0)),
+  };
+  const { tree, manifest } = await buildSnapshot({ reader, pin, author: 'Fixture', model, prior: null, now: () => new Date(0) }, signal);
+  const { files } = validateSnapshot(tree);
+  const file = files[0]!;
+  const record = file.records[0]!;
+  const shard = manifest.indexMetadata.shards[0]!;
+  for (const change of [
+    { file: { ...file.file, path: 'vendor/doc.md' } }, { vectors: [] }, { links: [] },
+    { vectors: ['bad'] }, { vectors: [Buffer.from('0000807f00000000', 'hex').toString('base64')] },
+    { records: [{ ...record, start: record.end }] }, { records: [{ ...record, end: file.file.size + 1 }] },
+    { file: files[1]!.file }, { unexpected: true },
+  ]) {
+    const text = canonicalJson({ ...file, ...change });
+    const altered = { ...shard, digest: sha256Hex(text), bytes: Buffer.byteLength(text) };
+    const metadata = { ...manifest.indexMetadata, shards: [altered, ...manifest.indexMetadata.shards.slice(1)] };
+    const copy = new Map(tree).set(shard.path, text).set('manifest.json', canonicalJson({ ...manifest, indexMetadata: metadata }));
+    expect(() => validateSnapshot(copy)).toThrow();
+  }
+  expect(() => validateSnapshot(new Map())).toThrow();
+  expect(() => validateSnapshot(new Map(tree).set('schema.json', '{}'))).toThrow();
+});
 
 it('reuses unchanged vectors, drops ignored files, updates references and matches a clean rebuild', async () => {
   const embedded: string[] = [];

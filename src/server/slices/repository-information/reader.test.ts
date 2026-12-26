@@ -2,6 +2,39 @@ import { expect, it } from 'vitest';
 import { evaluationFixture } from './evaluation.test-helper.js';
 import { createRepositoryInformationModule } from './module.js';
 
+it('rejects invalid bounds, disconnected bindings, deleted branches and malformed cold snapshots', async () => {
+  const { service, owner, connectionId: id, state, index, deps } = await evaluationFixture();
+  const signal = new AbortController().signal;
+  for (const query of [{ text: 'x', limit: 0 }, { text: 'x', limit: 0.5 }, { text: 'x'.repeat(8193) },
+    { text: 'x', expanded: ['x'.repeat(129)] }, { text: 'x', expanded: Array<string>(33).fill('a') }]) {
+    await expect(service.search(owner, id, query, signal)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  }
+  const query = { text: 'cancel' };
+  await index();
+  const search = () => service.search(owner, id, query, signal);
+  const result = await search();
+  const hit = result.hits[0]!;
+  const selection = { snapshot: result.snapshot!, id: hit.id };
+  await expect(service.resolve(owner, id, { ...selection, snapshot: 'earlier' }, signal)).rejects.toThrow();
+  await expect(service.resolve(owner, id, { ...selection, id: 'unknown' }, signal)).rejects.toThrow();
+  await expect(service.resolve(owner, id, { ...selection, excluded: [hit.sourceId] }, signal)).rejects.toThrow();
+  state.allowed = false;
+  expect((await search()).reason).toBe('ACCESS_DENIED');
+  state.allowed = true;
+  state.generation++;
+  expect((await search()).reason).toBe('UNVERIFIED');
+  state.generation--;
+  const original = state.head;
+  state.head = null;
+  expect((await service.status(owner, id)).reason).toBe('BRANCH_DELETED');
+  await expect(index()).rejects.toThrow();
+  expect((await search()).reason).toBe('UNVERIFIED');
+  state.head = original;
+  state.tree.set('unknown', 'unlisted');
+  expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  expect((await createRepositoryInformationModule(deps).search(owner, id, query, signal)).reason).toBe('FAILED');
+});
+
 it('refuses a revoked warm result before resolve and never rescans or writes on warm search', async () => {
   const { service, index, state, owner, connectionId: id, deps } = await evaluationFixture();
   const signal = new AbortController().signal;

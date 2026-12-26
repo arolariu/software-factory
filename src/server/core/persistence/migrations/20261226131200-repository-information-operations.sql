@@ -19,3 +19,7 @@ CREATE TABLE repository_information_operations (
 
 CREATE UNIQUE INDEX pending_information_writer ON repository_information_operations(repository_key)
   WHERE state IN ('staging','sent');
+
+CREATE TRIGGER repository_information_operations_confirmed_final BEFORE UPDATE ON repository_information_operations
+  WHEN OLD.state = 'confirmed' AND NEW.state <> 'confirmed'
+  BEGIN SELECT RAISE(ABORT, 'a confirmed write is final'); END;

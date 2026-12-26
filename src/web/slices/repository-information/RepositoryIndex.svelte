@@ -37,7 +37,8 @@
   let status = $state.raw<InformationStatusDto>();
   let error = $state('');
   let pending = $state(false);
-  let cancelling = $state(false);
+  let cancelRequest = $state<string>();
+  const cancelling = $derived(!!cancelRequest && cancelRequest === status?.operationId);
   let heading: HTMLElement;
   let timer: ReturnType<typeof setTimeout>;
   let version = 0;
@@ -100,7 +101,7 @@
     } finally {
       version++;
       pending = false;
-      cancelling = false;
+      cancelRequest = undefined;
       schedule();
       await tick();
       if (!signal.aborted && document.activeElement === document.body) heading.focus();
@@ -108,13 +109,13 @@
   }
   async function cancel() {
     if (!status?.operationId || cancelling || publishing) return;
-    cancelling = true;
     const id = status.operationId;
+    cancelRequest = id;
     try {
       const next = await cancelIndex(connection.id, id, signal);
       if (status?.operationId === id && !signal.aborted) { status = next; schedule(); }
     } catch (cause) {
-      if (!signal.aborted && status?.operationId === id) { cancelling = false; failed(cause); }
+      if (!signal.aborted && status?.operationId === id) { cancelRequest = undefined; failed(cause); }
     }
   }
 </script>

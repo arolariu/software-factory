@@ -17,6 +17,36 @@ const reader = {
     Buffer.from(entry.path === '.gitignore' ? '*.tmp.ts' : 'Other.cs'),
 };
 
+it('rejects incomplete or ambiguous inventories and never reads a denied selection', async () => {
+  const ignored = file('.gitignore', '\0');
+  const byte = file('README.md', 'x');
+  const load = (list: typeof files) => collectInventory({ ...reader, list: async () => list,
+    read: async () => Buffer.from([0]) }, pin, signal);
+  await expect(load([byte, byte])).rejects.toThrow('Unsupported repository tree');
+  await expect(load([ignored])).rejects.toThrow('Invalid ignore rules');
+  await expect(load(Array.from({ length: 257 }, (_, i) => file(`${i}/.gitignore`)))).rejects.toThrow('LIMIT_EXCEEDED');
+  await expect(readEligible(reader, pin, byte, signal)).rejects.toThrow('Incomplete source blob');
+  expect(await readEligible(reader, pin, file('private.txt'), signal)).toBeNull();
+  expect(await readEligible(reader, pin, { ...byte, size: 1024 ** 2 }, signal)).toBeNull();
+  for (const ref of ['HEAD', 'refs/heads/software-factory-artifacts-fixture']) {
+    await expect(collectInventory(reader, { ...pin, ref }, signal)).rejects.toThrow('Invalid source ref');
+  }
+});
+
+it('rejects repository or object substitution and missing GitHub blob sizes', async () => {
+  const other = 'f'.repeat(40);
+  const source = githubSource('42', async path => {
+    if (!path) return { id: 43, default_branch: 'stable' };
+    if (path.startsWith('/git/commits/')) return { sha: other, tree: { sha: other } };
+    if (path.startsWith('/git/blobs/')) return { sha: other, encoding: 'base64', content: '' };
+    return { truncated: false, tree: [{ type: 'blob', mode: '100755', path: 'README.md', sha: other }] };
+  });
+  await expect(source.pin(signal)).rejects.toThrow('Repository binding changed');
+  await expect(source.list(pin, signal)).rejects.toThrow('Source revision changed');
+  await expect(source.list({ ...pin, commit: other }, signal)).rejects.toThrow('Missing source size');
+  await expect(source.read(pin, { ...file('README.md'), blob: pin.commit }, signal)).rejects.toThrow('Source blob mismatch');
+});
+
 it('applies tracked nested ignores, allowlists and size limits before extraction', async () => {
   const inventory = await collectInventory(reader, pin, signal);
   expect(inventory.files.map(f => f.path)).toEqual(['README.md', 'src/Order.cs']);

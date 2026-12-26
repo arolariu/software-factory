@@ -18,6 +18,7 @@ import {
 } from '../../slices/artifacts/module.js';
 import { createMetadataStore } from '../../slices/artifacts/metadata-store.js';
 import { draftWorkItemWithClient } from '../../slices/issues/drafting/drafter.js';
+import * as embeddings from '../../slices/repository-information/embeddings.js';
 import type {
   FieldDraftContext,
   OfflineDraftClient,
@@ -1091,6 +1092,20 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     const adoConn = conns.find((c) => c.provider === 'azure_devops')!;
     const headers = { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken };
 
+    const indexUrl = `/api/connections/${ghConn.id}/repository-information`;
+    const indexStatus = () => server.inject({ url: indexUrl, headers });
+    transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
+      .mockResolvedValueOnce(Response.json({ id: 42, login: 'fixture', name: 'Fixture' }))
+      .mockResolvedValueOnce(Response.json({ id: 91, default_branch: 'stable' }))
+      .mockResolvedValueOnce(Response.json({ sha: 'a'.repeat(40) }))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    expect((await indexStatus()).json()).toMatchObject({ state: 'not_indexed', source: { ref: 'refs/heads/stable' } });
+    transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
+      .mockResolvedValueOnce(Response.json({ id: 99, login: 'other' }));
+    expect((await indexStatus()).statusCode).toBe(403);
+    expect((await server.inject({ url: `/api/connections/${adoConn.id}/repository-information`, headers })).json().code)
+      .toBe('CAPABILITY_UNAVAILABLE');
+
     expect((await server.inject({ url: `/api/connections/${adoConn.id}/issue-create-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
     data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
     const adoArtifacts = await server.inject({
@@ -1168,11 +1183,13 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     transport.mockResolvedValueOnce(Response.json([
       { name: ' bug ' }, { name: '   ' }, { name: 'x'.repeat(51) }, { name: 123 }, {},
     ]));
+    using unavailableModel = vi.spyOn(embeddings, 'openLocalModel').mockRejectedValue(new Error('offline'));
     const d1 = await server.inject({
       method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'fix crash' },
     });
     expect(d1.statusCode).toBe(200);
     expect(d1.json()).toEqual({ title: 'Draft for me/repo', body: 'Issues:|Labels:bug', labels: [] });
+    expect(unavailableModel).not.toHaveBeenCalled();
 
     data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(ghConn.id, 'work_items', 1, 'r1', Date.now());
     data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)').run(

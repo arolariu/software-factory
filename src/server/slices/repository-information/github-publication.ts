@@ -8,24 +8,28 @@ const sha = Type.String({ pattern: '^[a-f0-9]{40}$' });
 const object = Type.Object({ sha });
 const treeSchema = Type.Object({
   truncated: Type.Literal(false),
-  tree: Type.Array(Type.Object({ path: Type.String(), mode: Type.String(), sha }), { maxItems: 4100 }),
+  tree: Type.Array(Type.Object({ path: Type.String(), mode: Type.String(), type: Type.String(), sha,
+    size: Type.Optional(Type.Integer({ minimum: 0 })) }), { maxItems: 4100 }),
 });
 
 type Client = Pick<GitDataApiClient, 'request' | 'ref' | 'createCommitOnBranch'>;
 
 async function readTree(api: Client, head: string) {
-  const { tree } = payload(treeSchema, await api.request(`/git/trees/${head}?recursive=1`));
+  const commit = payload(Type.Object({ sha, tree: object }), await api.request(`/git/commits/${head}`));
+  if (commit.sha !== head) throw new Error('HEAD_CHANGED');
+  const { tree } = payload(treeSchema, await api.request(`/git/trees/${commit.tree.sha}?recursive=1`));
   const result = new Map<string, string>();
   let total = 0;
   for (const entry of tree) {
-    if (entry.mode === '040000' && entry.path === 'records') continue;
-    if (entry.mode !== '100644' || !/^(?:manifest|schema|records\/\d{4})\.json$/u.test(entry.path) ||
+    if (entry.type === 'tree' && entry.mode === '040000' && entry.path === 'records') continue;
+    if (entry.type !== 'blob' || entry.mode !== '100644' || entry.size === undefined || entry.size > 4 * 1024 ** 2 ||
+        !/^(?:manifest|schema|records\/\d{4})\.json$/u.test(entry.path) ||
         result.has(entry.path)) throw new Error('FOREIGN_BRANCH');
     const blob = payload(Type.Object({ sha, encoding: Type.Literal('base64'), content: Type.String() }),
       await api.request(`/git/blobs/${entry.sha}`));
     const bytes = Buffer.from(blob.content, 'base64');
     total += bytes.length;
-    if (blob.sha !== entry.sha || bytes.length > 4 * 1024 * 1024 || total > 66 * 1024 * 1024) {
+    if (blob.sha !== entry.sha || bytes.length !== entry.size || total > 66 * 1024 * 1024) {
       throw new Error('Invalid information blob');
     }
     result.set(entry.path, bytes.toString());

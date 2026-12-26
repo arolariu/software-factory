@@ -3,6 +3,54 @@ import { sha256Hex } from '../../core/security/digest.js';
 import { githubPublication } from './github-publication.js';
 import { publication, treeDigest } from './publication.js';
 
+it('rejects unlisted, duplicate, oversized or substituted GitHub information blobs', async () => {
+  const head = 'b'.repeat(40), sha = 'a'.repeat(40);
+  const file = { sha, path: 'manifest.json', size: 2, type: 'blob', mode: '100644' };
+  let tree: object[] = [];
+  let content = 'e30=';
+  const git = githubPublication({
+    ref: async () => 'not_modified',
+    async request(path) {
+      if (path.startsWith('/git/commits/')) return { sha: head, tree: { sha } };
+      if (path.startsWith('/git/trees/')) return { tree, truncated: false };
+      return { sha, content, encoding: 'base64' };
+    },
+    async createCommitOnBranch() { throw new Error('unexpected write'); },
+  });
+  await expect(git.head()).rejects.toThrow();
+  await expect(git.readTree(sha)).rejects.toThrow('HEAD_CHANGED');
+  for (const entry of [{ type: 'commit' }, { mode: '100755' }, { path: 'local.txt' }, { size: undefined },
+    { size: 5 * 1024 ** 2 }, { type: 'tree', mode: '040000', path: 'other' }]) {
+    tree = [{ ...file, ...entry }];
+    await expect(git.readTree(head)).rejects.toThrow();
+  }
+  tree = [file, file];
+  await expect(git.readTree(head)).rejects.toThrow('FOREIGN_BRANCH');
+  tree = [{ ...file, type: 'tree', mode: '040000', path: 'records' }, file];
+  content = 'YQ==';
+  await expect(git.readTree(head)).rejects.toThrow('Invalid information blob');
+});
+
+it('sends only changed paths on GitHub and refuses an oversized diff before dispatch', async () => {
+  const parent = 'b'.repeat(40), next = 'c'.repeat(40);
+  const changes: unknown[] = [];
+  const git = githubPublication({
+    ref: async () => ({ sha: parent, etag: null }),
+    async request() { return { sha: next, message: 'test\n', author: { name: 'Fixture' }, parents: [{ sha: parent }] }; },
+    async createCommitOnBranch(input) { changes.push(input); return { commitSha: next }; },
+  });
+  const previous = new Map([['a', '1'], ['b', '2'], ['c', '3']]);
+  const files = new Map([['a', '1'], ['b', '3']]);
+  expect(await git.write(parent, parent, files, 'test', previous)).toBe(next);
+  expect(await git.commit(next)).toEqual({ message: 'test', author: 'Fixture', parents: [parent] });
+  await expect(git.commit(parent)).rejects.toThrow('HEAD_CHANGED');
+  const many = new Map(Array.from({ length: 1001 }, (_, i) => [String(i), '']));
+  await expect(git.write(parent, parent, many, 'test', previous)).rejects.toThrow('LIMIT_EXCEEDED');
+  await expect(git.write(parent, parent, new Map([['a', 'x'.repeat(11 * 1024 ** 2)]]), 'test', previous))
+    .rejects.toThrow('LIMIT_EXCEEDED');
+  expect(changes).toMatchObject([{ expectedHeadOid: parent, additions: [{ path: 'b' }], deletions: [{ path: 'c' }] }]);
+});
+
 it('creates a GitHub root with no parents and never changes an existing ref to initialize it', async () => {
   const head = 'a'.repeat(40);
   const requests: unknown[] = [];
@@ -56,4 +104,13 @@ it('confirms a lost acknowledgement by marker, parent and exact contents, not au
   expect(await git.reconcile(receipt)).toBe(head);
   expect(await git.reconcile({ ...receipt, parent: 'd'.repeat(40) })).toBeNull();
   expect(await git.reconcile({ ...receipt, digest: 'e'.repeat(64) })).toBeNull();
+  expect(await git.reconcile({ ...receipt, authorHash: sha256Hex('Other') })).toBeNull();
+  expect(await git.reconcile({ ...receipt, marker: 'other' })).toBeNull();
+  const later = 'd'.repeat(40);
+  const following = publication({ ...transport, head: async () => later, commit: async oid => oid === later
+    ? { parents: [head], message: 'another writer', author: 'Fixture' } : transport.commit() });
+  expect(await following.reconcile(receipt)).toBe(head);
+  const merged = publication({ ...transport, commit: async () => ({ parents: [head, later], message, author: 'Fixture' }) });
+  expect(await merged.reconcile(receipt)).toBeNull();
+  await expect(following.publish(receipt, tree, new Map())).rejects.toThrow('HEAD_CHANGED');
 });
