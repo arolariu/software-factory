@@ -39,12 +39,10 @@ export function publication(git: ReturnType<typeof githubPublication>) {
     async publish(receipt: WriteReceipt, files: SnapshotTree, previous: SnapshotTree,
       dispatch?: () => void, refused?: () => void) {
       if (await git.head() !== receipt.parent || treeDigest(files) !== receipt.digest) throw new Error('HEAD_CHANGED');
-      dispatch?.();
-      const head = await git.write(receipt.parent, receipt.source, files, message(receipt.marker), previous).catch((error: unknown) => {
+      const head = await git.write(receipt.parent, receipt.source, files, message(receipt.marker), previous, dispatch).catch((error: unknown) => {
         if (error instanceof BeforeDispatchFailure || error instanceof ArtifactStaleHeadError ||
           (error instanceof ProviderFailure && [400, 401, 403, 404, 409, 422].includes(error.status)) ||
-          (error instanceof ApiFailure && ['LOCAL_GIT_CHECKED_OUT', 'LOCAL_GIT_DRIFT'].includes(error.code)) ||
-          (error instanceof Error && error.message === 'LIMIT_EXCEEDED')) refused?.();
+          (error instanceof ApiFailure && error.code === 'RATE_LIMITED' && error.effectState !== 'uncertain')) refused?.();
         throw error;
       });
       if (await reconcile(receipt) !== head) throw new Error('UNVERIFIED');

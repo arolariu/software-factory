@@ -5,7 +5,7 @@
   export function disconnectBinding(connection: ConnectionItemDto | undefined) {
     if (!connection) return;
     const { id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access } = connection;
-    return JSON.stringify([id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access,
+    return JSON.stringify([id, repoId, connection.generation, name, provider, host, repositoryUrl, accountLabel, state, access,
       'repositoryId' in connection && connection.repositoryId, 'targetBranch' in connection && connection.targetBranch]);
   }
 

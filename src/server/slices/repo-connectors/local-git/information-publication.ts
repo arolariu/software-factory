@@ -30,7 +30,7 @@ async function prepare(binding: LocalBinding, parent: string | null, files: Read
   }
 }
 
-export function informationPublication(binding: LocalBinding) {
+export function informationPublication(binding: LocalBinding, verifyBinding: () => void) {
   function check(oid: string) {
     checkRepository(binding);
     if (!objectId.test(oid)) throw new ApiFailure('INVALID_REQUEST');
@@ -60,14 +60,18 @@ export function informationPublication(binding: LocalBinding) {
       }
       return files;
     },
-    async write(parent: string | null, source: string, files: ReadonlyMap<string, string>, message: string) {
+    async write(parent: string | null, source: string, files: ReadonlyMap<string, string>, message: string,
+      _previous?: ReadonlyMap<string, string>, dispatch?: () => void) {
       check(source);
       if (parent) check(parent);
       const next = await prepare(binding, parent, files, message);
       await commitRefs(binding, [
         { ref: INFORMATION_BRANCH, expected: parent, next },
         { ref: binding.targetBranch, expected: source },
-      ]);
+      ], () => {
+        verifyBinding();
+        dispatch?.();
+      });
       return next;
     },
   };

@@ -487,7 +487,9 @@ if those readers should not have that information.
 
 **Re-index repository** checks the latest commit, reuses eligible unchanged
 records and vectors, removes deleted and newly excluded records and refreshes
-links. No commit is made for an unchanged revision and format. A moved tip
+links. On a changed revision it reads Markdown again to restore links that
+are no longer ignored, without re-embedding unchanged documents. No commit
+is made for an unchanged revision and format. A moved tip
 makes the index stale immediately. There is no timer. Opening Settings, Sync,
 search and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
@@ -512,7 +514,9 @@ on Classic Git, switch away from the information branch in every worktree.
 - **Cancel indexing** stops staging. Publication cannot be undone by cancellation.
 - **Recheck index** reads the refs and reconciles interrupted work. A lost reply
   is not permission to repeat a write. An unresolved result blocks another
-  command; inspect the branch history before taking recovery action.
+  command; inspect the branch history before taking recovery action. After
+  reconnecting, recheck can settle the previous connection's receipt, but
+  the new connection still needs to verify and adopt that head.
 - **Verify and adopt** checks an existing snapshot against its pinned source
   and rebuilds local vectors without writing to Git. Review the displayed
   author, timestamp and head first. Verification needs the original revision.

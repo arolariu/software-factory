@@ -597,6 +597,19 @@ it('only inspects the expanded repository and retires the panel when it closes',
   expect(writes).toEqual([]);
 });
 
+it('retires the index when only the connection generation changes', async () => {
+  const items: ConnectionsDto['items'] = [{ ...hosted, generation: 1 }];
+  const writes = disconnectFixture(items);
+  mountConnections(shellContext({ confirm: async () => true }));
+  const open = page.getByRole('button', { name: 'Repository index for Catalog' });
+  await open.click();
+  items[0] = { ...hosted, generation: 2 };
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/changed.*review/i);
+  await expect.element(open).toHaveAttribute('aria-expanded', 'false');
+  expect(writes).toEqual([]);
+});
+
 it('disconnect checks the reviewed binding', async () => {
   const items: ConnectionsDto['items'] = [hosted];
   const writes = disconnectFixture(items);

@@ -6,6 +6,43 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
+import { githubPublication } from './github-publication.js';
+
+it('leaves a rate-limited GitHub root preparation retryable without an uncertain ref', async () => {
+  const { deps, owner, connectionId: id, state, index } = await evaluationFixture();
+  const access = await deps.access(owner, id);
+  const git = githubPublication({
+    ref: async () => null,
+    request: async () => { throw new ApiFailure('RATE_LIMITED'); },
+    createCommitOnBranch: async () => { throw new Error('unexpected update'); },
+  });
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, git }) });
+  const status = await service.status(owner, id);
+  const result = await service.start(owner, id, { requestId: 'limited', generation: state.generation,
+    action: 'index', expectedHead: null, expectedSource: status.source! });
+  expect(result).toMatchObject({ state: 'not_indexed', reason: 'FAILED' });
+  expect((await index()).state).toBe('current');
+});
+
+it('reconciles a sent operation after reconnect without transferring trust to the new generation', async () => {
+  const { deps, owner, connectionId: id, state, service } = await evaluationFixture();
+  const access = await deps.access(owner, id);
+  const lost = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, git: {
+    ...access.git, async write(...args) {
+      await access.git.write(...args);
+      throw new Error('reply lost');
+    },
+  } }) });
+  const status = await lost.status(owner, id);
+  expect((await lost.start(owner, id, { requestId: 'lost', generation: state.generation, action: 'index',
+    expectedHead: null, expectedSource: status.source! })).reason).toBe('UNVERIFIED');
+  state.generation++;
+  expect((await service.recheck(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  expect((await service.search(owner, id, { text: 'cancel' }, new AbortController().signal)).reason).toBe('UNVERIFIED');
+  state.head = null;
+  expect((await service.status(owner, id)).reason).toBe('BRANCH_DELETED');
+  expect(state.writes).toBe(1);
+});
 
 it('only trusts foreign records after verification and uses locally regenerated vectors after restart', async () => {
   const { service, owner, connectionId: id, deps, state, index } = await evaluationFixture();
@@ -101,6 +138,7 @@ it('reports staging failures, refuses a second writer and retires interrupted st
   const search = () => service.search(owner, id, { text: 'cancel' }, new AbortController().signal);
   expect((await search()).reason).toBe('BUILDING');
   await expect(service.start(owner, id, { ...command, requestId: 'another' })).rejects.toThrow();
+  state.generation++;
   expect((await service.recheck(owner, id)).state).toBe('not_indexed');
   expect(() => store.dispatch(sequence, 'late')).toThrow('UNVERIFIED');
   expect(state.writes).toBe(0);

@@ -61,7 +61,7 @@ function requireMatch(ctx: Context, command: InformationCommandDto) {
 function reserve(store: Store, ctx: Context, command: InformationCommandDto, fingerprint: string) {
   requireMatch(ctx, command);
   const prior = store.latest(ctx.id, ctx.generation);
-  const expected = ctx.head ? (admitted(store, ctx) ? 'reindex' : 'adopt') : prior ? null : 'index';
+  const expected = ctx.head ? (admitted(store, ctx) ? 'reindex' : 'adopt') : store.published(ctx.key) ? null : 'index';
   if (command.action !== expected || store.pending(ctx.key)) throw new ApiFailure('ACTION_UNAVAILABLE');
   const row = {
     connectionId: ctx.id, generation: ctx.generation, repositoryKey: ctx.key, fingerprint, requestId: command.requestId,
@@ -126,7 +126,7 @@ async function describe(store: Store, ctx: Context, job?: Job): Promise<Informat
   if (job) return status;
   if (store.pending(ctx.key)) return { ...status, reason: 'UNVERIFIED' };
   if (!head) {
-    if (store.latest(ctx.id, generation)) return { ...status, reason: 'BRANCH_DELETED' };
+    if (store.published(ctx.key)) return { ...status, reason: 'BRANCH_DELETED' };
     return ctx.writable ? { ...status, state: 'not_indexed' } : { ...status, reason: 'ACCESS_DENIED' };
   }
   try {
@@ -154,7 +154,8 @@ export function operations(deps: InformationDeps, store: Store) {
   async function recheck(owner: Requester, id: string) {
     const ctx = await context(owner, id);
     const pending = store.pending(ctx.key);
-    if (pending && !active.has(ctx.key) && pending.connectionId === id && pending.generation === ctx.generation) {
+    // Reconcile by repository, but confirm only the original binding's receipt.
+    if (pending && !active.has(ctx.key)) {
       const head = pending.state === 'sent' ? await ctx.git.reconcile(pending) : null;
       if (head || pending.state === 'staging') store.finish(pending.sequence, head);
     }

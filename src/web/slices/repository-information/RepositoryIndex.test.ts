@@ -5,7 +5,7 @@ import type { InformationStatusDto } from '../../../shared/slices/repository-inf
 import RepositoryIndex from './RepositoryIndex.svelte';
 
 const connection = {
-  id: 'one', repoId: 'r1', name: 'Catalog', provider: 'github', host: 'github.com',
+  id: 'one', repoId: 'r1', generation: 1, name: 'Catalog', provider: 'github', host: 'github.com',
   repositoryUrl: 'https://github.com/org/catalog', accountLabel: 'Team', state: 'connected', access: 'checked',
   artifactBranch: null,
 } as const;
@@ -27,30 +27,39 @@ afterEach(() => vi.unstubAllGlobals());
 
 const recheck = () => page.getByRole('button', { name: 'Recheck repository index for Catalog' }).click();
 
-it.each(['read', 'start', 'cancel'])('discards an interrupted %s when the owner leaves the connection', async stage => {
+it('withholds actions and audit details for a response from a different generation', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ ...status, generation: 2 }));
+  const dispose = render(async () => true);
+  try {
+    await expect.element(page.getByRole('button', { name: 'Recheck repository index for Catalog' })).toBeVisible();
+    expect(document.body.textContent).not.toContain('Fixture');
+    expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+  } finally { await dispose(); }
+});
+
+it.each(['read', 'start', 'cancel'])('aborts a pending %s when the owner leaves the connection', async stage => {
   const waiting = Promise.withResolvers<Response>();
-  const started = Promise.withResolvers<void>();
-  const fetcher = vi.fn(async (url: string) => {
+  const started = Promise.withResolvers<AbortSignal | null | undefined>();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
     if (stage === 'read' || url.endsWith('/operations') || url.endsWith('/cancel')) {
-      started.resolve();
+      started.resolve(init?.signal);
       return waiting.promise;
     }
     return Response.json(stage === 'cancel' ? { ...status, phase: 'reading', operationId: 'one' } : status);
   });
-  vi.stubGlobal('fetch', fetcher);
   const dispose = render(async () => true);
   if (stage !== 'read') {
     await page.getByRole('button', { name: stage === 'start' ? 'Re-index repository' : 'Cancel indexing' }).click();
   }
-  await started.promise;
+  const signal = await started.promise;
+  expect(signal?.aborted).toBe(false);
   await dispose();
-  waiting.resolve(new Response(null, { status: 403 }));
-  await waiting.promise;
-  expect(document.body.textContent).not.toContain('Check repository permissions');
+  waiting.reject(new DOMException('Interrupted', 'AbortError'));
+  expect(signal?.aborted).toBe(true);
 });
 
-it('discards a delayed cancellation reply after the worker reports completion', async () => {
+it.each([200, 403])('discards a delayed cancellation reply (%i) after the worker reports completion', async code => {
   const waiting = Promise.withResolvers<Response>();
   let polls = 0;
   const active = { ...status, phase: 'reading', operationId: 'one' };
@@ -64,8 +73,9 @@ it('discards a delayed cancellation reply after the worker reports completion', 
     await page.getByRole('button', { name: 'Cancel indexing' }).click();
     const live = page.getByRole('status');
     await expect.element(live).toMatchTextContent(/Current/);
-    waiting.resolve(Response.json(active));
-    await waiting.promise;
+    const response = Response.json(active, { status: code });
+    waiting.resolve(response);
+    await vi.waitFor(() => expect(response.bodyUsed).toBe(true));
     await expect.element(live).toMatchTextContent(/Current/);
   } finally { await dispose(); }
 });

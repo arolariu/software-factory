@@ -21,6 +21,7 @@ export function informationStore(db: SQLite.Database) {
     AND state='confirmed' ORDER BY sequence DESC LIMIT 1`);
   const previous = db.prepare<[string, number, string], Row>(`${select} WHERE connection_id=? AND generation=? AND request_id=?`);
   const pending = db.prepare<[string], Row>(`${select} WHERE repository_key=? AND state IN ('staging','sent')`);
+  const published = db.prepare<[string]>('SELECT 1 FROM repository_information_operations WHERE repository_key=? AND state=\'confirmed\' LIMIT 1');
   const insert = db.prepare<Omit<Row, 'sequence'>>(`INSERT INTO repository_information_operations
     (connection_id,generation,request_id,fingerprint,repository_key,source_commit,parent,digest,marker,author_hash,state,head,adopted)
     VALUES (@connectionId,@generation,@requestId,@fingerprint,@repositoryKey,@source,@parent,@digest,@marker,@authorHash,@state,@head,@adopted)`);
@@ -32,6 +33,7 @@ export function informationStore(db: SQLite.Database) {
     latest: (id: string, generation: number) => latest.get(id, generation),
     previous: (id: string, generation: number, request: string) => previous.get(id, generation, request),
     pending: (key: string) => pending.get(key),
+    published: (key: string) => !!published.get(key),
     reserve: (row: Omit<Row, 'sequence'>) => Number(insert.run(row).lastInsertRowid),
     dispatch: (sequence: number, digest: string) => {
       if (!dispatch.run(digest, sequence).changes) throw new Error('UNVERIFIED');

@@ -34,7 +34,7 @@ export function evidenceReader(deps: InformationDeps, store: Store) {
     const ctx = await observe(deps, owner, id);
     const pending = store.pending(ctx.key);
     if (pending) throw new Error(pending.state === 'sent' ? 'UNVERIFIED' : 'BUILDING');
-    if (!ctx.head && !store.latest(id, ctx.generation)) throw new Error('NOT_INDEXED');
+    if (!ctx.head && !store.published(ctx.key)) throw new Error('NOT_INDEXED');
     const trust = admitted(store, ctx);
     if (!trust || !ctx.head) throw new Error('UNVERIFIED');
     if (!trust.adopted && trust.source !== ctx.pin.commit) throw new Error('STALE');

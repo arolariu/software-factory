@@ -28,7 +28,9 @@ export async function evaluationFixture(texts = corpusV1) {
     head: async () => state.head,
     commit: async () => commit,
     readTree: async () => { state.reads++; return state.tree; },
-    async write(parent: string | null, _source: string, tree: SnapshotTree, message: string) {
+    async write(parent: string | null, _source: string, tree: SnapshotTree, message: string,
+      _previous: SnapshotTree, dispatch?: () => void) {
+      dispatch?.();
       state.tree = new Map(tree);
       state.head = sha256Hex(String(++state.writes)).slice(0, 40);
       commit = { author: 'Fixture', message, parents: parent ? [parent] : [] };

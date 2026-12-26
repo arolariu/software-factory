@@ -60,8 +60,15 @@ it('reuses unchanged vectors, drops ignored files, updates references and matche
   texts.set('docs/b.md', '# Replacement');
   const next = await buildSnapshot({ ...moved, prior }, signal);
   expect(embedded.slice(2)).toEqual(['# Replacement']);
-  expect(validateSnapshot(next.tree).files.flatMap(f => f.edges).map(e => e.state)).toEqual(['missing']);
+  const filtered = validateSnapshot(next.tree);
+  expect(filtered.files.flatMap(f => f.edges)).toEqual([]);
+  expect(filtered.files.flatMap(f => f.links)).toEqual([]);
+  expect(filtered.manifest.indexMetadata.counts.references).toBe(0);
   expect(next.tree).toEqual((await buildSnapshot(moved, signal)).tree);
+  texts.delete('.gitignore');
+  const restored = await buildSnapshot({ ...input, prior: filtered }, signal);
+  expect(validateSnapshot(restored.tree).files.flatMap(f => f.edges).map(e => e.state)).toEqual(['resolved']);
+  texts.set('.gitignore', 'docs/a.md');
   model.descriptor.tokenizerVersion = '2';
   embedded.length = 0;
   await buildSnapshot({ ...moved, prior: validateSnapshot(next.tree) }, signal);

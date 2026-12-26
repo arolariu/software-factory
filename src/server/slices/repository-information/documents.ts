@@ -58,11 +58,11 @@ export function extractDocument(file: SourceFile, text: string): ExtractedFile {
   return result;
 }
 
-export function referenceKeys({ file, links }: ExtractedFile) {
-  return links.map(link => {
+export function referenceKeys({ file, links }: ExtractedFile, allowed: (path: string) => boolean) {
+  return links.flatMap(link => {
     const [relative, anchor] = link.split('#');
     const path = relative ? posix.join(posix.dirname(file.path), relative) : file.path;
-    return { pathId: sha256Hex(path), anchorId: anchor ? sha256Hex(anchor.toLowerCase()) : null };
+    return allowed(path) ? [{ pathId: sha256Hex(path), anchorId: anchor ? sha256Hex(anchor.toLowerCase()) : null }] : [];
   });
 }
 

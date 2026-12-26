@@ -33,7 +33,9 @@ function identifier(node: Node | null) {
 function parameter(node: Node | null) {
   if (!node) return '?';
   const name = identifier(node.childForFieldName('name') ?? node.childForFieldName('pattern')) ?? '?';
-  const type = node.childForFieldName('type')?.text.replace(/^:\s*/u, '');
+  const annotation = node.childForFieldName('type');
+  if (!annotation || annotation.descendantsOfType(['literal_type', 'integer_literal', 'boolean_literal']).length) return name;
+  const type = annotation.text.replace(/^:\s*/u, '');
   return type && /^[\p{L}\p{N}_$.,<>?[\] |&]{1,256}$/u.test(type) ? `${name}: ${type}` : name;
 }
 

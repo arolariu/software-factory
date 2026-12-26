@@ -12,7 +12,7 @@ it('pins duplicate headings and resolves only repository links', () => {
   const home = extract('README.md', '[guide](docs/a.md) [missing](docs/b.md) [intro](docs/a.md#intro) [external](https://example.org)');
   expect(new Set(guide.records.map(r => r.id)).size).toBe(2);
   expect(guide.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString())).toEqual([first, '# Intro\r\nSecond']);
-  const graph = resolveReferences([home, guide].map(doc => ({ ...doc, links: referenceKeys(doc) })));
+  const graph = resolveReferences([home, guide].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) })));
   expect(graph[0]!.edges.map(edge => edge.state)).toEqual(['resolved', 'missing', 'ambiguous']);
   expect(extract('docs/a.md', text)).toEqual(guide);
 });

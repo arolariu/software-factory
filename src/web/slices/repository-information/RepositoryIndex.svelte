@@ -52,6 +52,16 @@
   function failed(cause: unknown) {
     error = accessProblem(cause) ? messages.ACCESS_DENIED : 'Could not check the repository index. Recheck to see its latest state.';
   }
+  function accept(next: InformationStatusDto) {
+    if (next.generation !== (connection.generation ?? status?.generation ?? next.generation)) {
+      error = 'This connection changed. Reload Settings to review the new connection.';
+      clearTimeout(timer);
+      return;
+    }
+    status = next;
+    error = '';
+    schedule();
+  }
   function schedule() {
     clearTimeout(timer);
     if (active && !signal.aborted) timer = setTimeout(() => void load(), 1500);
@@ -61,9 +71,7 @@
     try {
       const next = await (recheck ? recheckIndex : readIndex)(connection.id, signal);
       if (signal.aborted || ticket !== version) return;
-      status = next;
-      error = '';
-      schedule();
+      accept(next);
     } catch (cause) {
       if (!signal.aborted && ticket === version) failed(cause);
     }
@@ -95,7 +103,7 @@
     try {
       const result = await startIndex(connection.id, { generation, requestId: crypto.randomUUID(), action: intent,
         expectedHead: head, expectedSource: source }, signal);
-      if (!signal.aborted) { status = result; error = ''; }
+      if (!signal.aborted) accept(result);
     } catch (cause) {
       if (!signal.aborted) failed(cause);
     } finally {
@@ -113,7 +121,7 @@
     cancelRequest = id;
     try {
       const next = await cancelIndex(connection.id, id, signal);
-      if (status?.operationId === id && !signal.aborted) { status = next; schedule(); }
+      if (status?.operationId === id && !signal.aborted) accept(next);
     } catch (cause) {
       if (!signal.aborted && status?.operationId === id) { cancelRequest = undefined; failed(cause); }
     }

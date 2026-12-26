@@ -22,7 +22,7 @@ interface BuildInput {
 export function versions(model: EmbeddingModel) {
   return {
     policyVersion, chunkerVersion: 1, rankingVersion: 1,
-    parserVersions: { markdown: 1, typescript: 1, csharp: 1 },
+    parserVersions: { markdown: 2, typescript: 2, csharp: 2 },
     embedding: model.descriptor,
   };
 }
@@ -33,13 +33,19 @@ function canReuse({ prior, pin, model }: BuildInput) {
   return canonicalJson(previous) === canonicalJson(versions(model));
 }
 
-async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, index: number, total: number) {
+async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, index: number,
+  inventory: Awaited<ReturnType<typeof collectInventory>>, existing?: IndexedFile) {
+  const markdown = /\.md$/iu.test(file.path);
+  if (existing && (!markdown || input.prior?.manifest.source.commit === input.pin.commit)) return existing;
   const text = await readEligible(input.reader, input.pin, file, signal);
   if (!text?.trim()) return null;
-  const doc = /\.md$/iu.test(file.path) ? extractDocument(file, text) : await extractDeclarations(file, text);
+  const doc = markdown ? extractDocument(file, text) : await extractDeclarations(file, text);
   if (doc.parseFailed || !doc.records.length) return null;
+  // A previously suppressed link can become eligible without a change to the referring document.
+  const links = referenceKeys(doc, inventory.allowed);
+  if (existing) return { ...existing, links };
   if (doc.inputs.length > 4096) throw new Error('LIMIT_EXCEEDED');
-  input.progress?.('embedding', index, total);
+  input.progress?.('embedding', index, inventory.files.length);
   const vectors: string[] = [];
   for (let i = 0; i < doc.inputs.length; i += 64) {
     const batch = await input.model.embed(doc.inputs.slice(i, i + 64), signal);
@@ -49,7 +55,7 @@ async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal,
       vectors.push(bytes.toString('base64'));
     }
   }
-  return { file, records: doc.records, vectors, links: referenceKeys(doc) };
+  return { file, records: doc.records, vectors, links };
 }
 
 function pack(input: BuildInput, files: IndexedFile[], skipped: number, unchanged: boolean) {
@@ -85,7 +91,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal) {
     signal.throwIfAborted();
     const existing = old.get(file.path);
     progress?.('extracting', index, inventory.files.length);
-    const entry = existing?.file.blob === file.blob ? existing : await extract(input, file, signal, index, inventory.files.length);
+    const entry = await extract(input, file, signal, index, inventory, existing?.file.blob === file.blob ? existing : undefined);
     if (!entry) {
       skipped++;
       continue;

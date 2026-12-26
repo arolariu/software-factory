@@ -40,11 +40,12 @@ export async function collectInventory(reader: SourceReader, pin: SourcePin, sig
     if (!isUtf8(bytes) || bytes.includes(0)) throw new Error('Invalid ignore rules');
     rules.push({ prefix: file.path.slice(0, -'.gitignore'.length), matcher: ignore().add(Buffer.from(bytes).toString('utf8')) });
   }
-  const files = tree.filter(({ path, size }) => size <= maxSourceBytes && eligiblePath(path) &&
-    !rules.some(({ prefix, matcher }) => path.startsWith(prefix) && matcher.ignores(path.slice(prefix.length))));
+  const allowed = (path: string) => eligiblePath(path) &&
+    !rules.some(({ prefix, matcher }) => path.startsWith(prefix) && matcher.ignores(path.slice(prefix.length)));
+  const files = tree.filter(({ path, size }) => size <= maxSourceBytes && allowed(path));
   checkLimits(files, 5000, 64 * 1024 * 1024);
   files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   ignores.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
   const policy = sha256Hex(JSON.stringify([policyVersion, ignores.map(({ path, blob }) => [path, blob])]));
-  return { files, policy, skipped: tree.length - ignores.length - files.length };
+  return { files, policy, allowed, skipped: tree.length - ignores.length - files.length };
 }

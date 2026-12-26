@@ -27,6 +27,12 @@ it('extracts TSX and generic TypeScript signatures but never literal types or im
   expect(tsx.inputs).toEqual(['View()']);
 });
 
+it('omits literal types including nested numbers and booleans while retaining ordinary type names', async () => {
+  const result = await extract('Order.ts', 'function save(mode: 123 | 456, flag: Array<true>, id: Id32) {}');
+  expect(result.inputs).toEqual(['save(mode, flag, id: Id32)']);
+  expect(result.records.flatMap(record => record.terms)).not.toContain('123');
+});
+
 it('reports malformed files rather than inferring declarations from broken syntax', async () => {
   expect(await extract('x.ts', 'export class Broken {')).toMatchObject({ records: [], parseFailed: true });
 });

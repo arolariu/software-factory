@@ -52,13 +52,15 @@ export function githubPublication(api: Client) {
       if (value.sha !== head) throw new Error('HEAD_CHANGED');
       return { parents: value.parents.map(p => p.sha), author: value.author.name, message: value.message.trimEnd() };
     },
-    async write(parent: string | null, _source: string, files: SnapshotTree, message: string, previous: SnapshotTree) {
+    async write(parent: string | null, _source: string, files: SnapshotTree, message: string, previous: SnapshotTree,
+      dispatch?: () => void) {
       const changes = [...files].filter(([path, text]) => previous.get(path) !== text);
       const deletions = [...previous.keys()].filter(path => !files.has(path)).map(path => ({ path }));
       if (changes.length + deletions.length > 1000 ||
         changes.reduce((n, [, text]) => n + Buffer.byteLength(text), 0) > 10 * 1024 * 1024) throw new Error('LIMIT_EXCEEDED');
       if (parent) {
         const additions = changes.map(([path, text]) => ({ path, contentsBase64: Buffer.from(text).toString('base64') }));
+        dispatch?.();
         const result = await api.createCommitOnBranch({
           branch: INFORMATION_BRANCH, expectedHeadOid: parent, message, additions, deletions,
         });
@@ -67,6 +69,7 @@ export function githubPublication(api: Client) {
       const tree = changes.map(([path, content]) => ({ path, mode: '100644', type: 'blob', content }));
       const root = payload(object, await api.request('/git/trees', 'POST', { tree }));
       const commit = payload(object, await api.request('/git/commits', 'POST', { tree: root.sha, message, parents: [] }));
+      dispatch?.();
       await api.request('/git/refs', 'POST', { ref: `refs/heads/${INFORMATION_BRANCH}`, sha: commit.sha });
       return commit.sha;
     },
