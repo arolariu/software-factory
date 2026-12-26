@@ -414,13 +414,15 @@ goes through these steps with you, and asks before each one that can't be undone
    in the repository. If you lose it, installed apps can never update, and each owner must install
    a release by hand. [ADR 0042](adr/0042-releases-and-updates-from-github.md) has the reasons.
 2. **The `release` environment.** In **Settings → Environments**, create `release`. Add yourself
-   as a required reviewer, and leave **Prevent self-review** off, because you are the only one
+   as its only required reviewer, and leave **Prevent self-review** off, because you are the only one
    who can approve your own release. Restrict its deployments to tags that match `v*`.
 3. **Its two secrets.** In `release`, add `TAURI_SIGNING_PRIVATE_KEY` (the content of the private
    key file) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Don't add them as repository secrets: a pull
    request's workflow could then reach them.
-4. **A tag rule.** In **Settings → Rules → Rulesets**, protect tags that match `v*`, so that only
-   you can create them, and nobody can move or delete one.
+4. **A tag rule.** In **Settings → Rules → Rulesets**, choose **New ruleset → New tag ruleset**. Set
+   it **Active**, target tags that match `v*`, turn on **Restrict creations**, **Restrict updates**
+   and **Restrict deletions**, and add **Repository admin** as the only bypass. Then only you can
+   create, move or delete a release tag.
 
 **For each release.**
 
