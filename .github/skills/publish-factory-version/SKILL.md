@@ -20,6 +20,7 @@ git fetch origin --tags
 git status --short
 git show origin/main:package.json | grep -m1 '"version"'
 git tag --list 'v*' --sort=-version:refname | head -3
+gh pr list --state open --json number,headRefName --jq '[.[] | select(.headRefName | startswith("release/"))]'
 gh release list --limit 3
 gh run list --workflow release.yml --limit 3
 ```
@@ -45,7 +46,7 @@ ADR 0042 requires all four. If one is missing, walk the owner through **Once, be
 
 If `git status` shows changes, they aren't part of the release. Do steps 3 and 4 in a new worktree: `git worktree add <folder> origin/main`.
 
-A newer version without a published release means a release is under way. Go on from the step it reached:
+An open version PR, or a newer version without a published release, means a release is under way. Go on from the step it reached:
 
 | What you saw | Go to |
 |---|---|
@@ -58,7 +59,7 @@ A newer version without a published release means a release is under way. Go on 
 
 For a tag that is already pushed, `<sha>` is the version PR's merge, from `gh pr list --state merged --head release/X.Y.Z --json number,mergeCommit`. `git rev-parse 'vX.Y.Z^{commit}'` must print that SHA. Otherwise the tag is on the wrong commit: see step 6. If there's no such PR, ask the owner which merge set the version. If the owner asks for a higher version than a release under way, leave the older tag as it is and start at step 2.
 
-Done when you can tell the owner main's version, the newest tag and release, any run in progress, and what the setup lacks.
+Done when you can tell the owner main's version, any open version PR, the newest tag and release, any run in progress, and what the setup lacks.
 
 ## 2. Choose the version
 
@@ -66,7 +67,7 @@ Propose the next version, usually the newest tag plus one in the last number, an
 
 - **Three numbers**, like `0.4.0`, without `v` or a suffix. The workflow builds no pre-releases.
 - **Higher than every copy that should update to it.** A copy offers only a release that is higher than its own version, number by number. A build from `main` reports main's version.
-- **New**: `git ls-remote --tags origin vX.Y.Z` prints nothing.
+- **New**: `git ls-remote --tags origin vX.Y.Z` prints nothing, and no PR from `release/X.Y.Z` is open. Resume an open one, or ask the owner to close it.
 
 `set-version.sh` checks only the format, so you check the rest.
 
