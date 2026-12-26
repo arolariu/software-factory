@@ -1,0 +1,219 @@
+name: Release
+
+# Pushing a version tag builds, signs and proves the packages, and stops at a draft release.
+# The owner publishes the draft. Nothing here publishes anything.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.95.0
+      - run: npm install --global npm@12.2.3
+      - run: npm ci --ignore-scripts --strict-peer-deps
+      - name: The tag names the version of package.json
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ ! $TAG =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "The tag $TAG is not v and three numbers, like v0.4.0. Pre-releases are not released." >&2
+            exit 1
+          fi
+          version=$(node -p 'require("./package.json").version')
+          if [[ ${TAG#v} != "$version" ]]; then
+            echo "The tag $TAG names ${TAG#v}, but package.json says $version. Run scripts/set-version.sh ${TAG#v} and tag that." >&2
+            exit 1
+          fi
+      - name: Every file that names the version agrees
+        run: npx vitest run src/server/core/version-sync.test.ts
+      - run: npm run check
+
+  package:
+    name: package ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: verify
+    # The signing key is in this environment, which waits for the owner's approval.
+    environment: release
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - platform: windows
+            arch: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.95.0
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> target"
+      - run: npm install --global npm@12.2.3
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libfuse2
+      - name: Build and sign the package
+        env:
+          FACTORY_SIGN_UPDATE: "1"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash scripts/package-desktop-sidecar.sh "${{ matrix.target }}" "$RUNNER_TEMP/desktop-package"
+      - name: Name the release files
+        run: |
+          bash scripts/release-assets.sh stage "${GITHUB_REF_NAME#v}" "${{ matrix.target }}" \
+            "$RUNNER_TEMP/desktop-package" "$RUNNER_TEMP/release-assets"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-${{ matrix.platform }}-${{ matrix.arch }}
+          path: ${{ runner.temp }}/release-assets
+          if-no-files-found: error
+
+  # Each system updates from an old build of this same commit to the real packages, and refuses a damaged one.
+  prove:
+    name: update ${{ matrix.platform }} ${{ matrix.arch }}
+    needs: package
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux
+            arch: x64
+            runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - platform: windows
+            arch: x64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - platform: macos
+            arch: arm64
+            runner: macos-15
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: 1.95.0
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> target"
+      - run: npm install --global npm@12.2.3
+      - name: Install Linux native dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            libfuse2 \
+            dbus-x11 \
+            gnome-keyring \
+            xvfb
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-assets
+      - name: Build the old app, which has a version below every release
+        env:
+          FACTORY_UPDATE_PROOF: "1"
+        run: |
+          bash scripts/set-version.sh 0.0.0
+          bash scripts/package-desktop-sidecar.sh "${{ matrix.target }}" "$RUNNER_TEMP/old-package"
+      - name: Update the old app to the release
+        run: bash scripts/prove-update.sh "${{ matrix.target }}" "$RUNNER_TEMP/old-package" "$RUNNER_TEMP/release-assets"
+
+  draft:
+    needs: prove
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.3
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: release-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release-assets
+      - name: Write the update file and the checksums
+        run: bash scripts/release-assets.sh manifest "${GITHUB_REF_NAME#v}" "$RUNNER_TEMP/release-assets"
+      - name: Make the draft with the packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=()
+          for file in "$RUNNER_TEMP"/release-assets/*; do
+            [[ ${file##*/} == latest.json ]] || files+=("$file")
+          done
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --generate-notes --title "Software Factory ${GITHUB_REF_NAME#v}" "${files[@]}"
+      # Last, because installed apps follow it to the packages. And a draft is invisible to them.
+      - name: Add the update file
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" "$RUNNER_TEMP/release-assets/latest.json"

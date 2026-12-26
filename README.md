@@ -111,3 +111,12 @@ repository can start one.
 Open **Issues** and expand an open issue. **Start run** begins planning at once, with the runtime and
 planning model shown next to it. To change them first, open **Configure run** (the gear button). If
 something is unavailable, the portal says why, and [Support](SUPPORT.md) explains the fix.
+
+## Update
+
+When a newer [release](https://github.com/arolariu/software-factory/releases) exists, the
+portal shows a banner. The desktop app installs it with **Download & install**. A checkout
+shows one command, `bash scripts/update.sh vX.Y.Z`, to run with the server stopped. A container
+shows only the notice. See [Update the app](docs/operations.md#update-the-app). Installations
+from before the first release with this check have no banner, so install that release by hand
+once. Releases are made as described in [Release a version](docs/operations.md#release-a-version).

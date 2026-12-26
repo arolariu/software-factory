@@ -28,7 +28,7 @@ it('publishes, edits, discusses and closes issues through the authenticated loca
   writeFileSync(join(data, 'index.html'), '<main></main>');
   if (!management.localGit || !management.portal) throw new Error('Expected managed local connector');
   const app = await buildApp({
-    db, management, portal: management.portal, staticRoot: data, build: { revision: null, builtAt: null, runUrl: null },
+    db, management, portal: management.portal, staticRoot: data, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   onTestFinished(async () => { await app.close(); await management.close(); });
   const headers = { cookie: 'factory_session=local-session', origin, 'x-csrf-token': 'csrf' };

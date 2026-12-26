@@ -675,6 +675,7 @@ fn note_arrival<R: Runtime>(window: WebviewWindow<R>) {
             if answers.recv_timeout(Duration::from_secs(1)) == Ok(true) {
                 if !IS_KNOWN.swap(true, Ordering::Relaxed) {
                     log::info!("The portal works.");
+                    crate::update::proof::start_if_asked(window.app_handle());
                 }
                 return;
             }

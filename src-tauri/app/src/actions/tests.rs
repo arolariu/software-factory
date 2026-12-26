@@ -5,12 +5,20 @@ use std::{
     sync::Arc,
 };
 
-use factory_desktop_protocol::{PageEvent, Reveal, SettingsChange, SettingsView};
+use factory_desktop_protocol::{
+    PageEvent, Reveal, SettingsChange, SettingsView, UpdateStart, UpdateState, UpdateView,
+};
 use serde_json::{Value, json};
 use tauri::{App, test::MockRuntime};
 
 use super::*;
-use crate::{saved::SavedFiles, settings::SettingsStore, tests::mock_app};
+use crate::{
+    saved::SavedFiles,
+    settings::SettingsStore,
+    status::{Phase, StatusBoard, tests::with_local_sessions},
+    tests::{mock_app, wait_until},
+    update::tests::offering,
+};
 
 const NOTHING: SettingsChange = SettingsChange {
     notify_waiting: None,
@@ -38,6 +46,7 @@ impl Desk {
         assert!(data.starts_with(root));
         fs::create_dir_all(&data).unwrap();
         app.manage(Arc::new(SettingsStore::open(&data)));
+        app.manage(Arc::new(offering("0.4.0")));
         Self {
             app,
             data,
@@ -65,6 +74,13 @@ impl Desk {
 
     fn file(&self) -> PathBuf {
         self.data.join("desktop-settings.json")
+    }
+
+    /// A local session runs, so an update has to ask before it installs, and waits for the answer.
+    fn run_a_session(&self) {
+        let board = self.app.state::<Arc<StatusBoard>>();
+        board.set_phase(Phase::Running);
+        board.set_status(with_local_sessions(1));
     }
 
     fn saved(&self) -> Value {
@@ -241,4 +257,38 @@ fn does_not_follow_a_link_out_of_the_workspace() {
         Err(ActionError::NotFound)
     );
     assert!(desk.opened.borrow().is_empty());
+}
+
+fn update_of(reply: Result<Reply, ActionError>) -> UpdateView {
+    match reply {
+        Ok(Reply::Update(update)) => update,
+        other => panic!("not an update: {other:?}"),
+    }
+}
+
+#[test]
+fn reads_and_starts_the_update() {
+    let desk = Desk::new("update");
+    desk.run_a_session();
+    let waiting = update_of(desk.perform(Action::UpdateRead {}));
+    assert_eq!(waiting.state, UpdateState::Idle);
+    assert_eq!(waiting.reason, None);
+
+    let start = Action::UpdateStart(UpdateStart {
+        version: "0.4.0".into(),
+    });
+    let started = update_of(desk.perform(start));
+    assert_eq!(started.state, UpdateState::Downloading);
+    wait_until(|| update_of(desk.perform(Action::UpdateRead {})).state == UpdateState::Asking);
+    assert_eq!(update_of(desk.perform(Action::UpdateRead {})).percent, 100);
+}
+
+#[test]
+fn starts_only_the_version_it_was_given() {
+    let desk = Desk::new("update-other-version");
+    let start = Action::UpdateStart(UpdateStart {
+        version: "0.9.0".into(),
+    });
+    update_of(desk.perform(start));
+    wait_until(|| update_of(desk.perform(Action::UpdateRead {})).state == UpdateState::Failed);
 }

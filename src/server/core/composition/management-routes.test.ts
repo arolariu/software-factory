@@ -2,6 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { UPDATE_MANIFEST_URL } from '../../../shared/slices/updates/constants.js';
+import { CHECK_INTERVAL_MS, FIRST_CHECK_DELAY_MS } from '../../slices/updates/constants.js';
 import { buildApp } from '../app.js';
 import { sha256Hex } from '../security/digest.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
@@ -9,7 +11,14 @@ import { issueOperatorCode } from '../../slices/settings/operator.js';
 import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
 import { openManagementRuntime, type ManagementOptions } from './management-runtime.js';
 
-async function signedInOwner() {
+/** A reply to the update file the way `fetch` makes one: the final address is on it. */
+function release(version: string): Response {
+  const response = Response.json({ version, notes: 'ignored', platforms: {} });
+  Object.defineProperty(response, 'url', { value: UPDATE_MANIFEST_URL });
+  return response;
+}
+
+async function signedInOwner(options: Partial<ManagementOptions> = {}, fetcher?: typeof fetch, nativeSetup?: true) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-http-'));
   const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
@@ -20,19 +29,25 @@ async function signedInOwner() {
   db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
-  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' });
+  const management = openManagementRuntime(
+    db, root, { publicOrigin: origin, githubClientId: 'factory-client', ...options }, fetcher,
+  );
   db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
     VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
   db.prepare("INSERT INTO portal_sessions VALUES (?,'csrf-fixture','owner','identity','github.com',?,?)")
     .run(sha256Hex('owner-session'), binding, Date.now() + 60_000);
   if (!management.portal) throw new Error('Missing management portal');
   const app = await buildApp({
-    db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+    db, management: { ...management, nativeSetup }, portal: management.portal, staticRoot: root,
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   const headers = { cookie: 'factory_session=owner-session', origin, 'x-csrf-token': 'csrf-fixture' };
   return {
+    management,
     read: () => app.inject({ url: '/api/settings/instance', headers }),
     save: (payload: object) => app.inject({ method: 'PUT', url: '/api/settings/instance', headers, payload }),
+    get: (url: string) => app.inject({ url, headers }),
+    post: (url: string, payload?: object) => app.inject({ method: 'POST', url, headers, ...(payload && { payload }) }),
     async close() {
       await app.close();
       await management.close();
@@ -50,7 +65,7 @@ it('hosts credential-free setup, accepts only a same-origin pre-session, and has
   const origin = 'https://factory.example';
   const management = openManagementRuntime(db, root, { publicOrigin: origin });
   const app = await buildApp({
-    db, management, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+    db, management, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   try {
     expect((await app.inject('/api/setup/status')).json()).toEqual({
@@ -123,7 +138,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
   const authorization = management.authorization;
   if (!authorization || !management.portal) throw new Error('Missing management service');
   const app = await buildApp({
-    db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+    db, management, portal: management.portal, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   const init = async () => {
     const response = await app.inject('/api/auth/csrf');
@@ -404,7 +419,7 @@ it('registers the stores only in configured management mode', async () => {
     try {
       const app = await buildApp({
         db, management, ...(management.portal && { portal: management.portal }), staticRoot: root,
-        build: { revision: null, builtAt: null, runUrl: null },
+        build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
       });
       try {
         const response = await app.inject('/api/settings/skills');
@@ -461,6 +476,79 @@ it('rejects a save that still names team run repositories with 400', async () =>
   }
 });
 
+it('tells the owner about a newer release and checks on request', async () => {
+  const wire = vi.fn<typeof fetch>(async () => release('0.2.0'));
+  const owner = await signedInOwner({ update: { kind: 'web', version: '0.1.0' } }, wire);
+  try {
+    const known = await owner.get('/api/updates');
+    expect(known.statusCode).toBe(200);
+    expect(known.json()).toMatchObject({ kind: 'web', current: '0.1.0', latest: null, available: false });
+    expect(wire).not.toHaveBeenCalled();
+
+    const checked = await owner.post('/api/updates/check');
+    expect(checked.json()).toMatchObject({
+      kind: 'web', current: '0.1.0', latest: '0.2.0', available: true, command: 'bash scripts/update.sh v0.2.0',
+    });
+    expect(wire).toHaveBeenCalledTimes(1);
+    expect(wire.mock.calls[0]![0]).toBe(UPDATE_MANIFEST_URL);
+    expect((await owner.get('/api/updates')).json()).toEqual(checked.json());
+  } finally {
+    await owner.close();
+  }
+});
+
+it('lets the desktop app install only the release that the update check found', async () => {
+  const wire = vi.fn<typeof fetch>(async () => release('0.2.0'));
+  const owner = await signedInOwner({ update: { kind: 'desktop', version: '0.1.0' } }, wire, true);
+  try {
+    const start = (version: string) => owner.post('/api/desktop/update', { version });
+    expect((await start('0.2.0')).statusCode).toBe(409);
+
+    await owner.post('/api/updates/check');
+    const refused = await start('0.9.0');
+    expect(refused.statusCode).toBe(409);
+    expect(refused.headers).not.toHaveProperty('x-factory-desktop-action');
+
+    const accepted = await start('0.2.0');
+    expect(accepted.statusCode).toBe(200);
+    expect(accepted.headers['x-factory-desktop-action']).toBe('1');
+    expect(accepted.json()).toEqual({ v: 1, type: 'update.start', data: { version: '0.2.0' } });
+  } finally {
+    await owner.close();
+  }
+});
+
+it('has no update routes when the server was not told which version it runs', async () => {
+  const owner = await signedInOwner();
+  try {
+    expect((await owner.get('/api/updates')).statusCode).toBe(404);
+    expect((await owner.post('/api/updates/check')).statusCode).toBe(404);
+  } finally {
+    await owner.close();
+  }
+});
+
+it('checks for updates shortly after it starts and not after it stops', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const wire = vi.fn<typeof fetch>(async () => release('0.2.0'));
+  const owner = await signedInOwner({ update: { kind: 'desktop', version: '0.1.0' } }, wire);
+  const asked = () => wire.mock.calls.filter(([url]) => url === UPDATE_MANIFEST_URL).length;
+  try {
+    owner.management.start();
+    expect(asked()).toBe(0);
+    await vi.advanceTimersByTimeAsync(FIRST_CHECK_DELAY_MS);
+    expect(asked()).toBe(1);
+    expect((await owner.get('/api/updates')).json()).toMatchObject({ latest: '0.2.0', available: true });
+
+    owner.management.stop();
+    await vi.advanceTimersByTimeAsync(2 * CHECK_INTERVAL_MS);
+    expect(asked()).toBe(1);
+  } finally {
+    vi.useRealTimers();
+    await owner.close();
+  }
+});
+
 it('handles anonymous flow queries, missing capability stores, and unresolved requesters on completion', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-mgmt-edge-'));
   const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
@@ -482,7 +570,7 @@ it('handles anonymous flow queries, missing capability stores, and unresolved re
     management: { ...management, stores: undefined, syncConnection, initializeArtifactBranch },
     portal: management.portal,
     staticRoot: root,
-    build: { revision: null, builtAt: null, runUrl: null },
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   try {
     // GET /api/authorization/flows without a session cookie returns { flow: null }
@@ -532,11 +620,11 @@ it('grants and refreshes first-run setup admission only when nativeSetup is enab
   const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' }, wire);
   if (!management.portal) throw new Error('Expected configured management runtime');
   const hostedApp = await buildApp({
-    db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+    db, management, portal: management.portal, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   const nativeApp = await buildApp({
     db, management: { ...management, nativeSetup: true }, portal: management.portal, staticRoot: root,
-    build: { revision: null, builtAt: null, runUrl: null },
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
   });
   try {
     // Hosted mode never grants admission automatically on /api/setup/status or sign-in start
@@ -600,7 +688,7 @@ it.each([
       db, root, { publicOrigin: origin, githubClientId: 'factory-client', keepSignedIn }, async (url) => Response.json(github[String(url)]),
     );
     const app = await buildApp({
-      db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },
+      db, management, portal: management.portal, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
     });
     return { app, management };
   };

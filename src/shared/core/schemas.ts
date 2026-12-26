@@ -12,6 +12,7 @@ import {
   PAGINATION_LIMIT_PATTERN,
   PROBLEM_TYPE_URI,
   REASON_CODE_PATTERN,
+  VERSION_PATTERN,
 } from './constants.js';
 
 const nonemptyString = Type.String({ minLength: 1 });
@@ -107,6 +108,7 @@ export const HealthSchema = strictObject({ status: names('ok', 'unavailable') })
 
 /** Response schema for `/api/build` provenance metadata. */
 export const BuildSchema = strictObject({
+  version: Type.String({ pattern: VERSION_PATTERN.source }),
   revision: nullable(Type.String({ pattern: BUILD_REVISION_SHA_PATTERN })),
   builtAt: nullable(at),
   runUrl: nullable(urlSchema),

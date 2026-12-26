@@ -60,7 +60,17 @@ and `dist/web/assets/`. [Fastify](../../src/server/core/app.ts) revalidates HTML
 `assets/version.json`; only fingerprinted files under `assets/immutable/` are cached as immutable.
 The [navigation fallback](../../src/server/core/http/navigation.ts) never captures `/api`,
 `/auth`, `/assets` or `/healthz` errors. `/healthz` checks schema readiness and drain state, and
-`/api/build` identifies the build, so an open tab can offer **Reload when ready** after an update.
+`/api/build` identifies the build and the version it runs, so an open tab can offer **Reload when ready** after an update.
+
+**Update banner.** The [update banner](../../src/web/slices/updates/UpdateBanner.svelte) is a second notice
+beside the build one, for a newer release ([ADR 0042](../adr/0042-releases-and-updates-from-github.md)).
+It reads `GET /api/updates` when the shell loads, once more after 45 seconds if the server hasn't made
+its first check yet, and then every hour. **Check for updates** in the command palette posts
+`/api/updates/check`. **Later** saves the version in `factory.updateDismissed`, so the banner returns only
+for a newer one. What its button does depends on the installation: in the desktop app **Download &
+install** asks the server and follows the app's progress, on a web checkout **Show command** reveals
+`bash scripts/update.sh vX.Y.Z`, and a container has only the link. The page knows only what the server
+tells it, and never reads GitHub.
 
 **Server build.** The [TypeScript build](../../tsconfig.build.json) starts from the server,
 the desktop sidecar and the development CLIs. [Build artifacts](../../scripts/build-artifacts.mjs)
@@ -340,6 +350,7 @@ Each function has at most 60 own lines and a complexity of at most 15, enforced 
 | [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [jobs](../../src/server/slices/jobs/) | Job definitions, scheduler, slot claims and the two job runtimes |
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/) and [mcp-servers](../../src/server/slices/mcp-servers/) | Versioned libraries and guarded tool listing, not execution permissions |
+| [updates](../../src/server/slices/updates/) | The check for a newer release: reads `latest.json` about once a day, keeps the answer in memory and tells the owner whether to update and how. It has no table. The portal's [banner](../../src/web/slices/updates/) and [contract](../../src/shared/slices/updates/) belong to it. [Releases and updates](../operations.md#updates-and-releases) describes the [workflow](../../.github/workflows/release.yml) and the scripts that make a release ([ADR 0042](../adr/0042-releases-and-updates-from-github.md)) |
 | [server/core/persistence](../../src/server/core/persistence/) | Database schema, migrations, upkeep and instance lock ([database guide](database.md)) |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry, sanitization, NDJSON output and optional OTLP export |
 
@@ -355,7 +366,7 @@ before the first layout and route reads. Navigation events use route templates, 
 |---|---|
 | `npm start` | Compiled Node server on loopback. Development only. Defaults to `data/` beside `dist/`. |
 | [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default. |
-| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Before an upgrade of the data, the sidecar says so, and the supervisor waits until it's done. Once the sidecar is ready, the window goes to the portal, and the sidecar [tells the app](#desktop-messages) what's waiting for the owner. If the sidecar stops, the supervisor starts another. If the process that shows the page ends, the window loads the page again. |
+| [Desktop](../../src-tauri/) | Tauri shell and native proxy. The window opens at once, on a start screen that comes with the app. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. Before an upgrade of the data, the sidecar says so, and the supervisor waits until it's done. Once the sidecar is ready, the window goes to the portal, and the sidecar [tells the app](#desktop-messages) what's waiting for the owner. If the sidecar stops, the supervisor starts another. If the process that shows the page ends, the window loads the page again. When the owner agrees, the app [installs an update](#desktop-messages) from the release, after checking its signature. |
 
 ### Desktop messages
 
@@ -435,9 +446,25 @@ or `saveFailed`. With the ID it can ask to see the file in its folder.
    app's [proxy](../../src-tauri/app/src/proxy.rs) keeps such an answer to itself. It takes
    one only from these routes.
 3. [`actions.rs`](../../src-tauri/app/src/actions.rs) does what the action says: it reads or
-   changes the app's settings, or shows a folder in the file manager. It never opens a file,
-   because that would run it. The page gets a `settings` or `done` message, or an error that
-   looks like the server's own ([B12.4](threat-model.md#threats-per-boundary)).
+   changes the app's settings, shows a folder in the file manager, or reads or starts an update.
+   It never opens a file, because that would run it. The page gets a `settings`, `update` or
+   `done` message, or an error that looks like the server's own
+   ([B12.4](threat-model.md#threats-per-boundary)).
+
+**Updates** are two of these actions, `update.read` and `update.start`. The server
+([`desktop-routes.ts`](../../src/server/slices/settings/desktop-routes.ts)) approves a start only
+for the version that [the check](../../src/server/slices/updates/module.ts) offers.
+[`update.rs`](../../src-tauri/app/src/update.rs) keeps where the app is: `idle`, `downloading`
+with a percent, `asking`, `installing` or `failed` with a reason. A second start while one is under way does
+nothing. The app uses Tauri's updater only from Rust, in
+[`update/plugin.rs`](../../src-tauri/app/src/update/plugin.rs), so no permission file names it
+([B13.3](threat-model.md#threats-per-boundary)). While the update is under way, the banner asks
+again every second. When the app has stopped the server to install, it keeps the last answer
+until the server is back. Before the installer runs, the app notes the version in its data folder,
+and the next app to start reads that note and removes it: the installer on Windows passes on the old
+app's arguments, so only the note can say what happened. That app opens its window even at sign-in.
+If it is still the old version, its banner says that the update couldn't be installed.
+[S16](diagrams/s16-update-the-desktop-app.md) shows the whole path.
 
 **From the portal to its window.** Zoom and quitting have to work before sign-in and while the
 server is down. So the page sends `zoom` or `quit` to `/__factory_desktop_window`, and the

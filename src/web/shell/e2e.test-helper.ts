@@ -64,12 +64,16 @@ export const test = base.extend<Fixtures>({
     const root = mkdtempSync(join(tmpdir(), 'factory-signed-in-'));
     const db = openDatabase(join(root, 'factory.sqlite'));
     migrate(db);
-    const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' }, async (input) => {
+    // As a factory started from a checkout is. GitHub's update file isn't among the fake answers, so the
+    // check finds nothing, as on a repository without releases.
+    const management = openManagementRuntime(db, root, {
+      publicOrigin: origin, githubClientId: 'factory-client', update: { kind: 'web', version: '0.1.0' },
+    }, async (input) => {
       const reply = github[String(input)];
       return reply ? Response.json(reply) : new Response(null, { status: 404 });
     });
     const app = await buildApp({
-      db, management, portal: management.portal, staticRoot: resolve('dist/web'), build: { revision: null, builtAt: null, runUrl: null },
+      db, management, portal: management.portal, staticRoot: resolve('dist/web'), build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
     });
     try {
       await app.listen({ host: '127.0.0.1', port });

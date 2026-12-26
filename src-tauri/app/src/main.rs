@@ -43,6 +43,7 @@ mod status;
 mod stopped;
 mod storage;
 mod tray;
+mod update;
 mod window;
 
 use std::{
@@ -68,6 +69,10 @@ use server::{RestartPolicy, ServerEvent, ServerKeeper};
 use settings::SettingsStore;
 use start_screen::StartScreen;
 use status::{Phase, StatusBoard};
+use update::{
+    InstallNote, Updates,
+    plugin::{PluginSource, SystemMachine},
+};
 
 const STARTUP_EXIT_CODE: i32 = 1;
 
@@ -115,6 +120,7 @@ fn run(adapter: Arc<DesktopAdapter>) -> Result<(), StartupFailure> {
         }))
         .plugin(login::plugin())
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(window::plugin())
         .manage(adapter)
         .manage(Arc::new(PageEvents::default()))
@@ -166,6 +172,16 @@ fn context<R: Runtime>() -> Context<R> {
 fn set_up(app: &AppHandle, launched: Instant, at_sign_in: bool) {
     #[cfg(not(windows))]
     notify::follow_clicks(app);
+    let (updates, after_install) = Updates::starting(
+        Box::new(PluginSource::new(app.clone(), SystemMachine::of(app))),
+        Box::new(SystemMachine::of(app)),
+        InstallNote::in_folder(app.path().app_local_data_dir().ok()),
+        &app.package_info().version.to_string(),
+    );
+    app.manage(Arc::new(updates));
+    // The owner asked for this start, and waits for the window. On Windows the installer starts the
+    // app with the old one's arguments, so they can say that it's at sign-in.
+    let at_sign_in = at_sign_in && !after_install;
     if at_sign_in {
         // First, so that it can say why there's no tray.
         logging::open_log(app);
@@ -218,6 +234,7 @@ fn start<R: Runtime>(app: &AppHandle<R>, at_sign_in: bool) -> tauri::Result<Opti
         let _ = window.minimize();
     }
     logging::open_log(app);
+    log::info!("Software Factory {} started.", app.package_info().version);
     let settings = app.try_state::<Arc<SettingsStore>>();
     if let Some(problem) = settings.and_then(|settings| settings.problem()) {
         log::warn!("The defaults apply for now, because the settings file {problem}.");

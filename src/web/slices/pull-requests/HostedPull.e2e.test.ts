@@ -63,7 +63,7 @@ test('reviews and explicitly merges a standalone PR through Fastify and a simula
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture-app' }]);
   const auth = createConfiguredPortal(db, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
     randomBytes(32), github);
-  const app = await buildApp({ db, staticRoot: resolve('dist', 'web'), build: { revision: null, builtAt: null, runUrl: null },
+  const app = await buildApp({ db, staticRoot: resolve('dist', 'web'), build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
     portal: auth.portal });
   try {
     const { identity } = auth;

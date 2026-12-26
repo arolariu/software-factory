@@ -31,6 +31,9 @@ export const MAX_REASON_CODE_LENGTH = 80;
 /** Anchored regex pattern matching a 40-hex-character Git SHA-1 build revision. */
 export const BUILD_REVISION_SHA_PATTERN = '^[a-f0-9]{40}$';
 
+/** The product's version: three numbers with no leading zeros and nothing after them (`x.y.z`). */
+export const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
+
 /** RFC 9457 default problem `type` URI for HTTP API error payloads. */
 export const PROBLEM_TYPE_URI = 'about:blank';
 

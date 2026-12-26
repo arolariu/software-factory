@@ -122,3 +122,8 @@ export const DesktopRevealRequest = Type.Union([
 ]);
 /** Static wire DTO for `POST /api/desktop/reveal`. */
 export type DesktopRevealRequest = Static<typeof DesktopRevealRequest>;
+
+/** Schema for what the page asks to install. It names the version it was shown, and the server decides whether that is the offered one. */
+export const DesktopUpdateStart = strictObject({ version: Type.String({ minLength: 1, maxLength: 64 }) });
+/** Static wire DTO for `POST /api/desktop/update`. */
+export type DesktopUpdateStart = Static<typeof DesktopUpdateStart>;

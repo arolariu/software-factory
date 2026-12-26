@@ -10,6 +10,7 @@ text. Keep the source here rather than committing a second rendered copy
 | Follow | Views |
 |---|---|
 | Process boundaries | [C1 · Context](c1-system-context.md) · [C2 · Processes](c2-containers.md) · [D1 · Deployment](d1-deployment.md) |
+| Updates | [S16 · Update the desktop app](s16-update-the-desktop-app.md) |
 | Components | [C3a · Server](c3a-factory-server-components.md) |
 | Portal | [X1 · Sitemap](x1-portal-sitemap.md) · [S1 · Claim and grants](s1-sign-in-claim-and-grants.md) · [S2 · Connect and Sync](s2-connect-a-repository-and-sync.md) |
 | Work items | [S4 · Draft or brainstorm an issue](s4-draft-and-publish-a-work-item.md) · [M3 · Brainstorm states](m3-brainstorm-states.md) |

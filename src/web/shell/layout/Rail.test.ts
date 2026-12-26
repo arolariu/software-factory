@@ -43,7 +43,7 @@ it('keeps named destinations and a way to expand the compact desktop rail', asyn
 it('keeps the full build revision available without navigating away', async () => {
   const revision = 'd'.repeat(40);
   app = mount(Rail, { target, props: {
-    route, hrefs, build: { revision, builtAt: '2026-12-17T10:00:00Z', runUrl: 'https://github.com/example/build' },
+    route, hrefs, build: { version: '0.1.0', revision, builtAt: '2026-12-17T10:00:00Z', runUrl: 'https://github.com/example/build' },
     open: false, onClose: vi.fn(), onShortcuts: vi.fn(),
   } });
   await page.getByRole('button', { name: 'Build provenance' }).click();
@@ -55,7 +55,7 @@ it('keeps the full build revision available without navigating away', async () =
 
 it('does not invent GitHub provenance links for a local build', async () => {
   app = mount(Rail, { target, props: {
-    route, hrefs, build: { revision: 'a'.repeat(40), builtAt: null, runUrl: null }, summary: '3 repositories',
+    route, hrefs, build: { version: '0.1.0', revision: 'a'.repeat(40), builtAt: null, runUrl: null }, summary: '3 repositories',
     open: false, onClose: vi.fn(), onShortcuts: vi.fn(),
   } });
   await page.getByRole('button', { name: 'Build provenance' }).click();

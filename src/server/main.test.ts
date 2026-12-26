@@ -8,6 +8,7 @@ import { runCli, startServer, verifyContainerData } from './main.js';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { openDatabase } from './core/persistence/open.js';
 import { SCHEMA_VERSION } from './core/persistence/migrations.js';
+import { sha256Hex } from './core/security/digest.js';
 import { openMigratedFileTestDb, openV56TestDb, prepareUpgradeFailure } from './core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from './slices/identity/credentials.js';
 import { createRegistry } from './slices/identity/github-hosts.js';
@@ -34,7 +35,7 @@ beforeEach(() => {
   mkdirSync(dataDir);
   mkdirSync(join(artifactDir, 'web', 'assets'), { recursive: true });
   writeFileSync(join(artifactDir, 'web', 'index.html'), '<main>Portal</main>');
-  writeFileSync(join(artifactDir, 'build.json'), '{"revision":null,"builtAt":null,"runUrl":null}');
+  writeFileSync(join(artifactDir, 'build.json'), '{"version":"0.4.0","revision":null,"builtAt":null,"runUrl":null}');
 });
 
 afterEach(() => rmSync(root, { recursive: true }));
@@ -501,6 +502,45 @@ it('answers only for the host in its public address', async () => {
   }
 });
 
+it('offers the owner the update state, and starts although GitHub never answers', async () => {
+  const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])
+    .registration('github.com', 'portal').binding;
+  const vault = openCredentialVault(join(dataDir, 'credentials.sqlite'), nativeKey());
+  const credential = vault.put('grant', { fixture: 1 });
+  vault.close();
+  writeFileSync(join(dataDir, 'management-vault.key'), nativeKey(), { mode: 0o600 });
+  const seed = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
+  seed.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
+  seed.exec(`INSERT INTO users VALUES ('owner');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+  seed.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
+    VALUES ('grant','owner','identity','github.com','portal',?,?)`).run(binding, credential);
+  seed.prepare("INSERT INTO portal_sessions VALUES (?,'csrf-fixture','owner','identity','github.com',?,?)")
+    .run(sha256Hex('owner-session'), binding, Date.now() + 60_000);
+  seed.close();
+  const github = vi.fn<typeof fetch>(() => new Promise<Response>(() => undefined));
+  const server = await startServer({
+    dataDir, artifactDir, port: 0, fetch: github,
+    management: { publicOrigin: 'https://factory.example', githubClientId: 'factory-client' },
+  });
+  const read = (headers: Record<string, string>) => new Promise<{ status: number | undefined; body: string }>((resolve, reject) => {
+    get(new URL('/api/updates', server.address), { headers: { host: 'factory.example', ...headers } }, (response) => {
+      let body = '';
+      response.on('data', (chunk: Buffer) => { body += chunk.toString(); });
+      response.on('end', () => resolve({ status: response.statusCode, body }));
+    }).on('error', reject);
+  });
+  try {
+    expect(github).not.toHaveBeenCalled();
+    expect((await read({})).status).toBe(401);
+    const owner = await read({ cookie: 'factory_session=owner-session' });
+    expect(owner.status).toBe(200);
+    expect(JSON.parse(owner.body)).toMatchObject({ kind: 'web', current: '0.4.0', latest: null, available: false });
+  } finally {
+    await server.close();
+  }
+});
+
 it('ignores a retired identity file with one warning that does not reveal its path', async () => {
   const configFile = join(root, 'private-identity.json');
   writeFileSync(configFile, JSON.stringify({
@@ -558,7 +598,7 @@ it('never lets setup claim a database that has users but no owner', async () => 
 
 it('seeds the built-in skills and server with the build revision as their release', async () => {
   const revision = '0123456789abcdef0123456789abcdef01234567';
-  writeFileSync(join(artifactDir, 'build.json'), JSON.stringify({ revision, builtAt: null, runUrl: null }));
+  writeFileSync(join(artifactDir, 'build.json'), JSON.stringify({ version: '0.4.0', revision, builtAt: null, runUrl: null }));
   const server = await startServer({
     dataDir, artifactDir, port: 0, loopback: true,
     management: { publicOrigin: 'https://factory.example', githubClientId: 'factory-client' },

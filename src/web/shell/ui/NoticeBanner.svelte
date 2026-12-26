@@ -2,9 +2,9 @@
   import type { Snippet } from 'svelte';
   import { icons } from './icons.js';
 
-  const { variant = 'neutral', title, message, children, details, actionLabel, onAction, onDismiss }: {
+  const { variant = 'neutral', title, message, children, details, actionLabel, onAction, dismissLabel = 'Dismiss', onDismiss }: {
     variant?: 'neutral' | 'status' | 'alert' | 'decision'; title?: string; message?: string;
-    children?: Snippet; details?: string; actionLabel?: string; onAction?: () => void; onDismiss?: () => void;
+    children?: Snippet; details?: string; actionLabel?: string; onAction?: () => void; dismissLabel?: string; onDismiss?: () => void;
   } = $props();
 </script>
 
@@ -19,7 +19,7 @@
     {#if details}<details><summary>Details</summary>{details}</details>{/if}
   </div>
   {#if actionLabel && onAction}<button type="button" onclick={onAction}>{actionLabel}</button>{/if}
-  {#if onDismiss}<button class="quiet-action" type="button" onclick={onDismiss}>Dismiss</button>{/if}
+  {#if onDismiss}<button class="quiet-action" type="button" onclick={onDismiss}>{dismissLabel}</button>{/if}
 </div>
 
 <style>

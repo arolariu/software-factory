@@ -478,7 +478,7 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
   const server = await buildApp({
     db,
     staticRoot: resolve('dist/web'),
-    build: { revision: null, builtAt: null, runUrl: null },
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
     portal: {
       ...auth.portal,
       slices: {

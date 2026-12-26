@@ -1,7 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import samples from '../../shared/core/desktop.samples.test.json';
 import {
-  createDesktop, readDesktopEvent, readDesktopSettings, requestQuit, requestZoom, revealInFiles, saveDesktopSettings,
+  createDesktop, readDesktopEvent, readDesktopSettings, readDesktopUpdate, requestQuit, requestZoom, revealInFiles, saveDesktopSettings,
+  startDesktopUpdate,
 } from './desktop.js';
 import { fakeDesktop } from './desktop.test-helper.js';
 import { logUiEvent } from './telemetry/logger.js';
@@ -181,6 +182,48 @@ it('names a run, never a folder', async () => {
   const sent = answerWith({ v: 1, type: 'done', data: {} });
   await revealInFiles({ target: 'workspace', runId: 'r1' }, signal);
   expect(sent).toEqual([['/api/desktop/reveal', 'POST', { target: 'workspace', runId: 'r1' }]]);
+});
+
+const updates = samples.reply.current.filter(({ type }) => type === 'update');
+
+it('reads every update that the app answers with, and leaves out what it does not know', async () => {
+  expect(updates).toHaveLength(9);
+  for (const reply of updates) {
+    const sent = answerWith(reply);
+    expect(await readDesktopUpdate(signal)).toEqual(reply.data);
+    expect(sent).toEqual([['/api/desktop/update', undefined, undefined]]);
+  }
+  const later = samples.reply.later.find(({ message: { type } }) => type === 'update')!.message;
+  answerWith(later);
+  expect(await readDesktopUpdate(signal)).toEqual({ state: 'idle', percent: 0 });
+});
+
+it.each([
+  ...samples.reply.refused.filter(({ type }) => type === 'update'),
+  message('update', { state: 'downloading', percent: 41.5 }),
+  message('update', { state: 'downloading', percent: '42' }),
+  message('update', { state: 'failed', percent: 0, reason: 'toString' }),
+  message('update', { state: 'failed', percent: 0, reason: 7 }),
+  message('update', { state: 'toString', percent: 0 }),
+  message('update', { percent: 0 }),
+  message('settings', samples.reply.current.find(({ type }) => type === 'settings')!.data),
+  { v: 1, type: 'done', data: {} },
+  'not a message',
+])('refuses %j as an update', async (reply) => {
+  answerWith(reply);
+  await expect(readDesktopUpdate(signal)).rejects.toThrow('Unreadable');
+  answerWith(reply);
+  await expect(startDesktopUpdate('0.4.0', signal)).rejects.toThrow('Unreadable');
+});
+
+it('starts the update that the server offered, and says where it is', async () => {
+  const started = updates.find(({ data }) => 'state' in data && data.state === 'downloading')!;
+  const sent = answerWith(started);
+  expect(await startDesktopUpdate('0.4.0', signal)).toEqual(started.data);
+  expect(sent).toEqual([['/api/desktop/update', 'POST', { version: '0.4.0' }]]);
+  vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) =>
+    String(input) === '/api/auth/csrf' ? Response.json({ csrfToken: 'fixture' }) : Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 409 })));
+  await expect(startDesktopUpdate('0.4.0', signal)).rejects.toThrow('ACTION_UNAVAILABLE');
 });
 
 it('asks the app itself to zoom, which works without a session', async () => {

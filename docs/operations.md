@@ -256,13 +256,16 @@ A package names no publisher, so your system warns about one that you downloaded
 - **Linux.** Make the AppImage executable. The app needs GNOME Keyring or KWallet for its key. If
   you have no keyring yet, your desktop asks for a password for a new one.
 
-Before you **update**, choose **Quit** in the tray or in the command palette. The first versions
+Before you **update** by hand, choose **Quit** in the tray or in the command palette. The first versions
 don't have it, and end when you close their window. While the older version runs, a newer
 AppImage only brings the older one's window forward, and the Windows installer offers to end the
 app without asking about unsaved text. Then install the newer version over the older one, or
 replace the AppImage. The first start of the newer version
 [upgrades your data](#upgrade-or-roll-back). macOS also asks for the password of your keychain,
 because it can't tell that this is the same app. Choose **Always Allow**, or it asks at each start.
+
+From the first release that has [an update check](#update-the-app), the app can do this for you.
+Download that release by hand once, as above. After that, the banner installs later releases.
 
 To **remove** the app, turn off starting at sign-in in **Settings → Desktop** and quit. Then
 uninstall it on Windows, which asks whether to delete your data too, or delete the app or the
@@ -291,6 +294,13 @@ through this list on each system, with an installed package and test data.
   Leave it on a second screen, unplug that and start: you can still reach it.
 - **A downloaded package.** Get the package with a browser and [install](#install-update-or-remove-the-app)
   it on a computer that never had it. Do the same with a newer version over an older one that has data.
+- **An update from the previous release.** After you [publish a release](#release-a-version), install
+  the previous one with data in it. Choose **Download & install** in the banner, with a local session
+  running and again with none: the question names what it would interrupt, or doesn't come. The app
+  starts again as the new version, in **Settings → Desktop**, with your data and your sign-in. On macOS
+  the question also says that the system asks for the keychain password. Do it again with the network
+  off: the banner says why, the old version still runs, and **Download from the release page** leads
+  to the package. Use **Later**, reload and restart: the banner stays away until a newer release.
 - **A start that fails.** Take away write access to the data folder. The start screen says
   what's wrong, and **Try again** works once that's fixed.
 - **A server that stops.** End its `node` process. The page says at once that the factory is
@@ -334,6 +344,111 @@ through this list on each system, with an installed package and test data.
   for 20 minutes: the screen may turn off, but the session goes on. On a system that's newer than
   Ubuntu 22.04,
   open a link and the data folder: the AppImage must not give its own libraries to those programs.
+
+## Updates and releases
+
+### Update the app
+
+An installation that runs an old version tells the owner. About 30 seconds after the server
+starts, then about once a day, it reads the newest release's `latest.json` from
+[GitHub](https://github.com/arolariu/software-factory/releases). It sends no data about you, your
+installation or your work. It keeps the answer in memory. A reply that can't be reached, is too
+big, too slow or isn't what it expects shows nothing and logs `UPDATE_CHECK_FAILED` with a
+reason code. There is no setting that turns the check off. Drafts and pre-releases are never
+offered, and a build that is ahead of the release stays quiet.
+
+When the running version is lower than the newest release, the portal shows a banner:
+**Version 0.4.0 is available. You have 0.3.1.** **What's new** opens the release page. **Later**
+hides the banner until a newer version than that one appears, also after a reload or a restart.
+The portal saves the version in `factory.updateDismissed` in local storage. **Check for updates**
+in the command palette asks GitHub now, at most once a minute. If it finds a release, the banner
+comes back even after **Later**. An open page asks the server again every hour.
+
+- **Desktop app.** **Download & install** downloads the update in the background and shows its
+  progress. The app checks the signature against the key built into it, before anything on disk
+  changes. Then it asks **Install the update and restart?** only if installing would interrupt a
+  local session or unsaved text, and installs without a question if not. Choose **Install and
+  restart** or **Not now**. The app stops its server like **Quit** does, installs, and starts again.
+  The start screen says **Updating your data** if the data needs it, as after a manual update, and
+  you're still signed in. On macOS the question adds that the system asks for the keychain password
+  after the update. Choose **Always Allow**.
+  - If something fails before the installer starts, the old version keeps running. The banner says
+    why, with **Try again** and **Download from the release page**: the download failed, the
+    signature didn't match, there is no room next to the app, or the offer changed. If the installer
+    can't start, the server is already stopped, so the app starts again as the old version and the
+    banner there says that the update couldn't be installed.
+  - Some copies can't update themselves, and the banner offers no button: a development build
+    (`npm run desktop:dev`), or an AppImage in a folder that you can't write to. The banner says so,
+    and **What's new** has the package.
+  - **A known limit:** once the installer has started, the app can't undo it. If it fails partway,
+    install the release by hand over the app. Your data and the vault key are outside the app's
+    folder, and the installer doesn't touch them.
+- **Web checkout.** **Show command** reveals the steps. Stop the server, run
+  `bash scripts/update.sh v0.4.0` in the checkout, and start the server. The
+  [script](../scripts/update.sh) refuses local changes, a tag that isn't on `origin` and a tag
+  that isn't ahead of the checkout. It fast-forwards a branch to the tag, so `git pull` still works,
+  and detaches at the tag on a detached checkout. It installs and builds the release in a folder
+  next to the checkout, and only when that works swaps `node_modules` and `dist` and moves the
+  branch. If anything fails, it puts the old ones back and says which step failed. If the
+  checkout already is at the tag, it says so and changes nothing. It never touches `data/`. The server
+  [upgrades its data](#upgrade-or-roll-back) at the next start, after a backup. Installations that
+  share an artifact branch must update together, and the release notes say so for a release that
+  changes the branch format.
+- **Container.** The banner shows the notice and **What's new**, and no action. Build the new
+  version from its tag and replace the container as in [Upgrade or roll back](#upgrade-or-roll-back).
+
+Installations from before the first release with this check have no banner. Install that release
+by hand once.
+
+### Release a version
+
+A release is made by [one workflow](../.github/workflows/release.yml), which stops at a draft.
+Nothing publishes it but you.
+
+**Once, before the first release.** Only you do these, in the repository's settings on GitHub.
+
+1. **The updater key.** The public key is in
+   [`tauri.conf.json`](../src-tauri/app/tauri.conf.json). Its private key and password sign each
+   package, and nothing else can. Keep one copy offline, in a password manager or on a disk, never
+   in the repository. If you lose it, installed apps can never update, and each owner must install
+   a release by hand. [ADR 0042](adr/0042-releases-and-updates-from-github.md) has the reasons.
+2. **The `release` environment.** In **Settings → Environments**, create `release`. Add yourself
+   as a required reviewer, and leave **Prevent self-review** off, because you are the only one
+   who can approve your own release. Restrict its deployments to tags that match `v*`.
+3. **Its two secrets.** In `release`, add `TAURI_SIGNING_PRIVATE_KEY` (the content of the private
+   key file) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Don't add them as repository secrets: a pull
+   request's workflow could then reach them.
+4. **A tag rule.** In **Settings → Rules → Rulesets**, protect tags that match `v*`, so that only
+   you can create them, and nobody can move or delete one.
+
+**For each release.**
+
+1. On an up-to-date `main`, run `bash scripts/set-version.sh 0.4.0`. It sets the version in
+   `package.json`, `package-lock.json`, `tauri.conf.json`, the four Rust crates and `Cargo.lock`,
+   and a test fails if they ever differ. Merge that change.
+2. Tag the merge and push the tag: `git tag v0.4.0` and `git push origin v0.4.0`. A tag is three
+   numbers after the `v`, with no suffix.
+3. In **Actions**, the **Release** workflow starts. It checks that the tag names the version
+   in `package.json`, and builds the three packages. **Review deployments** asks you to approve
+   the `release` environment once, before it signs.
+4. **Each system then proves the update.** It installs an old build of the same commit, updates it
+   to the real package and checks that the app starts as the new version with the same
+   instance. It also refuses a package with one byte changed and checks that the installed app is
+   as it was. Nothing is released if any of the three fails.
+5. The workflow makes a **draft** release. It has the packages, their signatures, `SHA256SUMS`,
+   generated notes, and `latest.json` last. Installations can't see a draft. Edit the notes, say
+   in them if the artifact branch format changed, and try the signed packages.
+6. Publish the draft, as the latest release and not as a pre-release. Installations find it within
+   a day, or at **Check for updates**.
+7. **Update from the previous release** on each system, as in
+   [Try the app by hand](#try-the-app-by-hand). If that fails, set the release back to a draft with
+   `gh release edit v0.4.0 --draft=true`. Nobody is offered it any more, and installations that
+   already updated stay updated. Fix the cause and release the next version, with a new tag.
+
+**The first two releases rehearse the real path.** Install the first one by hand, then update to
+the second from the banner on each system, before you tell anyone else. The workflow, the real
+signing and the proof's main steps can only run on GitHub's computers, so the first tag is their
+first real run. It can't publish.
 
 ## Repository Sync
 

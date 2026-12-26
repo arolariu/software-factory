@@ -9,6 +9,10 @@ publish.workspace = true
 name = "software-factory"
 path = "src/main.rs"
 
+[features]
+# Lets the release workflow start an update by itself, to prove it. No package that an owner gets has it.
+update-proof = []
+
 [dependencies]
 bytes.workspace = true
 cookie.workspace = true
@@ -22,6 +26,8 @@ hyper-util.workspace = true
 keepawake.workspace = true
 log.workspace = true
 open.workspace = true
+reqwest.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 tauri.workspace = true
 tauri-plugin-autostart.workspace = true
@@ -29,6 +35,7 @@ tauri-plugin-dialog.workspace = true
 tauri-plugin-log.workspace = true
 tauri-plugin-opener.workspace = true
 tauri-plugin-single-instance.workspace = true
+tauri-plugin-updater.workspace = true
 tauri-plugin-window-state.workspace = true
 tokio.workspace = true
 url.workspace = true
@@ -50,6 +57,9 @@ rfd.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
 tauri-plugin-notification.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 webview2-com.workspace = true

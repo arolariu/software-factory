@@ -199,6 +199,7 @@ it('records a Fastify failure with correlated, redacted exported telemetry', asy
     db,
     staticRoot: directory,
     build: {
+      version: '0.1.0',
       get revision(): string | null {
         throw Object.assign(new Error('prompt-canary token-canary'), {
           cookie: 'cookie-canary', authorization: 'authorization-canary',

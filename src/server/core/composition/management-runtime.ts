@@ -29,6 +29,7 @@ import {
   OwnerAppError,
 } from '../../slices/settings/module.js';
 import { createSkillGenerator, createSkillsModule } from '../../slices/skills/module.js';
+import { createUpdatesModule } from '../../slices/updates/module.js';
 import { ApiFailure } from '../http/problems.js';
 import { recordSafeFailure } from '../telemetry/errors.js';
 import {
@@ -194,11 +195,13 @@ export function openManagementRuntime(
           },
         })
       : undefined;
+    const updates = options.update ? createUpdatesModule({ ...options.update, fetch: fetchWhileOpen }) : undefined;
     let timer: ReturnType<typeof setInterval> | undefined;
     let pending: Promise<void> | undefined;
     const stop = () => {
       clearInterval(timer);
       lifecycle.abort();
+      updates?.stop();
       configured?.stop();
     };
     const syncConnection = configured
@@ -224,8 +227,10 @@ export function openManagementRuntime(
       disconnectRepository: configured?.disconnectRepository,
       syncConnection,
       initializeArtifactBranch: configured?.initializeArtifactBranch,
+      updates,
       start() {
         configured?.start();
+        updates?.start();
         if (authorization) {
           timer = setInterval(() => {
             if (pending) return;

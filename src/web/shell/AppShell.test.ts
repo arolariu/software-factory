@@ -2552,8 +2552,66 @@ it('stays idle on Information without repositories', async () => {
   });
   await vi.waitFor(() => expect(current()).toEqual(['Information']));
   await vi.advanceTimersByTimeAsync(60_000);
-  const expected = ['/api/build', '/api/auth/csrf', '/api/me', '/api/connections', '/api/copilot/accounts'];
+  const expected = ['/api/build', '/api/auth/csrf', '/api/me', '/api/connections', '/api/copilot/accounts', '/api/updates'];
   expect(wire.mock.calls.map(([url]) => url).filter((url) => !expected.includes(url))).toEqual([]);
+});
+
+const releaseOf = (version: string) => `https://github.com/arolariu/software-factory/releases/tag/v${version}`;
+const newer = { kind: 'container', current: '0.3.1', latest: '0.4.0', available: true, releaseUrl: releaseOf('0.4.0'), command: null, checkedAt: builtAt };
+const upToDate = { ...newer, latest: '0.3.1', available: false, releaseUrl: null };
+
+it('asks for an update check from the command palette, and shows what it found', async () => {
+  let found: object = upToDate;
+  const wire = show('/information', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections' || url === '/api/copilot/accounts') return Response.json({ items: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/updates') return Response.json(upToDate);
+    if (url === '/api/updates/check') return Response.json(found);
+    return new Response(null, { status: 401 });
+  });
+  await expect.poll(() => reads(wire, '/api/updates')).toBe(1);
+  const check = async () => {
+    await userEvent.keyboard('{Control>}k{/Control}');
+    await page.getByRole('dialog', { name: 'Command palette' }).getByRole('option', { name: 'Check for updates' }).click();
+  };
+  await check();
+  await expect.element(page.getByText('Up to date (0.3.1).')).toBeVisible();
+  expect(page.getByText('Version 0.4.0 is available. You have 0.3.1.').elements()).toEqual([]);
+
+  found = newer;
+  await check();
+  await expect.element(page.getByText('Version 0.4.0 is available.', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Version 0.4.0 is available. You have 0.3.1.')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: "What's new" })).toHaveAttribute('href', releaseOf('0.4.0'));
+  expect(reads(wire, '/api/updates/check')).toBe(2);
+
+  found = { ...upToDate, latest: null, checkedAt: null };
+  await check();
+  await expect.element(page.getByText('Could not check for updates. Try again later.')).toBeVisible();
+});
+
+it('says so when the check cannot be made', async () => {
+  show('/information', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections' || url === '/api/copilot/accounts') return Response.json({ items: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/updates/check') return Response.json({ code: 'INTERNAL_ERROR' }, { status: 500 });
+    return new Response(null, { status: 401 });
+  });
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await page.getByRole('dialog', { name: 'Command palette' }).getByRole('option', { name: 'Check for updates' }).click();
+  await expect.element(page.getByText('Could not check for updates. Try again later.')).toBeVisible();
+});
+
+it('has no update banner and no update check before the owner has signed in', async () => {
+  const wire = show('/information');
+  await expect.element(rail()).toBeVisible();
+  await userEvent.keyboard('{Control>}k{/Control}');
+  const palette = page.getByRole('dialog', { name: 'Command palette' });
+  await expect.element(palette).toBeVisible();
+  await expect.element(palette.getByRole('option', { name: 'Check for updates' })).not.toBeInTheDocument();
+  expect(reads(wire, '/api/updates')).toBe(0);
 });
 
 const openInApp = (href: string) => ({ v: 1, type: 'open', data: { href } });

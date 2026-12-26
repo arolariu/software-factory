@@ -12,6 +12,7 @@
 |---|---|
 | Deploy it | [Linux container](operations.md#linux-container) · [Desktop](operations.md#desktop) |
 | Upgrade, back up or restore it | [Upgrade or roll back](operations.md#upgrade-or-roll-back) · [Files and backups](architecture/data-model.md#files-and-backups) |
+| Update or release a version | [Update the app](operations.md#update-the-app) · [Release a version](operations.md#release-a-version) · [Desktop update](architecture/diagrams/s16-update-the-desktop-app.md) · [ADR 0042](adr/0042-releases-and-updates-from-github.md) |
 | Connect a repository | [GitHub.com and Sync](operations.md#repository-sync) · [Classic Git](operations.md#classic-git) |
 | Choose where the work runs | [Runtime matrix](architecture/runtime-capability-matrix.md) |
 | Shape an idea before creating an issue | [Brainstorm a work item](operations.md#brainstorm-a-work-item) |

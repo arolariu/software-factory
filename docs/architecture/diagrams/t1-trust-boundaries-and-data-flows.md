@@ -31,6 +31,8 @@ flowchart TB
   Native -->|Page requests with a channel token, vault key at the start| HTTP
   Native -->|On macOS and Linux: one fixed question| OwnerShell["Owner's shell"]
   OwnerShell -->|Folders of the owner's tools| Native
+  App -->|Plain request for latest.json, nothing about the owner| Releases["GitHub Releases of this repository"]
+  Native -->|Download of a package, installed only if its signature matches| Releases
 ```
 
 The [Classic Git connector](../../adr/0034-classic-git-local-repositories.md)
@@ -60,6 +62,12 @@ through it, and it adds a token that only it and the server know. Three things g
 because they have to work without a server: the size of the page, quitting, and a copy of the
 view state that the portal saves. On macOS and Linux the app runs the owner's shell once, only to
 learn where tools such as `npm` are ([B12.7](../threat-model.md#threats-per-boundary)).
+
+To tell the owner about a newer version, the server reads `latest.json` from this repository's
+GitHub Releases and sends nothing about the owner or the installation. The desktop app
+downloads a package from there, and installs it only if its signature matches the key built into
+the app ([B13.1 to B13.4](../threat-model.md#threats-per-boundary),
+[S16](s16-update-the-desktop-app.md)).
 
 This shows current paths, not every proposed boundary in the [threat model](../threat-model.md).
 See [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)

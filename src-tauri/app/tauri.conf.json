@@ -13,6 +13,16 @@
       "capabilities": ["start-screen"]
     }
   },
+  "plugins": {
+    "updater": {
+      "endpoints": ["https://github.com/arolariu/software-factory/releases/latest/download/latest.json"],
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEJEMDQ1NTVDQUVCRUY0N0QKUldSOTlMNnVYRlVFdmVqWGtyUTB3MmtURzBPQ3k4RGJvYlBnWTljY3doWkRxV2JrYVRGRWhXdE4K",
+      "requireSignedVersion": true,
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  },
   "bundle": {
     "active": true,
     "publisher": "arolariu",

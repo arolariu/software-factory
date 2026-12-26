@@ -51,12 +51,14 @@ async function openFactory(githubClientId?: string, hosted = false): Promise<Fas
   writeFileSync(join(root, 'web', 'index.html'), '<p>portal</p>');
   const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   cleanups.push(() => db.close());
-  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId });
+  const management = openManagementRuntime(db, root, {
+    publicOrigin: origin, githubClientId, update: { kind: 'web', version: '0.1.0' },
+  });
   cleanups.push(() => management.close());
   const factory = await buildApp({
     db,
     staticRoot: join(root, 'web'),
-    build: { revision: null, builtAt: null, runUrl: null },
+    build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
     portal: management.portal,
     management: { ...management, nativeSetup: hosted ? undefined : true },
   });
@@ -81,7 +83,10 @@ beforeAll(async () => { app = await openFactory('factory-client'); });
 
 it('performs desktop actions only in the desktop app', async () => {
   const actions = (factory: FastifyInstance) => names([...listRoutes(factory)]).filter((name) => name.includes('/api/desktop/'));
-  expect(actions(app)).toEqual(['GET /api/desktop/settings', 'POST /api/desktop/reveal', 'PUT /api/desktop/settings']);
+  expect(actions(app)).toEqual([
+    'GET /api/desktop/settings', 'GET /api/desktop/update', 'POST /api/desktop/reveal', 'POST /api/desktop/update',
+    'PUT /api/desktop/settings',
+  ]);
   expect(actions(await openFactory('factory-client', true))).toEqual([]);
 });
 
@@ -89,6 +94,7 @@ it('lets strangers call only the public routes', async () => {
   expect(names(routesAt(app, 'public'))).toEqual(publicRoutes);
   expect(names(routesAt(app, 'session'))).toEqual(sessionRoutes);
   expect(routesAt(app, 'owner').length).toBeGreaterThan(110);
+  expect(names(routesAt(app, 'owner'))).toEqual(expect.arrayContaining(['GET /api/updates', 'POST /api/updates/check']));
 
   const withoutSignIn = await openFactory();
   expect(publicRoutes).toEqual(expect.arrayContaining(names(routesAt(withoutSignIn, 'public'))));

@@ -52,6 +52,7 @@ import {
 import { GitUnavailableError } from './slices/agents/module.js';
 import { parseRepositoryAutoSyncPolicy } from './slices/repositories/module.js';
 import { registerLocalRepository } from './slices/repo-connectors/module.js';
+import { updateKind } from './slices/updates/module.js';
 import { onlyForHost } from './core/http/host.js';
 import { ApiFailure, sendProblem } from './core/http/problems.js';
 
@@ -73,6 +74,8 @@ interface StartupOptions {
   };
   telemetry?: BackendTelemetry;
   attachTelemetryFile?: boolean;
+  /** Replaces the global `fetch` for everything the managed runtime asks of the network, so tests can answer for GitHub. */
+  fetch?: typeof fetch;
 }
 
 /** Optional telemetry and stdio stream overrides supplied to {@link runCli}. */
@@ -284,7 +287,8 @@ export async function startServer(options: StartupOptions) {
       if (managed) management = openManagementRuntime(db, dataDir, {
         ...managed,
         release: build.revision ?? 'development',
-      });
+        update: { kind: updateKind({ container: options.container, desktop: desktop !== undefined }), version: build.version },
+      }, options.fetch);
       const portal = management?.portal;
       const app = await buildApp({
         db, staticRoot: join(artifactDir, 'web'), build, isDraining: () => draining, logger, telemetry,

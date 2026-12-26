@@ -44,6 +44,31 @@ else
   output=
 fi
 
+# FACTORY_SIGN_UPDATE=1 also makes what the updater installs, signed with the release's key. Only the
+# step that signs gets the key: not npm, the Rust build scripts, the build or the tools that the
+# bundler downloads. On Linux and Windows that's `tauri signer sign`, after the bundle. macOS can't
+# bundle without sealing the app, so there the bundling step signs, and it runs only Tauri's bundler
+# and the system's tools.
+sign_update=0
+sign_env=()
+if [[ $mode == package && ${FACTORY_SIGN_UPDATE:-} == 1 ]]; then
+  [[ -n ${TAURI_SIGNING_PRIVATE_KEY:-} ]] ||
+    fail 'FACTORY_SIGN_UPDATE=1 needs TAURI_SIGNING_PRIVATE_KEY, the updater signing key'
+  sign_update=1
+  sign_env=("TAURI_SIGNING_PRIVATE_KEY=$TAURI_SIGNING_PRIVATE_KEY")
+  [[ -z ${TAURI_SIGNING_PRIVATE_KEY_PASSWORD+set} ]] ||
+    sign_env+=("TAURI_SIGNING_PRIVATE_KEY_PASSWORD=$TAURI_SIGNING_PRIVATE_KEY_PASSWORD")
+  unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+fi
+# FACTORY_UPDATE_PROOF=1 makes a test build for the release workflow's update proof. It looks for its
+# update at a loopback address and can start the update by itself, so it is never a release package.
+proof_update=0
+if [[ $mode == package && ${FACTORY_UPDATE_PROOF:-} == 1 ]]; then
+  [[ $sign_update == 0 ]] ||
+    fail 'FACTORY_UPDATE_PROOF=1 makes a test build, which no release package may be'
+  proof_update=1
+fi
+
 selected=$(
   node - "$repo/scripts/desktop-targets.json" "$target" <<'NODE'
 const { readFileSync } = require('node:fs');
@@ -349,6 +374,9 @@ tauri_args=(
   --config "src-tauri/app/tauri.$platform.conf.json"
   --target "$target"
 )
+[[ $sign_update == 0 ]] || tauri_args+=(--config src-tauri/app/tauri.updater.conf.json)
+[[ $proof_update == 0 ]] ||
+  tauri_args+=(--config src-tauri/app/tauri.update-test.conf.json --features update-proof)
 
 if [[ $mode == dev ]]; then
   (
@@ -365,10 +393,19 @@ if [[ $target == x86_64-unknown-linux-gnu ]]; then
   export APPIMAGE_EXTRACT_AND_RUN=1
 fi
 bundle_dir="$repo/src-tauri/target/$target/release/bundle/$bundle"
-bundle_args=(--bundles "$bundle" --ci --verbose --no-binary-patching)
+macos_dir="$repo/src-tauri/target/$target/release/bundle/macos"
+bundles=$bundle
+# On macOS the updater installs the app's archive, which Tauri makes beside the DMG.
+[[ $sign_update == 0 || $platform != macos ]] || bundles=app,dmg
+bundle_args=(--bundles "$bundles" --ci --verbose --no-binary-patching)
 # macOS calls a downloaded app damaged if nothing seals its files. So there the bundle gets a signature,
-# but one that names no publisher.
-[[ $platform == macos ]] || bundle_args+=(--no-sign)
+# but one that names no publisher. Elsewhere `--no-sign` also leaves out the updater's signature.
+bundle_env=()
+if [[ $platform == macos ]]; then
+  bundle_env=(${sign_env[@]+"${sign_env[@]}"})
+else
+  bundle_args+=(--no-sign)
+fi
 (
   cd "$repo"
   "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" build \
@@ -377,7 +414,9 @@ bundle_args=(--bundles "$bundle" --ci --verbose --no-binary-patching)
     --no-sign \
     --no-bundle
   rm -rf -- "$bundle_dir"
-  "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" bundle \
+  [[ $sign_update == 0 ]] || rm -rf -- "$macos_dir"
+  env ${bundle_env[@]+"${bundle_env[@]}"} \
+    "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" bundle \
     "${tauri_args[@]}" \
     "${bundle_args[@]}"
 )
@@ -393,6 +432,22 @@ package_file=$(find "$bundle_dir" -maxdepth 1 -type f -iname "*.$extension" -pri
 mkdir -p -- "$output"
 cp -- "$package_file" "$output/"
 package="$output/$(basename -- "$package_file")"
+if [[ $sign_update == 1 ]]; then
+  updater_package=$package_file
+  if [[ $platform == macos ]]; then
+    updater_package=$(find "$macos_dir" -maxdepth 1 -type f -name '*.app.tar.gz' -print -quit 2>/dev/null || true)
+    [[ -f $updater_package ]] || fail 'Tauri did not make the app archive that the updater installs'
+    cp -- "$updater_package" "$output/"
+  else
+    # The signature records the version, which every installed app requires. Without a terminal and
+    # without a password, the signer uses an empty password, as the bundler does.
+    app_version=$("$packaged_node" -p 'require(process.argv[1]).version' "$repo/src-tauri/app/tauri.conf.json")
+    env "${sign_env[@]}" "$packaged_node" "$repo/node_modules/@tauri-apps/cli/tauri.js" signer sign \
+      --app-version "$app_version" "$updater_package" < /dev/null > /dev/null
+  fi
+  [[ -f $updater_package.sig ]] || fail 'Tauri did not sign the package for the updater'
+  cp -- "$updater_package.sig" "$output/"
+fi
 node - "$package" "$output/package.sha256" <<'NODE'
 const { createHash } = require('node:crypto');
 const { readFileSync, writeFileSync } = require('node:fs');

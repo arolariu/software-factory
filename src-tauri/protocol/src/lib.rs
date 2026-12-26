@@ -6,7 +6,10 @@
 
 use std::mem;
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{
+    Deserialize, Deserializer, Serialize,
+    de::{DeserializeOwned, Error},
+};
 use serde_json::Value;
 
 mod debug;
@@ -129,10 +132,20 @@ pub enum Action {
     SettingsWrite(SettingsChange),
     #[serde(rename = "reveal")]
     Reveal(Reveal),
+    #[serde(rename = "update.read")]
+    UpdateRead {},
+    #[serde(rename = "update.start")]
+    UpdateStart(UpdateStart),
 }
 
 impl Message for Action {
-    const TYPES: &'static [&'static str] = &["settings.read", "settings.write", "reveal"];
+    const TYPES: &'static [&'static str] = &[
+        "settings.read",
+        "settings.write",
+        "reveal",
+        "update.read",
+        "update.start",
+    ];
 }
 
 /// Page to app: requests that the app handles itself.
@@ -153,11 +166,12 @@ impl Message for WindowRequest {
 pub enum Reply {
     Settings(SettingsView),
     Zoomed { percent: u16 },
+    Update(UpdateView),
     Done {},
 }
 
 impl Message for Reply {
-    const TYPES: &'static [&'static str] = &["settings", "zoomed", "done"];
+    const TYPES: &'static [&'static str] = &["settings", "zoomed", "update", "done"];
 }
 
 /// App to page: events.
@@ -297,6 +311,52 @@ pub enum Reveal {
     Saved { id: String },
     Data {},
     Logs {},
+}
+
+/// The release that the owner asked to install. The server only asks for the one it offers.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateStart {
+    pub version: String,
+}
+
+/// Where the app is with installing an update.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateView {
+    pub state: UpdateState,
+    #[serde(deserialize_with = "percent")]
+    pub percent: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<UpdateReason>,
+}
+
+/// Reads a percentage, and refuses a number that no percentage is.
+fn percent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u8, D::Error> {
+    match u8::deserialize(deserializer)? {
+        number @ 0..=100 => Ok(number),
+        _ => Err(D::Error::custom("not a percentage")),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateState {
+    Idle,
+    Downloading,
+    Asking,
+    Installing,
+    Failed,
+}
+
+/// Why the app can't install an update, or why an installation failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UpdateReason {
+    Unsupported,
+    Space,
+    Download,
+    Signature,
+    Install,
+    Offered,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -910,7 +910,7 @@ test('publishes the composer through real factory routes and a mocked private Gi
       const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture-app' }]);
       const auth = createConfiguredPortal(db, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
         randomBytes(32), github);
-      const server = await buildApp({ db, staticRoot: resolve('dist/web'), build: { revision: null, builtAt: null, runUrl: null },
+      const server = await buildApp({ db, staticRoot: resolve('dist/web'), build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
         portal: auth.portal });
       try {
         const { identity } = auth;
@@ -1283,7 +1283,7 @@ test('hydrates a Factory-created work item and mirrored active run across device
       const server = await buildApp({
         db,
         staticRoot: resolve('dist/web'),
-        build: { revision: null, builtAt: null, runUrl: null },
+        build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null },
         portal: auth.portal,
       });
 

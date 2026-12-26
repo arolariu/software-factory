@@ -1,0 +1,4 @@
+{
+  "tags": ["server/updates"],
+  "exports": [{ "modules": ["module", "routes"], "accessibleTo": "server/composition" }]
+}

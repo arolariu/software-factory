@@ -1,10 +1,11 @@
 #!/usr/bin/env node
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 
 const SHA40_PATTERN = /^[0-9a-f]{40}$/;
+const VERSION_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 const RUN_URL_PATTERN =
   /^https:\/\/github\.com\/arolariu\/software-factory\/actions\/runs\/[1-9][0-9]*(?:\/attempts\/[1-9][0-9]*)?$/;
 const TIMESTAMP_PATTERN = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{3})?Z$/;
@@ -50,6 +51,11 @@ export function buildArtifacts(options = {}) {
     fail('BUILD_RUN_URL');
   }
 
+  const { version } = JSON.parse(readFileSync(join(rootDir, 'package.json'), 'utf8'));
+  if (typeof version !== 'string' || !VERSION_PATTERN.test(version)) {
+    fail('package.json version');
+  }
+
   if (builtAt !== '') {
     if (!TIMESTAMP_PATTERN.test(builtAt)) {
       fail('BUILD_TIMESTAMP');
@@ -79,6 +85,7 @@ export function buildArtifacts(options = {}) {
   cpSync(join(rootDir, 'agents'), distAgentsDir, { recursive: true });
 
   const metadata = {
+    version,
     revision: revision !== '' ? revision : null,
     builtAt: builtAt !== '' ? builtAt : null,
     runUrl: runUrl !== '' ? runUrl : null,

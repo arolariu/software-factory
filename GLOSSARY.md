@@ -135,6 +135,18 @@ permissions, limits and model selection.
 | **MCP server** | A Model Context Protocol tool provider. Its definition can include declared tools and secret references. |
 | **Tool listing** | The tools a public HTTPS **MCP server** describes for owner review. Accepting a listing does not grant access to those tools. |
 
+## Releases and updates
+
+| Term | Meaning |
+|---|---|
+| **Release** | A version of the product, published as a GitHub release of this repository for a tag `vX.Y.Z`. It holds a package for each desktop system, the signatures, checksums and the **update file** ([ADR 0042](docs/adr/0042-releases-and-updates-from-github.md)). |
+| **Release draft** | The release that the workflow makes and stops at. No installation can see it. The owner edits its notes, tries its packages and publishes it. |
+| **Update file** | `latest.json` of the newest release. It lists the version and each system's signed package. The server reads it to tell the owner, and the **desktop app**'s updater reads it to install. It's untrusted: a package counts only if its signature matches the **updater key**. |
+| **Update banner** | The notice in the **portal** that a newer **release** exists. **Later** puts it off until a newer version appears. Its action depends on the installation: **Download & install** on the desktop, a command on a web checkout, nothing in a container. |
+| **Updater key** | The key pair that signs the desktop packages. The public key is built into every app. The private key and its password exist only as secrets of the `release` environment and in the owner's offline copy. Without the private key, installed apps can't update. |
+| **`release` environment** | The GitHub environment that holds the **updater key** and waits for the owner's approval before a job may use it. |
+| **Update proof** | A step of the release workflow, on each desktop system: an old build updates to the real package, and refuses a damaged one. It runs only there, never as a routine check. |
+
 ## Data, trust and documentation
 
 | Term | Meaning |
