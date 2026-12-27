@@ -9,17 +9,74 @@ version: 1
 claimedByInstanceId: inst-5eb2a14e
 leaseExpiresAt: 2026-12-27T09:45:01.785Z
 startedAt: 2026-12-27T09:00:01.785Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-27T09:00:37.351Z
+durationSec: 36
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 11.4472
+outcome: needs_decision
+summary: "The snapshot shows 13 Desktop failures already tracked by #163 and two Cargo zip updater failures worth
+  comparing. One diagnostic issue is proposed. Without a source checkout, no code-level refactoring was verified."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (ab26ef6): 20 open PRs, 17 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 5bdc4cac5fa55f0e9b7955b0f872a94f93fbad42dc33fee89ced77f15aa02c3b
+output:
+  reportMarkdown: >-
+    # Daily grooming — 2026-12-27
+
+
+    **Scope:** Repository metadata only. I could not pull `main` or inspect project source in this run. The snapshot
+    identifies `ab26ef6fbbd0` as the head of `main`; workflow conclusions and PR titles do not establish a code smell or
+    root cause.
+
+
+    | Area | Evidence | Recommended action |
+
+    | --- | --- | --- |
+
+    | Desktop CI | 13 listed Desktop failures across distinct commits on Dec 24–26, including [the run at the snapshot
+    head](https://github.com/arolariu/software-factory/actions/runs/51979623216). | Use that run as the current example
+    in #163 and draft PR #164 rather than opening another Desktop issue. |
+
+    | Dependency updates | Two Cargo updates for `zip` under `/src-tauri` failed on Dec 26. One shares commit
+    `1492db62b34a` with a failed Desktop run. | Compare the first actionable errors before deciding whether the updater
+    needs a separate fix. See the draft below. |
+
+    | Indexing and retrieval | Open PRs #210–#213 cover indexing, history caching, ranking, and evidence retrieval. |
+    Review their diffs together before proposing a shared helper; related titles alone do not demonstrate duplicated
+    logic. |
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Determine why the two `/src-tauri` Cargo zip updates failed
+    summary: "Compare both updater logs with the Desktop failure on their shared commit. Route a matching cause to #163;
+      keep a separate fix only if the updater evidence warrants one."
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      The [first zip update](https://github.com/arolariu/software-factory/actions/runs/51869144436) and a [Desktop
+      run](https://github.com/arolariu/software-factory/actions/runs/51869132300) both failed at `1492db62b34a`. The
+      [second zip update](https://github.com/arolariu/software-factory/actions/runs/51874619072) failed at
+      `e66ae9d923c4`. A shared commit makes the first pair useful to compare, but does not establish a shared cause.
+
+
+      **Done when:** Record the failing step and first actionable error for each run, with log links and no credentials.
+      If the updater failures match the cause tracked in #163, attach the evidence there and close this item. If either
+      is distinct, identify the smallest correction supported by its log and verify it with a successful equivalent
+      update. If logs are unavailable, record that limitation rather than inferring a dependency or workflow defect.
+    labels:
+      - dependencies
+      - pipeline
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
