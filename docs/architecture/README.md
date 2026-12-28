@@ -363,12 +363,11 @@ before the first layout and route reads. Navigation events use route templates, 
 ### Repository information
 
 The [repository information slice](../../src/server/slices/repository-information/module.ts)
-owns [manual publication](../operations.md#index-a-repository) and server-only
-search and resolution. A bounded process cache holds validated lexical counts
-and vectors for an exact binding and pair of commits. Search combines weighted
-term matches, vector similarity and inbound references. Resolution reads only
-the selected pinned blob, returning a Markdown span or a sanitized declaration.
-Stale, absent, unverified, empty and weak results are not grounded evidence.
+owns [manual publication](../operations.md#index-a-repository), status and recovery.
+It builds a structural snapshot from committed Markdown and declarations,
+checks the resulting shards and verifies both revisions before publication.
+Adoption rebuilds the snapshot from its original source and compares the
+processing versions, counts and shard digests without writing to Git.
 Neither the issue composer nor its drafting sessions depend on this index.
 
 ## Deployment

@@ -3,11 +3,11 @@ import { corpusV1, evaluationFixture } from './evaluation.test-helper.js';
 import { githubPublication } from './github-publication.js';
 import { githubSource } from './github-source.js';
 import { createRepositoryInformationModule } from './module.js';
+import { validateSnapshot } from './snapshot.js';
 import { sha256Hex } from '../../core/security/digest.js';
 
-it('indexes a scripted GitHub default branch, refuses stale evidence and resolves a guarded refresh', async () => {
+it('indexes a scripted GitHub default branch, detects stale evidence and publishes a guarded refresh', async () => {
   const { deps, owner, connectionId: id } = await evaluationFixture();
-  const signal = new AbortController().signal;
   const files = new Map<string, string>();
   const blobs = new Map<string, string>();
   const oid = (text: string) => sha256Hex(text).slice(0, 40);
@@ -74,12 +74,12 @@ it('indexes a scripted GitHub default branch, refuses stale evidence and resolve
   }
   expect((await index('first')).state).toBe('current');
   text = '# Catalog\nRequest scopedApproval.\n';
-  const search = () => service.search(owner, id, { text: 'scopedApproval' }, signal);
-  expect((await search()).reason).toBe('STALE');
+  expect((await service.status(owner, id)).state).toBe('stale');
   expect((await index('refresh')).audit?.source.commit).toBe(oid(text));
-  const result = await search();
-  expect(await service.resolve(owner, id, { snapshot: result.snapshot!, id: result.hits[0]!.id }, signal))
-    .toMatchObject({ text, commit: oid(text), path: 'README.md' });
+  expect(validateSnapshot(files).files).toMatchObject([{
+    file: { path: 'README.md', blob: oid(text) },
+    records: [{ title: 'Catalog', start: 0, end: Buffer.byteLength(text), terms: ['catalog', 'request', 'scoped', 'approval'] }],
+  }]);
   expect((await index('unchanged')).head).toBe(oid('refresh'));
   expect(writes).toBe(2);
 });
@@ -107,41 +107,23 @@ it('reads GitHub source and information trees by the tree IDs returned for their
   expect(await git.readTree(head)).toEqual(new Map([['manifest.json', '{}']]));
 });
 
-it('measures cold and warm retrieval on corpus v1 without exposing excluded source content', async () => {
+it('publishes only structural data and refreshes only changed shards, including deletion to empty', async () => {
   const texts = new Map(corpusV1);
   const { service, index, owner, connectionId: id, state } = await evaluationFixture(texts);
-  const signal = new AbortController().signal;
-  const start = performance.now();
-  const cpu = process.cpuUsage();
-  const before = process.memoryUsage().rss;
-  await index();
-  const indexed = performance.now();
+  expect((await index()).counts).toEqual({ files: 4, sections: 3, symbols: 1, references: 0, skipped: 0 });
   const first = new Map(state.tree);
-  const search = (text: string) => service.search(owner, id, { text }, signal);
-  expect((await search('ReconcileWriter')).hits[0]?.path).toBe('Writer.ts');
-  const cold = performance.now();
-  const { reads, lists } = state;
-  const warm = await search('stop a running task');
-  const end = performance.now();
-  expect(warm.hits).toHaveLength(1);
-  expect((await search('cancel work or prepare a blueberry pie recipe')).hits.length).toBeGreaterThan(1);
-  expect((await search('')).reason).toBe('NO_MATCH');
-  expect((await search('xqzyzx')).hits).toHaveLength(0);
-  expect(state).toMatchObject({ reads, lists, writes: 1 });
+  const { files } = validateSnapshot(first);
+  expect(files.find(f => f.file.path === 'Writer.ts')?.records).toMatchObject([{ signature: 'ReconcileWriter()' }]);
   expect([...state.tree.values()].join('')).not.toContain('hiddenCanary');
   texts.set('README.md', 'cancel an active operation');
   state.source = 'f'.repeat(40);
-  expect((await search('cancel')).reason).toBe('STALE');
+  expect((await service.status(owner, id)).state).toBe('stale');
   await index();
   const changed = [...state.tree].filter(([path, body]) => first.get(path) !== body);
   expect(changed).toHaveLength(2);
-  const bytes = (rows: Iterable<string>) => [...rows].reduce((n, text) => n + Buffer.byteLength(text), 0);
-  console.info('Repository information v1', JSON.stringify({
-    indexMs: indexed - start, coldMs: cold - indexed, warmMs: end - cold, cpuUs: process.cpuUsage(cpu),
-    rssDelta: process.memoryUsage().rss - before, treeBytes: bytes(first.values()), changedBytes: bytes(changed.map(([, v]) => v)),
-  }));
+  expect(validateSnapshot(state.tree).files[0]!.records[0]!.terms).toContain('active');
   texts.clear();
   state.source = 'e'.repeat(40);
-  await index();
-  expect((await search('cancel')).reason).toBe('EMPTY');
+  expect((await index()).state).toBe('empty');
+  expect(validateSnapshot(state.tree).files).toEqual([]);
 }, 30_000);

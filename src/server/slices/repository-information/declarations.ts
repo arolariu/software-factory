@@ -68,7 +68,6 @@ function visit(node: Node, scope: string, output: ExtractedFile, text: string, d
     ...ids, start, end, title, signature, declarationKind: node.type, terms: terms(signature),
     kind: 'declaration', language: path.endsWith('.cs') ? 'csharp' : 'typescript',
   });
-  output.inputs.push(signature);
   const body = node.childForFieldName('body');
   if (body && containers.has(body.type)) visit(body, `${title}.`, output, text, depth + 1);
 }
@@ -76,7 +75,7 @@ function visit(node: Node, scope: string, output: ExtractedFile, text: string, d
 export async function extractDeclarations(file: SourceFile, text: string): Promise<ExtractedFile> {
   const grammar = await language(file.path.endsWith('.cs') ? 'c-sharp' : file.path.endsWith('.tsx') ? 'tsx' : 'typescript');
   const parser = new TreeSitter.Parser();
-  const result: ExtractedFile = { file, records: [], inputs: [], links: [] };
+  const result: ExtractedFile = { file, records: [], links: [] };
   try {
     parser.setLanguage(grammar);
     const tree = parser.parse(text);

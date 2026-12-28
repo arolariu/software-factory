@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { extractDeclarations } from './declarations.js';
 import { extractDocument, referenceKeys, resolveReferences } from './documents.js';
 
 function extract(path: string, text: string) {
@@ -11,6 +12,7 @@ it('pins duplicate headings and resolves only repository links', () => {
   const guide = extract('docs/a.md', text);
   const home = extract('README.md', '[guide](docs/a.md) [missing](docs/b.md) [intro](docs/a.md#intro) [external](https://example.org)');
   expect(new Set(guide.records.map(r => r.id)).size).toBe(2);
+  expect(new Set(guide.records.map(r => r.sourceId)).size).toBe(2);
   expect(guide.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString())).toEqual([first, '# Intro\r\nSecond']);
   const graph = resolveReferences([home, guide].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) })));
   expect(graph[0]!.edges.map(edge => edge.state)).toEqual(['resolved', 'missing', 'ambiguous']);
@@ -18,9 +20,25 @@ it('pins duplicate headings and resolves only repository links', () => {
 });
 
 it('splits long Unicode evidence without breaking characters or repeating source spans', () => {
-  const text = '# Guide\n' + '\u{1F680}'.repeat(3000);
+  const text = '# Guide\r\n' + '\u{1F680}'.repeat(3000);
   const result = extract('docs/guide.md', text);
   expect(result.records.length).toBeGreaterThan(1);
-  expect(result.inputs.join('')).toBe(text);
+  expect(new Set(result.records.map(r => r.sourceId)).size).toBe(1);
+  expect(new Set(result.records.map(r => r.id)).size).toBe(result.records.length);
+  expect(result.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString()).join('')).toBe(text);
   expect(result.records.every(r => r.end - r.start <= 4096)).toBe(true);
+  const changed = extractDocument({ ...result.file, blob: 'b'.repeat(40) }, text.replace('\u{1F680}', '\u{1F681}'));
+  expect(changed.records[0]!.sourceId).toBe(result.records[0]!.sourceId);
+  expect(changed.records[0]!.id).not.toBe(result.records[0]!.id);
+  const home = extract('README.md', '[guide](docs/guide.md#guide)');
+  const [links] = resolveReferences([home, result].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) })));
+  expect(links!.edges).toEqual([{ state: 'resolved', target: result.records[0]!.id }]);
+});
+
+it('does not mistake distinct declarations for continuations of one section', async () => {
+  const text = 'declare function run(): string;\ndeclare function run(): number;';
+  const api = await extractDeclarations({ path: 'Api.ts', blob: 'f'.repeat(40), size: text.length }, text);
+  const home = extract('README.md', '[run](Api.ts#run)');
+  const [links] = resolveReferences([home, api].map(doc => ({ ...doc, links: referenceKeys(doc, () => true) })));
+  expect(links!.edges).toEqual([{ state: 'ambiguous', target: null }]);
 });

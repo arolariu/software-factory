@@ -1,0 +1,72 @@
+import Type from 'typebox';
+import Value from 'typebox/value';
+import { names, nullable, strictObject } from '../../../shared/core/schemas.js';
+import { informationOid, legacyManifest, parseLegacyManifest } from '../../../shared/slices/repository-information/manifest.js';
+import { canonicalJson } from '../../core/security/digest.js';
+import { eligiblePath } from './policy.js';
+import { checkedShards } from './shards.js';
+import type { SnapshotTree } from './types.js';
+
+// Keep the original wire schema independent of changes to structural records.
+const digest = Type.String({ pattern: '^[0-9a-f]{64}$' });
+const offset = Type.Integer({ minimum: 0, maximum: 512 * 1024 });
+const recordSchema = strictObject({
+  id: digest, sourceId: digest, title: Type.String({ maxLength: 1024 }),
+  start: offset, end: offset, kind: names('section', 'declaration'),
+  terms: Type.Array(Type.String({ maxLength: 64 }), { maxItems: 512 }),
+  signature: Type.Optional(Type.String({ maxLength: 4096 })),
+  declarationKind: Type.Optional(Type.String({ maxLength: 64 })),
+  language: Type.Optional(names('typescript', 'csharp')),
+});
+const fileSchema = strictObject({
+  file: strictObject({ path: Type.String({ maxLength: 1024 }), blob: informationOid, size: offset }),
+  records: Type.Array(recordSchema, { maxItems: 4096 }),
+  vectors: Type.Array(Type.String({ maxLength: 22000 }), { maxItems: 4096 }),
+  links: Type.Array(strictObject({ pathId: digest, anchorId: nullable(digest) })),
+  edges: Type.Array(strictObject({ state: names('missing', 'resolved', 'ambiguous'), target: nullable(digest) })),
+  inbound: Type.Integer({ minimum: 0 }),
+});
+export const legacySchemaText = canonicalJson({ manifest: legacyManifest, shard: fileSchema });
+
+function checkVector(encoded: string, dimensions: number) {
+  const bytes = Buffer.from(encoded, 'base64');
+  if (bytes.length !== dimensions * 4 || bytes.toString('base64') !== encoded) throw new Error('Invalid vector length');
+  for (let i = 0; i < bytes.length; i += 4) {
+    if (!Number.isFinite(bytes.readFloatLE(i))) throw new Error('Invalid vector value');
+  }
+}
+
+function legacyShard(text: string, dimensions: number) {
+  const shard: unknown = JSON.parse(text);
+  if (!Value.Check(fileSchema, shard) || !eligiblePath(shard.file.path) ||
+      shard.records.length !== shard.vectors.length || shard.edges.length !== shard.links.length) {
+    throw new Error('Invalid information shard');
+  }
+  for (const record of shard.records) {
+    if (record.start >= record.end || record.end > shard.file.size) throw new Error('Invalid evidence span');
+  }
+  for (const vector of shard.vectors) checkVector(vector, dimensions);
+  return shard;
+}
+
+export function checkLegacyHead(tree: SnapshotTree) {
+  const raw: unknown = JSON.parse(tree.get('manifest.json') ?? 'null');
+  const manifest = parseLegacyManifest(raw);
+  const { counts, embedding, shards } = manifest.indexMetadata;
+  const paths = new Set<string>();
+  let sections = 0, symbols = 0, references = 0;
+  for (const text of checkedShards(tree, shards)) {
+    const shard = legacyShard(text, embedding.dimensions);
+    if (paths.has(shard.file.path)) throw new Error('Invalid information inventory');
+    paths.add(shard.file.path);
+    references += shard.edges.length;
+    for (const record of shard.records) {
+      if (record.kind === 'section') sections++;
+      else symbols++;
+    }
+  }
+  if (sections !== counts.sections || symbols !== counts.symbols || references !== counts.references) {
+    throw new Error('Invalid information inventory');
+  }
+  return manifest;
+}

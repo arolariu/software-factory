@@ -5,9 +5,8 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { inspectTree, rebuildImported } from './adoption.js';
-import { openLocalModel } from './embeddings.js';
 import { publication, treeDigest } from './publication.js';
-import { buildSnapshot, validateSnapshot } from './snapshot.js';
+import { buildSnapshot } from './snapshot.js';
 import type { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
@@ -20,7 +19,7 @@ interface Job extends Progress {
   sent: boolean;
 }
 
-export async function observe(deps: InformationDeps, owner: Requester, id: string) {
+async function observe(deps: InformationDeps, owner: Requester, id: string) {
   const access = await deps.access(owner, id);
   const git = publication(access.git);
   const pin = await access.reader.pin(AbortSignal.timeout(30_000));
@@ -36,7 +35,6 @@ function failure(error: unknown): InformationStatusDto['reason'] {
     return error.code === 'ACCESS_DENIED' ? 'ACCESS_DENIED' : 'FAILED';
   }
   if (error instanceof Error) {
-    if ('code' in error && error.code === 'MODEL_UNAVAILABLE') return 'MODEL_UNAVAILABLE';
     if (error.name === 'TimeoutError') return 'TIMEOUT';
     switch (error.message) {
       case 'FOREIGN_BRANCH': case 'INCOMPATIBLE': case 'LIMIT_EXCEEDED': case 'HEAD_CHANGED':
@@ -46,7 +44,7 @@ function failure(error: unknown): InformationStatusDto['reason'] {
   return 'FAILED';
 }
 
-export function admitted(store: Store, ctx: Context) {
+function admitted(store: Store, ctx: Context) {
   const latest = store.latest(ctx.id, ctx.generation);
   if (latest?.repositoryKey !== ctx.key || !ctx.head || latest.head !== ctx.head) return null;
   return latest;
@@ -74,24 +72,22 @@ function reserve(store: Store, ctx: Context, command: InformationCommandDto, fin
 async function stage(ctx: Context, job: Job, adopted: boolean, action: InformationCommandDto['action']) {
   const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(15 * 60_000)]);
   const previous = ctx.head ? await ctx.git.readTree(ctx.head) : new Map<string, string>();
-  let prior = ctx.head ? inspectTree(previous, ctx.pin, (await ctx.git.commit(ctx.head)).author) : null;
-  const model = await openLocalModel();
+  const prior = ctx.head ? inspectTree(previous, ctx.pin, (await ctx.git.commit(ctx.head)).author, action === 'reindex').prior : null;
   const input: Parameters<typeof buildSnapshot>[0] = {
-    reader: ctx.reader, pin: ctx.pin, author: ctx.author, model, prior, now: () => new Date(),
+    reader: ctx.reader, pin: ctx.pin, author: ctx.author, prior, now: () => new Date(),
     progress(phase, done, total) { Object.assign(job, { phase, done, total }); },
   };
   if (prior && adopted) {
-    prior = await rebuildImported(prior, input, signal);
+    await rebuildImported(prior, input, signal);
     if (action === 'adopt' || prior.manifest.source.commit === ctx.pin.commit) return null;
   }
-  const result = await buildSnapshot({ ...input, prior }, signal);
+  const result = await buildSnapshot(input, signal);
   signal.throwIfAborted();
-  const old = new Map(prior?.files.map(f => [f.file.path, f.file.blob]));
-  const reused = prior ? validateSnapshot(result.tree).files
-    .filter(f => old.get(f.file.path) === f.file.blob).length : 0;
+  const old = new Set(prior?.manifest.indexMetadata.shards.map(shard => shard.digest));
+  const { counts, shards } = result.manifest.indexMetadata;
   logEvent('info', 'INFORMATION_STAGED', {
-    'files.reused': reused, 'files.count': result.manifest.indexMetadata.counts.files,
-    'bytes.count': result.manifest.indexMetadata.shards.reduce((n, s) => n + s.bytes, 0),
+    'files.reused': shards.filter(shard => old.has(shard.digest)).length, 'files.count': counts.files,
+    'bytes.count': shards.reduce((n, s) => n + s.bytes, 0),
   });
   return result.kind === 'unchanged' ? null : { tree: result.tree, previous };
 }
@@ -117,6 +113,11 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
   return store.finish(job.sequence, head);
 }
 
+function freshness(manifest: ReturnType<typeof inspectTree>['manifest'], source: Context['source']) {
+  if (manifest.schemaVersion === 1 || manifest.source.commit !== source.commit) return 'stale';
+  return manifest.indexMetadata.counts.files ? 'current' : 'empty';
+}
+
 async function describe(store: Store, ctx: Context, job?: Job): Promise<InformationStatusDto> {
   const { head, source, generation } = ctx;
   const status: InformationStatusDto = {
@@ -130,17 +131,19 @@ async function describe(store: Store, ctx: Context, job?: Job): Promise<Informat
     return ctx.writable ? { ...status, state: 'not_indexed' } : { ...status, reason: 'ACCESS_DENIED' };
   }
   try {
-    const { manifest } = inspectTree(await ctx.git.readTree(head), ctx.pin, (await ctx.git.commit(head)).author);
+    const trusted = !!admitted(store, ctx);
+    const { manifest } = inspectTree(await ctx.git.readTree(head), ctx.pin, (await ctx.git.commit(head)).author, trusted);
     const { lastIndexedAt, lastIndexedBy, indexMetadata } = manifest;
     status.audit = { lastIndexedAt, lastIndexedBy, source: manifest.source };
-    status.counts = indexMetadata.counts;
-    if (!admitted(store, ctx)) return { ...status, reason: 'ADOPTION_REQUIRED' };
-    status.state = manifest.source.commit !== source.commit ? 'stale' : status.counts.files ? 'current' : 'empty';
+    const { files, sections, symbols, references, skipped } = indexMetadata.counts;
+    status.counts = { files, sections, symbols, references, skipped };
+    if (!trusted) return { ...status, reason: 'ADOPTION_REQUIRED' };
+    status.state = freshness(manifest, source);
     if (!ctx.writable) status.reason = 'ACCESS_DENIED';
     return status;
   } catch (error) {
     logEvent('warn', 'INFORMATION_INSPECTION_FAILED', {}, error);
-    return { ...status, reason: 'FOREIGN_BRANCH' };
+    return { ...status, reason: failure(error) === 'INCOMPATIBLE' ? 'INCOMPATIBLE' : 'FOREIGN_BRANCH' };
   }
 }
 

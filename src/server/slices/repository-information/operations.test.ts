@@ -7,6 +7,100 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
 import { githubPublication } from './github-publication.js';
+import { legacySchemaText } from './legacy.js';
+
+async function legacyFixture(bge = false, vector = Buffer.alloc(384 * 4).toString('base64')) {
+  const fixture = await evaluationFixture();
+  const { deps, state, connectionId } = fixture;
+  state.head = 'a'.repeat(40);
+  const shard = canonicalJson({
+    file: { path: 'README.md', blob: 'c'.repeat(40), size: 4 }, links: [], inbound: 0, edges: [], vectors: [vector],
+    records: [{ title: 'Old', start: 0, end: 4, kind: 'section', sourceId: 'd'.repeat(64), id: 'e'.repeat(64), terms: ['old'] }],
+  });
+  const manifest = {
+    schemaVersion: 1, repositoryId: '42', source: { ref: 'refs/heads/trunk', commit: state.source },
+    lastIndexedAt: '2026-12-26T12:00:00.000Z', lastIndexedBy: { name: 'Fixture' },
+    indexMetadata: {
+      policyVersion: 1, parserVersions: { markdown: bge ? 3 : 2, typescript: 2, csharp: 2 },
+      chunkerVersion: bge ? 2 : 1, rankingVersion: bge ? 2 : 1,
+      embedding: bge ? {
+        modelId: 'Xenova/bge-small-en-v1.5', modelRevision: 'ea104dacec62c0de699686887e3f920caeb4f3e3',
+        tokenizerVersion: 'transformers.js-4.3.2:int8:cls:normalized:batch16:query-v1', dimensions: 384,
+      } : { modelId: '@ternlight/base', modelRevision: '0.1.1', tokenizerVersion: '0.1.1', dimensions: 384 },
+      counts: { files: 1, sections: 1, symbols: 0, references: 0, vectors: 1, skipped: 0 },
+      shards: [{ kind: 'records', path: 'records/0000.json', bytes: Buffer.byteLength(shard), digest: sha256Hex(shard) }],
+    },
+  };
+  state.tree = new Map([['schema.json', legacySchemaText], ['manifest.json', canonicalJson(manifest)], ['records/0000.json', shard]]);
+  const trust = () => {
+    const store = informationStore(deps.db);
+    const sequence = store.reserve({ connectionId, generation: state.generation, repositoryKey: sha256Hex(canonicalJson(['local', '42'])),
+      requestId: 'legacy', fingerprint: 'legacy', marker: 'legacy', authorHash: sha256Hex('Fixture'), source: state.source,
+      adopted: 0, head: null, parent: null, state: 'staging', digest: '' });
+    store.finish(sequence, state.head);
+  };
+  return { ...fixture, manifest, trust };
+}
+
+it.each([false, true])('only upgrades a locally trusted v1 with an explicit clean rebuild (BGE: %s)', async bge => {
+  const { service, owner, connectionId: id, index, state, trust, manifest } = await legacyFixture(bge);
+  expect(sha256Hex(legacySchemaText)).toBe('0091921c14d4396335bcf3297cf5c48786be5395a13b1a9791dc28eed01aa50f');
+  const untrusted = await service.status(owner, id);
+  expect(untrusted).toMatchObject({ state: 'blocked', reason: 'INCOMPATIBLE' });
+  const attempted = await service.start(owner, id, { generation: state.generation, action: 'adopt', requestId: 'old',
+    expectedHead: state.head, expectedSource: manifest.source });
+  expect(attempted.state).toBe('blocked');
+  expect((await service.recheck(owner, id)).state).toBe('blocked');
+  expect(state.writes).toBe(0);
+  trust();
+  const stale = await service.status(owner, id);
+  expect(stale).toMatchObject({ state: 'stale', reason: null, audit: { source: manifest.source } });
+  expect(stale.counts).not.toHaveProperty('vectors');
+  expect(state.writes).toBe(0);
+  expect((await index()).state).toBe('current');
+  const upgraded = validateSnapshot(state.tree);
+  expect(upgraded.manifest.schemaVersion).toBe(2);
+  expect(upgraded.files[0]!.records[0]!.title).toBe('README.md');
+  expect(state.writes).toBe(1);
+});
+
+it('refuses malformed legacy shards even with a trusted head and matching digest', async () => {
+  const { service, owner, connectionId: id, index, state, trust } = await legacyFixture(false, 'bad');
+  trust();
+  expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  expect((await index()).state).toBe('blocked');
+  expect(state.writes).toBe(0);
+});
+
+it('never overwrites newer or unrecognized trees even on a trusted head', async () => {
+  const { service, owner, connectionId: id, state, trust, manifest } = await legacyFixture();
+  trust();
+  const attempt = async (requestId: string) => {
+    expect((await service.status(owner, id)).state).toBe('blocked');
+    const result = await service.start(owner, id, { requestId, generation: state.generation,
+      action: 'reindex', expectedSource: manifest.source, expectedHead: state.head });
+    expect(result.state).toBe('blocked');
+    expect(state.writes).toBe(0);
+  };
+  state.tree.set('manifest.json', canonicalJson({ ...manifest, schemaVersion: 3 }));
+  await attempt('newer');
+  state.tree.set('manifest.json', canonicalJson({ ...manifest, extra: true }));
+  await attempt('unknown');
+  state.tree.set('manifest.json', canonicalJson(manifest));
+  state.tree.set('schema.json', '{}');
+  await attempt('schema');
+});
+
+it('does not downgrade a trusted v2 from a newer processor', async () => {
+  const { service, owner, connectionId: id, state, index } = await evaluationFixture();
+  await index();
+  const { manifest } = validateSnapshot(state.tree);
+  manifest.indexMetadata.chunkerVersion++;
+  state.tree.set('manifest.json', canonicalJson(manifest));
+  expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
+  expect((await index()).state).toBe('blocked');
+  expect(state.writes).toBe(1);
+});
 
 it('leaves a rate-limited GitHub root preparation retryable without an uncertain ref', async () => {
   const { deps, owner, connectionId: id, state, index } = await evaluationFixture();
@@ -38,13 +132,14 @@ it('reconciles a sent operation after reconnect without transferring trust to th
     expectedHead: null, expectedSource: status.source! })).reason).toBe('UNVERIFIED');
   state.generation++;
   expect((await service.recheck(owner, id)).reason).toBe('ADOPTION_REQUIRED');
-  expect((await service.search(owner, id, { text: 'cancel' }, new AbortController().signal)).reason).toBe('UNVERIFIED');
   state.head = null;
   expect((await service.status(owner, id)).reason).toBe('BRANCH_DELETED');
+  await expect(service.start(owner, id, { requestId: 'deleted', generation: state.generation,
+    action: 'index', expectedHead: null, expectedSource: status.source! })).rejects.toThrow();
   expect(state.writes).toBe(1);
 });
 
-it('only trusts foreign records after verification and uses locally regenerated vectors after restart', async () => {
+it('only trusts foreign records after verification and retains the verified head after restart', async () => {
   const { service, owner, connectionId: id, deps, state, index } = await evaluationFixture();
   await index();
   const { manifest, files } = validateSnapshot(state.tree);
@@ -68,25 +163,19 @@ it('only trusts foreign records after verification and uses locally regenerated 
   replaceFile();
   expect((await adopt('tampered')).reason).toBe('FOREIGN_BRANCH');
   file.inbound--;
-  const model = manifest.indexMetadata.embedding;
-  const revision = model.modelRevision;
-  model.modelRevision = 'unknown';
-  replaceFile();
-  expect((await adopt('incompatible')).reason).toBe('INCOMPATIBLE');
-  model.modelRevision = revision;
-  file.vectors[0] = Buffer.alloc(384 * 4).toString('base64');
   replaceFile();
   expect((await adopt('safe')).state).toBe('current');
   const restarted = createRepositoryInformationModule(deps);
-  const result = await restarted.search(owner, id, { text: 'stop a running task' }, new AbortController().signal);
-  expect(result.hits[0]?.semantic).toBeGreaterThan(0.35);
+  expect((await restarted.status(owner, id)).state).toBe('current');
   expect((await index()).head).toBe(state.head);
   expect(state.writes).toBe(1);
   state.source = 'f'.repeat(40);
-  expect((await restarted.search(owner, id, { text: 'cancel' }, new AbortController().signal)).reason).toBe('STALE');
+  expect((await restarted.status(owner, id)).state).toBe('stale');
   expect((await restarted.start(owner, id, { requestId: 'new', action: 'reindex', generation: state.generation,
     expectedSource: { ...manifest.source, commit: state.source }, expectedHead: state.head })).state).toBe('current');
   expect(state.writes).toBe(2);
+  state.tree.set('unknown', 'unlisted');
+  expect((await restarted.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
 });
 
 it('blocks publication when access, author, source or destination changes during staging', async () => {
@@ -122,7 +211,6 @@ it('reports staging failures, refuses a second writer and retires interrupted st
   const command = { generation: state.generation, action: 'index' as const, expectedHead: null, expectedSource: { ref, commit } };
   const failures = [
     [new Error('LIMIT_EXCEEDED'), 'LIMIT_EXCEEDED'], [new DOMException('timeout', 'TimeoutError'), 'TIMEOUT'],
-    [Object.assign(new Error(), { code: 'MODEL_UNAVAILABLE' }), 'MODEL_UNAVAILABLE'],
     [new ApiFailure('LOCAL_GIT_DRIFT'), 'FAILED'], [new Error('invalid source'), 'FAILED'],
   ] as const;
   for (const [i, [cause, reason]] of failures.entries()) {
@@ -135,8 +223,7 @@ it('reports staging failures, refuses a second writer and retires interrupted st
   const sequence = store.reserve({ connectionId: id, generation: state.generation, repositoryKey: key,
     fingerprint: 'interrupted', requestId: 'lost', source: commit, marker: 'lost', parent: null, adopted: 0,
     authorHash: sha256Hex(access.author), head: null, state: 'staging', digest: '' });
-  const search = () => service.search(owner, id, { text: 'cancel' }, new AbortController().signal);
-  expect((await search()).reason).toBe('BUILDING');
+  expect((await service.status(owner, id)).reason).toBe('UNVERIFIED');
   await expect(service.start(owner, id, { ...command, requestId: 'another' })).rejects.toThrow();
   state.generation++;
   expect((await service.recheck(owner, id)).state).toBe('not_indexed');

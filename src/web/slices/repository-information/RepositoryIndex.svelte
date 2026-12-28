@@ -15,16 +15,15 @@
   const controller = new AbortController();
   const { signal } = controller;
   const states = { current: 'Current', stale: 'Out of date', not_indexed: 'Not indexed', empty: 'No eligible evidence', blocked: 'Blocked' };
-  const phases = { idle: '', reading: 'Reading repository', extracting: 'Indexing files', embedding: 'Creating embeddings',
+  const phases = { idle: '', reading: 'Reading repository', extracting: 'Indexing files',
     verifying: 'Verifying revisions', publishing: 'Publishing index', reconciling: 'Checking publication' };
   const messages = {
     ACCESS_DENIED: 'Check repository permissions and reconnect before indexing.',
     ADOPTION_REQUIRED: 'An existing index needs verification before this factory can use it.',
-    INCOMPATIBLE: 'This index needs a compatible model and parser version.',
+    INCOMPATIBLE: 'This index uses an unsupported format. Re-index with the factory that published it or update this factory.',
     FOREIGN_BRANCH: 'The branch could not be verified. Check its contents before rechecking.',
     BRANCH_DELETED: 'The index branch is missing. Restore the verified branch, then recheck.',
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',
-    MODEL_UNAVAILABLE: 'Restore the packaged local embedding model, then try again.',
     SOURCE_CHANGED: 'The source changed. Review the latest revision before retrying.',
     HEAD_CHANGED: 'The index changed. Recheck before continuing.',
     LIMIT_EXCEEDED: 'The repository exceeds the indexing limits. Reduce eligible content before retrying.',
@@ -87,7 +86,7 @@
     return {
       title: `${labels[intent]}?`, confirmLabel: labels[intent], cancelLabel: 'Cancel',
       message: adopting ? 'Verify the existing index against committed files. This does not change Git history.' :
-        'Everyone with repository access can read the derived terms, declarations and embeddings in Git history.',
+        'Everyone with repository access can read the derived terms, links and declarations in Git history.',
       detail: `${connection.name}: ${source?.ref} at ${source?.commit}. Target: ${INFORMATION_BRANCH}` +
         (head ? ` at ${head}` : '') + (adopting && audit ? `. ${audit.lastIndexedBy.name}, ${audit.lastIndexedAt}` : ''),
     };
@@ -168,7 +167,8 @@
         Index: <code>{status.head?.slice(0, 10)}</code></p>
     {/if}
     {#if status.counts}
-      <p>{status.counts.files} files, {status.counts.sections} sections, {status.counts.symbols} declarations, {status.counts.skipped} skipped</p>
+      <p>{status.counts.files} files, {status.counts.sections} sections, {status.counts.symbols} declarations,
+        {status.counts.references} links, {status.counts.skipped} skipped</p>
     {/if}
   {/if}
 </div>

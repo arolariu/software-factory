@@ -40,18 +40,16 @@ function sectionStarts(text: string, path: string) {
 export function extractDocument(file: SourceFile, text: string): ExtractedFile {
   const { starts, links } = sectionStarts(text, file.path);
   const bytes = Buffer.from(text);
-  const result: ExtractedFile = { file, records: [], inputs: [], links };
+  const result: ExtractedFile = { file, records: [], links };
   for (const [index, section] of starts.entries()) {
     const stop = starts[index + 1]?.offset ?? bytes.length;
     let start = section.offset;
-    let part = 0;
     while (start < stop) {
       let end = Math.min(stop, start + 4096);
       while (end < stop && (bytes[end]! & 0xc0) === 0x80) end--;
       const input = bytes.subarray(start, end).toString();
-      const ids = evidenceIds(file.path, `${section.key}:${part++}`, file.blob, start, end);
+      const ids = evidenceIds(file.path, section.key, file.blob, start, end);
       result.records.push({ ...ids, title: section.title, kind: 'section', start, end, terms: terms(input) });
-      result.inputs.push(input);
       start = end;
     }
   }
@@ -74,7 +72,10 @@ export function resolveReferences(files: readonly {
   const edges = files.map(({ links }) => links.map(({ pathId, anchorId }) => {
     const dest = paths.get(pathId);
     if (!dest) return { state: 'missing' as const, target: null };
-    const hits = anchorId ? dest.records.filter(r => sha256Hex(terms(r.title).join('-')) === anchorId) : [];
+    const hits = anchorId ? dest.records.filter((record, i) => {
+      if (record.kind === 'section' && record.sourceId === dest.records[i - 1]?.sourceId) return false;
+      return sha256Hex(terms(record.title).join('-')) === anchorId;
+    }) : [];
     if (anchorId && hits.length !== 1) {
       return { state: hits.length ? 'ambiguous' as const : 'missing' as const, target: null };
     }

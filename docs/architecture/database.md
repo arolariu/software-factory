@@ -96,7 +96,7 @@ must match the schema, name its columns and not read a whole large table. An ind
 
 | Table | What it holds | Kept until |
 |---|---|---|
-| `repository_information_operations` | Index publication receipts and locally verified information heads, scoped to one connection generation. No document text or vectors. | The connection is deleted |
+| `repository_information_operations` | Index publication receipts and locally verified information heads, scoped to one connection generation. No document text. | The connection is deleted |
 
 ### Connectors
 

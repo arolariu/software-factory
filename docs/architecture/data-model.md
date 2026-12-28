@@ -234,13 +234,16 @@ transaction. A verified takeover cancels the previous owner's update.
 `software-factory-information` has an independent root. The
 [manifest](../../src/shared/slices/repository-information/manifest.ts) binds
 the repository, ref and source commit to build time, Git author, parser,
-model, ranking and policy versions, counts and shard digests. `schema.json`
-describes the manifest and records. Each numbered JSON shard represents one
-file with blob-relative byte ranges, terms, links, static signals and
-base64 little-endian float32 vectors. Git supplies the information commit ID.
+chunking and policy versions, counts and shard digests. `schema.json`
+describes the version 2 manifest and records. Each numbered JSON shard
+represents one file with blob-relative byte ranges, terms and links.
+Parts of a long Markdown section share its logical source ID but have
+distinct evidence IDs bound to the blob and exact UTF-8 byte span.
+Git supplies the information commit ID.
 The [operation receipts](database.md#repository-information) retain local
 trust, not a second copy of the corpus. Replacing a connection or an information
-head requires verification again.
+head requires verification again. A locally verified version 1 head is
+recognized only for an explicit rebuild, never as a source of reusable records.
 
 ## Files and backups
 

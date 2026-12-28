@@ -7,5 +7,9 @@ export function terms(text: string) {
 
 export function evidenceIds(path: string, key: string, blob: string, start: number, end: number) {
   const sourceId = sha256Hex(JSON.stringify([path, key]));
-  return { sourceId, id: sha256Hex(JSON.stringify([sourceId, blob, start, end])) };
+  return { sourceId, id: evidenceId(sourceId, blob, start, end) };
+}
+
+export function evidenceId(sourceId: string, blob: string, start: number, end: number) {
+  return sha256Hex(JSON.stringify([sourceId, blob, start, end]));
 }

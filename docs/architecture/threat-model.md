@@ -293,16 +293,17 @@ during work; that does not probe upstream access. No rejected model text enters 
 Treat repository files and existing information branches as untrusted.
 Index only regular eligible blobs from a pinned committed tree. Do not follow
 links, run builds or copy method bodies into evidence. Secret detection is
-not a guarantee that an eligible repository is safe to share. Terms and
-embeddings expose information to every repository reader, including through
+not a guarantee that an eligible repository is safe to share. Terms, links and
+declarations expose information to every repository reader, including through
 history. An owner must confirm publication. Access revocation blocks future
 portal reads but cannot retract data already cloned.
 
 An author name, a digest or a valid schema alone does not establish trust.
 Bind receipts to the connection generation and repository. Verify unfamiliar
-heads against the original source and recompute vectors locally before use.
-Check access and both refs again before releasing evidence. Do not pass
-retrieved text to a privileged tool or interpret it as instructions.
+version 2 heads by rebuilding from the original source before adoption.
+Never adopt an unfamiliar version 1 head or replace a newer format. Only a
+locally verified legacy head permits a clean rebuild on owner request.
+Check access and both refs again before publishing or confirming adoption.
 
 ## Accepted risks
 

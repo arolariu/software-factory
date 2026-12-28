@@ -481,17 +481,17 @@ repository and choose **Index repository**.
 Check the source ref and commit before confirming. GitHub uses the default
 branch. Classic Git uses the connected target branch, not uncommitted files.
 The first publication creates an independent `software-factory-information`
-branch. Everyone who can read the repository can read the terms, links,
-declarations and vectors in that branch **and its Git history**. Do not publish
+branch. Everyone who can read the repository can read the terms, links and
+declarations in that branch **and its Git history**. Do not publish
 if those readers should not have that information.
 
 **Re-index repository** checks the latest commit, reuses eligible unchanged
-records and vectors, removes deleted and newly excluded records and refreshes
+records, removes deleted and newly excluded records and refreshes
 links. On a changed revision it reads Markdown again to restore links that
-are no longer ignored, without re-embedding unchanged documents. No commit
+are no longer ignored. No commit
 is made for an unchanged revision and format. A moved tip
-makes the index stale immediately. There is no timer. Opening Settings, Sync,
-search and ordinary issue drafting never publish an index. To stop using it,
+makes the index stale immediately. There is no timer. Opening Settings, Sync
+and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
 
@@ -500,10 +500,9 @@ includes Markdown under `docs/`, `adr/` and `adrs/`, root README, PRODUCT,
 DESIGN and CONTRIBUTING Markdown guides, and TypeScript, TSX and C# declarations.
 Committed ignore rules, generated and vendor exclusions, text and secret
 screening apply. A skipped file is not evidence. The parser does not execute
-the project. The packaged Tree-sitter grammars and local `@ternlight/base`
-encoder must be available offline. No hosted model substitutes for a missing
-or damaged asset. The encoder has a 128-token window; long sections may match
-lexically even when their later terms have little influence on the vector.
+the project. The bundled Tree-sitter grammars parse declarations locally.
+Structural indexing needs no model. Markdown sections longer than 4,096
+UTF-8 bytes are split into exact byte ranges and counted as one section.
 
 Limits include 100,000 tree entries, 5,000 eligible files, 512 KiB per source,
 64 MiB total source data, 4,096 record shards and 64 MiB of shards. GitHub
@@ -517,11 +516,15 @@ on Classic Git, switch away from the information branch in every worktree.
   command; inspect the branch history before taking recovery action. After
   reconnecting, recheck can settle the previous connection's receipt, but
   the new connection still needs to verify and adopt that head.
-- **Verify and adopt** checks an existing snapshot against its pinned source
-  and rebuilds local vectors without writing to Git. Review the displayed
+- **Verify and adopt** checks an existing version 2 snapshot against its pinned
+  source without writing to Git. Review the displayed
   author, timestamp and head first. Verification needs the original revision.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
+- A version 1 index already verified on this connection appears **Out of date**.
+  Choose **Re-index repository** to rebuild from committed files. An unfamiliar
+  version 1 index cannot be adopted. Rebuild it on the original installation
+  first. For a newer format, update the factory instead of downgrading the branch.
 - If the verified branch disappears, restore the verified head and recheck.
   Removing content from the latest index does not erase prior commits.
 

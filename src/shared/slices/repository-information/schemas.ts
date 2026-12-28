@@ -17,13 +17,13 @@ export const informationStatus = strictObject({
   head: nullable(informationOid),
   audit: nullable(Type.Pick(informationManifest, ['lastIndexedAt', 'lastIndexedBy', 'source'])),
   counts: nullable(informationManifest.properties.indexMetadata.properties.counts),
-  phase: names('idle', 'reading', 'extracting', 'embedding', 'verifying', 'publishing', 'reconciling'),
+  phase: names('idle', 'reading', 'extracting', 'verifying', 'publishing', 'reconciling'),
   operationId: nullable(id),
   done: Type.Integer({ minimum: 0 }),
   total: Type.Integer({ minimum: 0 }),
   reason: nullable(names(
     'ACCESS_DENIED', 'ADOPTION_REQUIRED', 'INCOMPATIBLE', 'FOREIGN_BRANCH', 'BRANCH_DELETED',
-    'MODEL_UNAVAILABLE', 'SOURCE_CHANGED', 'HEAD_CHANGED', 'LIMIT_EXCEEDED', 'UNVERIFIED',
+    'SOURCE_CHANGED', 'HEAD_CHANGED', 'LIMIT_EXCEEDED', 'UNVERIFIED',
     'CANCELLED', 'TIMEOUT', 'FAILED', 'BRANCH_OCCUPIED',
   )),
 });

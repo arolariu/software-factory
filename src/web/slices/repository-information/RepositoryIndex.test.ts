@@ -13,7 +13,7 @@ const source = { ref: 'refs/heads/trunk', commit: 'a'.repeat(40) };
 const status: InformationStatusDto = {
   generation: 1, source, state: 'stale', head: 'b'.repeat(40), reason: null, operationId: null,
   audit: { source: { ...source, commit: 'c'.repeat(40) }, lastIndexedAt: '2026-01-01T00:00:00.000Z', lastIndexedBy: { name: 'Fixture' } },
-  phase: 'idle', done: 0, total: 0, counts: { sections: 1, symbols: 2, files: 3, references: 0, vectors: 3, skipped: 1 },
+  phase: 'idle', done: 0, total: 0, counts: { sections: 1, symbols: 2, files: 3, references: 4, skipped: 1 },
 };
 
 function render(confirm: () => Promise<boolean>) {
@@ -164,6 +164,7 @@ it('rechecks an uncertain response and never retries the initial write automatic
     await expect.element(page.getByRole('status')).toMatchTextContent(/unconfirmed/);
     await recheck();
     await expect.element(page.getByRole('status')).toMatchTextContent(/Out of date/);
+    expect(document.body.textContent).toContain('4 links');
     expect(starts).toBe(1);
   } finally { await dispose(); }
 });
@@ -266,11 +267,11 @@ it('recovers active work on open and sends a separate cancellation rather than a
       writes.push(String(url));
       return Response.json({ ...status, reason: 'CANCELLED' });
     }
-    return Response.json({ ...status, phase: 'embedding', operationId: 'running', done: 2, total: 3 });
+    return Response.json({ ...status, phase: 'extracting', operationId: 'running', done: 2, total: 3 });
   });
   const dispose = render(async () => false);
   try {
-    await expect.element(page.getByRole('status')).toMatchTextContent(/Creating embeddings.*2\/3/);
+    await expect.element(page.getByRole('status')).toMatchTextContent(/Indexing files.*2\/3/);
     await page.getByRole('button', { name: 'Cancel indexing' }).click();
     await expect.element(page.getByRole('status')).toMatchTextContent(/Indexing cancelled/);
     expect(writes).toEqual(['/api/connections/one/repository-information/operations/running/cancel']);
