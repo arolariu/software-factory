@@ -502,6 +502,8 @@ Choose **Review folders and formats**. GitHub uses the committed default
 branch. Classic Git uses the connected target branch, not uncommitted files.
 Review lists the tree and reads committed ignore rules, not document contents.
 It shows file counts and sizes for each folder and format, 100 groups per page.
+**Repository root** means files at the top level. Folder names start with
+`./`, even if the folder is named `Repository root`.
 
 Check the groups to include. **Select this page** selects only those groups.
 You can clear a page or uncheck individual groups. A selection never includes
@@ -573,10 +575,10 @@ object store and an isolated index, never the checkout or an upstream.
   same selected files at the reviewed revision.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
-- A version 1 index or a version 2 index with the previous source policy
-  already verified on this connection appears **Out of date**.
+- A version 1 index or a version 2 index with the previous source policy or
+  Markdown parser already verified on this connection appears **Out of date**.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
-  version 1 index cannot be adopted. Rebuild it on the original installation
+  index in one of these formats cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.
 - If the verified branch disappears, restore the verified head and recheck.
   Removing content from the latest index does not erase prior commits.

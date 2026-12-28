@@ -7,14 +7,14 @@ import { logEvent } from '../../core/telemetry/logger.js';
 import { inspectTree, rebuildImported } from './adoption.js';
 import { discoveryCache } from './discovery.js';
 import { IndexLimit, selectInventory } from './inventory.js';
-import { policyVersion } from './policy.js';
 import { publication, treeDigest } from './publication.js';
-import { buildSnapshot, validateSnapshot } from './snapshot.js';
+import { buildSnapshot, compatible, validateSnapshot } from './snapshot.js';
 import type { informationStore } from './store.js';
 import type { InformationDeps } from './types.js';
 
 type Context = Awaited<ReturnType<typeof observe>>;
 type Store = ReturnType<typeof informationStore>;
+type Reviewed = ReturnType<ReturnType<typeof discoveryCache>['reviewed']>;
 type Progress = Pick<InformationStatusDto, 'phase' | 'done' | 'total' | 'operationId'>;
 interface Job extends Progress {
   context: Context;
@@ -154,9 +154,9 @@ function retryBuffer() {
 }
 
 async function execute(deps: InformationDeps, store: Store, ctx: Context, job: Job, retry: ReturnType<typeof retryBuffer>,
-  row: ReturnType<typeof reserve>, command: InformationCommandDto, reviewed: Parameters<typeof selectInventory>[0]) {
-  const inventory = selectInventory(reviewed, command.selected);
-  const key = sha256Hex(canonicalJson([command.discovery, command.selected, ctx.author]));
+  row: ReturnType<typeof reserve>, command: InformationCommandDto, reviewed: Reviewed) {
+  const inventory = selectInventory(reviewed.inventory, command.selected);
+  const key = sha256Hex(canonicalJson([reviewed.retryDigest, command.selected, ctx.author]));
   const cached = command.action === 'adopt' ? undefined : retry.take(key);
   const staged = cached ?? await stage(ctx, job, !!row.adopted, command.action, inventory);
   advance(job, 'verifying');
@@ -182,7 +182,7 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
 }
 
 function freshness(manifest: ReturnType<typeof inspectTree>['manifest'], source: Context['source']) {
-  if (manifest.schemaVersion === 1 || manifest.indexMetadata.policyVersion !== policyVersion ||
+  if (manifest.schemaVersion === 1 || !compatible(manifest) ||
     manifest.source.ref !== source.ref || manifest.source.commit !== source.commit) return 'stale';
   return manifest.indexMetadata.counts.files ? 'current' : 'empty';
 }
@@ -274,7 +274,7 @@ export function operations(deps: InformationDeps, store: Store) {
     const startedIn = epoch;
     const ctx = await context(owner, id);
     if (startedIn !== epoch) return { ...baseStatus(ctx), reason: 'CANCELLED' };
-    const fingerprint = sha256Hex(canonicalJson(command));
+    const fingerprint = sha256Hex(canonicalJson([owner.id, ctx.key, command]));
     const existing = store.previous(id, ctx.generation, command.requestId);
     if (existing && existing.fingerprint !== fingerprint) throw new ApiFailure('REQUEST_ID_REUSED');
     if (existing?.state === 'failed') throw new ApiFailure('ACTION_UNAVAILABLE');

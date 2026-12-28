@@ -50,6 +50,7 @@ it('allows a reviewed clean upgrade of a trusted previous v2 policy but never in
   shard.digest = sha256Hex(text);
   state.tree.set(shard.path, text);
   manifest.indexMetadata.policyVersion = 1;
+  manifest.indexMetadata.parserVersions.markdown = 2;
   state.tree.set('manifest.json', canonicalJson(manifest));
   expect((await service.status(owner, id)).state).toBe('stale');
   const review = await service.discover(owner, id, new AbortController().signal);
@@ -57,6 +58,61 @@ it('allows a reviewed clean upgrade of a trusted previous v2 policy but never in
   expect((await index()).state).toBe('current');
   expect([...state.tree.values()].join('')).not.toContain('credentials.md');
   expect(state.writes).toBe(2);
+});
+
+it('rebuilds a trusted snapshot with searchable destinations from the previous Markdown parser', async () => {
+  const texts = new Map([['README.md', '> [ref]: omitted/privatecanary.md\n\n[Guide][ref]']]);
+  const { service, owner, connectionId: id, index, state } = await evaluationFixture(texts);
+  await index();
+  const { manifest, files } = validateSnapshot(state.tree);
+  const shard = manifest.indexMetadata.shards[0]!;
+  const file = files[0]!;
+  file.records[0]!.terms.push('privatecanary');
+  const text = canonicalJson(file);
+  shard.bytes = Buffer.byteLength(text);
+  shard.digest = sha256Hex(text);
+  state.tree.set(shard.path, text);
+  manifest.indexMetadata.parserVersions.markdown = 2;
+  state.tree.set('manifest.json', canonicalJson(manifest));
+  expect((await service.status(owner, id)).state).toBe('stale');
+  expect((await index()).state).toBe('current');
+  expect(validateSnapshot(state.tree).files[0]!.records[0]!.terms).toEqual(['guide', 'ref']);
+  expect(state.writes).toBe(2);
+});
+
+it('reuses refused staging across fresh reviews only for the same owner and inventory', async () => {
+  const texts = new Map([['README.md', 'first']]);
+  const { deps, owner, connectionId: id, state } = await evaluationFixture(texts);
+  const access = await deps.access(owner, id);
+  const read = vi.spyOn(access.reader, 'read');
+  let refused = true;
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, git: {
+    ...access.git, async write(...args) {
+      if (refused) throw new Error('PUSH_REFUSED');
+      return access.git.write(...args);
+    },
+  } }) });
+  async function review(who: typeof owner, requestId: string) {
+    const page = await service.discover(who, id, new AbortController().signal);
+    return { action: 'index' as const, generation: state.generation, expectedHead: null, expectedSource: page.source,
+      requestId, discovery: page.fingerprint, selected: [0] };
+  }
+  const first = await review(owner, 'first');
+  expect((await service.start(owner, id, first)).reason).toBe('PUSH_REFUSED');
+  const retry = await review(owner, 'retry');
+  expect.soft(retry.discovery).not.toBe(first.discovery);
+  expect((await service.start(owner, id, retry)).reason).toBe('PUSH_REFUSED');
+  expect(read).toHaveBeenCalledTimes(1);
+  const other = { id: 'another' };
+  expect((await service.start(other, id, await review(other, 'other'))).reason).toBe('PUSH_REFUSED');
+  expect(read).toHaveBeenCalledTimes(2);
+  texts.set('README.md', 'later');
+  refused = false;
+  const final = await review(other, 'final');
+  expect((await service.start(other, id, final)).state).toBe('current');
+  expect(validateSnapshot(state.tree).files[0]!.records[0]!.terms).toEqual(['later']);
+  await expect(service.start(owner, id, final)).rejects.toThrow('REQUEST_ID_REUSED');
+  expect(state.writes).toBe(1);
 });
 
 it('will not adopt evidence outside the selection or reuse refused staging for another selection', async () => {

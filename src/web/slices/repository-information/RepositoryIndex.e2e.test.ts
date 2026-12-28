@@ -17,7 +17,8 @@ test(`requires a reviewed choice and explicit confirmation on ${provider}`, asyn
       const group = { directory: '資料', format: 'markdown', files: 1, bytes: 20, approved: false };
       return route.fulfill({ json: { generation: 1, source, head: null, fingerprint, skipped: 1,
         nextOffset: offset ? null : 100, groups: offset ? [{ ...group, position: 100 }] :
-          Array.from({ length: 100 }, (_, position) => ({ ...group, position, directory: `item-${position}` })) } });
+          Array.from({ length: 100 }, (_, position) => ({ ...group, position,
+            directory: ['.', 'Repository root'][position] ?? `item-${position}` })) } });
     }
     if (route.request().method() === 'POST') commands.push(route.request().postDataJSON());
     return route.fulfill({ json: {
@@ -35,12 +36,13 @@ test(`requires a reviewed choice and explicit confirmation on ${provider}`, asyn
   await expect(review).toBeFocused();
   await review.press('Enter');
   await group.getByRole('button', { name: 'Select this page' }).press('Enter');
-  const first = group.getByRole('checkbox', { name: /item-0.*Markdown/ });
+  const first = group.getByRole('checkbox', { name: /^Repository root.*Markdown/ });
   await expect(first).toBeChecked();
   await first.press('Space');
   await expect(first).not.toBeChecked();
+  await expect(group.getByRole('checkbox', { name: /^\.\/Repository root.*Markdown/ })).toBeChecked();
   await group.getByRole('button', { name: 'Next page' }).press('Enter');
-  const last = group.getByRole('checkbox', { name: /資料.*Markdown/ });
+  const last = group.getByRole('checkbox', { name: /^\.\/資料.*Markdown/ });
   await expect(last).not.toBeChecked();
   await last.press('Space');
   const button = group.getByRole('button', { name: 'Index repository', exact: true });

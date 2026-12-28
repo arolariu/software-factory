@@ -19,13 +19,13 @@ interface BuildInput {
   progress?: (phase: 'reading' | 'extracting', done: number, total: number) => void;
 }
 
-function versions() {
-  return { policyVersion, chunkerVersion: 2, parserVersions: { markdown: 2, typescript: 2, csharp: 2 } };
+function versions(markdown = 3) {
+  return { policyVersion, chunkerVersion: 2, parserVersions: { markdown, typescript: 2, csharp: 2 } };
 }
 
-export function compatible(manifest: InformationManifestDto, policy = policyVersion) {
+export function compatible(manifest: InformationManifestDto, policy = policyVersion, markdown?: number) {
   const { counts: _counts, shards: _shards, ...previous } = manifest.indexMetadata;
-  return canonicalJson(previous) === canonicalJson({ ...versions(), policyVersion: policy });
+  return canonicalJson(previous) === canonicalJson({ ...versions(markdown), policyVersion: policy });
 }
 
 async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, allowed: (path: string) => boolean) {

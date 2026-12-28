@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { discoveryCache } from './discovery.js';
 import { collectInventory, readEligible } from './inventory.js';
 import { githubSource } from './github-source.js';
 
@@ -16,6 +17,23 @@ const reader = {
   read: async (_pin: typeof pin, entry: { path: string }) =>
     Buffer.from(entry.path === '.gitignore' ? '*.tmp.ts' : 'Other.cs'),
 };
+
+it('evicts old reviews beyond eight or a combined 100,000 eligible files', async () => {
+  const cache = discoveryCache();
+  const ctx = { owner: { id: 'one' }, id: 'connection', key: 'repository', generation: 1, pin, head: null,
+    reader: { ...reader, list: async () => [file('guide.md')] } };
+  const pages = [];
+  for (let i = 0; i < 9; i++) {
+    const { fingerprint } = await cache.discover(ctx, signal);
+    pages.push({ fingerprint, offset: 0 });
+  }
+  await expect(cache.discover(ctx, signal, pages[0])).rejects.toThrow('ACTION_UNAVAILABLE');
+  await expect(cache.discover(ctx, signal, pages[1])).resolves.toMatchObject({ fingerprint: pages[1]!.fingerprint });
+  ctx.reader.list = async () => Array.from({ length: 99_999 }, (_, i) => file(`${i}.md`));
+  await cache.discover(ctx, signal);
+  await expect(cache.discover(ctx, signal, pages[7])).rejects.toThrow('ACTION_UNAVAILABLE');
+  await expect(cache.discover(ctx, signal, pages[8])).resolves.toMatchObject({ fingerprint: pages[8]!.fingerprint });
+}, 30_000);
 
 it('does not inherit approval by ancestry, format or blob', async () => {
   let sourcePreloads = 0;

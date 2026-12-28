@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Requester } from '../../../shared/core/types.js';
 import type { InformationCommandDto, InformationDiscoveryDto, InformationPageDto } from '../../../shared/slices/repository-information/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -17,6 +18,7 @@ interface Binding {
 interface Review {
   binding: string;
   fingerprint: string;
+  retryDigest: string;
   inventory: Awaited<ReturnType<typeof collectInventory>>;
   expires: number;
   shown: number;
@@ -29,8 +31,8 @@ function identity({ owner, id, key, generation, pin, head }: Binding) {
 export function discoveryCache() {
   const reviews = new Map<string, Review>();
   function current(ctx: Binding, fingerprint: string) {
-    const review = reviews.get(identity(ctx));
-    if (!review || review.expires <= Date.now() || review.fingerprint !== fingerprint) {
+    const review = reviews.get(fingerprint);
+    if (!review || review.expires <= Date.now() || review.binding !== identity(ctx)) {
       throw new ApiFailure('ACTION_UNAVAILABLE');
     }
     return review;
@@ -40,16 +42,18 @@ export function discoveryCache() {
     const binding = identity(ctx);
     const inventory = await collectInventory(ctx.reader, ctx.pin, signal);
     signal.throwIfAborted();
-    const fingerprint = sha256Hex(canonicalJson([binding, inventory.digest, inventory.skipped]));
-    const review = { binding, inventory, fingerprint, expires: Date.now() + 300_000, shown: 0 };
-    reviews.delete(binding);
+    const retryDigest = sha256Hex(canonicalJson([binding, inventory.digest, inventory.skipped]));
+    // Equal inputs may reuse refused staging, never another review's lifetime or page cursor.
+    const fingerprint = sha256Hex(canonicalJson([retryDigest, randomUUID()]));
+    const now = Date.now();
+    const review = { binding, inventory, fingerprint, retryDigest, expires: now + 300_000, shown: 0 };
     let files = inventory.files.length;
     for (const other of [...reviews.values()].reverse()) {
-      if (other.expires <= Date.now() || files + other.inventory.files.length > 100_000) reviews.delete(other.binding);
+      if (other.expires <= now || files + other.inventory.files.length > 100_000) reviews.delete(other.fingerprint);
       else files += other.inventory.files.length;
     }
     if (reviews.size >= 8) reviews.delete(reviews.keys().next().value!);
-    reviews.set(binding, review);
+    reviews.set(fingerprint, review);
     return review;
   }
 
@@ -75,7 +79,7 @@ export function discoveryCache() {
       if (!Array.isArray(selected) || !selected.length || selected.length > 5000 ||
         selected.some((position, i) => !Number.isInteger(position) || position < 0 || position >= review.shown ||
           (i > 0 && position <= selected[i - 1]!))) throw new ApiFailure('INVALID_REQUEST');
-      return review.inventory;
+      return { inventory: review.inventory, retryDigest: review.retryDigest };
     },
   };
 }

@@ -1,34 +1,24 @@
 import { posix } from 'node:path';
 import { marked } from 'marked';
+import { parse, postprocess, preprocess } from 'micromark';
 import { sha256Hex } from '../../core/security/digest.js';
 import { evidenceIds, terms } from './lexical.js';
 import type { EvidenceRecord, ExtractedFile, SourceFile } from './types.js';
 
-function destinationEnd(text: string, start: number) {
-  let depth = 1;
-  let angle = text[start] === '<';
-  let end = start;
-  while (end < text.length && depth) {
-    const char = text[end++];
-    if (char === '\n' || char === '\r') break;
-    if (char === '\\') end++;
-    else if (angle) angle = char !== '>';
-    else if (char === '(') depth++;
-    else if (char === ')') depth--;
-  }
-  return end;
-}
-
-// Destinations belong to the filtered graph, not to searchable headings or terms.
-// Keep original byte positions even for non-ASCII links and long sections.
-function maskDestinations(text: string) {
-  const syntax = /(?<=\])\(\s*|^ {0,3}\[[^\]\r\n]+\]:\s*[^\r\n]*/gmu;
+function maskDestinations(text: string, heading = false) {
+  const tokenizer = heading ? parse().text() : parse().document();
+  const events = postprocess(tokenizer.write(preprocess()(text, undefined, true)));
+  // Micromark counts UTF-16 offsets after removing the BOM. Evidence spans count original UTF-8 bytes.
+  const bom = text.startsWith('\uFEFF') ? 1 : 0;
   let masked = '';
   let cursor = 0;
-  for (let match = syntax.exec(text); match; match = syntax.exec(text)) {
-    if (match[0].startsWith('(')) syntax.lastIndex = destinationEnd(text, syntax.lastIndex);
-    masked += text.slice(cursor, match.index) + ' '.repeat(Buffer.byteLength(text.slice(match.index, syntax.lastIndex)));
-    cursor = syntax.lastIndex;
+  for (const [event, token] of events) {
+    if (event !== 'enter' || !['definition', 'resource', 'autolink'].includes(token.type)) continue;
+    const start = token.start.offset + bom;
+    const end = token.end.offset + bom;
+    masked += text.slice(cursor, start);
+    if (!heading) masked += ' '.repeat(Buffer.byteLength(text.slice(start, end)));
+    cursor = end;
   }
   return masked + text.slice(cursor);
 }
@@ -43,7 +33,7 @@ function sectionStarts(text: string, path: string) {
   for (const token of tokens) {
     if (token.type === 'heading') {
       chain.length = token.depth - 1;
-      chain.push(maskDestinations(token.text).trim().slice(0, 256));
+      chain.push(maskDestinations(token.text, true).trim().slice(0, 256));
       const key = JSON.stringify(chain);
       const count = (occurrences.get(key) ?? 0) + 1;
       occurrences.set(key, count);

@@ -13,7 +13,8 @@ export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, 
   if (manifest.repositoryId !== pin.repositoryId || (!trusted && manifest.source.ref !== pin.ref) ||
     manifest.lastIndexedBy.name !== author) throw new Error('FOREIGN_BRANCH');
   if (prior && !compatible(prior.manifest)) {
-    if (trusted && compatible(prior.manifest, 1)) return { manifest, prior: null };
+    // Markdown parser 2 could index unchecked destinations. Rebuild trusted heads without reusing shards.
+    if (trusted && (compatible(prior.manifest, 1, 2) || compatible(prior.manifest, 2, 2))) return { manifest, prior: null };
     throw new Error('INCOMPATIBLE');
   }
   return { manifest, prior };

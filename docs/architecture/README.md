@@ -367,20 +367,23 @@ owns [manual publication](../operations.md#index-a-repository), status and recov
 Its owner-only discovery route groups eligible committed entries by exact
 directory and format in UTF-8 byte order. Each page and command checks the
 connection and both revisions. The server keeps at most eight reviews and
-100,000 eligible entries in memory for up to five minutes. The fingerprint
-binds the owner, connection generation, repository, source ref and commit,
+100,000 eligible entries in memory for up to five minutes. Each review has
+its own fingerprint, expiry and paging progress. A separate digest binds
+the owner, connection and generation, repository, source ref and commit,
 information head, policy, ignore files and ordered inventory. Commands
 identify groups by sorted, unique positions already shown in that review.
 No paths or wildcard approvals come from the browser.
 
 The slice builds a structural snapshot from selected Markdown and declarations,
 checks the resulting shards and verifies both revisions before publication.
-Selection precedes blob batching, record reuse and link resolution. A change
+Selection precedes blob batching, record reuse and link resolution. Markdown
+destinations and reference definitions are masked at their original UTF-8
+locations before extracting searchable terms. A change
 of selection can require re-reading Markdown without a source change.
 Adoption rebuilds the snapshot from its original source and compares the
 processing versions, counts and shard digests without writing to Git. It
-cannot add files outside the reviewed selection. The same restriction applies
-to the short-lived staging buffer for retries.
+cannot add files outside the reviewed selection. After a definite refusal,
+a fresh review can reuse staging only for the same digest, selection and author.
 Neither the issue composer nor its drafting sessions depend on this index.
 
 ## Deployment

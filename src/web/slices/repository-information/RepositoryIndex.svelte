@@ -290,7 +290,7 @@
           <label>
             <input type="checkbox" checked={chosen.has(group.position)}
               onchange={event => choose([group], event.currentTarget.checked)} />
-            <span><bdi>{group.directory === '.' ? 'Repository root' : group.directory}</bdi> · {formats[group.format]}</span>
+            <span><bdi>{group.directory === '.' ? 'Repository root' : `./${group.directory}`}</bdi> · {formats[group.format]}</span>
             <span class="size">{group.files.toLocaleString()} {group.files === 1 ? 'file' : 'files'}, {group.bytes.toLocaleString()} bytes</span>
           </label>
         {/each}

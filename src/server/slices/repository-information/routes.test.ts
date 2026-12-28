@@ -62,6 +62,21 @@ it('reports measured discovery failures without disclosing denied paths', async 
   } finally { await app.close(); }
 });
 
+it('keeps paging progress independent across reviews of identical content', async () => {
+  const texts = new Map(Array.from({ length: 101 }, (_, i) => [`folder-${i}/a.md`, 'a']));
+  const { service, state, owner, connectionId: id } = await evaluationFixture(texts);
+  const signal = new AbortController().signal;
+  const first = await service.discover(owner, id, signal);
+  await service.discover(owner, id, signal, { fingerprint: first.fingerprint, offset: 100 });
+  const second = await service.discover(owner, id, signal);
+  const command = { requestId: 'review', action: 'index' as const, generation: state.generation, expectedHead: null,
+    expectedSource: first.source, discovery: second.fingerprint, selected: [100] };
+  await expect(service.start(owner, id, command)).rejects.toThrow('INVALID_REQUEST');
+  const result = await service.start(owner, id, { ...command, discovery: first.fingerprint });
+  expect(result.counts).toMatchObject({ files: 1, skipped: 100 });
+  expect(state.writes).toBe(1);
+});
+
 it('paginates an immutable inventory, checks pins and rejects stale or unseen positions before source work', async () => {
   const texts = new Map(Array.from({ length: 101 }, (_, i) => [`folder-${i}/a.md`, 'a']));
   const { service, state, owner, connectionId: id, deps } = await evaluationFixture(texts);
@@ -99,6 +114,9 @@ it('paginates an immutable inventory, checks pins and rejects stale or unseen po
   try {
     await expect(service.discover(owner, id, signal, page)).rejects.toThrow();
     await expect(service.start(owner, id, command)).rejects.toThrow();
+    await service.discover(owner, id, signal);
+    await expect(service.start(owner, id, { ...command, selected: [0] })).rejects.toThrow('ACTION_UNAVAILABLE');
+    await expect(service.discover(owner, id, signal, page)).rejects.toThrow('ACTION_UNAVAILABLE');
   } finally { now.mockRestore(); }
   expect(read).not.toHaveBeenCalled();
   expect(state.writes).toBe(0);

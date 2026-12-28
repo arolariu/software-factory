@@ -57,7 +57,7 @@ it.each(['github', 'local_git'])('reviews current groups with the keyboard on %s
       const group = discovery.groups[0]!;
       return Response.json(body.offset ? { ...discovery, groups: [{ ...group, position: 100, directory: path }] } :
         { ...discovery, nextOffset: 100, groups: Array.from({ length: 100 }, (_, position) =>
-          ({ ...group, position, directory: `folder-${position}` })) });
+          ({ ...group, position, directory: ['.', 'Repository root'][position] ?? `folder-${position}` })) });
     }
     if (url.endsWith('/operations')) commands.push(JSON.parse(String(init?.body)));
     return Response.json(commands.length ? { ...status, state: 'current' } : status);
@@ -72,14 +72,15 @@ it.each(['github', 'local_git'])('reviews current groups with the keyboard on %s
     await expect.element(bulk()).toHaveFocus();
     await expect.element(submit()).toBeDisabled();
     await userEvent.keyboard('{Enter}');
-    const first = page.getByRole('checkbox', { name: /folder-0.*Markdown/ });
+    const first = page.getByRole('checkbox', { name: /^Repository root.*Markdown/ });
     await expect.element(first).toBeChecked();
     first.element().focus();
     await userEvent.keyboard(' ');
     await expect.element(first).not.toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: /^\.\/Repository root.*Markdown/ })).toBeChecked();
     page.getByRole('button', { name: 'Next page' }).element().focus();
     await userEvent.keyboard('{Enter}');
-    const last = page.getByRole('checkbox', { name: /資料.*Markdown/ });
+    const last = page.getByRole('checkbox', { name: /^\.\/資料.*Markdown/ });
     await expect.element(last).not.toBeChecked();
     expect(pages).toEqual([{}, { fingerprint: discovery.fingerprint, offset: 100 }]);
     const panel = page.getByRole('group', { name: 'Repository index for Catalog' }).element();

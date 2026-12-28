@@ -14,6 +14,18 @@ it('keeps link labels and original spans but excludes destination names from lex
   expect(records[1]).toMatchObject({ title: 'Next', terms: ['next'], start: Buffer.byteLength(first) });
 });
 
+it('masks nested definitions and destinations without hiding visible prose or literal examples', () => {
+  const first = '\uFEFFCafé 🚀\r\n\r\n> [ref]: omitted/privatecanary.md\r\n\r\n- > [other]:\r\n  >   <資料/hidden.md>\r\n\r\n';
+  const next = '# [Read][ref]\r\n[More][other] and [![diagram](imagecanary.md)](linkcanary.md) after\r\n' +
+    '`[visible](example.md)`\r\n\r\n    [literal]: sample.md\r\n';
+  const doc = extract('guide.md', first + next);
+  expect(doc.records.map(r => r.terms)).toEqual([['café'], ['read', 'ref', 'more', 'other', 'and', 'diagram',
+    'after', 'visible', 'example', 'md', 'literal', 'sample']]);
+  expect(doc.records.map(r => Buffer.from(first + next).subarray(r.start, r.end).toString())).toEqual([first, next]);
+  expect(doc.links).toContain('omitted/privatecanary.md');
+  expect(referenceKeys(doc, () => false)).toEqual([]);
+});
+
 it('pins duplicate headings and resolves only repository links', () => {
   const first = '# Intro\r\n\r\nCafé \u{1F680}\r\n```\r\n# Not a section\r\n```\r\n';
   const text = first + '# Intro\r\nSecond';
