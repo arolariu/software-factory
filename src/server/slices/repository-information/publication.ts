@@ -37,10 +37,11 @@ export function publication(git: ReturnType<typeof githubPublication>) {
   return {
     ...git, reconcile,
     async publish(receipt: WriteReceipt, files: SnapshotTree, previous: SnapshotTree,
-      dispatch?: () => void, refused?: () => void) {
+      dispatch?: () => void, refused?: () => void, sourceRef?: string) {
       if (await git.head() !== receipt.parent || treeDigest(files) !== receipt.digest) throw new Error('HEAD_CHANGED');
-      const head = await git.write(receipt.parent, receipt.source, files, message(receipt.marker), previous, dispatch).catch((error: unknown) => {
-        if (error instanceof BeforeDispatchFailure || error instanceof ArtifactStaleHeadError ||
+      const head = await git.write(receipt.parent, receipt.source, files, message(receipt.marker), previous, dispatch, sourceRef).catch((error: unknown) => {
+        if ((error instanceof Error && error.message === 'PUSH_REFUSED') ||
+          error instanceof BeforeDispatchFailure || error instanceof ArtifactStaleHeadError ||
           (error instanceof ProviderFailure && [400, 401, 403, 404, 409, 422].includes(error.status)) ||
           (error instanceof ApiFailure && error.code === 'RATE_LIMITED' && error.effectState !== 'uncertain')) refused?.();
         throw error;

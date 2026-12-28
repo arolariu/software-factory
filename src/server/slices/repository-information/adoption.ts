@@ -9,7 +9,7 @@ export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, 
   // An admitted v1 permits a clean rebuild only. Never reuse records or adopt an unknown v1.
   const prior = legacy ? null : validateSnapshot(tree);
   const manifest = prior?.manifest ?? checkLegacyHead(tree);
-  if (manifest.repositoryId !== pin.repositoryId || manifest.source.ref !== pin.ref ||
+  if (manifest.repositoryId !== pin.repositoryId || (!trusted && manifest.source.ref !== pin.ref) ||
     manifest.lastIndexedBy.name !== author) throw new Error('FOREIGN_BRANCH');
   if (prior && !compatible(prior.manifest)) throw new Error('INCOMPATIBLE');
   return { manifest, prior };

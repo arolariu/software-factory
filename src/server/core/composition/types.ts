@@ -20,7 +20,7 @@ import type { IssueRoutesPort } from '../../slices/issues/routes.js';
 import type { BrainstormWorkerFactory, IssuesModule } from '../../slices/issues/module.js';
 import type { createJobsModule } from '../../slices/jobs/module.js';
 import type { JobRoutesPort } from '../../slices/jobs/routes.js';
-import type { LocalGitConnector } from '../../slices/repo-connectors/module.js';
+import type { createGitHubCache, LocalGitConnector } from '../../slices/repo-connectors/module.js';
 import type { McpServerStore } from '../../slices/mcp-servers/module.js';
 import type { PluginStore } from '../../slices/plugins/module.js';
 import type { PullRequestRoutesPort } from '../../slices/pull-requests/routes.js';
@@ -44,6 +44,7 @@ import type { MarkdownGenerator } from '../copilot/generation.js';
 
 /** Direct per-slice HTTP route ports wired by `createConfiguredPortal` and `registerPortalRoutes`. */
 export interface PortalSlicePorts {
+  readonly githubCache?: ReturnType<typeof createGitHubCache> | undefined;
   readonly identity: IdentityPort;
   readonly artifacts?: ArtifactRoutesPort | undefined;
   readonly repositoryInformation?: ReturnType<typeof createRepositoryInformationModule>;

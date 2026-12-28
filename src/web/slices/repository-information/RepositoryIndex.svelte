@@ -24,6 +24,8 @@
     FOREIGN_BRANCH: 'The branch could not be verified. Check its contents before rechecking.',
     BRANCH_DELETED: 'The index branch is missing. Restore the verified branch, then recheck.',
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',
+    PUSH_REFUSED: 'GitHub refused the update. Check branch rules, signing requirements and write access, then recheck the index.',
+    CACHE_UNAVAILABLE: 'Refresh the local copy. Check Git, repository access and free space, then recheck the index.',
     SOURCE_CHANGED: 'The source changed. Review the latest revision before retrying.',
     HEAD_CHANGED: 'The index changed. Recheck before continuing.',
     LIMIT_EXCEEDED: 'The repository exceeds the indexing limits. Reduce eligible content before retrying.',
@@ -86,9 +88,12 @@
     return {
       title: `${labels[intent]}?`, confirmLabel: labels[intent], cancelLabel: 'Cancel',
       message: adopting ? 'Verify the existing index against committed files. This does not change Git history.' :
-        'Everyone with repository access can read the derived terms, links and declarations in Git history.',
+        'Everyone with repository access can read the derived terms, links and declarations in Git history.' +
+        (connection.provider === 'github' && connection.host === 'github.com'
+          ? ' The first index and large updates use unsigned Git commits.' : ''),
       detail: `${connection.name}: ${source?.ref} at ${source?.commit}. Target: ${INFORMATION_BRANCH}` +
-        (head ? ` at ${head}` : '') + (adopting && audit ? `. ${audit.lastIndexedBy.name}, ${audit.lastIndexedAt}` : ''),
+        (head ? ` at ${head}` : '') + (adopting && audit ? `. ${audit.lastIndexedBy.name}, ${audit.lastIndexedAt}` : '') +
+        (audit && audit.source.ref !== source?.ref ? `. Previous source: ${audit.source.ref}.` : ''),
     };
   }
   async function start() {
@@ -140,7 +145,7 @@
         {status.reason === 'ADOPTION_REQUIRED' ? 'Existing index' : states[status.state]}
         {#if status.reason === 'LIMIT_EXCEEDED' && status.limit}
           {status.limit.resource}: {status.limit.actual.toLocaleString()} {status.limit.unit}
-          (limit of {status.limit.maximum.toLocaleString()}). Reduce eligible content and retry.
+          exceeds the limit of {status.limit.maximum.toLocaleString()}. Reduce eligible content and retry.
         {:else if status.reason} {messages[status.reason]}{/if}
       {:else}Checking index{/if}
     </span>

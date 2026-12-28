@@ -11,6 +11,7 @@ export interface GitProbeResult {
 export interface GitAuth {
   username: string;
   token: string;
+  seed?(path: string, branch: string, remote: string, signal?: AbortSignal): Promise<boolean>;
 }
 
 export type GitRunner = (

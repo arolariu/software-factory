@@ -6,6 +6,7 @@ import type { IndexedFile } from './shards.js';
 
 export interface InformationDeps {
   db: SQLite.Database;
+  localGeneration?(owner: Requester, id: string): number | undefined;
   access(owner: Requester, id: string): Promise<{
     reader: SourceReader;
     git: ReturnType<typeof githubPublication>;

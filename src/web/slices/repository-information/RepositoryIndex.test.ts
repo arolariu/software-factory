@@ -43,6 +43,33 @@ it('shows the measured index size and limit after a failed re-index', async () =
   } finally { await dispose(); }
 });
 
+it.each([
+  ['PUSH_REFUSED', 'branch rules, signing requirements and write access'],
+  ['CACHE_UNAVAILABLE', 'Refresh the local copy'],
+])('reports the remedy for %s', async (reason, remedy) => {
+  vi.stubGlobal('fetch', async () => Response.json({ ...status, reason }));
+  const dispose = render(async () => false);
+  try {
+    await expect.element(page.getByRole('status')).toMatchTextContent('Out of date');
+    expect(page.getByRole('status').element().textContent).toContain(remedy);
+  } finally { await dispose(); }
+});
+
+it('explains an exact indexing limit and the previous ref before a branch change', async () => {
+  vi.stubGlobal('fetch', async () => Response.json({ ...status, source: { ...source, ref: 'refs/heads/new' },
+    reason: 'LIMIT_EXCEEDED', limit: { resource: 'Ignore files', actual: 257, maximum: 256, unit: 'items' } }));
+  const confirm = vi.fn(async () => false);
+  const dispose = render(confirm);
+  try {
+    await expect.element(page.getByRole('status')).toMatchTextContent(/Ignore files: 257 items exceeds the limit of 256/);
+    await page.getByRole('button', { name: 'Re-index repository' }).click();
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({
+      detail: expect.stringContaining('Previous source: refs/heads/trunk'),
+      message: expect.stringContaining('unsigned Git commits'),
+    }));
+  } finally { await dispose(); }
+});
+
 it('withholds actions and audit details for a response from a different generation', async () => {
   vi.stubGlobal('fetch', async () => Response.json({ ...status, generation: 2 }));
   const dispose = render(async () => true);

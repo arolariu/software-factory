@@ -23,6 +23,14 @@ import {
 const nonempty = Type.String({ minLength: 1 });
 const provider = names(...IDENTITY_PROVIDERS);
 
+export const GitHubCacheStatus = strictObject({
+  generation: Type.Integer({ minimum: 1 }),
+  state: names('idle', 'preparing', 'ready', 'failed'),
+  information: names('unknown', 'absent', 'ready', 'failed'),
+  problem: Type.Optional(names('CACHE_FULL', 'FETCH_FAILED')),
+});
+export type GitHubCacheStatusDto = Static<typeof GitHubCacheStatus>;
+
 /** Request body schema for `POST /api/connections/:id/sync`. */
 export const SyncRequestSchema = strictObject({
   trigger: Type.Optional(names(...SYNC_TRIGGERS)),

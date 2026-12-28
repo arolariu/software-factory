@@ -24,7 +24,8 @@ import {
 } from '../../slices/issues/module.js';
 import { createJobsModule } from '../../slices/jobs/module.js';
 import { createPullRequestsModule } from '../../slices/pull-requests/module.js';
-import { createLocalGitConnector, type createLocalSelections } from '../../slices/repo-connectors/module.js';
+import { createGitHubCache, createLocalGitConnector, type createLocalSelections } from '../../slices/repo-connectors/module.js';
+import { logEvent } from '../telemetry/logger.js';
 import type { BoundRepositoryAccess } from '../../slices/repositories/types.js';
 import {
   createRepositoriesModule,
@@ -56,6 +57,7 @@ export function createConfiguredPortal(
     origin: string;
     registry: Registry;
     localSelections?: ReturnType<typeof createLocalSelections>;
+    repositoriesRoot?: string;
     keepSignedIn?: ManagementOptions['keepSignedIn'];
   },
   vault: CredentialVault,
@@ -81,7 +83,7 @@ export function createConfiguredPortal(
   const repositoryAccess = (id: string, requester: Requester) =>
     localGit?.resolve(id, requester) ? 'valid' as const : identity.readGrant(id, requester);
 
-  async function verifyConnection(connection: BoundRepositoryAccess, requester: Requester) {
+  async function verifyConnection(connection: BoundRepositoryAccess, requester: Requester, token?: string) {
     if (connection.grantId === null) {
       if (!localGit) throw new ApiFailure('ACCESS_DENIED');
       await localGit.verify(connection.id, requester);
@@ -89,9 +91,9 @@ export function createConfiguredPortal(
     }
     const host = connection.provider === 'github' ? connection.target.host : 'azure-devops';
     const registration = setup.registry.registration(host, 'repository');
-    const tokens = await identity.readTokens(connection.grantId, requester);
+    const accessToken = token ?? (await identity.readTokens(connection.grantId, requester)).accessToken;
     const proof = await transport
-      .verifyRepository(registration, connection.target, tokens.accessToken)
+      .verifyRepository(registration, connection.target, accessToken)
       .catch((error: unknown) => {
         if (error instanceof ApiFailure && error.code === 'NOT_FOUND') {
           throw new ApiFailure('ACCESS_DENIED');
@@ -122,8 +124,54 @@ export function createConfiguredPortal(
     return { connection, token, subject: connection.subject };
   }
   const coordinator = createGitHubAccessCoordinator({ resolve: resolveGitHub, fetcher: request, now: Date.now });
+  function deny(id: string, owner: Requester, generation: number) {
+    const denied = identity.markConnectionDenied(id, owner, generation);
+    if (denied) { repositoryInformation.clearRetry(); cleanCaches(); }
+    return denied;
+  }
+  const githubCache = setup.repositoriesRoot ? createGitHubCache(setup.repositoriesRoot, (owner, id) => {
+    const access = identity.readGrant(id, owner);
+    if (access === 'denied') return;
+    const connection = identity.repositoryContext(id, owner);
+    if (connection?.provider !== 'github' || connection.target.host !== 'github.com') return;
+    const { generation, repositoryId, subject, target } = connection;
+    return { generation, repositoryId, subject, unverified: access !== 'valid',
+      url: `https://github.com/${encodeURIComponent(target.scope)}/${encodeURIComponent(target.name)}.git` };
+  }, async (owner, id) => {
+    const { connection, token } = await resolveGitHub(owner, id);
+    if (!token) throw new ApiFailure('ACCESS_DENIED');
+    try {
+      await verifyConnection(connection, owner, token);
+      identity.markConnectionVerified(id, owner, connection.generation);
+    } catch (error) {
+      if (error instanceof ApiFailure && error.code === 'ACCESS_DENIED') deny(id, owner, connection.generation);
+      throw error;
+    }
+    return token;
+  }) : undefined;
+  function connected(owner: Requester, id: string) {
+    repositoryInformation.clearRetry();
+    workers.initializeArtifactBranch(owner, id);
+    if (githubCache) void Promise.resolve().then(() => githubCache.prepare(owner, id))
+      .catch(error => logEvent('warn', 'REPOSITORY_PREPARATION_FAILED', {}, error));
+  }
+  const cacheOwner = createPortalOwnerResolver(db);
+  async function sweep() {
+    const owner = cacheOwner();
+    if (!githubCache || !owner) return;
+    const live = identity.connections(owner).items.filter(item =>
+      item.provider === 'github' && item.host === 'github.com' && item.access !== 'denied');
+    await githubCache.sweep(owner, live.map(item => item.id));
+  }
+  let cacheTimer: NodeJS.Timeout | undefined;
+  function cleanCaches() {
+    void sweep().catch(error => logEvent('warn', 'REPOSITORY_CLEANUP_FAILED', {}, error));
+  }
   const repositoryInformation = createRepositoryInformationModule({
     db,
+    localGeneration(owner, id) {
+      return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
+    },
     async access(owner, id) {
       if (localGit?.resolve(id, owner)) {
         await localGit.verify(id, owner);
@@ -140,11 +188,12 @@ export function createConfiguredPortal(
       const registration = setup.registry.registration(host, 'repository');
       const profile = await transport.verifyIdentity(registration, await identity.readTokens(connection.grantId, owner), null);
       if (profile.subject !== subject) throw new ApiFailure('ACCESS_DENIED');
+      const objects = host === 'github.com' ? githubCache?.bind(owner, id, connection.generation) : undefined;
       const reader = githubSource(connection.repositoryId, (path, signal) => {
         signal.throwIfAborted();
         return api.request(path);
-      });
-      return { reader, git: githubPublication(api), generation: connection.generation,
+      }, objects);
+      return { reader, git: githubPublication(api, objects, profile.label), generation: connection.generation,
         author: profile.label, writable: pushAllowed === true, host };
     },
   });
@@ -246,7 +295,7 @@ export function createConfiguredPortal(
       resolve: resolveRepository,
       readGrant: repositoryAccess,
       checkedAt: identity.accessCheckedAt,
-      deny: identity.markConnectionDenied,
+      deny,
       recordVerification: identity.markConnectionVerified,
       verify: verifyConnection,
     },
@@ -328,6 +377,8 @@ export function createConfiguredPortal(
     runs &&
     createRuns({
       db,
+      ...(githubCache && { seedWorkspace: (owner: Requester, id: string, generation: number) =>
+        githubCache.bind(owner, id, generation).seed }),
       options: runs,
       fetcher: request,
       cursorKey,
@@ -485,6 +536,7 @@ export function createConfiguredPortal(
     // The window's cookie lasts as long as the server's session, or the two would disagree on who is signed in.
     cookieMaxAge: setup.keepSignedIn && DESKTOP_SESSION_COOKIE_MAX_AGE,
     slices: {
+      githubCache,
       repositoryInformation,
       identity: { ...identity, ...(catalog && { copilotCatalog: catalog }) },
       artifacts: {
@@ -504,7 +556,7 @@ export function createConfiguredPortal(
       ...(teamRuns && {
         readRunOperation: (requester: Requester, id: string) => teamRuns!.operation(requester, id),
       }),
-      onRepositoryConnected: workers.initializeArtifactBranch,
+      onRepositoryConnected: connected,
       pullRequests: pullRequestsModule.routesPort,
       issues: issuesModule.routesPort,
       ...(teamRuns && { runs: teamRuns.port }),
@@ -530,17 +582,37 @@ export function createConfiguredPortal(
     disconnectRepository(connectionId: string, requester: Requester) {
       if (localGit?.resolve(connectionId, requester)) return localGit.disconnect(connectionId, requester);
       identity.disconnectRepository(connectionId, requester);
+      repositoryInformation.clearRetry();
+      if (githubCache) cleanCaches();
     },
     transport,
-    initializeArtifactBranch: workers.initializeArtifactBranch,
+    initializeArtifactBranch: connected,
     metadataSync,
     artifactBranches,
     artifactGitHub,
     syncConnectionReadOnly(requester: Requester, connectionId: string) {
       return repositoriesModule.sync(requester, connectionId, { provisionArtifactBranch: false });
     },
-    start: workers.start,
-    stop: workers.stop,
-    close: workers.close,
+    start() {
+      workers.start();
+      if (githubCache && !cacheTimer) {
+        cleanCaches();
+        cacheTimer = setInterval(cleanCaches, 60_000).unref();
+      }
+    },
+    stop() {
+      clearInterval(cacheTimer);
+      cacheTimer = undefined;
+      repositoryInformation.stop();
+      githubCache?.stop();
+      workers.stop();
+    },
+    async close() {
+      repositoryInformation.stop();
+      clearInterval(cacheTimer);
+      workers.stop();
+      await githubCache?.close();
+      await workers.close();
+    },
   };
 }

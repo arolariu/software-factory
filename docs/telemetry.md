@@ -62,7 +62,16 @@ The query schema supports `signal`, `source`, `traceId`, `level`, `namePrefix`,
 
 ## Repository indexing
 
-`INFORMATION_STAGED` reports aggregate file, reuse and byte counts.
+`REPOSITORY_CACHE_READY` reports elapsed time (`duration_ms`) and whether
+the default branch was already at the advertised tip (`cache.hit`).
+`REPOSITORY_CACHE_FAILED` and `INFORMATION_FETCH_FAILED` distinguish a
+cache failure from a failed optional information-branch fetch.
+`INFORMATION_STAGED` reports `files.count`, `files.reused` and `bytes.count`.
+`INFORMATION_STAGE_REUSED` indicates an explicit retry reused staged files.
+`INFORMATION_PHASE` aggregates `duration_ms` by `index.phase` across files,
+not one event per file. Index failures include `index.phase` and, for measured
+limits, `limit.resource`, `limit.actual` and `limit.maximum`. Active progress
+reads use local authorization only.
 `INFORMATION_OPERATION` reports elapsed milliseconds and the outcome.
 Look for `INFORMATION_OPERATION_FAILED` and `INFORMATION_INSPECTION_FAILED`
 when a check fails. Do not attach paths, Git authors or excerpts to logs.

@@ -1,23 +1,15 @@
 import { isUtf8 } from 'node:buffer';
 import ignore from 'ignore';
 import { INFORMATION_BRANCH } from '../../../shared/slices/repository-information/manifest.js';
+import { bound } from '../../../shared/slices/repository-information/limits.js';
 import type { InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { eligiblePath, maxSourceBytes, policyVersion, safeText } from './policy.js';
 import type { SourceFile, SourcePin, SourceReader } from './types.js';
 
-type Limit = NonNullable<InformationStatusDto['limit']>;
-export class IndexLimit extends Error {
-  readonly limit: Limit;
-  constructor(limit: Limit) {
-    super('LIMIT_EXCEEDED');
-    this.limit = limit;
-  }
-}
+export { bound, IndexLimit } from '../../../shared/slices/repository-information/limits.js';
 
-export function bound(resource: Limit['resource'], unit: Limit['unit'], actual: number, maximum: number) {
-  if (actual > maximum) throw new IndexLimit({ resource, unit, actual, maximum });
-}
+type Limit = NonNullable<InformationStatusDto['limit']>;
 
 function checkLimits(files: readonly SourceFile[], resource: Limit['resource'], count: number, bytes: number) {
   bound(resource, 'items', files.length, count);
@@ -46,6 +38,7 @@ export async function collectInventory(reader: SourceReader, pin: SourcePin, sig
   if (new Set(tree.map(file => file.path)).size !== tree.length) throw new Error('Unsupported repository tree');
   const ignores = tree.filter(file => /(?:^|\/)\.gitignore$/u.test(file.path));
   checkLimits(ignores, 'Ignore files', 256, 1024 * 1024);
+  if (ignores.length) await reader.preload?.(ignores, signal);
   const rules: { prefix: string; matcher: ReturnType<typeof ignore> }[] = [];
   for (const file of ignores) {
     const bytes = await readBytes(reader, pin, file, signal);
