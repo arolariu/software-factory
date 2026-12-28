@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
+import { evidenceId } from './lexical.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import type { SourceReader } from './types.js';
 
@@ -24,6 +25,74 @@ it('publishes structural evidence offline without vectors', async () => {
   expect(manifest.indexMetadata.counts).toEqual({ files: 2, sections: 2, symbols: 0, references: 1, skipped: 0 });
   const rebuilt = await buildSnapshot(input, signal);
   expect(rebuilt.tree).toEqual(first.tree);
+});
+
+it('reports the per-file record limit without identifying the source', async () => {
+  const text = '# Item\n'.repeat(4097);
+  const many = { ...reader, list: async () => [{ path: 'docs/example.md', blob: pin.commit, size: text.length }],
+    read: async () => Buffer.from(text) };
+  await expect(buildSnapshot({ ...input, reader: many }, signal)).rejects.toMatchObject({
+    message: 'LIMIT_EXCEEDED', limit: { resource: 'Section records', unit: 'items', actual: 4097, maximum: 4096 },
+  });
+});
+
+it.each([
+  [100_001, 1, { resource: 'Source entries', unit: 'items', actual: 100_001, maximum: 100_000 }],
+  [5001, 1, { resource: 'Source files', unit: 'items', actual: 5001, maximum: 5000 }],
+  [129, 524_288, { resource: 'Source files', unit: 'bytes', actual: 67_633_152, maximum: 67_108_864 }],
+  [4097, 1, { resource: 'Index shards', unit: 'items', actual: 4097, maximum: 4096 }],
+] as const)('reports the applicable limit for %i files of %i bytes', async (length, size, limit) => {
+  const list = async () => Array.from({ length }, (_, i) => ({ path: `docs/${i}.md`, blob: pin.commit, size }));
+  const many = { ...reader, list, read: async () => Buffer.from('x') };
+  await expect(buildSnapshot({ ...input, reader: many }, signal)).rejects.toMatchObject({ message: 'LIMIT_EXCEEDED', limit });
+});
+
+async function fullIndex() {
+  const { manifest, tree } = await buildSnapshot(input, signal);
+  const schema = tree.get('schema.json')!;
+  const full = new Map([['schema.json', schema]]);
+  const { indexMetadata } = manifest;
+  const count = 1024;
+  indexMetadata.counts = { files: 16, symbols: 16 * count, sections: 0, references: 0, skipped: 0 };
+  indexMetadata.shards = Array.from({ length: 16 }, (_, i) => ({
+    kind: 'records', path: `records/${String(i).padStart(4, '0')}.json`, digest: '0'.repeat(64), bytes: 4 * 1024 ** 2,
+  }));
+  // Reserve the metadata in one shard. Its byte count stays seven digits and digests have fixed width.
+  indexMetadata.shards[0]!.bytes -= Buffer.byteLength(schema) + Buffer.byteLength(canonicalJson(manifest));
+  for (const shard of indexMetadata.shards) {
+    const file = { path: `${shard.path}.ts`, blob: pin.commit, size: count };
+    const sourceId = sha256Hex(file.path);
+    const records = Array.from({ length: count }, (_, start) => ({
+      sourceId, id: evidenceId(sourceId, file.blob, start, start + 1), start, end: start + 1, title: 'é', terms: [],
+      kind: 'declaration', language: 'typescript', declarationKind: 'function_declaration', signature: '',
+    }));
+    const body = { file, records, links: [], edges: [], inbound: 0 };
+    const room = shard.bytes - Buffer.byteLength(JSON.stringify(body));
+    for (const [i, record] of records.entries()) {
+      record.signature = 'x'.repeat(Math.floor(room / count) + Number(i < room % count));
+    }
+    const text = canonicalJson(body);
+    shard.digest = sha256Hex(text);
+    full.set(shard.path, text);
+  }
+  return full.set('manifest.json', canonicalJson(manifest));
+}
+
+it('accepts exactly 64 MiB but refuses one extra UTF-8 byte on validation and before publication', async () => {
+  const tree = await fullIndex();
+  const bytes = () => [...tree.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0);
+  const maximum = 64 * 1024 ** 2;
+  expect(bytes()).toBe(maximum);
+  const prior = validateSnapshot(tree);
+  const author = 'Fixturé';
+  tree.set('manifest.json', canonicalJson({ ...prior.manifest, lastIndexedBy: { name: author } }));
+  const actual = bytes();
+  expect(actual).toBe(maximum + 1);
+  const limit = { resource: 'Index', unit: 'bytes', actual, maximum };
+  expect.soft(() => validateSnapshot(tree)).toThrow(expect.objectContaining({ message: 'LIMIT_EXCEEDED', limit }));
+  const unchanged = { ...reader, list: async () => prior.files.map(entry => entry.file) };
+  const next = { ...input, prior, author, reader: unchanged, pin: { ...pin, commit: 'c'.repeat(40) } };
+  await expect(buildSnapshot(next, signal).then(result => result.kind)).rejects.toMatchObject({ message: 'LIMIT_EXCEEDED', limit });
 });
 
 it('preloads only eligible blobs that still require extraction', async () => {

@@ -5,6 +5,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { inspectTree, rebuildImported } from './adoption.js';
+import { IndexLimit } from './inventory.js';
 import { publication, treeDigest } from './publication.js';
 import { buildSnapshot } from './snapshot.js';
 import type { informationStore } from './store.js';
@@ -143,6 +144,7 @@ async function describe(store: Store, ctx: Context, job?: Job): Promise<Informat
     return status;
   } catch (error) {
     logEvent('warn', 'INFORMATION_INSPECTION_FAILED', {}, error);
+    if (error instanceof IndexLimit) return { ...status, reason: 'LIMIT_EXCEEDED', limit: error.limit };
     return { ...status, reason: failure(error) === 'INCOMPATIBLE' ? 'INCOMPATIBLE' : 'FOREIGN_BRANCH' };
   }
 }
@@ -186,18 +188,20 @@ export function operations(deps: InformationDeps, store: Store) {
     active.set(ctx.key, job);
     const started = Date.now();
     let reason: InformationStatusDto['reason'] = null;
+    let limit: InformationStatusDto['limit'];
     try {
       await execute(deps, store, ctx, job, row, command);
     } catch (error) {
       if (!job.sent) store.finish(job.sequence, null);
       reason = job.sent ? 'UNVERIFIED' : job.controller.signal.aborted ? 'CANCELLED' : failure(error);
+      if (reason === 'LIMIT_EXCEEDED' && error instanceof IndexLimit) limit = error.limit;
       logEvent('warn', 'INFORMATION_OPERATION_FAILED', { 'reason.code': reason }, error);
     } finally {
       active.delete(ctx.key);
       logEvent('info', 'INFORMATION_OPERATION', { 'duration.ms': Date.now() - started, 'operation.outcome': reason ?? 'success' });
     }
     const result = await status(owner, id);
-    return reason ? { ...result, reason } : result;
+    return reason ? { ...result, reason, ...(limit && { limit }) } : result;
   }
   return { status, start, cancel, recheck };
 }

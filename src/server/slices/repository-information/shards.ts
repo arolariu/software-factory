@@ -4,6 +4,7 @@ import { names, nullable, strictObject } from '../../../shared/core/schemas.js';
 import { informationManifest, informationOid, parseInformationManifest,
   type InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
+import { bound } from './inventory.js';
 import { evidenceId } from './lexical.js';
 import { eligiblePath, maxSourceBytes } from './policy.js';
 import type { SnapshotTree } from './types.js';
@@ -73,11 +74,16 @@ export function checkedShards(tree: SnapshotTree, shards: InformationManifestDto
   });
 }
 
+export function checkIndexBytes(bytes: number) {
+  bound('Index', 'bytes', bytes, 64 * 1024 ** 2);
+}
+
 export function validateSnapshot(tree: SnapshotTree) {
+  if (tree.get('schema.json') !== schemaText) throw new Error('Foreign branch content');
+  checkIndexBytes([...tree.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0));
   const raw: unknown = JSON.parse(tree.get('manifest.json') ?? 'null');
   const manifest = parseInformationManifest(raw);
   const { shards, counts } = manifest.indexMetadata;
-  if (tree.get('schema.json') !== schemaText) throw new Error('Foreign branch content');
   const files = checkedShards(tree, shards).map(parseFile);
   if (new Set(files.map(f => f.file.path)).size !== files.length ||
     canonicalJson(countsFor(files, counts.skipped)) !== canonicalJson(counts)) throw new Error('Invalid information inventory');

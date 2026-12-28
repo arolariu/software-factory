@@ -237,6 +237,10 @@ the repository, ref and source commit to build time, Git author, parser,
 chunking and policy versions, counts and shard digests. `schema.json`
 describes the version 2 manifest and records. Each numbered JSON shard
 represents one file with blob-relative byte ranges, terms and links.
+Before publication and when reading version 2, the factory checks that
+`schema.json`, `manifest.json` and all record shards together occupy at most
+64 MiB of UTF-8 text. The version 1 recognizer retains its original
+shard-only byte limit.
 Parts of a long Markdown section share its logical source ID but have
 distinct evidence IDs bound to the blob and exact UTF-8 byte span.
 Git supplies the information commit ID.

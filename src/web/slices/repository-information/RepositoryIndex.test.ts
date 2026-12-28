@@ -27,6 +27,22 @@ afterEach(() => vi.unstubAllGlobals());
 
 const recheck = () => page.getByRole('button', { name: 'Recheck repository index for Catalog' }).click();
 
+it('shows the measured index size and limit after a failed re-index', async () => {
+  const limit = { resource: 'Index', unit: 'bytes', actual: 67_108_865, maximum: 67_108_864 };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    return Response.json(url.endsWith('/operations') ? { ...status, reason: 'LIMIT_EXCEEDED', limit } : status);
+  });
+  const dispose = render(async () => true);
+  try {
+    await page.getByRole('button', { name: 'Re-index repository' }).click();
+    const live = page.getByRole('status');
+    await expect.element(live).toMatchTextContent(`Index: ${limit.actual.toLocaleString()} bytes`);
+    expect(live.element().textContent).toContain(`limit of ${limit.maximum.toLocaleString()}`);
+    expect(live.element().textContent).not.toContain(source.ref);
+  } finally { await dispose(); }
+});
+
 it('withholds actions and audit details for a response from a different generation', async () => {
   vi.stubGlobal('fetch', async () => Response.json({ ...status, generation: 2 }));
   const dispose = render(async () => true);

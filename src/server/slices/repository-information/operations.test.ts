@@ -1,4 +1,6 @@
+import Value from 'typebox/value';
 import { expect, it } from 'vitest';
+import { informationStatus } from '../../../shared/slices/repository-information/schemas.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import { createRepositoryInformationModule } from './module.js';
 import { evaluationFixture } from './evaluation.test-helper.js';
@@ -201,6 +203,17 @@ it('blocks publication when access, author, source or destination changes during
   const service = createRepositoryInformationModule(deps);
   await expect(service.start(owner, id, { ...command, requestId: 'denied' })).rejects.toThrow();
   await expect(service.cancel(owner, id, 'missing')).rejects.toThrow();
+  expect(state.writes).toBe(0);
+});
+
+it('returns only measured overflow details in the operation status and never dispatches a write', async () => {
+  const files = new Map(Array.from({ length: 257 }, (_, i) => [`private-${i}/.gitignore`, '']));
+  const { index, state } = await evaluationFixture(files);
+  const result = await index();
+  expect(result.reason).toBe('LIMIT_EXCEEDED');
+  expect(result.limit).toEqual({ resource: 'Ignore files', unit: 'items', actual: 257, maximum: 256 });
+  expect(Value.Check(informationStatus, result)).toBe(true);
+  expect(Value.Check(informationStatus, { ...result, limit: { ...result.limit, resource: 'private-0/.gitignore' } })).toBe(false);
   expect(state.writes).toBe(0);
 });
 

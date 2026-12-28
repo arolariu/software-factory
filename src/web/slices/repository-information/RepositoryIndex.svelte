@@ -138,7 +138,10 @@
         {#if status?.total} {status.done}/{status.total}{/if}
       {:else if status}
         {status.reason === 'ADOPTION_REQUIRED' ? 'Existing index' : states[status.state]}
-        {#if status.reason} {messages[status.reason]}{/if}
+        {#if status.reason === 'LIMIT_EXCEEDED' && status.limit}
+          {status.limit.resource}: {status.limit.actual.toLocaleString()} {status.limit.unit}
+          (limit of {status.limit.maximum.toLocaleString()}). Reduce eligible content and retry.
+        {:else if status.reason} {messages[status.reason]}{/if}
       {:else}Checking index{/if}
     </span>
     <div class="actions">

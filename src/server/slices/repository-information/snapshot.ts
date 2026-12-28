@@ -2,9 +2,9 @@ import { parseInformationManifest, type InformationManifestDto } from '../../../
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { extractDeclarations } from './declarations.js';
 import { extractDocument, referenceKeys, resolveReferences } from './documents.js';
-import { collectInventory, readEligible } from './inventory.js';
+import { bound, collectInventory, readEligible } from './inventory.js';
 import { policyVersion } from './policy.js';
-import { countsFor, schemaText, validateSnapshot, type IndexedFile } from './shards.js';
+import { checkIndexBytes, countsFor, schemaText, validateSnapshot, type IndexedFile } from './shards.js';
 import type { BuildResult, SourceFile, SourcePin, SourceReader } from './types.js';
 
 export { validateSnapshot };
@@ -30,22 +30,24 @@ export function compatible(manifest: InformationManifestDto) {
 async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, allowed: (path: string) => boolean) {
   const text = await readEligible(input.reader, input.pin, file, signal);
   if (!text?.trim()) return null;
-  const doc = /\.md$/iu.test(file.path) ? extractDocument(file, text) : await extractDeclarations(file, text);
+  const markdown = /\.md$/iu.test(file.path);
+  const doc = markdown ? extractDocument(file, text) : await extractDeclarations(file, text);
   if (doc.parseFailed || !doc.records.length) return null;
-  if (doc.records.length > 4096) throw new Error('LIMIT_EXCEEDED');
+  bound(markdown ? 'Section records' : 'Declarations', 'items', doc.records.length, 4096);
   return { file, records: doc.records, links: referenceKeys(doc, allowed) };
 }
 
 function pack(input: BuildInput, files: IndexedFile[], skipped: number, unchanged: boolean): BuildResult {
-  if (files.length > 4096) throw new Error('LIMIT_EXCEEDED');
+  bound('Index shards', 'items', files.length, 4096);
   const tree = new Map([['schema.json', schemaText]]);
   let total = 0;
   const shards = files.map((file, index) => {
     const path = `records/${String(index).padStart(4, '0')}.json`;
     const text = canonicalJson(file);
     const bytes = Buffer.byteLength(text);
+    bound('Index shard', 'bytes', bytes, 4 * 1024 ** 2);
     total += bytes;
-    if (bytes > 4 * 1024 ** 2 || total > 64 * 1024 ** 2) throw new Error('LIMIT_EXCEEDED');
+    checkIndexBytes(total);
     tree.set(path, text);
     return { path, kind: 'records', bytes, digest: sha256Hex(text) };
   });
@@ -96,7 +98,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
       continue;
     }
     size += Buffer.byteLength(canonicalJson(entry));
-    if (size > 64 * 1024 * 1024) throw new Error('LIMIT_EXCEEDED');
+    checkIndexBytes(size);
     entries.push(entry);
   }
   signal.throwIfAborted();

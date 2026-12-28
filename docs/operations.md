@@ -504,10 +504,17 @@ the project. The bundled Tree-sitter grammars parse declarations locally.
 Structural indexing needs no model. Markdown sections longer than 4,096
 UTF-8 bytes are split into exact byte ranges and counted as one section.
 
-Limits include 100,000 tree entries, 5,000 eligible files, 512 KiB per source,
-64 MiB total source data, 4,096 record shards and 64 MiB of shards. GitHub
-publication also limits one change to 1,000 paths and 10 MiB of added content.
-Large repositories may exceed those limits. Check access and branch rules;
+Indexing skips source files larger than 512 KiB. It allows up to 100,000
+tree entries, 256 ignore files (1 MiB total) and 5,000 eligible files
+(64 MiB total).
+The index can hold 4,096 shards, each with up to 4,096 records and at most
+4 MiB. The complete version 2 index, including its schema and manifest, must
+fit in 64 MiB of UTF-8 JSON. If these limits are exceeded, Settings shows
+the measured count or byte size and the limit, without naming a source file.
+Nothing is published. Reduce eligible content before retrying.
+
+GitHub publication also limits one change to 1,000 paths and 10 MiB of
+added content. Check access and branch rules;
 on Classic Git, switch away from the information branch in every worktree.
 
 - **Cancel indexing** stops staging. Publication cannot be undone by cancellation.
