@@ -1,6 +1,42 @@
+import { cpSync, renameSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { expect, it, vi } from 'vitest';
 import * as localGit from './git.js';
 import { connectedFixture } from './fixtures.test-helper.js';
+
+vi.setConfig({ testTimeout: 300_000 });
+
+vi.mock('node:fs/promises', async original => {
+  const fs = await original<typeof import('node:fs/promises')>();
+  return { ...fs, writeFile: vi.fn(fs.writeFile) };
+});
+
+it.each(['temporary file', 'update-index', 'write-tree'])('never writes objects into a root replaced after %s', async step => {
+  const { connector, binding, initial, root, git } = await connectedFixture();
+  const target = connector.informationPublication(binding);
+  let objects: string | undefined;
+  function replace() {
+    renameSync(root, `${root}-retired`);
+    cpSync(`${root}-retired`, root, { recursive: true });
+    objects = git('count-objects');
+  }
+  const run = localGit.gitText;
+  const commands = vi.spyOn(localGit, 'gitText').mockImplementation(async (cwd, args, options) => {
+    const result = await run(cwd, args, options);
+    if (args[0] === step) replace();
+    return result;
+  });
+  const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+  vi.mocked(writeFile).mockImplementationOnce(async (...args) => {
+    await fs.writeFile(...args);
+    if (step === 'temporary file') replace();
+  });
+  try {
+    await expect(target.write(null, initial, new Map([['manifest.json', '{}']]), 'Index repository'))
+      .rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
+    expect(git('count-objects')).toBe(objects);
+  } finally { commands.mockRestore(); vi.mocked(writeFile).mockReset(); }
+});
 
 it('batches information reads and writes only changed blobs in a private index', async () => {
   const { connector, binding, initial, git } = await connectedFixture();

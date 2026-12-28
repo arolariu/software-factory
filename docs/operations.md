@@ -527,10 +527,13 @@ UTF-8 bytes are split into exact byte ranges and counted as one section.
 
 Indexing skips source files larger than 512 KiB. It allows up to 100,000
 tree entries, 256 ignore files (1 MiB total) and 5,000 eligible files
-(64 MiB total).
+(64 MiB total). Classic Git and cached GitHub count entries as Git lists
+them. The source listing can occupy up to 320,000,000 bytes, including
+paths and Git metadata.
 The index can hold 4,096 shards, each with up to 4,096 records and at most
 4 MiB. The complete version 2 index, including its schema and manifest, must
-fit in 64 MiB of UTF-8 JSON. If these limits are exceeded, Settings shows
+fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
+index before reading its blobs. If these limits are exceeded, Settings shows
 the measured count or byte size and the limit, without naming a source file.
 Nothing is published. Reduce eligible content before retrying.
 

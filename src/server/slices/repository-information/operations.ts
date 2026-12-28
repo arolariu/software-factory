@@ -55,6 +55,14 @@ function failure(error: unknown): InformationStatusDto['reason'] {
   return 'FAILED';
 }
 
+function operationFailure(job: Job, error: unknown) {
+  const reason = job.sent ? 'UNVERIFIED' : job.controller.signal.aborted ? 'CANCELLED' : failure(error);
+  const limit = reason === 'LIMIT_EXCEEDED' && error instanceof IndexLimit ? error.limit : undefined;
+  logEvent('warn', 'INFORMATION_OPERATION_FAILED', { 'reason.code': reason, 'index.phase': job.phase,
+    'limit.resource': limit?.resource, 'limit.actual': limit?.actual, 'limit.maximum': limit?.maximum }, error);
+  return { reason, ...(limit && { limit }) };
+}
+
 function admitted(store: Store, ctx: Context) {
   const latest = store.latest(ctx.id, ctx.generation);
   if (latest?.repositoryKey !== ctx.key || !ctx.head || latest.head !== ctx.head) return null;
@@ -174,12 +182,16 @@ function freshness(manifest: ReturnType<typeof inspectTree>['manifest'], source:
   return manifest.indexMetadata.counts.files ? 'current' : 'empty';
 }
 
-async function describe(store: Store, ctx: Context, job?: Job): Promise<InformationStatusDto> {
-  const { head, source, generation } = ctx;
-  const status: InformationStatusDto = {
+function baseStatus({ head, source, generation }: Context, job?: Job): InformationStatusDto {
+  return {
     generation, head, source, state: 'blocked', audit: null, counts: null, reason: null,
     phase: job?.phase ?? 'idle', done: job?.done ?? 0, total: job?.total ?? 0, operationId: job?.operationId ?? null,
   };
+}
+
+async function describe(store: Store, ctx: Context, job?: Job): Promise<InformationStatusDto> {
+  const { head, source } = ctx;
+  const status = baseStatus(ctx, job);
   if (job) return status;
   if (store.pending(ctx.key)) return { ...status, reason: 'UNVERIFIED' };
   if (!head) {
@@ -208,6 +220,7 @@ async function describe(store: Store, ctx: Context, job?: Job): Promise<Informat
 export function operations(deps: InformationDeps, store: Store) {
   const active = new Map<string, Job>();
   const retry = retryBuffer();
+  let epoch = 0;
   const context = (owner: Requester, id: string) => observe(deps, owner, id);
   const status = async (owner: Requester, id: string) => {
     if (deps.localGeneration) {
@@ -241,7 +254,9 @@ export function operations(deps: InformationDeps, store: Store) {
     return describe(store, ctx, job);
   }
   async function start(owner: Requester, id: string, command: InformationCommandDto): Promise<InformationStatusDto> {
+    const startedIn = epoch;
     const ctx = await context(owner, id);
+    if (startedIn !== epoch) return { ...baseStatus(ctx), reason: 'CANCELLED' };
     const fingerprint = sha256Hex(canonicalJson(command));
     const existing = store.previous(id, ctx.generation, command.requestId);
     if (existing && existing.fingerprint !== fingerprint) throw new ApiFailure('REQUEST_ID_REUSED');
@@ -252,28 +267,25 @@ export function operations(deps: InformationDeps, store: Store) {
       phase: 'reading', done: 0, total: 0, sent: false, phaseStart: performance.now(), durations: new Map() };
     active.set(ctx.key, job);
     const started = Date.now();
-    let reason: InformationStatusDto['reason'] = null;
-    let limit: InformationStatusDto['limit'];
+    let failed: ReturnType<typeof operationFailure> | undefined;
     try {
       await execute(deps, store, ctx, job, retry, row, command);
     } catch (error) {
       if (!job.sent) store.finish(job.sequence, null);
-      reason = job.sent ? 'UNVERIFIED' : job.controller.signal.aborted ? 'CANCELLED' : failure(error);
-      if (reason === 'LIMIT_EXCEEDED' && error instanceof IndexLimit) limit = error.limit;
-      logEvent('warn', 'INFORMATION_OPERATION_FAILED', { 'reason.code': reason, 'index.phase': job.phase,
-        'limit.resource': limit?.resource, 'limit.actual': limit?.actual, 'limit.maximum': limit?.maximum }, error);
+      failed = operationFailure(job, error);
     } finally {
       active.delete(ctx.key);
       advance(job, 'idle');
       for (const [phase, duration] of job.durations) {
         logEvent('info', 'INFORMATION_PHASE', { 'index.phase': phase, duration_ms: Math.round(duration) });
       }
-      logEvent('info', 'INFORMATION_OPERATION', { duration_ms: Date.now() - started, 'operation.outcome': reason ?? 'success' });
+      logEvent('info', 'INFORMATION_OPERATION', { duration_ms: Date.now() - started, 'operation.outcome': failed?.reason ?? 'success' });
     }
     const result = await status(owner, id);
-    return reason ? { ...result, reason, ...(limit && { limit }) } : result;
+    return failed ? { ...result, ...failed } : result;
   }
   function stop() {
+    epoch++;
     retry.clear();
     for (const job of active.values()) if (!job.sent) job.controller.abort();
   }

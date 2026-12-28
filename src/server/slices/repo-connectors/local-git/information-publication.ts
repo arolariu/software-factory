@@ -12,7 +12,7 @@ function checkPath(path: string) {
   if (!/^(?:(?:manifest|schema)|records\/\d{4})\.json$/u.test(path)) throw new ApiFailure('LOCAL_GIT_DRIFT');
 }
 
-async function hashChanges(binding: LocalBinding, dir: string, changed: readonly string[]) {
+async function hashChanges(binding: LocalBinding, dir: string, changed: readonly string[], verifyBinding: () => void) {
   if (!changed.length) return [];
   // Feed generated names only. --no-filters keeps repository attributes and checkout conversion out of the JSON.
   const paths = changed.map((_, i) => join(dir, String(i)));
@@ -20,6 +20,7 @@ async function hashChanges(binding: LocalBinding, dir: string, changed: readonly
     await Promise.all(paths.slice(i, i + 32).map((path, j) => writeFile(path, changed[i + j]!, { flag: 'wx', mode: 0o600 })));
   }
   const input = paths.map(path => `${JSON.stringify(path)}\n`).join('');
+  verifyBinding();
   const blobs = (await gitText(binding.root, ['hash-object', '-w', '--no-filters', '--stdin-paths'], { input })).split('\n');
   if (blobs.length !== paths.length || blobs.some(blob => !objectId.test(blob))) throw new ApiFailure('LOCAL_GIT_DRIFT');
   return blobs;
@@ -40,12 +41,14 @@ async function prepare(binding: LocalBinding, parent: string | null, files: Read
       return { path, blob };
     });
     verifyBinding();
-    const blobs = await hashChanges(binding, dir, changed);
-    verifyBinding();
+    const blobs = await hashChanges(binding, dir, changed, verifyBinding);
     let next = 0;
     const rows = entries.map(({ path, blob }) => `100644 ${blob ?? blobs[next++]!}\t${path}\0`);
+    verifyBinding();
     await gitText(binding.root, ['update-index', '-z', '--index-info'], { index, input: rows.join('') });
+    verifyBinding();
     const tree = await gitText(binding.root, ['write-tree'], { index });
+    verifyBinding();
     return await gitText(binding.root, ['commit-tree', tree, ...(parent ? ['-p', parent] : []), '-m', message]);
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 3 });
@@ -83,6 +86,7 @@ export function informationPublication(binding: LocalBinding, verifyBinding: () 
       check(source);
       if (parent) check(parent);
       const next = await prepare(binding, parent, files, message, previous, verifyBinding);
+      verifyBinding();
       await commitRefs(binding, [
         { ref: INFORMATION_BRANCH, expected: parent, next },
         { ref: binding.targetBranch, expected: source },

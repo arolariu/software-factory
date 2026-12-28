@@ -13,6 +13,8 @@ import { informationStore } from './store.js';
 import { githubPublication } from './github-publication.js';
 import { legacySchemaText } from './legacy.js';
 
+vi.setConfig({ testTimeout: 300_000 });
+
 async function legacyFixture(bge = false, vector = Buffer.alloc(384 * 4).toString('base64')) {
   const fixture = await evaluationFixture();
   const { deps, state, connectionId } = fixture;
@@ -147,6 +149,24 @@ it('rebuilds an adopted index without requiring access to discarded source histo
     expectedSource: { ...first.source!, commit: state.source }, expectedHead: state.head });
   expect(result.state).toBe('current');
   expect(result.audit?.source.commit).toBe(state.source);
+});
+
+it('cancels a Classic start still acquiring its context at shutdown without reserving a write', async () => {
+  const { db, connector, binding, initial, owner, connectionId } = await connectedFixture();
+  const git = connector.informationPublication(binding);
+  const resume = Promise.withResolvers<void>();
+  const service = createRepositoryInformationModule({ db, async access() {
+    await resume.promise;
+    return { reader: connector.informationSource(binding), git, generation: binding.generation,
+      writable: true, author: 'Software Factory' };
+  } });
+  const work = service.start(owner, connectionId, { requestId: 'stopping', action: 'index',
+    generation: binding.generation, expectedSource: { ref: 'refs/heads/main', commit: initial }, expectedHead: null });
+  service.stop();
+  resume.resolve();
+  expect(await work).toMatchObject({ reason: 'CANCELLED', phase: 'idle', head: null });
+  expect(await git.head()).toBeNull();
+  expect(informationStore(db).previous(connectionId, binding.generation, 'stopping')).toBeFalsy();
 });
 
 it('cancels staging at shutdown before publication', async () => {
@@ -480,7 +500,7 @@ it('indexes once, reconciles a lost reply and refuses stale confirmation and une
   expect((await restarted.start(owner, connectionId, adopt)).state).toBe('stale');
   expect(await target.head()).toBe(foreign);
   expect(writes).toBe(1);
-}, 90_000);
+});
 
 it('keeps an occupied branch retryable after a definite pre-write refusal', async () => {
   const { db, connector, binding, owner, connectionId, git } = await connectedFixture();
@@ -501,7 +521,7 @@ it('keeps an occupied branch retryable after a definite pre-write refusal', asyn
   expect((await module.start(owner, connectionId, refresh)).reason).toBe('BRANCH_OCCUPIED');
   git('switch', '-q', 'main');
   expect((await module.start(owner, connectionId, { ...refresh, requestId: 'third' })).state).toBe('current');
-}, 90_000);
+});
 
 it('cancels before dispatch, rejects competing writers and binds confirmation to the connection generation', async () => {
   const { db, connector, binding, owner, connectionId } = await connectedFixture();

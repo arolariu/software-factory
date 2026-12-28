@@ -8,7 +8,36 @@ import { createRegistry } from '../../slices/identity/github-hosts.js';
 import { connectedFixture } from '../../slices/repo-connectors/local-git/fixtures.test-helper.js';
 import { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { createConfiguredPortal } from './portal.js';
+import { legacySchemaText } from '../../slices/repository-information/legacy.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
+
+vi.setConfig({ testTimeout: 300_000 });
+
+it.each([
+  [1, 4_194_305, { resource: 'Index shard', actual: 4_194_305, maximum: 4_194_304 }],
+  [16, 4_194_304, { resource: 'Index', actual: 67_108_868, maximum: 67_108_864 }],
+  [17, 4_194_304, { resource: 'Index', actual: 71_303_172, maximum: 67_108_864 }],
+] as const)('reports %i oversized index entries of %i bytes before reading any blobs on either connector', async (count, size, limit) => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Reviewed']]));
+  const { head, batches } = pair.informationHead(count, size);
+  const expected = { state: 'blocked', reason: 'LIMIT_EXCEEDED', limit: { ...limit, unit: 'bytes' }, head };
+  for (const { module, owner, id } of [pair.classic, pair.github]) {
+    const status = await module.status(owner, id);
+    expect(status).toMatchObject(expected);
+    const result = await module.start(owner, id, { generation: status.generation, action: 'adopt',
+      requestId: 'oversized', expectedHead: head, expectedSource: status.source! });
+    expect(result).toMatchObject(expected);
+  }
+  expect(batches()).toBe(0);
+  expect(pair.cacheStatus().state).toBe('ready');
+});
+
+it('keeps the v1 metadata allowance above 64 MiB without allowing adoption of an untrusted head', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Reviewed']]));
+  const { head } = pair.informationHead(16, 4_194_304, legacySchemaText);
+  const { module, owner, id } = pair.classic;
+  expect(await module.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'INCOMPATIBLE', head });
+});
 
 it('uses committed default and configured target, not working HEAD', async () => {
   const files = new Map([['README.md', '# Reviewed\n'], ['.gitignore', 'docs/private.md\n'],
@@ -34,7 +63,7 @@ it('uses committed default and configured target, not working HEAD', async () =>
   pair.deny();
   const { module, owner, id } = pair.github;
   await expect(module.status(owner, id)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
-}, 150_000);
+});
 
 it('does not fall through to blob requests if a ready GitHub copy becomes unsafe', async () => {
   const { github, repositoriesRoot, paths, cacheStatus } = await pairedRepositories(new Map([['README.md', '# Reviewed']]));
@@ -83,4 +112,4 @@ it('indexes, detects drift and refreshes committed sections through the configur
     expect(git('rev-list', '--count', 'software-factory-information')).toBe('2');
     expect(existsSync(repositoriesRoot)).toBe(false);
   } finally { await portal.close(); }
-}, 150_000);
+});

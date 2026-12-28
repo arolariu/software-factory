@@ -1,4 +1,4 @@
-import type { ExecFileException, ExecFileOptionsWithBufferEncoding } from 'node:child_process';
+import { execFileSync, type ExecFileException, type ExecFileOptionsWithBufferEncoding, type SpawnOptions } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -17,7 +17,13 @@ const transport = vi.hoisted(() => ({
 // Keep the real Git client, including pack creation, but replace only the HTTPS endpoint with a local bare remote.
 vi.mock('node:child_process', async original => {
   const child = await original<typeof import('node:child_process')>();
-  return { ...child, execFile(file: string, args: string[], options: ExecFileOptionsWithBufferEncoding,
+  return { ...child, spawn(file: string, args: string[], options: SpawnOptions) {
+    if (file === 'git') {
+      expect(options.env?.['GIT_ALLOW_PROTOCOL']).toBe('file');
+      transport.commands.push(args);
+    }
+    return child.spawn(file, args, options);
+  }, execFile(file: string, args: string[], options: ExecFileOptionsWithBufferEncoding,
     done: (err: ExecFileException | null, stdout: Buffer, stderr: Buffer) => void) {
     if (file !== 'git') return child.execFile(file, args, options, done);
     const env: NodeJS.ProcessEnv = { ...options.env, GIT_ALLOW_PROTOCOL: 'file' };
@@ -133,6 +139,21 @@ async function createPair(files: ReadonlyMap<string, string>) {
   return {
     github: adapter(hosted.id, '91', githubCache!.bind(owner, hosted.id, hosted.generation!).readTree),
     classic: adapter(connectionId, binding.repositoryId, connector.informationPublication(binding).readTree),
+    informationHead(count: number, size: number, schema = '{}') {
+      const ref = 'refs/heads/software-factory-information';
+      const blob = (input: Buffer | string) => execFileSync('git', ['hash-object', '-w', '--stdin'],
+        { cwd: root, input, encoding: 'utf8' }).trim();
+      const tree = (input: string) => execFileSync('git', ['mktree'], { cwd: root, input, encoding: 'utf8' }).trim();
+      const shard = blob(Buffer.alloc(size, 32));
+      const records = tree(Array.from({ length: count }, (_, i) =>
+        `100644 blob ${shard}\t${String(i).padStart(4, '0')}.json\n`).join(''));
+      const index = tree(`100644 blob ${blob('{}')}\tmanifest.json\n040000 tree ${records}\trecords\n100644 blob ${blob(schema)}\tschema.json\n`);
+      const head = git('commit-tree', index, '-m', 'external snapshot');
+      git('update-ref', ref, head);
+      git('--git-dir', transport.remote, 'fetch', '-q', '--no-tags', root, `${ref}:${ref}`);
+      transport.commands.length = 0;
+      return { head, batches: () => transport.commands.filter(args => args.includes('--batch')).length };
+    },
     git, repositoriesRoot, paths, cacheStatus: () => githubCache!.status(owner, hosted.id),
     deny: () => identity.markConnectionDenied(hosted.id, owner, hosted.generation!),
   };
