@@ -243,11 +243,25 @@ Before publication and when reading version 2, the factory checks that
 shard-only byte limit.
 Parts of a long Markdown section share its logical source ID but have
 distinct evidence IDs bound to the blob and exact UTF-8 byte span.
-Git supplies the information commit ID.
-The [operation receipts](database.md#repository-information) retain local
-trust, not a second copy of the corpus. Replacing a connection or an information
-head requires verification again. A locally verified version 1 head is
-recognized only for an explicit rebuild, never as a source of reusable records.
+Git supplies the information commit ID. Neither Git nor the manifest grants consent.
+
+The [local scope](database.md#repository-information) holds one digest per approved
+directory and format for this connection generation, repository, source ref and
+policy. It covers future eligible files directly in the directory. A changed
+selection gets a new revision, even if it restores an earlier set. The scope
+digest covers the binding, revision and ordered group digests, not the source tip.
+Disconnecting clears the approvals. Neither a migrated v62 receipt nor a new
+connection starts with any approved groups.
+
+The owner’s confirmation replaces the scope and reserves an operation in one
+transaction before staging. Failure or cancellation does not undo that choice.
+A receipt deduplicates a request; a staging or sent receipt excludes another
+writer but does not verify a head. Only the latest confirmed head on this binding
+can be a known parent. Reusing its records also requires a matching scope digest,
+the verified tree digest and a compatible snapshot. After failed narrowing, the previous head remains known
+for an explicit clean rebuild but is out of date even if the source did not move.
+A locally verified version 1 head also allows only a clean rebuild. Reconciliation
+can settle an earlier generation’s write without transferring its trust or scope.
 
 ## Files and backups
 

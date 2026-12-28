@@ -19,7 +19,7 @@ function compare(a: string, b: string) {
   return Buffer.compare(Buffer.from(a), Buffer.from(b));
 }
 
-function groupId({ directory, format }: Pick<Group, 'directory' | 'format'>) {
+export function groupId({ directory, format }: Pick<Group, 'directory' | 'format'>) {
   return sha256Hex(JSON.stringify([directory, format]));
 }
 

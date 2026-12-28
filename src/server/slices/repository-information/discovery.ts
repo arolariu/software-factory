@@ -3,7 +3,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import type { InformationCommandDto, InformationDiscoveryDto, InformationPageDto } from '../../../shared/slices/repository-information/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
-import { collectInventory } from './inventory.js';
+import { collectInventory, groupId } from './inventory.js';
 import type { SourcePin, SourceReader } from './types.js';
 
 interface Binding {
@@ -19,6 +19,7 @@ interface Review {
   binding: string;
   fingerprint: string;
   retryDigest: string;
+  scopeDigest: string;
   inventory: Awaited<ReturnType<typeof collectInventory>>;
   expires: number;
   shown: number;
@@ -28,11 +29,11 @@ function identity({ owner, id, key, generation, pin, head }: Binding) {
   return sha256Hex(canonicalJson([owner.id, id, key, generation, pin, head]));
 }
 
-export function discoveryCache() {
+export function discoveryCache(readScope: (ctx: Binding) => { digest: string; groups: readonly string[] }) {
   const reviews = new Map<string, Review>();
   function current(ctx: Binding, fingerprint: string) {
     const review = reviews.get(fingerprint);
-    if (!review || review.expires <= Date.now() || review.binding !== identity(ctx)) {
+    if (!review || review.expires <= Date.now() || review.binding !== identity(ctx) || review.scopeDigest !== readScope(ctx).digest) {
       throw new ApiFailure('ACTION_UNAVAILABLE');
     }
     return review;
@@ -40,13 +41,17 @@ export function discoveryCache() {
 
   async function create(ctx: Binding & { reader: SourceReader }, signal: AbortSignal) {
     const binding = identity(ctx);
+    const { digest: scopeDigest, groups } = readScope(ctx);
     const inventory = await collectInventory(ctx.reader, ctx.pin, signal);
     signal.throwIfAborted();
+    if (scopeDigest !== readScope(ctx).digest) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const approved = new Set(groups);
+    for (const group of inventory.groups) group.approved = approved.has(groupId(group));
     const retryDigest = sha256Hex(canonicalJson([binding, inventory.digest, inventory.skipped]));
     // Equal inputs may reuse refused staging, never another review's lifetime or page cursor.
-    const fingerprint = sha256Hex(canonicalJson([retryDigest, randomUUID()]));
+    const fingerprint = sha256Hex(canonicalJson([retryDigest, scopeDigest, randomUUID()]));
     const now = Date.now();
-    const review = { binding, inventory, fingerprint, retryDigest, expires: now + 300_000, shown: 0 };
+    const review = { binding, inventory, fingerprint, retryDigest, scopeDigest, expires: now + 300_000, shown: 0 };
     let files = inventory.files.length;
     for (const other of [...reviews.values()].reverse()) {
       if (other.expires <= now || files + other.inventory.files.length > 100_000) reviews.delete(other.fingerprint);
@@ -79,7 +84,8 @@ export function discoveryCache() {
       if (!Array.isArray(selected) || !selected.length || selected.length > 5000 ||
         selected.some((position, i) => !Number.isInteger(position) || position < 0 || position >= review.shown ||
           (i > 0 && position <= selected[i - 1]!))) throw new ApiFailure('INVALID_REQUEST');
-      return { inventory: review.inventory, retryDigest: review.retryDigest };
+      const groups = selected.map(position => groupId(review.inventory.groups[position]!));
+      return { inventory: review.inventory, retryDigest: review.retryDigest, scopeDigest: review.scopeDigest, groups };
     },
   };
 }

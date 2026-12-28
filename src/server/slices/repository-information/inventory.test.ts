@@ -19,7 +19,7 @@ const reader = {
 };
 
 it('evicts old reviews beyond eight or a combined 100,000 eligible files', async () => {
-  const cache = discoveryCache();
+  const cache = discoveryCache(() => ({ digest: 'empty', groups: [] }));
   const ctx = { owner: { id: 'one' }, id: 'connection', key: 'repository', generation: 1, pin, head: null,
     reader: { ...reader, list: async () => [file('guide.md')] } };
   const pages = [];

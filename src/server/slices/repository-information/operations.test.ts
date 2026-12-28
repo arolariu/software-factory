@@ -1,3 +1,6 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { expect, it, vi } from 'vitest';
 import * as logger from '../../core/telemetry/logger.js';
@@ -15,6 +18,203 @@ import { legacySchemaText } from './legacy.js';
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('narrowing survives restart even on failed publication', async () => {
+  const { deps, owner, connectionId: id, index, state } = await evaluationFixture();
+  const published = await index();
+  const access = await deps.access(owner, id);
+  const read = vi.spyOn(access.reader, 'read');
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, git: {
+    ...access.git, async write() { throw new Error('PUSH_REFUSED'); },
+  } }) });
+  const signal = new AbortController().signal;
+  const earlier = await reviewAll(service, owner, id);
+  const review = await service.discover(owner, id, signal);
+  const narrow = { generation: review.generation, action: 'reindex' as const, expectedHead: review.head,
+    expectedSource: review.source, discovery: review.fingerprint, selected: [1], requestId: 'narrow' };
+  const failed = await service.start(owner, id, narrow);
+  expect(failed.reason).toBe('PUSH_REFUSED');
+  expect(state.head).toBe(published.head);
+  const db = new SQLite(deps.db.serialize());
+  try {
+    const restarted = createRepositoryInformationModule({ ...deps, db });
+    const oldScopeAdmitted = (await restarted.status(owner, id)).state === 'current';
+    expect(oldScopeAdmitted).toBe(false);
+    expect(failed.state).toBe('stale');
+    expect(read.mock.calls.map(([, file]) => file.path)).toEqual(['Writer.ts']);
+    await expect(service.start(owner, id, { ...narrow, ...earlier, requestId: 'stale' })).rejects.toThrow('ACTION_UNAVAILABLE');
+    await expect(restarted.start(owner, id, narrow)).rejects.toThrow('ACTION_UNAVAILABLE');
+    await expect(restarted.start(owner, id, { ...narrow, selected: [0] })).rejects.toThrow('REQUEST_ID_REUSED');
+    const page = await restarted.discover(owner, id, signal);
+    expect(page.groups.map(group => group.approved)).toEqual([false, true, false]);
+    read.mockClear();
+    const rebuild = { ...narrow, requestId: 'rebuild', discovery: page.fingerprint };
+    const rebuilt = await restarted.start(owner, id, rebuild);
+    const reusedStage = read.mock.calls.length === 0;
+    expect(reusedStage).toBe(false);
+    expect(rebuilt).toMatchObject({ state: 'current', counts: { files: 1, symbols: 1 } });
+    expect((await restarted.start(owner, id, rebuild)).head).toBe(rebuilt.head);
+    await expect(restarted.start(owner, id, { ...rebuild, selected: [0] })).rejects.toThrow('REQUEST_ID_REUSED');
+    expect(state.writes).toBe(2);
+  } finally { db.close(); }
+});
+
+it('never revives an old review, a refused stage or a published scope by changing scope back', async () => {
+  const { deps, owner, connectionId: id, index, state } = await evaluationFixture();
+  await index();
+  const access = await deps.access(owner, id);
+  const read = vi.spyOn(access.reader, 'read');
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, git: {
+    ...access.git, async write() { throw new Error('PUSH_REFUSED'); },
+  } }) });
+  const command = async (requestId: string, selected: number[]) => {
+    const page = await service.discover(owner, id, new AbortController().signal);
+    return { requestId, generation: page.generation, expectedHead: page.head, expectedSource: page.source,
+      discovery: page.fingerprint, action: 'reindex' as const, selected };
+  };
+  const stale = await command('old-review', [0, 1, 2]);
+  const first = await service.start(owner, id, await command('narrow', [1]));
+  expect(first.state).toBe('stale');
+  read.mockRejectedValueOnce(new Error('unavailable'));
+  const back = await service.start(owner, id, await command('back', [0, 1, 2]));
+  expect(back).toMatchObject({ state: 'stale', reason: 'FAILED' });
+  await expect(service.start(owner, id, stale)).rejects.toThrow('ACTION_UNAVAILABLE');
+  read.mockClear();
+  expect((await service.start(owner, id, await command('narrow-again', [1]))).reason).toBe('PUSH_REFUSED');
+  expect(read.mock.calls.map(([, file]) => file.path)).toEqual(['Writer.ts']);
+  expect(state.writes).toBe(1);
+});
+
+it('does not admit a reverted wider snapshot or treat it as approval for adoption', async () => {
+  const { owner, connectionId: id, index, state, service, deps } = await evaluationFixture();
+  const broad = await index();
+  const wider = state.tree;
+  const page = await service.discover(owner, id, new AbortController().signal);
+  const narrow = { requestId: 'narrow', generation: page.generation, expectedHead: page.head, expectedSource: page.source,
+    discovery: page.fingerprint, action: 'reindex' as const, selected: [1] };
+  const current = await service.start(owner, id, narrow);
+  expect(current.counts?.files).toBe(1);
+  state.tree = wider;
+  expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'FOREIGN_BRANCH' });
+  state.head = broad.head;
+  expect((await service.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  const next = await service.discover(owner, id, new AbortController().signal);
+  expect(next.groups.map(group => group.approved)).toEqual([false, true, false]);
+  const read = vi.spyOn((await deps.access(owner, id)).reader, 'read');
+  const result = await service.start(owner, id, { ...narrow, action: 'adopt', requestId: 'restore', discovery: next.fingerprint });
+  expect(result.reason).toBe('FOREIGN_BRANCH');
+  expect(read).not.toHaveBeenCalled();
+  expect(state.writes).toBe(2);
+});
+
+it('rechecks the local binding after a status read and before returning approved counts', async () => {
+  const { owner, connectionId: id, index, state, deps } = await evaluationFixture();
+  await index();
+  const access = await deps.access(owner, id);
+  let live = true;
+  const service = createRepositoryInformationModule({ ...deps, localGeneration: () => live ? state.generation : undefined,
+    access: async () => ({ ...access, git: { ...access.git, async readTree() {
+      live = false;
+      return state.tree;
+    } } }),
+  });
+  expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', counts: null, reason: 'ACCESS_DENIED' });
+});
+
+it('does not transfer approvals on reconnect or from a foreign manifest and adopts read-only without publishing', async () => {
+  const { deps, owner, connectionId: id, index, state } = await evaluationFixture();
+  await index();
+  state.generation++;
+  const access = await deps.access(owner, id);
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, writable: false }) });
+  const page = await service.discover(owner, id, new AbortController().signal);
+  expect(page.groups.every(group => !group.approved)).toBe(true);
+  expect((await service.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  const read = vi.spyOn(access.reader, 'read');
+  const command = { requestId: 'adopt', generation: page.generation, expectedHead: page.head, expectedSource: page.source,
+    action: 'adopt' as const, discovery: page.fingerprint, selected: [0, 1, 2] };
+  expect(await service.start(owner, id, command)).toMatchObject({ state: 'current', reason: 'ACCESS_DENIED' });
+  expect(read).toHaveBeenCalledTimes(4);
+  const restarted = createRepositoryInformationModule(deps);
+  const reviewed = await restarted.discover(owner, id, new AbortController().signal);
+  expect(reviewed.groups.every(group => group.approved)).toBe(true);
+  const renamed = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, reader: {
+    ...access.reader, pin: async () => ({ repositoryId: '42', ref: 'refs/heads/renamed', commit: state.source }),
+  } }) });
+  expect((await renamed.status(owner, id)).state).toBe('stale');
+  const other = await renamed.discover(owner, id, new AbortController().signal);
+  expect(other.groups.some(group => group.approved)).toBe(false);
+  expect(state.writes).toBe(1);
+});
+
+it('revokes before the first candidate read and keeps narrowing cancelled during staging', async () => {
+  const { deps, owner, connectionId: id, index, state, service } = await evaluationFixture();
+  await index();
+  const access = await deps.access(owner, id);
+  const signal = new AbortController().signal;
+  let during: boolean[] = [];
+  const reader = { ...access.reader, async read(...args: Parameters<typeof access.reader.read>) {
+    during = (await service.discover(owner, id, signal)).groups.map(group => group.approved);
+    await cancellable.cancel(owner, id, 'narrow');
+    return access.reader.read(...args);
+  } };
+  const cancellable = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, reader }) });
+  const page = await cancellable.discover(owner, id, signal);
+  const result = await cancellable.start(owner, id, { requestId: 'narrow', generation: page.generation,
+    expectedHead: page.head, expectedSource: page.source, action: 'reindex', discovery: page.fingerprint, selected: [0] });
+  expect(during).toEqual([true, false, false]);
+  expect(result).toMatchObject({ state: 'stale', reason: 'CANCELLED' });
+  expect((await service.recheck(owner, id)).state).toBe('stale');
+  expect(state.writes).toBe(1);
+});
+
+it('remembers only exact directory and format on Classic Git until that generation retires', async () => {
+  const { db, connector, binding, root, owner, connectionId: id, git } = await connectedFixture();
+  const service = createRepositoryInformationModule({ db, access: async () => ({
+    reader: connector.informationSource(binding), git: connector.informationPublication(binding),
+    generation: binding.generation, writable: true, author: 'Software Factory',
+  }) });
+  const signal = new AbortController().signal;
+  const page = await service.discover(owner, id, signal);
+  const published = await service.start(owner, id, { generation: page.generation, expectedSource: page.source,
+    expectedHead: null, action: 'index', requestId: 'one', selected: [0], discovery: page.fingerprint });
+  mkdirSync(join(root, 'nested'));
+  for (const file of ['new.md', 'new.ts', join('nested', 'same.md')]) writeFileSync(join(root, file), 'initial\n');
+  git('add', '.');
+  git('commit', '-qm', 'more files');
+  const more = await service.discover(owner, id, signal);
+  expect(more.groups).toMatchObject([{ directory: '.', files: 2, approved: true },
+    { format: 'typescript', approved: false }, { directory: 'nested', approved: false }]);
+  const refreshed = await service.start(owner, id, { generation: more.generation, expectedSource: more.source,
+    expectedHead: published.head, action: 'reindex', requestId: 'two', selected: [0], discovery: more.fingerprint });
+  expect(refreshed.counts).toMatchObject({ files: 2, skipped: 2 });
+  const store = informationStore(db);
+  const key = store.latest(id, binding.generation)!.repositoryKey;
+  const approved = () => store.scopeFor(id, binding.generation, key, page.source.ref, 2);
+  expect(approved()).toEqual([sha256Hex('[".","markdown"]')]);
+  expect(store.scopeFor(id, binding.generation, key, page.source.ref, 1)).toEqual([]);
+  expect(store.scopeFor(id, binding.generation, 'different', page.source.ref, 2)).toEqual([]);
+  db.prepare('UPDATE repo_connections SET generation=generation+1, retired_at=1 WHERE id=?').run(id);
+  expect(approved()).toEqual([]);
+});
+
+it.each(['binding', 'scope'])('rejects a late %s change at dispatch without admitting a staging row', async change => {
+  const { deps, owner, connectionId: id, state } = await evaluationFixture();
+  const access = await deps.access(owner, id);
+  let generation = state.generation;
+  const service = createRepositoryInformationModule({ ...deps, localGeneration: () => generation, access: async () => ({
+    ...access, git: { ...access.git, async write(...args) {
+      if (change === 'binding') generation++;
+      else deps.db.prepare('DELETE FROM repository_information_scope WHERE connection_id=?').run(id);
+      return access.git.write(...args);
+    } },
+  }) });
+  const page = await service.discover(owner, id, new AbortController().signal);
+  expect((await service.start(owner, id, { generation, expectedHead: null, expectedSource: page.source, action: 'index',
+    selected: [0], discovery: page.fingerprint, requestId: 'revoked' })).state).not.toBe('current');
+  expect(state.writes).toBe(0);
+  expect(informationStore(deps.db).latest(id, state.generation)).toBeUndefined();
+});
+
 it('filters source work and graph edges even when narrowing and widening at an unchanged commit', async () => {
   const texts = new Map([['README.md', '# Root\n[see](notes/omitted.md)'], ['notes/omitted.md', '# Private marker'],
     ['notes/nested/other.md', '# Private marker']]);
@@ -22,25 +222,26 @@ it('filters source work and graph edges even when narrowing and widening at an u
   const { reader } = await deps.access(owner, id);
   const batches: string[][] = [];
   reader.preload = async entries => { batches.push(entries.map(e => e.path)); };
-  async function run(selected: number[]) {
+  async function run(selected: number[], approved: number[]) {
     const review = await service.discover(owner, id, new AbortController().signal);
-    expect(review.groups.every(g => !g.approved)).toBe(true);
+    expect(review.groups.filter(group => group.approved).map(group => group.position)).toEqual(approved);
     return service.start(owner, id, { discovery: review.fingerprint, selected, requestId: `write-${state.writes}`,
       action: state.head ? 'reindex' : 'index', generation: state.generation, expectedHead: state.head, expectedSource: review.source });
   }
-  expect((await run([0, 1])).counts).toMatchObject({ files: 2, references: 1, skipped: 1 });
+  expect((await run([0, 1], [])).counts).toMatchObject({ files: 2, references: 1, skipped: 1 });
   expect(batches).toEqual([['README.md', 'notes/omitted.md']]);
-  expect((await run([0])).counts).toMatchObject({ files: 1, references: 0, skipped: 2 });
+  expect((await run([0], [0, 1])).counts).toMatchObject({ files: 1, references: 0, skipped: 2 });
   expect(validateSnapshot(state.tree).files).toMatchObject([{ file: { path: 'README.md' }, links: [], edges: [], inbound: 0 }]);
   expect([...state.tree.values()].join('')).not.toContain(sha256Hex('notes/omitted.md'));
-  expect((await run([0, 1])).counts).toMatchObject({ files: 2, references: 1, skipped: 1 });
+  expect((await run([0, 1], [0])).counts).toMatchObject({ files: 2, references: 1, skipped: 1 });
   expect(batches.flat()).not.toContain('notes/nested/other.md');
   expect(state.writes).toBe(3);
 });
 
 it('allows a reviewed clean upgrade of a trusted previous v2 policy but never infers its selections', async () => {
-  const { service, owner, connectionId: id, index, state } = await evaluationFixture();
+  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
   await index();
+  deps.db.prepare('UPDATE repository_information_scope SET policy=1 WHERE connection_id=?').run(id);
   const { manifest, files } = validateSnapshot(state.tree);
   const shard = manifest.indexMetadata.shards[0]!;
   const previous = files[0]!;
@@ -130,7 +331,8 @@ it('will not adopt evidence outside the selection or reuse refused staging for a
     expectedHead: null, expectedSource: review.source, requestId: 'first', selected: [0, 1, 2] };
   expect((await service.start(owner, id, command)).reason).toBe('PUSH_REFUSED');
   refused = false;
-  const retry = await service.start(owner, id, { ...command, requestId: 'retry', selected: [0] });
+  const retry = await service.start(owner, id, { ...command, ...await reviewAll(service, owner, id),
+    requestId: 'retry', selected: [0] });
   expect(retry.counts).toMatchObject({ files: 1, symbols: 0 });
   await index();
   state.head = 'f'.repeat(40);
@@ -177,7 +379,8 @@ it('measures oversize selected groups before preloading, but accepts a smaller s
     expectedHead: null, expectedSource: review.source, requestId: 'first', selected: [1] };
   expect((await service.start(owner, id, command)).limit).toMatchObject({ actual: 5001, maximum: 5000 });
   expect(reader.preload).not.toHaveBeenCalled();
-  expect((await service.start(owner, id, { ...command, requestId: 'small', selected: [0] })).state).toBe('empty');
+  expect((await service.start(owner, id, { ...command, ...await reviewAll(service, owner, id),
+    requestId: 'small', selected: [0] })).state).toBe('empty');
   expect(state.writes).toBe(1);
 });
 
@@ -205,11 +408,10 @@ async function legacyFixture(bge = false, vector = Buffer.alloc(384 * 4).toStrin
   };
   state.tree = new Map([['schema.json', legacySchemaText], ['manifest.json', canonicalJson(manifest)], ['records/0000.json', shard]]);
   const trust = () => {
-    const store = informationStore(deps.db);
-    const sequence = store.reserve({ connectionId, generation: state.generation, repositoryKey: sha256Hex(canonicalJson(['local', '42'])),
-      requestId: 'legacy', fingerprint: 'legacy', marker: 'legacy', authorHash: sha256Hex('Fixture'), source: state.source,
-      adopted: 0, head: null, parent: null, state: 'staging', digest: '' });
-    store.finish(sequence, state.head);
+    deps.db.prepare(`INSERT INTO repository_information_operations
+      (connection_id,generation,request_id,fingerprint,repository_key,source_commit,digest,marker,author_hash,state,head,adopted)
+      VALUES (?,?,'legacy','legacy',?,?,'','legacy',?,'confirmed',?,0)`)
+      .run(connectionId, state.generation, sha256Hex(canonicalJson(['local', '42'])), state.source, sha256Hex('Fixture'), state.head);
   };
   return { ...fixture, manifest, trust };
 }
@@ -470,8 +672,9 @@ it('polls locally while active and reuses verified staging only after a definite
     await expect(service.status(owner, id)).rejects.toThrow();
     live = true;
   } finally { waiting.resolve(); await pending; }
-  expect((await service.start(owner, id, { ...command, requestId: 'retry' })).state).toBe('current');
-  expect(state.lists).toBe(1);
+  expect((await service.start(owner, id, { ...command, ...await reviewAll(service, owner, id), requestId: 'retry' })).state)
+    .toBe('current');
+  expect(state.lists).toBe(2);
   expect(state.writes).toBe(1);
 });
 
@@ -621,9 +824,11 @@ it('reports staging failures, refuses a second writer and retires interrupted st
   }
   const store = informationStore(deps.db);
   const key = sha256Hex(canonicalJson(['local', '42']));
-  const sequence = store.reserve({ connectionId: id, generation: state.generation, repositoryKey: key,
+  const scope = store.scope(id, state.generation, key, ref, 2);
+  const { sequence } = store.reserve({ connectionId: id, generation: state.generation, repositoryKey: key,
     fingerprint: 'interrupted', requestId: 'lost', source: commit, marker: 'lost', parent: null, adopted: 0,
-    authorHash: sha256Hex(access.author), head: null, state: 'staging', digest: '' });
+    authorHash: sha256Hex(access.author), head: null, state: 'staging', digest: '' },
+  { expected: scope.digest, groups: scope.groups, ref, policy: 2 });
   expect((await service.status(owner, id)).reason).toBe('UNVERIFIED');
   await expect(service.start(owner, id, { ...command, ...await reviewAll(service, owner, id), requestId: 'another' })).rejects.toThrow();
   state.generation++;

@@ -40,6 +40,7 @@
   let review = $state.raw<InformationDiscoveryDto>();
   let loading = $state.raw<AbortController>();
   let chosen = $state.raw(new Map<number, Group>());
+  const visited = new Set<number>();
   const files = $derived([...chosen.values()].reduce((sum, group) => sum + group.files, 0));
   const bytes = $derived([...chosen.values()].reduce((sum, group) => sum + group.bytes, 0));
   const oversized = $derived(files > 5000 || bytes > 64 * 1024 ** 2);
@@ -111,6 +112,7 @@
     loading = undefined;
     review = undefined;
     chosen = new Map();
+    visited.clear();
   }
   async function closeReview() {
     resetReview();
@@ -144,6 +146,11 @@
       } else if (!matches(next)) {
         error = 'The repository or connection changed. Recheck the index and review again.';
       } else {
+        const offset = start ?? 0;
+        if (!visited.has(offset)) {
+          choose(next.groups.filter(group => group.approved), true);
+          visited.add(offset);
+        }
         review = next;
       }
     } catch (cause) {
@@ -158,10 +165,11 @@
     const adopting = intent === 'adopt';
     return {
       title: `${labels[intent]}?`, confirmLabel: labels[intent], cancelLabel: 'Cancel',
-      message: adopting ? 'Verify the existing index against committed files. This does not change Git history.' :
+      message: 'Only the selected groups will be saved locally, even if this operation fails or is cancelled. ' +
+        (adopting ? 'Verify the existing index against committed files. This does not change Git history.' :
         'Everyone with repository access can read the derived terms, links and declarations in Git history.' +
         (connection.provider === 'github' && connection.host === 'github.com'
-          ? ' The first index and large updates use unsigned Git commits.' : ''),
+          ? ' The first index and large updates use unsigned Git commits.' : '')),
       detail: `${chosen.size} groups, ${files} files. ${connection.name}: ${source?.ref} at ${source?.commit}. Target: ${INFORMATION_BRANCH}` +
         (head ? ` at ${head}` : '') + (adopting && audit ? `. ${audit.lastIndexedBy.name}, ${audit.lastIndexedAt}` : '') +
         (audit && audit.source.ref !== source?.ref ? `. Previous source: ${audit.source.ref}.` : ''),
@@ -271,7 +279,8 @@
     <p>{review.skipped.toLocaleString()} skipped before review. Ignored, unsupported and oversized files are excluded.
       Files that fail text or safety checks won’t be indexed.</p>
     {#if review.groups.length}
-      <p>Each group covers one folder and format, without subfolders. New groups start unchecked.
+      <p>Saved choices include future files of the same format directly in that folder, not subfolders.
+        New groups start unchecked. Only checked groups on pages you visit will be saved.
         Everyone with repository access can read published terms, links and declarations in Git history.</p>
       <div class="row">
         <button type="button" bind:this={selectButton} onclick={() => choose(review!.groups, true)}>Select this page</button>

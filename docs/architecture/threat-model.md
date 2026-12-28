@@ -304,6 +304,10 @@ aggregate counts to the owner. It reads bounded ignore files but does not
 preload candidate blobs. An existing manifest grants no approval. Recheck
 access and the pinned revisions and validate the selected group positions
 against the server's review before reading source content or reusing records.
+Only local confirmation approves exact folder/format digests for this connection
+generation, repository, ref and policy. A changed selection invalidates open
+reviews and prior evidence before staging. A failed or cancelled operation does
+not restore the old selection. Recheck the binding, writer and scope at dispatch.
 Index only regular eligible blobs from a pinned committed tree. Do not follow
 links, run builds or copy method bodies into evidence. Secret detection is
 not a guarantee that an eligible repository is safe to share. Terms, links and

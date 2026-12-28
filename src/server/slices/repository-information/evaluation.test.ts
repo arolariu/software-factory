@@ -30,11 +30,13 @@ it('indexes a scripted GitHub default branch, detects stale evidence and publish
     if (path === '') return { id: 42, default_branch: 'stable' };
     if (path === '/commits/stable') return { sha: source };
     if (path === `/git/commits/${source}`) return { sha: source, tree: { sha: oid(`tree-${source}`) } };
-    if (path === `/git/trees/${oid(`tree-${source}`)}?recursive=1`) return tree(new Map([['README.md', text]]));
+    if (path === `/git/trees/${oid(`tree-${source}`)}?recursive=1`) return tree(new Map([
+      ['README.md', text], ['child/other.md', 'unapproved'], ['Root.ts', 'unapproved'],
+    ]));
     if (path === `/git/commits/${head}`) return { sha: head, tree: { sha: oid(message) }, parents, message, author: { name: 'Fixture' } };
     if (path === `/git/trees/${oid(message)}?recursive=1`) return tree(files);
     const sha = path.slice('/git/blobs/'.length);
-    if (!blobs.has(sha)) throw new Error('Unexpected GitHub request');
+    if (!blobs.has(sha) || sha === oid('unapproved')) throw new Error('Unexpected GitHub request');
     return { sha, encoding: 'base64', content: Buffer.from(blobs.get(sha)!).toString('base64') };
   }
   const git = githubPublication({
@@ -71,6 +73,7 @@ it('indexes a scripted GitHub default branch, detects stale evidence and publish
     ({ git, reader, generation: 1, host: 'github.com', author: 'Fixture', writable: true }) });
   async function index(requestId: string) {
     const status = await service.discover(owner, id, new AbortController().signal);
+    expect(status.groups.map(group => group.approved)).toEqual([requestId !== 'first', false, false]);
     return service.start(owner, id, { requestId, generation: 1, expectedSource: status.source,
       discovery: status.fingerprint, selected: [0],
       expectedHead: status.head, action: status.head ? 'reindex' : 'index' });

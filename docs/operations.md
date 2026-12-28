@@ -506,9 +506,14 @@ It shows file counts and sizes for each folder and format, 100 groups per page.
 `./`, even if the folder is named `Repository root`.
 
 Check the groups to include. **Select this page** selects only those groups.
-You can clear a page or uncheck individual groups. A selection never includes
-subfolders or another format. Each review starts unchecked, even after earlier
-publication. **Cancel review** discards the choices. If either revision changes
+You can clear a page or uncheck individual groups. This factory remembers your
+confirmed choices for this connection, repository, source branch and policy.
+They include future eligible files of the same format directly in that folder,
+never subfolders or another format. New groups start unchecked. Reconnecting
+or upgrading from a version without saved choices requires a fresh selection.
+Visit every page you want to keep: confirmation replaces the saved selection
+with the checked groups on visited pages. **Cancel review** discards unsaved
+changes. If either revision, the saved selection or the connection changes,
 or the review expires, recheck and review again.
 
 With nothing selected, there is no publication. Otherwise choose **Index
@@ -563,6 +568,9 @@ Both connectors read pinned blobs in batches. Classic Git uses the local
 object store and an isolated index, never the checkout or an upstream.
 
 - **Cancel indexing** stops staging. Publication cannot be undone by cancellation.
+  Confirmation has already saved your choices locally. If narrowing fails or
+  is cancelled, the old index stays **Out of date**. Review the saved groups
+  and choose **Re-index repository** to rebuild. Rechecking alone never publishes.
 - **Recheck index** reads the refs and reconciles interrupted work. A lost reply
   is not permission to repeat a write. An unresolved result blocks another
   command; inspect the branch history before taking recovery action. After

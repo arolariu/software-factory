@@ -41,6 +41,38 @@ async function selectPage() {
   await bulk().click();
 }
 
+it('checks only locally approved groups once per page and preserves explicit changes when paging back', async () => {
+  const approved = { ...discovery.groups[0]!, approved: true };
+  const commands: unknown[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) {
+      const later = JSON.parse(String(init?.body)).offset;
+      return Response.json(later ? { ...discovery, groups: [{ ...approved, position: 100, directory: 'notes' }] } :
+        { ...discovery, nextOffset: 100, groups: [approved, { ...approved, position: 1, format: 'tsx', approved: false }] });
+    }
+    if (url.endsWith('/operations')) commands.push(JSON.parse(String(init?.body)));
+    return Response.json(status);
+  });
+  const dispose = render(async () => true);
+  try {
+    await review().click();
+    const first = page.getByRole('checkbox', { name: /^Repository root.*Markdown/ });
+    await expect.element(first).toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: /TSX/ })).not.toBeChecked();
+    await first.click();
+    await page.getByRole('button', { name: 'Next page' }).click();
+    await expect.element(page.getByRole('checkbox', { name: /notes/ })).toBeChecked();
+    await page.getByRole('button', { name: 'Previous page' }).click();
+    await expect.element(first).not.toBeChecked();
+    await submit().click();
+    await expect.element(review()).toBeVisible();
+    expect(commands).toMatchObject([{ selected: [100] }]);
+    await review().click();
+    await expect.element(first).toBeChecked();
+  } finally { await dispose(); }
+});
+
 it.each(['github', 'local_git'])('reviews current groups with the keyboard on %s before confirming', async provider => {
   await page.viewport(provider === 'github' ? 320 : 1080, 720);
   const item = provider === 'github' ? connection : { ...connection, provider: 'local_git', host: 'local',

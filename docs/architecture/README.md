@@ -372,7 +372,10 @@ its own fingerprint, expiry and paging progress. A separate digest binds
 the owner, connection and generation, repository, source ref and commit,
 information head, policy, ignore files and ordered inventory. Commands
 identify groups by sorted, unique positions already shown in that review.
-No paths or wildcard approvals come from the browser.
+No paths or wildcard approvals come from the browser. The review also pins
+the local [scope revision](data-model.md#repository-information). Confirmation
+records the exact choices with the receipt before staging. Only those groups
+start checked on a later review of the same binding, ref and policy.
 
 The slice builds a structural snapshot from selected Markdown and declarations,
 checks the resulting shards and verifies both revisions before publication.
@@ -383,7 +386,9 @@ of selection can require re-reading Markdown without a source change.
 Adoption rebuilds the snapshot from its original source and compares the
 processing versions, counts and shard digests without writing to Git. It
 cannot add files outside the reviewed selection. After a definite refusal,
-a fresh review can reuse staging only for the same digest, selection and author.
+a fresh review can reuse staging only for the same inventory, scope revision,
+selection and author. A new scope immediately makes the previous snapshot
+ineligible for reuse, even if publication fails.
 Neither the issue composer nor its drafting sessions depend on this index.
 
 ## Deployment

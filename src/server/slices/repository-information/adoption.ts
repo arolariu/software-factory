@@ -21,7 +21,7 @@ export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, 
 }
 
 export async function rebuildImported(
-  snapshot: ReturnType<typeof validateSnapshot>, input: Parameters<typeof buildSnapshot>[0], signal: AbortSignal,
+  snapshot: ReturnType<typeof validateSnapshot>, input: Parameters<typeof buildSnapshot>[0], signal: AbortSignal, check: () => void,
 ) {
   const pin = { ...input.pin, ...snapshot.manifest.source };
   const inventory = { ...input.inventory };
@@ -33,6 +33,7 @@ export async function rebuildImported(
     if (inventory.files.some(file => eligible.get(file.path) !== file.blob)) throw new Error('FOREIGN_BRANCH');
     inventory.skipped = historical.skipped + historical.files.length - inventory.files.length;
   }
+  check();
   const rebuilt = await buildSnapshot({ ...input, pin, inventory, prior: null }, signal);
   if (canonicalJson(rebuilt.manifest.indexMetadata) !== canonicalJson(snapshot.manifest.indexMetadata)) {
     throw new Error('FOREIGN_BRANCH');
