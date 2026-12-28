@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { collectInventory, readEligible } from './inventory.js';
 import { githubSource } from './github-source.js';
 
@@ -16,6 +16,58 @@ const reader = {
   read: async (_pin: typeof pin, entry: { path: string }) =>
     Buffer.from(entry.path === '.gitignore' ? '*.tmp.ts' : 'Other.cs'),
 };
+
+it('does not inherit approval by ancestry, format or blob', async () => {
+  let sourcePreloads = 0;
+  const inventory = await collectInventory({ ...reader, list: async () => [
+    file('資料/章/index.md', 'abc'), file('資料/b.md', 'abc'), file('資料/a.MD', 'abc'), file('資料/b.ts'),
+    file('A/index.tsx'), file('Å/Test.cs'), file('entry.md'),
+  ], preload: async batch => { sourcePreloads += batch.length; } }, pin, signal);
+  expect(inventory.groups).toMatchObject([
+    { position: 0, directory: '.', format: 'markdown' },
+    { position: 1, directory: 'A', format: 'tsx' },
+    { position: 2, directory: 'Å', format: 'csharp' },
+    { position: 3, directory: '資料', format: 'markdown', files: 2, bytes: 6 },
+    { position: 4, directory: '資料', format: 'typescript' },
+    { position: 5, directory: '資料/章', format: 'markdown', files: 1, bytes: 3 },
+  ]);
+  const newGroup = inventory.groups[5]!;
+  expect(newGroup.approved).toBe(false);
+  expect(sourcePreloads).toBe(0);
+});
+
+it('discloses only supported folder and format counts after hard and nested exclusions', async () => {
+  const preload = vi.fn();
+  const list = ['a/.gitignore', 'a/Other.cs', 'a/visible.md', 'bin/x.md', 'vendor/x.md', 'x.generated.ts',
+    '.hidden/a.md', 'credentials/inner/x.md', 'a/secrets.md', 'Private-Key/a.md', 'x.js', 'x.md/../x.md',
+    'a/\u202ereversed.md', 'a/\ud800.md', 'C:/x/a.md', '/absolute/a.md', 'a\\path/b.md'];
+  const inventory = await collectInventory({ ...reader, preload, list: async () => list.map(path =>
+    file(path, path.endsWith('.gitignore') ? 'Other.cs' : 'x')) }, pin, signal);
+  expect(preload).toHaveBeenCalledExactlyOnceWith([file('a/.gitignore', 'Other.cs')], signal);
+  expect(inventory.groups).toEqual([{ position: 0, directory: 'a', format: 'markdown', files: 1, bytes: 1, approved: false }]);
+  const invalid = { ...reader, read: async () => Buffer.from([255]) };
+  expect(await readEligible(invalid, pin, file('a/b.md', 'x'), signal)).toBeNull();
+  await expect(collectInventory({ ...invalid, list: async () => [file('.gitignore', 'x')] }, pin, signal))
+    .rejects.toThrow('Invalid ignore rules');
+});
+
+it('stops before reading ignore files if the listing is cancelled', async () => {
+  const abort = new AbortController();
+  const preload = vi.fn();
+  const list = async () => { abort.abort(); return files; };
+  await expect(collectInventory({ ...reader, list, preload }, pin, abort.signal)).rejects.toThrow();
+  expect(preload).not.toHaveBeenCalled();
+});
+
+it('pins ignore content and file metadata even when a reader recycles its listing', async () => {
+  const listing = [file('.gitignore', 'x'), file('notes/guide.md', 'x')];
+  const load = (rule: string) => collectInventory({ ...reader, list: async () => listing,
+    read: async () => Buffer.from(rule) }, pin, signal);
+  const first = await load('x');
+  expect((await load('y')).digest).not.toBe(first.digest);
+  listing[1]!.path = 'other/guide.md';
+  expect(first.files[0]!.path).toBe('notes/guide.md');
+});
 
 it('rejects incomplete or ambiguous inventories and never reads a denied selection', async () => {
   const ignored = file('.gitignore', '\0');

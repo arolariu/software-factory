@@ -6,6 +6,14 @@ function extract(path: string, text: string) {
   return extractDocument({ path, size: Buffer.byteLength(text), blob: 'a'.repeat(40) }, text);
 }
 
+it('keeps link labels and original spans but excludes destination names from lexical evidence', () => {
+  const first = '# [Guide](<資料/)hidden.md>)\r\n[Details](\nelsewhere/\\)hidden.md) after\r\n';
+  const text = first + '# Next\r\n[Note]:\r\n  elsewhere/hidden.md';
+  const { records } = extract('guide.md', text);
+  expect(records[0]).toMatchObject({ title: '[Guide]', terms: ['guide', 'details', 'after'], end: Buffer.byteLength(first) });
+  expect(records[1]).toMatchObject({ title: 'Next', terms: ['next'], start: Buffer.byteLength(first) });
+});
+
 it('pins duplicate headings and resolves only repository links', () => {
   const first = '# Intro\r\n\r\nCafé \u{1F680}\r\n```\r\n# Not a section\r\n```\r\n';
   const text = first + '# Intro\r\nSecond';

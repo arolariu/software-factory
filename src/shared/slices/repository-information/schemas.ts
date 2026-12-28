@@ -2,12 +2,35 @@ import Type, { type Static } from 'typebox';
 import { id, names, nullable, strictObject } from '../../core/schemas.js';
 import { informationManifest, informationOid, informationSource } from './manifest.js';
 
+const fingerprint = Type.String({ pattern: '^[a-f0-9]{64}$' });
+const position = Type.Integer({ minimum: 0, maximum: 99_999 });
+const offset = Type.Integer({ minimum: 0, maximum: 99_900, multipleOf: 100 });
+export const informationPage = strictObject({ fingerprint, offset });
+export const informationDiscovery = strictObject({
+  generation: Type.Integer({ minimum: 1 }),
+  source: informationSource,
+  head: nullable(informationOid),
+  fingerprint,
+  nextOffset: nullable(offset),
+  skipped: Type.Integer({ minimum: 0, maximum: 100_000 }),
+  groups: Type.Array(strictObject({
+    position,
+    directory: Type.String({ minLength: 1, maxLength: 1024 }),
+    format: names('markdown', 'typescript', 'tsx', 'csharp'),
+    files: Type.Integer({ minimum: 1, maximum: 100_000 }),
+    bytes: Type.Integer({ minimum: 0, maximum: 100_000 * 524_288 }),
+    approved: Type.Boolean(),
+  }), { maxItems: 100 }),
+});
+
 export const informationCommand = strictObject({
   generation: Type.Integer({ minimum: 1 }),
   requestId: id,
   action: names('index', 'reindex', 'adopt'),
   expectedSource: informationSource,
   expectedHead: nullable(informationOid),
+  discovery: fingerprint,
+  selected: Type.Array(position, { minItems: 1, maxItems: 5000, uniqueItems: true }),
 });
 
 export const informationStatus = strictObject({
@@ -35,5 +58,12 @@ export const informationStatus = strictObject({
   )),
 });
 
+export const informationDiscoveryProblem = strictObject({
+  reason: names('LIMIT_EXCEEDED', 'CACHE_UNAVAILABLE', 'FAILED', 'TIMEOUT'),
+  limit: informationStatus.properties.limit,
+});
+export type InformationDiscoveryProblemDto = Static<typeof informationDiscoveryProblem>;
 export type InformationStatusDto = Static<typeof informationStatus>;
 export type InformationCommandDto = Static<typeof informationCommand>;
+export type InformationDiscoveryDto = Static<typeof informationDiscovery>;
+export type InformationPageDto = Static<typeof informationPage>;

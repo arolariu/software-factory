@@ -1,15 +1,46 @@
 import { isUtf8 } from 'node:buffer';
+import { createHash } from 'node:crypto';
+import { posix } from 'node:path';
 import ignore from 'ignore';
 import { INFORMATION_BRANCH } from '../../../shared/slices/repository-information/manifest.js';
 import { bound } from '../../../shared/slices/repository-information/limits.js';
-import type { InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
+import type { InformationDiscoveryDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
+import { SHA256_ALGORITHM } from '../../core/security/constants.js';
 import { sha256Hex } from '../../core/security/digest.js';
-import { eligiblePath, maxSourceBytes, policyVersion, safeText } from './policy.js';
+import { eligiblePath, maxSourceBytes, policyVersion, safeText, sourceFormat } from './policy.js';
 import type { SourceFile, SourcePin, SourceReader } from './types.js';
 
 export { bound, IndexLimit } from '../../../shared/slices/repository-information/limits.js';
 
 type Limit = NonNullable<InformationStatusDto['limit']>;
+type Group = InformationDiscoveryDto['groups'][number];
+
+function compare(a: string, b: string) {
+  return Buffer.compare(Buffer.from(a), Buffer.from(b));
+}
+
+function groupId({ directory, format }: Pick<Group, 'directory' | 'format'>) {
+  return sha256Hex(JSON.stringify([directory, format]));
+}
+
+function groupFiles(files: readonly SourceFile[], policy: string) {
+  const byId = new Map<string, Group>();
+  const digest = createHash(SHA256_ALGORITHM).update(policy);
+  const membership = files.map(({ path, size, blob }) => {
+    const directory = posix.dirname(path);
+    const format = sourceFormat(path)!;
+    const id = groupId({ directory, format });
+    const group = byId.get(id) ?? { directory, format, files: 0, bytes: 0, position: 0, approved: false };
+    group.files++;
+    group.bytes += size;
+    byId.set(id, group);
+    digest.update(JSON.stringify([id, path, size, blob]));
+    return group;
+  });
+  const groups = [...byId.values()].sort((a, b) => compare(a.directory, b.directory) || compare(a.format, b.format));
+  groups.forEach((group, position) => { group.position = position; });
+  return { groups, membership, digest: digest.digest('hex') };
+}
 
 function checkLimits(files: readonly SourceFile[], resource: Limit['resource'], count: number, bytes: number) {
   bound(resource, 'items', files.length, count);
@@ -34,23 +65,33 @@ export async function collectInventory(reader: SourceReader, pin: SourcePin, sig
   if (!pin.ref.startsWith('refs/heads/') || pin.ref === `refs/heads/${INFORMATION_BRANCH}` ||
     pin.ref.startsWith('refs/heads/software-factory-artifacts-')) throw new Error('Invalid source ref');
   const tree = await reader.list(pin, signal);
+  signal.throwIfAborted();
   bound('Source entries', 'items', tree.length, 100_000);
   if (new Set(tree.map(file => file.path)).size !== tree.length) throw new Error('Unsupported repository tree');
-  const ignores = tree.filter(file => /(?:^|\/)\.gitignore$/u.test(file.path));
+  const ignores = tree.filter(file => /(?:^|\/)\.gitignore$/u.test(file.path)).sort((a, b) => compare(a.path, b.path));
   checkLimits(ignores, 'Ignore files', 256, 1024 * 1024);
   if (ignores.length) await reader.preload?.(ignores, signal);
   const rules: { prefix: string; matcher: ReturnType<typeof ignore> }[] = [];
+  const policy = createHash(SHA256_ALGORITHM).update(String(policyVersion));
   for (const file of ignores) {
     const bytes = await readBytes(reader, pin, file, signal);
     if (!isUtf8(bytes) || bytes.includes(0)) throw new Error('Invalid ignore rules');
-    rules.push({ prefix: file.path.slice(0, -'.gitignore'.length), matcher: ignore().add(Buffer.from(bytes).toString('utf8')) });
+    const text = Buffer.from(bytes).toString('utf8');
+    policy.update(JSON.stringify([file.path, file.blob, sha256Hex(text)]));
+    rules.push({ prefix: file.path.slice(0, -'.gitignore'.length), matcher: ignore().add(text) });
   }
   const allowed = (path: string) => eligiblePath(path) &&
     !rules.some(({ prefix, matcher }) => path.startsWith(prefix) && matcher.ignores(path.slice(prefix.length)));
-  const files = tree.filter(({ path, size }) => size <= maxSourceBytes && allowed(path));
+  const files = tree.filter(({ path, size }) => size <= maxSourceBytes && allowed(path))
+    .map(({ path, blob, size }) => ({ path, blob, size }));
+  files.sort((a, b) => compare(a.path, b.path));
+  return { files, ...groupFiles(files, policy.digest('hex')), skipped: tree.length - ignores.length - files.length };
+}
+
+export function selectInventory(inventory: Awaited<ReturnType<typeof collectInventory>>, selected: readonly number[]) {
+  const positions = new Set(selected);
+  const files = inventory.files.filter((_, index) => positions.has(inventory.membership[index]!.position));
   checkLimits(files, 'Source files', 5000, 64 * 1024 * 1024);
-  files.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
-  ignores.sort((a, b) => Buffer.compare(Buffer.from(a.path), Buffer.from(b.path)));
-  const policy = sha256Hex(JSON.stringify([policyVersion, ignores.map(({ path, blob }) => [path, blob])]));
-  return { files, policy, allowed, skipped: tree.length - ignores.length - files.length };
+  const paths = new Set(files.map(file => file.path));
+  return { files, allowed: (path: string) => paths.has(path), skipped: inventory.skipped + inventory.files.length - files.length };
 }

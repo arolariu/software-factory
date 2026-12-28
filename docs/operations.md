@@ -497,10 +497,21 @@ Disconnect to retire the local copy. Classic Git uses its existing repository.
 
 ## Index a repository
 
-In **Settings → Connections**, expand **Repository index** for the selected
-repository and choose **Index repository**.
-Check the source ref and commit before confirming. GitHub uses the default
+In **Settings → Connections**, expand **Repository index** for the connection.
+Choose **Review folders and formats**. GitHub uses the committed default
 branch. Classic Git uses the connected target branch, not uncommitted files.
+Review lists the tree and reads committed ignore rules, not document contents.
+It shows file counts and sizes for each folder and format, 100 groups per page.
+
+Check the groups to include. **Select this page** selects only those groups.
+You can clear a page or uncheck individual groups. A selection never includes
+subfolders or another format. Each review starts unchecked, even after earlier
+publication. **Cancel review** discards the choices. If either revision changes
+or the review expires, recheck and review again.
+
+With nothing selected, there is no publication. Otherwise choose **Index
+repository** and check the source, destination and counts before confirming.
+If none of the selected files yields usable evidence, the index is empty.
 The first publication creates an independent `software-factory-information`
 branch. Everyone who can read the repository can read the terms, links and
 declarations in that branch **and its Git history**. Do not publish
@@ -508,26 +519,27 @@ if those readers should not have that information.
 
 **Re-index repository** checks the latest commit, reuses eligible unchanged
 records, removes deleted and newly excluded records and refreshes
-links. On a changed revision it reads Markdown again to restore links that
-are no longer ignored. No commit
-is made for an unchanged revision and format. A moved tip
+links. A change in selection can change the published records even at the
+same revision. An identical result at the same revision needs no commit. A moved tip
 makes the index stale immediately. There is no timer. Opening Settings, Sync
 and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
 
 The [source policy](../src/server/slices/repository-information/policy.ts)
-includes Markdown under `docs/`, `adr/` and `adrs/`, root README, PRODUCT,
-DESIGN and CONTRIBUTING Markdown guides, and TypeScript, TSX and C# declarations.
-Committed ignore rules, generated and vendor exclusions, text and secret
-screening apply. A skipped file is not evidence. The parser does not execute
+recognizes Markdown (`.md`), TypeScript (`.ts`), TSX (`.tsx`) and C# (`.cs`)
+in any eligible folder. Only regular files qualify. Committed ignore rules,
+hidden paths, generated and vendor exclusions and sensitive names narrow the
+list before review. Unsupported and excluded entries contribute to the
+skipped count, not to the choices. Text and secret checks run after selection.
+A skipped file is not evidence. The parser does not execute
 the project. The bundled Tree-sitter grammars parse declarations locally.
 Structural indexing needs no model. Markdown sections longer than 4,096
 UTF-8 bytes are split into exact byte ranges and counted as one section.
 
 Indexing skips source files larger than 512 KiB. It allows up to 100,000
-tree entries, 256 ignore files (1 MiB total) and 5,000 eligible files
-(64 MiB total). Classic Git and cached GitHub count entries as Git lists
+tree entries and 256 ignore files (1 MiB total). Choose at most 5,000
+groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHub count entries as Git lists
 them. The source listing can occupy up to 320,000,000 bytes, including
 paths and Git metadata.
 The index can hold 4,096 shards, each with up to 4,096 records and at most
@@ -543,7 +555,7 @@ Smaller updates use GitHub's conditional GraphQL commit. Check access,
 signing requirements and branch rules;
 on Classic Git, switch away from the information branch in every worktree.
 After a definite publication failure, retry within five minutes to reuse
-the latest in-memory staging result for the same connection and revisions.
+the latest in-memory staging result for the same connection, revisions and selection.
 Review a renamed default branch before re-indexing: it requires a full rebuild.
 Both connectors read pinned blobs in batches. Classic Git uses the local
 object store and an isolated index, never the checkout or an upstream.
@@ -555,11 +567,14 @@ object store and an isolated index, never the checkout or an upstream.
   reconnecting, recheck can settle the previous connection's receipt, but
   the new connection still needs to verify and adopt that head.
 - **Verify and adopt** checks an existing version 2 snapshot against its pinned
-  source without writing to Git. Review the displayed
-  author, timestamp and head first. Verification needs the original revision.
+  source without writing to Git. Review the displayed author, timestamp and
+  head, then choose the groups that reproduce the existing index. The branch
+  cannot supply permission. Verification needs the original revision and the
+  same selected files at the reviewed revision.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
-- A version 1 index already verified on this connection appears **Out of date**.
+- A version 1 index or a version 2 index with the previous source policy
+  already verified on this connection appears **Out of date**.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
   version 1 index cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.

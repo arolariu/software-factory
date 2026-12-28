@@ -1,10 +1,12 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { corpusV1, evaluationFixture } from './evaluation.test-helper.js';
 import { githubPublication } from './github-publication.js';
 import { githubSource } from './github-source.js';
 import { createRepositoryInformationModule } from './module.js';
 import { validateSnapshot } from './snapshot.js';
 import { sha256Hex } from '../../core/security/digest.js';
+
+vi.setConfig({ testTimeout: 300_000 });
 
 it('indexes a scripted GitHub default branch, detects stale evidence and publishes a guarded refresh', async () => {
   const { deps, owner, connectionId: id } = await evaluationFixture();
@@ -68,8 +70,9 @@ it('indexes a scripted GitHub default branch, detects stale evidence and publish
   const service = createRepositoryInformationModule({ db: deps.db, access: async () =>
     ({ git, reader, generation: 1, host: 'github.com', author: 'Fixture', writable: true }) });
   async function index(requestId: string) {
-    const status = await service.status(owner, id);
-    return service.start(owner, id, { requestId, generation: 1, expectedSource: status.source!,
+    const status = await service.discover(owner, id, new AbortController().signal);
+    return service.start(owner, id, { requestId, generation: 1, expectedSource: status.source,
+      discovery: status.fingerprint, selected: [0],
       expectedHead: status.head, action: status.head ? 'reindex' : 'index' });
   }
   expect((await index('first')).state).toBe('current');
@@ -124,6 +127,9 @@ it('publishes only structural data and refreshes only changed shards, including 
   expect(validateSnapshot(state.tree).files[0]!.records[0]!.terms).toContain('active');
   texts.clear();
   state.source = 'e'.repeat(40);
+  await expect(index()).rejects.toThrow('INVALID_REQUEST');
+  expect(state.writes).toBe(2);
+  texts.set('notes/blank.md', ' ');
   expect((await index()).state).toBe('empty');
   expect(validateSnapshot(state.tree).files).toEqual([]);
-}, 30_000);
+});

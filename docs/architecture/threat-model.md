@@ -299,6 +299,11 @@ Disconnect and known revocation retire cached data; a remote revocation is
 not detectable until an access check. Local progress polling is not one.
 
 Treat repository files and existing information branches as untrusted.
+Discovery returns only eligible repository-relative folders, formats and
+aggregate counts to the owner. It reads bounded ignore files but does not
+preload candidate blobs. An existing manifest grants no approval. Recheck
+access and the pinned revisions and validate the selected group positions
+against the server's review before reading source content or reusing records.
 Index only regular eligible blobs from a pinned committed tree. Do not follow
 links, run builds or copy method bodies into evidence. Secret detection is
 not a guarantee that an eligible repository is safe to share. Terms, links and

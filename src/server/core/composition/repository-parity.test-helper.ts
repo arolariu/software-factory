@@ -119,12 +119,13 @@ async function createPair(files: ReadonlyMap<string, string>) {
   function adapter(id: string, repositoryId: string, readTree: (head: string) => Promise<Map<string, string>>) {
     const pin = { repositoryId, ref: 'refs/heads/reviewed', commit };
     const counters = { networkCalls: 0, sourceGets: 0, blobGets: 0, gitProcesses: 0, batches: 0, individual: 0 };
-    return { owner, id, module: service!, pin, counters, cleanup, async index() {
+    return { owner, id, module: service!, pin, counters, cleanup, async index(selected?: number[]) {
       transport.commands.length = paths.length = 0;
-      const status = await service!.status(owner, id);
+      const status = await service!.discover(owner, id, new AbortController().signal);
       expect(status.source).toEqual({ ref: pin.ref, commit });
       const result = await service!.start(owner, id, { requestId: 'index', generation: status.generation,
-        action: 'index', expectedHead: null, expectedSource: status.source! });
+        action: 'index', expectedHead: null, expectedSource: status.source,
+        discovery: status.fingerprint, selected: selected ?? status.groups.map(group => group.position) });
       counters.networkCalls = paths.length;
       counters.blobGets = paths.filter(path => path.includes('/git/blobs/')).length;
       counters.sourceGets = paths.filter(path => path.endsWith('/commits/reviewed')).length;

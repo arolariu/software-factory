@@ -3,7 +3,7 @@ import Value from 'typebox/value';
 import { names, nullable, strictObject } from '../../../shared/core/schemas.js';
 import { informationOid, legacyManifest, parseLegacyManifest } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson } from '../../core/security/digest.js';
-import { eligiblePath } from './policy.js';
+import { validStoredPath } from './policy.js';
 import { checkedShards } from './shards.js';
 import type { SnapshotTree } from './types.js';
 
@@ -38,7 +38,7 @@ function checkVector(encoded: string, dimensions: number) {
 
 function legacyShard(text: string, dimensions: number) {
   const shard: unknown = JSON.parse(text);
-  if (!Value.Check(fileSchema, shard) || !eligiblePath(shard.file.path) ||
+  if (!Value.Check(fileSchema, shard) || !validStoredPath(shard.file.path, 1) ||
       shard.records.length !== shard.vectors.length || shard.edges.length !== shard.links.length) {
     throw new Error('Invalid information shard');
   }

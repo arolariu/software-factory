@@ -1,4 +1,5 @@
 import { canonicalJson } from '../../core/security/digest.js';
+import { collectInventory } from './inventory.js';
 import { checkLegacyHead, legacySchemaText } from './legacy.js';
 import { buildSnapshot, compatible, validateSnapshot } from './snapshot.js';
 import type { SnapshotTree, SourcePin } from './types.js';
@@ -11,7 +12,10 @@ export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, 
   const manifest = prior?.manifest ?? checkLegacyHead(tree);
   if (manifest.repositoryId !== pin.repositoryId || (!trusted && manifest.source.ref !== pin.ref) ||
     manifest.lastIndexedBy.name !== author) throw new Error('FOREIGN_BRANCH');
-  if (prior && !compatible(prior.manifest)) throw new Error('INCOMPATIBLE');
+  if (prior && !compatible(prior.manifest)) {
+    if (trusted && compatible(prior.manifest, 1)) return { manifest, prior: null };
+    throw new Error('INCOMPATIBLE');
+  }
   return { manifest, prior };
 }
 
@@ -19,7 +23,16 @@ export async function rebuildImported(
   snapshot: ReturnType<typeof validateSnapshot>, input: Parameters<typeof buildSnapshot>[0], signal: AbortSignal,
 ) {
   const pin = { ...input.pin, ...snapshot.manifest.source };
-  const rebuilt = await buildSnapshot({ ...input, pin, prior: null }, signal);
+  const inventory = { ...input.inventory };
+  const selected = new Map(inventory.files.map(file => [file.path, file.blob]));
+  if (snapshot.files.some(({ file }) => selected.get(file.path) !== file.blob)) throw new Error('FOREIGN_BRANCH');
+  if (pin.commit !== input.pin.commit) {
+    const historical = await collectInventory(input.reader, pin, signal);
+    const eligible = new Map(historical.files.map(file => [file.path, file.blob]));
+    if (inventory.files.some(file => eligible.get(file.path) !== file.blob)) throw new Error('FOREIGN_BRANCH');
+    inventory.skipped = historical.skipped + historical.files.length - inventory.files.length;
+  }
+  const rebuilt = await buildSnapshot({ ...input, pin, inventory, prior: null }, signal);
   if (canonicalJson(rebuilt.manifest.indexMetadata) !== canonicalJson(snapshot.manifest.indexMetadata)) {
     throw new Error('FOREIGN_BRANCH');
   }

@@ -4,6 +4,35 @@ import { sha256Hex } from '../../core/security/digest.js';
 import { evidenceIds, terms } from './lexical.js';
 import type { EvidenceRecord, ExtractedFile, SourceFile } from './types.js';
 
+function destinationEnd(text: string, start: number) {
+  let depth = 1;
+  let angle = text[start] === '<';
+  let end = start;
+  while (end < text.length && depth) {
+    const char = text[end++];
+    if (char === '\n' || char === '\r') break;
+    if (char === '\\') end++;
+    else if (angle) angle = char !== '>';
+    else if (char === '(') depth++;
+    else if (char === ')') depth--;
+  }
+  return end;
+}
+
+// Destinations belong to the filtered graph, not to searchable headings or terms.
+// Keep original byte positions even for non-ASCII links and long sections.
+function maskDestinations(text: string) {
+  const syntax = /(?<=\])\(\s*|^ {0,3}\[[^\]\r\n]+\]:\s*[^\r\n]*/gmu;
+  let masked = '';
+  let cursor = 0;
+  for (let match = syntax.exec(text); match; match = syntax.exec(text)) {
+    if (match[0].startsWith('(')) syntax.lastIndex = destinationEnd(text, syntax.lastIndex);
+    masked += text.slice(cursor, match.index) + ' '.repeat(Buffer.byteLength(text.slice(match.index, syntax.lastIndex)));
+    cursor = syntax.lastIndex;
+  }
+  return masked + text.slice(cursor);
+}
+
 function sectionStarts(text: string, path: string) {
   const tokens = marked.lexer(text);
   const starts = [{ offset: 0, title: path, key: '' }];
@@ -14,7 +43,7 @@ function sectionStarts(text: string, path: string) {
   for (const token of tokens) {
     if (token.type === 'heading') {
       chain.length = token.depth - 1;
-      chain.push(token.text.slice(0, 256));
+      chain.push(maskDestinations(token.text).trim().slice(0, 256));
       const key = JSON.stringify(chain);
       const count = (occurrences.get(key) ?? 0) + 1;
       occurrences.set(key, count);
@@ -40,6 +69,7 @@ function sectionStarts(text: string, path: string) {
 export function extractDocument(file: SourceFile, text: string): ExtractedFile {
   const { starts, links } = sectionStarts(text, file.path);
   const bytes = Buffer.from(text);
+  const searchable = Buffer.from(maskDestinations(text));
   const result: ExtractedFile = { file, records: [], links };
   for (const [index, section] of starts.entries()) {
     const stop = starts[index + 1]?.offset ?? bytes.length;
@@ -47,7 +77,7 @@ export function extractDocument(file: SourceFile, text: string): ExtractedFile {
     while (start < stop) {
       let end = Math.min(stop, start + 4096);
       while (end < stop && (bytes[end]! & 0xc0) === 0x80) end--;
-      const input = bytes.subarray(start, end).toString();
+      const input = searchable.subarray(start, end).toString();
       const ids = evidenceIds(file.path, section.key, file.blob, start, end);
       result.records.push({ ...ids, title: section.title, kind: 'section', start, end, terms: terms(input) });
       start = end;

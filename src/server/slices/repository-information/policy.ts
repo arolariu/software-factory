@@ -1,16 +1,31 @@
 import { isUtf8 } from 'node:buffer';
 import { redactSecrets } from '../../core/security/activity-redact.js';
 
-export const policyVersion = 1;
+export const policyVersion = 2;
 export const maxSourceBytes = 512 * 1024;
-const rootGuides = new Set(['README.md', 'PRODUCT.md', 'DESIGN.md', 'CONTRIBUTING.md']);
 const excluded = /^(?:node_modules|vendor|dist|build|coverage|bin|obj|target|generated|third[_-]party)$/iu;
+const sensitive = /(?:^|[._ -])(?:secrets?|credentials?|passwords?|passwd|private[-_ ]?keys?|api[-_ ]?keys?|access[-_ ]?tokens?|id_rsa|id_ed25519|env)(?:[._ -]|$)/iu;
 
-export function eligiblePath(path: string) {
+export function sourceFormat(path: string) {
+  if (/\.md$/iu.test(path)) return 'markdown';
+  if (path.endsWith('.cs')) return 'csharp';
+  if (path.endsWith('.tsx')) return 'tsx';
+  if (path.endsWith('.ts')) return 'typescript';
+  return null;
+}
+
+// Recognize old records for clean rebuilds even when their names now prevent discovery.
+export function validStoredPath(path: string, version: number) {
   if (path.length > 1024 || /[\\:\x00-\x1f\x7f]/u.test(path) || redactSecrets(path) !== path) return false;
   if (path.split('/').some(part => !part || part.startsWith('.') || excluded.test(part))) return false;
   if (/\.(?:g|generated|designer|min)\.(?:cs|tsx?)$/iu.test(path)) return false;
-  return rootGuides.has(path) || /^(?:docs|adr|adrs)\/.+\.md$/iu.test(path) || /\.(?:cs|tsx?)$/u.test(path);
+  if (!sourceFormat(path)) return false;
+  return version === 1 || (!/[\p{Cc}\p{Cs}\p{Bidi_Control}\ufffd]/u.test(path) &&
+    !path.split('/').some(part => !part.trim() || sensitive.test(part)));
+}
+
+export function eligiblePath(path: string) {
+  return validStoredPath(path, policyVersion);
 }
 
 export function safeText(bytes: Uint8Array): string | null {

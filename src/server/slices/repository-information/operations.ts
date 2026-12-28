@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
 import type { Requester } from '../../../shared/core/types.js';
-import type { InformationCommandDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
+import type { InformationCommandDto, InformationDiscoveryDto, InformationPageDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { inspectTree, rebuildImported } from './adoption.js';
-import { IndexLimit } from './inventory.js';
+import { discoveryCache } from './discovery.js';
+import { IndexLimit, selectInventory } from './inventory.js';
+import { policyVersion } from './policy.js';
 import { publication, treeDigest } from './publication.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import type { informationStore } from './store.js';
@@ -30,10 +32,12 @@ function advance(job: Job, phase: Progress['phase']) {
   job.phase = phase;
 }
 
-async function observe(deps: InformationDeps, owner: Requester, id: string) {
+async function observe(deps: InformationDeps, owner: Requester, id: string, signal = AbortSignal.timeout(30_000)) {
+  signal.throwIfAborted();
   const access = await deps.access(owner, id);
   const git = publication(access.git);
-  const pin = await access.reader.pin(AbortSignal.timeout(30_000));
+  const pin = await access.reader.pin(signal);
+  signal.throwIfAborted();
   const head = await git.head();
   const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
   const source = { ref: pin.ref, commit: pin.commit };
@@ -76,7 +80,6 @@ function requireMatch(ctx: Context, command: InformationCommandDto) {
 }
 
 function reserve(store: Store, ctx: Context, command: InformationCommandDto, fingerprint: string) {
-  requireMatch(ctx, command);
   const prior = store.latest(ctx.id, ctx.generation);
   const expected = ctx.head ? (admitted(store, ctx) ? 'reindex' : 'adopt') : store.published(ctx.key) ? null : 'index';
   if (command.action !== expected || store.pending(ctx.key)) throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -97,19 +100,19 @@ async function previousSnapshot(ctx: Context, adopted: boolean, action: Informat
   return { previous, prior: rebuild ? null : prior };
 }
 
-async function stage(ctx: Context, job: Job, adopted: boolean, action: InformationCommandDto['action']) {
+async function stage(ctx: Context, job: Job, adopted: boolean, action: InformationCommandDto['action'],
+  inventory: ReturnType<typeof selectInventory>) {
   const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(15 * 60_000)]);
   const { previous, prior } = await previousSnapshot(ctx, adopted, action);
-  if (prior && !adopted && prior.manifest.source.commit === ctx.pin.commit) return null;
   const input: Parameters<typeof buildSnapshot>[0] = {
-    reader: ctx.reader, pin: ctx.pin, author: ctx.author, prior, now: () => new Date(),
+    reader: ctx.reader, pin: ctx.pin, author: ctx.author, prior, inventory, now: () => new Date(),
     progress(phase, done, total) {
       advance(job, phase);
       job.done = done;
       job.total = total;
     },
   };
-  if (prior && adopted) {
+  if (prior && action === 'adopt') {
     await rebuildImported(prior, input, signal);
     return null;
   }
@@ -127,19 +130,18 @@ async function stage(ctx: Context, job: Job, adopted: boolean, action: Informati
 function retryBuffer() {
   type Staged = NonNullable<Awaited<ReturnType<typeof stage>>>;
   let item: { key: string; value: Staged; timer: NodeJS.Timeout } | undefined;
-  const key = (ctx: Context) => sha256Hex(canonicalJson([ctx.owner.id, ctx.id, ctx.key, ctx.generation, ctx.pin, ctx.head, ctx.author]));
   function clear() {
     clearTimeout(item?.timer);
     item = undefined;
   }
   return {
     clear,
-    save(ctx: Context, value: Staged) {
+    save(key: string, value: Staged) {
       clear();
-      item = { key: key(ctx), value, timer: setTimeout(clear, 300_000).unref() };
+      item = { key, value, timer: setTimeout(clear, 300_000).unref() };
     },
-    take(ctx: Context) {
-      if (!item || key(ctx) !== item.key) return;
+    take(key: string) {
+      if (!item || key !== item.key) return;
       const { value } = item;
       clear();
       const { manifest } = validateSnapshot(value.tree);
@@ -152,9 +154,11 @@ function retryBuffer() {
 }
 
 async function execute(deps: InformationDeps, store: Store, ctx: Context, job: Job, retry: ReturnType<typeof retryBuffer>,
-  row: ReturnType<typeof reserve>, command: InformationCommandDto) {
-  const cached = command.action === 'adopt' ? undefined : retry.take(ctx);
-  const staged = cached ?? await stage(ctx, job, !!row.adopted, command.action);
+  row: ReturnType<typeof reserve>, command: InformationCommandDto, reviewed: Parameters<typeof selectInventory>[0]) {
+  const inventory = selectInventory(reviewed, command.selected);
+  const key = sha256Hex(canonicalJson([command.discovery, command.selected, ctx.author]));
+  const cached = command.action === 'adopt' ? undefined : retry.take(key);
+  const staged = cached ?? await stage(ctx, job, !!row.adopted, command.action, inventory);
   advance(job, 'verifying');
   const fresh = await observe(deps, ctx.owner, ctx.id);
   if (ctx.key !== fresh.key || ctx.generation !== fresh.generation || fresh.author !== ctx.author) throw new Error('ACCESS_DENIED');
@@ -171,14 +175,15 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
     advance(job, 'publishing');
   }, () => { job.sent = false; }, ctx.pin.ref).catch((error: unknown) => {
     if (!job.sent && !job.controller.signal.aborted && !(error instanceof ApiFailure && error.code === 'ACCESS_DENIED') &&
-      (!deps.localGeneration || deps.localGeneration(ctx.owner, ctx.id) === ctx.generation)) retry.save(ctx, staged);
+      (!deps.localGeneration || deps.localGeneration(ctx.owner, ctx.id) === ctx.generation)) retry.save(key, staged);
     throw error;
   });
   return store.finish(job.sequence, head);
 }
 
 function freshness(manifest: ReturnType<typeof inspectTree>['manifest'], source: Context['source']) {
-  if (manifest.schemaVersion === 1 || manifest.source.ref !== source.ref || manifest.source.commit !== source.commit) return 'stale';
+  if (manifest.schemaVersion === 1 || manifest.indexMetadata.policyVersion !== policyVersion ||
+    manifest.source.ref !== source.ref || manifest.source.commit !== source.commit) return 'stale';
   return manifest.indexMetadata.counts.files ? 'current' : 'empty';
 }
 
@@ -220,8 +225,20 @@ async function describe(store: Store, ctx: Context, job?: Job): Promise<Informat
 export function operations(deps: InformationDeps, store: Store) {
   const active = new Map<string, Job>();
   const retry = retryBuffer();
+  const reviews = discoveryCache();
+  let reviewing = new AbortController();
   let epoch = 0;
   const context = (owner: Requester, id: string) => observe(deps, owner, id);
+  async function discover(owner: Requester, id: string, signal: AbortSignal, page?: InformationPageDto): Promise<InformationDiscoveryDto> {
+    const combined = AbortSignal.any([signal, reviewing.signal, AbortSignal.timeout(30_000)]);
+    const ctx = await observe(deps, owner, id, combined);
+    combined.throwIfAborted();
+    if (!ctx.writable && (!ctx.head || admitted(store, ctx))) throw new ApiFailure('ACCESS_DENIED');
+    const result = await reviews.discover(ctx, combined, page);
+    combined.throwIfAborted();
+    if (deps.localGeneration && deps.localGeneration(owner, id) !== ctx.generation) throw new ApiFailure('ACCESS_DENIED');
+    return result;
+  }
   const status = async (owner: Requester, id: string) => {
     if (deps.localGeneration) {
       for (const job of active.values()) {
@@ -262,6 +279,8 @@ export function operations(deps: InformationDeps, store: Store) {
     if (existing && existing.fingerprint !== fingerprint) throw new ApiFailure('REQUEST_ID_REUSED');
     if (existing?.state === 'failed') throw new ApiFailure('ACTION_UNAVAILABLE');
     if (existing) return describe(store, ctx, active.get(ctx.key));
+    requireMatch(ctx, command);
+    const reviewed = reviews.reviewed(ctx, command);
     const row = reserve(store, ctx, command, fingerprint);
     const job: Job = { context: ctx, controller: new AbortController(), sequence: row.sequence, operationId: command.requestId,
       phase: 'reading', done: 0, total: 0, sent: false, phaseStart: performance.now(), durations: new Map() };
@@ -269,7 +288,7 @@ export function operations(deps: InformationDeps, store: Store) {
     const started = Date.now();
     let failed: ReturnType<typeof operationFailure> | undefined;
     try {
-      await execute(deps, store, ctx, job, retry, row, command);
+      await execute(deps, store, ctx, job, retry, row, command, reviewed);
     } catch (error) {
       if (!job.sent) store.finish(job.sequence, null);
       failed = operationFailure(job, error);
@@ -284,10 +303,16 @@ export function operations(deps: InformationDeps, store: Store) {
     const result = await status(owner, id);
     return failed ? { ...result, ...failed } : result;
   }
+  function clearRetry() {
+    retry.clear();
+    reviewing.abort();
+    reviewing = new AbortController();
+    reviews.clear();
+  }
   function stop() {
     epoch++;
-    retry.clear();
+    clearRetry();
     for (const job of active.values()) if (!job.sent) job.controller.abort();
   }
-  return { status, start, cancel, recheck, stop, clearRetry: retry.clear };
+  return { status, discover, start, cancel, recheck, stop, clearRetry };
 }

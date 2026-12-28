@@ -6,7 +6,7 @@ import { informationManifest, informationOid, parseInformationManifest,
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { bound } from './inventory.js';
 import { evidenceId } from './lexical.js';
-import { eligiblePath, maxSourceBytes } from './policy.js';
+import { validStoredPath, maxSourceBytes } from './policy.js';
 import type { SnapshotTree } from './types.js';
 
 const digest = Type.String({ pattern: '^[0-9a-f]{64}$' });
@@ -45,9 +45,9 @@ export function countsFor(files: readonly IndexedFile[], skipped: number) {
   return counts;
 }
 
-function parseFile(text: string) {
+function parseFile(text: string, policyVersion: number) {
   const value: unknown = JSON.parse(text);
-  if (!Value.Check(fileSchema, value) || !eligiblePath(value.file.path) || value.edges.length !== value.links.length) {
+  if (!Value.Check(fileSchema, value) || !validStoredPath(value.file.path, policyVersion) || value.edges.length !== value.links.length) {
     throw new Error('Invalid information shard');
   }
   const markdown = /\.md$/iu.test(value.file.path);
@@ -84,7 +84,7 @@ export function validateSnapshot(tree: SnapshotTree) {
   const raw: unknown = JSON.parse(tree.get('manifest.json') ?? 'null');
   const manifest = parseInformationManifest(raw);
   const { shards, counts } = manifest.indexMetadata;
-  const files = checkedShards(tree, shards).map(parseFile);
+  const files = checkedShards(tree, shards).map(text => parseFile(text, manifest.indexMetadata.policyVersion));
   if (new Set(files.map(f => f.file.path)).size !== files.length ||
     canonicalJson(countsFor(files, counts.skipped)) !== canonicalJson(counts)) throw new Error('Invalid information inventory');
   return { manifest, files };

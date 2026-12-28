@@ -13,6 +13,29 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('requires the connector’s own reviewed inventory and publishes only selected groups on both connectors', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# Root'], ['資料/章.md', '# Guide'],
+    ['資料/inner/x.md', '# Guide'], ['資料/api.ts', 'export class Api {}'], ['vendor/denied.md', 'denied']]));
+  const reviews = [];
+  for (const { module, owner, id } of [pair.classic, pair.github]) {
+    const review = await module.discover(owner, id, new AbortController().signal);
+    expect(review.groups.map(g => [g.directory, g.format, g.approved])).toEqual([
+      ['.', 'markdown', false], ['資料', 'markdown', false], ['資料', 'typescript', false], ['資料/inner', 'markdown', false],
+    ]);
+    reviews.push(review);
+  }
+  for (const [i, adapter] of [pair.classic, pair.github].entries()) {
+    const { module, owner, id } = adapter;
+    const review = reviews[i]!;
+    const command = { action: 'index' as const, requestId: 'bad', generation: review.generation,
+      expectedHead: review.head, expectedSource: review.source, selected: [1], discovery: review.fingerprint };
+    await expect(module.start(owner, id, { ...command, discovery: reviews[1 - i]!.fingerprint })).rejects.toThrow();
+    await expect(module.start(owner, id, { ...command, selected: [1, 1] })).rejects.toThrow();
+    const result = await adapter.index([1]);
+    expect(result.records.map(f => f.file.path)).toEqual(['資料/章.md']);
+  }
+});
+
 it.each([
   [1, 4_194_305, { resource: 'Index shard', actual: 4_194_305, maximum: 4_194_304 }],
   [16, 4_194_304, { resource: 'Index', actual: 67_108_868, maximum: 67_108_864 }],
@@ -24,8 +47,9 @@ it.each([
   for (const { module, owner, id } of [pair.classic, pair.github]) {
     const status = await module.status(owner, id);
     expect(status).toMatchObject(expected);
+    const review = await module.discover(owner, id, new AbortController().signal);
     const result = await module.start(owner, id, { generation: status.generation, action: 'adopt',
-      requestId: 'oversized', expectedHead: head, expectedSource: status.source! });
+      requestId: 'oversized', expectedHead: head, expectedSource: status.source!, discovery: review.fingerprint, selected: [0] });
     expect(result).toMatchObject(expected);
   }
   expect(batches()).toBe(0);
@@ -70,10 +94,7 @@ it('does not fall through to blob requests if a ready GitHub copy becomes unsafe
   const dir = join(repositoriesRoot, readdirSync(repositoriesRoot)[0]!);
   writeFileSync(join(dir, 'objects', 'info', 'alternates'), 'untrusted');
   const { module, owner, id } = github;
-  const status = await module.status(owner, id);
-  const result = await module.start(owner, id, { generation: status.generation, action: 'index', requestId: 'unsafe',
-    expectedHead: null, expectedSource: status.source! });
-  expect(result.reason).toBe('CACHE_UNAVAILABLE');
+  await expect(module.discover(owner, id, new AbortController().signal)).rejects.toThrow('CACHE_UNAVAILABLE');
   expect(paths.some(path => /\/git\/(?:blobs|trees)\//u.test(path))).toBe(false);
   expect(cacheStatus().state).toBe('failed');
 });
@@ -87,9 +108,9 @@ it('indexes, detects drift and refreshes committed sections through the configur
   randomBytes(32), vi.fn(async () => { throw new Error('offline'); }));
   const service = portal.portal.slices.repositoryInformation!;
   async function index(requestId: string) {
-    const status = await service.status(owner, id);
+    const status = await service.discover(owner, id, new AbortController().signal);
     return service.start(owner, id, { requestId, action: status.head ? 'reindex' : 'index',
-      generation: status.generation, expectedSource: status.source!, expectedHead: status.head });
+      discovery: status.fingerprint, selected: [0], generation: status.generation, expectedSource: status.source, expectedHead: status.head });
   }
   try {
     portal.start();

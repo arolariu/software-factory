@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { evidenceId } from './lexical.js';
-import { buildSnapshot, validateSnapshot } from './snapshot.js';
+import { buildSnapshot as build, validateSnapshot } from './snapshot.js';
+import { collectInventory, selectInventory } from './inventory.js';
 import type { SourceReader } from './types.js';
 
 const signal = new AbortController().signal;
@@ -14,6 +15,11 @@ const reader: SourceReader = {
 };
 
 const input = { reader, pin, author: 'Fixture', prior: null, now: () => new Date(0) };
+
+async function buildSnapshot(options: Omit<Parameters<typeof build>[0], 'inventory'>, signal: AbortSignal) {
+  const inventory = await collectInventory(options.reader, options.pin, signal);
+  return build({ ...options, inventory: selectInventory(inventory, inventory.groups.map(g => g.position)) }, signal);
+}
 
 it('publishes structural evidence offline without vectors', async () => {
   const first = await buildSnapshot(input, signal);
@@ -104,6 +110,23 @@ it('preloads only eligible blobs that still require extraction', async () => {
   const first = await buildSnapshot({ ...input, reader: preloading }, signal);
   await buildSnapshot({ ...input, reader: preloading, prior: validateSnapshot(first.tree) }, signal);
   expect(batches).toEqual([['README.md', 'docs/a.md']]);
+});
+
+it('does not carry an omitted link target through a skipped shard at the same revision', async () => {
+  const contents = new Map([['root.md', '# [Guide](elsewhere/(draft)/privatecanary.md)\n[See](elsewhere/(draft)/privatecanary.md) tail'],
+    ['elsewhere/(draft)/privatecanary.md', '\0']]);
+  const source: SourceReader = {
+    ...reader, list: async () => [...contents].map(([path, text]) => ({ path, blob: pin.commit, size: text.length })),
+    read: async (_, file) => Buffer.from(contents.get(file.path)!),
+  };
+  const inventory = await collectInventory(source, pin, signal);
+  const full = await build({ ...input, reader: source, inventory: selectInventory(inventory, [0, 1]) }, signal);
+  const narrow = await build({ ...input, reader: source, inventory: selectInventory(inventory, [0]),
+    prior: validateSnapshot(full.tree) }, signal);
+  const { files } = validateSnapshot(narrow.tree);
+  expect(files).toMatchObject([{ file: { path: 'root.md' }, links: [], edges: [] }]);
+  expect(JSON.stringify(files)).not.toContain('privatecanary');
+  expect(files[0]!.records[0]!.terms).toContain('tail');
 });
 
 it('respects cancellation between listing and preloading', async () => {
