@@ -166,7 +166,7 @@
     return {
       title: `${labels[intent]}?`, confirmLabel: labels[intent], cancelLabel: 'Cancel',
       message: 'Only the selected groups will be saved locally, even if this operation fails or is cancelled. ' +
-        (adopting ? 'Verify the existing index against committed files. This does not change Git history.' :
+        (adopting ? 'Verification requires the exact original groups, including groups with only skipped files. This does not change Git history.' :
         'Everyone with repository access can read the derived terms, links and declarations in Git history.' +
         (connection.provider === 'github' && connection.host === 'github.com'
           ? ' The first index and large updates use unsigned Git commits.' : '')),

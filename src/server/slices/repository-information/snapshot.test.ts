@@ -33,6 +33,21 @@ it('publishes structural evidence offline without vectors', async () => {
   expect(rebuilt.tree).toEqual(first.tree);
 });
 
+it('commits to sorted group digests even when every file is skipped at the same revision', async () => {
+  const blank = { ...reader, list: async () => ['notes/one.md', 'z/two.md'].map(path => ({ path, blob: pin.commit, size: 1 })),
+    read: async () => Buffer.from(' ') };
+  const inventory = await collectInventory(blank, pin, signal);
+  const full = await build({ ...input, reader: blank, inventory: selectInventory(inventory, [0, 1]) }, signal);
+  const narrow = await build({ ...input, reader: blank, prior: validateSnapshot(full.tree),
+    inventory: selectInventory(inventory, [0]) }, signal);
+  expect(narrow.manifest.indexMetadata).toEqual(full.manifest.indexMetadata);
+  expect(narrow.kind).toBe('prepared');
+  // The digest of ["z","markdown"] sorts before the digest of ["notes","markdown"].
+  expect(full.manifest.selectionDigest).toBe('81866a22ae36c3944d9777de2a1e7e81ad843d67a49743f97e11b42e662c68cc');
+  expect(narrow.manifest.selectionDigest).toBe('32b071dc6f84bd48b648a25adf746b2853d89c5d19cd98ac15a647ed46521350');
+  expect(full.tree.get('manifest.json')).not.toContain('notes');
+});
+
 it('reports the per-file record limit without identifying the source', async () => {
   const text = '# Item\n'.repeat(4097);
   const many = { ...reader, list: async () => [{ path: 'docs/example.md', blob: pin.commit, size: text.length }],

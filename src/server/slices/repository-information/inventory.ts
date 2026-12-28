@@ -6,7 +6,7 @@ import { INFORMATION_BRANCH } from '../../../shared/slices/repository-informatio
 import { bound } from '../../../shared/slices/repository-information/limits.js';
 import type { InformationDiscoveryDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
 import { SHA256_ALGORITHM } from '../../core/security/constants.js';
-import { sha256Hex } from '../../core/security/digest.js';
+import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { eligiblePath, maxSourceBytes, policyVersion, safeText, sourceFormat } from './policy.js';
 import type { SourceFile, SourcePin, SourceReader } from './types.js';
 
@@ -21,6 +21,10 @@ function compare(a: string, b: string) {
 
 export function groupId({ directory, format }: Pick<Group, 'directory' | 'format'>) {
   return sha256Hex(JSON.stringify([directory, format]));
+}
+
+export function selectionDigest(groups: readonly string[]) {
+  return sha256Hex(canonicalJson(groups.toSorted()));
 }
 
 function groupFiles(files: readonly SourceFile[], policy: string) {
@@ -90,8 +94,9 @@ export async function collectInventory(reader: SourceReader, pin: SourcePin, sig
 
 export function selectInventory(inventory: Awaited<ReturnType<typeof collectInventory>>, selected: readonly number[]) {
   const positions = new Set(selected);
+  const groups = selected.map(position => groupId(inventory.groups[position]!));
   const files = inventory.files.filter((_, index) => positions.has(inventory.membership[index]!.position));
   checkLimits(files, 'Source files', 5000, 64 * 1024 * 1024);
   const paths = new Set(files.map(file => file.path));
-  return { files, allowed: (path: string) => paths.has(path), skipped: inventory.skipped + inventory.files.length - files.length };
+  return { files, groups, allowed: (path: string) => paths.has(path), skipped: inventory.skipped + inventory.files.length - files.length };
 }

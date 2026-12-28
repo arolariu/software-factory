@@ -234,8 +234,12 @@ transaction. A verified takeover cancels the previous owner's update.
 `software-factory-information` has an independent root. The
 [manifest](../../src/shared/slices/repository-information/manifest.ts) binds
 the repository, ref and source commit to build time, Git author, parser,
-chunking and policy versions, counts and shard digests. `schema.json`
-describes the version 2 manifest and records. Each numbered JSON shard
+chunking and policy versions, selection, counts and shard digests. Version 2
+records `selectionDigest`: SHA-256 of the UTF-8 JSON array of sorted lowercase
+hex group digests. Each group digest is SHA-256 of the JSON pair
+`[directory, format]`. This includes groups with no usable records. It does
+not include a list of paths, a connection identifier or a consent revision.
+`schema.json` describes the version 2 manifest and records. Each numbered JSON shard
 represents one file with blob-relative byte ranges, terms and links.
 Before publication and when reading version 2, the factory checks that
 `schema.json`, `manifest.json` and all record shards together occupy at most
@@ -248,7 +252,7 @@ Git supplies the information commit ID. Neither Git nor the manifest grants cons
 The [local scope](database.md#repository-information) holds one digest per approved
 directory and format for this connection generation, repository, source ref and
 policy. It covers future eligible files directly in the directory. A changed
-selection gets a new revision, even if it restores an earlier set. The scope
+selection gets a new revision, even if it restores an earlier set. The private scope
 digest covers the binding, revision and ordered group digests, not the source tip.
 Disconnecting clears the approvals. Neither a migrated v62 receipt nor a new
 connection starts with any approved groups.
@@ -260,7 +264,9 @@ writer but does not verify a head. Only the latest confirmed head on this bindin
 can be a known parent. Reusing its records also requires a matching scope digest,
 the verified tree digest and a compatible snapshot. After failed narrowing, the previous head remains known
 for an explicit clean rebuild but is out of date even if the source did not move.
-A locally verified version 1 head also allows only a clean rebuild. Reconciliation
+A compatible version 2 head without current consent can be verified again
+on a read-only connection. A locally verified version 1 head or an older
+version 2 head without `selectionDigest` allows only a clean rebuild. Reconciliation
 can settle an earlier generation’s write without transferring its trust or scope.
 
 ## Files and backups

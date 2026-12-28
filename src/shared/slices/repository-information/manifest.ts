@@ -32,10 +32,15 @@ const processing = {
 const shards = Type.Array(shard, { maxItems: 4096 });
 const coverage = { files: count, sections: count, symbols: count, references: count };
 
-export const informationManifest = strictObject({
+// The original structural format cannot prove which groups produced no records.
+export const unscopedManifest = strictObject({
   schemaVersion: Type.Literal(2),
   ...provenance,
   indexMetadata: strictObject({ ...processing, counts: strictObject({ ...coverage, skipped: count }), shards }),
+});
+export const informationManifest = strictObject({
+  ...unscopedManifest.properties,
+  selectionDigest: Type.String({ pattern: '^[a-f0-9]{64}$' }),
 });
 export type InformationManifestDto = Static<typeof informationManifest>;
 
@@ -55,7 +60,7 @@ export const legacyManifest = strictObject({
   }),
 });
 
-function validManifest(value: InformationManifestDto | Static<typeof legacyManifest>) {
+function validManifest(value: Static<typeof unscopedManifest> | Static<typeof legacyManifest>) {
   const { counts, shards } = value.indexMetadata;
   const date = new Date(value.lastIndexedAt);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value.lastIndexedAt.slice(0, 10) &&
@@ -69,6 +74,13 @@ function validManifest(value: InformationManifestDto | Static<typeof legacyManif
 
 export function parseInformationManifest(value: unknown): InformationManifestDto {
   if (!Value.Check(informationManifest, value) || !validManifest(value)) {
+    throw new Error('Invalid repository information manifest');
+  }
+  return value;
+}
+
+export function parseUnscopedManifest(value: unknown) {
+  if (!Value.Check(unscopedManifest, value) || !validManifest(value)) {
     throw new Error('Invalid repository information manifest');
   }
   return value;

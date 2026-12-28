@@ -316,10 +316,15 @@ history. An owner must confirm publication. Access revocation blocks future
 portal reads but cannot retract data already cloned.
 
 An author name, a digest or a valid schema alone does not establish trust.
-Bind receipts to the connection generation and repository. Verify unfamiliar
-version 2 heads by rebuilding from the original source before adoption.
-Never adopt an unfamiliar version 1 head or replace a newer format. Only a
-locally verified legacy head permits a clean rebuild on owner request.
+Bind receipts to the connection generation and repository. A version 2
+selection digest is portable, not permission. Compare it to the exact approved
+groups, even for empty evidence, before looking up historical inputs.
+Reapply historical ignore rules and require identical eligible membership,
+paths, blobs and sizes for those groups before reading any ordinary source
+blob. Rebuild from that source before adoption, including after local consent
+was lost. Never adopt version 1 or an older version 2 without a selection
+digest, or replace a newer format. Only a locally verified legacy head permits
+a clean rebuild on owner request.
 Check access and both refs again before publishing or confirming adoption.
 
 ## Accepted risks

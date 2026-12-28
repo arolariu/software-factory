@@ -2,7 +2,7 @@ import { parseInformationManifest, type InformationManifestDto } from '../../../
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { extractDeclarations } from './declarations.js';
 import { extractDocument, referenceKeys, resolveReferences } from './documents.js';
-import { bound, readEligible, type selectInventory } from './inventory.js';
+import { bound, readEligible, selectionDigest, type selectInventory } from './inventory.js';
 import { policyVersion } from './policy.js';
 import { checkIndexBytes, countsFor, schemaText, validateSnapshot, type IndexedFile } from './shards.js';
 import type { BuildResult, SourceFile, SourcePin, SourceReader } from './types.js';
@@ -23,7 +23,7 @@ function versions(markdown = 3) {
   return { policyVersion, chunkerVersion: 2, parserVersions: { markdown, typescript: 2, csharp: 2 } };
 }
 
-export function compatible(manifest: InformationManifestDto, policy = policyVersion, markdown?: number) {
+export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata'>, policy = policyVersion, markdown?: number) {
   const { counts: _counts, shards: _shards, ...previous } = manifest.indexMetadata;
   return canonicalJson(previous) === canonicalJson({ ...versions(markdown), policyVersion: policy });
 }
@@ -54,9 +54,10 @@ function pack(input: BuildInput, files: IndexedFile[], skipped: number, unchange
   });
   const indexMetadata = { ...versions(), counts: countsFor(files, skipped), shards };
   const previous = input.prior?.manifest;
-  const noOp = unchanged && previous && canonicalJson(indexMetadata) === canonicalJson(previous.indexMetadata);
+  const digest = selectionDigest(input.inventory.groups);
+  const noOp = unchanged && previous?.selectionDigest === digest && canonicalJson(indexMetadata) === canonicalJson(previous.indexMetadata);
   const manifest = noOp ? previous : parseInformationManifest({
-    schemaVersion: 2, repositoryId: input.pin.repositoryId,
+    schemaVersion: 2, repositoryId: input.pin.repositoryId, selectionDigest: digest,
     source: { ref: input.pin.ref, commit: input.pin.commit },
     lastIndexedAt: input.now().toISOString(), lastIndexedBy: { name: input.author }, indexMetadata,
   });

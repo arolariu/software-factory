@@ -6,7 +6,7 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { inspectTree, rebuildImported } from './adoption.js';
 import { discoveryCache } from './discovery.js';
-import { IndexLimit, selectInventory } from './inventory.js';
+import { IndexLimit, selectionDigest, selectInventory } from './inventory.js';
 import { policyVersion } from './policy.js';
 import { publication, treeDigest } from './publication.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
@@ -90,9 +90,11 @@ function inspectSnapshot(store: Store, ctx: Context, tree: SnapshotTree, author:
   let admitted = false;
   if (prior && receipt?.scopeDigest) {
     if (receipt.digest !== treeDigest(tree)) throw new Error('FOREIGN_BRANCH');
-    admitted = receipt.scopeDigest === scopeOf(store, ctx).digest;
+    const scope = scopeOf(store, ctx);
+    admitted = receipt.scopeDigest === scope.digest && prior.manifest.selectionDigest === selectionDigest(scope.groups);
   }
-  return { manifest, prior, known, admitted };
+  const verify = !known || (!ctx.writable && !admitted && !!prior && manifest.source.ref === ctx.pin.ref);
+  return { manifest, prior, verify, admitted };
 }
 
 function requireMatch(ctx: Context, command: InformationCommandDto) {
@@ -103,7 +105,8 @@ function requireMatch(ctx: Context, command: InformationCommandDto) {
 
 function reserve(store: Store, ctx: Context, command: InformationCommandDto, fingerprint: string, reviewed: Reviewed) {
   const prior = knownHead(store, ctx);
-  const expected = ctx.head ? (prior ? 'reindex' : 'adopt') : store.published(ctx.key) ? null : 'index';
+  const verify = !prior || (!ctx.writable && prior.scopeDigest !== reviewed.scopeDigest);
+  const expected = ctx.head ? (verify ? 'adopt' : 'reindex') : store.published(ctx.key) ? null : 'index';
   if (command.action !== expected || store.pending(ctx.key)) throw new ApiFailure('ACTION_UNAVAILABLE');
   const row = {
     connectionId: ctx.id, generation: ctx.generation, repositoryKey: ctx.key, fingerprint, requestId: command.requestId,
@@ -120,10 +123,10 @@ async function previousSnapshot(store: Store, ctx: Context, adopted: boolean, ac
   if (!ctx.head) return { previous: new Map<string, string>(), prior: null };
   const previous = await ctx.git.readTree(ctx.head);
   const { author } = await ctx.git.commit(ctx.head);
-  const { manifest, prior, known, admitted } = inspectSnapshot(store, ctx, previous, author);
-  if (known !== (action === 'reindex')) throw new Error('HEAD_CHANGED');
+  const { manifest, prior, verify, admitted } = inspectSnapshot(store, ctx, previous, author);
+  if (verify !== (action === 'adopt')) throw new Error('HEAD_CHANGED');
   const { source } = manifest;
-  const rebuild = known && (!admitted || source.ref !== ctx.pin.ref || (adopted && source.commit !== ctx.pin.commit));
+  const rebuild = !verify && (!admitted || source.ref !== ctx.pin.ref || (adopted && source.commit !== ctx.pin.commit));
   return { previous, prior: rebuild ? null : prior };
 }
 
@@ -246,12 +249,12 @@ async function describe(deps: InformationDeps, store: Store, ctx: Context, job?:
     const tree = await ctx.git.readTree(head);
     const { author } = await ctx.git.commit(head);
     requireBinding(deps, ctx);
-    const { manifest, known, admitted } = inspectSnapshot(store, ctx, tree, author);
+    const { manifest, verify, admitted } = inspectSnapshot(store, ctx, tree, author);
     const { lastIndexedAt, lastIndexedBy, indexMetadata } = manifest;
     status.audit = { lastIndexedAt, lastIndexedBy, source: manifest.source };
     const { files, sections, symbols, references, skipped } = indexMetadata.counts;
     status.counts = { files, sections, symbols, references, skipped };
-    if (!known) return { ...status, reason: 'ADOPTION_REQUIRED' };
+    if (verify) return { ...status, reason: 'ADOPTION_REQUIRED' };
     status.state = admitted ? freshness(manifest, source) : 'stale';
     if (!ctx.writable) status.reason = 'ACCESS_DENIED';
     return status;
@@ -274,7 +277,7 @@ export function operations(deps: InformationDeps, store: Store) {
     const combined = AbortSignal.any([signal, reviewing.signal, AbortSignal.timeout(30_000)]);
     const ctx = await observe(deps, owner, id, combined);
     combined.throwIfAborted();
-    if (!ctx.writable && (!ctx.head || knownHead(store, ctx))) throw new ApiFailure('ACCESS_DENIED');
+    if (!ctx.writable && (await describe(deps, store, ctx)).reason !== 'ADOPTION_REQUIRED') throw new ApiFailure('ACCESS_DENIED');
     const result = await reviews.discover(ctx, combined, page);
     combined.throwIfAborted();
     requireBinding(deps, ctx);

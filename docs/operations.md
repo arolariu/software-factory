@@ -577,14 +577,18 @@ object store and an isolated index, never the checkout or an upstream.
   reconnecting, recheck can settle the previous connection's receipt, but
   the new connection still needs to verify and adopt that head.
 - **Verify and adopt** checks an existing version 2 snapshot against its pinned
-  source without writing to Git. Review the displayed author, timestamp and
-  head, then choose the groups that reproduce the existing index. The branch
-  cannot supply permission. Verification needs the original revision and the
-  same selected files at the reviewed revision.
+  source without writing to Git. This also works with read-only access after
+  an upgrade or a change that invalidated local approval. Review the displayed
+  author, timestamp and head, then choose exactly the groups used to publish
+  the index, even groups whose files were all skipped. A narrower selection
+  cannot verify it. The branch cannot supply permission. Verification needs
+  the original revision and the same eligible files with unchanged paths and
+  contents in those groups at the reviewed revision.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
-- A version 1 index or a version 2 index with the previous source policy or
-  Markdown parser already verified on this connection appears **Out of date**.
+- A version 1 index, or a version 2 index without a selection digest or with
+  the previous source policy or Markdown parser, appears **Out of date** if
+  already verified on this connection.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
   index in one of these formats cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.

@@ -10,12 +10,23 @@ const indexMetadata = {
 };
 const manifest = {
   schemaVersion: 2, repositoryId: 'fixture-repo',
+  selectionDigest: 'b'.repeat(64),
   source: { ref: 'refs/heads/trunk', commit: 'a'.repeat(40) },
   lastIndexedAt: '2026-12-26T12:00:00.000Z', lastIndexedBy: { name: 'Fixture Author' }, indexMetadata,
 };
 
 it('preserves source identity and Git audit fields when reading a snapshot', () => {
   expect(parseInformationManifest(manifest)).toEqual(manifest);
+});
+
+it('requires the portable selection digest even when there are no shards', () => {
+  const { selectionDigest, ...rest } = manifest;
+  const empty = { ...rest, indexMetadata: { ...indexMetadata, shards: [],
+    counts: { ...indexMetadata.counts, files: 0, sections: 0, skipped: 2 } } };
+  expect(() => parseInformationManifest(empty)).toThrow();
+  expect(() => parseInformationManifest({ ...empty, selectionDigest: 'notes' })).toThrow();
+  expect(() => parseInformationManifest({ ...empty, selectionDigest, scopeDigest: selectionDigest })).toThrow();
+  expect(parseInformationManifest({ ...empty, selectionDigest }).selectionDigest).toBe(selectionDigest);
 });
 
 it.each([

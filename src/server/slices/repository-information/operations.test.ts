@@ -146,6 +146,52 @@ it('does not transfer approvals on reconnect or from a foreign manifest and adop
   expect(state.writes).toBe(1);
 });
 
+it.each(['migrated', 'revoked'])('allows read-only verification of a compatible %s head only at full scope', async condition => {
+  const texts = new Map([['README.md', ' '], ['notes/blank.md', ' ']]);
+  const { deps, owner, connectionId: id, state, index } = await evaluationFixture(texts);
+  expect((await index()).state).toBe('empty');
+  deps.db.prepare('DELETE FROM repository_information_scope WHERE connection_id=?').run(id);
+  if (condition === 'migrated') {
+    deps.db.prepare('UPDATE repository_information_operations SET scope_digest=NULL WHERE connection_id=?').run(id);
+  }
+  const access = await deps.access(owner, id);
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, writable: false }) });
+  const read = vi.spyOn(access.reader, 'read');
+  expect((await service.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  const page = await service.discover(owner, id, new AbortController().signal);
+  expect(page.groups.some(group => group.approved)).toBe(false);
+  const command = { requestId: 'partial', generation: page.generation, expectedHead: page.head, expectedSource: page.source,
+    action: 'adopt' as const, discovery: page.fingerprint, selected: [0] };
+  await expect(service.start(owner, id, { ...command, action: 'reindex' })).rejects.toThrow('ACCESS_DENIED');
+  expect((await service.start(owner, id, command)).reason).toBe('FOREIGN_BRANCH');
+  expect(read).not.toHaveBeenCalled();
+  expect((await service.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  const full = { ...command, requestId: 'full', ...await reviewAll(service, owner, id) };
+  expect(await service.start(owner, id, full)).toMatchObject({ state: 'empty', reason: 'ACCESS_DENIED' });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect((await createRepositoryInformationModule(deps).status(owner, id)).state).toBe('empty');
+  await expect(service.discover(owner, id, new AbortController().signal)).rejects.toThrow('ACCESS_DENIED');
+  expect(state.writes).toBe(1);
+});
+
+it('rejects a different selection of empty groups before any historical inventory or content read', async () => {
+  const { deps, owner, connectionId: id, service, state, index } =
+    await evaluationFixture(new Map([['README.md', ' '], ['notes/blank.md', ' ']]));
+  await index();
+  state.head = 'e'.repeat(40);
+  state.source = 'c'.repeat(40);
+  const { reader } = await deps.access(owner, id);
+  const page = await service.discover(owner, id, new AbortController().signal);
+  const list = vi.spyOn(reader, 'list');
+  const read = vi.spyOn(reader, 'read');
+  const result = await service.start(owner, id, { generation: page.generation, expectedHead: page.head, requestId: 'partial',
+    expectedSource: page.source, action: 'adopt', discovery: page.fingerprint, selected: [0] });
+  expect(result.reason).toBe('FOREIGN_BRANCH');
+  expect(list).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+  expect(state.writes).toBe(1);
+});
+
 it('revokes before the first candidate read and keeps narrowing cancelled during staging', async () => {
   const { deps, owner, connectionId: id, index, state, service } = await evaluationFixture();
   await index();
@@ -258,6 +304,29 @@ it('allows a reviewed clean upgrade of a trusted previous v2 policy but never in
   expect(review.groups.some(g => g.approved)).toBe(false);
   expect((await index()).state).toBe('current');
   expect([...state.tree.values()].join('')).not.toContain('credentials.md');
+  expect(state.writes).toBe(2);
+});
+
+it('requires a trusted clean rebuild of a v2 head without a portable selection', async () => {
+  const { deps, service, owner, connectionId: id, state, index } = await evaluationFixture();
+  await index();
+  const schema = JSON.parse(state.tree.get('schema.json')!);
+  const manifest = JSON.parse(state.tree.get('manifest.json')!);
+  delete manifest.selectionDigest;
+  delete schema.manifest.properties.selectionDigest;
+  schema.manifest.required = schema.manifest.required.filter((key: string) => key !== 'selectionDigest');
+  state.tree.set('schema.json', canonicalJson(schema));
+  state.tree.set('manifest.json', canonicalJson(manifest));
+  expect(sha256Hex(state.tree.get('schema.json')!)).toBe('6a730c8f173bfe6a7a092aa3120b1641134765fd1aeaf171173d796a3d80aaaa');
+  expect((await service.status(owner, id)).state).toBe('stale');
+  const trusted = state.head;
+  state.head = 'e'.repeat(40);
+  expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
+  state.head = trusted;
+  const access = await deps.access(owner, id);
+  const read = vi.spyOn(access.reader, 'read');
+  expect((await index()).state).toBe('current');
+  expect(read).toHaveBeenCalledTimes(4);
   expect(state.writes).toBe(2);
 });
 
@@ -443,6 +512,16 @@ it('refuses malformed legacy shards even with a trusted head and matching digest
   trust();
   expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
   expect((await index()).state).toBe('blocked');
+  expect(state.writes).toBe(0);
+});
+
+it('does not offer read-only adoption of a locally trusted version 1 head', async () => {
+  const { deps, owner, connectionId: id, state, trust } = await legacyFixture();
+  trust();
+  const access = await deps.access(owner, id);
+  const service = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, writable: false }) });
+  expect(await service.status(owner, id)).toMatchObject({ state: 'stale', reason: 'ACCESS_DENIED' });
+  await expect(service.discover(owner, id, new AbortController().signal)).rejects.toThrow('ACCESS_DENIED');
   expect(state.writes).toBe(0);
 });
 

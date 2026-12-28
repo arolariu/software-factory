@@ -520,7 +520,8 @@ it('identifies the untrusted commit and author without writing if adoption is de
   try {
     await selectPage();
     await page.getByRole('button', { name: 'Verify and adopt' }).click();
-    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining(status.head!) }));
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining(status.head!),
+      message: expect.stringMatching(/exact.*groups.*skipped.*does not change Git history/iu) }));
     expect(document.body.textContent).toContain('Fixture');
     expect(fetcher.mock.calls.some(([url]) => url.endsWith('/operations'))).toBe(false);
   } finally { await dispose(); }

@@ -1,7 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { names, nullable, strictObject } from '../../../shared/core/schemas.js';
-import { informationManifest, informationOid, parseInformationManifest,
+import { informationManifest, informationOid, parseInformationManifest, parseUnscopedManifest, unscopedManifest,
   type InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { bound } from './inventory.js';
@@ -32,6 +32,7 @@ const fileSchema = strictObject({
 });
 export type IndexedFile = Static<typeof fileSchema>;
 export const schemaText = canonicalJson({ manifest: informationManifest, shard: fileSchema });
+export const unscopedSchemaText = canonicalJson({ manifest: unscopedManifest, shard: fileSchema });
 
 export function countsFor(files: readonly IndexedFile[], skipped: number) {
   const counts = { files: files.length, sections: 0, symbols: 0, references: 0, skipped };
@@ -78,14 +79,22 @@ export function checkIndexBytes(bytes: number) {
   bound('Index', 'bytes', bytes, 64 * 1024 ** 2);
 }
 
-export function validateSnapshot(tree: SnapshotTree) {
-  if (tree.get('schema.json') !== schemaText) throw new Error('Foreign branch content');
+function readSnapshot<T extends Static<typeof unscopedManifest>>(tree: SnapshotTree, schema: string, parse: (value: unknown) => T) {
+  if (tree.get('schema.json') !== schema) throw new Error('Foreign branch content');
   checkIndexBytes([...tree.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0));
   const raw: unknown = JSON.parse(tree.get('manifest.json') ?? 'null');
-  const manifest = parseInformationManifest(raw);
+  const manifest = parse(raw);
   const { shards, counts } = manifest.indexMetadata;
   const files = checkedShards(tree, shards).map(text => parseFile(text, manifest.indexMetadata.policyVersion));
   if (new Set(files.map(f => f.file.path)).size !== files.length ||
     canonicalJson(countsFor(files, counts.skipped)) !== canonicalJson(counts)) throw new Error('Invalid information inventory');
   return { manifest, files };
+}
+
+export function validateSnapshot(tree: SnapshotTree) {
+  return readSnapshot(tree, schemaText, parseInformationManifest);
+}
+
+export function checkUnscopedHead(tree: SnapshotTree) {
+  return readSnapshot(tree, unscopedSchemaText, parseUnscopedManifest).manifest;
 }

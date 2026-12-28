@@ -383,9 +383,13 @@ Selection precedes blob batching, record reuse and link resolution. Markdown
 destinations and reference definitions are masked at their original UTF-8
 locations before extracting searchable terms. A change
 of selection can require re-reading Markdown without a source change.
-Adoption rebuilds the snapshot from its original source and compares the
-processing versions, counts and shard digests without writing to Git. It
-cannot add files outside the reviewed selection. After a definite refusal,
+Adoption checks the manifest’s selection digest against the confirmed groups
+before reading source content. At an older source commit, the factory applies
+the same group digests to that tree’s eligible files, not the current page
+positions. It requires the same paths, blobs and sizes in both directions,
+including files that yielded no shard. Only then does it rebuild from the
+original source and compare processing versions, counts and shard digests.
+This verification needs no Git write access. After a definite refusal,
 a fresh review can reuse staging only for the same inventory, scope revision,
 selection and author. A new scope immediately makes the previous snapshot
 ineligible for reuse, even if publication fails.
