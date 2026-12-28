@@ -9,17 +9,85 @@ version: 1
 claimedByInstanceId: inst-5eb2a14e
 leaseExpiresAt: 2026-12-28T09:45:23.429Z
 startedAt: 2026-12-28T09:00:23.429Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-28T09:00:58.649Z
+durationSec: 35
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 11.7704
+outcome: needs_decision
+summary: "The snapshot supports one draft: review release-version decisions for repeated checks. Desktop failures belong
+  under #163. No source checkout was available, so no code-level duplication was confirmed."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (ab26ef6): 20 open PRs, 17 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 5bdc4cac5fa55f0e9b7955b0f872a94f93fbad42dc33fee89ced77f15aa02c3b
+output:
+  reportMarkdown: >-
+    # Daily grooming — 2026-12-28
+
+
+    `main` was not pulled. The snapshot identifies `ab26ef6fbbd0` but contains no source files, so a project-by-project
+    code review was not possible.
+
+
+    | Area | Evidence | Recommended action |
+
+    |---|---|---|
+
+    | Release publishing | PR #209 includes separate changes for choosing a version when a PR is open, resuming a branch
+    with no PR, and reusing a version after its PR closes. | Review those three decisions together. The draft below
+    identifies what to compare without assuming the checks are duplicated. |
+
+    | Desktop CI | The snapshot lists 13 Desktop failures across 13 commits, including [the run at the snapshot
+    head](https://github.com/arolariu/software-factory/actions/runs/51979623216). Issue #163 and draft PR #164 already
+    cover recurring Desktop failures. | Use #163 for follow-up. Compare the first failing step at the head with an
+    earlier run before treating them as one defect. The two Cargo `zip` update failures do not establish a shared cause.
+    |
+
+    | Repository indexing and retrieval | Open PRs #210–#213 cover indexing, history caching, evidence ranking, and
+    reranking. | Review their diffs together before proposing a shared helper; the titles show related work, not
+    duplicated code. |
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Review branch and PR decisions in publish-factory-version for repeated checks
+    summary: Compare how the release skill handles an open version PR, a version branch without a PR, and a closed version
+      PR. Consolidate checks only if they use the same inputs and require the same timing.
+    body: >-
+      Proposed assignee: @​arolariu
+
+
+      ## Why review these paths together?
+
+      PR #209 changed three related decisions: [look for an open PR before choosing a
+      version](https://github.com/arolariu/software-factory/commit/4697491a30e9), [resume a version branch with no
+      PR](https://github.com/arolariu/software-factory/commit/1ba5e9cd5d79), and [clear a closed PR’s branch before
+      reusing its version](https://github.com/arolariu/software-factory/commit/ea1d88dfa389). The commit history
+      identifies the cases, but not whether their implementations repeat work.
+
+
+      ## Work and acceptance criteria
+
+      1. Locate each decision on current `main`. Record its source location, the branch and PR state it reads, and the
+      action it takes.
+
+      2. Compare the checks, including when each needs fresh state. Consolidate only equivalent checks; preserve any
+      re-read needed after a branch or PR changes.
+
+      3. If a refactor is warranted, verify that an open PR is considered before version selection, a branch without a
+      PR can resume, and closed-PR cleanup still precedes version reuse. If the checks serve different purposes, close
+      with the source references and no code change.
+    labels:
+      - automation
+      - review
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
