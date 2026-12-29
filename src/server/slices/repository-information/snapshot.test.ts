@@ -187,6 +187,29 @@ it('reports excessive structural links before graph expansion', async () => {
   });
 });
 
+it('bounds selected references during extraction, counting only current targets on reuse', async () => {
+  const paths = Array.from({ length: 64 }, (_, i) => `${i}.js`);
+  const contents = new Map(paths.map(path => [path, 'export class A {}']));
+  const link = 'import "./z.js";\n';
+  contents.set('removed.js', 'export class Removed {}');
+  contents.set('x.js', `import "./removed.js";\n${link}`);
+  contents.set('z.js', 'export class Z {}');
+  const source: SourceReader = {
+    ...reader, list: async () => [...contents].map(([path, text]) =>
+      ({ path, blob: sha256Hex(text).slice(0, 40), size: Buffer.byteLength(text) })),
+    read: async (_, file) => Buffer.from(contents.get(file.path)!),
+  };
+  const prior = validateSnapshot((await buildSnapshot({ ...input, reader: source }, signal)).tree);
+  contents.delete('removed.js');
+  for (const path of paths) contents.set(path, link.repeat(4096));
+  // The one remaining import in x.js must stop extraction before z.js hits its own per-file limit.
+  contents.set('z.js', link.repeat(4097));
+  const next = { ...input, reader: source, prior, pin: { ...pin, commit: 'c'.repeat(40) } };
+  await expect(buildSnapshot(next, signal)).rejects.toMatchObject({
+    message: 'LIMIT_EXCEEDED', limit: { resource: 'References', unit: 'items', actual: 262_145, maximum: 262_144 },
+  });
+});
+
 it.each([
   [100_001, 1, { resource: 'Source entries', unit: 'items', actual: 100_001, maximum: 100_000 }],
   [5001, 1, { resource: 'Source files', unit: 'items', actual: 5001, maximum: 5000 }],

@@ -561,6 +561,8 @@ tree entries and 256 ignore files (1 MiB total). Choose at most 5,000
 groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHub count entries as Git lists
 them. The source listing can occupy up to 320,000,000 bytes, including
 paths and Git metadata.
+During extraction the factory allows up to 262,144 references to selected
+files across the whole build, including references to files later skipped.
 The index can hold 4,096 shards, each with up to 4,096 records, 4,096
 references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
 The complete version 2 index, including its schema and manifest, must

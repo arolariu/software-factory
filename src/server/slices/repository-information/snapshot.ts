@@ -117,22 +117,27 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
   progress?.('reading', 0, 0);
   signal.throwIfAborted();
   const old = reusable(input);
+  const selectedPathIds = new Set(old.size ? inventory.files.map(file => sha256Hex(file.path)) : []);
   const pending = inventory.files.filter(file => old.get(file.path)?.file.blob !== file.blob);
   if (pending.length) await reader.preload?.(pending, signal);
   const entries: AnalyzedFile[] = [];
   let malformed = 0;
   let recordBytes = 0;
+  let references = 0;
   for (const [index, file] of inventory.files.entries()) {
     signal.throwIfAborted();
     const existing = old.get(file.path);
     progress?.('extracting', index, inventory.files.length);
-    const entry = existing?.file.blob === file.blob ? { file, links: existing.links, records: existing.records }
+    const entry = existing?.file.blob === file.blob
+      ? { file, links: existing.links.filter(link => selectedPathIds.has(link.pathId)), records: existing.records }
       : await extract(input, file, signal, inventory.allowed);
     if (!entry || entry === 'malformed') {
       if (entry) malformed++;
       continue;
     }
-    // Records always survive. Count references only after pruning skipped and removed destinations.
+    // Bound pending links now, but charge publication bytes only after pruning skipped destinations.
+    references += entry.links.length;
+    bound('References', 'items', references, 262_144);
     if (entry.records.length) {
       recordBytes += Buffer.byteLength(canonicalJson(entry.records));
       checkIndexBytes(recordBytes);

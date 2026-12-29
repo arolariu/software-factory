@@ -255,8 +255,9 @@ present in the signature can exceed the 64-unit cap for aliases and prose.
 These terms are not model tokens. The profile counts approved files by format, identifier styles, passages,
 total and distinct terms, and letters by script in the weighted lexical terms
 (including aliases). It contains no vocabulary list or source text.
-The factory drops links to removed and skipped targets before charging references
-against the publication budget, including when it reuses a source record.
+During extraction the factory counts at most 262,144 pending references to
+selected paths, excluding removed or unselected targets even on reuse.
+It prunes links to skipped targets before counting publication bytes.
 Before publication and when reading version 2, the factory checks that
 `schema.json`, `manifest.json` and all record shards together occupy at most
 64 MiB of UTF-8 text. The version 1 recognizer retains its original
