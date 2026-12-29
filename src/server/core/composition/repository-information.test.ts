@@ -65,8 +65,12 @@ it.each(['classic', 'github'] as const)('does not dispatch after cancellation or
     expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0, reads: [1] });
     expect(head()).toBe(before);
     await expect(module.start(owner, id, command)).rejects.toThrow();
+    expect(await module.status(owner, id)).toMatchObject({
+      state: 'stale', phase: 'idle', operationId: null, head: before, reason: reason === 'CANCELLED' ? null : reason,
+    });
   }
   expect(await module.start(owner, id, await review('fresh'))).toMatchObject({ state: 'current', reason: null });
+  expect((await module.status(owner, id)).reason).toBeNull();
   const { pushes, mutations, updates } = costs();
   expect(pushes + mutations + updates).toBe(1);
   expect(head()).not.toBe(before);

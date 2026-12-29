@@ -25,7 +25,7 @@ interface Review {
   shown: number;
 }
 
-function identity({ owner, id, key, generation, pin, head }: Binding) {
+export function bindingDigest({ owner, id, key, generation, pin, head }: Binding) {
   return sha256Hex(canonicalJson([owner.id, id, key, generation, pin, head]));
 }
 
@@ -33,14 +33,14 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
   const reviews = new Map<string, Review>();
   function current(ctx: Binding, fingerprint: string) {
     const review = reviews.get(fingerprint);
-    if (!review || review.expires <= Date.now() || review.binding !== identity(ctx) || review.scopeDigest !== readScope(ctx).digest) {
+    if (!review || review.expires <= Date.now() || review.binding !== bindingDigest(ctx) || review.scopeDigest !== readScope(ctx).digest) {
       throw new ApiFailure('ACTION_UNAVAILABLE');
     }
     return review;
   }
 
   async function create(ctx: Binding & { reader: SourceReader }, signal: AbortSignal) {
-    const binding = identity(ctx);
+    const binding = bindingDigest(ctx);
     const { digest: scopeDigest, groups } = readScope(ctx);
     const inventory = await collectInventory(ctx.reader, ctx.pin, signal);
     signal.throwIfAborted();

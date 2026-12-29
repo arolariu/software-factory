@@ -21,6 +21,59 @@ import { policyVersion as currentPolicy } from './policy.js';
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('limits a recent model failure to the reviewed owner, binding and source for five minutes', async () => {
+  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
+  vi.spyOn(deps.embedding, 'open').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  const now = Date.now();
+  using clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+  expect((await index()).reason).toBe('MODEL_UNAVAILABLE');
+  expect(await service.status(owner, id)).toMatchObject({ state: 'not_indexed', reason: 'MODEL_UNAVAILABLE' });
+  expect((await service.status({ id: 'other' }, id)).reason).toBeNull();
+  expect((await service.status(owner, 'other')).reason).toBeNull();
+  state.generation++;
+  expect((await service.status(owner, id)).reason).toBeNull();
+  state.generation--;
+  const original = state.source;
+  state.source = 'd'.repeat(40);
+  expect((await service.status(owner, id)).reason).toBeNull();
+  state.source = original;
+  clock.mockReturnValue(now + 299_999);
+  expect((await service.status(owner, id)).reason).toBe('MODEL_UNAVAILABLE');
+  clock.mockReturnValue(now + 300_000);
+  expect((await service.status(owner, id)).reason).toBeNull();
+});
+
+it('never masks inspection, adoption or access errors and clears a model failure on denial', async () => {
+  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
+  const { head } = await index();
+  state.source = 'd'.repeat(40);
+  vi.spyOn(deps.embedding, 'open').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  expect((await index()).reason).toBe('MODEL_UNAVAILABLE');
+  const { git } = await deps.access(owner, id);
+  vi.spyOn(git, 'commit').mockRejectedValueOnce(new Error('FOREIGN_BRANCH'));
+  expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  state.head = 'a'.repeat(40);
+  expect((await service.status(owner, id)).reason).toBe('ADOPTION_REQUIRED');
+  state.head = head;
+  expect((await service.status(owner, id)).reason).toBe('MODEL_UNAVAILABLE');
+  state.allowed = false;
+  await expect(service.status(owner, id)).rejects.toThrow('ACCESS_DENIED');
+  state.allowed = true;
+  expect((await service.status(owner, id)).reason).toBeNull();
+});
+
+it('clears the model failure on a fresh reservation even if that attempt also fails', async () => {
+  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
+  vi.spyOn(deps.embedding, 'open').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'))
+    .mockRejectedValueOnce(new Error('LIMIT_EXCEEDED'));
+  await index();
+  expect((await service.status(owner, id)).reason).toBe('MODEL_UNAVAILABLE');
+  const next = await service.start(owner, id, { ...await reviewAll(service, owner, id), action: 'index', requestId: 'fresh',
+    generation: state.generation, expectedHead: null, expectedSource: (await service.status(owner, id)).source! });
+  expect(next.reason).toBe('LIMIT_EXCEEDED');
+  expect((await service.status(owner, id)).reason).toBeNull();
+});
+
 it('rechecks access without reopening an unchanged batch and recomputes foreign vectors from approved files', async () => {
   const encoder = syntheticEncoder();
   const encode = vi.spyOn(encoder, 'encode');

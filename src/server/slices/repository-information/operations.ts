@@ -6,7 +6,7 @@ import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { BeforeDispatchFailure, ProviderFailure } from '../artifacts/module.js';
 import { inspectTree, rebuildImported } from './adoption.js';
-import { discoveryCache } from './discovery.js';
+import { bindingDigest, discoveryCache } from './discovery.js';
 import { IndexLimit, selectionDigest, selectInventory } from './inventory.js';
 import { policyVersion } from './policy.js';
 import { publication, treeDigest } from './publication.js';
@@ -177,21 +177,35 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
 function retryBuffer() {
   type Staged = Extract<Awaited<ReturnType<typeof stage>>, { tree: SnapshotTree }>;
   let item: { id: string; key: string; value: Staged; timer: NodeJS.Timeout } | undefined;
-  function clear(id?: string) {
-    if (id && item?.id !== id) return;
+  const failures = new Map<string, { binding: string; scope: string; expires: number }>();
+  function clearStage() {
     clearTimeout(item?.timer);
     item = undefined;
   }
   return {
-    clear,
+    clear(id?: string) {
+      if (id) failures.delete(id);
+      else failures.clear();
+      if (!id || item?.id === id) clearStage();
+    },
+    clearFailure(id: string) { failures.delete(id); },
+    // Polls outlive the POST. Retain only the reviewed identity, never the job or its inputs.
+    modelFailed(ctx: Context, scope: string) {
+      if (failures.size >= 8) failures.delete(failures.keys().next().value!);
+      failures.set(ctx.id, { binding: bindingDigest(ctx), scope, expires: Date.now() + 300_000 });
+    },
+    unavailable(ctx: Context, store: Store) {
+      const last = failures.get(ctx.id);
+      return last && last.expires > Date.now() && last.binding === bindingDigest(ctx) && last.scope === scopeOf(store, ctx).digest;
+    },
     save(id: string, key: string, value: Staged) {
-      clear();
-      item = { id, key, value, timer: setTimeout(clear, 300_000).unref() };
+      clearStage();
+      item = { id, key, value, timer: setTimeout(clearStage, 300_000).unref() };
     },
     take(key: string) {
       if (!item || key !== item.key) return;
       const { value } = item;
-      clear();
+      clearStage();
       const { manifest } = validateSnapshot(value.tree);
       const tree = new Map(value.tree);
       tree.set('manifest.json', canonicalJson({ ...manifest, lastIndexedAt: new Date().toISOString() }));
@@ -321,7 +335,9 @@ export function operations(deps: InformationDeps, store: Store) {
     }
     const ctx = await observe(deps, retry, owner, id);
     const job = active.get(ctx.key);
-    return describe(deps, store, retry, ctx, job?.context.id === id && job.context.generation === ctx.generation ? job : undefined);
+    const result = await describe(deps, store, retry, ctx, job?.context.id === id && job.context.generation === ctx.generation ? job : undefined);
+    if (!job && !result.reason && retry.unavailable(ctx, store)) result.reason = 'MODEL_UNAVAILABLE';
+    return result;
   };
   async function recheck(owner: Requester, id: string) {
     const ctx = await observe(deps, retry, owner, id);
@@ -355,6 +371,7 @@ export function operations(deps: InformationDeps, store: Store) {
     requireMatch(ctx, command);
     const reviewed = reviews.reviewed(ctx, command);
     const row = reserve(store, ctx, command, fingerprint, reviewed);
+    retry.clearFailure(id);
     if (row.scopeDigest !== reviewed.scopeDigest) retry.clear(id);
     const job: Job = { context: ctx, controller: new AbortController(), sequence: row.sequence, operationId: command.requestId,
       phase: 'reading', done: 0, total: 0, sent: false, phaseStart: performance.now(), durations: new Map() };
@@ -367,6 +384,7 @@ export function operations(deps: InformationDeps, store: Store) {
       if (failure(error) === 'ACCESS_DENIED') retry.clear(id);
       if (!job.sent) store.finish(job.sequence, null);
       failed = operationFailure(job, error);
+      if (failed.reason === 'MODEL_UNAVAILABLE') retry.modelFailed(ctx, row.scopeDigest);
     } finally {
       active.delete(ctx.key);
       advance(job, 'idle');
@@ -376,7 +394,7 @@ export function operations(deps: InformationDeps, store: Store) {
       logEvent('info', 'INFORMATION_OPERATION', { duration_ms: Date.now() - started, 'operation.outcome': failed?.reason ?? 'success' });
     }
     const result = await status(owner, id);
-    return failed ? { ...result, ...failed } : result;
+    return failed && failed.reason !== 'MODEL_UNAVAILABLE' ? { ...result, ...failed } : result;
   }
   function clearRetry() {
     retry.clear();
