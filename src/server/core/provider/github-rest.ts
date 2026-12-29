@@ -103,7 +103,7 @@ function seconds(value: string | null): number | undefined {
   return value !== null && /^\d+$/.test(value) ? Number(value) : undefined;
 }
 
-function retryAfter(headers: Headers, now: number): number {
+export function retryAfter(headers: Headers, now: number): number {
   const reset = headers.get('x-ratelimit-remaining') === '0' ? seconds(headers.get('x-ratelimit-reset')) : undefined;
   const wait =
     seconds(headers.get('retry-after')) ??
