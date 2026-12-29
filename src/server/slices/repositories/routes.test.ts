@@ -67,7 +67,7 @@ describe('repositories slice HTTP routes and module composition', () => {
     return {
       connections: vi.fn(() => ({ items: [sampleConnection] })),
       checkAccess: vi.fn(() => ({ items: [sampleConnection] })),
-      refreshSnapshot: vi.fn(() => ({ state: 'current' as const, checkAfterMs: 100 })),
+      refreshSnapshot: vi.fn(() => ({ state: 'current' as const, fetchedAt: new Date(0).toISOString(), checkAfterMs: 100 })),
       sync: vi.fn(() => ({ operationId: 'op:sync-1' })),
       read: vi.fn(
         (principal, id): OperationDto => ({
@@ -94,7 +94,9 @@ describe('repositories slice HTTP routes and module composition', () => {
       expect((await post({ ...input, ...field }, writeHeaders)).statusCode).toBe(400);
     }
     expect(port.refreshSnapshot).not.toHaveBeenCalled();
-    expect((await post(input, writeHeaders)).json()).toEqual({ state: 'current', checkAfterMs: 100 });
+    expect((await post(input, writeHeaders)).json()).toEqual({
+      state: 'current', fetchedAt: new Date(0).toISOString(), checkAfterMs: 100,
+    });
     expect(port.refreshSnapshot).toHaveBeenCalledWith(requester, 'c', input);
   });
 

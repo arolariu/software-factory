@@ -51,6 +51,7 @@ export function createQueueRefresh(queue: Queue) {
       if (!active) return;
       return watchVisibleRefresh({
         source: queue.source, targets, signal: queue.signal,
+        fetchedAt: id => queue.fetched()?.get(id),
         async refresh() { pending = true; },
         accessLost(id, signedOut) {
           if (signedOut) return queue.signedOut();

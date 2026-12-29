@@ -384,7 +384,9 @@ export function createRepositoryService({
     const at = now();
     const age = at - fetched;
     if (age < 0) throw new ApiFailure('ACCESS_UNVERIFIED');
-    if (age < SNAPSHOT_REFRESH_AFTER_MS) return { state: 'current', checkAfterMs: SNAPSHOT_REFRESH_AFTER_MS - age };
+    if (age < SNAPSHOT_REFRESH_AFTER_MS) {
+      return { state: 'current', fetchedAt: new Date(fetched).toISOString(), checkAfterMs: SNAPSHOT_REFRESH_AFTER_MS - age };
+    }
     const key = `${id}:${found.generation}`;
     const wait = (nextAttempt.get(key) ?? 0) - at;
     if (wait > 0) return { state: 'deferred', checkAfterMs: wait };

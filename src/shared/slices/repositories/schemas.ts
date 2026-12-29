@@ -29,8 +29,9 @@ export const SnapshotRefreshRequest = strictObject({
 });
 export const SnapshotRefreshResponse = Type.Union([
   strictObject({ state: names('queued', 'joined'), operationId: id }),
+  strictObject({ state: names('current'), fetchedAt: nonempty, checkAfterMs: Type.Integer({ minimum: 1 }) }),
   strictObject({
-    state: names('current', 'deferred', 'disabled', 'not_synced'),
+    state: names('deferred', 'disabled', 'not_synced'),
     checkAfterMs: nullable(Type.Integer({ minimum: 1 })),
   }),
 ]);

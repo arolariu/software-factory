@@ -349,12 +349,14 @@ through this list on each system, with an installed package and test data.
 
 ### Refresh Issues and Pull Requests
 
-The visible queue reads authorized SQLite snapshots first. After five minutes
-it asks the server to refresh both lists for a due repository. Tabs share one
-in-flight Sync; hidden tabs stop asking. An unchanged list advances the fetch
+The visible queue reads authorized SQLite snapshots first. For GitHub.com
+and Classic Git, the server refreshes both lists when the visible source is
+five minutes old. Tabs share one in-flight Sync and compare fetch times to
+pick up another tab's result. Hidden tabs stop asking. An unchanged list advances the fetch
 time and cursor revision without rewriting rows. Failed reads may leave the
 last success visible as stale, but never past 15 minutes or after access loss.
-Cooldown and provider retry delays are process-local.
+Cooldown and provider retry delays are process-local. Manual Sync remains
+available for checked repositories even when their snapshots have expired.
 
 Passive Classic Git checks read a pinned tracker commit. They do not publish,
 provision branches, advance runs or settle pending writes. Use **Sync** for

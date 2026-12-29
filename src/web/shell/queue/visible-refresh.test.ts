@@ -22,7 +22,8 @@ function start(read: (path: string) => Response | Promise<Response>, targets = [
     return path.endsWith('/csrf') ? json({ csrfToken: 'token' }) : read(path);
   });
   const controller = new AbortController();
-  watchVisibleRefresh({ source: 'work_items', targets, refresh, report, signal: controller.signal, accessLost });
+  watchVisibleRefresh({ source: 'work_items', targets, refresh, report, signal: controller.signal, accessLost,
+    fetchedAt: () => new Date(0).toISOString() });
   return controller;
 }
 afterEach(() => {
@@ -35,7 +36,7 @@ afterEach(() => {
 
 it('stops hidden and catches up once without replaying missed intervals', async () => {
   const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
-  const controller = start(() => json({ state: 'current', checkAfterMs: 1000 }));
+  const controller = start(() => json({ state: 'current', checkAfterMs: 1000, fetchedAt: new Date(0).toISOString() }));
   await vi.advanceTimersByTimeAsync(5000);
   expect(paths).toEqual([]);
   visible.mockReturnValue('visible');
@@ -82,9 +83,16 @@ it('ignores late results after disposal and skips connections without generation
   expect(refresh).not.toHaveBeenCalled();
 });
 
+it('detects a newer server snapshot even at first admission', async () => {
+  const controller = start(() => json({ state: 'current', checkAfterMs: 300_000, fetchedAt: new Date().toISOString() }));
+  await vi.advanceTimersByTimeAsync(100);
+  expect(refresh).toHaveBeenCalledOnce();
+  controller.abort();
+});
+
 it('rereads current and invalidated snapshots when another tab won the refresh', async () => {
   let count = 0;
-  const controller = start(() => json(++count < 3 ? { state: 'current', checkAfterMs: 1000 } :
+  const controller = start(() => json(++count < 3 ? { state: 'current', checkAfterMs: 1000, fetchedAt: new Date(count - 1).toISOString() } :
     { state: 'not_synced', checkAfterMs: null }));
   await vi.advanceTimersByTimeAsync(2100);
   expect(refresh).toHaveBeenCalledTimes(2);

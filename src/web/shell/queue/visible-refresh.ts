@@ -12,6 +12,7 @@ import { readSyncOperation } from './scope-sync.js';
 interface Options {
   source: SnapshotRefreshRequestDto['source'];
   targets: readonly ConnectionItemDto[];
+  fetchedAt(id: string): string | undefined;
   signal: AbortSignal;
   refresh(): Promise<void>;
   accessLost(id: string, signedOut: boolean): void;
@@ -44,7 +45,7 @@ async function check(target: Target, options: Options, signal: AbortSignal, toke
     options.report(id, 'refreshing');
     return false;
   } else {
-    const reread = result.state === 'not_synced' || (result.state === 'current' && target.due !== 0);
+    const reread = result.state === 'not_synced' || (result.state === 'current' && result.fetchedAt !== options.fetchedAt(id));
     target.due = result.checkAfterMs === null ? Infinity : Date.now() + result.checkAfterMs;
     options.report(id, result.state === 'deferred' ? 'deferred' : 'current');
     return reread;
