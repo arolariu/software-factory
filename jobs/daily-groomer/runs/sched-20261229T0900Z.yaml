@@ -9,17 +9,88 @@ version: 1
 claimedByInstanceId: inst-5eb2a14e
 leaseExpiresAt: 2026-12-29T09:45:16.018Z
 startedAt: 2026-12-29T09:00:16.018Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-29T09:00:56.381Z
+durationSec: 40
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 12.2174
+outcome: needs_decision
+summary: "The snapshot supports one refactoring draft for @​arolariu: clarify when the release skill should reuse,
+  resume, or replace a version branch. All 13 Desktop failures fit existing issue #163. Main was not fetched, so no
+  code-level smells were verified."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (ab26ef6): 20 open PRs, 16 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 7a09af5d8939c41ee18c580a6fdf1638486b848586ebbd6a127fc21e99052b69
+output:
+  reportMarkdown: >-
+    # Daily grooming report
+
+
+    The snapshot identifies `ab26ef6fbbd0` as the head of `main`, but contains no source files or workflow logs. I could
+    not fetch the branch or inspect each project. The draft below is grounded in commit history; it does not assume the
+    implementation contains duplicate logic.
+
+
+    | Area | Evidence | Disposition |
+
+    |---|---|---|
+
+    | Release skill | PR #209 includes separate changes for finding an open version PR (`4697491a30e9`), resuming a
+    branch with no PR (`1ba5e9cd5d79`), and clearing a closed PR's branch before version reuse (`ea1d88dfa389`). | Draft
+    one simplification: make the choice between these recovery paths explicit without changing release behavior. |
+
+    | Desktop and dependency workflows | The snapshot lists 13 Desktop failures, including [the run at main
+    HEAD](https://github.com/arolariu/software-factory/actions/runs/51979623216). One [Desktop
+    failure](https://github.com/arolariu/software-factory/actions/runs/51869132300) and one [`zip` update
+    failure](https://github.com/arolariu/software-factory/actions/runs/51869144436) share commit `1492db62b34a`. | Use
+    the HEAD run as fresh evidence for #163 and its draft plan #164. Compare the first failing step in the same-commit
+    pair before deciding whether the dependency failure needs a separate issue; a shared commit does not establish a
+    shared cause. |
+
+    | Repository indexing and retrieval | Open PRs #210–#213 cover indexing, history caching, evidence ranking, and
+    retrieval. | Review their diffs together before proposing a shared component. The titles establish related work, not
+    duplicated code. |
+
+    | Core utilities and portal UI | PR #167 already targets custom diff, YAML, cache, queue, and cron logic. Draft PRs
+    #135, #136, and #141 match issues #131, #132, and #138 respectively. | Keep those changes in the existing work
+    items; the snapshot provides no source-level evidence for another refactor. |
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Make version-branch recovery decisions explicit in the release skill
+    summary: Give maintainers one place to determine whether to continue an open version PR, resume a branch with no PR, or
+      clean up a closed PR's branch before reusing its version.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      PR #209 changed three related decisions: look for an open version PR before choosing a version (`4697491a30e9`),
+      resume a version branch that has no PR (`1ba5e9cd5d79`), and clear a closed PR's branch before reusing its version
+      (`ea1d88dfa389`). A branch with *no PR* and a branch with a *closed PR* need different actions even though neither
+      has an open PR.
+
+
+      **Scope:** Inspect the current skill and map those three cases to their existing actions. If the distinction is
+      scattered across instructions, consolidate it at the point where the skill decides whether to reuse the version.
+      If one decision point already covers all three, cite it and close this item without adding another table or
+      helper.
+
+
+      **Acceptance criteria:** A maintainer can trace each case from the observed branch and PR state to its next action
+      in one place. The no-PR case resumes without cleanup; the closed-PR case retains the existing safeguards before
+      branch reuse. Version selection and publication policy remain unchanged.
+    labels:
+      - automation
+      - documentation
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
