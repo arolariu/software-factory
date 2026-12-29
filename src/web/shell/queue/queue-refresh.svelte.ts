@@ -26,6 +26,7 @@ interface Queue {
 export function createQueueRefresh(queue: Queue) {
   const depth = new Map<string, number>();
   const withheld = new SvelteSet<string>();
+  const lostDuringRead = new Set<string>();
   const states = new SvelteMap<string, string>();
   let pending = $state(false);
   const scope = $derived(splitScopeConnections(queue.connections().map(c =>
@@ -55,6 +56,7 @@ export function createQueueRefresh(queue: Queue) {
         async refresh() { pending = true; },
         accessLost(id, signedOut) {
           if (signedOut) return queue.signedOut();
+          lostDuringRead.add(id);
           withheld.add(id);
           pending = true;
         },
@@ -115,9 +117,10 @@ export function createQueueRefresh(queue: Queue) {
     get manual() { return manual; },
     get scope() { return scope; },
     get message() { return message; },
+    beginRead() { lostDuringRead.clear(); },
     accepted(stamps?: ReadonlyMap<string, string>) {
       for (const [id, fetched] of stamps ?? []) {
-        if (!fetched) withheld.add(id);
+        if (!fetched || lostDuringRead.has(id)) withheld.add(id);
         else if (Date.parse(fetched) + HARD_EXPIRY_MS > Date.now()) withheld.delete(id);
       }
     },

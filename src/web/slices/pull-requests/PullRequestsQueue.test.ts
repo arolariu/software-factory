@@ -99,11 +99,16 @@ it.each(['issues', 'pull-requests'])('keeps manual Sync available for expired %s
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
 });
 
-it('recovers a failed completion reread when the tab becomes visible again', async () => {
+it.each(['visible', 'manual'])('recovers a failed completion reread on %s retry', async mode => {
   let reads = 0;
+  let syncs = 0;
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/connections') return ++reads === 2 ? new Response(null, { status: 503 }) :
       Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/sync')) {
+      syncs++;
+      return Response.json({ operationId: 'op' });
+    }
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
     if (url.endsWith('/snapshot-refresh')) return Response.json(reads > 2
       ? { state: 'current', checkAfterMs: 300_000 } : { state: 'joined', operationId: 'op' });
@@ -115,8 +120,76 @@ it('recovers a failed completion reread when the tab becomes visible again', asy
   instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.poll(() => reads).toBe(2);
   await expect.element(page.getByText('Old')).toBeVisible();
-  document.dispatchEvent(new Event('visibilitychange'));
+  if (mode === 'visible') document.dispatchEvent(new Event('visibilitychange'));
+  else await page.getByRole('button', { name: 'Sync', exact: true }).click();
   await expect.element(page.getByText('Recovered')).toBeVisible();
+  await expect.poll(() => syncs).toBe(mode === 'manual' ? 1 : 0);
+});
+
+it.each(['before', 'during'])('retains a draft started %s a background reload', async phase => {
+  let reads = 0;
+  const failed = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return ++reads === 2 ? failed.promise :
+      Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.endsWith('/branches')) return Response.json({ sources: ['topic'], target: 'main', generation: 1, complete: true });
+    if (url.includes('/pull-requests?')) return Response.json({ items: [],
+      freshness: 'current', fetchedAt: new Date().toISOString(), nextCursor: null });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New pull request' }).click();
+  if (phase === 'during') {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.poll(() => reads).toBe(2);
+  }
+  await page.getByLabelText('PR title').fill('Unfinished');
+  if (phase === 'before') {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.element(page.getByText(/Updates available/)).toBeVisible();
+    expect(reads).toBe(1);
+  } else {
+    failed.resolve(new Response(null, { status: 503 }));
+    await expect.element(page.getByRole('button', { name: 'New pull request' })).not.toBeInTheDocument();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.poll(() => reads).toBe(3);
+  }
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Unfinished');
+});
+
+it('does not restore withheld rows from a read started before access loss', async () => {
+  const late = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let reads = 0;
+  const rows = (title: string) => Response.json({ items: [{ ...samplePull, title }],
+    freshness: 'current', fetchedAt: new Date().toISOString(), nextCursor: null });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) {
+      await started.promise;
+      return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+    }
+    if (url.includes('/pull-requests?')) {
+      if (++reads === 1) return rows('Original');
+      started.resolve();
+      return reads === 2 ? late.promise : new Response(null, { status: 503 });
+    }
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.element(page.getByText('Original')).toBeVisible();
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expect.element(page.getByText('Original')).not.toBeInTheDocument();
+  const seen: string[] = [];
+  const observer = new MutationObserver(() => seen.push(target.textContent));
+  observer.observe(target, { childList: true, subtree: true });
+  late.resolve(rows('Revoked'));
+  await expect.poll(() => reads).toBe(3);
+  observer.disconnect();
+  expect(seen.join('')).not.toContain('Revoked');
 });
 
 it('keeps a dirty PR mounted when an unrelated snapshot expires', async () => {

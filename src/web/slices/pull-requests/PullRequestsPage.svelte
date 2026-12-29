@@ -113,6 +113,7 @@
     { key: 'factory:pulls', source: () => {
       const request = read;
       return (signal) => {
+        background.beginRead();
         const snapshot = request(shell.scope, stateFilter, signal, background.depth);
         loadRuns(loader.signal);
         return snapshot;
@@ -122,7 +123,7 @@
     {
       watchScope: true,
       pollMs: PULL_REQUESTS_POLL_MS,
-      pollWhile: (d) => !editor?.dirty() && !linkedEditor?.dirty() && !continuation.state.loading && !syncing &&
+      pollWhile: (d) => !editing && !continuation.state.loading && !syncing &&
         (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0),
       onData: (data) => {
         background.accepted(data.fetched);
@@ -152,7 +153,7 @@
     connections: () => loader.data?.connections ?? [], scope: () => shell.scope, authorized: () => !!loader.currentAccess,
     view: () => `${shell.scope}:${stateFilter}:${shell.accessVersion}`,
     fetched: () => loader.data?.fetched,
-    blocked: () => !!(editor?.dirty() || linkedEditor?.dirty() || continuation.state.loading || loader.pending || syncing),
+    blocked: () => !!((editing && loader.currentAccess) || continuation.state.loading || loader.pending || syncing),
     refresh: () => loader.load(false, 'poll'),
     signedOut: loader.markSignedOut,
   });
@@ -162,6 +163,7 @@
   let composer = $state<ReturnType<typeof PullPanel>>();
   let editor = $state<ReturnType<typeof PullPanel>>();
   let linkedEditor = $state<ReturnType<typeof PullPanel>>();
+  const editing = $derived(composer?.dirty() || editor?.dirty() || linkedEditor?.dirty());
   async function mayDiscard() {
     return shell.confirm?.({
       title: 'Discard pull request changes?',
@@ -295,6 +297,7 @@
     lastSync = undefined;
     lastView = view;
     try {
+      if (!loader.currentAccess) await loader.load(false, 'poll');
       const result = await trackAction('ui.action.work.repo_sync', {
         'ui.component': 'PullRequestsPage',
         count: targets.length,
@@ -302,7 +305,8 @@
       }, () => syncConnections(targets, loader.signal, true, {
         onProgress: (current, total, name) => {
           const target = targets[current - 1]!;
-          if (view !== syncView || !loader.currentAccess || !idle.some((c) => c.id === target.id && c.repoId === target.repoId)) {
+          if (view !== syncView || !loader.currentAccess ||
+            !idle.some((c) => c.id === target.id && c.repoId === target.repoId && c.generation === target.generation)) {
             throw new DOMException('Sync view changed', 'AbortError');
           }
           syncNote = `Syncing ${current} of ${plural(total, 'repository', 'repositories')} (${name})…`;
@@ -322,7 +326,7 @@
 
   async function switchState(next: 'active' | 'closed') {
     if (stateFilter === next) return;
-    if ((composer?.dirty() || editor?.dirty() || linkedEditor?.dirty()) && !await mayDiscard()) return;
+    if (editing && !await mayDiscard()) return;
     background.depth.clear();
     prFilter = '';
     rowsOverride = null;
@@ -398,12 +402,14 @@
         <PullPanel bind:this={linkedEditor} connections={[linkedRepo]} pullKey={linkedKey} linked changed={refreshPull} />
       {/key}
     {/if}
-    {#if creating && writable.length && loader.currentAccess}
+    {#if creating && writable.length && (loader.currentAccess || composer?.dirty())}
       {#key syncView}
-        <PullPanel bind:this={composer} connections={writable} changed={(id, message) => {
-          creating = false;
-          return refreshPull(id, message);
-        }} cancel={() => { creating = false; }} />
+        <div hidden={!loader.currentAccess} inert={!loader.currentAccess}>
+          <PullPanel bind:this={composer} connections={writable} changed={(id, message) => {
+            creating = false;
+            return refreshPull(id, message);
+          }} cancel={() => { creating = false; }} />
+        </div>
       {/key}
     {/if}
     {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}

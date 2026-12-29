@@ -93,6 +93,7 @@
     { key: 'factory:issues', source: () => {
       const request = read;
       return async (signal) => {
+        background.beginRead();
         const reconcile = observeIssues();
         const { data, freshness, reconciled } = await request(shell.scope, stateFilter, passive ? [] : editedRows, signal, background.depth);
         signal.throwIfAborted();
