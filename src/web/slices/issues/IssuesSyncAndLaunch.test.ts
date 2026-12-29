@@ -223,6 +223,21 @@ it('does not post Sync while a repository reports an existing background Sync', 
     String(url).endsWith('/sync') && (init as RequestInit | undefined)?.method === 'POST')).toBe(false);
 });
 
+it('retries a failed manual Sync while expired rows remain withheld', async () => {
+  let writes = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.endsWith('/sync')) { writes++; return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }); }
+    return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: 'Retry failed syncs (1)' }).click();
+  await expect.poll(() => writes).toBe(2);
+});
+
 it('revalidates the failed issue sync target if access changes before retry dispatch', async () => {
   const access = new SvelteMap([['revision', 0]]);
   const context = shellContext({});

@@ -268,7 +268,9 @@
     const canReport = () => view === syncView && syncNote === progress && !loader.signal.aborted;
     try {
       const result = mergeSync(previous, await runTracedManualSync(targets, loader.signal, (current, total, name) => {
-        if (onlyFailed && (view !== syncView || !inCheckedScope(targets[current - 1]!))) throw new DOMException('Sync view changed', 'AbortError');
+        if (onlyFailed && (view !== syncView || !loader.currentAccess || !checkedBinding(background.manual, targets[current - 1]!))) {
+          throw new DOMException('Sync view changed', 'AbortError');
+        }
         if (!canReport()) return;
         progress = syncNote = { message: `Syncing ${current} of ${total} ${total === 1 ? 'repository' : 'repositories'} (${name})…`, view };
       }));
