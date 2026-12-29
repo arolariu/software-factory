@@ -24,7 +24,8 @@ jobs:
             # Temporary files stay in memory: the suite creates many small databases and Git repositories.
             run: |
               npm run build:csharp
-              TMPDIR=/dev/shm npm run coverage:server
+              # Keep the full-size Git publication and 64 MiB snapshot cases within their normal deadlines.
+              TMPDIR=/dev/shm npm run coverage:server -- --maxWorkers=2
           - name: Portal tests
             browser: true
             run: npm run coverage:web
