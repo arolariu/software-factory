@@ -4,6 +4,7 @@ import type { ConnectionItemDto, SnapshotRefreshRequestDto } from '../../../shar
 import type { TruncatedSnapshot } from './scope-sync.js';
 import { watchVisibleRefresh } from './visible-refresh.js';
 import { splitScopeConnections } from './scope-sync.js';
+import { VISIBLE_REFRESH_RETRY_MS } from './constants.js';
 
 const HARD_EXPIRY_MS = 900_000;
 
@@ -13,6 +14,7 @@ interface Queue {
   connections(): readonly ConnectionItemDto[];
   scope(): string | null;
   authorized(): boolean;
+  readFailed(): boolean;
   view(): string;
   fetched(): ReadonlyMap<string, string> | undefined;
   blocked(): boolean;
@@ -28,7 +30,8 @@ export function createQueueRefresh(queue: Queue) {
   let pending = $state(false);
   const scope = $derived(splitScopeConnections(queue.connections().map(c =>
     withheld.has(c.id) ? { ...c, access: 'unchecked' as const } : c), queue.scope()));
-  const targets = $derived(queue.authorized() ? splitScopeConnections(queue.connections(), queue.scope()).checked
+  const manual = $derived(splitScopeConnections(queue.connections(), queue.scope()).checked);
+  const targets = $derived(queue.authorized() ? manual
     .filter(c => queue.fetched()?.has(c.id)) : []);
   const bindings = $derived(targets.length ? JSON.stringify([queue.view(), targets.map(c => [c.id, c.generation, c.state, c.provider])]) : '');
   const message = $derived.by(() => {
@@ -66,6 +69,19 @@ export function createQueueRefresh(queue: Queue) {
   });
 
   $effect(() => {
+    if (!queue.readFailed() || !queue.fetched()?.size) return;
+    const retry = () => {
+      if (document.visibilityState === 'visible') pending = true;
+    };
+    const timer = setTimeout(retry, VISIBLE_REFRESH_RETRY_MS);
+    document.addEventListener('visibilitychange', retry);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', retry);
+    };
+  });
+
+  $effect(() => {
     const stamps = queue.fetched();
     const checked = splitScopeConnections(queue.connections(), queue.scope()).checked;
     let timer: ReturnType<typeof setTimeout>;
@@ -95,6 +111,7 @@ export function createQueueRefresh(queue: Queue) {
 
   return {
     depth, withheld,
+    get manual() { return manual; },
     get scope() { return scope; },
     get message() { return message; },
     accepted(stamps?: ReadonlyMap<string, string>) {

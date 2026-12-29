@@ -142,6 +142,7 @@
   const expandedKey = $derived(discussion.key);
   const background = createQueueRefresh({
     source: 'work_items', signal: loader.signal,
+    readFailed: () => !!loader.errorText,
     connections: () => loader.data?.connections ?? [], scope: () => shell.scope, authorized: () => !!access,
     view: () => `${currentEpisode}:${shell.accessVersion}`,
     fetched: () => loader.data?.fetched,
@@ -158,7 +159,7 @@
   const scopedStarts = $derived(starts.publications.filter((pending) => inCheckedScope(pending.connection)));
   const scopedRefusals = $derived(new Map([...starts.refused].filter(([, row]) => loader.currentAccess && inCheckedScope(row.connection))));
   const scopeSyncing = $derived(scopeParts.checked.some((connection) => syncingConnections.includes(connection.id)));
-  const manualSyncTargets = $derived(scopeParts.checked.filter((connection) =>
+  const manualSyncTargets = $derived(background.manual.filter((connection) =>
     !syncingConnections.includes(connection.id) && !loader.data?.syncing.some((active) => active.id === connection.id)));
   const syncView = $derived({ episode: currentEpisode, version: shell.accessVersion });
   const lastSync = $derived(syncNote && 'view' in syncNote && syncNote.view === syncView ? syncNote.result : undefined);
@@ -382,7 +383,7 @@
       </div>
     {/snippet}
     {#snippet actions()}
-      {#if !loader.signedOut && scopeParts.checked.length > 0}
+      {#if !loader.signedOut && background.manual.length > 0}
         <button type="button" data-sync onclick={() => void syncScope()} disabled={manualSyncTargets.length === 0}>
           {scopeSyncing ? 'Syncing…' : 'Sync'}
         </button>

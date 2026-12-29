@@ -85,6 +85,40 @@ it('expires only the older repository while automatic refresh is disabled', asyn
   expect(posts.filter(path => path.endsWith('/sync'))).toEqual([]);
 });
 
+it.each(['issues', 'pull-requests'])('keeps manual Sync available for expired %s snapshots', async queue => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes(`/${queue}?`)) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+    return Response.json({ runs: [] });
+  });
+  instance = queue === 'issues'
+    ? mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) })
+    : mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+});
+
+it('recovers a failed completion reread when the tab becomes visible again', async () => {
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return ++reads === 2 ? new Response(null, { status: 503 }) :
+      Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json(reads > 2
+      ? { state: 'current', checkAfterMs: 300_000 } : { state: 'joined', operationId: 'op' });
+    if (url.endsWith('/operations/op')) return Response.json({ state: 'completed' });
+    if (url.includes('/pull-requests?')) return Response.json({ items: [{ ...samplePull, title: reads > 2 ? 'Recovered' : 'Old' }],
+      freshness: 'current', fetchedAt: new Date().toISOString(), nextCursor: null });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.poll(() => reads).toBe(2);
+  await expect.element(page.getByText('Old')).toBeVisible();
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expect.element(page.getByText('Recovered')).toBeVisible();
+});
+
 it('keeps a dirty PR mounted when an unrelated snapshot expires', async () => {
   const now = Date.now();
   let removed = false;

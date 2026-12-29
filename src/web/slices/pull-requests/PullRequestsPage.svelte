@@ -148,6 +148,7 @@
 
   const background = createQueueRefresh({
     source: 'pull_requests', signal: loader.signal,
+    readFailed: () => !!loader.errorText,
     connections: () => loader.data?.connections ?? [], scope: () => shell.scope, authorized: () => !!loader.currentAccess,
     view: () => `${shell.scope}:${stateFilter}:${shell.accessVersion}`,
     fetched: () => loader.data?.fetched,
@@ -283,7 +284,7 @@
     expandedKey = expandedKey === id ? null : id;
   }
 
-  const idle = $derived(scopeParts.checked.filter((c) => !loader.data?.syncing.some((s) => s.id === c.id)));
+  const idle = $derived(background.manual.filter((c) => !loader.data?.syncing.some((s) => s.id === c.id)));
   const retryTargets = $derived(lastSync && lastView === syncView && loader.currentAccess ? failedSyncTargets(lastSync, idle) : []);
   async function syncScope(onlyFailed = false) {
     const targets = onlyFailed ? retryTargets : idle;
@@ -356,7 +357,7 @@
           </button>
         </div>
       {/if}
-      {#if !loader.signedOut && scopeParts.checked.length > 0}
+      {#if !loader.signedOut && background.manual.length > 0}
         {#if loader.currentAccess && writable.length}
           <button class="primary" type="button" aria-expanded={creating} onclick={toggleComposer}>New pull request</button>
         {/if}
