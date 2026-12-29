@@ -105,6 +105,10 @@ grant to its app registration and account. [Connecting](diagrams/s2-connect-a-re
 queues a read-only [Sync](../../src/server/slices/repositories/sync.ts). On a writable repository it
 also starts a **write** in the background: it creates the owner's artifact branch.
 
+Separately from Sync, the connector downloads a [local GitHub copy](../operations.md#local-github-copy)
+on connection or reconnection. Its [worker](../../src/server/slices/repo-connectors/github-cache-worker.ts)
+checks the default branch at startup and every 15 minutes for connections with verified access.
+
 Each portal tab shares four slots across Issues and Pull Requests snapshot reads.
 One repository holds a slot through its page chain, including cursor recovery.
 The server separately limits attachment image validation to two at a time per process.
@@ -202,7 +206,9 @@ access check needs a fresh runtime choice. The
    `github_managed` and `factory_managed`; Classic Git supports only `factory_managed`. The
    [run store](../../src/server/slices/runs/store/store.ts) records the selection and the run starts in
    `planning`. Identical overlapping [start requests](../../src/server/slices/runs/commands/start.ts)
-   share one admission result.
+   share one admission result. Before the first planner starts, both GitHub.com runtimes refresh
+   the [planning source](run-engine.md#planning-source) again. The factory records the checkout
+   commit for a local planner, but can only observe the base branch for a cloud assignment.
 2. Both runtimes use one draft pull request. The planner writes `plan.md` and `adr.md` under
    `docs/plans/issue-<number>/` in the **target repository**. The owner approves a revision, asks for
    changes or rejects it. [Validators](../../src/server/slices/runs/instructions/) check the plan and

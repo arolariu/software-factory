@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { ApiFailure } from '../../../core/http/problems.js';
+import { transientGitFailure } from '../../../core/provider/git-refresh.js';
 
 const nullFile = process.platform === 'win32' ? 'NUL' : '/dev/null';
 
@@ -8,12 +9,14 @@ export class LocalGitFailure extends ApiFailure {
   readonly exitCode: number | undefined;
   readonly exceededLimit: boolean;
   readonly refused: boolean;
+  readonly transient: ReturnType<typeof transientGitFailure>;
 
-  constructor(code: unknown, refused = false) {
+  constructor(code: unknown, refused = false, transient?: ReturnType<typeof transientGitFailure>) {
     super('LOCAL_GIT_UNAVAILABLE');
     this.exitCode = typeof code === 'number' ? code : undefined;
     this.exceededLimit = code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER';
     this.refused = refused;
+    this.transient = transient;
   }
 }
 
@@ -65,11 +68,12 @@ export function gitBytes(cwd: string, args: readonly string[], options: GitOptio
       cwd, env, encoding: 'buffer', windowsHide: true, timeout: options.githubToken ? 120_000 : 60_000,
       maxBuffer: options.limit ?? 4 * 1024 * 1024,
       ...(options.signal && { signal: options.signal }),
-    }, (err, bytes) => {
+    }, (err, bytes, stderr) => {
       if (refusal) reject(refusal);
       else if (err || (verifyPrepared && !bytes.toString('ascii').includes('commit: ok'))) {
         const refused = args[0] === 'push' && /^!\t[^\t]+\t\[(?:remote )?rejected\]/mu.test(bytes.toString());
-        reject(new LocalGitFailure(err?.code, refused));
+        const transient = options.githubToken && err?.code === 128 ? transientGitFailure(stderr.toString()) : undefined;
+        reject(new LocalGitFailure(err?.code, refused, transient));
       }
       else resolve(bytes);
     });

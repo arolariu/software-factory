@@ -1,13 +1,16 @@
+import type { PlanningBaseDto } from '../../../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../../../core/http/problems.js';
+import { recordStalePlanningBase } from '../../../../core/telemetry/domain.js';
 import {
   planProblemNote,
   validatePlanDocuments,
   type PlanDocumentProblem,
 } from '../../instructions/plan-v2.js';
 import { proceed, refusal } from '../../effects-runner.js';
+import { confirmPlanningAccess, matchesPlanningTarget, refreshPlanningBase, requirePlanningAccess } from '../../planning-base.js';
 import { classifyChanges, documentPaths } from '../github-managed/documents.js';
 import { marker, neutralizeGitHubText } from '../../instructions/shared-instructions.js';
-import type { LocalPassKind, PullInfo, RunAttentionCode, RunRecord, RunState, SessionRecord } from '../../types.js';
+import type { LocalPassKind, PullInfo, RefreshOutcome, RunAttentionCode, RunRecord, RunState, SessionRecord } from '../../types.js';
 import { resolvePhaseAgent, type ResolvedPhaseAgent } from './agent-binding.js';
 import {
   clipNote,
@@ -25,9 +28,10 @@ import {
   type LocalPhaseContext,
 } from './context.js';
 import type { LocalToolContextInput } from './factory-tools.js';
+import { GitExecError } from './git-exec.js';
 import { renderLocalInstruction, type LocalInstructionSpec } from './instructions/builders.js';
 import { watchLocalPull } from './watch.js';
-import { runBranchName, type WorkspaceSnapshot } from './workspace/workspace.js';
+import { PlanningSourceError, runBranchName, type GitWorkspacePort, type WorkspaceSnapshot } from './workspace/workspace.js';
 
 const planningStates: readonly RunState[] = ['planning', 'needs_attention'];
 const cleared = { attentionCode: null, attentionNote: null } as const;
@@ -99,8 +103,8 @@ function holdStartFailure(
       runId: current.id,
       branchName: ws.branchName,
       workspacePath: ws.relativePath,
-      baseSha: ws.baseSha,
-      headSha: ws.headSha,
+      // Keep the trusted expected head for a retry, not the unexpected checkout.
+      ...(code !== 'WORKSPACE_DIVERGED' && { baseSha: ws.baseSha, headSha: ws.headSha }),
       state: 'retained',
       retainUntil: ctx.now() + workspaceRetentionMs,
     });
@@ -171,6 +175,7 @@ function launchPlannerTurn(
     toolContext: LocalToolContextInput;
     prepareRetry?: (signal: AbortSignal) => Promise<void>;
     workspace?: WorkspaceSnapshot;
+    planningBase?: PlanningBaseDto;
     retirePrevious?: SessionRecord;
     markCorrectionUsed?: boolean;
   },
@@ -179,6 +184,10 @@ function launchPlannerTurn(
   const launched = ctx.store.atomic(() => {
     const current = ctx.store.run(ctx.run.id);
     if (!current || !planningStates.includes(current.state)) return null;
+    if (input.planningBase) {
+      requirePlanningAccess(ctx.phaseCtx);
+      ctx.store.setPlanningBase(current, input.planningBase);
+    }
     if (input.workspace !== undefined) {
       ctx.store.upsertWorkspace({
         runId: current.id,
@@ -225,6 +234,7 @@ function launchPlannerTurn(
 
   if (launched === null) return;
 
+  if (input.planningBase) requirePlanningAccess(ctx.phaseCtx);
   ctx.supervisor.enqueue({
     runId: launched.run.id,
     sessionRowId: launched.session.id,
@@ -240,10 +250,60 @@ function launchPlannerTurn(
     ...(input.prepareRetry !== undefined && { prepareRetry: input.prepareRetry }),
     copilotToken: ctx.copilotToken,
   });
+  if (input.planningBase?.quality === 'stale') recordStalePlanningBase();
+}
+
+async function checkoutEvidence(ctx: LocalPhaseContext, launch: RefreshOutcome,
+  { headSha, baseSha, staleReason }: Awaited<ReturnType<GitWorkspacePort['ensureWorkspace']>>): Promise<PlanningBaseDto> {
+  if (headSha !== baseSha) throw new PlanningSourceError('The planning checkout changed. Retry planning.');
+  if (!await matchesPlanningTarget(ctx.phaseCtx)) {
+    throw new PlanningSourceError('The default branch changed during checkout. Check the branch and retry or start a new run.');
+  }
+  const branch = ctx.run.defaultBranch;
+  if (!staleReason) {
+    return { source: 'origin', quality: 'fresh', branch, sha: headSha, verifiedAt: ctx.now(),
+      reason: launch.kind === 'fresh' ? null : launch.reason };
+  }
+  if (launch.kind === 'unavailable' || launch.source.sha !== headSha || launch.source.branch !== branch) {
+    throw new PlanningSourceError('The verified source no longer matches the workspace. Retry planning.');
+  }
+  return { ...launch.source, quality: 'stale', source: 'cache', reason: staleReason };
+}
+
+async function preparePlanningWorkspace(ctx: LocalPhaseContext, branchName: string, launch: RefreshOutcome | undefined) {
+  const { run, phaseCtx, store } = ctx;
+  const workspace = store.workspace(run.id);
+  const auth = await ctx.gitAuth();
+  if (launch) requirePlanningAccess(phaseCtx);
+  // Before the first publication a private clone has a HEAD but the source has no run ref.
+  const expected = 'cloneInto' in auth ? workspace?.pushedSha : workspace?.headSha;
+  try {
+    const ensured = await ctx.workspace.ensureWorkspace({
+      runId: run.id, remoteUrl: ctx.remoteUrl, defaultBranch: run.defaultBranch, branchName,
+      expectedHeadSha: expected ?? run.pull?.headSha ?? run.planningBase?.sha ?? null,
+      auth, ...(launch && { launch }), ...signalOpt(ctx.signal),
+    });
+    if (!isPlanning(ctx)) return;
+    return { ensured, ...(launch && { planningBase: await checkoutEvidence(ctx, launch, ensured) }) };
+  } catch (error) {
+    if (!launch || !(error instanceof GitExecError || error instanceof PlanningSourceError)) throw error;
+    requirePlanningAccess(phaseCtx);
+    const note = error instanceof PlanningSourceError ? error.message :
+      'Could not verify the default branch and run branch. Check GitHub access and retry planning.';
+    store.atomic(() => {
+      store.updateWorkspace(run.id, { state: 'retained', retainUntil: ctx.now() + workspaceRetentionMs });
+      hold(ctx, 'PLANNING_FAILED', note);
+    });
+    return;
+  }
 }
 
 async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
+  const initial = ctx.remoteUrl !== null && ctx.phaseCtx.ports.planning && run.pull === null &&
+    !ctx.store.sessions(run.id).some(session => session.role === 'planner');
+  const launch = initial ? await refreshPlanningBase(ctx.phaseCtx) : undefined;
+  if (launch === null) return;
   const branchName = runBranchName(run.parentIssueNumber, run.id);
   const existingWs = ctx.store.workspace(run.id);
 
@@ -262,25 +322,14 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     if (!reserved) return;
   }
 
-  const auth = await ctx.gitAuth();
-  // Before the first publication a private clone has a HEAD but the source has no run ref.
-  const expected = 'cloneInto' in auth ? existingWs?.pushedSha : existingWs?.headSha;
-  const ensured = await ctx.workspace.ensureWorkspace({
-    runId: run.id,
-    remoteUrl: ctx.remoteUrl,
-    defaultBranch: run.defaultBranch,
-    branchName,
-    expectedHeadSha: expected ?? run.pull?.headSha ?? null,
-    auth,
-    ...signalOpt(ctx.signal),
-  });
-
-  if (!isPlanning(ctx)) return;
+  const prepared = await preparePlanningWorkspace(ctx, branchName, launch);
+  if (!prepared) return;
+  const { ensured, planningBase } = prepared;
 
   const workspace: WorkspaceSnapshot = {
     branchName,
     relativePath: ensured.relativePath,
-    baseSha: ensured.baseSha,
+    baseSha: run.pull === null && !launch ? run.planningBase?.sha ?? ensured.baseSha : ensured.baseSha,
     headSha: ensured.headSha,
   };
 
@@ -308,8 +357,13 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   if (run.pull === null) {
     passKind = 'planner_initial';
     const issue = await ctx.host.issue(run.parentIssueNumber);
+    if (launch) requirePlanningAccess(ctx.phaseCtx);
     if (issue === null) {
       holdStartFailure(ctx, workspace, 'PLANNING_FAILED', missingIssueNote);
+      return;
+    }
+    if (launch && issue.state !== 'open') {
+      holdStartFailure(ctx, workspace, 'PLANNING_FAILED', 'The parent issue is closed. Reopen it on GitHub and retry planning.');
       return;
     }
     issueTitle = issue.title;
@@ -363,7 +417,9 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     return;
   }
 
+  if (planningBase) await confirmPlanningAccess(ctx.phaseCtx);
   launchPlannerTurn(ctx, {
+    ...(planningBase && { planningBase }),
     passKind,
     workspacePath: ensured.workspacePath,
     baseSha: ensured.headSha,

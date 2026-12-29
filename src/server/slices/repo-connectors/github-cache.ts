@@ -2,16 +2,21 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, rename, rm } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { Requester } from '../../../shared/core/types.js';
+import type { VerifiedSourceDto } from '../../../shared/slices/repo-connectors/schemas.js';
 import type { GitHubCacheStatusDto } from '../../../shared/slices/repositories/schemas.js';
 import { INFORMATION_BRANCH } from '../../../shared/slices/repository-information/manifest.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
+import { recordRepositoryCacheHit } from '../../core/telemetry/domain.js';
 import { logEvent } from '../../core/telemetry/logger.js';
+import type { RefreshForRun } from '../runs/types.js';
 import { listTree, readBatch, readInformation } from './github-objects.js';
 import { pushInformation } from './github-pack.js';
+import { publishSnapshot, readSnapshot } from './github-snapshot.js';
 import { checkCache, checkSpace, openCache, pruneCache, receivePack, removeCache } from './github-storage.js';
 import { bareText, gitText, LocalGitFailure } from './local-git/git.js';
 import { branchRef, objectId } from './local-git/refs.js';
+import { contains } from './local-git/repository.js';
 
 interface Binding { generation: number; repositoryId: string; subject: string; url: string; unverified?: boolean }
 type Status = Omit<GitHubCacheStatusDto, 'generation'>;
@@ -21,18 +26,40 @@ interface Entry {
   controller: AbortController;
   status: Status;
   pending?: Promise<void> | undefined;
+  started?: boolean;
   source?: string;
   ref?: string;
   head?: string | null;
 }
 const infoRef = branchRef(INFORMATION_BRANCH);
 
-async function seedClone(dir: string, path: string, branch: string, remote: string, signal: AbortSignal, guard: () => void) {
+function cacheProblem(error: unknown): NonNullable<Status['problem']> {
+  if (error instanceof LocalGitFailure && error.transient) return error.transient;
+  if (error instanceof Error && error.message === 'CACHE_FULL') return 'CACHE_FULL';
+  if (error instanceof Error && error.message === 'SOURCE_CHANGED') return 'SOURCE_CHANGED';
+  return 'FETCH_FAILED';
+}
+
+function cacheUnavailable(error: unknown, root: string) {
+  if (error instanceof LocalGitFailure) return true;
+  if (!(error instanceof Error)) return false;
+  if (['HEAD_CHANGED', 'UNSAFE_CACHE', 'INVALID_SNAPSHOT', 'CACHE_FULL', 'SOURCE_CHANGED'].includes(error.message)) return true;
+  // Storage failures outside the disposable copy (for example, in the vault) must still block launch.
+  return 'syscall' in error && 'path' in error && typeof error.path === 'string' && contains(root, error.path);
+}
+
+async function seedClone(dir: string, path: string, source: VerifiedSourceDto, remote: string, signal: AbortSignal, guard: () => void) {
   const temp = await mkdtemp(join(dirname(path), '.factory-seed-'));
   try {
-    await gitText(dirname(path), ['clone', '--no-local', '--no-checkout', '--no-tags', '--single-branch',
-      '--branch', branch, '--', dir, temp], { signal });
-    await gitText(temp, ['remote', 'set-url', 'origin', remote], { signal });
+    const { branch, sha } = source;
+    const tracking = `refs/remotes/origin/${branch}`;
+    await gitText(temp, ['init', '--template=', `--initial-branch=${branch}`, '.'], { signal });
+    await gitText(temp, ['remote', 'add', '--no-tags', '-t', branch, 'origin', remote], { signal });
+    // A local fetch copies objects, without clone's hardlinks or a dependency on the cache.
+    await gitText(temp, ['-c', 'fetch.fsckObjects=true', 'fetch', '--no-tags', '--no-write-fetch-head',
+      '--', dir, `refs/factory/${sha}:${tracking}`], { signal });
+    if (await gitText(temp, ['rev-parse', '--verify', tracking], { signal }) !== sha) throw new Error('SOURCE_CHANGED');
+    await gitText(temp, ['update-ref', branchRef(branch), sha], { signal });
     if (await gitText(temp, ['remote', 'get-url', 'origin'], { signal }) !== remote) throw new Error('Invalid origin');
     signal.throwIfAborted();
     guard();
@@ -40,7 +67,11 @@ async function seedClone(dir: string, path: string, branch: string, remote: stri
     return true;
   } catch (error) {
     await rm(temp, { recursive: true, force: true, maxRetries: 3 });
-    throw error;
+    signal.throwIfAborted();
+    guard();
+    if (!(error instanceof LocalGitFailure)) throw error;
+    logEvent('warn', 'REPOSITORY_SEED_FAILED', {}, error);
+    return false;
   }
 }
 
@@ -80,24 +111,21 @@ async function refresh(entry: Entry, url: string, token: string | undefined) {
     if (old && old !== ref && !(old === infoRef && head)) await bareText(dir, ['update-ref', '-d', old]);
   }
   await fetch(ref, source);
-  entry.source = source;
-  entry.ref = ref;
-  entry.head = null;
-  if (!head) return { information: 'absent', hit } as const;
+  const observed = { branch, source, ref, hit };
+  if (!head) return { ...observed, information: 'absent', head: null } as const;
   try {
     if (!objectId.test(head)) throw new Error('HEAD_CHANGED');
     await fetch(infoRef, head);
-    entry.head = head;
-    return { information: 'ready', hit } as const;
+    return { ...observed, information: 'ready', head } as const;
   } catch (error) {
     signal.throwIfAborted();
     logEvent('warn', 'INFORMATION_FETCH_FAILED', {}, error);
-    return { information: 'failed', hit } as const;
+    return { ...observed, information: 'failed', head: null } as const;
   }
 }
 
 export function createGitHubCache(root: string, current: (owner: Requester, id: string) => Binding | undefined,
-  authorize: (owner: Requester, id: string) => Promise<string | undefined>) {
+  authorize: (owner: Requester, id: string) => Promise<string | undefined>, key: Uint8Array, now = Date.now) {
   const entries = new Map<string, Entry>();
   let closed = false;
   let tail = Promise.resolve();
@@ -110,8 +138,8 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
   function binding(owner: Requester, id: string) {
     const value = current(owner, id);
     if (!value || closed) throw new ApiFailure('ACCESS_DENIED');
-    const key = sha256Hex(JSON.stringify([owner.id, id, value.repositoryId, value.subject, value.url]));
-    return { ...value, dir: join(root, `${key}.git`) };
+    const digest = sha256Hex(JSON.stringify([owner.id, id, value.repositoryId, value.subject, value.url]));
+    return { ...value, dir: join(root, `${digest}.git`) };
   }
   function get(owner: Requester, id: string) {
     const { dir, generation } = binding(owner, id);
@@ -131,32 +159,101 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
     }
     return live.url;
   }
-  function prepare(owner: Requester, id: string) {
+  async function verifiedSnapshot(entry: Entry, signal: AbortSignal) {
+    try {
+      return await readSnapshot(entry, key, signal);
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof SyntaxError) && !cacheUnavailable(error, root)) throw error;
+      logEvent('warn', 'REPOSITORY_SNAPSHOT_INVALID', {}, error);
+      return undefined;
+    }
+  }
+  function prepare(owner: Requester, id: string, generation?: number) {
     const entry = get(owner, id);
+    if (generation !== undefined && generation !== entry.generation) throw new ApiFailure('ACCESS_DENIED');
     if (entry.pending) return entry.pending;
     entry.pending = queue(async () => {
-      const started = Date.now();
+      entry.started = true;
+      const started = now();
+      let opened = false;
       try {
+        if (generation !== undefined) guard(owner, id, entry);
         const token = await authorize(owner, id);
         const url = guard(owner, id, entry);
-        await openCache(root, entry.dir);
-        await checkSpace(root, entry.dir);
-        const { information, hit } = await refresh(entry, url, token);
+        await openCache(root, entry.dir, entry.controller.signal);
         await checkSpace(root, entry.dir);
         guard(owner, id, entry);
-        entry.status = { state: 'ready', information };
-        logEvent('info', 'REPOSITORY_CACHE_READY', { duration_ms: Date.now() - started, 'cache.hit': hit });
+        opened = true;
+        const { information, hit, source, ref, head, branch } = await refresh(entry, url, token);
+        await checkSpace(root, entry.dir);
+        // The same Git URL can name a different GitHub repository by the time the transfer finishes.
+        guard(owner, id, entry);
+        await authorize(owner, id);
+        guard(owner, id, entry);
+        const verified = { branch, sha: source, verifiedAt: now() };
+        await publishSnapshot(entry, key, verified, entry.controller.signal, () => guard(owner, id, entry));
+        guard(owner, id, entry);
+        entry.source = source;
+        entry.ref = ref;
+        entry.head = head;
+        entry.status = { state: 'ready', information, verified };
+        if (hit) recordRepositoryCacheHit();
+        logEvent('info', 'REPOSITORY_CACHE_READY', { duration_ms: now() - started, 'cache.hit': hit });
       } catch (error) {
-        const problem = error instanceof Error && error.message === 'CACHE_FULL' ? 'CACHE_FULL' : 'FETCH_FAILED';
-        entry.status = { state: 'failed', information: 'unknown', problem };
-        if (problem === 'CACHE_FULL') await removeCache(entry.dir);
+        const problem = cacheProblem(error);
+        const failed: Status = { state: 'failed', information: 'unknown', problem };
+        try {
+          if (problem === 'CACHE_FULL') await removeCache(entry.dir);
+          else if (opened && !entry.controller.signal.aborted) {
+            guard(owner, id, entry);
+            const verified = await verifiedSnapshot(entry, entry.controller.signal);
+            guard(owner, id, entry);
+            if (verified) failed.verified = verified;
+          }
+        } finally {
+          entry.status = failed;
+        }
         throw error;
       } finally {
+        entry.started = false;
         entry.pending = undefined;
       }
     });
     return entry.pending;
   }
+
+  const refreshForRun: RefreshForRun = async (owner, id, generation, signal) => {
+    signal?.throwIfAborted();
+    const entry = get(owner, id);
+    if (generation !== entry.generation) throw new ApiFailure('ACCESS_DENIED');
+    guard(owner, id, entry);
+    // A queued read has not observed the remote yet. Wait out a started read (already logged by queue)
+    // so concurrent launches can share the next one, never the one that preceded them.
+    if (entry.started && entry.pending) {
+      await Promise.allSettled([entry.pending]);
+      signal?.throwIfAborted();
+      guard(owner, id, entry);
+    }
+    try {
+      await prepare(owner, id, generation);
+    } catch (error) {
+      signal?.throwIfAborted();
+      guard(owner, id, entry);
+      const { verified, problem } = entry.status;
+      if (error instanceof LocalGitFailure && error.transient && verified) {
+        return { kind: 'stale', source: verified, reason: error.transient };
+      }
+      if (cacheUnavailable(error, root)) {
+        return { kind: 'unavailable', reason: problem ?? 'FETCH_FAILED' };
+      }
+      throw error;
+    }
+    signal?.throwIfAborted();
+    guard(owner, id, entry);
+    if (!entry.status.verified) throw new Error('CACHE_UNAVAILABLE');
+    return { kind: 'fresh', source: entry.status.verified };
+  };
 
   function bind(owner: Requester, id: string, generation: number) {
     const entry = get(owner, id);
@@ -177,21 +274,30 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
       });
     }
     return {
-      async seed(path: string, branch: string, remote: string, signal?: AbortSignal) {
+      async seed(path: string, branch: string, remote: string, signal?: AbortSignal, expected?: VerifiedSourceDto) {
         if (guard(owner, id, entry) !== remote) throw new ApiFailure('ACCESS_DENIED');
         try {
-          await prepare(owner, id);
+          if (!expected) await prepare(owner, id);
         } catch (error) {
           guard(owner, id, entry);
           if (error instanceof LocalGitFailure || entry.status.problem === 'CACHE_FULL') return false;
           throw error;
         }
-        return use(async dir => {
+        return queue(async () => {
+          guard(owner, id, entry);
           const abort = signal ? AbortSignal.any([signal, entry.controller.signal]) : entry.controller.signal;
-          if (await bareText(dir, ['rev-parse', '--verify', branchRef(branch)]) !== entry.source) {
-            throw new Error('SOURCE_CHANGED');
+          abort.throwIfAborted();
+          if (!existsSync(entry.dir)) return false;
+          const verified = await verifiedSnapshot(entry, abort);
+          guard(owner, id, entry);
+          if (!verified) {
+            entry.status = { state: 'failed', information: 'unknown', problem: 'FETCH_FAILED' };
+            return false;
           }
-          return seedClone(dir, path, branch, remote, abort, () => guard(owner, id, entry));
+          if (expected && (expected.sha !== verified.sha || expected.branch !== verified.branch ||
+            expected.verifiedAt !== verified.verifiedAt)) return false;
+          if (branch !== verified.branch) throw new Error('SOURCE_CHANGED');
+          return seedClone(entry.dir, path, verified, remote, abort, () => guard(owner, id, entry));
         });
       },
       list: (commit: string, signal: AbortSignal) => use(dir => listTree(dir, commit, signal), commit),
@@ -214,11 +320,11 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
     entries.clear();
   }
   return {
-    bind, prepare, retire, stop,
+    bind, prepare, refreshForRun, retire, stop,
     status(owner: Requester, id: string): GitHubCacheStatusDto {
       const entry = get(owner, id);
-      if (entry.pending) return { generation: entry.generation, state: 'preparing', information: 'unknown' };
-      if (entry.status.state === 'ready' && !existsSync(entry.dir)) entry.status = { state: 'idle', information: 'unknown' };
+      if (entry.status.verified && !existsSync(entry.dir)) entry.status = { state: 'idle', information: 'unknown' };
+      if (entry.pending) return { generation: entry.generation, ...entry.status, state: 'preparing' };
       return { generation: entry.generation, ...entry.status };
     },
     sweep(owner: Requester, ids: readonly string[]) {

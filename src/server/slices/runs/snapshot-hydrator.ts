@@ -524,6 +524,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       repoName,
       providerRepoId: connection.repositoryId,
       defaultBranch: snapshot.repository.defaultBranch,
+      ...('planningBase' in snapshot && snapshot.planningBase && { planningBase: snapshot.planningBase }),
       requesterLogin: snapshot.requester.login,
       requesterGithubId: snapshot.requester.githubId,
       workItemKey: snapshot.workItem.key,
@@ -594,6 +595,9 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
 /** Validates, neutralizes, and hydrates a remote `RunBranchSnapshot` into SQLite mirror/takeover state. */
 export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBlobResult {
   if (!Value.Check(RunBranchSnapshot, input.snapshot)) return 'invalid';
+  const { planningBase, repository, config } = input.snapshot;
+  if (planningBase && (planningBase.branch !== repository.defaultBranch ||
+    (planningBase.pullBase && config.workMode !== 'github_managed'))) return 'invalid';
   return hydrateProjection(input);
 }
 

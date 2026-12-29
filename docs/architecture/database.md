@@ -20,11 +20,13 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v62**. The oldest version that can be upgraded is v56.
+The current version is **v63**. The oldest version that can be upgraded is v56.
 Version 60 adds recovery aliases and a partial index for pending issue receipts. Re-entering an unchanged
 submission after a reload can find its unresolved write without storing the draft body.
 Version 61 adds receipts for standalone GitHub pull request writes and a unique index
 that prevents overlapping pending writes for the same scoped source or pull request.
+Version 63 adds optional [planning source](run-engine.md#planning-source) evidence.
+Existing runs keep their history without an inferred starting commit.
 
 ## Conventions
 
@@ -198,6 +200,7 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 | Column | Why it is JSON |
 |---|---|
 | `run_plan_revisions.plan_json`, `run_review_rounds.verdict_json` | Versioned documents that are also published |
+| `runs.planning_base_json` | Bounded launch evidence and the last observed GitHub PR base, read and published as a single validated snapshot document. Null means no observation. |
 | `run_activity_events.payload_json` | Dozens of kinds of event, each with its own fields |
 | `repository_rows.payload_json` | A copy of the provider's response, replaced as a whole |
 | `job_pending_completions.run_doc_json` | A document waiting to be published |

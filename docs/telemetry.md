@@ -66,6 +66,15 @@ The query schema supports `signal`, `source`, `traceId`, `level`, `namePrefix`,
 the default branch was already at the advertised tip (`cache.hit`).
 `REPOSITORY_CACHE_FAILED` and `INFORMATION_FETCH_FAILED` distinguish a
 cache failure from a failed optional information-branch fetch.
+`factory.domain.operations` and `factory.domain.duration` (seconds) use
+`operation.name` values `repo.cache.background` and `repo.cache.launch` for
+scheduled and pre-planning refreshes. A stale or unavailable launch copy
+counts as a failed refresh, even if planning proceeds. `factory.repo.cache.hits` counts
+verified refreshes that already had the default tip.
+`factory.repo.cache.stale_fallbacks` counts planner dispatches using stale
+evidence, not failed downloads followed by a fresh checkout. The counters
+do not label repositories, branches, SHAs or people.
+
 `INFORMATION_STAGED` reports `files.count`, `files.reused` and `bytes.count`.
 `INFORMATION_STAGE_REUSED` indicates an explicit retry reused staged files.
 `INFORMATION_PHASE` aggregates `duration_ms` by `index.phase` across files,

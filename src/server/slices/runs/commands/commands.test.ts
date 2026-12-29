@@ -111,7 +111,12 @@ it('replays a start and rejects a changed reuse', async () => {
   const input = startRun({ customInstructions: 'Prefer focused tests.' });
   const accepted = await commands.start(alice, 'conn', input);
   expect(accepted).toEqual({ runId: expect.stringMatching(/^[0-9a-f-]{36}$/), state: 'planning' });
+  const base = { quality: 'fresh', source: 'origin', branch: 'main', sha: 'b'.repeat(40), verifiedAt: 1_000, reason: null } as const;
+  store.setPlanningBase(store.run(accepted.runId)!, base);
+  const launched = store.run(accepted.runId);
   expect(await commands.start(alice, 'conn', input)).toEqual(accepted);
+  expect(store.run(accepted.runId)).toEqual(launched);
+  expect(store.activity(accepted.runId, 10)).toHaveLength(1);
   expect(admitted).toEqual([input]);
   expect(store.run(accepted.runId)?.customInstructions).toBe('Prefer focused tests.');
   const fingerprint = createHmac('sha256', requestKey).update(JSON.stringify(['start', 'conn', input])).digest('hex');

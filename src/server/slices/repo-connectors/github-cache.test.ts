@@ -1,10 +1,15 @@
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { statfs } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import Fastify from 'fastify';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { createSessionGuards } from '../../core/http/guards.js';
+import { ApiFailure } from '../../core/http/problems.js';
 import { createGitHubCache } from './github-cache.js';
+import { registerGitHubCacheRoutes } from './routes.js';
+import * as gitProcess from './local-git/git.js';
 import { decodeBatch, listTree, readBatch, readInformation } from './github-objects.js';
 import { checkCache, checkSpace, openCache, receivePack } from './github-storage.js';
 import { githubPublication } from '../repository-information/github-publication.js';
@@ -14,7 +19,9 @@ vi.mock('node:fs/promises', async original => {
   return { ...fs, statfs: vi.fn(fs.statfs) };
 });
 
-function fixture() {
+const cacheKey = Buffer.alloc(32, 7);
+
+function fixture(now = Date.now) {
   const root = mkdtempSync(join(tmpdir(), 'factory-cache-'));
   const dir = join(root, 'repositories');
   const git = (...args: string[]) => execFileSync('git', ['-c', 'user.name=Factory',
@@ -32,7 +39,7 @@ function fixture() {
   const cache = createGitHubCache(dir, () => active ? binding : undefined, async () => {
     checks++;
     return undefined;
-  });
+  }, cacheKey, now);
   onTestFinished(async () => {
     await cache.close();
     rmSync(root, { recursive: true, force: true });
@@ -58,7 +65,7 @@ it('rejects out-of-bounds batch selections and malformed or trailing bytes', asy
 it('never sends a GitHub credential over local transport, including on publication', async () => {
   const { owner, root, dir, binding, git } = fixture();
   let authenticated = true;
-  const cache = createGitHubCache(dir, () => binding, async () => authenticated ? 'synthetic' : undefined);
+  const cache = createGitHubCache(dir, () => binding, async () => authenticated ? 'synthetic' : undefined, cacheKey);
   try {
     const objects = cache.bind(owner, 'id', 1);
     expect(await objects.seed(join(root, 'run'), 'main', root)).toBe(false);
@@ -116,7 +123,7 @@ it('stops a retiring binding while live verification is in flight', async () => 
     started.resolve();
     await release.promise;
     return undefined;
-  });
+  }, cacheKey);
   const pending = cache.prepare(owner, 'id');
   await started.promise;
   const closing = cache.close();
@@ -246,9 +253,9 @@ it('coalesces preparation, follows the default branch and fetches the optional i
   const first = git('rev-parse', 'HEAD');
   git('branch', 'software-factory-information');
   await Promise.all([cache.prepare(owner, 'id'), cache.prepare(owner, 'id')]);
-  expect(checks()).toBe(1);
+  expect(checks()).toBe(2); // One shared transfer, authorized before and after.
   expect(cache.status(owner, 'id')).toMatchObject({ state: 'ready', information: 'ready' });
-  expect(git('--git-dir', local(), 'for-each-ref', '--format=%(refname)').split('\n')).toEqual([
+  expect(git('--git-dir', local(), 'for-each-ref', '--format=%(refname)', 'refs/heads').split('\n')).toEqual([
     'refs/heads/main', 'refs/heads/software-factory-information',
   ]);
   git('branch', '-D', 'software-factory-information');
@@ -257,7 +264,8 @@ it('coalesces preparation, follows the default branch and fetches the optional i
   await cache.prepare(owner, 'id');
   expect(cache.status(owner, 'id')).toMatchObject({ state: 'ready', information: 'absent' });
   expect(git('--git-dir', local(), 'rev-parse', 'main^')).toBe(first);
-  expect(git('--git-dir', local(), 'for-each-ref', '--format=%(refname)')).toBe('refs/heads/main');
+  expect(git('--git-dir', local(), 'for-each-ref', '--format=%(refname)', 'refs/heads')).toBe('refs/heads/main');
+  expect(git('--git-dir', local(), 'for-each-ref', '--format=%(objectname)', 'refs/factory')).toBe(git('rev-parse', 'HEAD'));
   const objects = cache.bind(owner, 'id', 1);
   const signal = new AbortController().signal;
   const files = await objects.list(git('rev-parse', 'HEAD'), signal);
@@ -266,6 +274,268 @@ it('coalesces preparation, follows the default branch and fetches the optional i
   await cache.retire('id');
   expect(readdirSync(join(root, 'repositories'))).toEqual([]);
 }, 30_000);
+
+function interruptSourceRead(failure: Error, after?: () => void) {
+  const bare = gitProcess.bareText;
+  const spy = vi.spyOn(gitProcess, 'bareText').mockImplementation(async (dir, args, options) => {
+    if (args[0] !== 'ls-remote') return bare(dir, args, options);
+    after?.();
+    throw failure;
+  });
+  onTestFinished(() => spy.mockRestore());
+}
+
+it('keeps verified evidence on the owner API throughout retry, sanitizes failures and clears evicted copies', async () => {
+  const { cache, owner, git, local } = fixture(() => 1234);
+  const app = Fastify();
+  const origin = 'https://factory.example';
+  const headers = { cookie: 'factory_session=session', origin, 'x-csrf-token': 'guard' };
+  registerGitHubCacheRoutes(app, createSessionGuards({
+    origin, resolveRequester: () => owner, verifyCsrf: (_, value) => value === 'guard',
+  }), cache);
+  const url = '/api/connections/id/github-cache';
+  const read = async () => (await app.inject({ url, headers })).json();
+  const verified = { branch: 'main', sha: git('rev-parse', 'HEAD'), verifiedAt: 1234 };
+  const checking = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  await cache.prepare(owner, 'id');
+  const bare = gitProcess.bareText;
+  const spy = vi.spyOn(gitProcess, 'bareText').mockImplementation(async (dir, args, options) => {
+    if (args[0] === 'ls-remote') {
+      throw Object.assign(new gitProcess.LocalGitFailure(128, false, 'NETWORK'), { message: 'private diagnostic' });
+    }
+    if (args.includes('--full') && args.includes(verified.sha)) {
+      checking.resolve();
+      await release.promise;
+    }
+    return bare(dir, args, options);
+  });
+  try {
+    expect(await read()).toEqual({ generation: 1, state: 'ready', information: 'absent', verified });
+    const retry = await app.inject({ method: 'POST', headers, url, payload: { generation: 1 } });
+    expect(retry.statusCode).toBe(202);
+    expect(retry.json()).toMatchObject({ state: 'preparing', verified });
+    await checking.promise;
+    expect(await read()).toMatchObject({ state: 'preparing', verified });
+    release.resolve();
+    await vi.waitFor(async () => expect(await read()).toEqual({
+      generation: 1, state: 'failed', information: 'unknown', problem: 'NETWORK', verified,
+    }));
+    rmSync(local(), { recursive: true });
+    expect(await read()).toEqual({ generation: 1, state: 'idle', information: 'unknown' });
+  } finally {
+    release.resolve();
+    spy.mockRestore();
+    await app.close();
+  }
+});
+
+it('recovers the protected non-main tip after a partial fetch and can seed that exact old commit', async () => {
+  const { cache, owner, git, root, local, binding, dir } = fixture(() => 1000);
+  git('branch', '-m', 'trunk');
+  const source = { branch: 'trunk', sha: git('rev-parse', 'HEAD'), verifiedAt: 1000 };
+  await cache.prepare(owner, 'id');
+  expect(cache.status(owner, 'id').verified).toEqual(source);
+  const preparing = cache.prepare(owner, 'id');
+  expect(cache.status(owner, 'id')).toMatchObject({ state: 'preparing', verified: source });
+  await preparing;
+  await cache.close();
+  git('commit', '--allow-empty', '-qm', 'unpublished');
+  git('--git-dir', local(), 'fetch', '-q', root, '+refs/heads/trunk:refs/heads/trunk');
+  writeFileSync(join(local(), 'factory-verified.tmp'), '{');
+  const restarted = createGitHubCache(dir, () => binding, async () => undefined, cacheKey, () => 10 ** 12);
+  onTestFinished(() => restarted.close());
+  interruptSourceRead(new gitProcess.LocalGitFailure(128, false, 'NETWORK'));
+  const result = await restarted.refreshForRun(owner, 'id', 1);
+  expect(result).toEqual({ kind: 'stale', source, reason: 'NETWORK' });
+  expect(restarted.status(owner, 'id')).toMatchObject({ state: 'failed', verified: source, problem: 'NETWORK' });
+  const seed = restarted.bind(owner, 'id', 1).seed;
+  const path = join(root, 'private');
+  expect(await seed(path, 'trunk', root, undefined, source)).toBe(true);
+  expect(git('-C', path, 'rev-parse', 'origin/trunk')).toBe(source.sha);
+  expect(git('-C', path, 'remote', 'get-url', 'origin')).toBe(root);
+  expect(existsSync(join(path, '.git', 'objects', 'info', 'alternates'))).toBe(false);
+  expect(await seed(join(root, 'forged'), 'trunk', root, undefined, { ...source, sha: git('rev-parse', 'HEAD') })).toBe(false);
+  await restarted.retire('id');
+  git('-C', path, 'fsck', '--full');
+});
+
+it('cannot manufacture a stale source from a changed record, missing ref, damaged objects or evicted cache', async () => {
+  const { cache, owner, git, local } = fixture(() => 1234);
+  const refresh = () => cache.refreshForRun(owner, 'id', 1);
+  await cache.prepare(owner, 'id');
+  const record = join(local(), 'factory-verified');
+  const original = readFileSync(record, 'utf8');
+  const sha = git('rev-parse', 'HEAD');
+  interruptSourceRead(new gitProcess.LocalGitFailure(128, false, 'PROVIDER_UNAVAILABLE'));
+  for (const broken of ['{', 'x'.repeat(8192), original.replace('1234', '1235')]) {
+    writeFileSync(record, broken);
+    expect((await refresh()).kind).toBe('unavailable');
+    expect(cache.status(owner, 'id').verified).toBeUndefined();
+  }
+  writeFileSync(record, original);
+  git('--git-dir', local(), 'update-ref', '-d', `refs/factory/${sha}`);
+  expect((await refresh()).kind).toBe('unavailable');
+  git('--git-dir', local(), 'symbolic-ref', `refs/factory/${sha}`, 'refs/heads/main');
+  expect((await refresh()).kind).toBe('unavailable');
+  git('--git-dir', local(), 'update-ref', '--no-deref', `refs/factory/${sha}`, sha);
+  expect((await refresh()).kind).toBe('stale');
+  const packs = join(local(), 'objects', 'pack');
+  for (const name of readdirSync(packs)) rmSync(join(packs, name));
+  expect((await refresh()).kind).toBe('unavailable');
+  rmSync(local(), { recursive: true });
+  expect((await refresh()).kind).toBe('unavailable');
+});
+
+it('does not use a prior generation, unchecked grant, cancelled refresh or unknown failure to authorize stale work', async () => {
+  const { cache, owner, binding, revoke } = fixture();
+  await cache.prepare(owner, 'id');
+  const refresh = (signal?: AbortSignal) => cache.refreshForRun(owner, 'id', binding.generation, signal);
+  await expect(refresh(AbortSignal.abort())).rejects.toMatchObject({ name: 'AbortError' });
+  binding.unverified = true;
+  await expect(refresh()).rejects.toThrow('ACCESS_UNVERIFIED');
+  binding.unverified = false;
+  interruptSourceRead(new gitProcess.LocalGitFailure(128));
+  expect((await refresh()).kind).toBe('unavailable');
+  vi.restoreAllMocks();
+  interruptSourceRead(new gitProcess.LocalGitFailure(128, false, 'RATE_LIMITED'));
+  binding.generation++;
+  expect((await refresh()).kind).toBe('unavailable');
+  binding.repositoryId = '13';
+  expect((await refresh()).kind).toBe('unavailable');
+  revoke();
+  await expect(refresh()).rejects.toThrow('ACCESS_DENIED');
+});
+
+it('rechecks the grant and binding even if a failed source read could use a verified snapshot', async () => {
+  const { cache, owner, binding, dir } = fixture();
+  await cache.prepare(owner, 'id');
+  const denied = createGitHubCache(dir, () => binding, async () => { throw new ApiFailure('ACCESS_DENIED'); }, cacheKey);
+  onTestFinished(() => denied.close());
+  await expect(denied.refreshForRun(owner, 'id', 1)).rejects.toThrow('ACCESS_DENIED');
+  interruptSourceRead(new gitProcess.LocalGitFailure(128, false, 'NETWORK'), () => { binding.subject = 'changed'; });
+  await expect(cache.refreshForRun(owner, 'id', 1)).rejects.toThrow('ACCESS_DENIED');
+});
+
+it('does not certify a replacement repository at the same URL during a successful transfer', async () => {
+  const { cache, owner, binding, dir, git, local } = fixture();
+  await cache.prepare(owner, 'id');
+  await cache.close();
+  const record = join(local(), 'factory-verified');
+  const original = readFileSync(record, 'utf8');
+  const first = git('rev-parse', 'HEAD');
+  git('commit', '--allow-empty', '-qm', 'replacement');
+  let providerId = binding.repositoryId;
+  const restarted = createGitHubCache(dir, () => binding, async () => {
+    if (providerId !== binding.repositoryId) throw new ApiFailure('ACCESS_DENIED');
+    return undefined;
+  }, cacheKey);
+  onTestFinished(() => restarted.close());
+  const bare = gitProcess.bareText;
+  const spy = vi.spyOn(gitProcess, 'bareText').mockImplementation(async (path, args, options) => {
+    if (args.includes('fetch')) providerId = '13';
+    return bare(path, args, options);
+  });
+  onTestFinished(() => spy.mockRestore());
+
+  await expect(restarted.refreshForRun(owner, 'id', 1)).rejects.toThrow('ACCESS_DENIED');
+  expect(git('--git-dir', local(), 'rev-parse', 'main')).toBe(git('rev-parse', 'HEAD'));
+  expect(readFileSync(record, 'utf8')).toBe(original);
+  expect(git('--git-dir', local(), 'for-each-ref', '--format=%(objectname)', 'refs/factory')).toBe(first);
+  expect(restarted.status(owner, 'id').state).toBe('failed');
+});
+
+it('shares one post-launch read between concurrent launches but never uses a pre-launch observation', async () => {
+  const { cache, owner, git } = fixture();
+  await cache.prepare(owner, 'id');
+  const observed = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const bare = gitProcess.bareText;
+  const spy = vi.spyOn(gitProcess, 'bareText').mockImplementation(async (dir, args, options) => {
+    const value = await bare(dir, args, options);
+    if (args[0] === 'ls-remote') {
+      observed.resolve();
+      await release.promise;
+    }
+    return value;
+  });
+  onTestFinished(() => spy.mockRestore());
+  const background = cache.prepare(owner, 'id');
+  await observed.promise;
+  git('commit', '--allow-empty', '-qm', 'new base');
+  const first = cache.refreshForRun(owner, 'id', 1);
+  const second = cache.refreshForRun(owner, 'id', 1);
+  release.resolve();
+  await background;
+  const fresh = { kind: 'fresh', source: { sha: git('rev-parse', 'HEAD') } };
+  expect(await Promise.all([first, second])).toMatchObject([fresh, fresh]);
+  expect(spy.mock.calls.filter(([, args]) => args[0] === 'ls-remote')).toHaveLength(2);
+});
+
+it('leaves a moving tip to direct verification without treating it as a renamed default or publishing partial work', async () => {
+  const { git, cache, owner } = fixture();
+  await cache.prepare(owner, 'id');
+  const verified = cache.status(owner, 'id').verified;
+  git('commit', '--allow-empty', '-qm', 'before fetch');
+  const bare = gitProcess.bareText;
+  const spy = vi.spyOn(gitProcess, 'bareText').mockImplementation(async (dir, args, options) => {
+    const value = await bare(dir, args, options);
+    if (args[0] === 'ls-remote') git('commit', '--allow-empty', '-qm', 'after observation');
+    return value;
+  });
+  onTestFinished(() => spy.mockRestore());
+  expect(await cache.refreshForRun(owner, 'id', 1)).toEqual({ kind: 'unavailable', reason: 'FETCH_FAILED' });
+  expect(cache.status(owner, 'id')).toMatchObject({ state: 'failed', verified });
+});
+
+it('declines a damaged cache without blocking an independent direct clone or reporting a usable copy', async () => {
+  const { cache, owner, local, binding, root } = fixture();
+  const launch = await cache.refreshForRun(owner, 'id', 1);
+  if (launch.kind !== 'fresh') throw new Error('Missing test source');
+  writeFileSync(join(local(), 'factory-verified'), '{');
+  const path = join(root, 'workspace');
+  expect(await cache.bind(owner, 'id', 1).seed(path, 'main', binding.url, undefined, launch.source)).toBe(false);
+  expect(existsSync(path)).toBe(false);
+  expect(cache.status(owner, 'id').verified).toBeUndefined();
+  rmSync(join(local(), 'config'));
+  expect(await cache.refreshForRun(owner, 'id', 1)).toEqual({ kind: 'unavailable', reason: 'FETCH_FAILED' });
+  rmSync(join(local(), 'objects', 'info'), { recursive: true });
+  expect(await cache.refreshForRun(owner, 'id', 1)).toEqual({ kind: 'unavailable', reason: 'FETCH_FAILED' });
+  expect(cache.status(owner, 'id').verified).toBeUndefined();
+});
+
+it('allows independent origin verification when cache storage is blocked, but not when authorization fails', async () => {
+  const { cache, owner, binding, dir, root } = fixture();
+  writeFileSync(dir, 'not a managed directory');
+  expect(await cache.refreshForRun(owner, 'id', 1)).toEqual({ kind: 'unavailable', reason: 'FETCH_FAILED' });
+  expect(cache.status(owner, 'id')).toEqual({
+    generation: 1, state: 'failed', information: 'unknown', problem: 'FETCH_FAILED',
+  });
+  expect(readFileSync(dir, 'utf8')).toBe('not a managed directory');
+
+  const denied = createGitHubCache(dir, () => binding, async () => {
+    readFileSync(join(root, 'missing-authorization'));
+    return undefined;
+  }, cacheKey);
+  onTestFinished(() => denied.close());
+  await expect(denied.refreshForRun(owner, 'id', 1)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('allows a direct clone when the verified pack cannot be copied, without leaving a partial workspace', async () => {
+  const { cache, owner, root, local } = fixture();
+  const launch = await cache.refreshForRun(owner, 'id', 1);
+  if (launch.kind !== 'fresh') throw new Error('Missing test source');
+  const path = join(root, 'workspace');
+  const git = gitProcess.gitText;
+  const spy = vi.spyOn(gitProcess, 'gitText').mockImplementation(async (dir, args, options) => {
+    if (args.includes('fetch') && args.includes(local())) throw new gitProcess.LocalGitFailure(128);
+    return git(dir, args, options);
+  });
+  onTestFinished(() => spy.mockRestore());
+  expect(await cache.bind(owner, 'id', 1).seed(path, 'main', root, undefined, launch.source)).toBe(false);
+  expect(existsSync(path)).toBe(false);
+  expect(readdirSync(root).some(name => name.startsWith('.factory-seed-'))).toBe(false);
+});
 
 it('rejects cache reuse after config edits or a changed binding', async () => {
   const { cache, local, owner, revoke } = fixture();
@@ -296,6 +566,26 @@ it('rebuilds an owned copy whose advertised tip lost its object pack', async () 
   expect(files).toHaveLength(1);
 });
 
+it('repairs damaged cached blob contents before reporting an unchanged tip as verified', async () => {
+  const { cache, owner, root, git, local } = fixture();
+  await cache.prepare(owner, 'id');
+  writeFileSync(join(root, 'README.md'), 'second\n');
+  git('commit', '-qam', 'second');
+  git('--git-dir', local(), '-c', 'fetch.unpackLimit=100', 'fetch', '-q', root, '+refs/heads/main:refs/heads/main');
+  const sha = git('rev-parse', 'HEAD');
+  const blob = git('rev-parse', 'HEAD:README.md');
+  const file = join(local(), 'objects', blob.slice(0, 2), blob.slice(2));
+  rmSync(file);
+  writeFileSync(file, 'damaged blob');
+
+  const launch = await cache.refreshForRun(owner, 'id', 1);
+  expect(launch).toMatchObject({ kind: 'fresh', source: { sha } });
+  if (launch.kind !== 'fresh') throw new Error('Expected a repaired source');
+  const path = join(root, 'workspace');
+  expect(await cache.bind(owner, 'id', 1).seed(path, 'main', root, undefined, launch.source)).toBe(true);
+  expect(git('-C', path, 'show', 'origin/main:README.md')).toBe('second');
+});
+
 it('stops preparation on disconnect and rejects forged batch sizes', async () => {
   const { cache, owner, revoke } = fixture();
   const pending = cache.prepare(owner, 'id');
@@ -313,7 +603,7 @@ it('sweeps only retired factory clones after restart', async () => {
   const foreign = `${'f'.repeat(64)}.git`;
   mkdirSync(join(dir, foreign));
   writeFileSync(join(dir, foreign, 'other'), '');
-  const next = createGitHubCache(dir, () => undefined, async () => undefined);
+  const next = createGitHubCache(dir, () => undefined, async () => undefined, cacheKey);
   await next.sweep(owner, []);
   expect(readdirSync(dir).sort()).toEqual([foreign, 'other']);
   await next.close();

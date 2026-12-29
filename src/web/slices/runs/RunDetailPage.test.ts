@@ -141,6 +141,83 @@ const sampleDetail: RunDetailDto = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+function showSource(workMode: RunDetailDto['run']['workMode'], planningBase: NonNullable<RunDetailDto['planningBase']>) {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/pull')) return Response.json({});
+    return Response.json({ ...sampleDetail, run: { ...sampleDetail.run, workMode }, planningBase });
+  });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
+  return page.getByRole('region', { name: 'Planning source' });
+}
+
+it('distinguishes a fresh factory checkout from the cache failure that preceded it', async () => {
+  const source = showSource('factory_managed', {
+    quality: 'fresh', source: 'origin', branch: 'stable', sha: 'a'.repeat(40), verifiedAt: Date.now(), reason: 'CACHE_FULL',
+  });
+  await expect.element(source).toMatchTextContent(/fresh at launch/i);
+  expect(source.element().textContent).toMatch(/factory checkout.*stable.*aaaaaaaa/is);
+  expect(source.element().textContent).toMatch(/local copy.*disk space/is);
+});
+
+it('shows how old a retained factory checkout is and why the direct fetch failed', async () => {
+  const verifiedAt = Date.now() - 42 * 86_400_000;
+  const source = showSource('factory_managed', {
+    quality: 'stale', source: 'cache', branch: 'trunk', sha: 'c'.repeat(40), verifiedAt, reason: 'NETWORK',
+  });
+  await expect.element(source).toMatchTextContent(/stale at launch/i);
+  expect(source.element().textContent).toMatch(/factory checkout.*trunk.*cccccccc.*42 days ago.*network/is);
+  expect(source.element().querySelector('time')?.dateTime).toBe(new Date(verifiedAt).toISOString());
+});
+
+it('keeps an unknown cloud source unverified instead of inferring it from the pull request', async () => {
+  const branch = `release/${'x'.repeat(200)}`;
+  const source = showSource('github_managed', {
+    quality: 'unverified', source: null, sha: null, branch, verifiedAt: null, reason: null,
+  });
+  await expect.element(source).toMatchTextContent(/unverified/i);
+  expect(source.element().textContent).toContain(branch);
+  expect(source.element().scrollWidth).toBeLessThanOrEqual(Math.min(innerWidth, source.element().clientWidth));
+  expect(source.element().querySelector('time')).toBeNull();
+  expect(source.element().textContent).not.toContain('a41c9e2');
+});
+
+it('shows a direct GitHub observation as evidence, not a cloud checkout', async () => {
+  const source = showSource('github_managed', {
+    quality: 'fresh', source: 'origin', branch: 'main', sha: 'd'.repeat(40), verifiedAt: Date.now(), reason: 'FETCH_FAILED',
+  });
+  await expect.element(source).toMatchTextContent(/GitHub branch at assignment/);
+  expect(source.element().textContent).toContain('dddddddd');
+  expect(source.element().textContent).not.toMatch(/checkout/i);
+});
+
+it('distinguishes a retargeted PR even when both branches still point to the launch commit', async () => {
+  const tip = { branch: 'main', sha: 'a'.repeat(40), verifiedAt: Date.now() };
+  const pullBase = { ...tip, source: 'github_pr_base' as const };
+  const source = showSource('github_managed', { ...tip, quality: 'fresh', source: 'cache', reason: null, pullBase });
+  await expect.element(source).toMatchTextContent(/local copy at assignment.*GitHub PR base tip.*main/is);
+  expect(source.element().textContent).not.toMatch(/differs/i);
+  expect(source.element().textContent).toMatch(/starting commit.*unknown/i);
+  pullBase.branch = 'stable';
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(source).toMatchTextContent(/assignment.*main.*PR base tip.*stable.*differs/is);
+});
+
+it('keeps the cached observation distinct when the GitHub PR base tip moves', async () => {
+  const pullBase = { source: 'github_pr_base' as const, branch: 'main', sha: 'b'.repeat(40), verifiedAt: Date.now() };
+  const source = showSource('github_managed', {
+    quality: 'stale', source: 'cache', branch: 'main', sha: 'a'.repeat(40), verifiedAt: Date.now() - 60_000,
+    reason: 'RATE_LIMITED', pullBase,
+  });
+  await expect.element(source).toMatchTextContent(/local copy at assignment.*aaaaaaaa.*rate limit.*GitHub PR base tip.*bbbbbbbb/is);
+  expect(source.element().textContent).toMatch(/differs/i);
+  expect(source.element().textContent).toMatch(/starting commit.*unknown/i);
+  pullBase.sha = 'c'.repeat(40);
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(source).toMatchTextContent(/aaaaaaaa.*cccccccc/s);
+  expect(source.element().textContent).not.toContain('bbbbbbbb');
+});
+
 it('does not start a second detail poll while a read is still pending', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const delayed = Promise.withResolvers<Response>();

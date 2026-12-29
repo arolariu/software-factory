@@ -11,6 +11,7 @@ import {
   RUN_STATES,
   RUN_WORK_MODES,
 } from '../runs/constants.js';
+import { PlanningBase } from '../runs/schemas.js';
 import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   ARTIFACT_PROVIDERS,
@@ -326,6 +327,7 @@ const branchActivitySchema = strictObject({
 export const RunBranchSnapshot = strictObject({
   schemaVersion: Type.Literal(1),
   kind: Type.Literal('software-factory-run'),
+  planningBase: Type.Optional(PlanningBase),
   runId: runIdSchema,
   provider: providerSchema,
   repository: strictObject({

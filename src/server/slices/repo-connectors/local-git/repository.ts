@@ -16,7 +16,7 @@ export interface LocalRepository {
 const remotePath = /^[/\\]{2}/;
 const networkFilesystems = new Set([0x6969, 0xff534d42, 0xfe534d42, 0x517b]);
 
-function contains(parent: string, child: string): boolean {
+export function contains(parent: string, child: string): boolean {
   const part = relative(parent, child);
   return !isAbsolute(part) && part !== '..' && !part.startsWith(`..${sep}`);
 }

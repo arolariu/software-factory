@@ -2,6 +2,7 @@
   import { pieceStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
+  import SourceObservation, { refreshProblems } from '../../repo-connectors/SourceObservation.svelte';
   import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import {
     checkBadgeFamily,
@@ -36,6 +37,41 @@
     </div>
     <div class="scope-summary">
       <p>{detail.plan?.summary || 'No plan summary available yet.'}</p>
+      {#if detail.planningBase && !detail.localGit}
+        {@const base = detail.planningBase}
+        {@const cloud = detail.run.workMode === 'github_managed'}
+        <section class="source" aria-label="Planning source">
+          <div class="source-line">
+            <strong>Planning source</strong>
+            {#if base.quality === 'unverified'}
+              <StatusChip status={{ family: 'unknown', label: 'Unverified' }} />
+              <code>{base.branch}</code>
+            {:else}
+              <span>{base.quality === 'fresh' ? 'Fresh at launch' : 'Stale at launch'}</span>
+            {/if}
+          </div>
+          {#if base.quality !== 'unverified'}
+            <div class="source-line">
+              {cloud ? (base.source === 'cache' ? 'Local copy at assignment' : 'GitHub branch at assignment') : 'Factory checkout'}
+              <SourceObservation source={base} />
+            </div>
+          {/if}
+          {#if base.reason}
+            <span>{base.quality === 'fresh' ? 'Local copy refresh failed.' : 'Refresh failed.'} {refreshProblems[base.reason]}</span>
+          {/if}
+          {#if cloud}
+            {#if base.pullBase}
+              <div class="source-line">
+                GitHub PR base tip <SourceObservation source={base.pullBase} label="Observed" />
+                {#if base.sha && (base.sha !== base.pullBase.sha || base.branch !== base.pullBase.branch)}
+                  <span>Differs from the launch observation.</span>
+                {/if}
+              </div>
+            {/if}
+            <span class="muted">The cloud agent's starting commit is unknown.</span>
+          {/if}
+        </section>
+      {/if}
       {#each detail.pieces as piece (piece.id)}
         <div class="piece-line">
           <span class="mono muted">{piece.ordinal}</span>
@@ -92,6 +128,8 @@
   .mono { font: var(--text-label)/1.4 var(--mono); }
   .scope-summary { padding: var(--space-4); }
   .scope-summary p { font-size: var(--text-roomy); margin: 0 0 var(--space-4); max-inline-size: 72ch; }
+  .source { display: grid; gap: var(--space-1); border-block-start: 1px solid var(--line); padding-block: var(--space-2); font-size: var(--text-label); }
+  .source-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1) var(--space-2); }
   .piece-line { display: grid; grid-template-columns: 24px minmax(0, 1fr) auto; align-items: center; border-top: 1px solid var(--line); }
   .piece-line button { justify-content: start; text-align: start; }
   .card-head {

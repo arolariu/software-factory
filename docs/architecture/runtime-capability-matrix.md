@@ -22,6 +22,7 @@ Local repositories do not dispatch scheduled jobs.
 |---|---|---|
 | Wire value | `github_managed` | `factory_managed` |
 | Execution | GitHub's Copilot cloud agent | Local Copilot SDK sessions on the factory host |
+| GitHub.com planning source | Refresh the local copy, assign by branch and observe the PR base tip separately. No cloud SHA pin. | Seed an independent workspace and fetch from GitHub, or clone directly. Record the checkout SHA. |
 | Planning | Assign Copilot, inspect its draft PR and plan commit | Prepare a Git workspace, run the planner, validate and push the plan, open a draft PR |
 | Implementation | `@copilot` passes on the same PR | Sequential local turns in dependency order; the factory validates changes, commits and pushes |
 | Review | Mention review followed by a bounded native Copilot review request on a clean head; actionable findings return to a fix pass | Local reviewer turns produce verdict files; implementer turns address findings |
@@ -33,9 +34,11 @@ Local repositories do not dispatch scheduled jobs.
 | Source and sequence | [GitHub phases](../../src/server/slices/runs/runtimes/github-managed/) · [S5](diagrams/s5-github-managed-run.md) | [Local phases](../../src/server/slices/runs/runtimes/factory-managed/) · [S6](diagrams/s6-factory-managed-run.md) |
 
 Both modes use a single branch and draft PR for the run.
-For GitHub.com, a new factory-managed workspace can start from the
-[local copy](../operations.md#local-github-copy). Its Git objects are
-independent, and its origin remains GitHub. The cache is not a workspace.
+For GitHub.com, both modes refresh the [local copy](../operations.md#local-github-copy)
+before initial planning, separately from the 15-minute background check.
+Only a transient failure permits a [verified stale source](run-engine.md#planning-source)
+of any age. Access, ownership and live checks still apply. Classic Git
+continues to use the connected local target without fetching its upstream.
 Review documents live beside the plan in
 `docs/plans/issue-<number>/reviews/`. A run never silently changes runtimes.
 

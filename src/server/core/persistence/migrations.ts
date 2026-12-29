@@ -25,6 +25,7 @@ export const migrations: readonly Migration[] = [
   { version: 60, sql: readMigration('20261225210000-issues-pending.sql') },
   { version: 61, sql: readMigration('20261225230000-pull-requests.sql') },
   { version: 62, sql: readMigration('20261226131200-repository-information-operations.sql') },
+  { version: 63, sql: readMigration('20261226180000-runs-planning-base.sql') },
 ];
 
 /** Current SQLite `user_version` schema revision. */

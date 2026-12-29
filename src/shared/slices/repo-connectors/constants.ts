@@ -2,6 +2,8 @@ export const HOSTED_CONNECTOR_KINDS = ['github', 'github_enterprise', 'azure_dev
 export const CONNECTOR_KINDS = [...HOSTED_CONNECTOR_KINDS, 'local_git'] as const;
 
 export const GITHUB_DOTCOM_HOST = 'github.com';
+export const TRANSIENT_REFRESH_REASONS = ['NETWORK', 'PROVIDER_UNAVAILABLE', 'RATE_LIMITED'] as const;
+export const CACHE_PROBLEMS = [...TRANSIENT_REFRESH_REASONS, 'CACHE_FULL', 'FETCH_FAILED', 'SOURCE_CHANGED'] as const;
 export const GITHUB_HOSTNAME_PATTERN =
   /^(?:github\.com|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com)$/;
 export const GITHUB_NAME_PATTERN = /^[\w.-]+$/;

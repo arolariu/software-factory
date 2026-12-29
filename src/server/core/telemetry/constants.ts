@@ -38,7 +38,8 @@ export const DOMAIN_OPERATIONS = [
   'merge.execute',
   'capability.operation', 'mcp.list_tools', 'capability.ai_generate',
   'auth.oauth', 'auth.device_flow', 'copilot.catalog', 'work_item.draft', 'work_item.draft_field',
-  'repo.sync', 'repo.access_check', 'metadata.sync', 'attachment.upload', 'attachment.recheck',
+  'repo.sync', 'repo.access_check', 'repo.cache.background', 'repo.cache.launch',
+  'metadata.sync', 'attachment.upload', 'attachment.recheck',
   'desktop.sidecar.ipc',
 ] as const;
 

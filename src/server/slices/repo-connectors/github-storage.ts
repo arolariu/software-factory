@@ -10,7 +10,7 @@ const owned = /^[a-f0-9]{64}\.git(?:\.init)?$/u;
 const marker = 'factory-cache';
 
 function directory(path: string) {
-  if (!lstatSync(path).isDirectory()) throw new Error('UNSAFE_CACHE');
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error('UNSAFE_CACHE');
 }
 
 function managed(dir: string) {
@@ -23,21 +23,25 @@ export function checkCache(dir: string) {
   directory(join(dir, '..'));
   if (!managed(dir)) throw new Error('UNSAFE_CACHE');
   for (const folder of ['', 'objects', 'objects/pack', 'objects/info', 'refs', 'refs/heads']) directory(join(dir, folder));
+  const retained = lstatSync(join(dir, 'refs', 'factory'), { throwIfNoEntry: false });
+  if (retained && !retained.isDirectory()) throw new Error('UNSAFE_CACHE');
   const head = join(dir, 'HEAD');
   if (!existsSync(head) || !lstatSync(head).isFile() || readFileSync(head, 'utf8').trimEnd() !== 'ref: refs/heads/main' ||
-    !lstatSync(join(dir, 'config')).isFile() || readFileSync(join(dir, 'config'), 'utf8') !== config ||
+    !lstatSync(join(dir, 'config'), { throwIfNoEntry: false })?.isFile() || readFileSync(join(dir, 'config'), 'utf8') !== config ||
     ['.git', 'commondir', 'objects/info/alternates', 'objects/info/http-alternates', 'shallow', 'info/grafts']
       .some(file => existsSync(join(dir, file)))) throw new Error('UNSAFE_CACHE');
 }
 
-export async function openCache(root: string, dir: string) {
+export async function openCache(root: string, dir: string, signal?: AbortSignal) {
   await mkdir(root, { recursive: true, mode: 0o700 });
   directory(root);
   if (existsSync(dir)) {
     checkCache(dir);
     try {
-      await bareText(dir, ['fsck', '--connectivity-only', '--no-dangling', '--no-progress']);
+      // Fetch checks incoming objects only. A cache hit must also verify the blobs already on disk.
+      await bareText(dir, ['fsck', '--full', '--no-dangling', '--no-progress'], signal && { signal });
     } catch (error) {
+      signal?.throwIfAborted();
       if (!(error instanceof LocalGitFailure) || !error.exitCode) throw error;
       logEvent('warn', 'REPOSITORY_CACHE_DAMAGED', {}, error);
       await removeCache(dir);

@@ -126,6 +126,7 @@ export function createReconcileHelpers(
       attentionNote: run.attentionNote,
       pendingFeedback: run.pendingFeedback,
       planCorrectionUsed: run.planCorrectionUsed,
+      planningBase: run.planningBase,
       pull: run.pull,
       revisions: revisions.map((r) => [r.revision, r.decision, r.headSha, r.decidedAt]),
       pieces: pieces.map((p) => [
@@ -180,6 +181,7 @@ export function createReconcileHelpers(
       ports,
       store,
       effects: runner,
+      verifyOwnershipBeforeWrite: state.verifyOwnershipBeforeWrite,
       supportsConflictResolution: state.supportsConflictResolution(run.workMode),
       now,
       newId,
@@ -194,7 +196,9 @@ export function createReconcileHelpers(
     localPorts: LocalRunAccessPorts,
     signal: AbortSignal | undefined,
   ): { ctx: PhaseContext; localCtx: LocalPhaseContext } {
-    const phaseCtx = context(run, { github: localPorts.github, tasks: ABSENT_TASKS }, signal);
+    const phaseCtx = context(run, {
+      github: localPorts.github, tasks: ABSENT_TASKS, ...(localPorts.planning && { planning: localPorts.planning }),
+    }, signal);
     const localCtx: LocalPhaseContext = {
       run,
       host: localPorts.host,

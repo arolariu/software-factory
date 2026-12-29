@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { basename, dirname, join, resolve } from 'node:path';
-import type { PullFile, WorkspaceAccess } from '../../../types.js';
+import type { VerifiedSourceDto } from '../../../../../../shared/slices/repo-connectors/schemas.js';
+import type { PullFile, RefreshOutcome, WorkspaceAccess } from '../../../types.js';
 import { GitExecError, nullHooksPath, runGit, type GitAuth, type GitRunner } from '../git-exec.js';
 import {
   assertSafeRefName,
@@ -28,6 +29,8 @@ import {
 
 export { runBranchName };
 
+export class PlanningSourceError extends Error {}
+
 /** Where a run's local clone is and which commits it was prepared from. */
 export interface WorkspaceSnapshot {
   branchName: string;
@@ -50,22 +53,26 @@ export interface MergeCheckResult {
   conflictedFiles: string[];
 }
 
+interface WorkspaceRequest {
+  runId: string;
+  remoteUrl: string | null;
+  defaultBranch: string;
+  branchName: string;
+  expectedHeadSha?: string | null;
+  auth: WorkspaceAccess;
+  launch?: RefreshOutcome;
+  signal?: AbortSignal;
+}
+
 /** Port managing isolated local Git clones, protected-path validation, commits, and pushes. */
 export interface GitWorkspacePort {
-  ensureWorkspace(input: {
-    runId: string;
-    remoteUrl: string | null;
-    defaultBranch: string;
-    branchName: string;
-    expectedHeadSha?: string | null;
-    auth: WorkspaceAccess;
-    signal?: AbortSignal;
-  }): Promise<{
+  ensureWorkspace(input: WorkspaceRequest): Promise<{
     workspacePath: string;
     relativePath: string;
     baseSha: string;
     headSha: string;
     diverged: boolean;
+    staleReason?: NonNullable<GitExecError['transient']>;
   }>;
   resetToHead(workspacePath: string, expectedSha: string, signal?: AbortSignal): Promise<void>;
   ensureDirectory?(workspacePath: string, relativeDir: string): Promise<void>;
@@ -178,17 +185,19 @@ export function createGitWorkspacePort(options: {
     snapshotGitConfig(workspacePath);
   }
 
-  async function refreshBase(path: string, remote: string, branch: string, auth: GitAuth, signal?: AbortSignal) {
-    if (auth.seed) {
-      for (const flags of [[], ['--push']]) {
-        const { stdout } = await git(path, ['remote', 'get-url', ...flags, '--all', 'origin'], { signal });
-        const url = stdout.trimEnd();
-        if (url !== remote && !(allowLocalRemotes && normalizeForCompare(url) === normalizeForCompare(remote))) {
-          throw new Error('Workspace origin does not match the connection.');
-        }
+  async function checkOrigin(path: string, remote: string, signal?: AbortSignal) {
+    for (const flags of [[], ['--push']]) {
+      const { stdout } = await git(path, ['remote', 'get-url', ...flags, '--all', 'origin'], { signal });
+      const url = stdout.trimEnd();
+      if (url !== remote && !(allowLocalRemotes && normalizeForCompare(url) === normalizeForCompare(remote))) {
+        throw new PlanningSourceError('Workspace origin does not match the connection. Check the connection and retry planning.');
       }
     }
-    await git(path, ['fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { auth, signal });
+  }
+
+  async function refreshBase(path: string, remote: string, branch: string, auth: GitAuth, signal?: AbortSignal) {
+    if (auth.seed) await checkOrigin(path, remote, signal);
+    await fetchBase(path, branch, auth, signal);
   }
 
   async function lookupRemoteBranchSha(
@@ -254,15 +263,64 @@ export function createGitWorkspacePort(options: {
     snapshotGitConfig(workspacePath);
   }
 
-  async function ensureWorkspace(input: {
-    runId: string;
-    remoteUrl: string | null;
-    defaultBranch: string;
-    branchName: string;
-    expectedHeadSha?: string | null;
-    auth: WorkspaceAccess;
-    signal?: AbortSignal;
-  }) {
+  async function launchBase(path: string, branch: string, auth: GitAuth, cloned: boolean,
+    seed: VerifiedSourceDto | undefined, signal?: AbortSignal) {
+    const tracking = `refs/remotes/origin/${branch}^{commit}`;
+    const tip = async () => (await git(path, ['rev-parse', '--verify', tracking], { signal })).stdout.trim();
+    if (seed && (seed.branch !== branch || seed.sha !== await tip())) {
+      throw new PlanningSourceError('The workspace did not match the verified source. Retry planning.');
+    }
+    if (!cloned) {
+      try {
+        await fetchBase(path, branch, auth, signal);
+      } catch (error) {
+        signal?.throwIfAborted();
+        if (!seed || !(error instanceof GitExecError) || !error.transient) throw error;
+        // A failed fetch can already have moved the tracking ref. Only the retained commit is eligible.
+        await git(path, ['fsck', '--full', '--no-dangling', '--no-progress', seed.sha], { signal });
+        return { baseSha: seed.sha, staleReason: error.transient } as const;
+      }
+    }
+    return { baseSha: await tip() };
+  }
+
+  async function checkoutLaunch(input: WorkspaceRequest, workspacePath: string, remote: string, auth: GitAuth,
+    cloned: boolean, seed?: VerifiedSourceDto) {
+    const { defaultBranch, branchName, signal } = input;
+    await checkOrigin(workspacePath, remote, signal);
+    const selected = await launchBase(workspacePath, defaultBranch, auth, cloned, seed, signal);
+    const { baseSha } = selected;
+    if (await lookupRemoteBranchSha(workspacePath, branchName, auth, signal) !== null) {
+      throw new PlanningSourceError('The remote run branch already exists. Check the branch or stop and start a new run.');
+    }
+    const local = await readGitObjectOid(workspacePath, `refs/heads/${branchName}`, signal);
+    if (local && local !== baseSha) {
+      throw new PlanningSourceError('The local run branch already has work on it. Stop and start a new run.');
+    }
+    const args = local ? ['checkout', branchName] : ['checkout', '--no-track', '-b', branchName, baseSha];
+    await git(workspacePath, args, { signal });
+    const headSha = (await git(workspacePath, ['rev-parse', '--verify', 'HEAD'], { signal })).stdout.trim();
+    if (headSha !== baseSha) throw new PlanningSourceError('The planning checkout changed. Retry planning.');
+    snapshotGitConfig(workspacePath);
+    return { workspacePath, relativePath: input.runId, ...selected, headSha, diverged: false };
+  }
+
+  async function checkoutUnpublished(input: WorkspaceRequest, workspacePath: string, baseSha: string, localHead = baseSha) {
+    const { branchName, signal } = input;
+    const target = input.expectedHeadSha ?? localHead;
+    const snapshot = { workspacePath, relativePath: input.runId, baseSha };
+    const branch = await readGitObjectOid(workspacePath, `refs/heads/${branchName}`, signal);
+    if (branch && branch !== target) return { ...snapshot, headSha: branch, diverged: true };
+    // An expired workspace may be cloned again after the default moved or its history was rewritten.
+    if (target !== localHead && await readGitObjectOid(workspacePath, `${target}^{commit}`, signal) !== target) {
+      return { ...snapshot, headSha: localHead, diverged: true };
+    }
+    await checkoutClean(workspacePath, branchName, target, signal);
+    const headSha = (await git(workspacePath, ['rev-parse', 'HEAD'], { signal })).stdout.trim();
+    return { ...snapshot, headSha, diverged: headSha !== target };
+  }
+
+  async function ensureWorkspace(input: WorkspaceRequest) {
     assertValidRunId(input.runId);
     assertSafeRefName(input.defaultBranch, 'defaultBranch');
     assertSafeRefName(input.branchName, 'branchName');
@@ -299,51 +357,47 @@ export function createGitWorkspacePort(options: {
     }
     if (input.remoteUrl === null) throw new Error('Missing remote URL.');
     assertValidRemoteUrl(input.remoteUrl, allowLocalRemotes);
+    if (hasGitDir && (realpathSync(workspacePath) !== workspacePath || !lstatSync(join(workspacePath, '.git')).isDirectory())) {
+      throw new Error('WORKSPACE_ESCAPE: Invalid workspace directory.');
+    }
     if (!hasGitDir) {
       if (existsSync(workspacePath)) await rm(workspacePath, { recursive: true, force: true });
-      const seeded = await input.auth.seed?.(workspacePath, input.defaultBranch, input.remoteUrl, input.signal);
+      const source = input.launch?.kind === 'unavailable' ? undefined : input.launch?.source;
+      const seeded = input.launch?.kind !== 'unavailable' &&
+        await input.auth.seed?.(workspacePath, input.defaultBranch, input.remoteUrl, input.signal, source);
       if (!seeded) await git(
         rootCanonical,
-        ['clone', '--branch', input.defaultBranch, '--single-branch', '--no-tags', '--', input.remoteUrl, workspacePath],
+        ['clone', '--no-local', '--branch', input.defaultBranch, '--single-branch', '--no-tags', '--', input.remoteUrl, workspacePath],
         { auth: input.auth, signal: input.signal },
       );
       await configureWorkspaceGit(workspacePath, input.signal);
+      if (input.launch) return checkoutLaunch(input, workspacePath, input.remoteUrl, input.auth, !seeded, seeded ? source : undefined);
       if (seeded) await refreshBase(workspacePath, input.remoteUrl, input.defaultBranch, input.auth, input.signal);
 
       const baseSha = (
         await git(workspacePath, ['rev-parse', `refs/remotes/origin/${input.defaultBranch}`], { signal: input.signal })
       ).stdout.trim();
       const remoteBranchSha = await lookupRemoteBranchSha(workspacePath, input.branchName, input.auth, input.signal);
-      let diverged = false;
-
-      if (remoteBranchSha !== null) {
-        await git(
-          workspacePath,
-          ['fetch', '--no-tags', 'origin', `+refs/heads/${input.branchName}:refs/remotes/origin/${input.branchName}`],
-          { auth: input.auth, signal: input.signal },
-        );
-        await git(
-          workspacePath,
-          ['checkout', '--no-track', '-B', input.branchName, `refs/remotes/origin/${input.branchName}`],
-          { signal: input.signal },
-        );
-        if (expectedHeadSha !== null && expectedHeadSha !== remoteBranchSha) {
-          diverged = !(await isAncestor(workspacePath, expectedHeadSha, remoteBranchSha, input.signal));
-        }
-      } else {
-        await git(
-          workspacePath,
-          ['checkout', '--no-track', '-B', input.branchName, `refs/remotes/origin/${input.defaultBranch}`],
-          { signal: input.signal },
-        );
-      }
-
+      if (remoteBranchSha === null) return checkoutUnpublished(input, workspacePath, baseSha);
+      await git(
+        workspacePath,
+        ['fetch', '--no-tags', 'origin', `+refs/heads/${input.branchName}:refs/remotes/origin/${input.branchName}`],
+        { auth: input.auth, signal: input.signal },
+      );
+      await git(
+        workspacePath,
+        ['checkout', '--no-track', '-B', input.branchName, `refs/remotes/origin/${input.branchName}`],
+        { signal: input.signal },
+      );
+      const diverged = expectedHeadSha !== null && expectedHeadSha !== remoteBranchSha &&
+        !(await isAncestor(workspacePath, expectedHeadSha, remoteBranchSha, input.signal));
       snapshotGitConfig(workspacePath);
       const headSha = (await git(workspacePath, ['rev-parse', 'HEAD'], { signal: input.signal })).stdout.trim();
       return { workspacePath, relativePath, baseSha, headSha, diverged };
     }
 
     await configureWorkspaceGit(workspacePath, input.signal);
+    if (input.launch) return checkoutLaunch(input, workspacePath, input.remoteUrl, input.auth, false);
     await refreshBase(workspacePath, input.remoteUrl, input.defaultBranch, input.auth, input.signal);
 
     const baseSha = (
@@ -379,10 +433,7 @@ export function createGitWorkspacePort(options: {
       return { workspacePath, relativePath, baseSha, headSha: targetSha, diverged: false };
     }
 
-    const fallbackRef = expectedHeadSha ?? localHeadSha;
-    await checkoutClean(workspacePath, input.branchName, fallbackRef, input.signal);
-    const headSha = (await git(workspacePath, ['rev-parse', 'HEAD'], { signal: input.signal })).stdout.trim();
-    return { workspacePath, relativePath, baseSha, headSha, diverged: false };
+    return checkoutUnpublished(input, workspacePath, baseSha, localHeadSha);
   }
 
   async function readLocalGitConfigValue(

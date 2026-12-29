@@ -24,7 +24,9 @@ import {
 } from '../../slices/issues/module.js';
 import { createJobsModule } from '../../slices/jobs/module.js';
 import { createPullRequestsModule } from '../../slices/pull-requests/module.js';
-import { createGitHubCache, createLocalGitConnector, type createLocalSelections } from '../../slices/repo-connectors/module.js';
+import {
+  createGitHubCache, createGitHubCacheWorker, createLocalGitConnector, type createLocalSelections,
+} from '../../slices/repo-connectors/module.js';
 import { logEvent } from '../telemetry/logger.js';
 import type { BoundRepositoryAccess } from '../../slices/repositories/types.js';
 import {
@@ -148,7 +150,7 @@ export function createConfiguredPortal(
       throw error;
     }
     return token;
-  }) : undefined;
+  }, cursorKey) : undefined;
   function connected(owner: Requester, id: string) {
     repositoryInformation.clearRetry();
     workers.initializeArtifactBranch(owner, id);
@@ -156,6 +158,9 @@ export function createConfiguredPortal(
       .catch(error => logEvent('warn', 'REPOSITORY_PREPARATION_FAILED', {}, error));
   }
   const cacheOwner = createPortalOwnerResolver(db);
+  const cacheWorker = githubCache && createGitHubCacheWorker({
+    cache: githubCache, owner: cacheOwner, connections: owner => identity.connections(owner).items,
+  });
   async function sweep() {
     const owner = cacheOwner();
     if (!githubCache || !owner) return;
@@ -379,6 +384,7 @@ export function createConfiguredPortal(
       db,
       ...(githubCache && { seedWorkspace: (owner: Requester, id: string, generation: number) =>
         githubCache.bind(owner, id, generation).seed }),
+      ...(cacheWorker && { refreshForRun: cacheWorker.refreshForRun }),
       options: runs,
       fetcher: request,
       cursorKey,
@@ -597,6 +603,7 @@ export function createConfiguredPortal(
       workers.start();
       if (githubCache && !cacheTimer) {
         cleanCaches();
+        cacheWorker?.start();
         cacheTimer = setInterval(cleanCaches, 60_000).unref();
       }
     },
@@ -604,12 +611,13 @@ export function createConfiguredPortal(
       clearInterval(cacheTimer);
       cacheTimer = undefined;
       repositoryInformation.stop();
-      githubCache?.stop();
+      cacheWorker?.stop();
       workers.stop();
     },
     async close() {
       repositoryInformation.stop();
       clearInterval(cacheTimer);
+      cacheWorker?.stop();
       workers.stop();
       await githubCache?.close();
       await workers.close();

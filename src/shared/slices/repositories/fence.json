@@ -1,4 +1,4 @@
 {
   "tags": ["shared/repositories"],
-  "imports": ["shared/artifacts", "shared/identity"]
+  "imports": ["shared/artifacts", "shared/identity", "shared/repo-connectors"]
 }

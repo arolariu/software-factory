@@ -172,12 +172,50 @@ it('round-trips null cost measurements as unknown rather than zero', () => {
   });
 });
 
-it('reconstructs cost checkpoints from the same SQLite database', () => {
+it('commits planning evidence and its activity together, never for a superseded or stopped run', () => {
+  const { db, store } = fixture();
+  const id = store.createRun(newRun());
+  const run = store.run(id)!;
+  const base = { quality: 'stale', source: 'cache', branch: 'main', sha: 'a'.repeat(40), verifiedAt: 1, reason: 'NETWORK' } as const;
+  const notices: string[] = [];
+  store.setActivityBus({ publish: event => notices.push(event.title), notifyFinalized() {} });
+  expect(() => store.atomic(() => {
+    store.setPlanningBase(run, base);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(notices).toEqual([]);
+  expect(store.activity(id, 10)).toEqual([]);
+  expect(store.run(id)).toEqual(run);
+
+  store.atomic(() => {
+    store.setPlanningBase(run, base);
+    expect(store.run(id)?.planningBase).toEqual(base);
+    expect(notices).toEqual([]);
+  });
+  expect(notices).toHaveLength(1);
+  expect(store.activity(id, 10)[0]?.label).toMatch(/stale/i);
+  const saved = store.run(id)!;
+  expect(saved.snapshotVersion).toBeGreaterThan(run.snapshotVersion);
+  store.setPlanningBase(run, base);
+  store.setPlanningBase({ ...run, ownershipEpoch: 2 }, { ...base, verifiedAt: 2 });
+  store.setPlanningBase({ ...run, connectionGeneration: 2 }, { ...base, verifiedAt: 3 });
+  expect(store.run(id)).toEqual(saved);
+  expect(notices).toHaveLength(1);
+  store.transition(id, ['planning'], 'stopping');
+  store.setPlanningBase(run, { ...base, verifiedAt: 4 });
+  expect(store.run(id)?.planningBase).toEqual(base);
+  db.prepare("UPDATE runs SET planning_base_json='{}' WHERE id=?").run(id);
+  expect(() => store.run(id)).toThrow(/planning base/i);
+});
+
+it('reconstructs planning evidence and cost checkpoints from the same SQLite database', () => {
   const filename = `.run-cost-restart-${randomUUID()}.sqlite`;
   const { db, store } = fixture(filename);
   let restartedDb: SQLite.Database | undefined;
   try {
     const runId = store.createRun(newRun());
+    const base = { quality: 'fresh', source: 'origin', branch: 'main', sha: 'a'.repeat(40), verifiedAt: 900, reason: null } as const;
+    store.setPlanningBase(store.run(runId)!, base);
     const planner = store.addSession({
       ...implementer(runId, 'unused', 'planner-task'), pieceId: null, role: 'planner',
     });
@@ -202,6 +240,7 @@ it('reconstructs cost checkpoints from the same SQLite database', () => {
     databases.push(restartedDb);
     restartedDb.pragma('foreign_keys = ON');
     migrate(restartedDb);
+    expect(createRunStore(restartedDb).run(runId)?.planningBase).toEqual(base);
     expect(createRunStore(restartedDb).costCheckpoints(runId)).toEqual(checkpoints.map((checkpoint) => ({
       ...checkpoint, createdAt: 1_000, updatedAt: 1_000,
     })));

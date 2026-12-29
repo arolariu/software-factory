@@ -1,7 +1,12 @@
+import Value from 'typebox/value';
+import { VerifiedSource } from '../../../../../shared/slices/repo-connectors/schemas.js';
+import type { PlanningBaseDto } from '../../../../../shared/slices/runs/schemas.js';
+import { recordStalePlanningBase } from '../../../../core/telemetry/domain.js';
 import { planProblemNote } from '../../instructions/plan-v2.js';
 import { proceed, refusal } from '../../effects-runner.js';
 import { isCopilotLogin, linkEvidence } from '../../evidence.js';
 import type { Phase, PhaseContext } from '../../phase.js';
+import { confirmPlanningAccess, refreshPlanningBase, requirePlanningAccess } from '../../planning-base.js';
 import { verifiedSessionUrl } from '../../session-url.js';
 import type { EffectKind, Plan, PullInfo, RunAttentionCode, RunRecord, RunState, SessionRecord } from '../../types.js';
 import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
@@ -37,10 +42,45 @@ function giveUp(ctx: PhaseContext, row: SessionRecord, code: RunAttentionCode, n
 }
 
 // Reserves the planner's assignment of Copilot to the parent issue, its request while the run has no pull request.
-function assignment(ctx: PhaseContext): SessionRecord {
+function assignment(ctx: PhaseContext, subject: string): SessionRecord {
   return reserve(ctx, {
-    role: 'planner', pieceId: null, subject: `assign:plan:${plannerRows(ctx) + 1}`, model: ctx.run.planner.model, headSha: null,
+    role: 'planner', pieceId: null, subject, model: ctx.run.planner.model, headSha: null,
   });
+}
+
+async function assignmentBase(ctx: PhaseContext): Promise<PlanningBaseDto | null> {
+  const result = await refreshPlanningBase(ctx);
+  if (!result) return null;
+  if (result.kind === 'fresh') return { ...result.source, quality: 'fresh', source: 'cache', reason: null };
+  if (result.kind === 'stale') return { ...result.source, quality: 'stale', source: 'cache', reason: result.reason };
+  const branch = ctx.run.defaultBranch;
+  const tip = await ctx.ports.github.branch(branch);
+  requirePlanningAccess(ctx);
+  const source = { branch, sha: tip?.sha, verifiedAt: ctx.now() };
+  if (!Value.Check(VerifiedSource, source)) {
+    hold(ctx, 'PLANNING_FAILED', 'Could not verify the default branch on GitHub. Check the branch and retry planning.');
+    return null;
+  }
+  return { ...source, quality: 'fresh', source: 'origin', reason: result.reason };
+}
+
+async function prepareAssignment(ctx: PhaseContext, subject: string, unassign: string) {
+  const { effects, ports, run } = ctx;
+  // An attempted effect can only be settled by its ledger. Do not refresh, or remove our own assignment.
+  if (effects.attempted(ctx, 'assign_copilot', subject)) return { remove: false };
+  const removing = effects.attempted(ctx, 'unassign_copilot', unassign);
+  if (removing && effects.confirmedAt(ctx, 'unassign_copilot', unassign) === null) return { remove: true };
+  const base = ports.planning ? await assignmentBase(ctx) : undefined;
+  if (base === null) return;
+  const issue = !removing || base ? await ports.github.issue(run.parentIssueNumber) : null;
+  if (base) {
+    await confirmPlanningAccess(ctx);
+    if (issue?.state !== 'open') {
+      hold(ctx, 'PLANNING_FAILED', 'The parent issue is missing or closed. Check the issue on GitHub and retry planning.');
+      return;
+    }
+  }
+  return { base, remove: removing || issue?.assigneeLogins.some(isCopilotLogin) };
 }
 
 // The subject of the planner's next mention on the pull request, numbered by its attempt: a fix of the plan once it was found
@@ -64,8 +104,9 @@ async function performed(ctx: PhaseContext, row: SessionRecord, kind: EffectKind
 
 // Assigns Copilot to the parent issue with the planner's instructions and model. Copilot already assigned there starts no new
 // task, so it is unassigned first, but never once the run's own assignment was attempted: that may have landed.
-async function assign(ctx: PhaseContext, row: SessionRecord): Promise<void> {
-  const { run, effects, ports: { github } } = ctx;
+async function assign(ctx: PhaseContext, pending?: SessionRecord): Promise<void> {
+  const { run, ports: { github } } = ctx;
+  const subject = pending?.pendingTurnId ?? `assign:plan:${plannerRows(ctx) + 1}`;
   const rendered = renderGitHubInstruction({
     pass: 'planner_assignment',
     issueNumber: run.parentIssueNumber,
@@ -74,22 +115,29 @@ async function assign(ctx: PhaseContext, row: SessionRecord): Promise<void> {
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
-    giveUp(ctx, row, 'PLANNING_FAILED', instructionTooLarge);
+    giveUp(ctx, pending ?? assignment(ctx, subject), 'PLANNING_FAILED', instructionTooLarge);
     return;
   }
-  const subject = row.pendingTurnId as string;
   const unassign = subject.replace('assign:', 'unassign:');
-  const assigned = async () =>
-    (await github.issue(run.parentIssueNumber))?.assigneeLogins.some((login) => isCopilotLogin(login)) === true;
-  if (!effects.attempted(ctx, 'assign_copilot', subject) &&
-    (effects.attempted(ctx, 'unassign_copilot', unassign) || await assigned())) {
+  const prepared = await prepareAssignment(ctx, subject, unassign);
+  if (!prepared) return;
+  if (prepared.base) requirePlanningAccess(ctx);
+  const row = pending ?? assignment(ctx, subject);
+  if (prepared.remove) {
     const unassigned = await performed(ctx, row, 'unassign_copilot', unassign, async () => {
       await github.unassignCopilot(run.parentIssueNumber);
       return 'unassigned';
     });
     if (!unassigned) return;
+    if (prepared.base) await confirmPlanningAccess(ctx);
+  }
+  if (prepared.base) {
+    requirePlanningAccess(ctx);
+    ctx.store.setPlanningBase(run, prepared.base);
+    requirePlanningAccess(ctx);
   }
   await performed(ctx, row, 'assign_copilot', subject, async () => {
+    if (prepared.base?.quality === 'stale') recordStalePlanningBase();
     await github.assignCopilot(run.parentIssueNumber, {
       baseBranch: run.defaultBranch,
       instructions: rendered.text,
@@ -176,9 +224,7 @@ async function discover(ctx: PhaseContext, row: SessionRecord): Promise<{ row: S
       if (!linkEvidence({ task, pull, closing: await github.closingIssueNumbers(number), expected }).linked) continue;
       const sessionUrl = verifiedSessionUrl(run, { sessionId: task.id, sessionUrl: task.url });
       store.atomic(() => {
-        store.setPull(run.id, {
-          number: pull.number, url: pull.url, headSha: pull.headSha, draft: pull.draft,
-        });
+        recordHead(ctx, pull);
         store.updateSession(row.id, { sessionId: task.id, sessionUrl });
       });
       return { row: { ...row, sessionId: task.id, sessionUrl }, pull };
@@ -266,7 +312,7 @@ export const githubPlanning: Phase = async (ctx) => {
   if (watched.status === 'settled') return;
   const pull = watched.status === 'open' ? watched.pull : null;
   const row = ctx.store.activeSession(ctx.run.id, 'planner', null);
-  if (row === undefined) return pull === null ? assign(ctx, assignment(ctx)) : ask(ctx, pull, nextMention(ctx));
+  if (row === undefined) return pull === null ? assign(ctx) : ask(ctx, pull, nextMention(ctx));
   const subject = row.pendingTurnId as string;
   const { kind } = requestEffect(subject);
   const requestedAt = ctx.effects.confirmedAt(ctx, kind, subject);

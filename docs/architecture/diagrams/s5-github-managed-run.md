@@ -17,10 +17,17 @@ sequenceDiagram
   break Prerequisite failed
     Factory-->>Owner: Explain why and require a fresh choice
   end
-  Factory->>GitHub: Assign Copilot to the issue
+  Factory->>Factory: Commit run and receipt, refresh local GitHub copy
+  Factory->>GitHub: Verify repository, admitted default and open issue
+  opt No usable local copy
+    Factory->>GitHub: Verify live branch tip
+  end
+  Factory->>Factory: Recheck ownership and access, record planning source
+  Factory->>GitHub: Assign Copilot by branch through effect ledger
   GitHub->>Agent: Plan only
   Agent->>GitHub: Open draft PR with plan and ADR
   Factory->>GitHub: Observe task, discover PR and validate plan at head
+  Factory->>Factory: Record PR base tip separately as it changes
   Factory-->>Owner: Present revision
   opt Changes requested
     Owner->>Factory: Request changes with feedback
@@ -44,10 +51,13 @@ sequenceDiagram
   Factory-->>Owner: Ready for review or action required
 ```
 
-The diagram follows approval. Rejection ends the run. The planner selection goes
+The [planning source](../run-engine.md#planning-source) can be stale after a
+transient failure. Neither it nor the PR base tip establishes the cloud agent's
+starting commit. The diagram follows approval. Rejection ends the run. The planner selection goes
 with the assignment; a mention cannot enforce a model choice. Task completion alone
 is not a verdict. A merge requires an owner action, either on GitHub or in the portal.
 
 [Implementation](../../../src/server/slices/runs/runtimes/github-managed/) · [M2](m2-github-agent-task-states.md) ·
 [ADR 0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md) ·
-[ADR 0026](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md)
+[ADR 0026](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md) ·
+[ADR 0044](../../adr/0044-github-repository-cache.md)

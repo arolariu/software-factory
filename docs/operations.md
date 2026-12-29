@@ -479,21 +479,41 @@ Inspect unexpected branch changes before acknowledging drift.
 
 Connecting or reconnecting a GitHub.com repository starts a background
 download of the default branch with its **full history**, plus
-`software-factory-information` if present. Existing connections fetch on
-first use. In **Settings → Connections → Repository index** check the local
-copy, refresh it or retry a failed download. A missing information branch
-is normal before the first index. Downloading one does not adopt or publish
-it. A download failure does not disable issue sync or ordinary drafting.
+`software-factory-information` if present. While running, the factory checks
+connected GitHub.com repositories with verified access at startup and every
+**15 minutes**, even with the browser closed. It skips missed checks rather
+than queuing them. This is not a scheduled Copilot job. It never pulls your
+checkout or a Classic Git upstream.
+
+In **Settings → Connections → Repository index**, check the branch, commit,
+last verification time and any refresh failure. You can refresh the local
+copy or retry a failed download. A missing information branch is normal
+before the first index. Downloading it does not adopt, update or publish an
+index. A download failure does not disable issue sync or ordinary drafting.
+
+Each new GitHub.com issue run checks again before planning. **Overview**
+on the run shows the [planning source](architecture/run-engine.md#planning-source).
+**Fresh** means verified at launch, not continuously up to date.
+**Stale** means a temporary network, GitHub or rate-limit error left an
+older verified copy. There is no age limit. Check its date before approving
+the plan. **Unverified** means there is no recorded launch commit.
+GitHub-managed runs cannot pin the cloud agent to a local commit. The
+PR's reported base tip can change after assignment.
+
+The copy does not enable offline runs. If planning pauses, check access,
+the open issue, default branch and any existing run branch before retrying.
+If the repository changed its default branch, stop and start a new run to
+use the new target. Refreshing the copy never rebases a run in progress.
 
 Use Git 2.38 or newer. Check network access, repository contents permissions
 and free space. The connector checks for 1 GiB free and limits cached packs
 to 2 GiB per repository and 8 GiB overall, evicting other copies first.
 These limits include temporary publication packs. The connector checks space
 before and after transfers and samples it every 250 ms during writes. Allow
-extra space for transfers and run workspaces. Refresh checks Git connectivity
-and rebuilds a damaged copy if objects are missing. The factory only removes
-copies it marked as its own. Protect the data directory:
-the clone includes tracked files and history outside the indexing policy.
+extra space for transfers and run workspaces. Refresh checks Git object
+integrity, rebuilding a copy with missing or corrupt objects. The factory
+only removes copies it marked as its own. Protect the data directory: the
+clone includes tracked files and history outside the indexing policy.
 Disconnect to retire the local copy. Classic Git uses its existing repository.
 
 ## Index a repository

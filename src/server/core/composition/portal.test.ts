@@ -254,6 +254,21 @@ it('starts GitHub preparation independently and retires the local status on disc
   } finally { pending.resolve(); await world.close(); }
 });
 
+it('starts the repository worker without a browser and reports failures without raw provider text', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, undefined, true);
+  const { server, auth, connection, headers, transport } = world;
+  const url = `/api/connections/${connection.id}/github-cache`;
+  transport.mockImplementation(async () => new Response('synthetic server detail', { status: 503 }));
+  try {
+    auth.start();
+    await vi.waitFor(async () => {
+      expect((await server.inject({ headers, url })).json()).toEqual({
+        generation: connection.generation, state: 'failed', information: 'unknown', problem: 'FETCH_FAILED',
+      });
+    });
+  } finally { await world.close(); }
+});
+
 it('retires the exact generation on a definitive cache authorization denial', async () => {
   const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, undefined, true);
   const { server, connection, headers, transport, data } = world;

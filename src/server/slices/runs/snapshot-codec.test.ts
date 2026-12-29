@@ -283,7 +283,10 @@ function makeEffect(overrides: Partial<EffectRecord> = {}): EffectRecord {
 
 describe('serializeRunSnapshot', () => {
   it('emits allow-listed RunBranchSnapshot passing parseRunBranchSnapshot with zero local keys or secrets', () => {
-    const run = makeRun();
+    const run = makeRun({ planningBase: {
+      quality: 'fresh', source: 'cache', branch: 'main', sha: 'a'.repeat(40), verifiedAt: 1_700_000_000_000, reason: null,
+      pullBase: { source: 'github_pr_base', branch: 'main', sha: 'b'.repeat(40), verifiedAt: 1_700_000_060_000 },
+    } });
     const activity: ActivityRecord[] = [
       { id: 1, runId: run.id, pieceId: null, kind: 'state', label: 'Planning', occurredAt: 1_700_000_000_000 },
       { id: 2, runId: run.id, pieceId: 'p1', kind: 'note', label: 'Piece started', occurredAt: 1_700_000_025_000 },
@@ -313,6 +316,7 @@ describe('serializeRunSnapshot', () => {
       runId: run.id,
     });
     expect(parsed).toEqual(snapshot);
+    expect(parsed?.planningBase).toEqual(run.planningBase);
     expect(snapshot.config.customInstructions).toBe('Follow ADR 0021 strictly.');
     expect(snapshot.status.pendingFeedback).toBe('Please split migration from service logic.');
     expect(snapshot.pieces[0]?.retryGuidance).toBe('Preserve deterministic ordering.');

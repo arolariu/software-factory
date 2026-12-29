@@ -22,6 +22,7 @@ describe('schema', () => {
     migrate(upgraded);
     expect(describeSchema(upgraded)).toEqual(describeSchema(created));
     expect(describeSchema(created)).toEqual(expectedSchema());
+    expect(upgraded.prepare('SELECT DISTINCT planning_base_json FROM runs').pluck().all()).toEqual([null]);
     expect([versionOf(created), versionOf(upgraded)]).toEqual([SCHEMA_VERSION, SCHEMA_VERSION]);
     expect(upgraded.pragma('foreign_key_check')).toEqual([]);
     expect(upgraded.pragma('foreign_keys', { simple: true })).toBe(1);
@@ -168,6 +169,7 @@ const columnChanges: Readonly<Record<string, ColumnChanges>> = {
   },
   repository_rows: { renamed: { payload: 'payload_json' } },
   repository_sync: { moved: ['sources'] },
+  runs: { added: ['planning_base_json'] },
   run_local_turns: { moved: ['status_history_json', 'agent_skills_json', 'agent_scripts_json'] },
   run_pieces: { moved: ['acceptance_checks', 'depends_on', 'closed_prs'] },
   work_item_metadata: {

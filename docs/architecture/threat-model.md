@@ -298,6 +298,21 @@ permanent alternate. A separate clone is not an operating-system sandbox.
 Disconnect and known revocation retire cached data; a remote revocation is
 not detectable until an access check. Local progress polling is not one.
 
+Only the [connector](../../src/server/slices/repo-connectors/github-snapshot.ts)
+publishes verified source metadata. It retains the commit outside the fetched
+refs, flushes a bounded record and atomically replaces it after rechecking
+the connection. Verify the GitHub repository ID and access both before and
+after the transfer: the same URL can name a replacement repository. Check
+existing Git objects before reuse, including blob contents on a cache hit.
+A domain-separated HMAC with the factory's cursor key binds
+the repository directory, generation, branch, SHA and time. Losing the key
+requires a fresh fetch. A partial transfer cannot make a moved ref a verified
+snapshot. Before reuse, verify the record, direct commit ref and Git objects.
+An old copy can be stale for any length of time, but only a classified
+transport failure allows that fallback. Missing access, a changed binding,
+an unverified run branch or a stop cannot be overridden by cached data.
+Never treat a GitHub PR base observation as a checkout or merge approval.
+
 Treat repository files and existing information branches as untrusted.
 Index only regular eligible blobs from a pinned committed tree. Do not follow
 links, run builds or copy method bodies into evidence. Secret detection is

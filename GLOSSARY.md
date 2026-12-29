@@ -46,6 +46,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Standalone pull request** | A pull request between branches of one repository, managed without a run. Closing it preserves the record and the source branch. |
 | **Tracker adoption** | The **owner** accepts an existing **Classic Git** tracker as data for this installation. Adoption does not authorize a **mirrored run** to resume. |
 | **Sync** | Refreshing local snapshots of repository data. An unavailable source, a source still syncing and an empty current result are different. |
+| **Local GitHub copy** | The factory's disposable copy of a connected GitHub.com repository's default branch history and optional information branch. It is neither an owner's checkout nor a **run workspace**. |
 | **Work item** | A unit of work on a platform, such as a GitHub issue. |
 | **Draft** | Editable work-item content before publication. Generating text is not publishing. A draft pull request is a separate GitHub object. |
 | **Brainstorm** | A private discussion between the **owner** and Copilot peers to shape one new **work item**. It is not a **run**. |
@@ -73,6 +74,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | Term | Meaning |
 |---|---|
 | **Run** | One attempt to resolve a work item on one runtime. |
+| **Planning source** | The default branch and commit observed before planning. For a **factory-managed** GitHub run it records the actual checkout; for a **GitHub-managed** run it does not establish where the cloud agent started. |
 | **Plan** | The proposed approach, pieces, dependencies and acceptance checks. Both runtimes plan before implementation. |
 | **Plan revision**, **plan commit** | A version of the plan presented for an owner decision, and the PR head that identifies it. |
 | **Plan files** | `docs/plans/issue-<number>/plan.md` and `adr.md` in the target repository. These are run artifacts, not numbered architecture decisions of Software Factory. |

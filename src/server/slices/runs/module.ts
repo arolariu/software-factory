@@ -109,6 +109,7 @@ const NO_DEFAULTS: RunDefaultsDto = {
 interface CreateRunsDeps {
   db: SQLite.Database;
   seedWorkspace?: Parameters<typeof createRunAccess>[0]['seedWorkspace'];
+  refreshForRun?: Parameters<typeof createRunAccess>[0]['refreshForRun'];
   localGit?: LocalGitPort | undefined;
   options: RunsOptions;
   fetcher: typeof fetch;
@@ -151,7 +152,7 @@ export function createRuns(deps: CreateRunsDeps) {
   const effects = createRunEffects(db, now);
   const factoryInstance = deps.instance ?? createFactoryInstanceStore(db, { now });
   const access = deps.access ?? createRunAccess({ identity, fetcher: deps.fetcher, localGit: deps.localGit,
-    seedWorkspace: deps.seedWorkspace });
+    seedWorkspace: deps.seedWorkspace, refreshForRun: deps.refreshForRun });
   const requestKey = createHmac('sha256', cursorKey).update(RUN_REQUEST_KEY_DOMAIN).digest();
   const activityBus = deps.activityBus ?? createActivityEventBus();
   const activityIngest = createActivityIngest({ store, bus: activityBus, now });

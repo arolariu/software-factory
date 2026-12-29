@@ -71,6 +71,14 @@ function addCount(name: string, attributes: Attributes = {}): void {
     .add(1, domainAttributes(attributes, { forMetric: true }));
 }
 
+export function recordRepositoryCacheHit(): void {
+  addCount('factory.repo.cache.hits');
+}
+
+export function recordStalePlanningBase(): void {
+  addCount('factory.repo.cache.stale_fallbacks');
+}
+
 /** Increments `factory.run.started` for `mode`. */
 export function recordRunStarted(mode: string): void {
   addCount('factory.run.started', { 'run.mode': mode });
