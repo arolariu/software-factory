@@ -1,7 +1,6 @@
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { retryAfter } from '../../core/provider/github-rest.js';
 import {
   bearerHeaders,
   classifyProviderOperation,
@@ -124,9 +123,7 @@ export function createProviderClient(
       if (error instanceof ApiFailure) throw error;
       throw invalid();
     }
-    const failure = rateLimitFailure(response);
-    const limited = failure && provider === 'github'
-      ? new ApiFailure('RATE_LIMITED', retryAfter(response.headers, Date.now())) : failure;
+    const limited = rateLimitFailure(response);
     if (provider !== undefined && operation !== undefined) {
       recordProviderResponse(
         provider,

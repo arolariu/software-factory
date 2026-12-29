@@ -220,6 +220,15 @@ it('rejects malformed GitHub repository names, missing installation repo access,
   expect(adoFetch.mock.calls[0]?.[0]).toBe('https://dev.azure.com/org//_apis/git/repositories/Repo?api-version=7.1');
 });
 
+it('passes exhausted quota reset advice through repository verification', async () => {
+  const target = registry.repository('https://tenant.ghe.com/org/repo', 'github').target;
+  const transport = createOAuthTransport(async () => new Response('', { status: 403, headers: {
+    'x-ratelimit-remaining': '0', 'x-ratelimit-reset': '1900',
+  } }), () => 100_000);
+  await expect(transport.verifyRepository(registry.registration(target.host, 'repository'), target, 'fixture'))
+    .rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 1800 });
+});
+
 it('captures GitHub login separately from display name and supports profile login backfill', async () => {
   const portalReg = registry.registration('tenant.ghe.com', 'portal');
   const verifyFetch = vi.fn<typeof fetch>()

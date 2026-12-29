@@ -134,7 +134,7 @@ export function createOAuthTransport(fetcher = fetch, now = Date.now) {
     } catch {
       throw new ApiFailure('PROVIDER_ERROR');
     }
-    const limited = rateLimitFailure(response);
+    const limited = rateLimitFailure(response, now);
     if (limited) throw limited;
     if (response.status === 403 && !isToken) {
       throw new AuthorizationDenied(response.headers.get('x-github-sso')?.split(';', 1)[0]?.trim() === 'required'

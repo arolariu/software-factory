@@ -7,14 +7,12 @@ import { domainOperation } from '../telemetry/domain.js';
 import {
   DEFAULT_GITHUB_API_ORIGIN,
   DEFAULT_GITHUB_API_VERSION,
-  DEFAULT_GITHUB_RETRY_AFTER_SECONDS,
   GITHUB_JSON_ACCEPT,
   GITHUB_PAGE_SIZE,
   GITHUB_REQUEST_TIMEOUT_MS,
   GITHUB_STATUS_PROBLEM_MAP,
   GITHUB_WRITE_SPACING_MS,
   LINK_NEXT_PATTERN,
-  MIN_GITHUB_RETRY_AFTER_SECONDS,
   SECONDARY_RATE_LIMIT_PATTERN,
 } from './constants.js';
 import {
@@ -22,6 +20,7 @@ import {
   classifyProviderOperation,
   record,
   recordProviderResponse,
+  retryAfter,
 } from './http.js';
 
 /** Supported `X-GitHub-Api-Version` calendar identifiers. */
@@ -97,18 +96,6 @@ export async function lookup<T>(pending: Promise<T>): Promise<T | null> {
     if (error instanceof ApiFailure && error.code === 'NOT_FOUND') return null;
     throw error;
   }
-}
-
-function seconds(value: string | null): number | undefined {
-  return value !== null && /^\d+$/.test(value) ? Number(value) : undefined;
-}
-
-export function retryAfter(headers: Headers, now: number): number {
-  const reset = headers.get('x-ratelimit-remaining') === '0' ? seconds(headers.get('x-ratelimit-reset')) : undefined;
-  const wait =
-    seconds(headers.get('retry-after')) ??
-    (reset === undefined ? DEFAULT_GITHUB_RETRY_AFTER_SECONDS : Math.ceil(reset - now / 1_000));
-  return Math.max(MIN_GITHUB_RETRY_AFTER_SECONDS, wait);
 }
 
 const secondaryLimit = (message: unknown) =>
