@@ -103,7 +103,10 @@ export function standardText(name) {
 }
 
 /** Returns the texts of a package's license files. Without any, its manifest has to name a license that we have the text of. */
-export function licenseTexts(folder, { name, version, license, author, authors = [author?.name ?? author ?? ''] }) {
+export function licenseTexts(folder, {
+  name, version, licenses, license = licenses?.length === 1 ? licenses[0]?.type : undefined,
+  author, authors = [author?.name ?? author ?? ''],
+}) {
   const texts = readdirSync(folder, { withFileTypes: true })
     .filter((entry) => entry.isFile() && LICENSE_FILE.test(entry.name))
     .map((entry) => readText(join(folder, entry.name)));

@@ -794,4 +794,15 @@ describe('desktop server bundle', () => {
     writeFileSync(join(nodeModules, 'mermaid/package.json'), '{"name":"mermaid","version":"1.0.0"}');
     expect(() => thirdPartyLicenses(nodeModules, [])).toThrow('mermaid');
   });
+
+  it('includes a single legacy license declaration without guessing between multiple terms', () => {
+    install({ formatter: [] });
+    const manifest = join(nodeModules, 'formatter/package.json');
+    const pkg = { name: 'formatter', version: '1.0.0', author: 'Fixture', licenses: [{ type: 'MIT' }] };
+    writeFileSync(manifest, JSON.stringify(pkg));
+    expect(thirdPartyLicenses(nodeModules, [])).toContain(standardText('MIT').replace('<year> <copyright holders>', 'Fixture'));
+    pkg.licenses.push({ type: 'Invented' });
+    writeFileSync(manifest, JSON.stringify(pkg));
+    expect(() => thirdPartyLicenses(nodeModules, [])).toThrow('formatter');
+  });
 });
