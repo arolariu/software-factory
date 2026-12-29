@@ -1,13 +1,13 @@
-import { basename, dirname, sep } from 'node:path';
+import { once } from 'node:events';
 import { isFloat32Array } from 'node:util/types';
+import { Worker } from 'node:worker_threads';
 import pLimit from 'p-limit';
+import { loadTokenizer, runtime, transformers } from './embedding-runtime.js';
 import { assetDigest, assets, graph, modelDirectory, verifyModelAssets } from './model-assets.js';
-import type { EmbeddingModel } from './types.js';
+import type { EmbeddingBatch, EmbeddingModel } from './types.js';
 
 const maxPassageTokens = 512;
 const batchSize = 16;
-const transformers = '4.3.2';
-const runtime = '1.30.0';
 const descriptor = Object.freeze({
   modelId: assets.model,
   modelRevision: assets.revision,
@@ -20,53 +20,72 @@ const descriptor = Object.freeze({
   assetDigest,
 });
 
-// The upstream declarations include browser-only APIs. Keep the native boundary text-only.
-interface Encoder {
-  tokenizer: { encode(text: string): number[] };
-  (texts: readonly string[], options: { pooling: 'cls'; normalize: true }): Promise<{ data: unknown; dims: number[] }>;
-  dispose(): Promise<void>;
-}
-
 function unavailable() {
   return Object.assign(new Error('MODEL_UNAVAILABLE'), { code: 'MODEL_UNAVAILABLE' });
 }
 
-async function load() {
-  await verifyModelAssets(modelDirectory);
-  const name = '@huggingface/transformers';
-  const { env, pipeline, cos_sim, LogLevel } = await import(name) as {
-    env: {
-      version: string; backends: { onnx: { versions: { node: string } } };
-      allowRemoteModels: boolean; useFSCache: boolean; localModelPath: string; logLevel: number;
-    };
-    LogLevel: { NONE: number };
-    pipeline(task: 'feature-extraction', model: string, options: {
-      model_file_name: string; device: 'cpu'; local_files_only: true;
-      session_options: { intraOpNumThreads: number; interOpNumThreads: number; executionProviders: ['cpu'] };
-    }): Promise<Encoder>;
-    cos_sim: EmbeddingModel['similarity'];
-  };
-  if (env.version !== transformers || env.backends.onnx.versions.node !== runtime) throw unavailable();
-  env.allowRemoteModels = false;
-  env.useFSCache = false;
-  env.localModelPath = dirname(modelDirectory) + sep;
-  env.logLevel = LogLevel.NONE;
-  const encoder = await pipeline('feature-extraction', basename(modelDirectory), {
-    model_file_name: graph, device: 'cpu', local_files_only: true,
-    session_options: { intraOpNumThreads: 2, interOpNumThreads: 1, executionProviders: ['cpu'] },
+// ONNX Runtime Node wraps a blocking native call in setImmediate. Only the worker runs it.
+async function startWorker() {
+  const { entry, execArgv } = import.meta.url.endsWith('.ts')
+    ? { entry: './embedding-worker.ts', execArgv: ['--import', new URL('../../../../scripts/ts-loader.mjs', import.meta.url).href] }
+    : { entry: './embedding-worker.js', execArgv: [] };
+  const worker = new Worker(new URL(entry, import.meta.url), {
+    env: {}, execArgv,
+    // Don't forward diagnostics or read the streams: reading refs a second port even when idle.
+    stdout: true, stderr: true,
   });
-  return { model: createModel(encoder, cos_sim), dispose: () => encoder.dispose() };
+  const stopped = new AbortController();
+  const stop = () => {
+    stopped.abort();
+    if (session?.worker === worker) session = undefined;
+  };
+  worker.on('error', stop).on('exit', stop).on('messageerror', stop);
+
+  // The shared lane permits just one outstanding reply, including startup and disposal.
+  async function exchange(request?: EmbeddingBatch | 'dispose') {
+    worker.ref();
+    const timeout = setTimeout(stop, 120_000);
+    try {
+      if (request) worker.postMessage(request);
+      const [reply] = await once(worker, 'message', { signal: stopped.signal }) as [true | null | { data: unknown; dims: number[] }];
+      if (!reply) throw unavailable();
+      return reply;
+    } catch {
+      stop();
+      await worker.terminate();
+      throw unavailable();
+    } finally {
+      clearTimeout(timeout);
+      worker.unref();
+    }
+  }
+  await exchange();
+  async function dispose() {
+    await exchange('dispose');
+    await worker.terminate();
+  }
+  return { worker, exchange, dispose };
 }
 
-async function encode(encoder: Encoder, batch: readonly string[], signal: AbortSignal) {
+async function load() {
+  await verifyModelAssets(modelDirectory);
+  const tokenizer = await loadTokenizer();
+  const { worker, exchange, dispose } = await startWorker();
+  return { model: createModel(tokenizer, exchange), worker, dispose };
+}
+
+type Exchange = Awaited<ReturnType<typeof startWorker>>['exchange'];
+
+async function encode(exchange: Exchange, batch: EmbeddingBatch, signal: AbortSignal) {
   signal.throwIfAborted();
-  const { data, dims } = await encoder(batch, { pooling: descriptor.pooling, normalize: true })
-    .catch(() => { throw unavailable(); });
+  const reply = await exchange(batch);
   signal.throwIfAborted();
+  if (reply === true) throw unavailable();
+  const { data, dims } = reply;
   const width = descriptor.dimensions;
-  if (dims.length !== 2 || dims[0] !== batch.length || dims[1] !== width ||
-      !isFloat32Array(data) || data.length !== width * batch.length) throw unavailable();
-  return batch.map((_, i) => {
+  if (!Array.isArray(dims) || dims.length !== 2 || dims[0] !== batch.input_ids.length || dims[1] !== width ||
+      !isFloat32Array(data) || data.length !== width * batch.input_ids.length) throw unavailable();
+  return batch.input_ids.map((_, i) => {
     const vector = data.slice(i * width, (i + 1) * width);
     if (!vector.every(Number.isFinite) || Math.abs(Math.hypot(...vector) - 1) > 1e-5) throw unavailable();
     return vector;
@@ -77,14 +96,29 @@ async function encode(encoder: Encoder, batch: readonly string[], signal: AbortS
 const run = pLimit(1);
 let session: Awaited<ReturnType<typeof load>> | undefined;
 
-function createModel(encoder: Encoder, similarity: EmbeddingModel['similarity']): EmbeddingModel {
+function createModel({ tokenizer, similarity }: Awaited<ReturnType<typeof loadTokenizer>>, exchange: Exchange): EmbeddingModel {
   function countPassageTokens(text: string) {
     if (session?.model !== model) throw unavailable();
     try {
-      return encoder.tokenizer.encode(text).length;
+      return tokenizer.encode(text).length;
     } catch {
       throw unavailable();
     }
+  }
+  function tokenize(inputs: readonly string[]) {
+    if (session?.model !== model) throw unavailable();
+    const batches: EmbeddingBatch[] = [];
+    for (let i = 0; i < inputs.length; i += batchSize) {
+      let batch: EmbeddingBatch;
+      try {
+        batch = tokenizer(inputs.slice(i, i + batchSize), { padding: true, truncation: false, return_tensor: false });
+      } catch {
+        throw unavailable();
+      }
+      if (batch.input_ids.some(row => row.length > maxPassageTokens)) throw new Error('LIMIT_EXCEEDED');
+      batches.push({ input_ids: batch.input_ids, attention_mask: batch.attention_mask });
+    }
+    return batches;
   }
   async function embed(texts: readonly string[], signal: AbortSignal) {
     signal.throwIfAborted();
@@ -97,11 +131,8 @@ function createModel(encoder: Encoder, similarity: EmbeddingModel['similarity'])
     const work = run(async () => {
       signal.removeEventListener('abort', abort);
       signal.throwIfAborted();
-      if (inputs.some(text => countPassageTokens(text) > maxPassageTokens)) throw new Error('LIMIT_EXCEEDED');
       const vectors: Float32Array[] = [];
-      for (let i = 0; i < inputs.length; i += batchSize) {
-        vectors.push(...await encode(encoder, inputs.slice(i, i + batchSize), signal));
-      }
+      for (const batch of tokenize(inputs)) vectors.push(...await encode(exchange, batch, signal));
       return vectors;
     });
     return Promise.race([work, cancelled.promise]);

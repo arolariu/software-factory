@@ -15,9 +15,9 @@ export const RULE = '='.repeat(80);
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
 /** Bundles the desktop server, copies the folders with its SQL beside it, and returns the packages it still loads. */
-export async function bundleDesktopServer({ input, worker, outDir, sql }) {
+export async function bundleDesktopServer({ input, workers = [], outDir, sql }) {
   await using build = await rolldown({
-    input: worker ? [input, worker] : input,
+    input: [input, ...workers],
     platform: 'node',
     external: OUTSIDE,
     plugins: [{
@@ -136,7 +136,7 @@ if (import.meta.main) {
   const nodeModules = join(stage, 'node_modules');
   const names = await bundleDesktopServer({
     input: join(server, 'core/composition/desktop-sidecar.js'),
-    worker: join(server, 'slices/repository-information/typescript-worker.js'),
+    workers: ['typescript-worker.js', 'embedding-worker.js'].map(name => join(server, 'slices/repository-information', name)),
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });

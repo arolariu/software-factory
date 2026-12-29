@@ -4,6 +4,11 @@ import type SQLite from 'better-sqlite3';
 import type { githubPublication } from './github-publication.js';
 import type { IndexedFile } from './shards.js';
 
+export interface EmbeddingBatch {
+  input_ids: number[][];
+  attention_mask: number[][];
+}
+
 export interface EmbeddingModel {
   readonly descriptor: Readonly<{
     modelId: string;

@@ -1,6 +1,10 @@
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
 import { basename } from 'node:path';
+import { MessageChannel, Worker } from 'node:worker_threads';
 import { afterAll, expect, it, vi } from 'vitest';
+import { serveEncoder } from './embedding-runtime.js';
 import { closeLocalModel, openLocalModel } from './embeddings.js';
 
 const signal = new AbortController().signal;
@@ -103,12 +107,38 @@ it('cancels a queued query and discards a native result on abort, without poison
   expect((await model.query('library', signal)).length).toBe(384);
 });
 
+it('services a real deadline during a full native batch and discards its result', async () => {
+  const model = await openLocalModel();
+  const full = Array<string>(16).fill(' a'.repeat(510));
+  using dispatch = vi.spyOn(Worker.prototype, 'postMessage');
+  const deadline = AbortSignal.timeout(100);
+  let fired: number | undefined;
+  deadline.addEventListener('abort', () => { fired = performance.now(); }, { once: true });
+  const outcome = await model.embed([...full, 'tail'], deadline).then(() => 'success', (error: unknown) => error);
+  const drained = performance.now();
+  expect(outcome).toBe(deadline.reason);
+  expect(drained - fired!).toBeGreaterThan(100);
+  expect(dispatch).toHaveBeenCalledTimes(1);
+  expect((await model.query('library', signal)).length).toBe(384);
+});
+
 it('drains pending work before disposal and does not reuse a closed encoder', async () => {
   const model = await openLocalModel();
   const pending = model.query('library', signal);
   await Promise.all([closeLocalModel(), closeLocalModel()]);
   expect((await pending).length).toBe(384);
   await expect(model.query('library', signal)).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+});
+
+it('keeps Node alive for active inference but not for an idle encoder', () => {
+  const result = spawnSync(process.execPath, ['--import', './scripts/ts-loader.mjs', '--input-type=module', '-e', `
+    import { openLocalModel } from './src/server/slices/repository-information/embeddings.ts';
+    const model = await openLocalModel();
+    const answer = await model.query('library', new AbortController().signal);
+    process.stdout.write(String(answer.length));
+  `], { env: {}, encoding: 'utf8', timeout: 20_000 });
+  expect(result.status).toBe(0);
+  expect(result.stdout).toBe('384');
 });
 
 it('refuses a different inference runtime even with the correct weights', async () => {
@@ -124,31 +154,96 @@ it('refuses a different inference runtime even with the correct weights', async 
   }
 });
 
+it('recovers after worker exit during loading or inference', async () => {
+  await closeLocalModel();
+  process.once('worker', worker => { void worker.terminate(); });
+  await expect(openLocalModel()).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+  const model = await openLocalModel();
+  const send = Worker.prototype.postMessage;
+  using dispatch = vi.spyOn(Worker.prototype, 'postMessage');
+  dispatch.mockImplementationOnce(function(this: Worker) { void this.terminate(); });
+  await expect(model.query('library', signal)).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+  const fresh = await openLocalModel();
+  expect((await fresh.query('library', signal)).length).toBe(384);
+  expect(() => model.countPassageTokens('library')).toThrow('MODEL_UNAVAILABLE');
+  // Malformed input forces a real worker-side failure, not a simulated exit.
+  dispatch.mockImplementationOnce(function(this: Worker) { send.call(this, {}); });
+  await expect(fresh.query('library', signal)).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+  expect(() => fresh.countPassageTokens('library')).toThrow('MODEL_UNAVAILABLE');
+});
+
+it('sends only normalized CLS or a fixed failure marker over the encoder port', async () => {
+  await closeLocalModel();
+  const diagnostic = new Error('synthetic diagnostic');
+  const infer = Object.assign(vi.fn(), { dispose: vi.fn() });
+  const load = vi.fn().mockResolvedValue(infer);
+  vi.doMock('@huggingface/transformers', async original => {
+    const library = await original<{ Tensor: new (type: string, data: Float32Array, dims: number[]) => unknown }>();
+    const hidden = new library.Tensor('float32', new Float32Array([3, 4, 4, 3]), [1, 2, 2]);
+    infer.mockResolvedValue({ last_hidden_state: hidden });
+    return { ...library, AutoModel: { from_pretrained: load } };
+  });
+  try {
+    for (const fault of ['load', 'infer', 'dispose', 'none']) {
+      if (fault === 'load') load.mockRejectedValueOnce(diagnostic);
+      if (fault === 'infer') infer.mockRejectedValueOnce(diagnostic);
+      if (fault === 'dispose') infer.dispose.mockRejectedValueOnce(diagnostic);
+      const { port1, port2 } = new MessageChannel();
+      const serving = serveEncoder(port2);
+      try {
+        expect(await once(port1, 'message')).toEqual([fault === 'load' ? null : true]);
+        if (fault === 'load') continue;
+        port1.postMessage({ input_ids: [[1, 2]], attention_mask: [[1, 1]] });
+        const [reply] = await once(port1, 'message');
+        if (fault === 'infer') {
+          expect(reply).toBeNull();
+          continue;
+        }
+        expect(reply).toEqual({ data: new Float32Array([.6, .8]), dims: [1, 2] });
+        port1.postMessage('dispose');
+        expect(await once(port1, 'message')).toEqual([fault === 'dispose' ? null : true]);
+      } finally {
+        port1.close();
+        await serving;
+      }
+    }
+  } finally {
+    vi.doUnmock('@huggingface/transformers');
+  }
+});
+
 it('rejects invalid native results and never propagates native or tokenizer diagnostic text', async () => {
+  await closeLocalModel();
   const diagnostic = new Error('synthetic diagnostic');
   const tokenize = vi.fn(() => [0, 1]);
-  const infer = vi.fn();
+  const padded = vi.fn(() => ({ input_ids: [[0, 1]], attention_mask: [[1, 1]] }));
   vi.doMock('@huggingface/transformers', async original => ({
     ...await original<object>(),
-    pipeline: () => Object.assign(infer, {
-      tokenizer: { encode: tokenize }, dispose: () => Promise.reject(diagnostic),
-    }),
+    AutoTokenizer: { from_pretrained: () => Object.assign(padded, { encode: tokenize }) },
   }));
   try {
     const model = await openLocalModel();
+    using dispatch = vi.spyOn(Worker.prototype, 'postMessage');
     for (const output of [
+      true,
+      { data: new Float32Array(384) },
       { dims: [384, 1], data: new Float32Array(384) },
       { dims: [1, 384], data: new Float32Array(384) },
       { dims: [1, 384], data: new Float32Array(384).fill(NaN) },
       { dims: [1, 384], data: new Uint8Array(384) },
     ]) {
-      infer.mockResolvedValueOnce(output);
+      dispatch.mockImplementationOnce(function(this: Worker) {
+        queueMicrotask(() => this.emit('message', output));
+      });
       await expect(model.query('library', signal)).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
     }
-    infer.mockRejectedValueOnce(diagnostic);
-    await expect(model.query('library', signal)).rejects.toThrow('MODEL_UNAVAILABLE');
     tokenize.mockImplementationOnce(() => { throw diagnostic; });
     expect(() => model.countPassageTokens('library')).toThrow('MODEL_UNAVAILABLE');
+    padded.mockImplementationOnce(() => { throw diagnostic; });
+    await expect(model.query('library', signal)).rejects.toThrow('MODEL_UNAVAILABLE');
+    dispatch.mockImplementationOnce(function(this: Worker) {
+      queueMicrotask(() => this.emit('error', diagnostic));
+    });
     await expect(closeLocalModel()).rejects.toThrow('MODEL_UNAVAILABLE');
   } finally {
     vi.doUnmock('@huggingface/transformers');

@@ -627,7 +627,7 @@ describe('licenses of the Rust crates', () => {
 });
 
 interface DesktopBundler {
-  bundleDesktopServer: (options: { input: string; worker?: string; outDir: string; sql: string[] }) => Promise<string[]>;
+  bundleDesktopServer: (options: { input: string; workers?: string[]; outDir: string; sql: string[] }) => Promise<string[]>;
   keepOnlyPackages: (nodeModules: string, names: readonly string[]) => void;
   thirdPartyLicenses: (nodeModules: string, names: readonly string[]) => string;
 }
@@ -692,17 +692,20 @@ describe('desktop server bundle', () => {
     for (const folder of ['schema', 'migrations']) expect(readdirSync(join(outDir, folder))).toEqual(['invented.sql']);
   });
 
-  it('ships the indexing worker beside the sidecar without loading its compiler on startup', async () => {
-    install({ typescript: ['@typescript/old'], '@typescript/old': [], unused: [] });
+  it('ships both indexing workers beside the sidecar without loading them on startup', async () => {
+    install({ typescript: ['@typescript/old'], '@typescript/old': [], '@huggingface/transformers': [], unused: [] });
     const input = join(root, 'desktop-sidecar.js');
     const worker = join(root, 'typescript-worker.js');
+    const encoder = join(root, 'embedding-worker.js');
     writeFileSync(input, 'console.log("idle");');
     writeFileSync(worker, 'import compiler from "typescript"; console.log(compiler());');
-    const loaded = await bundleDesktopServer({ input, worker, outDir, sql });
+    writeFileSync(encoder, 'import runtime from "@huggingface/transformers"; console.log(runtime());');
+    const loaded = await bundleDesktopServer({ input, workers: [worker, encoder], outDir, sql });
     keepOnlyPackages(nodeModules, loaded);
-    expect(installed()).toEqual(['@typescript/old', 'typescript']);
+    expect(installed()).toEqual(['@huggingface/transformers', '@typescript/old', 'typescript']);
     expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('idle\n');
     expect(run(process.execPath, [join(outDir, 'typescript-worker.js')])).toBe('typescript\n');
+    expect(run(process.execPath, [join(outDir, 'embedding-worker.js')])).toBe('@huggingface/transformers\n');
   });
 
   it('runs with only the packages that it still loads', async () => {

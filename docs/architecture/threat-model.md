@@ -350,9 +350,11 @@ never supplied by an indexed repository. Only the [build provisioner](../../scri
 with `--fetch` may contact Hugging Face for it. Before loading, the server
 checks the exact local file set, sizes, SHA-256 pins and license. Protect the
 installation from replacement during use: verification is not a sandbox for
-native code. The CPU pipeline disables remote models and filesystem caching.
-Treat input text and vectors as private. Neither belongs in diagnostics;
-native failures return a fixed error rather than the underlying exception.
+native code. The tokenizer and CPU encoder disable remote models and filesystem
+caching. The encoder worker starts with an empty environment and receives only
+padded token IDs, attention masks and a disposal command. It is not a sandbox.
+Treat text, token IDs and vectors as private. The server does not forward worker
+output streams or exception text. Native failures return a fixed error.
 
 An author name, a digest or a valid schema alone does not establish trust.
 Bind receipts to the connection generation and repository. A version 2
