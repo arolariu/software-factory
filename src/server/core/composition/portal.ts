@@ -207,6 +207,7 @@ export function createConfiguredPortal(
     listIdentityConnections: listRepositories,
     localProvider: localGit?.workItems,
     inspectLocal: localGit?.inspectSnapshot,
+    readLocalSnapshot: localGit?.readSnapshot,
     readArtifactBranches: (requester) =>
       new Map(
         artifactBranches.listForUser(requester.id).map((record) => [

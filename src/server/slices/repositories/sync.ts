@@ -55,6 +55,8 @@ export interface RepositoryServiceOptions {
   now?: (() => number) | undefined;
   automaticSync?: RepositoryAutoSyncPolicy | undefined;
   artifactBranchHooks?: ArtifactBranchSyncHooks | undefined;
+  readLocalSnapshot?: ((id: string, requester: Requester) => Promise<SettledSources>) | undefined;
+  inspectLocal?: ((id: string, requester: Requester) => Promise<string>) | undefined;
   metadata?: FactoryWorkItems | undefined;
   issueUpdates?: IssueUpdatesPort | undefined;
 }
@@ -82,6 +84,7 @@ type Job = {
   state: OperationDto['state'];
   problem_code: string | null;
   provision_artifact_branch: number;
+  snapshot_only: number;
 };
 type SettledSources = [PromiseSettledResult<IssueRowDto[]>, PromiseSettledResult<PullRequestRowDto[]>];
 
@@ -241,6 +244,7 @@ export function parseRepositoryAutoSyncPolicy(
 
 /** Public domain service surface returned by {@link createRepositoryService}. */
 export interface RepositoryService {
+  inspectAccess(connection: RepositoryAccess, requester: Requester): Promise<void>;
   readonly automaticSyncPolicy: RepositoryAutoSyncPolicy;
   issues(requester: Requester, id: string, query: IssueQueryDto): IssuesSnapshotDto;
   pullRequests(requester: Requester, id: string, query: PullRequestsQueryDto): PullRequestsResponseDto;
@@ -278,6 +282,8 @@ export function createRepositoryService({
   now = Date.now,
   automaticSync = defaultRepositoryAutoSyncPolicy,
   artifactBranchHooks,
+  readLocalSnapshot,
+  inspectLocal,
   metadata,
   issueUpdates,
 }: RepositoryServiceOptions): RepositoryService {
@@ -307,10 +313,11 @@ export function createRepositoryService({
     access.resolve(original.id, principal)?.generation === original.generation &&
     access.readGrant(original.id, principal) !== 'denied';
 
-  const requestArtifactBranch = db.prepare('UPDATE repository_sync SET provision_artifact_branch=1 WHERE id=?');
+  const promote = db.prepare(`UPDATE repository_sync SET snapshot_only=0,
+    provision_artifact_branch=max(provision_artifact_branch,?) WHERE id=?`);
   const insertSync = db.prepare(`INSERT INTO repository_sync
-    (id,connection_id,user_id,generation,state,problem_code,created_at,provision_artifact_branch)
-    VALUES (?,?,?,?,'queued',NULL,?,?)`);
+    (id,connection_id,user_id,generation,state,problem_code,created_at,provision_artifact_branch,snapshot_only)
+    VALUES (?,?,?,?,'queued',NULL,?,?,?)`);
   const requeueSync = db.prepare(
     "UPDATE repository_sync SET state='queued',problem_code=NULL,created_at=? WHERE id=? AND state='running'",
   );
@@ -330,7 +337,7 @@ export function createRepositoryService({
   function queueSync(
     requester: Requester,
     id: string,
-    options: { followUp?: boolean; provisionArtifactBranch?: boolean } = {},
+    options: { followUp?: boolean; provisionArtifactBranch?: boolean; snapshotOnly?: boolean } = {},
   ) {
     const followUp = options.followUp ?? true;
     const provision = options.provisionArtifactBranch === true ? 1 : 0;
@@ -339,16 +346,14 @@ export function createRepositoryService({
       .transaction(() => {
         const queued = activeJob.get(id, found.generation);
         if (queued) {
-          if (followUp && queued.state === 'running') followUpSyncs.add(queued.id);
-          if (provision === 1) {
-            requestArtifactBranch.run(
-              queued.id,
-            );
+          if (!options.snapshotOnly && followUp) {
+            if (queued.state === 'running') followUpSyncs.add(queued.id);
+            promote.run(provision, queued.id);
           }
           return { operationId: queued.id, created: false };
         }
         const operationId = randomUUID();
-        insertSync.run(operationId, id, requester.id, found.generation, now(), provision);
+        insertSync.run(operationId, id, requester.id, found.generation, now(), provision, options.snapshotOnly ? 1 : 0);
         return { operationId, created: true };
       })
       .immediate();
@@ -364,6 +369,7 @@ export function createRepositoryService({
       try {
         const queued = queueSync(requester, id, {
           followUp: false,
+          snapshotOnly: access.resolve(id, requester)?.grantId === null,
           provisionArtifactBranch: false,
         });
         if (!queued.created) return;
@@ -449,7 +455,7 @@ export function createRepositoryService({
     sources: SourceResults | null,
   ) {
     if (
-      followUpSyncs.delete(job.id) &&
+      (followUpSyncs.delete(job.id) || (job.snapshot_only === 1 && byJob.get(job.id)?.snapshot_only === 0)) &&
       problem !== 'ACCESS_DENIED' &&
       problem !== 'ACCESS_UNVERIFIED'
     ) {
@@ -498,7 +504,12 @@ export function createRepositoryService({
   async function fetchSources(
     active: RepositoryAccess,
     requester: Requester,
+    passive: boolean,
   ): Promise<SettledSources> {
+    if (passive && active.grantId === null) {
+      if (!readLocalSnapshot) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return readLocalSnapshot(active.id, requester);
+    }
     await access.verify(active, requester);
     if (active.grantId === null) await artifactBranchHooks?.inspect(requester, active.id);
     const client = await provider(active, requester);
@@ -568,7 +579,7 @@ export function createRepositoryService({
         let outcomes: SourceResults | null = null;
         if (original?.generation === job.generation) {
           if (code === 'ACCESS_DENIED') access.deny(original.id, requester, original.generation);
-          else if (current(original, requester)) {
+          else if (!snapshots.invalidateLocal(original, code) && current(original, requester)) {
             outcomes = [
               ...REPOSITORY_SYNC_CATALOG.map((kind) => failSource(original, kind)),
               SESSIONS_UNAVAILABLE_SOURCE,
@@ -596,6 +607,16 @@ export function createRepositoryService({
 
   return {
     automaticSyncPolicy: automaticSync,
+    async inspectAccess(connection, requester) {
+      if (connection.grantId !== null) return access.verify(connection, requester);
+      if (!inspectLocal) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      try {
+        await inspectLocal(connection.id, requester);
+      } catch (error) {
+        snapshots.invalidateLocal(connection, errorCode(error));
+        throw error;
+      }
+    },
     issues: (requester: Requester, id: string, query: IssueQueryDto) =>
       snapshot<IssueRowDto>(requester, id, 'work_items', query),
     pullRequests: (requester: Requester, id: string, query: PullRequestsQueryDto) =>
@@ -765,7 +786,7 @@ export function createRepositoryService({
           try {
             original = access.resolve(job.connection_id, requester);
             assertRunnable(original, job, requester);
-            const results = await fetchSources(original, requester);
+            const results = await fetchSources(original, requester, job.snapshot_only === 1);
             if (signal?.aborted) return true;
             if (
               results.some(
@@ -774,12 +795,14 @@ export function createRepositoryService({
             ) {
               throw new ApiFailure('ACCESS_DENIED');
             }
-            if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
+            const latest = access.resolve(original.id, requester);
+            if (!current(original, requester) || latest?.grantId !== original.grantId ||
+              latest.repositoryId !== original.repositoryId) throw new ApiFailure('ACCESS_UNVERIFIED');
             const outcome = storeResults(job, original, requester, results);
             if (outcome.state === 'failed') {
               markActiveDomainFailure();
             }
-            if (original.grantId !== null && artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
+            if (!job.snapshot_only && original.grantId !== null && artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
               const hasRow = artifactBranchHooks.hasBranch
                 ? artifactBranchHooks.hasBranch(requester, job.connection_id)
                 : hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;

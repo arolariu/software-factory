@@ -25,6 +25,7 @@ export function createSnapshotStore(db: SQLite.Database, now: () => number) {
     VALUES (?,?,?,?,?,0) ON CONFLICT(connection_id,source) DO UPDATE SET
     generation=excluded.generation,revision=excluded.revision,fetched_at=excluded.fetched_at,failed=0`);
   const deleteRows = db.prepare('DELETE FROM repository_rows WHERE connection_id=? AND source=?');
+  const invalidate = db.prepare('DELETE FROM repository_sources WHERE connection_id=? AND generation=?');
   const insertRow = db.prepare(
     'INSERT INTO repository_rows (connection_id,source,view_state,ordinal,payload_json) VALUES (?,?,?,?,?)',
   );
@@ -46,6 +47,11 @@ export function createSnapshotStore(db: SQLite.Database, now: () => number) {
   }
 
   return {
+    invalidateLocal({ id, generation, grantId }: BoundRepositoryAccess, code: string) {
+      if (grantId !== null || !['LOCAL_GIT_CHANGED', 'LOCAL_GIT_UNSAFE', 'LOCAL_GIT_DRIFT'].includes(code)) return false;
+      invalidate.run(id, generation);
+      return true;
+    },
     meta: meta.get.bind(meta),
     page: page.all.bind(page),
     save({ id, generation }: BoundRepositoryAccess, kind: Source, rows: IssueRowDto[] | PullRequestRowDto[]) {

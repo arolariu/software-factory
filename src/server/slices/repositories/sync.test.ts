@@ -225,6 +225,59 @@ function service(provider = () => ({
   });
 }
 
+it.each(['never', 'queued', 'running'] as const)('keeps interrupted passive jobs read-only until promoted: %s', async promotion => {
+  const inspect = vi.fn();
+  const ensure = vi.fn();
+  const api = createRepositoryService({
+    db, cursorKey: Buffer.alloc(32), now: () => clock,
+    access: { resolve, readGrant, verify, deny, recordVerification },
+    provider: () => ({ issues, pullRequests, issue }), artifactBranchHooks: { inspect, ensure, hasBranch: () => true },
+  });
+  db.exec(`INSERT INTO repository_sync(id,connection_id,user_id,generation,state,created_at,snapshot_only)
+    VALUES ('job','conn','user',1,'running',1,1)`);
+  api.recoverInterrupted();
+  expect(db.prepare('SELECT state,snapshot_only FROM repository_sync').get()).toEqual({ state: 'queued', snapshot_only: 1 });
+  if (promotion === 'queued') api.sync(requester, 'conn');
+  if (promotion === 'running') issues.mockImplementationOnce(async () => {
+    api.sync(requester, 'conn');
+    api.sync(requester, 'conn');
+    return [];
+  });
+  await api.runNextOperation();
+  expect(inspect).toHaveBeenCalledTimes(promotion === 'queued' ? 1 : 0);
+  expect(await api.runNextOperation()).toBe(promotion === 'running');
+  expect(inspect).toHaveBeenCalledTimes(promotion === 'never' ? 0 : 1);
+  expect(ensure).not.toHaveBeenCalled();
+  expect(await api.runNextOperation()).toBe(false);
+});
+
+it('refuses to reconcile local snapshots and evicts both sources on tracker drift', async () => {
+  const local = { ...connection, grantId: null, provider: 'local_git' as const, identityId: 'actor',
+    targetBranch: 'main', runModes: ['factory_managed'] as const };
+  const inspect = vi.fn();
+  const readLocalSnapshot = vi.fn(async () => Promise.allSettled([issues(), pullRequests()]));
+  const api = createRepositoryService({
+    db, cursorKey: Buffer.alloc(32), now: () => clock,
+    access: { resolve: () => local, readGrant, verify, deny, recordVerification },
+    provider: () => { throw new Error('ordinary provider'); }, readLocalSnapshot,
+    artifactBranchHooks: { inspect, ensure: vi.fn() },
+  });
+  const run = async () => {
+    db.exec(`INSERT INTO repository_sync(id,connection_id,user_id,generation,state,created_at,snapshot_only)
+      VALUES (hex(randomblob(16)),'conn','user',1,'queued',1,1)`);
+    await api.runNextOperation();
+    return api.issues(requester, 'conn', { state: 'open' }).freshness;
+  };
+  expect(await run()).toBe('current');
+  readLocalSnapshot.mockRejectedValueOnce(new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY'));
+  expect(await run()).toBe('stale');
+  readLocalSnapshot.mockRejectedValueOnce(new ApiFailure('LOCAL_GIT_DRIFT'));
+  expect(await run()).toBe('not_synced');
+  expect(db.prepare('SELECT count(*) FROM repository_sources').pluck().get()).toBe(0);
+  expect(verify).not.toHaveBeenCalled();
+  expect(inspect).not.toHaveBeenCalled();
+});
+
 it('defaults automatic Sync to enabled with a positive cooldown and accepts explicit configuration', () => {
   expect(parseRepositoryAutoSyncPolicy({})).toEqual(defaultRepositoryAutoSyncPolicy);
   expect(parseRepositoryAutoSyncPolicy({

@@ -29,7 +29,8 @@ CREATE TABLE repository_sync (
   state TEXT NOT NULL CHECK (state IN ('queued','running','completed','partial','failed')),
   problem_code TEXT,
   created_at INTEGER NOT NULL,
-  provision_artifact_branch INTEGER NOT NULL DEFAULT 0 CHECK (provision_artifact_branch IN (0, 1))
+  provision_artifact_branch INTEGER NOT NULL DEFAULT 0 CHECK (provision_artifact_branch IN (0, 1)),
+  snapshot_only INTEGER NOT NULL DEFAULT 0 CHECK (snapshot_only IN (0,1) AND (snapshot_only=0 OR provision_artifact_branch=0))
 ) STRICT;
 CREATE UNIQUE INDEX repository_sync_in_flight
   ON repository_sync(connection_id,generation) WHERE state IN ('queued','running');
