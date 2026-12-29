@@ -39,6 +39,7 @@ export type IssueChanges = UpdateIssueDto['changes'] & { state?: 'open' | 'close
 
 /** Derived work-item view bucket indexed into `repository_rows.view_state`. */
 export type IssueView = 'open' | 'closed' | 'archived';
+export type Source = 'work_items' | 'pull_requests';
 
 /** Platform-agnostic repository read/edit provider contract implemented for GitHub and Azure DevOps. */
 export interface RepositoryProvider {

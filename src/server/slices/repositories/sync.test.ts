@@ -424,6 +424,44 @@ it('catches an automatic queue failure without changing the unavailable report',
     expect(() => api.issues(requester, 'conn', { state: 'open' })).toThrow('ACCESS_UNVERIFIED');
     expect(api.pullRequests(requester, 'conn', { state: 'active' }).items).toEqual([]);
   });
+it('refreshes metadata but not identical rows and atomically replaces changed lists', async () => {
+  const api = service();
+  const refresh = async () => {
+    clock++;
+    api.sync(requester, 'conn');
+    await api.runNextOperation();
+    return api.issues(requester, 'conn', { state: 'open' });
+  };
+  await refresh();
+  const cursor = api.issues(requester, 'conn', { state: 'open', limit: '1' }).nextCursor!;
+  db.exec(`CREATE TEMP TABLE writes(n INTEGER);
+    ${['INSERT', 'DELETE', 'UPDATE'].map(op => `CREATE TEMP TRIGGER count_${op} AFTER ${op} ON repository_rows
+      BEGIN INSERT INTO writes VALUES(1); END;`).join('\n')}`);
+  const writes = () => db.prepare('SELECT count(*) FROM writes').pluck().get();
+  expect((await refresh()).fetchedAt).toBe(new Date(clock).toISOString());
+  expect(writes()).toBe(0);
+  expect(() => api.issues(requester, 'conn', { state: 'open', cursor })).toThrow('SNAPSHOT_CHANGED');
+  issues.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  expect((await refresh()).freshness).toBe('stale');
+  expect((await refresh()).freshness).toBe('current');
+  expect(writes()).toBe(0);
+  current = { ...current, generation: 2 };
+  await refresh();
+  expect(writes()).toBe(4);
+  issues.mockResolvedValue([row('2'), row('1')]);
+  expect((await refresh()).items).toEqual([row('2'), row('1')]);
+  const changed = [row('2'), { ...row('1'), title: 'Changed' }];
+  issues.mockResolvedValue(changed);
+  const saved = await refresh();
+  expect(saved.items).toEqual(changed);
+  db.exec(`CREATE TEMP TRIGGER interrupt BEFORE INSERT ON repository_rows WHEN NEW.ordinal=1
+    BEGIN SELECT RAISE(ABORT,'interrupted'); END`);
+  issues.mockResolvedValue([row('3'), row('4')]);
+  expect(await refresh()).toMatchObject({ items: changed, freshness: 'stale', fetchedAt: saved.fetchedAt });
+  issues.mockResolvedValue([]);
+  expect((await refresh()).items).toEqual([]);
+});
+
 it('coalesces explicit Sync, reads indexed cached pages without a provider, and rejects a stale cursor', async () => {
   const api = service();
   expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('not_synced');

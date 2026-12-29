@@ -27,7 +27,7 @@ import {
   SNAPSHOT_FRESHNESS_WINDOW_MS,
 } from './constants.js';
 import { createCursorCodec } from './cursors.js';
-import { classifyIssueView } from './provider.js';
+import { createSnapshotStore } from './snapshot-store.js';
 import type {
   ArtifactBranchSyncHooks,
   FactoryWorkItems,
@@ -38,6 +38,7 @@ import type {
   RepositoryAccessPorts,
   RepositoryAutoSyncPolicy,
   RepositoryProvider,
+  Source,
 } from './types.js';
 
 export type { RepositoryAutoSyncPolicy };
@@ -58,7 +59,6 @@ export interface RepositoryServiceOptions {
   issueUpdates?: IssueUpdatesPort | undefined;
 }
 
-type Source = 'work_items' | 'pull_requests';
 type SourceResults = NonNullable<OperationDto['sources']>;
 type Snapshot<Row> =
   | {
@@ -285,18 +285,7 @@ export function createRepositoryService({
   const hasArtifactBranch = db.prepare<[string, string], { found: number }>(
     'SELECT 1 AS found FROM artifact_branches WHERE connection_id=? AND user_id=?',
   );
-  const source = db.prepare<
-    [string, Source, number],
-    { revision: string | null; fetched_at: number | null; failed: number }
-  >(
-    'SELECT revision,fetched_at,failed FROM repository_sources WHERE connection_id=? AND source=? AND generation=?',
-  );
-  const sourceRows = db.prepare<
-    [string, Source, string, number, number],
-    { ordinal: number; payload_json: string }
-  >(`
-    SELECT ordinal,payload_json FROM repository_rows WHERE connection_id=? AND source=? AND view_state=? AND ordinal>?
-    ORDER BY ordinal LIMIT ?`);
+  const snapshots = createSnapshotStore(db, now);
   const activeJob = db.prepare<[string, number], { id: string; state: string }>(
     `SELECT id, state FROM repository_sync
     WHERE connection_id=? AND generation=? AND state IN ('queued','running')`,
@@ -322,18 +311,6 @@ export function createRepositoryService({
   const insertSync = db.prepare(`INSERT INTO repository_sync
     (id,connection_id,user_id,generation,state,problem_code,created_at,provision_artifact_branch)
     VALUES (?,?,?,?,'queued',NULL,?,?)`);
-  const saveSource = db.prepare(`INSERT INTO repository_sources (connection_id,source,generation,revision,fetched_at,failed)
-    VALUES (?,?,?,?,?,0) ON CONFLICT(connection_id,source) DO UPDATE SET
-    generation=excluded.generation,revision=excluded.revision,fetched_at=excluded.fetched_at,failed=0`);
-  const deleteRows = db.prepare('DELETE FROM repository_rows WHERE connection_id=? AND source=?');
-  const insertRow = db.prepare(
-    'INSERT INTO repository_rows (connection_id,source,view_state,ordinal,payload_json) VALUES (?,?,?,?,?)',
-  );
-  const markSourceFailed = db.prepare(`INSERT INTO repository_sources (connection_id,source,generation,revision,fetched_at,failed)
-    VALUES (?,?,?,NULL,NULL,1) ON CONFLICT(connection_id,source) DO UPDATE SET
-    revision=CASE WHEN generation=excluded.generation THEN revision END,
-    fetched_at=CASE WHEN generation=excluded.generation THEN fetched_at END,
-    generation=excluded.generation,failed=1`);
   const requeueSync = db.prepare(
     "UPDATE repository_sync SET state='queued',problem_code=NULL,created_at=? WHERE id=? AND state='running'",
   );
@@ -414,7 +391,7 @@ export function createRepositoryService({
     query: Paging & { state: string },
   ): Snapshot<Row> {
     const { found } = connection(id, requester, true);
-    const meta = source.get(id, kind, found.generation);
+    const meta = snapshots.meta(id, kind, found.generation);
     if (!meta?.revision || meta.fetched_at === null) {
       if (query.cursor) throw new ApiFailure('SNAPSHOT_CHANGED');
       if (activeJob.get(id, found.generation)) {
@@ -430,7 +407,7 @@ export function createRepositoryService({
     const scope = JSON.stringify([requester.id, id, found.generation, kind, query.state]);
     const limit = pageLimit(query);
     const after = position<number>(query.cursor, scope, meta.revision, -1);
-    const rows = sourceRows.all(id, kind, query.state, after, limit + 1);
+    const rows = snapshots.page(id, kind, query.state, after, limit + 1);
     const last = rows.length > limit ? rows[limit - 1] : undefined;
     const factoryWorkItems =
       kind === 'work_items' && metadata
@@ -455,37 +432,8 @@ export function createRepositoryService({
     };
   }
 
-  function save(
-    active: RepositoryAccess,
-    kind: Source,
-    rows: IssueRowDto[] | PullRequestRowDto[],
-  ) {
-    saveSource.run(active.id, kind, active.generation, randomUUID(), now());
-    deleteRows.run(
-      active.id,
-      kind,
-    );
-    rows.forEach((row, index) => {
-      const viewState =
-        kind === 'work_items'
-          ? classifyIssueView(row as IssueRowDto)
-          : row.state === 'merged'
-            ? 'closed'
-            : row.state;
-      insertRow.run(
-        active.id,
-        kind,
-        viewState,
-        index,
-        JSON.stringify(row),
-      );
-    });
-  }
-
   function failSource(original: RepositoryAccess, kind: Source): SourceResults[number] {
-    const retained = source.get(original.id, kind, original.generation)?.revision;
-    markSourceFailed.run(original.id, kind, original.generation);
-    return { name: kind, state: retained ? 'unchanged' : 'failed' };
+    return { name: kind, state: snapshots.fail(original, kind) };
   }
 
   const finishWithResults = db.transaction((id: string, state: Job['state'], problem: string | null, results: SourceResults) => {
@@ -588,7 +536,7 @@ export function createRepositoryService({
               fetchedAt: new Date(now()).toISOString(),
             })
           ) {
-            save(active, kind, result.value);
+            snapshots.save(active, kind, result.value);
             completed++;
             outcomes.push({ name: kind, state: 'updated' });
           } else {
