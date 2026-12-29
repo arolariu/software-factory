@@ -5,6 +5,7 @@ import { extractDeclarations } from './declarations.js';
 import { collectInventory, selectInventory } from './inventory.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import type { SourceReader } from './types.js';
+import { bindTypescript } from './typescript-compiler.js';
 
 const signal = new AbortController().signal;
 const pin = { repositoryId: '42', ref: 'refs/heads/main', commit: 'a'.repeat(40) };
@@ -188,8 +189,22 @@ it('binds the correct overload, not just the same spelling', async () => {
   expect(file('other.ts').inbound).toBe(0);
 });
 
+async function compilerUnit(path: string, text: string) {
+  const file = { path, blob: sha256Hex(text).slice(0, 40), size: Buffer.byteLength(text) };
+  const { records } = await extractDeclarations(file, text);
+  return { path, text, targets: records };
+}
+
+async function bindings(texts: Record<string, string>) {
+  const units = await Promise.all(Object.entries(texts).map(([path, text]) => compilerUnit(path, text)));
+  const references = bindTypescript(units);
+  const calls = (path: string) => references.filter(reference => reference.source === sha256Hex(path));
+  const file = (path: string) => ({ records: units.find(unit => unit.path === path)!.targets });
+  return { calls, file };
+}
+
 it('does not substitute a shadowed import, indirect runtime value, failed call or unrelated global', async () => {
-  const { calls } = await fixture({
+  const { calls } = await bindings({
     'api.ts': api,
     'caller.ts': `import { pick } from "./api.ts";
       function shadow(pick: (n: number) => number) { return pick(2); }
@@ -231,7 +246,7 @@ it('does not resolve through denied, malformed, unscreened, ambient or missing s
 });
 
 it('does not trust a conflicting re-export, type-only import or duplicate overload', async () => {
-  const { calls } = await fixture({
+  const { calls } = await bindings({
     'api.ts': api, 'other.ts': api, 'barrel.ts': 'export * from "./api.ts"; export * from "./other.ts";',
     'caller.ts': `import { pick } from "./barrel.ts";
       import type { pick as erased } from "./api.ts";
@@ -243,7 +258,7 @@ it('does not trust a conflicting re-export, type-only import or duplicate overlo
 });
 
 it('rejects compiler recovery for duplicate import names, assignments, casts and competing relative paths', async () => {
-  const { calls } = await fixture({
+  const { calls } = await bindings({
     'one/api.ts': api, 'one/other.ts': api,
     'one/entry.ts': 'import { pick } from "./api.ts"; import { pick } from "./other.ts"; pick(1);',
     'two/api.ts': api,
@@ -260,7 +275,7 @@ it('rejects compiler recovery for duplicate import names, assignments, casts and
 });
 
 it('does not use a missing signature type or a reassigned argument as overload evidence', async () => {
-  const { calls, file } = await fixture({
+  const { calls, file } = await bindings({
     'bad.ts': 'type Param = Missing; function run(value: Param) {} run(1);',
     'api.ts': api,
     'entry.ts': `import {pick} from "./api";
@@ -276,7 +291,7 @@ it('does not use a missing signature type or a reassigned argument as overload e
 });
 
 it('does not use array shapes erased by the closed compiler as signature evidence', async () => {
-  const { calls, file } = await fixture({
+  const { calls, file } = await bindings({
     'types.ts': 'export type Items = string[]; export type Count = number;',
     'entry.ts': `import type { Items, Count } from "./types";
       function safe(value: Count) {}
@@ -298,7 +313,7 @@ it('does not use array shapes erased by the closed compiler as signature evidenc
 });
 
 it('distinguishes primitive defaults from literals requiring an absent library type', async () => {
-  const { calls, file } = await fixture({
+  const { calls, file } = await bindings({
     'entry.ts': `function pattern(value = /x/) {}
       function count(value = 1) {}
       function flag(value = true) {}
@@ -311,7 +326,7 @@ it('distinguishes primitive defaults from literals requiring an absent library t
 });
 
 it('checks the implementation as well as the exposed signatures for unavailable types', async () => {
-  const { calls, file } = await fixture({
+  const { calls, file } = await bindings({
     'entry.ts': `function safe(value: number): void;
       function safe(value: any) {}
       function broken(value: number): void;
@@ -326,7 +341,7 @@ it('checks the implementation as well as the exposed signatures for unavailable 
 });
 
 it('rejects redeclared argument symbols but not a separate binding with the same name', async () => {
-  const { calls, file } = await fixture({
+  const { calls, file } = await bindings({
     'api.ts': api,
     'entry.ts': `import { pick } from "./api";
       function single(value: number) {}
@@ -344,6 +359,71 @@ it('rejects redeclared argument symbols but not a separate binding with the same
   ]);
 });
 
+it('follows default and re-export aliases to an exact TSX module, but not optional calls or generic aliases', async () => {
+  const { calls, file } = await bindings({
+    'api.tsx': `type Mode = ("on" | "off");
+      type Box<T> = T;
+      export default function show(mode: Mode) {}
+      export function wrap(mode: Box<Mode>) {}`,
+    'bridge.ts': 'export { default as render, wrap } from "./api.tsx";',
+    'entry.ts': `import show from "./api.tsx";
+      import { render, wrap } from "./bridge";
+      show("on"); render("off"); render?.("on"); wrap("on");`,
+  });
+  const target = file('api.tsx').records.find(record => record.title === 'show')!.id;
+  expect(calls('entry.ts')).toMatchObject([
+    { state: 'resolved', target }, { state: 'resolved', target },
+    { state: 'unsupported', target: null }, { state: 'unsupported', target: null },
+  ]);
+});
+
+it('distinguishes constant arguments from mutable, computed and reassigned values', async () => {
+  const { calls, file } = await bindings({
+    'entry.ts': `function take(v: number) {}
+      const fixed = 1; let mutable = 1; const computed = fixed + 1;
+      take(fixed); take((-2)); take(mutable); take(computed);
+      function update(v: number) { ({v} = {v: 2}); take(v); }
+      function increment(v: number) { v++; take(v); }
+      function decrement(v: number) { --v; take(v); }
+      function loop(v: number) { for (v of [2]) take(v); }
+      function fallback(v: number = 1) { take(v); }`,
+  });
+  const target = file('entry.ts').records[0]!.id;
+  expect(calls('entry.ts')).toMatchObject([
+    { state: 'resolved', target }, { state: 'resolved', target },
+    ...Array(7).fill({ state: 'unsupported', target: null }),
+  ]);
+});
+
+it('selects overloads by arity but abstains on optional or uncertain parameters', async () => {
+  const { calls, file } = await bindings({
+    'entry.ts': `function sized(): void;
+      function sized(n: number): void;
+      function sized(n?: number) {}
+      function optional(n?: number): void;
+      function optional(n: string): void;
+      function optional(n?: number | string) {}
+      function loose(n: any): void;
+      function loose(n: number): void;
+      function loose(n: any) {}
+      function single(n: unknown) {}
+      sized(1); optional(1); loose(1); single(1);`,
+  });
+  expect(calls('entry.ts')).toMatchObject([
+    { state: 'resolved', target: file('entry.ts').records[1]!.id }, { state: 'ambiguous', target: null },
+    { state: 'ambiguous', target: null }, { state: 'unsupported', target: null },
+  ]);
+});
+
+it('rejects duplicate inputs without poisoning a later binding or including declaration libraries', async () => {
+  const unit = await compilerUnit('entry.ts', 'function run() {} run(); external();');
+  const library = await compilerUnit('lib.d.ts', 'declare function external(): void;');
+  expect(() => bindTypescript([unit, unit])).toThrow('Duplicate compiler input');
+  expect(bindTypescript([unit, library])).toMatchObject([
+    { state: 'resolved', target: unit.targets[0]!.id }, { state: 'missing', target: null },
+  ]);
+});
+
 it('rebinds if a previous approved compiler input did not yield its own shard', async () => {
   const texts = { 'entry.ts': 'import {pick} from "./lib/bridge"; pick(1);', 'api.ts': api };
   const withBridge = { ...texts, 'lib/bridge.ts': 'export {pick} from "../api";' };
@@ -355,10 +435,9 @@ it('rebinds if a previous approved compiler input did not yield its own shard', 
 });
 
 it('abstains on competing target spans and records calls from unsupported ambient contexts', async () => {
-  const { bindTypescript } = await import('./typescript-compiler.js');
-  const text = 'export function run() {} run();';
-  const targets = ['a', 'b'].map(id => ({ start: 16, end: 19, id: id.repeat(64) }));
-  expect.soft(bindTypescript([{ path: 'entry.ts', text, targets }])).toMatchObject([{ target: null }]);
+  const unit = await compilerUnit('entry.ts', 'export function run() {} run();');
+  const targets = [...unit.targets, { ...unit.targets[0]!, id: 'b'.repeat(64) }];
+  expect.soft(bindTypescript([{ ...unit, targets }])).toMatchObject([{ target: null }]);
   const ambient = 'declare global {function run():void;} run(); export {};';
   expect(bindTypescript([{ path: 'entry.ts', text: ambient, targets: [] }]))
     .toMatchObject([{ state: 'unsupported', target: null }]);
@@ -424,7 +503,6 @@ it('bounds compiler work and aborts a running job without partial results', asyn
 
 it('binds without a system host, config, library, emit, network or project build', async () => {
   const { default: ts } = await import('typescript');
-  const { bindTypescript } = await import('./typescript-compiler.js');
   const text = `import * as service from "./api.ts"; import "uninstalled"; service.pick(3);`;
   const targets = (await extractDeclarations({ path: 'api.ts', blob: pin.commit, size: Buffer.byteLength(api) }, api)).records;
   const denied = () => { throw new Error('Host access'); };

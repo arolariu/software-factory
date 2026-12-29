@@ -3,6 +3,7 @@ import { sha256Hex } from '../../core/security/digest.js';
 import { extractDeclarations } from './declarations.js';
 import { extractDocument, referenceKeys } from './documents.js';
 import { resolveGraph } from './graph.js';
+import { profileFor } from './profile.js';
 
 async function graph(texts: Record<string, string>) {
   const files = await Promise.all(Object.entries(texts).map(async ([path, text]) => {
@@ -12,6 +13,18 @@ async function graph(texts: Record<string, string>) {
   }));
   return { files, ...resolveGraph(files) };
 }
+
+it('weights scripts by term frequency without counting link destinations or identifier separators', async () => {
+  const { files, entries } = await graph({
+    'doc.md': '猫 カナ 한국 ไทย мир мир مرحبا κόσμος [go](秘密.py#read_data)',
+    '秘密.py': 'def read_data(): pass',
+  });
+  expect(entries[0]!.edges).toContainEqual(expect.objectContaining({ kind: 'link', target: files[1]!.records[0]!.id }));
+  expect(profileFor(files)).toMatchObject({
+    scripts: { han: 1, kana: 2, hangul: 2, thai: 3, cyrillic: 6, arabic: 5, other: 6 },
+    identifiers: { snake: 1 }, formats: { markdown: 1, python: 1 },
+  });
+});
 
 it('reaches continuation links from the file but anchors only the first passage', async () => {
   const text = '# Guide\n' + 'word '.repeat(825) + '[Back](#guide)';
