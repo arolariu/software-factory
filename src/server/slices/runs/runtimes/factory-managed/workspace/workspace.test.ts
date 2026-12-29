@@ -280,6 +280,35 @@ describe.concurrent('createGitWorkspacePort', () => {
     expect(readFileSync(join(retried.workspacePath, 'owner-note.txt'), 'utf8')).toBe('kept');
   });
 
+  it('keeps owner files in a kept launch workspace that has no run branch yet', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    let lookups = 0;
+    const port = createGitWorkspacePort({ workspacesRoot: fixture.workspacesRoot, allowLocalRemotes: true,
+      exec: async (args, { cwd }) => {
+        if (args.includes('ls-remote') && lookups++ === 0) throw new Error('Cannot confirm branch absence');
+        return runGit(args, { cwd: cwd! });
+      } });
+    const input = { runId: 'run_kept', defaultBranch: 'main', branchName: 'factory/kept', remoteUrl: fixture.bareRemote,
+      auth: testAuth, launch: { kind: 'unavailable', reason: 'FETCH_FAILED' } as const };
+    await expect(port.ensureWorkspace(input)).rejects.toThrow();
+    const workspace = join(fixture.workspacesRoot, 'run_kept');
+    writeFileSync(join(workspace, 'README.md'), 'owner edit');
+    await expect(port.ensureWorkspace(input)).rejects.toThrow(/uncommitted/i);
+    expect(readFileSync(join(workspace, 'README.md'), 'utf8')).toBe('owner edit');
+  });
+
+  it('never overwrites an ignored owner file with a path the newer default adds', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const input = { runId: 'run_ignored', defaultBranch: 'main', branchName: 'factory/ignored', remoteUrl: fixture.bareRemote,
+      auth: testAuth, launch: { kind: 'unavailable', reason: 'FETCH_FAILED' } as const };
+    const held = await fixture.port.ensureWorkspace(input);
+    writeFileSync(join(held.workspacePath, '.git', 'info', 'exclude'), 'local.env\n');
+    writeFileSync(join(held.workspacePath, 'local.env'), 'owner data');
+    await pushRemoteCommit(fixture, 'main', { 'local.env': 'tracked' }, 'Track local.env');
+    await expect(fixture.port.ensureWorkspace(input)).rejects.toThrow();
+    expect(readFileSync(join(held.workspacePath, 'local.env'), 'utf8')).toBe('owner data');
+  });
+
   it('does not reset unexpected work on an unpublished branch when restoring a planner', async ({ onTestFinished }) => {
     const { port, bareRemote } = createRepoFixture(onTestFinished);
     const input = { runId: 'run_unpublished', defaultBranch: 'main', branchName: 'factory/retry', remoteUrl: bareRemote, auth: testAuth };
