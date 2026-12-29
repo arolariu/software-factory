@@ -140,7 +140,9 @@
     loading = undefined;
     if (error) resetReview();
     await tick();
-    if (!signal.aborted) (error ? heading : review?.groups.length ? selectButton : closeButton)?.focus();
+    if (!signal.aborted && document.activeElement === document.body) {
+      (error ? heading : review?.groups.length ? selectButton : closeButton)?.focus();
+    }
   }
   async function discover(start?: number) {
     if (loading || busy || !available) return;

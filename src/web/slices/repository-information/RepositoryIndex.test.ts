@@ -138,6 +138,28 @@ it.each(['github', 'local_git'])('reviews current groups with the keyboard on %s
   } finally { await dispose(); }
 });
 
+it('keeps Enter on Cancel review when discovery finishes after the owner focuses it', async () => {
+  const wait = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return wait.promise;
+    return Response.json(status);
+  });
+  const dispose = render(async () => true);
+  try {
+    await review().click();
+    const cancel = page.getByRole('button', { name: 'Cancel review' });
+    await expect.element(cancel).toBeVisible();
+    cancel.element().focus();
+    wait.resolve(Response.json(discovery));
+    await expect.element(bulk()).toBeVisible();
+    expect(document.activeElement).toBe(cancel.element());
+    await userEvent.keyboard('{Enter}');
+    await expect.element(review()).toHaveFocus();
+    expect(page.getByRole('checkbox').query()).toBeNull();
+  } finally { await dispose(); }
+});
+
 it.each(['late page', 'abort error'])('returns focus and ignores a cancelled discovery: %s', async outcome => {
   let pending: AbortSignal | null | undefined;
   const wait = Promise.withResolvers<Response>();
