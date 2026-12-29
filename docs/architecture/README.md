@@ -390,7 +390,9 @@ A change in selected compiler inputs invalidates that language's bindings. When 
 prior build skipped files, a moved tip can require listing the old pinned tree
 and applying its committed ignore rules to the same selection. Compare inputs
 that yielded no shard too. Stable omissions do not force another parse or
-compiler pass on a document edit. A change in ignored or oversized C# siblings
+compiler pass on a document edit. Rebinding re-screens omitted inputs only for
+the affected language. The prior malformed count already includes unchanged
+omissions, even those screened again. A change in ignored or oversized C# siblings
 can invalidate bindings even when the skipped count stays constant.
 The compiler never requests additional blobs.
 Adoption checks the manifest’s selection digest against the confirmed groups
@@ -401,7 +403,8 @@ including files that yielded no shard. Only then does it rebuild from the
 original source and compare processing versions, counts and shard digests.
 This verification needs no Git write access. After a definite refusal,
 a fresh review can reuse staging only for the same inventory, scope revision,
-selection and author. A new scope immediately makes the previous snapshot
+selection and author. Losing access, even during status inspection or discovery,
+discards the refused stage. A new scope immediately makes the previous snapshot
 ineligible for reuse, even if publication fails.
 Neither the issue composer nor its drafting sessions depend on this index.
 

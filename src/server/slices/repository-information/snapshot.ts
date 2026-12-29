@@ -160,12 +160,12 @@ async function reusable(input: BuildInput, signal: AbortSignal) {
   const prior = compatiblePrior(input);
   const old = new Map<string, IndexedFile>();
   const omitted = new Set<string>();
-  const clean = { old, omitted, malformed: 0 };
+  const clean = { old, omitted, rebind: new Set<keyof typeof compilers>(), malformed: 0 };
   if (!prior) return clean;
   const published = new Map(prior.files.map(entry => [entry.file.path, entry]));
   // With no possible additions or compiler inputs the old shards suffice, even without source history.
   if (inventory.files.every(file => published.has(file.path) && !compilerFor(file.path))) {
-    return { old: published, omitted, malformed: 0 };
+    return { ...clean, old: published };
   }
   const previous = await previousInputs(input, prior, signal);
   if (!previous) return clean;
@@ -180,10 +180,15 @@ async function reusable(input: BuildInput, signal: AbortSignal) {
     const compiler = compilerFor(path);
     if (!compiler || !rebind.has(compiler)) old.set(path, entry);
   }
-  // A compiler needs the complete approved program, including units with no published evidence.
-  if (rebind.size) return { old, omitted, malformed: 0 };
   for (const file of previous.files) if (!published.has(file.path)) omitted.add(file.path);
-  return { old, omitted, malformed: prior.manifest.indexMetadata.counts.coverage.malformed };
+  return { old, omitted, rebind, malformed: prior.manifest.indexMetadata.counts.coverage.malformed };
+}
+
+function skipOmission(path: string, plan: Awaited<ReturnType<typeof reusable>>) {
+  if (!plan.omitted.has(path)) return false;
+  // Re-screen unpublished units only for a compiler rebuilding its complete program.
+  const compiler = compilerFor(path);
+  return !compiler || !plan.rebind.has(compiler);
 }
 
 function reuse({ file, records, links, bindings }: IndexedFile, selected: Set<string>) {
@@ -192,6 +197,7 @@ function reuse({ file, records, links, bindings }: IndexedFile, selected: Set<st
 }
 
 async function bind(entries: AnalyzedFile[], jobs: Jobs, signal: AbortSignal) {
+  if (!jobs.typescript.needed && !jobs.csharp.needed) return;
   const bySource = new Map(entries.map(entry => [sha256Hex(entry.file.path), entry]));
   let total = entries.reduce((sum, entry) => sum + entry.links.length + (entry.bindings?.length ?? 0), 0);
   for (const language of ['typescript', 'csharp'] as const) {
@@ -220,7 +226,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
   const reusePlan = await reusable(input, signal);
   const { old, omitted } = reusePlan;
   const selectedPathIds = new Set(old.size ? inventory.files.map(file => sha256Hex(file.path)) : []);
-  const pending = inventory.files.filter(file => !omitted.has(file.path) && old.get(file.path)?.file.blob !== file.blob);
+  const pending = inventory.files.filter(file => !skipOmission(file.path, reusePlan) && old.get(file.path)?.file.blob !== file.blob);
   if (pending.length) await reader.preload?.(pending, signal);
   const entries: AnalyzedFile[] = [];
   const jobs: Jobs = { typescript: { units: [], needed: false }, csharp: { units: [], needed: false },
@@ -232,12 +238,13 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
     signal.throwIfAborted();
     const existing = old.get(file.path);
     progress?.('extracting', index, inventory.files.length);
-    if (omitted.has(file.path)) continue;
+    if (skipOmission(file.path, reusePlan)) continue;
     const result = existing?.file.blob === file.blob
       ? reuse(existing, selectedPathIds) : await extract(input, file, signal, jobs);
     if (!result || result === 'malformed') {
       if (file.path.endsWith('.cs')) jobs.incompleteCsharp.add(posix.dirname(file.path));
-      if (result) malformed++;
+      // The prior aggregate already includes every unchanged malformed omission.
+      if (result && !omitted.has(file.path)) malformed++;
       continue;
     }
     // Bound pending links now, but charge publication bytes only after pruning skipped destinations.
@@ -251,7 +258,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
     }
     entries.push(entry);
   }
-  if (jobs.typescript.needed || jobs.csharp.needed) await bind(entries, jobs, signal);
+  await bind(entries, jobs, signal);
   signal.throwIfAborted();
   const unchanged = prior?.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
     prior.manifest.source.commit === pin.commit;

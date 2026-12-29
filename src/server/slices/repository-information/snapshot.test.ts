@@ -67,6 +67,43 @@ it('reads only an edited document beside persistent omissions but revisits new t
   expect([...changed.tree.values()].join('')).not.toMatch(/bad\.py|other\.ts|ignored\.cs|unused\.ts/u);
 });
 
+it.each(['empty', 'mixed'])('rebinds only TypeScript inputs beside %s omissions', async scenario => {
+  const before = new Map([['app.ts', 'function run() {} run();']]);
+  if (scenario === 'mixed') {
+    before.set('bad.py', 'def (');
+    before.set('broken.ts', 'function (');
+    before.set('binary.ts', '\0');
+    before.set('unused.ts', 'export {};');
+    before.set('other.cs', ' ');
+  }
+  if (scenario === 'empty') for (let i = 0; i < 4999; i++) before.set(`${i}.md`, '');
+  const after = new Map(before).set('app.ts', 'function start() {} start();');
+  const content = (commit: string) => commit === pin.commit ? before : after;
+  const reads: string[] = [];
+  const preloaded: string[] = [];
+  const source: SourceReader = {
+    ...reader, list: async ({ commit }) => [...content(commit)].map(([path, text]) =>
+      ({ path, blob: sha256Hex(text).slice(0, 40), size: text.length })),
+    preload: async files => { preloaded.push(...files.map(file => file.path)); },
+    read: async ({ commit }, file) => {
+      reads.push(file.path);
+      return Buffer.from(content(commit).get(file.path)!);
+    },
+  };
+  const options = { ...input, reader: source };
+  const prior = validateSnapshot((await buildSnapshot(options, signal)).tree);
+  reads.length = preloaded.length = 0;
+  const moved = { ...options, pin: { ...pin, commit: 'd'.repeat(40) } };
+  const edit = await buildSnapshot({ ...moved, prior }, signal);
+  const expected = scenario === 'empty' ? ['app.ts'] : ['app.ts', 'binary.ts', 'broken.ts', 'unused.ts'];
+  expect(reads).toHaveLength(expected.length);
+  expect(reads).toEqual(expected);
+  expect(preloaded).toEqual(expected);
+  expect(edit.manifest.indexMetadata.counts.coverage.malformed).toBe(scenario === 'empty' ? 0 : 2);
+  expect([...edit.tree.values()].join('')).not.toMatch(/bad\.py|broken\.ts|binary\.ts|unused\.ts|other\.cs/u);
+  expect(edit.tree).toEqual((await buildSnapshot(moved, signal)).tree);
+});
+
 it('rebuilds if previous omissions cannot be listed after a history rewrite, not on denial', async () => {
   const filtered: SourceReader = { ...reader, list: async (...args) =>
     [...await reader.list(...args), { path: 'empty.md', size: 0, blob: pin.commit }],
