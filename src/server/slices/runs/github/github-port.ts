@@ -225,6 +225,28 @@ const toPullInfo = (data: Static<typeof pullDetail>): PullInfo => ({
   ...(data.changed_files !== undefined && { changedFiles: data.changed_files }),
 });
 
+type PullReview = Static<typeof pullReviews>[number];
+
+// The Copilot review an observation is about. GitHub gives a review request and its review different IDs, so a request is
+// matched by the one review of its head submitted since: with none, its review is not there yet, and with a second one or one
+// without a submission time, they can't be told apart, so it is 'unknown'.
+function findCopilotReview(
+  reviews: readonly PullReview[], providerRef: string | null, headSha: string, requestedAt: number | undefined,
+): PullReview | 'unknown' | undefined {
+  const copilot = reviews.filter((review) => review.is_copilot_code_review === true);
+  const noReviewId = providerRef === 'pending' || providerRef === null;
+  const found = copilot.filter((review) => review.node_id === providerRef ||
+    (noReviewId && (review.commit_id === null || review.commit_id === headSha))).findLast(({ state }) => state === 'PENDING') ??
+    copilot.findLast((review) => review.node_id === providerRef ||
+      (noReviewId && requestedAt === undefined && review.commit_id === headSha));
+  if (found !== undefined || requestedAt === undefined) return found;
+  const since = Math.floor(requestedAt / 1_000) * 1_000; // GitHub's timestamps have whole seconds
+  const ofHead = copilot.filter(({ commit_id }) => commit_id === headSha)
+    .map((review) => ({ review, at: Date.parse(review.submitted_at ?? '') }));
+  const later = ofHead.filter(({ at }) => at >= since);
+  return ofHead.some(({ at }) => Number.isNaN(at)) || later.length > 1 ? 'unknown' : later[0]?.review;
+}
+
 /** Creates a repository-scoped `GitHubPort` backed by `rest`. */
 export function createGitHubPort({ rest, owner, name, repoId }: {
   rest: GitHubRest; owner: string; name: string; repoId: string;
@@ -366,7 +388,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         throw error;
       }
     },
-    async observeCopilotReview({ pullNumber, headSha, providerRef }) {
+    async observeCopilotReview({ pullNumber, headSha, providerRef, requestedAt }) {
       try {
         const reviewPage = await rest.paginate(`${base}/pulls/${pullNumber}/reviews`, {
           apiVersion: '2026-03-10', maxPages: 3,
@@ -374,12 +396,8 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         if (!Value.Check(pullReviews, reviewPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
         if (!reviewPage.complete) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
         const reviews = reviewPage.items;
-        const matching = reviews.filter((review) => review.is_copilot_code_review === true &&
-          (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) &&
-            (review.commit_id === null || review.commit_id === headSha))))
-          .findLast((review) => review.state === 'PENDING') ?? reviews.findLast((review) =>
-            review.is_copilot_code_review === true &&
-            (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) && review.commit_id === headSha)));
+        const matching = findCopilotReview(reviews, providerRef, headSha, requestedAt);
+        if (matching === 'unknown') return { status: 'pending', headSha, providerRef };
         if (!matching) {
           return { status: providerRef === 'pending' ? 'pending' : 'absent', headSha, providerRef };
         }
@@ -465,6 +483,8 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           if (feedback.length >= maxReviewFindings + 1) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
           feedback.push({ source: 'pull_comment', body });
         }
+        // An approval's summary alone is informational; its comments, inline or on the pull request, are not.
+        if (matching.state === 'APPROVED' && feedback.length === 1 && feedback[0]?.source === 'review_body') feedback.pop();
         return { status: 'completed', headSha, providerRef: matching.node_id, findings, feedback };
       } catch (error) {
         if (error instanceof ApiFailure && error.code === 'RATE_LIMITED') {

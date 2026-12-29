@@ -309,6 +309,111 @@ it('propagates an indeterminate Copilot review POST failure for effect reconcili
   await expect(port.requestCopilotReview({ pullNumber: 15 })).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
+it('observes a unique completed review on the requested head after the request', async () => {
+  const { port } = github(
+    Response.json([{
+      id: 72, node_id: 'PRR_review', state: 'APPROVED', is_copilot_code_review: true, commit_id: 'abc123',
+      submitted_at: '2026-12-06T21:15:36Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+    }]),
+    Response.json([]),
+    Response.json([]),
+  );
+  await expect(port.observeCopilotReview({
+    pullNumber: 15, headSha: 'abc123', providerRef: 'RR_request',
+    requestedAt: Date.parse('2026-12-06T21:13:43Z'),
+  })).resolves.toMatchObject({ status: 'completed', headSha: 'abc123', providerRef: 'PRR_review', feedback: [] });
+});
+
+it('counts a review submitted in the same whole second as the request', async () => {
+  const { port } = github(
+    Response.json([{
+      id: 72, node_id: 'PRR_review', state: 'APPROVED', is_copilot_code_review: true, commit_id: 'abc123',
+      submitted_at: '2026-12-06T21:13:43Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+    }]),
+    Response.json([]),
+    Response.json([]),
+  );
+  await expect(port.observeCopilotReview({
+    pullNumber: 15, headSha: 'abc123', providerRef: 'RR_request',
+    requestedAt: Date.parse('2026-12-06T21:13:43.700Z'),
+  })).resolves.toMatchObject({ status: 'completed', providerRef: 'PRR_review' });
+});
+
+it('does not select between multiple new Copilot reviews on the requested head', async () => {
+  const reviews = [
+    {
+      id: 72, node_id: 'PRR_one', state: 'APPROVED', is_copilot_code_review: true, commit_id: 'abc123',
+      submitted_at: '2026-12-06T21:15:36Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+    },
+    {
+      id: 73, node_id: 'PRR_two', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc123',
+      submitted_at: '2026-12-06T21:16:36Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+    },
+  ];
+  const { port } = github(Response.json(reviews), Response.json(reviews));
+  const requestedAt = Date.parse('2026-12-06T21:13:43Z');
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc123', providerRef: 'RR_request', requestedAt }))
+    .resolves.toMatchObject({ status: 'pending', headSha: 'abc123' });
+  // A request whose response was lost counts as made, so it is not asked for again.
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc123', providerRef: null, requestedAt }))
+    .resolves.toMatchObject({ status: 'pending', headSha: 'abc123' });
+});
+
+it('does not select a review when another same-head review has an unknown submission time', async () => {
+  const { port } = github(Response.json([
+    {
+      id: 72, node_id: 'PRR_one', state: 'APPROVED', is_copilot_code_review: true, commit_id: 'abc123',
+      submitted_at: '2026-12-06T21:15:36Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+    },
+    { id: 73, node_id: 'PRR_unknown', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc123' },
+  ]));
+  await expect(port.observeCopilotReview({
+    pullNumber: 15, headSha: 'abc123', providerRef: 'RR_request',
+    requestedAt: Date.parse('2026-12-06T21:13:43Z'),
+  })).resolves.toMatchObject({ status: 'pending', headSha: 'abc123' });
+});
+
+it('finds a lost request absent when no review of the head came after it', async () => {
+  const { port } = github(
+    Response.json([{
+      id: 72, node_id: 'PRR_old', state: 'APPROVED', is_copilot_code_review: true, commit_id: 'abc123',
+      submitted_at: '2026-12-06T21:12:00Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+    }]),
+    Response.json([]),
+  );
+  const input = {
+    pullNumber: 15, headSha: 'abc123', providerRef: null, requestedAt: Date.parse('2026-12-06T21:13:43Z'),
+  };
+  await expect(port.observeCopilotReview(input)).resolves.toEqual({ status: 'absent', headSha: 'abc123', providerRef: null });
+  await expect(port.observeCopilotReview(input)).resolves.toEqual({ status: 'absent', headSha: 'abc123', providerRef: null });
+});
+
+it('keeps a lost request pending while a Copilot review of the head is in progress', async () => {
+  const { port } = github(Response.json([
+    { id: 74, node_id: 'PRR_progress', state: 'PENDING', is_copilot_code_review: true, commit_id: null },
+  ]));
+  await expect(port.observeCopilotReview({
+    pullNumber: 15, headSha: 'abc123', providerRef: null, requestedAt: Date.parse('2026-12-06T21:13:43Z'),
+  })).resolves.toEqual({ status: 'pending', headSha: 'abc123', providerRef: 'PRR_progress' });
+});
+
+it('ignores reviews on another head and reviews submitted before the request', async () => {
+  const { port } = github(Response.json([
+    {
+      id: 72, node_id: 'PRR_old', state: 'APPROVED', is_copilot_code_review: true, commit_id: 'abc123',
+      submitted_at: '2026-12-06T21:12:00Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+    },
+    {
+      id: 73, node_id: 'PRR_other_head', state: 'APPROVED', is_copilot_code_review: true, commit_id: 'other',
+      submitted_at: '2026-12-06T21:15:36Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+    },
+  ]));
+  await expect(port.observeCopilotReview({
+    pullNumber: 15, headSha: 'abc123', providerRef: 'RR_request',
+    requestedAt: Date.parse('2026-12-06T21:13:43Z'),
+  })).resolves.toEqual({ status: 'absent', headSha: 'abc123', providerRef: 'RR_request' });
+});
+
 it('observes only a completed Copilot review and its findings on the captured head', async () => {
   const { fetcher, port } = github(
     Response.json([
@@ -422,12 +527,33 @@ it.each(['APPROVED', 'CHANGES_REQUESTED', 'COMMENTED'] as const)(
     await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
       .resolves.toEqual({
         status: 'completed', headSha: 'abc', providerRef: 'RR_done', findings: [],
-        feedback: state === 'APPROVED'
-          ? [{ source: 'review_body', body: 'Approved with a follow-up note.' }]
-          : [],
+        feedback: [],
       });
   },
 );
+
+it('retains explicit comments on an approved Copilot review', async () => {
+  const { port } = github(
+    Response.json([{
+      id: 71, node_id: 'PRR_approved', state: 'APPROVED', is_copilot_code_review: true, commit_id: 'abc',
+      submitted_at: '2026-12-06T21:15:36Z', user: { login: 'copilot-pull-request-reviewer[bot]' },
+      body: 'Approved with context.',
+    }]),
+    Response.json([]),
+    Response.json([{
+      id: 91, body: 'Please address this concern.', user: { login: 'copilot-pull-request-reviewer[bot]' },
+      created_at: '2026-12-06T21:16:00Z',
+    }]),
+  );
+  await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'PRR_approved' }))
+    .resolves.toMatchObject({
+      status: 'completed',
+      feedback: [
+        { source: 'review_body', body: 'Approved with context.' },
+        { source: 'pull_comment', body: 'Please address this concern.' },
+      ],
+    });
+});
 
 it('skips a dismissed Copilot review and rejects an unknown state', async () => {
   const dismissed = { id: 71, node_id: 'RR_dismissed', state: 'DISMISSED', is_copilot_code_review: true, commit_id: 'abc' };

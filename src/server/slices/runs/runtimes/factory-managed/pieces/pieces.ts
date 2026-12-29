@@ -61,7 +61,7 @@ function useUpRound(
       store.updatePiece(run.id, piece.pieceId, { roundsUsed: piece.roundsUsed + 1 });
       return;
     }
-    store.updatePiece(run.id, piece.pieceId, { state: 'ready', openFindings: null, blocker: null });
+    store.updatePiece(run.id, piece.pieceId, { state: 'in_review', openFindings: null, blocker: 'reviewer_failed' });
     store.addActivity(run.id, 'note', pieceNotes.reviewChangedCode, piece.pieceId);
   });
 }

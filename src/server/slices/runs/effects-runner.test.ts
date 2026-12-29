@@ -337,6 +337,57 @@ it('releases an uncertain native review request when no review exists for its he
   expect(find('request_copilot_review', subject)).toMatchObject({ state: 'reserved', attempts: 1, providerRef: null });
 });
 
+const copilotReviewer = { login: 'copilot-pull-request-reviewer[bot]' };
+
+// A native review request whose response was lost, reconciled against the real GitHub port and a scripted GitHub.
+async function lostReviewRequest(responses: Response[]) {
+  const { ctx, runner, ports, clock, find } = fixture('github_managed');
+  clock.now = Date.parse('2026-12-06T21:13:43Z');
+  const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(new TypeError('Connection closed'));
+  for (const response of responses) fetcher.mockResolvedValueOnce(response);
+  const github = createGitHubPort({ rest: createGitHubRest({ token: 'ghu_search', fetcher }), owner: 'org', name: 'repo', repoId: '7' });
+  const real = { ...ctx, ports: { ...ports, github } };
+  const subject = copilotReviewSubject(50, 'abc');
+  const input = { pieceId: 'p1', kind: 'request_copilot_review', subject } as const;
+  const act = vi.fn(async () => {
+    const requested = await github.requestCopilotReview({ pullNumber: 50 });
+    return 'providerRef' in requested ? requested.providerRef : 'retry';
+  });
+  await expect(runner.perform(real, input, act)).resolves.toMatchObject({ status: 'uncertain' });
+  clock.now += RECONCILE_DELAY_MS;
+  return { runner, real, input, act, settle: () => runner.settle(real), find: () => find('request_copilot_review', subject) };
+}
+
+it('confirms a lost native review request from the review submitted after it, and does not ask again', async () => {
+  const { runner, real, input, act, settle, find } = await lostReviewRequest([
+    Response.json([{
+      id: 72, node_id: 'PRR_after_request', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc',
+      submitted_at: '2026-12-06T21:15:36Z', user: copilotReviewer,
+    }]),
+    Response.json([]),
+    Response.json([]),
+  ]);
+  await expect(settle()).resolves.toEqual([]);
+  expect(find()).toMatchObject({ state: 'confirmed', providerRef: 'PRR_after_request', attempts: 1 });
+  await expect(runner.perform(real, input, act)).resolves.toEqual({ status: 'confirmed', ref: 'PRR_after_request' });
+  expect(act).toHaveBeenCalledOnce();
+});
+
+it('asks again for a lost native review request when the only review of its head came before it', async () => {
+  const { runner, real, input, act, settle, find } = await lostReviewRequest([
+    Response.json([{
+      id: 71, node_id: 'PRR_before_request', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc',
+      submitted_at: '2026-12-06T21:10:00Z', user: copilotReviewer,
+    }]),
+    Response.json({ node_id: 'RR_again', state: 'PENDING' }, { status: 201 }),
+  ]);
+  // Nothing is unresolved, so the piece is not held for an uncertain effect.
+  await expect(settle()).resolves.toEqual([]);
+  expect(find()).toMatchObject({ state: 'reserved', attempts: 1 });
+  await expect(runner.perform(real, input, act)).resolves.toEqual({ status: 'confirmed', ref: 'RR_again' });
+  expect(act).toHaveBeenCalledTimes(2);
+});
+
 it('abandons an uncertain native review request at its fallback deadline', async () => {
   const { ctx, runner, ports, clock, find } = fixture('github_managed');
   ports.state.pulls.push(draftPull(50));

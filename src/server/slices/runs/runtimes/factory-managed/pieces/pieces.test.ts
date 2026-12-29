@@ -10,6 +10,7 @@ import { createActivityEventBus } from '../../../activity/bus.js';
 import { createActivityIngest } from '../../../activity/ingest.js';
 import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
+import { createRunCommands } from '../../../commands/commands.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.test-helper.js';
 import { reviewPath } from '../../github-managed/documents.js';
@@ -946,7 +947,7 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
     expect(f1.piece().roundsUsed).toBe(1);
     expect(f1.piece().blocker).toBeNull();
 
-    // Case 2: roundsUsed >= maxReviewRounds -> marks piece ready with openFindings: null and reviewChangedCode note.
+    // Case 2: an exhausted invalid review needs an owner-directed retry.
     const f2 = fixture();
     f2.store.updatePiece(f2.run.id, 'stream-rows', { state: 'in_review', roundsUsed: RUN_LIMITS.maxReviewRounds });
     await f2.tick();
@@ -960,8 +961,17 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
     expect(f2.mockWs.commitCalls).toHaveLength(0);
     expect(f2.mockWs.pushCalls).toHaveLength(0);
     expect(f2.store.rounds(f2.run.id, 'stream-rows')[0]!).toMatchObject({ state: 'discarded', counted: false });
-    expect(f2.piece()).toMatchObject({ state: 'ready', openFindings: null, blocker: null });
+    expect(f2.piece()).toMatchObject({ state: 'in_review', openFindings: null, blocker: 'reviewer_failed' });
+    expect(f2.store.run(f2.run.id)?.state).toBe('needs_attention');
     expect(f2.store.activity(f2.run.id, 50).map((a) => a.label)).toContain(pieceNotes.reviewChangedCode);
+    const unused = () => Promise.reject(new Error('Retry review does not use capabilities.'));
+    const commands = createRunCommands({
+      store: f2.store, effects: f2.effects, capabilities: { options: unused, admit: unused, offered: () => true },
+      access: () => 'valid', requestKey: new Uint8Array(32), now: () => f2.clock.now,
+    });
+    commands.act({ id: 'alice' }, f2.run.id, { requestId: 'retry-review', action: 'retry_review', pieceId: 'stream-rows' });
+    await f2.tick();
+    expect(f2.store.rounds(f2.run.id, 'stream-rows')[1]).toMatchObject({ state: 'reviewing', headSha: planHeadSha });
   });
 
   it('fails review and resets workspace when review file is missing, forbidden paths changed, or verdict is invalid', async () => {
