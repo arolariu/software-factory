@@ -3,7 +3,7 @@ import type SQLite from 'better-sqlite3';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { classifyIssueView } from './provider.js';
-import type { BoundRepositoryAccess, Source } from './types.js';
+import type { BoundRepositoryAccess, SnapshotSource } from './types.js';
 
 interface StoredRow {
   ordinal: number;
@@ -12,13 +12,13 @@ interface StoredRow {
 
 /** Publication shares the caller's transaction with access verification and the Sync outcome. */
 export function createSnapshotStore(db: SQLite.Database, now: () => number) {
-  const meta = db.prepare<[string, Source, number], { revision: string | null; fetched_at: number | null; failed: number }>(
+  const meta = db.prepare<[string, SnapshotSource, number], { revision: string | null; fetched_at: number | null; failed: number }>(
     'SELECT revision,fetched_at,failed FROM repository_sources WHERE connection_id=? AND source=? AND generation=?',
   );
-  const page = db.prepare<[string, Source, string, number, number], StoredRow>(`
+  const page = db.prepare<[string, SnapshotSource, string, number, number], StoredRow>(`
     SELECT ordinal,payload_json FROM repository_rows WHERE connection_id=? AND source=? AND view_state=? AND ordinal>?
     ORDER BY ordinal LIMIT ?`);
-  const prior = db.prepare<[string, Source], StoredRow & { view_state: string }>(
+  const prior = db.prepare<[string, SnapshotSource], StoredRow & { view_state: string }>(
     'SELECT view_state,ordinal,payload_json FROM repository_rows WHERE connection_id=? AND source=?',
   );
   const saveSource = db.prepare(`INSERT INTO repository_sources (connection_id,source,generation,revision,fetched_at,failed)
@@ -35,7 +35,7 @@ export function createSnapshotStore(db: SQLite.Database, now: () => number) {
     fetched_at=CASE WHEN generation=excluded.generation THEN fetched_at END,
     generation=excluded.generation,failed=1`);
 
-  function matches(id: string, kind: Source, rows: { view: string; payload: string }[]) {
+  function matches(id: string, kind: SnapshotSource, rows: { view: string; payload: string }[]) {
     let count = 0;
     // Ordinals span all view buckets. The primary key makes a second match at the same ordinal impossible.
     for (const old of prior.iterate(id, kind)) {
@@ -54,7 +54,7 @@ export function createSnapshotStore(db: SQLite.Database, now: () => number) {
     },
     meta: meta.get.bind(meta),
     page: page.all.bind(page),
-    save({ id, generation }: BoundRepositoryAccess, kind: Source, rows: IssueRowDto[] | PullRequestRowDto[]) {
+    save({ id, generation }: BoundRepositoryAccess, kind: SnapshotSource, rows: IssueRowDto[] | PullRequestRowDto[]) {
       const encoded = rows.map(row => ({
         view: kind === 'work_items' ? classifyIssueView(row as IssueRowDto) : row.state === 'merged' ? 'closed' : row.state,
         payload: JSON.stringify(row),
@@ -65,7 +65,7 @@ export function createSnapshotStore(db: SQLite.Database, now: () => number) {
       deleteRows.run(id, kind);
       encoded.forEach(({ view, payload }, index) => insertRow.run(id, kind, view, index, payload));
     },
-    fail({ id, generation }: BoundRepositoryAccess, kind: Source) {
+    fail({ id, generation }: BoundRepositoryAccess, kind: SnapshotSource) {
       const retained = meta.get(id, kind, generation)?.revision;
       markSourceFailed.run(id, kind, generation);
       return retained ? 'unchanged' as const : 'failed' as const;

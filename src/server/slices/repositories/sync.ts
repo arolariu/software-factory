@@ -41,7 +41,7 @@ import type {
   RepositoryAccessPorts,
   RepositoryAutoSyncPolicy,
   RepositoryProvider,
-  Source,
+  SnapshotSource,
 } from './types.js';
 
 export type { RepositoryAutoSyncPolicy };
@@ -429,7 +429,7 @@ export function createRepositoryService({
   function snapshot<Row>(
     requester: Requester,
     id: string,
-    kind: Source,
+    kind: SnapshotSource,
     query: Paging & { state: string },
   ): Snapshot<Row> {
     const { found } = connection(id, requester, true);
@@ -474,7 +474,7 @@ export function createRepositoryService({
     };
   }
 
-  function failSource(original: RepositoryAccess, kind: Source): SourceResults[number] {
+  function failSource(original: RepositoryAccess, kind: SnapshotSource): SourceResults[number] {
     return { name: kind, state: snapshots.fail(original, kind) };
   }
 
