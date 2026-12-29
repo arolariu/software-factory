@@ -64,9 +64,16 @@ it('records a legacy run PR tip without inferring a launch commit or rewriting u
   clock.now += 1_000;
   await watchPull(ctx());
   expect(store.run(run.id)?.snapshotVersion).toEqual(observed.snapshotVersion);
+  const notes = () => store.activity(run.id, 50).filter(({ label }) => label === 'Observed GitHub pull request base').length;
+  expect(notes()).toBe(1);
+  pull.baseSha = 'c'.repeat(40);
+  await watchPull(ctx());
+  expect(store.run(run.id)?.planningBase?.pullBase).toMatchObject({ sha: 'c'.repeat(40), verifiedAt: clock.now });
+  expect(notes()).toBe(1);
   Object.assign(pull, { baseRef: 'stable', state: 'closed', merged: true });
   await watchPull(ctx());
   expect(store.run(run.id)?.planningBase?.pullBase).toMatchObject({ branch: 'stable', verifiedAt: clock.now });
+  expect(notes()).toBe(2);
 });
 
 it('completes the run when its pull request is merged', async () => {

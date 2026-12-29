@@ -566,6 +566,32 @@ it('rebuilds an owned copy whose advertised tip lost its object pack', async () 
   expect(files).toHaveLength(1);
 });
 
+it('releases a cancelled launch at once while the shared refresh finishes for others', async () => {
+  const { cache, owner } = fixture();
+  await cache.prepare(owner, 'id');
+  const observed = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const bare = gitProcess.bareText;
+  const spy = vi.spyOn(gitProcess, 'bareText').mockImplementation(async (dir, args, options) => {
+    if (args[0] === 'ls-remote') {
+      observed.resolve();
+      await release.promise;
+    }
+    return bare(dir, args, options);
+  });
+  onTestFinished(() => spy.mockRestore());
+  const background = cache.prepare(owner, 'id');
+  await observed.promise;
+  const cancelled = new AbortController();
+  const launch = cache.refreshForRun(owner, 'id', 1, cancelled.signal);
+  const waiting = cache.refreshForRun(owner, 'id', 1);
+  cancelled.abort();
+  await expect(launch).rejects.toMatchObject({ name: 'AbortError' });
+  release.resolve();
+  await background;
+  expect(await waiting).toMatchObject({ kind: 'fresh' });
+});
+
 it('gives the full check of a large existing cache more time than an ordinary Git call', async () => {
   const { cache, owner } = fixture();
   await cache.prepare(owner, 'id');

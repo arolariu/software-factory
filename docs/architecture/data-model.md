@@ -120,7 +120,8 @@ expire. Protect backups separately: pruning the database does not edit them.
 - `runs.planning_base_json` holds the [planning source](run-engine.md#planning-source):
   branch, source, freshness, commit, verification time and bounded failure
   reason, with a separate optional GitHub PR base tip. A change advances
-  the owned snapshot and adds lifecycle activity in one transaction. A
+  the owned snapshot in one transaction, adding lifecycle activity unless only
+  the PR base tip moved on the same branch. A
   missing value on an older row or snapshot means unverified. The optional
   `planningBase` field travels with a run snapshot; it grants no authority.
 - `run_activity` holds lifecycle entries. `run_activity_events` adds normalized events

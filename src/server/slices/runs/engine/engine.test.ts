@@ -3964,7 +3964,7 @@ it('classifies local git/workspace failures separately from GitHub PROVIDER_ERRO
   const factoryPiecesPhase = vi.fn(async () => {
     if (mode === 'locked') throw lockedCleanError;
     if (mode === 'origin') {
-      throw new PlanningSourceError('Workspace origin does not match the connection. Check the connection and retry planning.');
+      throw new PlanningSourceError('The workspace Git origin no longer matches the connection. Stop the run and start a new one.');
     }
     if (mode === 'remote') {
       throw new GitExecError('fatal: Could not resolve host: github.com', {
@@ -4124,6 +4124,6 @@ it('classifies local git/workspace failures separately from GitHub PROVIDER_ERRO
   expect(store.run(rOrigin.id)).toMatchObject({
     state: 'needs_attention',
     attentionCode: 'WORKSPACE_ERROR',
-    attentionNote: 'Workspace origin does not match the connection. Check the connection and retry planning.',
+    attentionNote: 'The workspace Git origin no longer matches the connection. Stop the run and start a new one.',
   });
 });

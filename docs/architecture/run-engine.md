@@ -70,7 +70,7 @@ or access invalidate pending work. A receipt replay does not dispatch a turn.
   [effect ledger](#the-effect-ledger). Reconcile uncertain assignments
   before another attempt. Neither discovery nor mentions repeat the launch
   refresh. Record the PR base ref and SHA separately at discovery and when
-  they change. The tip may differ from the launch observation even when
+  they change; only a new base branch adds an activity note. The tip may differ from the launch observation even when
   the PR head has not moved. Neither SHA pins the cloud agent.
 
 An older verified copy has no age limit but is **stale**, never fresh,

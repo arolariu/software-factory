@@ -196,9 +196,12 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
   );
   const setPlanningBase = runInTx((run: RunRecord, base: PlanningBaseDto): void => {
     if (!Value.Check(PlanningBase, base) || base.branch !== run.defaultBranch) throw new TypeError('Invalid planning base');
+    const before = load(run.id)?.planningBase?.pullBase;
     const json = JSON.stringify(base);
     const result = writePlanningBase.run(json, now(), run.id, run.ownershipEpoch, run.connectionGeneration, base.branch, json);
     if (result.changes === 0) return;
+    // The base tip moves with every merge to it; note only a new pull request base, not each later tip.
+    if (base.pullBase && before?.branch === base.pullBase.branch) return;
     const label = base.pullBase ? 'Observed GitHub pull request base' : `Planning source: ${base.quality}`;
     insertActivityRow(run.id, 'note', label);
   });

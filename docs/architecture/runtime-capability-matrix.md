@@ -126,7 +126,8 @@ GitHub policy, entitlement and branch protection still apply.
   turn per run, two per instance by default ([configurable from 1 to 8](../../src/shared/slices/settings/schemas.ts)).
   The default turn timeout is 30 minutes. Further turns queue.
 - [Workspace errors](../../src/server/slices/runs/engine/reconcile.ts): the third consecutive classified
-  local failure holds the run with `WORKSPACE_ERROR`. An unsafe plan directory holds it at once.
+  local failure holds the run with `WORKSPACE_ERROR`. An unsafe plan directory, or a kept workspace
+  whose Git origin no longer matches the connection, holds it at once.
   Resolve the local problem, then
   retry planning or recheck as offered. Remote failures follow a separate retry path.
 - With visual evidence enabled on GitHub-managed or factory-managed runs, frontend drafts

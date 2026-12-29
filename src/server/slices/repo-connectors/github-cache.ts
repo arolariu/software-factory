@@ -33,6 +33,20 @@ interface Entry {
 }
 const infoRef = branchRef(INFORMATION_BRANCH);
 
+// Stops one caller waiting without cancelling work that other callers share.
+function untilAborted<T>(work: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return work;
+  return new Promise<T>((resolve, reject) => {
+    const stop = () => reject(signal.reason);
+    if (signal.aborted) return stop();
+    signal.addEventListener('abort', stop, { once: true });
+    work.then(
+      value => { signal.removeEventListener('abort', stop); resolve(value); },
+      error => { signal.removeEventListener('abort', stop); reject(error); },
+    );
+  });
+}
+
 function cacheProblem(error: unknown): NonNullable<Status['problem']> {
   if (error instanceof LocalGitFailure && error.transient) return error.transient;
   if (error instanceof Error && error.message === 'CACHE_FULL') return 'CACHE_FULL';
@@ -231,12 +245,11 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
     // A queued read has not observed the remote yet. Wait out a started read (already logged by queue)
     // so concurrent launches can share the next one, never the one that preceded them.
     if (entry.started && entry.pending) {
-      await Promise.allSettled([entry.pending]);
-      signal?.throwIfAborted();
+      await untilAborted(Promise.allSettled([entry.pending]), signal);
       guard(owner, id, entry);
     }
     try {
-      await prepare(owner, id, generation);
+      await untilAborted(prepare(owner, id, generation), signal);
     } catch (error) {
       signal?.throwIfAborted();
       guard(owner, id, entry);

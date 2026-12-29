@@ -274,6 +274,10 @@ describe.concurrent('createGitWorkspacePort', () => {
     const retried = await fixture.port.ensureWorkspace({ ...input, launch });
     expect(retried).toMatchObject({ baseSha: tip, headSha: tip, diverged: false });
     expect(readFileSync(join(retried.workspacePath, 'new-base.txt'), 'utf8')).toBe('advanced');
+    writeFileSync(join(retried.workspacePath, 'owner-note.txt'), 'kept');
+    await pushRemoteCommit(fixture, 'main', { 'later.txt': 'later' }, 'Advance again');
+    await expect(fixture.port.ensureWorkspace({ ...input, launch })).rejects.toThrow(/uncommitted/i);
+    expect(readFileSync(join(retried.workspacePath, 'owner-note.txt'), 'utf8')).toBe('kept');
   });
 
   it('does not reset unexpected work on an unpublished branch when restoring a planner', async ({ onTestFinished }) => {

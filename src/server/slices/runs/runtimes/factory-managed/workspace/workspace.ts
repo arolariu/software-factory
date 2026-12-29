@@ -190,7 +190,7 @@ export function createGitWorkspacePort(options: {
       const { stdout } = await git(path, ['remote', 'get-url', ...flags, '--all', 'origin'], { signal });
       const url = stdout.trimEnd();
       if (url !== remote && !(allowLocalRemotes && normalizeForCompare(url) === normalizeForCompare(remote))) {
-        throw new PlanningSourceError('Workspace origin does not match the connection. Check the connection and retry planning.');
+        throw new PlanningSourceError('The workspace Git origin no longer matches the connection. Stop the run and start a new one.');
       }
     }
   }
@@ -276,8 +276,9 @@ export function createGitWorkspacePort(options: {
       } catch (error) {
         signal?.throwIfAborted();
         if (!seed || !(error instanceof GitExecError) || !error.transient) throw error;
-        // A failed fetch can already have moved the tracking ref. Only the retained commit is eligible.
-        await git(path, ['fsck', '--full', '--no-dangling', '--no-progress', seed.sha], { signal });
+        // A failed fetch can already have moved the tracking ref. Only the retained commit is eligible; seeding
+        // hashed every copied object, so prove that commit's history is complete without rehashing it.
+        await git(path, ['fsck', '--connectivity-only', '--no-dangling', '--no-progress', seed.sha], { signal });
         return { baseSha: seed.sha, staleReason: error.transient } as const;
       }
     }
@@ -297,6 +298,10 @@ export function createGitWorkspacePort(options: {
     // A held launch leaves its branch at the older base; that branch has no work of its own to keep.
     if (local && local !== baseSha && !(await isAncestor(workspacePath, local, baseSha, signal))) {
       throw new PlanningSourceError('The local run branch already has work on it. Stop and start a new run.');
+    }
+    // Planning resets the checkout, so never reuse a kept workspace that holds files nobody committed.
+    if (local && (await git(workspacePath, ['status', '--porcelain'], { signal })).stdout.trim()) {
+      throw new PlanningSourceError('The run workspace has uncommitted changes. Save them elsewhere, then stop and start a new run.');
     }
     const args = local === baseSha ? ['checkout', branchName] : ['checkout', '--no-track', '-B', branchName, baseSha];
     await git(workspacePath, args, { signal });
