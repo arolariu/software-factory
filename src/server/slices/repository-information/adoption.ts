@@ -18,7 +18,7 @@ export function inspectTree(tree: SnapshotTree, pin: SourcePin, author: string, 
   if (manifest.repositoryId !== pin.repositoryId || (!trusted && manifest.source.ref !== pin.ref) ||
     manifest.lastIndexedBy.name !== author) throw new Error('FOREIGN_BRANCH');
   if (prior && !compatible(prior.manifest)) {
-    if (trusted && compatible(prior.manifest, prior.manifest.indexMetadata.icuVersion)) return { manifest, prior: null };
+    if (trusted && compatible(prior.manifest, 'rebuild')) return { manifest, prior: null };
     throw new Error('INCOMPATIBLE');
   }
   return { manifest, prior };

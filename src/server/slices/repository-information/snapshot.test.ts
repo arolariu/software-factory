@@ -192,6 +192,15 @@ it('accepts a 256-character identifier posting only in its exact signature spell
   expect(() => validateSnapshot(altered)).toThrow('Invalid evidence span');
 });
 
+it('requires a fresh build for the previous case-insensitive ignore policy', async () => {
+  const { manifest, tree } = await buildSnapshot(input, signal);
+  manifest.indexMetadata.policyVersion = 3;
+  const previous = new Map(tree).set('manifest.json', canonicalJson(manifest));
+  expect(() => inspectTree(previous, pin, input.author, false)).toThrow('INCOMPATIBLE');
+  expect(inspectTree(previous, pin, input.author, true).prior).toBeNull();
+  expect((await buildSnapshot({ ...input, prior: validateSnapshot(previous) }, signal)).kind).toBe('prepared');
+});
+
 it('never reuses or adopts an index built against different ICU data', async () => {
   const { manifest, tree } = await buildSnapshot(input, signal);
   manifest.indexMetadata.icuVersion = '1.0';

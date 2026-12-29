@@ -119,6 +119,31 @@ it('rejects repository or object substitution and missing GitHub blob sizes', as
   await expect(source.read(pin, { ...file('README.md'), blob: pin.commit }, signal)).rejects.toThrow('Source blob mismatch');
 });
 
+it('matches committed ignore rules case-sensitively on every host', async () => {
+  const rules = '*.md\n!public.md';
+  const inventory = await collectInventory({ ...reader,
+    list: async () => [file('.gitignore', rules), file('public.md'), file('PUBLIC.md')],
+    read: async () => Buffer.from(rules),
+  }, pin, signal);
+  expect(inventory.files.map(entry => entry.path)).toEqual(['public.md']);
+});
+
+it('applies nested negations in directory order only below included parents', async () => {
+  const rules = new Map([
+    ['!docs/.gitignore', '!public.md\n!open/\n!closed/public.md\n!vendor/public.md'],
+    ['!docs/closed/.gitignore', '!public.md'],
+    ['!docs/open/.gitignore', '!guide.md'],
+    ['.gitignore', '*.md\nclosed/\nopen/'],
+  ]);
+  const paths = ['!docs/public.md', '!docs/closed/public.md', '!docs/open/guide.md', '!docs/open/hidden.md',
+    '!docs/vendor/public.md', 'other/public.md', '!docs/open/code.ts', '!docs/closed/code.ts'];
+  const inventory = await collectInventory({ ...reader,
+    list: async () => [...rules].map(([path, text]) => file(path, text)).concat(paths.map(path => file(path))),
+    read: async (_, entry) => Buffer.from(rules.get(entry.path)!),
+  }, pin, signal);
+  expect(inventory.files.map(entry => entry.path)).toEqual(['!docs/open/code.ts', '!docs/open/guide.md', '!docs/public.md']);
+});
+
 it('applies tracked nested ignores, allowlists and size limits before extraction', async () => {
   const inventory = await collectInventory(reader, pin, signal);
   expect(inventory.files.map(f => f.path)).toEqual(['README.md', 'src/Order.cs']);
@@ -163,10 +188,26 @@ it('fails closed on cancellation, a forbidden ref, and unavailable access', asyn
     .rejects.toThrow('denied');
 });
 
+it('pins only the exact GitHub branch ref without requesting commit patches', async () => {
+  const branch = 'release/next+#1';
+  const ref = `refs/heads/${branch}`;
+  const object = { type: 'commit', sha: pin.commit };
+  const get = vi.fn(async (path: string) => path ? { ref, object } : { id: 42, default_branch: branch });
+  expect(await githubSource('42', get).pin(signal)).toEqual({ ...pin, ref });
+  expect(get.mock.calls.map(([path]) => path)).toEqual(['', '/git/ref/heads/release/next%2B%231']);
+  for (const response of [{ ref: `${ref}-other`, object }, { ref, object: { ...object, type: 'tag' } },
+    { ref, object: { ...object, sha: 'short' } }]) {
+    const source = githubSource('42', async path => path ? response : { id: 42, default_branch: branch });
+    await expect(source.pin(signal)).rejects.toThrow();
+  }
+  const invalid = githubSource('42', async () => ({ id: 42, default_branch: '../main' }));
+  await expect(invalid.pin(signal)).rejects.toThrow('Invalid source ref');
+});
+
 it('pins a non-main GitHub default and refuses a partial tree', async () => {
   const source = githubSource('42', async (path) => {
     if (!path) return { id: 42, default_branch: 'trunk' };
-    if (path === '/commits/trunk') return { sha: pin.commit };
+    if (path === '/git/ref/heads/trunk') return { ref: pin.ref, object: { type: 'commit', sha: pin.commit } };
     if (path === `/git/commits/${pin.commit}`) return { sha: pin.commit, tree: { sha: 'b'.repeat(40) } };
     return { tree: [], truncated: true };
   });

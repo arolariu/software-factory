@@ -28,7 +28,7 @@ it('indexes a scripted GitHub default branch, detects stale evidence and publish
   async function get(path: string) {
     const source = oid(text);
     if (path === '') return { id: 42, default_branch: 'stable' };
-    if (path === '/commits/stable') return { sha: source };
+    if (path === '/git/ref/heads/stable') return { ref: 'refs/heads/stable', object: { type: 'commit', sha: source } };
     if (path === `/git/commits/${source}`) return { sha: source, tree: { sha: oid(`tree-${source}`) } };
     if (path === `/git/trees/${oid(`tree-${source}`)}?recursive=1`) return tree(new Map([
       ['README.md', text], ['child/other.md', 'unapproved'], ['Root.ts', 'unapproved'],
@@ -97,7 +97,7 @@ it('reads GitHub source and information trees by the tree IDs returned for their
   const get = async (path: string) => {
     switch (path) {
       case '': return { id: 42, default_branch: 'stable' };
-      case '/commits/stable': return { sha: head };
+      case '/git/ref/heads/stable': return { ref: 'refs/heads/stable', object: { type: 'commit', sha: head } };
       case `/git/commits/${head}`: return { sha: head, tree: { sha: tree } };
       case `/git/trees/${tree}?recursive=1`: return { truncated: false,
         tree: [{ path: 'manifest.json', mode: '100644', sha: blob, type: 'blob', size: 2 }] };

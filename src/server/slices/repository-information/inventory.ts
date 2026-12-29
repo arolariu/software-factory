@@ -64,6 +64,45 @@ export async function readEligible(reader: SourceReader, pin: SourcePin, file: S
   return safeText(await readBytes(reader, pin, file, signal));
 }
 
+type Rules = { prefix: string; matcher: ReturnType<typeof ignore>; reopened?: Map<number, Rules> };
+
+// A nearer rule reopened a directory. Stop this matcher propagating its exclusion
+// to descendants without interpreting path text as a glob. Only use this copy below
+// a reopened directory at this depth; siblings still start with the original matcher.
+function reopen(rule: Rules, relative: string) {
+  const depth = relative.split('/').length - 1;
+  const reopened = rule.reopened ??= new Map<number, Rules>();
+  let copy = reopened.get(depth);
+  if (!copy) {
+    copy = { prefix: rule.prefix, matcher: ignore({ ignorecase: false }).add(rule.matcher).add(`!/${'*/'.repeat(depth)}`) };
+    reopened.set(depth, copy);
+  }
+  return copy;
+}
+
+function included(path: string, rules: Rules[]) {
+  if (!eligiblePath(path)) return false;
+  const applicable = rules.filter(rule => path.startsWith(rule.prefix));
+  const first = applicable[0];
+  if (!first) return true;
+  if (applicable.length === 1) return !first.matcher.ignores(path.slice(first.prefix.length));
+  // Decide each ancestor before consulting its own .gitignore. A child cannot reopen an excluded parent.
+  for (let end = path.indexOf('/'); ; end = path.indexOf('/', end + 1)) {
+    const candidate = end < 0 ? path : path.slice(0, end + 1);
+    let ignored = false;
+    const excluded = [];
+    for (const [index, { prefix, matcher }] of applicable.entries()) {
+      if (prefix.length >= candidate.length) break;
+      const relative = candidate.slice(prefix.length);
+      const result = matcher.test(relative);
+      if (result.ignored || result.unignored) ignored = result.ignored;
+      if (result.ignored && end >= 0) excluded.push({ index, relative });
+    }
+    if (ignored || end < 0) return !ignored;
+    for (const { index, relative } of excluded) applicable[index] = reopen(applicable[index]!, relative);
+  }
+}
+
 export async function collectInventory(reader: SourceReader, pin: SourcePin, signal: AbortSignal) {
   signal.throwIfAborted();
   if (!pin.ref.startsWith('refs/heads/') || pin.ref === `refs/heads/${INFORMATION_BRANCH}` ||
@@ -75,22 +114,21 @@ export async function collectInventory(reader: SourceReader, pin: SourcePin, sig
   const ignores = tree.filter(file => /(?:^|\/)\.gitignore$/u.test(file.path)).sort((a, b) => compare(a.path, b.path));
   checkLimits(ignores, 'Ignore files', 256, 1024 * 1024);
   if (ignores.length) await reader.preload?.(ignores, signal);
-  const rules: { prefix: string; matcher: ReturnType<typeof ignore> }[] = [];
+  const rules: Rules[] = [];
   const policy = createHash(SHA256_ALGORITHM).update(String(policyVersion));
   for (const file of ignores) {
     const bytes = await readBytes(reader, pin, file, signal);
     if (!isUtf8(bytes) || bytes.includes(0)) throw new Error('Invalid ignore rules');
     const text = Buffer.from(bytes).toString('utf8');
     policy.update(JSON.stringify([file.path, file.blob, sha256Hex(text)]));
-    rules.push({ prefix: file.path.slice(0, -'.gitignore'.length), matcher: ignore().add(text) });
+    rules.push({ prefix: file.path.slice(0, -'.gitignore'.length), matcher: ignore({ ignorecase: false }).add(text) });
   }
-  const allowed = (path: string) => eligiblePath(path) &&
-    !rules.some(({ prefix, matcher }) => path.startsWith(prefix) && matcher.ignores(path.slice(prefix.length)));
+  rules.sort((a, b) => a.prefix.length - b.prefix.length);
   const files: SourceFile[] = [];
   const incompleteCsharp = new Set<string>();
   const oversized: NonNullable<InformationDiscoveryDto['oversized']> = { count: 0, largestBytes: 0, maximumBytes: maxSourceBytes };
   for (const { path, blob, size } of tree) {
-    const eligible = allowed(path);
+    const eligible = included(path, rules);
     if ((!eligible || size > maxSourceBytes) && path.endsWith('.cs')) incompleteCsharp.add(posix.dirname(path));
     if (!eligible) continue;
     if (size > maxSourceBytes) {

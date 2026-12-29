@@ -548,9 +548,11 @@ The [source policy](../src/server/slices/repository-information/policy.ts)
 recognizes Markdown (`.md`), TypeScript (`.ts`), TSX (`.tsx`), C# (`.cs`),
 JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), Python (`.py`), Go (`.go`),
 Rust (`.rs`) and Java (`.java`) in any eligible folder.
-Only regular files qualify. Committed ignore rules,
-hidden paths, generated and vendor exclusions and sensitive names narrow the
-list before review. Unsupported and excluded entries contribute to the
+Only regular files qualify. Committed `.gitignore` rules match case-sensitively
+on every host. A nearer rule can override an earlier one, but cannot restore
+files below a still-excluded directory. Hidden paths, generated and vendor
+exclusions and sensitive names remain excluded regardless of negations.
+Unsupported and excluded entries contribute to the
 skipped count, not to the choices. Text and secret checks run after selection.
 A skipped file is not evidence. The parser does not execute
 the project. The bundled Tree-sitter grammars parse declarations locally.
@@ -627,9 +629,11 @@ object store and an isolated index, never the checkout or an upstream.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
 - A locally verified index appears **Out of date** after a change to ICU
-  word segmentation. The same applies to a locally verified version 1 index.
+  word segmentation or an upgrade from case-insensitive ignore matching.
+  Review your groups again after the ignore policy changes; previous approvals
+  do not carry over. The same rebuild applies to a locally verified version 1 index.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
-  index in either case cannot be adopted. Rebuild it on the original installation
+  index in these cases cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.
 - If the verified branch disappears, restore the verified head and recheck.
   Removing content from the latest index does not erase prior commits.

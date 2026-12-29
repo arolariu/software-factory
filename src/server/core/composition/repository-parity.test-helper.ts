@@ -106,7 +106,9 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
     ] });
     if (path === '/user/installations/13/repositories') return Response.json({ repositories: [repo] });
     if (path === '/repos/fixture/catalog' || path === '/repositories/91') return Response.json(repo);
-    if (path.endsWith('/commits/reviewed')) return Response.json({ sha: source() });
+    if (path.endsWith('/git/ref/heads/reviewed')) {
+      return Response.json({ ref: 'refs/heads/reviewed', object: { type: 'commit', sha: source() } });
+    }
     if (path.endsWith('/git/ref/heads/software-factory-information')) {
       const sha = git('--git-dir', transport.remote, 'branch', '--list', '--format=%(objectname)', 'software-factory-information');
       return sha ? Response.json({ object: { sha } }) : new Response(null, { status: 404 });
@@ -189,7 +191,7 @@ async function createPair(files: ReadonlyMap<string, string>) {
     function costs() {
       counters.networkCalls = paths.length;
       counters.blobGets = paths.filter(path => path.includes('/git/blobs/')).length;
-      counters.sourceGets = paths.filter(path => path.endsWith('/commits/reviewed')).length;
+      counters.sourceGets = paths.filter(path => path.endsWith('/git/ref/heads/reviewed')).length;
       counters.gitProcesses = transport.commands.length;
       counters.batches = transport.commands.filter(args => args.includes('--batch')).length;
       counters.individual = transport.commands.filter(args => args.includes('cat-file') && !args.includes('--batch')).length;

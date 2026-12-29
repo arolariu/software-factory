@@ -46,6 +46,40 @@ it('binds the authenticated command to the observed source and does not publish 
   } finally { await app.close(); }
 });
 
+it('serves progress and cancellation over HTTP during in-memory Markdown extraction', async () => {
+  const texts = new Map(Array.from({ length: 2000 }, (_, i) => [`guide-${i}.md`, `# Guide ${i}\n${'word '.repeat(100)}`]));
+  const { service, owner, connectionId, state, deps } = await evaluationFixture(texts);
+  const app = Fastify();
+  const origin = 'https://factory.example';
+  registerInformationRoutes(app, createSessionGuards({ origin, resolveRequester: () => owner, verifyCsrf: () => true }), service);
+  const headers = { cookie: 'factory_session=one', origin, 'x-csrf-token': 'fixture' };
+  const { reader } = await deps.access(owner, connectionId);
+  const started = Promise.withResolvers<void>();
+  const read = reader.read;
+  const reads = vi.spyOn(reader, 'read').mockImplementationOnce((...args) => {
+    started.resolve();
+    return read(...args);
+  });
+  try {
+    const base = await app.listen({ host: '127.0.0.1', port: 0 });
+    const url = `${base}/api/connections/${connectionId}/repository-information`;
+    const post = (path: string, body: object) => fetch(url + path, { method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+    const page = await service.discover(owner, connectionId, new AbortController().signal);
+    const result = post('/operations', { requestId: 'stop', action: 'index', generation: page.generation,
+      expectedHead: null, expectedSource: page.source, selected: [0], discovery: page.fingerprint });
+    await Promise.race([started.promise, result]);
+    const progress = await (await fetch(url, { headers })).json();
+    const cancel = await post('/operations/stop/cancel', {});
+    expect(progress).toMatchObject({ phase: 'extracting', total: texts.size, operationId: 'stop' });
+    expect(progress.done).toBeGreaterThan(0);
+    expect(cancel.status).toBe(200);
+    expect(await (await result).json()).toMatchObject({ reason: 'CANCELLED' });
+    expect(reads.mock.calls.length).toBeLessThan(texts.size);
+    expect(state.writes).toBe(0);
+  } finally { await app.close(); }
+});
+
 it('reports measured discovery failures without disclosing denied paths', async () => {
   const texts = new Map(Array.from({ length: 257 }, (_, i) => [`private-${i}/.gitignore`, '']));
   const { service, owner, connectionId, state } = await evaluationFixture(texts);

@@ -265,6 +265,7 @@ it('uses committed default and configured target, not working HEAD', async () =>
     expect(result.individual).toBe(0);
   }
   expect(github.networkCalls).toBeLessThan(40);
+  expect(github.sourceGets).toBeGreaterThan(0);
   expect(github.sourceGets).toBeLessThanOrEqual(4);
   expect(pair.git('branch', '--show-current')).toBe('main');
   expect(pair.git('status', '--porcelain')).toBe('M README.md');

@@ -29,8 +29,13 @@ export function githubSource(repositoryId: string, get: (path: string, signal: A
       const repo = payload(Type.Object({ id: Type.Integer(), default_branch: Type.String({ minLength: 1 }) }),
         await get('', signal));
       if (String(repo.id) !== repositoryId) throw new Error('Repository binding changed');
-      const commit = payload(Type.Object({ sha }), await get(`/commits/${encodeURIComponent(repo.default_branch)}`, signal));
-      return { repositoryId, ref: `refs/heads/${repo.default_branch}`, commit: commit.sha };
+      const branch = repo.default_branch.split('/');
+      if (branch.some(part => !part || part === '.' || part === '..')) throw new Error('Invalid source ref');
+      const ref = `refs/heads/${repo.default_branch}`;
+      const target = payload(Type.Object({ ref: Type.String(), object: Type.Object({ type: Type.Literal('commit'), sha }) }),
+        await get(`/git/ref/heads/${branch.map(encodeURIComponent).join('/')}`, signal));
+      if (target.ref !== ref) throw new Error('Source ref changed');
+      return { repositoryId, ref, commit: target.object.sha };
     },
     async list(pin, signal) {
       if (objects) return objects.list(pin.commit, signal);

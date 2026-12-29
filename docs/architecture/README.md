@@ -379,7 +379,11 @@ start checked on a later review of the same binding, ref and policy.
 
 The slice builds a structural snapshot from selected Markdown and declarations,
 checks the resulting shards and verifies both revisions before publication.
-Selection precedes blob batching, record reuse and link resolution.
+GitHub pins the exact default branch through the Git ref endpoint, checking
+the ref name and commit object ID without requesting commit patches.
+Selection precedes blob batching, record reuse and link resolution. During
+extraction, the server yields between files after 16 ms of work so progress
+and cancellation requests can run even when all reads resolve from memory.
 One remark parse supplies headings, links and positions for masking Markdown
 destinations, reference definitions, HTML and autolinks before extracting terms.
 YAML and TOML front matter are not evidence. Adding eligible paths can require

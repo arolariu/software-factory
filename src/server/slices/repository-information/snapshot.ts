@@ -1,4 +1,5 @@
 import { posix } from 'node:path';
+import { setImmediate } from 'node:timers/promises';
 import { parseInformationManifest, type InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { csharpVersion, dotnetVersion, resolveCsharp } from './csharp-resolution.js';
@@ -30,9 +31,11 @@ function versions(icuVersion = process.versions['icu']) {
     parserVersions: { markdown: 4, typescript: 5, tsx: 5, javascript: 1, csharp: 6, python: 2, go: 2, rust: 2, java: 2 } };
 }
 
-export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata'>, icuVersion?: string) {
+export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata'>, mode: 'reuse' | 'rebuild' = 'reuse') {
   const { counts: _counts, shards: _shards, profile: _profile, ...previous } = manifest.indexMetadata;
-  return canonicalJson(previous) === canonicalJson(versions(icuVersion));
+  const expected = versions(mode === 'rebuild' ? previous.icuVersion : undefined);
+  if (mode === 'rebuild' && previous.policyVersion === 3) expected.policyVersion = 3;
+  return canonicalJson(previous) === canonicalJson(expected);
 }
 
 const compilers = { typescript: resolveTypescript, csharp: resolveCsharp };
@@ -234,7 +237,13 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
   let malformed = reusePlan.malformed;
   let recordBytes = 0;
   let references = 0;
+  let lastYield = performance.now();
   for (const [index, file] of inventory.files.entries()) {
+    // Batched reads and reused entries may never return control to HTTP on their own.
+    if (performance.now() - lastYield >= 16) {
+      await setImmediate();
+      lastYield = performance.now();
+    }
     signal.throwIfAborted();
     const existing = old.get(file.path);
     progress?.('extracting', index, inventory.files.length);

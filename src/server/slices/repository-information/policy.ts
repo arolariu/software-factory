@@ -1,7 +1,7 @@
 import { isUtf8 } from 'node:buffer';
 import { redactSecrets } from '../../core/security/activity-redact.js';
 
-export const policyVersion = 3;
+export const policyVersion = 4;
 export { maxSourceBytes } from '../../../shared/slices/repository-information/limits.js';
 const excluded = /^(?:node_modules|vendor|dist|build|coverage|bin|obj|target|generated|third[_-]party)$/iu;
 const sensitive = /(?:^|[._ -])(?:secrets?|credentials?|passwords?|passwd|private[-_ ]?keys?|api[-_ ]?keys?|access[-_ ]?tokens?|id_rsa|id_ed25519|env)(?:[._ -]|$)/iu;
