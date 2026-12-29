@@ -57,6 +57,21 @@ it('does not upgrade failed passive rereads to a write-capable Sync on the next 
   expect(posts).toEqual(['/api/connections/c1/snapshot-refresh']);
 });
 
+it('leaves unavailable Classic Git recovery to the read-only server job', async () => {
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], provider: 'local_git', host: 'local', generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    return new Response(null, { status: 503 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+});
+
 it('shows automatic Sync progress and re-reads until the repository becomes current', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   let snapshotReads = 0;

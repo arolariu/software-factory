@@ -486,7 +486,7 @@ reads share the pending Sync for that connection generation.
 
 | [Recovery setting](../src/server/slices/repositories/sync.ts) | Default | Meaning |
 |---|---|---|
-| `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` turns off automatic recovery and visible queue refresh. Manual Sync and the Issues page's one-time retry for ordinary failed reads remain available. |
+| `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` turns off automatic recovery and visible queue refresh. Manual Sync and the Issues page's one-time retry for ordinary hosted reads remain available. Classic Git uses only server-owned read-only automatic recovery. |
 | `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` | `60000` | Positive integer milliseconds between automatic attempts for the connection. |
 
 Connecting a writable GitHub repository **also** creates its

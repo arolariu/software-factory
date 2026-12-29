@@ -646,7 +646,7 @@ export function evaluateAutomaticSyncEpisode(input: {
 
   const unattemptedFailed = recoveryFailed.filter(
     (c) =>
-      !next.automaticSyncAttempted.includes(c.id) && !activeSyncConnections.includes(c.id),
+      c.provider !== 'local_git' && !next.automaticSyncAttempted.includes(c.id) && !activeSyncConnections.includes(c.id),
   );
   if (unattemptedFailed.length === 0) return { next };
 
@@ -779,7 +779,7 @@ export function formatAutomaticSyncProgressLabel(input: {
     (failedRepos.length > 0 &&
       (scopeSyncing ||
         syncingRepos.length > 0 ||
-        failedRepos.some((c) => !automaticSyncAttempted.includes(c.id))));
+        failedRepos.some((c) => c.provider !== 'local_git' && !automaticSyncAttempted.includes(c.id))));
   if (!active) return null;
   const names = (
     automaticSyncTargets.length > 0
