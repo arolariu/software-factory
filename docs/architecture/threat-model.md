@@ -310,6 +310,11 @@ Only local confirmation approves exact folder/format digests for this connection
 generation, repository, ref and policy. A changed selection invalidates open
 reviews and prior evidence before staging. A failed or cancelled operation does
 not restore the old selection. Recheck the binding, writer and scope at dispatch.
+Do not persist a list of rejected inputs for incremental indexing. Reconstruct
+membership from authorized Git listings and committed ignore rules. An
+unavailable information tree is not evidence of a missing branch. After
+dispatch, verify the recorded parent, operation marker, author and full tree
+digest before confirming; never infer success from an author or ref alone.
 Index only regular eligible blobs from a pinned committed tree. Do not follow
 links, run builds or copy method bodies into evidence. Secret detection is
 not a guarantee that an eligible repository is safe to share. Terms, links and

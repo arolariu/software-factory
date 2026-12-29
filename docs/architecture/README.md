@@ -387,8 +387,12 @@ re-reading unchanged documents and modules: omitted links have no stored target.
 The factory recomputes the profile and graph from approved facts on every build.
 TypeScript calls can depend on intermediate files and C# calls on other overloads.
 A change in selected compiler inputs invalidates that language's bindings. When a
-prior build skipped files, even a new commit with the same recorded modules
-requires fresh verification. The compiler never requests additional blobs.
+prior build skipped files, a moved tip can require listing the old pinned tree
+and applying its committed ignore rules to the same selection. Compare inputs
+that yielded no shard too. Stable omissions do not force another parse or
+compiler pass on a document edit. A change in ignored or oversized C# siblings
+can invalidate bindings even when the skipped count stays constant.
+The compiler never requests additional blobs.
 Adoption checks the manifest’s selection digest against the confirmed groups
 before reading source content. At an older source commit, the factory applies
 the same group digests to that tree’s eligible files, not the current page

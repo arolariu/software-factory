@@ -24,6 +24,7 @@ interface Entry {
   source?: string;
   ref?: string;
   head?: string | null;
+  unavailableHead?: string | null;
 }
 const infoRef = branchRef(INFORMATION_BRANCH);
 
@@ -62,6 +63,23 @@ async function requireReachable(dir: string, oid: string, tip: string | null | u
   }
 }
 
+async function refreshInformation(entry: Entry, head: string | null, fetch: (target: string, oid: string) => Promise<void>) {
+  entry.head = null;
+  entry.unavailableHead = null;
+  if (!head) return 'absent' as const;
+  try {
+    if (!objectId.test(head)) throw new Error('HEAD_CHANGED');
+    await fetch(infoRef, head);
+    entry.head = head;
+    return 'ready' as const;
+  } catch (error) {
+    entry.controller.signal.throwIfAborted();
+    if (!(error instanceof Error && error.message === 'HEAD_CHANGED')) entry.unavailableHead = head;
+    logEvent('warn', 'INFORMATION_FETCH_FAILED', {}, error);
+    return 'failed' as const;
+  }
+}
+
 async function refresh(entry: Entry, url: string, token: string | undefined) {
   const { dir, controller: { signal } } = entry;
   const options = { signal, ...(token && { githubToken: token }) };
@@ -87,18 +105,7 @@ async function refresh(entry: Entry, url: string, token: string | undefined) {
   await fetch(ref, source);
   entry.source = source;
   entry.ref = ref;
-  entry.head = null;
-  if (!head) return { information: 'absent', hit } as const;
-  try {
-    if (!objectId.test(head)) throw new Error('HEAD_CHANGED');
-    await fetch(infoRef, head);
-    entry.head = head;
-    return { information: 'ready', hit } as const;
-  } catch (error) {
-    signal.throwIfAborted();
-    logEvent('warn', 'INFORMATION_FETCH_FAILED', {}, error);
-    return { information: 'failed', hit } as const;
-  }
+  return { information: await refreshInformation(entry, head, fetch), hit };
 }
 
 export function createGitHubCache(root: string, current: (owner: Requester, id: string) => Binding | undefined,
@@ -178,6 +185,7 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
           unavailable(entry);
         }
         if (entry.status.state !== 'ready') throw new Error('CACHE_UNAVAILABLE');
+        if (head && head === entry.unavailableHead) throw new Error('CACHE_UNAVAILABLE');
         if (source) await requireReachable(entry.dir, source, entry.source, 'SOURCE_CHANGED');
         if (head) await requireReachable(entry.dir, head, entry.head, 'HEAD_CHANGED');
         const value = await work(entry.dir);

@@ -13,6 +13,115 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('publishes and refreshes over 10 MiB and 1,000 changed shards through both configured connectors', async () => {
+  const corpus = (revision: number) => new Map(Array.from({ length: 1001 }, (_, i) =>
+    [`docs/${i}.md`, `# Guide ${i} edition ${revision}\n${'# Section\n'.repeat(18)}`]));
+  const pair = await pairedRepositories(new Map([...corpus(1), ['README.md', '# First'], ['empty.md', ' ']]));
+  const previous = new Map<string, string>();
+  const digests = new Map<string, string[]>();
+  for (const phase of ['cold', 'unchanged', 'edit', 'large']) {
+    if (phase === 'edit') pair.edit(new Map([['README.md', '# Second']]));
+    if (phase === 'large') pair.edit(corpus(2));
+    for (const adapter of [pair.classic, pair.github]) {
+      const { module, id, owner, costs } = adapter;
+      const github = adapter === pair.github;
+      const prior = previous.get(id);
+      const command = await adapter.review(phase);
+      let polls = 0;
+      pair.duringRead(async () => {
+        const before = costs();
+        for (let i = 0; i < 3; i++) {
+          expect((await module.status(owner, id)).operationId).toBe(phase);
+          polls++;
+        }
+        expect(costs()).toEqual(before);
+      });
+      const result = await module.start(owner, id, command);
+      pair.duringRead();
+      expect(result).toMatchObject({ state: 'current', reason: null, counts: { files: 1002, skipped: 1 } });
+      const cost = costs();
+      const pack = phase === 'large' || phase === 'cold';
+      const reads = phase === 'unchanged' ? [] : [phase === 'cold' ? 1003 : phase === 'edit' ? 1 : 1001];
+      expect(cost.reads).toEqual(reads);
+      expect(polls).toBe(reads.length * 3);
+      expect(cost).toMatchObject({ blobGets: 0, individual: 0, pushes: Number(github && pack),
+        mutations: Number(github && phase === 'edit'), updates: Number(!github && phase !== 'unchanged') });
+      if (!github) expect(cost).toMatchObject({ networkCalls: 0, transfers: 0 });
+      else expect(cost.networkCalls).toBeLessThan(50);
+      expect(result.head).toBe(adapter.head());
+      if (phase === 'unchanged') expect(result.head).toBe(prior);
+      else expect(adapter.parents()).toBe(prior ?? '');
+      previous.set(id, result.head!);
+      const tree = await adapter.readTree(result.head!);
+      const { manifest } = validateSnapshot(tree);
+      expect(manifest.source).toEqual(command.expectedSource);
+      expect(manifest.indexMetadata.shards.reduce((sum, item) => sum + item.bytes, 0)).toBeGreaterThan(10 * 1024 ** 2);
+      const shards = manifest.indexMetadata.shards.map(item => item.digest);
+      const before = digests.get(id);
+      expect(shards.filter((value, i) => value !== before?.[i])).toHaveLength(
+        phase === 'cold' ? 1002 : phase === 'large' ? 1001 : phase === 'edit' ? 1 : 0);
+      digests.set(id, shards);
+    }
+    const classic = digests.get(pair.classic.id)!;
+    expect(digests.get(pair.github.id)!.every((value, i) => value === classic[i])).toBe(true);
+  }
+});
+
+it.each(['classic', 'github'] as const)('recovers a lost %s update after restart without redispatch', async connector => {
+  const pair = await pairedRepositories(new Map([['README.md', '# First']]));
+  const adapter = pair[connector];
+  const { module, id, owner, costs } = adapter;
+  await adapter.index();
+  pair.edit(new Map([['README.md', '# Second']]));
+  const cancel = await adapter.review('cancel');
+  pair.duringRead(async () => { await module.cancel(owner, id, cancel.requestId); });
+  expect((await module.start(owner, id, cancel)).reason).toBe('CANCELLED');
+  pair.duringRead();
+  expect(adapter.head()).toBe(cancel.expectedHead);
+  expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0 });
+  const moved = await adapter.review('moved');
+  pair.duringRead(async () => { pair.edit(new Map([['README.md', '# Third']])); });
+  expect((await module.start(owner, id, moved)).reason).toBe('SOURCE_CHANGED');
+  pair.duringRead();
+  expect(adapter.head()).toBe(moved.expectedHead);
+  expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0 });
+  const command = await adapter.review('update');
+  pair.loseReply();
+  expect((await module.start(owner, id, command)).reason).toBe('UNVERIFIED');
+  const actualHead = adapter.head();
+  expect(actualHead !== command.expectedHead).toBe(true);
+  const restarted = await pair.restart();
+  expect((await restarted.start(owner, id, command)).reason).toBe('UNVERIFIED');
+  const rechecked = await restarted.recheck(owner, id);
+  expect(rechecked).toMatchObject({ state: 'current', head: actualHead });
+  expect((await restarted.start(owner, id, command)).head).toBe(actualHead);
+  const { mutations, updates, pushes } = costs();
+  expect(mutations + updates + pushes).toBe(1);
+});
+
+it('preserves the trusted GitHub head without dispatch after write permission loss', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# First']]));
+  const { module, id, owner, review, costs, head } = pair.github;
+  await pair.github.index();
+  pair.edit(new Map([['README.md', '# Next']]));
+  const command = await review('lost');
+  pair.duringRead(async () => { pair.forbidWrite(); });
+  expect(await module.start(owner, id, command)).toMatchObject({ state: 'stale', reason: 'ACCESS_DENIED' });
+  expect(head()).toBe(command.expectedHead);
+  expect(costs()).toMatchObject({ pushes: 0, mutations: 0 });
+});
+
+it('retires pending reviews and staged retries on Classic disconnect', async () => {
+  const pair = await pairedRepositories(new Map([['README.md', '# First']]));
+  const clear = vi.spyOn(pair.classic.module, 'clearRetry');
+  const command = await pair.classic.review('disconnect');
+  pair.disconnectClassic();
+  const { module, owner, id } = pair.classic;
+  await expect(module.start(owner, id, command)).rejects.toThrow();
+  expect(clear).toHaveBeenCalledOnce();
+  expect(pair.classic.costs().updates).toBe(0);
+});
+
 it('binds only committed approved C# overloads on both configured connectors', async () => {
   const pair = await pairedRepositories(new Map([
     ['Api.cs', 'namespace Catalog; static class Api { public static void Run(string s) {} public static void Run(int i) {} }'],

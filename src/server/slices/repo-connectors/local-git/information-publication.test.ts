@@ -73,6 +73,25 @@ it('refuses to commit a prepared ref after the owner disconnects during preparat
   await expect(target.readTree(initial)).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
 });
 
+it.each(['main', 'software-factory-information'])('atomically refuses a late race on %s', async branch => {
+  const { connector, binding, initial, git } = await connectedFixture();
+  const target = connector.informationPublication(binding);
+  const files = new Map([['manifest.json', '{}']]);
+  const head = await target.write(null, initial, files, 'index');
+  const other = git('commit-tree', 'HEAD^{tree}', '-p', initial, '-m', 'race');
+  const run = localGit.gitText;
+  const commands = vi.spyOn(localGit, 'gitText').mockImplementation(async (cwd, args, options) => {
+    if (args[0] === 'update-ref') git('update-ref', `refs/heads/${branch}`, other);
+    return run(cwd, args, options);
+  });
+  const dispatch = vi.fn();
+  try {
+    await expect(target.write(head, initial, files, 'index', files, dispatch)).rejects.toThrow();
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(await target.head()).toBe(branch === 'main' ? head : other);
+  } finally { commands.mockRestore(); }
+});
+
 it('creates an independent root and only advances the expected unoccupied information ref', async () => {
   const { connector, binding, initial, git } = await connectedFixture();
   const target = connector.informationPublication(binding);

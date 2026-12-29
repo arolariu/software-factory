@@ -2,9 +2,9 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
-import { expect, it, vi } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import * as logger from '../../core/telemetry/logger.js';
-import { ProviderFailure } from '../artifacts/module.js';
+import { BeforeDispatchFailure, ProviderFailure } from '../artifacts/module.js';
 import { informationStatus } from '../../../shared/slices/repository-information/schemas.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import { createRepositoryInformationModule } from './module.js';
@@ -604,6 +604,38 @@ it('does not cancel a dispatched write or reuse it after an unconfirmed reply', 
   await expect(service.start(owner, id, { ...command, requestId: 'second' })).rejects.toThrow();
 });
 
+it.each(['read-only', 'denied', 'forbidden', 'revoked'])('drops a refused stage on %s access even after restoration', async reason => {
+  const { deps, owner, connectionId: id, state } = await evaluationFixture();
+  const access = await deps.access(owner, id);
+  const read = vi.spyOn(access.reader, 'read');
+  let writable = true;
+  const service = createRepositoryInformationModule({ ...deps, access: async () => {
+    if (!writable && reason === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    return { ...access, writable, git: {
+      ...access.git, async write(...args) {
+        if (reason === 'forbidden' || reason === 'revoked') {
+          args[5]?.();
+          if (reason === 'revoked') throw new BeforeDispatchFailure(new ApiFailure('ACCESS_DENIED'));
+          throw new ProviderFailure(403);
+        }
+        throw new Error('PUSH_REFUSED');
+      },
+    } };
+  } });
+  const command = { action: 'index' as const, generation: state.generation, expectedHead: null,
+    ...await reviewAll(service, owner, id), expectedSource: (await service.status(owner, id)).source! };
+  const result = await service.start(owner, id, { ...command, requestId: 'first' });
+  writable = reason === 'forbidden' || reason === 'revoked';
+  expect(result.reason).toBe(writable ? 'ACCESS_DENIED' : 'PUSH_REFUSED');
+  if (reason === 'denied') await expect(service.status(owner, id)).rejects.toThrow('ACCESS_DENIED');
+  if (reason === 'read-only') expect((await service.status(owner, id)).reason).toBe('ACCESS_DENIED');
+  writable = true;
+  read.mockClear();
+  await service.start(owner, id, { ...command, ...await reviewAll(service, owner, id), requestId: 'retry' });
+  expect(read).toHaveBeenCalled();
+  expect(state.writes).toBe(0);
+});
+
 it('invalidates refused staging after source drift and blocks read-only writes on the resulting index', async () => {
   const { deps, owner, connectionId: id, state } = await evaluationFixture();
   const access = await deps.access(owner, id);
@@ -852,7 +884,7 @@ it('reports staging failures, refuses a second writer and retires interrupted st
   expect(state.writes).toBe(0);
 });
 
-it('indexes once, reconciles a lost reply and refuses stale confirmation and unexpected heads', async () => {
+it('reconciles a lost response without another write', async () => {
   const { db, connector, binding, owner, connectionId, git } = await connectedFixture();
   const reader = connector.informationSource(binding);
   const target = connector.informationPublication(binding);
@@ -875,22 +907,28 @@ it('indexes once, reconciles a lost reply and refuses stale confirmation and une
     ...await reviewAll(module, owner, connectionId), expectedSource: status.source!, expectedHead: null };
   const uncertain = await module.start(owner, connectionId, command);
   expect(uncertain.reason).toBe('UNVERIFIED');
-  const restarted = createRepositoryInformationModule({ db, access });
-  const confirmed = await restarted.recheck(owner, connectionId);
-  expect(confirmed.state).toBe('current');
-  expect(confirmed.audit?.lastIndexedBy.name).toBe('Software Factory');
-  expect((await restarted.start(owner, connectionId, command)).head).toBe(confirmed.head);
+  const actualHead = await target.head();
+  const reopened = new SQLite(db.serialize());
+  onTestFinished(() => { reopened.close(); });
+  const restarted = createRepositoryInformationModule({ db: reopened, access });
+  expect((await restarted.start(owner, connectionId, command)).reason).toBe('UNVERIFIED');
+  const rechecked = await restarted.recheck(owner, connectionId);
+  expect(writes).toBe(1);
+  expect(rechecked.head).toBe(actualHead);
+  expect(rechecked.state).toBe('current');
+  expect(rechecked.audit?.lastIndexedBy.name).toBe('Software Factory');
+  expect((await restarted.start(owner, connectionId, command)).head).toBe(rechecked.head);
   expect(writes).toBe(1);
   await expect(restarted.start(owner, connectionId, { ...command, action: 'reindex' })).rejects.toThrow();
   const refresh = { ...command, ...await reviewAll(restarted, owner, connectionId),
-    requestId: 'again', expectedHead: confirmed.head, action: 'reindex' as const };
-  expect((await restarted.start(owner, connectionId, refresh)).head).toBe(confirmed.head);
+    requestId: 'again', expectedHead: rechecked.head, action: 'reindex' as const };
+  expect((await restarted.start(owner, connectionId, refresh)).head).toBe(rechecked.head);
   expect(writes).toBe(1);
   git('commit', '--allow-empty', '-qm', 'new tip');
   expect((await restarted.status(owner, connectionId)).state).toBe('stale');
   await expect(restarted.start(owner, connectionId, { ...refresh, requestId: 'stale' })).rejects.toThrow();
-  const foreign = await target.write(confirmed.head, git('rev-parse', 'HEAD'),
-    await target.readTree(confirmed.head!), 'External edit');
+  const foreign = await target.write(rechecked.head, git('rev-parse', 'HEAD'),
+    await target.readTree(rechecked.head!), 'External edit');
   expect((await restarted.status(owner, connectionId)).reason).toBe('ADOPTION_REQUIRED');
   expect(await target.head()).toBe(foreign);
   const observed = await restarted.status(owner, connectionId);

@@ -16,6 +16,11 @@ nor the artifact branch may be checked out in any worktree. Manual merges requir
 exact ancestry.
 Local repositories do not dispatch scheduled jobs.
 
+[Manual repository indexing](../operations.md#index-a-repository) is a
+connection operation, not an issue run. GitHub.com and Classic Git both
+support it without a Copilot session or a runtime selection. It does not
+enable a drafting mode or change the available run options.
+
 ## Issue runs
 
 | | GitHub-managed | Factory-managed |

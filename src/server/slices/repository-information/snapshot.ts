@@ -5,7 +5,7 @@ import { csharpVersion, dotnetVersion, resolveCsharp } from './csharp-resolution
 import { extractDeclarations } from './declarations.js';
 import { extractDocument, referenceKeys } from './documents.js';
 import { resolveGraph } from './graph.js';
-import { bound, readEligible, selectionDigest, type selectInventory } from './inventory.js';
+import { bound, collectInventory, groupId, readEligible, selectionDigest, selectInventory } from './inventory.js';
 import { compilerFor, policyVersion } from './policy.js';
 import { profileFor } from './profile.js';
 import { checkIndexBytes, countsFor, schemaText, validateSnapshot, type IndexedFile } from './shards.js';
@@ -115,34 +115,75 @@ function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, un
   return { kind: noOp ? 'unchanged' : 'prepared', tree, manifest };
 }
 
-function needsBinding(prior: ReturnType<typeof validateSnapshot>, pin: SourcePin, inventory: BuildInput['inventory'],
-  paths: Map<string, string>, language: keyof typeof compilers) {
-  // A screened module can affect a re-export or path ambiguity without yielding a shard.
-  const { counts } = prior.manifest.indexMetadata;
-  if (prior.manifest.selectionDigest !== selectionDigest(inventory.groups)) return true;
-  if (counts.skipped !== inventory.skipped || (counts.skipped && prior.manifest.source.commit !== pin.commit)) return true;
-  const current = inventory.files.filter(file => compilerFor(file.path) === language);
-  return current.length !== prior.files.filter(entry => compilerFor(entry.file.path) === language).length ||
-    current.some(file => paths.get(file.path) !== file.blob);
+// Reconstruct omissions from the pinned listing, never a persisted list of rejected paths.
+async function previousInputs({ pin, reader, inventory }: BuildInput, prior: ReturnType<typeof validateSnapshot>,
+  signal: AbortSignal) {
+  const { source, indexMetadata: { counts } } = prior.manifest;
+  const published = prior.files.map(entry => entry.file);
+  if (!counts.skipped) return { files: published, incompleteCsharp: new Set<string>() };
+  if (source.commit === pin.commit) {
+    if (counts.skipped !== inventory.skipped + inventory.files.length - published.length) return null;
+    return inventory;
+  }
+  try {
+    const historical = await collectInventory(reader, { ...pin, ...source }, signal);
+    const approved = new Set(inventory.groups);
+    return selectInventory(historical, historical.groups.filter(group => approved.has(groupId(group))).map(group => group.position));
+  } catch (error) {
+    signal.throwIfAborted();
+    // A rewritten history can make the old revision unreachable. Rebuild only from the reviewed tip.
+    if (error instanceof Error && ['SOURCE_CHANGED', 'LOCAL_GIT_UNAVAILABLE'].includes(error.message)) return null;
+    throw error;
+  }
 }
 
-function reusable({ prior, pin, inventory }: BuildInput) {
-  const old = new Map<string, IndexedFile>();
-  if (prior && prior.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
-      compatible(prior.manifest)) {
-    // Only approved targets survive in a shard. Rediscover potential links when any new path can now qualify.
-    const paths = new Map(prior.files.map(entry => [entry.file.path, entry.file.blob]));
-    const additions = inventory.files.some(file => !paths.has(file.path));
-    // A binding depends on every intermediate export and overload, not just the caller's blob.
-    const rebind = { typescript: needsBinding(prior, pin, inventory, paths, 'typescript'),
-      csharp: needsBinding(prior, pin, inventory, paths, 'csharp') };
-    for (const entry of prior.files) {
-      const compiler = compilerFor(entry.file.path);
-      if (compiler && rebind[compiler]) continue;
-      if (!additions || !/\.(?:md|tsx?|[mc]?js|jsx)$/iu.test(entry.file.path)) old.set(entry.file.path, entry);
-    }
+function changedCompilers(previous: Pick<BuildInput['inventory'], 'files' | 'incompleteCsharp'>,
+  inventory: BuildInput['inventory'], current: Map<string, string>) {
+  const rebind = new Set<keyof typeof compilers>();
+  for (const file of previous.files) {
+    const compiler = compilerFor(file.path);
+    if (!compiler) continue;
+    const dir = posix.dirname(file.path);
+    if (current.get(file.path) !== file.blob || (compiler === 'csharp' &&
+      previous.incompleteCsharp.has(dir) !== inventory.incompleteCsharp.has(dir))) rebind.add(compiler);
   }
-  return old;
+  return rebind;
+}
+
+function compatiblePrior({ prior, pin, inventory }: BuildInput) {
+  return prior && prior.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
+    compatible(prior.manifest) && prior.manifest.selectionDigest === selectionDigest(inventory.groups) ? prior : null;
+}
+
+async function reusable(input: BuildInput, signal: AbortSignal) {
+  const { inventory } = input;
+  const prior = compatiblePrior(input);
+  const old = new Map<string, IndexedFile>();
+  const omitted = new Set<string>();
+  const clean = { old, omitted, malformed: 0 };
+  if (!prior) return clean;
+  const published = new Map(prior.files.map(entry => [entry.file.path, entry]));
+  // With no possible additions or compiler inputs the old shards suffice, even without source history.
+  if (inventory.files.every(file => published.has(file.path) && !compilerFor(file.path))) {
+    return { old: published, omitted, malformed: 0 };
+  }
+  const previous = await previousInputs(input, prior, signal);
+  if (!previous) return clean;
+  const paths = new Map(previous.files.map(file => [file.path, file.blob]));
+  if (prior.files.some(({ file }) => paths.get(file.path) !== file.blob)) return clean;
+  const current = new Map(inventory.files.map(file => [file.path, file.blob]));
+  // A former omission can become a target, or supply an intermediate export, even with no prior shard.
+  if (inventory.files.some(file => !paths.has(file.path)) ||
+    previous.files.some(file => !published.has(file.path) && current.get(file.path) !== file.blob)) return clean;
+  const rebind = changedCompilers(previous, inventory, current);
+  for (const [path, entry] of published) {
+    const compiler = compilerFor(path);
+    if (!compiler || !rebind.has(compiler)) old.set(path, entry);
+  }
+  // A compiler needs the complete approved program, including units with no published evidence.
+  if (rebind.size) return { old, omitted, malformed: 0 };
+  for (const file of previous.files) if (!published.has(file.path)) omitted.add(file.path);
+  return { old, omitted, malformed: prior.manifest.indexMetadata.counts.coverage.malformed };
 }
 
 function reuse({ file, records, links, bindings }: IndexedFile, selected: Set<string>) {
@@ -176,20 +217,22 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
   const { reader, pin, prior, progress, inventory } = input;
   progress?.('reading', 0, 0);
   signal.throwIfAborted();
-  const old = reusable(input);
+  const reusePlan = await reusable(input, signal);
+  const { old, omitted } = reusePlan;
   const selectedPathIds = new Set(old.size ? inventory.files.map(file => sha256Hex(file.path)) : []);
-  const pending = inventory.files.filter(file => old.get(file.path)?.file.blob !== file.blob);
+  const pending = inventory.files.filter(file => !omitted.has(file.path) && old.get(file.path)?.file.blob !== file.blob);
   if (pending.length) await reader.preload?.(pending, signal);
   const entries: AnalyzedFile[] = [];
   const jobs: Jobs = { typescript: { units: [], needed: false }, csharp: { units: [], needed: false },
     incompleteCsharp: new Set(inventory.incompleteCsharp), callingCsharp: new Set() };
-  let malformed = 0;
+  let malformed = reusePlan.malformed;
   let recordBytes = 0;
   let references = 0;
   for (const [index, file] of inventory.files.entries()) {
     signal.throwIfAborted();
     const existing = old.get(file.path);
     progress?.('extracting', index, inventory.files.length);
+    if (omitted.has(file.path)) continue;
     const result = existing?.file.blob === file.blob
       ? reuse(existing, selectedPathIds) : await extract(input, file, signal, jobs);
     if (!result || result === 'malformed') {

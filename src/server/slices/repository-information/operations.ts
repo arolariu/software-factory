@@ -4,6 +4,7 @@ import type { InformationCommandDto, InformationDiscoveryDto, InformationPageDto
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
+import { BeforeDispatchFailure, ProviderFailure } from '../artifacts/module.js';
 import { inspectTree, rebuildImported } from './adoption.js';
 import { discoveryCache } from './discovery.js';
 import { IndexLimit, selectionDigest, selectInventory } from './inventory.js';
@@ -46,6 +47,8 @@ async function observe(deps: InformationDeps, owner: Requester, id: string, sign
 }
 
 function failure(error: unknown): InformationStatusDto['reason'] {
+  if (error instanceof BeforeDispatchFailure) return failure(error.failure);
+  if (error instanceof ProviderFailure && [401, 403, 404].includes(error.status)) return 'ACCESS_DENIED';
   if (error instanceof ApiFailure) {
     if (error.code === 'LOCAL_GIT_CHECKED_OUT') return 'BRANCH_OCCUPIED';
     return error.code === 'ACCESS_DENIED' ? 'ACCESS_DENIED' : 'FAILED';
@@ -161,16 +164,17 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
 
 function retryBuffer() {
   type Staged = Extract<Awaited<ReturnType<typeof stage>>, { tree: SnapshotTree }>;
-  let item: { key: string; value: Staged; timer: NodeJS.Timeout } | undefined;
-  function clear() {
+  let item: { id: string; key: string; value: Staged; timer: NodeJS.Timeout } | undefined;
+  function clear(id?: string) {
+    if (id && item?.id !== id) return;
     clearTimeout(item?.timer);
     item = undefined;
   }
   return {
     clear,
-    save(key: string, value: Staged) {
+    save(id: string, key: string, value: Staged) {
       clear();
-      item = { key, value, timer: setTimeout(clear, 300_000).unref() };
+      item = { id, key, value, timer: setTimeout(clear, 300_000).unref() };
     },
     take(key: string) {
       if (!item || key !== item.key) return;
@@ -214,9 +218,9 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
     job.sent = true;
     advance(job, 'publishing');
   }, () => { job.sent = false; }, ctx.pin.ref).catch((error: unknown) => {
-    if (!job.sent && !(error instanceof ApiFailure && error.code === 'ACCESS_DENIED')) {
+    if (!job.sent && failure(error) !== 'ACCESS_DENIED') {
       check();
-      retry.save(key, staged);
+      retry.save(ctx.id, key, staged);
     }
     throw error;
   });
@@ -273,10 +277,19 @@ export function operations(deps: InformationDeps, store: Store) {
   const reviews = discoveryCache(ctx => scopeOf(store, ctx));
   let reviewing = new AbortController();
   let epoch = 0;
-  const context = (owner: Requester, id: string) => observe(deps, owner, id);
+  async function context(owner: Requester, id: string, signal?: AbortSignal) {
+    try {
+      const ctx = await observe(deps, owner, id, signal);
+      if (!ctx.writable) retry.clear(id);
+      return ctx;
+    } catch (error) {
+      if (failure(error) === 'ACCESS_DENIED') retry.clear(id);
+      throw error;
+    }
+  }
   async function discover(owner: Requester, id: string, signal: AbortSignal, page?: InformationPageDto): Promise<InformationDiscoveryDto> {
     const combined = AbortSignal.any([signal, reviewing.signal, AbortSignal.timeout(30_000)]);
-    const ctx = await observe(deps, owner, id, combined);
+    const ctx = await context(owner, id, combined);
     combined.throwIfAborted();
     if (!ctx.writable && (await describe(deps, store, ctx)).reason !== 'ADOPTION_REQUIRED') throw new ApiFailure('ACCESS_DENIED');
     const result = await reviews.discover(ctx, combined, page);
@@ -328,6 +341,7 @@ export function operations(deps: InformationDeps, store: Store) {
     requireMatch(ctx, command);
     const reviewed = reviews.reviewed(ctx, command);
     const row = reserve(store, ctx, command, fingerprint, reviewed);
+    if (row.scopeDigest !== reviewed.scopeDigest) retry.clear(id);
     const job: Job = { context: ctx, controller: new AbortController(), sequence: row.sequence, operationId: command.requestId,
       phase: 'reading', done: 0, total: 0, sent: false, phaseStart: performance.now(), durations: new Map() };
     active.set(ctx.key, job);

@@ -580,8 +580,8 @@ export function createConfiguredPortal(
     identity,
     localGit,
     disconnectRepository(connectionId: string, requester: Requester) {
-      if (localGit?.resolve(connectionId, requester)) return localGit.disconnect(connectionId, requester);
-      identity.disconnectRepository(connectionId, requester);
+      if (localGit?.resolve(connectionId, requester)) localGit.disconnect(connectionId, requester);
+      else identity.disconnectRepository(connectionId, requester);
       repositoryInformation.clearRetry();
       if (githubCache) cleanCaches();
     },

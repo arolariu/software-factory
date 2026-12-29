@@ -74,6 +74,26 @@ it('retains signed conditional updates for a small diff even with the pack trans
   expect(await git.write(parent, 'c'.repeat(40), new Map(previous).set('manifest.json', '{}'), 'index', previous)).toBe(head);
 });
 
+it.each([[1000, 10 * 1024 ** 2, false], [1001, 0, true], [3, 10 * 1024 ** 2 + 1, true]] as const)(
+  'routes %i paths and %i added bytes at the conditional publication boundary', async (count, bytes, large) => {
+    const parent = 'b'.repeat(40), source = 'c'.repeat(40);
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected REST write'); };
+    const git = githubPublication({
+      ref: unexpected, request: unexpected, async createCommitOnBranch(input) {
+        expect(input.expectedHeadOid).toBe(parent);
+        return { commitSha: 'conditional' };
+      },
+    }, { readTree: unexpected, async publish(candidate) {
+      expect(candidate.parent).toBe(parent);
+      expect(candidate.source).toBe(source);
+      return 'pack';
+    } }, 'Fixture');
+    const files = new Map(Array.from({ length: count }, (_, i) => [
+      `records/${String(i).padStart(4, '0')}.json`, 'x'.repeat(Math.max(0, Math.min(4 * 1024 ** 2, bytes - i * 4 * 1024 ** 2))),
+    ]));
+    expect(await git.write(parent, source, files, 'update', new Map())).toBe(large ? 'pack' : 'conditional');
+  });
+
 it('creates a GitHub root with no parents and never changes an existing ref to initialize it', async () => {
   const head = 'a'.repeat(40);
   const requests: unknown[] = [];

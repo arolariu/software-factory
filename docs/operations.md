@@ -596,6 +596,11 @@ signing requirements and branch rules;
 on Classic Git, switch away from the information branch in every worktree.
 After a definite publication failure, retry within five minutes to reuse
 the latest in-memory staging result for the same connection, revisions and selection.
+Disconnecting, losing write permission or changing the approved selection
+invalidates that retry. Losing write permission alone does not remove read
+access to an already verified snapshot. A failed GitHub information-branch
+download can leave the source copy ready: refresh the local copy, then
+recheck the index. A changed head instead requires a new review.
 Review a renamed default branch before re-indexing: it requires a full rebuild.
 Both connectors read pinned blobs in batches. Classic Git uses the local
 object store and an isolated index, never the checkout or an upstream.
@@ -604,7 +609,9 @@ object store and an isolated index, never the checkout or an upstream.
   Confirmation has already saved your choices locally. If narrowing fails or
   is cancelled, the old index stays **Out of date**. Review the saved groups
   and choose **Re-index repository** to rebuild. Rechecking alone never publishes.
-- **Recheck index** reads the refs and reconciles interrupted work. A lost reply
+- **Recheck index** reads the refs and reconciles interrupted work. It can
+  confirm a dispatched commit within the latest 32 commits of linear history
+  by checking its parent, operation marker, author and full tree. A lost reply
   is not permission to repeat a write. An unresolved result blocks another
   command; inspect the branch history before taking recovery action. After
   reconnecting, recheck can settle the previous connection's receipt, but

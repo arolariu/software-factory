@@ -388,6 +388,7 @@ it('never serves the old information tree after deletion or a failed fetch of it
   await cache.prepare(owner, 'id');
   expect(cache.status(owner, 'id')).toMatchObject({ state: 'ready', information: 'failed' });
   expect(await objects.seed(join(root, 'run'), 'main', root)).toBe(true);
+  await expect(objects.readTree(source)).rejects.toThrow('CACHE_UNAVAILABLE');
   await expect(objects.readTree(head)).rejects.toThrow('HEAD_CHANGED');
   rmSync(lock);
   git('branch', '-D', branch);

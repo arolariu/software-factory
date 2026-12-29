@@ -24,6 +24,66 @@ async function buildSnapshot(options: Omit<Parameters<typeof build>[0], 'invento
   return build({ ...options, inventory: selectInventory(inventory, inventory.groups.map(g => g.position)) }, signal);
 }
 
+it('reads only an edited document beside persistent omissions but revisits new targets and incomplete C# groups', async () => {
+  const before = new Map([
+    ['home.md', '# Home\n[Guide](empty.md)'], ['notes.md', '# First'], ['empty.md', ' '],
+    ['bad.py', 'def ('], ['other.ts', '\0'], ['.gitignore', '*.ignored.cs'], ['omit.ignored.cs', ''],
+    ['sample.ts', 'function run() {} run();'], ['View.cs', 'class View { void Run() { Run(); } }'],
+    ['unused.ts', 'export {};'],
+  ]);
+  const after = new Map(before).set('notes.md', '# Second');
+  const reads: string[] = [];
+  const content = (commit: string) => commit === pin.commit ? before : after;
+  const source: SourceReader = {
+    ...reader, list: async ({ commit }) => [...content(commit)].map(([path, text]) =>
+      ({ path, blob: sha256Hex(text).slice(0, 40), size: text.length })),
+    read: async ({ commit }, file) => {
+      if (!file.path.endsWith('.gitignore')) reads.push(file.path);
+      return Buffer.from(content(commit).get(file.path)!);
+    },
+  };
+  const options = { ...input, reader: source };
+  const prior = validateSnapshot((await buildSnapshot(options, signal)).tree);
+  expect(prior.manifest.indexMetadata.counts.coverage.malformed).toBe(1);
+  expect(prior.files.find(f => f.file.path === 'View.cs')!.bindings?.[0]?.target).toBeNull();
+  reads.length = 0;
+  expect((await buildSnapshot({ ...options, prior }, signal)).kind).toBe('unchanged');
+  expect(reads).toEqual([]);
+  const moved = { ...options, pin: { ...pin, commit: 'd'.repeat(40) } };
+  const edit = await buildSnapshot({ ...moved, prior }, signal);
+  expect(reads).toEqual(['notes.md']);
+  expect(edit.tree).toEqual((await buildSnapshot(moved, signal)).tree);
+  after.delete('omit.ignored.cs');
+  after.set('other.ignored.txt', '');
+  const complete = { ...options, pin: { ...pin, commit: 'e'.repeat(40) } };
+  const rebound = await buildSnapshot({ ...complete, prior }, signal);
+  expect(rebound.tree).toEqual((await buildSnapshot(complete, signal)).tree);
+  expect(rebound.manifest.indexMetadata.counts.coverage.resolved).toBe(2);
+  after.set('empty.md', '# Now visible');
+  const visible = { ...options, pin: { ...pin, commit: 'f'.repeat(40) } };
+  const changed = await buildSnapshot({ ...visible, prior }, signal);
+  expect(changed.tree).toEqual((await buildSnapshot(visible, signal)).tree);
+  expect(changed.manifest.indexMetadata.counts.coverage.resolved).toBe(3);
+  expect([...changed.tree.values()].join('')).not.toMatch(/bad\.py|other\.ts|ignored\.cs|unused\.ts/u);
+});
+
+it('rebuilds if previous omissions cannot be listed after a history rewrite, not on denial', async () => {
+  const filtered: SourceReader = { ...reader, list: async (...args) =>
+    [...await reader.list(...args), { path: 'empty.md', size: 0, blob: pin.commit }],
+  read: async (source, file, abort) => file.size ? reader.read(source, file, abort) : Buffer.alloc(0) };
+  const prior = validateSnapshot((await buildSnapshot({ ...input, reader: filtered }, signal)).tree);
+  let reason = 'SOURCE_CHANGED';
+  const moved = { ...input, pin: { ...pin, commit: 'f'.repeat(40) }, reader: { ...filtered,
+    list: async (source: typeof pin, abort: AbortSignal) => {
+      if (source.commit === pin.commit) throw new Error(reason);
+      return filtered.list(source, abort);
+    },
+  } };
+  expect((await buildSnapshot({ ...moved, prior }, signal)).tree).toEqual((await buildSnapshot(moved, signal)).tree);
+  reason = 'ACCESS_DENIED';
+  await expect(buildSnapshot({ ...moved, prior }, signal)).rejects.toThrow('ACCESS_DENIED');
+});
+
 it('drops the old target after rename', async () => {
   const map = new Map([['root.md', '[Guide](old.js)'], ['old.js', 'export class ReadData {}'],
     ['api.ts', 'import "./old.js"; export function fetchData() {}'], ['bad.py', 'def ('], ['dup/other.js', 'export class ReadData {}']]);
@@ -366,8 +426,15 @@ it('reuses unchanged evidence, drops ignored files, updates references and match
   expect(filtered.files.flatMap(f => f.links)).toEqual([]);
   expect(filtered.manifest.indexMetadata.counts.references).toBe(0);
   expect(next.tree).toEqual((await buildSnapshot(moved, signal)).tree);
+  // Keep the old pin immutable when removing its ignore rules at the new tip.
+  const history = await reader.list(moved.pin, signal);
   texts.delete('.gitignore');
-  const restored = await buildSnapshot({ ...input, prior: filtered }, signal);
+  const restored = await buildSnapshot({ ...input, prior: filtered, reader: {
+    ...reader,
+    list: async (source, abort) => source.commit === moved.pin.commit ? history : reader.list(source, abort),
+    read: async (source, file, abort) => source.commit === moved.pin.commit && file.path === '.gitignore'
+      ? Buffer.from('docs/a.md') : reader.read(source, file, abort),
+  } }, signal);
   expect(validateSnapshot(restored.tree).files.flatMap(f => f.edges).filter(e => e.kind === 'link').map(e => e.state))
     .toEqual(['resolved']);
   texts.delete('docs/b.md');

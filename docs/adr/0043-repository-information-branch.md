@@ -50,7 +50,9 @@ index. Rebuilding during generation adds work to every request.
 
 Everyone with repository access may see derived data, including terms and
 declarations, even after re-indexing removes them from the latest tree. Git history
-grows. Reusing unchanged inputs limits that growth. Manual refresh can leave
+grows. Reusing unchanged inputs limits that growth. A skipped member has no
+shard: compare the approved inventories at both revisions rather than recording
+rejected names in the snapshot. Manual refresh can leave
 an index stale. The portal must explain the remedy and the visibility of writes.
 
 See [owner intent](0011-one-owner-per-factory-and-every-capability-on.md),
