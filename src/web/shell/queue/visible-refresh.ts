@@ -25,7 +25,7 @@ interface Target {
 }
 
 const eligible = (c: ConnectionItemDto) => c.access === 'checked' && c.state === 'connected' &&
-  c.generation !== undefined && (c.provider === 'github' || c.provider === 'local_git');
+  c.generation !== undefined && ((c.provider === 'github' && c.host === 'github.com') || c.provider === 'local_git');
 
 async function check(target: Target, options: Options, signal: AbortSignal, token: () => Promise<CsrfDto>) {
   const { id, generation } = target.connection;
@@ -43,8 +43,10 @@ async function check(target: Target, options: Options, signal: AbortSignal, toke
     target.due = Date.now() + SCOPE_SYNC_POLL_INTERVAL_MS;
     options.report(id, 'refreshing');
   } else {
+    const reread = result.state === 'not_synced' || (result.state === 'current' && target.due !== 0);
     target.due = result.checkAfterMs === null ? Infinity : Date.now() + result.checkAfterMs;
     options.report(id, result.state === 'deferred' ? 'deferred' : 'current');
+    return reread;
   }
 }
 

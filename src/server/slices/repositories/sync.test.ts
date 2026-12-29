@@ -312,6 +312,13 @@ it('coalesces two visible queues without a second pass and honors per-source ret
   expect(due().state).toBe('queued');
 });
 
+it('keeps enterprise hosts outside passive refresh', () => {
+  current = { ...connection, target: { ...connection.target, host: 'example.ghe.com' } };
+  expect(service().refreshSnapshot(requester, 'conn', { generation: 1, source: 'work_items' })).toEqual({
+    state: 'disabled', checkAfterMs: null,
+  });
+});
+
 it('guards admission even with passive Sync disabled', () => {
   const api = service(undefined, { enabled: false, cooldownMs: 10 });
   const due = (generation = 1, owner = requester) => api.refreshSnapshot(owner, 'conn', { generation, source: 'work_items' });

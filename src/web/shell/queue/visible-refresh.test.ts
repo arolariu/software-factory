@@ -82,6 +82,15 @@ it('ignores late results after disposal and skips connections without generation
   expect(refresh).not.toHaveBeenCalled();
 });
 
+it('rereads current and invalidated snapshots when another tab won the refresh', async () => {
+  let count = 0;
+  const controller = start(() => json(++count < 3 ? { state: 'current', checkAfterMs: 1000 } :
+    { state: 'not_synced', checkAfterMs: null }));
+  await vi.advanceTimersByTimeAsync(2100);
+  expect(refresh).toHaveBeenCalledTimes(2);
+  controller.abort();
+});
+
 it('reports failed admission, retries and stops when access is lost', async () => {
   let status = 503;
   const controller = start(() => json({}, status));

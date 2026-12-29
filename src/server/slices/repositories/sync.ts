@@ -373,7 +373,8 @@ export function createRepositoryService({
   const admit = db.transaction((requester: Requester, id: string, input: SnapshotRefreshRequestDto): SnapshotRefreshResponseDto => {
     const { found } = connection(id, requester, true);
     if (found.generation !== input.generation) throw new ApiFailure('ACCESS_UNVERIFIED');
-    if (!automaticSync.enabled || (found.provider !== 'github' && found.provider !== 'local_git')) {
+    if (!automaticSync.enabled || (found.provider !== 'local_git' &&
+      (found.provider !== 'github' || found.target.host !== 'github.com'))) {
       return { state: 'disabled', checkAfterMs: null };
     }
     const running = activeJob.get(id, found.generation);
