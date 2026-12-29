@@ -108,17 +108,22 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
 
   async function readSnapshot(id: string, requester: Requester) {
     const binding = requireBinding(id, requester);
-    const head = await inspectSnapshot(id, requester);
-    const results = await workItems(id, requester).snapshot(head);
-    const after = await inspectSnapshot(id, requester);
-    const latest = requireBinding(id, requester);
-    if (binding.generation !== latest.generation || binding.repositoryId !== latest.repositoryId ||
-      binding.head !== head || latest.head !== after || after !== head) throw new ApiFailure('LOCAL_GIT_CHANGED');
-    for (const result of results) {
-      if (result.status === 'rejected' && result.reason instanceof ApiFailure &&
-        ['LOCAL_GIT_DRIFT', 'LOCAL_GIT_CHANGED', 'LOCAL_GIT_UNSAFE'].includes(result.reason.code)) throw result.reason;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const head = await inspectSnapshot(id, requester);
+      const results = await workItems(id, requester).snapshot(head);
+      const after = await inspectSnapshot(id, requester);
+      const latest = requireBinding(id, requester);
+      if (binding.generation !== latest.generation || binding.repositoryId !== latest.repositoryId ||
+        binding.identity !== latest.identity) throw new ApiFailure('LOCAL_GIT_CHANGED');
+      // Both heads passed tracker verification: an authorized writer advanced the binding.
+      if (latest.head !== after || after !== head) continue;
+      for (const result of results) {
+        if (result.status === 'rejected' && result.reason instanceof ApiFailure &&
+          ['LOCAL_GIT_DRIFT', 'LOCAL_GIT_CHANGED', 'LOCAL_GIT_UNSAFE'].includes(result.reason.code)) throw result.reason;
+      }
+      return results;
     }
-    return results;
+    throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
   }
 
   async function connectLocal(requester: Requester, input: LocalConnectDto) {

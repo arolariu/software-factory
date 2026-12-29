@@ -5,9 +5,23 @@ import { createLocalConnectionRecords } from '../../identity/module.js';
 import { connectedFixture, localFixture } from './fixtures.test-helper.js';
 import { createLocalSelections } from './selection.js';
 import { jsonEntry } from './tracker.js';
+import * as trackerReads from './tracker.js';
 
 // Each test starts many Git processes, which is slow on Windows.
 vi.setConfig({ testTimeout: 300_000 });
+
+it('retries an observation after a confirmed concurrent tracker advancement', async () => {
+  const { connector, owner, connectionId } = await connectedFixture();
+  const original = trackerReads.listRecords;
+  const spy = vi.spyOn(trackerReads, 'listRecords').mockImplementationOnce(async (...args) => {
+    await connector.workItems(connectionId, owner).create({ title: 'Concurrent', requestId: 'second' });
+    return original(...args);
+  });
+  try {
+    const [items] = await connector.readSnapshot(connectionId, owner);
+    expect(items).toMatchObject({ status: 'fulfilled', value: [{ title: 'Concurrent' }] });
+  } finally { spy.mockRestore(); }
+});
 
 it('observes a prepared local operation without settling it or writing refs', async () => {
   const { db, connector, owner, connectionId, binding, git } = await connectedFixture();
