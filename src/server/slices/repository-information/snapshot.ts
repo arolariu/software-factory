@@ -4,10 +4,11 @@ import { extractDeclarations } from './declarations.js';
 import { extractDocument, referenceKeys } from './documents.js';
 import { resolveGraph } from './graph.js';
 import { bound, readEligible, selectionDigest, type selectInventory } from './inventory.js';
-import { policyVersion } from './policy.js';
+import { policyVersion, typescriptInput } from './policy.js';
 import { profileFor } from './profile.js';
 import { checkIndexBytes, countsFor, schemaText, validateSnapshot, type IndexedFile } from './shards.js';
-import type { AnalyzedFile, BuildResult, SourceFile, SourcePin, SourceReader } from './types.js';
+import { resolveTypescript, typescriptVersion } from './typescript-resolution.js';
+import type { AnalyzedFile, ApprovedUnit, BuildResult, SourceFile, SourcePin, SourceReader } from './types.js';
 
 export { validateSnapshot };
 
@@ -22,8 +23,8 @@ interface BuildInput {
 }
 
 function versions(icuVersion = process.versions['icu']) {
-  return { policyVersion, chunkerVersion: 3, lexicalVersion: 2, icuVersion, graphVersion: 2,
-    parserVersions: { markdown: 4, typescript: 4, tsx: 4, javascript: 1, csharp: 4, python: 2, go: 2, rust: 2, java: 2 } };
+  return { policyVersion, chunkerVersion: 3, lexicalVersion: 2, icuVersion, graphVersion: 3, typescriptVersion,
+    parserVersions: { markdown: 4, typescript: 5, tsx: 5, javascript: 1, csharp: 4, python: 2, go: 2, rust: 2, java: 2 } };
 }
 
 export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata'>, icuVersion?: string) {
@@ -31,23 +32,27 @@ export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata
   return canonicalJson(previous) === canonicalJson(versions(icuVersion));
 }
 
-async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, allowed: (path: string) => boolean) {
+async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, units: ApprovedUnit[]) {
   const text = await readEligible(input.reader, input.pin, file, signal);
   if (!text?.trim()) return null;
   const markdown = /\.md$/iu.test(file.path);
   const doc = markdown ? extractDocument(file, text) : await extractDeclarations(file, text);
   if (doc.parseFailed) return 'malformed';
-  if (!doc.records.length && (markdown || !doc.links.length)) return null;
-  return { file, records: doc.records, links: referenceKeys(doc, allowed) };
+  const compilerInput = typescriptInput(file.path);
+  if (compilerInput) {
+    units.push({ path: file.path, text, targets: doc.records.map(({ id, start, end }) => ({ id, start, end })) });
+  } else if (!doc.records.length && (markdown || !doc.links.length)) return null;
+  const entry: AnalyzedFile = { file, records: doc.records, links: referenceKeys(doc, input.inventory.allowed) };
+  return { entry, calls: compilerInput ? doc.calls ?? 0 : 0 };
 }
 
 // Keep import-only files when they lead to approved records, never because of a denied path.
 function scoped(entries: AnalyzedFile[], recordBytes: number) {
   const sources = new Map<string, string[]>();
   const targets = new Set<string>();
-  for (const { file, links, records } of entries) {
+  for (const { file, links, records, bindings } of entries) {
     const id = sha256Hex(file.path);
-    if (records.length) targets.add(id);
+    if (records.length || bindings) targets.add(id);
     else for (const pathId of new Set(links.map(link => link.pathId))) {
       if (!sources.has(pathId)) sources.set(pathId, []);
       sources.get(pathId)!.push(id);
@@ -56,12 +61,14 @@ function scoped(entries: AnalyzedFile[], recordBytes: number) {
   for (const target of targets) for (const id of sources.get(target) ?? []) targets.add(id);
   let size = recordBytes;
   const approved: AnalyzedFile[] = [];
-  for (const { file, records, links } of entries) {
+  for (const entry of entries) {
+    const { file, links, bindings } = entry;
     if (!targets.has(sha256Hex(file.path))) continue;
     const retained = links.filter(link => targets.has(link.pathId));
     size += Buffer.byteLength(canonicalJson(retained));
+    if (bindings) size += Buffer.byteLength(canonicalJson(bindings));
     checkIndexBytes(size);
-    approved.push({ file, records, links: retained });
+    approved.push({ ...entry, links: retained });
   }
   return approved;
 }
@@ -98,18 +105,50 @@ function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, un
   return { kind: noOp ? 'unchanged' : 'prepared', tree, manifest };
 }
 
+function needsBinding(prior: ReturnType<typeof validateSnapshot>, pin: SourcePin, inventory: BuildInput['inventory'],
+  paths: Map<string, string>) {
+  // A screened module can affect a re-export or path ambiguity without yielding a shard.
+  const { counts } = prior.manifest.indexMetadata;
+  if (prior.manifest.selectionDigest !== selectionDigest(inventory.groups)) return true;
+  if (counts.skipped && (prior.manifest.source.commit !== pin.commit || counts.skipped !== inventory.skipped)) return true;
+  const current = inventory.files.filter(file => typescriptInput(file.path));
+  return current.length !== prior.files.filter(entry => typescriptInput(entry.file.path)).length ||
+    current.some(file => paths.get(file.path) !== file.blob);
+}
+
 function reusable({ prior, pin, inventory }: BuildInput) {
   const old = new Map<string, IndexedFile>();
   if (prior && prior.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
       compatible(prior.manifest)) {
     // Only approved targets survive in a shard. Rediscover potential links when any new path can now qualify.
-    const paths = new Set(prior.files.map(entry => entry.file.path));
+    const paths = new Map(prior.files.map(entry => [entry.file.path, entry.file.blob]));
     const additions = inventory.files.some(file => !paths.has(file.path));
+    // A binding depends on every intermediate export and overload, not just the caller's blob.
+    const rebind = needsBinding(prior, pin, inventory, paths);
     for (const entry of prior.files) {
+      if (rebind && typescriptInput(entry.file.path)) continue;
       if (!additions || !/\.(?:md|tsx?|[mc]?js|jsx)$/iu.test(entry.file.path)) old.set(entry.file.path, entry);
     }
   }
   return old;
+}
+
+function reuse({ file, records, links, bindings }: IndexedFile, selected: Set<string>) {
+  return { entry: { file, records, links: links.filter(link => selected.has(link.pathId)), ...(bindings && { bindings }) },
+    calls: bindings?.length ?? 0 };
+}
+
+async function bind(entries: AnalyzedFile[], units: ApprovedUnit[], signal: AbortSignal) {
+  const bySource = new Map(entries.map(entry => [sha256Hex(entry.file.path), entry]));
+  let total = entries.reduce((sum, entry) => sum + entry.links.length, 0);
+  for (const { source, ...binding } of await resolveTypescript(units, signal)) {
+    const entry = bySource.get(source);
+    if (!entry) throw new Error('Invalid binding source');
+    const bindings = entry.bindings ??= [];
+    bound('References', 'items', ++total, 262_144);
+    bound('References', 'items', entry.links.length + bindings.length + 1, 4096);
+    bindings.push(binding);
+  }
 }
 
 export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Promise<BuildResult> {
@@ -121,6 +160,8 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
   const pending = inventory.files.filter(file => old.get(file.path)?.file.blob !== file.blob);
   if (pending.length) await reader.preload?.(pending, signal);
   const entries: AnalyzedFile[] = [];
+  const units: ApprovedUnit[] = [];
+  let calls = 0;
   let malformed = 0;
   let recordBytes = 0;
   let references = 0;
@@ -128,15 +169,17 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
     signal.throwIfAborted();
     const existing = old.get(file.path);
     progress?.('extracting', index, inventory.files.length);
-    const entry = existing?.file.blob === file.blob
-      ? { file, links: existing.links.filter(link => selectedPathIds.has(link.pathId)), records: existing.records }
-      : await extract(input, file, signal, inventory.allowed);
-    if (!entry || entry === 'malformed') {
-      if (entry) malformed++;
+    const result = existing?.file.blob === file.blob
+      ? reuse(existing, selectedPathIds) : await extract(input, file, signal, units);
+    if (!result || result === 'malformed') {
+      if (result) malformed++;
       continue;
     }
     // Bound pending links now, but charge publication bytes only after pruning skipped destinations.
-    references += entry.links.length;
+    const { entry } = result;
+    calls += result.calls;
+    references += entry.links.length + result.calls;
+    bound('References', 'items', entry.links.length + result.calls, 4096);
     bound('References', 'items', references, 262_144);
     if (entry.records.length) {
       recordBytes += Buffer.byteLength(canonicalJson(entry.records));
@@ -144,6 +187,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
     }
     entries.push(entry);
   }
+  if (calls && units.length) await bind(entries, units, signal);
   signal.throwIfAborted();
   const unchanged = prior?.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
     prior.manifest.source.commit === pin.commit;

@@ -13,6 +13,34 @@ import { validateSnapshot } from '../../slices/repository-information/snapshot.j
 
 vi.setConfig({ testTimeout: 300_000 });
 
+it('binds only committed approved TypeScript overloads on both configured connectors', async () => {
+  const pair = await pairedRepositories(new Map([
+    ['api.ts', `export function run(n: string): string;
+      export function run(n: number): number;
+      export function run(n: string | number) { return n; }`],
+    ['bridge.ts', 'export { run as render } from "./api.ts";'],
+    ['client.tsx', `import { render as show } from "./bridge.ts";
+      import { hidden } from "./omit/privatecanary.ts";
+      export function View(x: any) { hidden(); return <b>{show(42)}{show(x)}</b>; }`],
+    ['omit/privatecanary.ts', 'export function hidden() {}'],
+  ]));
+  const snapshots = [];
+  for (const { module, owner, id, index } of [pair.classic, pair.github]) {
+    const review = await module.discover(owner, id, new AbortController().signal);
+    const result = await index(review.groups.filter(g => g.directory === '.').map(g => g.position));
+    const api = result.records.find(f => f.file.path === 'api.ts')!;
+    const client = result.records.find(f => f.file.path === 'client.tsx')!;
+    expect(client.edges.filter(e => e.kind === 'call')).toMatchObject([
+      { target: null }, { state: 'resolved', target: api.records[1]!.id }, { state: 'ambiguous', target: null },
+    ]);
+    expect(JSON.stringify(result.records)).not.toMatch(/privatecanary|hidden/u);
+    expect(result.individual).toBe(0);
+    expect(result.blobGets).toBe(0);
+    snapshots.push(result.records);
+  }
+  expect(snapshots[0]).toEqual(snapshots[1]);
+});
+
 it('publishes the same multilingual profile inputs and scoped structural facts on both configured connectors', async () => {
   const pair = await pairedRepositories(new Map([['README.md', '# Café 🚀\n测量测量 [File](A.java) [Other](omit/secretly.md)'],
     ['A.java', 'class A {}'], ['B.py', 'class B: pass'], ['c.go', 'package c\nfunc Read() {}'],

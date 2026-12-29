@@ -275,7 +275,8 @@
       <p>{status.counts.files} files, {status.counts.sections} sections, {status.counts.symbols} declarations,
         {status.counts.references} links{#if status.counts.coverage}
           ({status.counts.coverage.resolved} resolved, {status.counts.coverage.missing} missing,
-          {status.counts.coverage.ambiguous} ambiguous){/if}, {status.counts.skipped} skipped{#if status.counts.coverage}
+          {status.counts.coverage.ambiguous} ambiguous, {status.counts.coverage.unsupported} unsupported){/if},
+        {status.counts.skipped} skipped{#if status.counts.coverage}
           ({status.counts.coverage.malformed} malformed){/if}</p>
     {/if}
   {/if}

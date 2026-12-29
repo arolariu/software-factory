@@ -19,6 +19,10 @@ export function sourceFormat(path: string) {
   return null;
 }
 
+export function typescriptInput(path: string) {
+  return /\.tsx?$/u.test(path) && !path.endsWith('.d.ts');
+}
+
 // Recognize old records for clean rebuilds even when their names now prevent discovery.
 export function validStoredPath(path: string, version: number) {
   if (path.length > 1024 || /[\\:\x00-\x1f\x7f]/u.test(path) || redactSecrets(path) !== path) return false;

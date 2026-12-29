@@ -29,6 +29,7 @@ export function validDeclaration(format: string, kind: string) {
 
 function query(format: Format) {
   const declarations = kinds[format].map(type => `(${type} name: (_) @label)`);
+  if (format === 'typescript' || format === 'tsx') declarations.push('(call_expression) @call');
   if (modules.has(format)) {
     for (const node of ['import_statement', 'export_statement']) {
       declarations.push(`(program (${node} source: (string . (string_fragment) @path .)))`);
@@ -147,7 +148,10 @@ function capture(root: Node, extractor: Query, format: Format, text: string, res
   if (extractor.didExceedMatchLimit()) bound('Syntax matches', 'items', 4097, 4096);
   let namespace = '';
   for (const { name, node } of matches) {
-    if (name === 'namespace') {
+    if (name === 'call') {
+      result.calls = (result.calls ?? 0) + 1;
+      bound('References', 'items', result.calls, 4096);
+    } else if (name === 'namespace') {
       const label = identifier(node);
       if (label) namespace = `${label}.`;
     } else if (name === 'label') declaration(node, namespace, result, format, at);

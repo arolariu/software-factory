@@ -15,7 +15,6 @@ import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
 import { githubPublication } from './github-publication.js';
 import { legacySchemaText } from './legacy.js';
-import { scopedSchemaText, unscopedSchemaText } from './previous-shards.js';
 import { policyVersion as currentPolicy } from './policy.js';
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -285,64 +284,6 @@ it('filters source work and graph edges even when narrowing and widening at an u
   expect((await run([0, 1], [0])).counts).toMatchObject({ files: 2, references: 1, skipped: 1 });
   expect(batches.flat()).not.toContain('notes/nested/other.md');
   expect(state.writes).toBe(3);
-});
-
-function oldStructuralTree(tree: Map<string, string>, policyVersion: number, markdown: number, scoped = true) {
-  const { manifest, files } = validateSnapshot(tree);
-  const { selectionDigest, indexMetadata, ...audit } = manifest;
-  const { file, records } = files[0]!;
-  if (policyVersion === 1) file.path = 'docs/credentials.md';
-  const { start, sourceId, title, id } = records[0]!;
-  const text = canonicalJson({ file, records: [{ start, end: file.size, sourceId, title, id,
-    terms: ['privatecanary'], kind: 'section' }], links: [], edges: [], inbound: 0 });
-  const shard = { ...indexMetadata.shards[0]!, bytes: Buffer.byteLength(text), digest: sha256Hex(text) };
-  tree.clear();
-  tree.set('schema.json', scoped ? scopedSchemaText : unscopedSchemaText);
-  tree.set(shard.path, text);
-  tree.set('manifest.json', canonicalJson({ ...audit, selectionDigest: scoped ? selectionDigest : undefined,
-    indexMetadata: { policyVersion, chunkerVersion: 2, parserVersions: { markdown, typescript: 2, csharp: 2 },
-      counts: { files: 1, sections: 1, symbols: 0, skipped: 0, references: 0 }, shards: [shard] } }));
-}
-
-it('allows a reviewed clean upgrade of a trusted previous v2 policy but never infers its selections', async () => {
-  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
-  await index();
-  deps.db.prepare('UPDATE repository_information_scope SET policy=1 WHERE connection_id=?').run(id);
-  oldStructuralTree(state.tree, 1, 2);
-  expect((await service.status(owner, id)).state).toBe('stale');
-  const review = await service.discover(owner, id, new AbortController().signal);
-  expect(review.groups.some(g => g.approved)).toBe(false);
-  expect((await index()).state).toBe('current');
-  expect([...state.tree.values()].join('')).not.toContain('credentials.md');
-  expect(state.writes).toBe(2);
-});
-
-it('requires a trusted clean rebuild of a v2 head without a portable selection', async () => {
-  const { deps, service, owner, connectionId: id, state, index } = await evaluationFixture();
-  await index();
-  oldStructuralTree(state.tree, 2, 3, false);
-  expect(sha256Hex(state.tree.get('schema.json')!)).toBe('6a730c8f173bfe6a7a092aa3120b1641134765fd1aeaf171173d796a3d80aaaa');
-  expect((await service.status(owner, id)).state).toBe('stale');
-  const trusted = state.head;
-  state.head = 'e'.repeat(40);
-  expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
-  state.head = trusted;
-  const access = await deps.access(owner, id);
-  const read = vi.spyOn(access.reader, 'read');
-  expect((await index()).state).toBe('current');
-  expect(read).toHaveBeenCalledTimes(4);
-  expect(state.writes).toBe(2);
-});
-
-it.each([2, 3])('rebuilds trusted previous Markdown parser %i without reusing old terms', async markdown => {
-  const texts = new Map([['README.md', '> [ref]: omitted/privatecanary.md\n\n[Guide][ref]']]);
-  const { service, owner, connectionId: id, index, state } = await evaluationFixture(texts);
-  await index();
-  oldStructuralTree(state.tree, 2, markdown);
-  expect((await service.status(owner, id)).state).toBe('stale');
-  expect((await index()).state).toBe('current');
-  expect(validateSnapshot(state.tree).files[0]!.records[0]!.terms).toEqual(['guide']);
-  expect(state.writes).toBe(2);
 });
 
 it('reuses refused staging across fresh reviews only for the same owner and inventory', async () => {

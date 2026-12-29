@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
 
 // Native packages have files of their own. Telemetry loads its packages by name, where a bundler can't see it.
-const OUTSIDE = /^(better-sqlite3|koffi|sharp|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
+const OUTSIDE = /^(better-sqlite3|koffi|sharp|typescript|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
 // Leaves out scripts, such as cytoscape's license-update.mjs.
 const LICENSE_FILE = /^(?:licen[cs]e|copying|notice)(?!.*\.(?:[cm]?[jt]s|json)$)/i;
 export const RULE = '='.repeat(80);
@@ -15,9 +15,9 @@ export const RULE = '='.repeat(80);
 const readJson = (file) => JSON.parse(readFileSync(file, 'utf8'));
 
 /** Bundles the desktop server, copies the folders with its SQL beside it, and returns the packages it still loads. */
-export async function bundleDesktopServer({ input, outDir, sql }) {
+export async function bundleDesktopServer({ input, worker, outDir, sql }) {
   await using build = await rolldown({
-    input,
+    input: worker ? [input, worker] : input,
     platform: 'node',
     external: OUTSIDE,
     plugins: [{
@@ -133,6 +133,7 @@ if (import.meta.main) {
   const nodeModules = join(stage, 'node_modules');
   const names = await bundleDesktopServer({
     input: join(server, 'core/composition/desktop-sidecar.js'),
+    worker: join(server, 'slices/repository-information/typescript-worker.js'),
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });

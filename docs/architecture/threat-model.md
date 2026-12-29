@@ -317,6 +317,13 @@ declarations expose information to every repository reader, including through
 history. An owner must confirm publication. Access revocation blocks future
 portal reads but cannot retract data already cloned.
 
+The TypeScript worker receives only ephemeral approved paths, screened text
+and declaration spans and IDs. Its compiler host cannot read a checkout,
+project configuration, plugins, packages, `.d.ts` files or ambient libraries.
+It performs no emit, network requests or execution of indexed code. Compiler
+diagnostics and exception text do not leave the worker. A thread bounds
+resource use and permits cancellation; it is not an OS sandbox.
+
 An author name, a digest or a valid schema alone does not establish trust.
 Bind receipts to the connection generation and repository. A version 2
 selection digest is portable, not permission. Compare it to the exact approved
@@ -324,8 +331,8 @@ groups, even for empty evidence, before looking up historical inputs.
 Reapply historical ignore rules and require identical eligible membership,
 paths, blobs and sizes for those groups before reading any ordinary source
 blob. Rebuild from that source before adoption, including after local consent
-was lost. Never adopt version 1 or an older version 2 without a selection
-digest, or replace a newer format. Only a locally verified legacy head permits
+was lost. Never adopt version 1 or an unknown layout, or replace a newer
+format. Only a locally verified legacy head permits
 a clean rebuild on owner request.
 Check access and both refs again before publishing or confirming adoption.
 

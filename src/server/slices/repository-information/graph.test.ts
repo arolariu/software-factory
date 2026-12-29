@@ -23,7 +23,7 @@ it('reaches continuation links from the file but anchors only the first passage'
     { kind: 'contains', source, start: 4096, end: text.length, target: continuation!.id },
     { kind: 'link', source: continuation!.id, state: 'resolved', target: first!.id },
   ]);
-  expect(coverage).toEqual({ resolved: 1, missing: 0, ambiguous: 0 });
+  expect(coverage).toEqual({ resolved: 1, missing: 0, ambiguous: 0, unsupported: 0 });
 });
 
 it('keeps a file link one edge apart from definitions and resolves only explicit, scoped references', async () => {
@@ -42,7 +42,7 @@ it('keeps a file link one edge apart from definitions and resolves only explicit
   expect(entries[1]!.edges).toMatchObject([{ kind: 'defines', source: path, target: one!.records[0]!.id }]);
   const { start, end } = entries[0]!.edges[1]!;
   expect(Buffer.from(text).subarray(start, end).toString()).toBe('[File](one/api.ts)');
-  expect(coverage).toEqual({ resolved: 2, missing: 1, ambiguous: 0 });
+  expect(coverage).toEqual({ resolved: 2, missing: 1, ambiguous: 0, unsupported: 0 });
 });
 
 it('keeps direct module imports and re-exports separate from imported declarations', async () => {
@@ -62,7 +62,7 @@ it('resolves repeated GFM slugs, encoded paths and used definitions, not ambiguo
   expect(entries[0]!.edges.slice(1)).toMatchObject([
     { target: files[1]!.records[0]!.id }, { target: files[1]!.records[1]!.id }, { state: 'ambiguous', target: null },
   ]);
-  expect(coverage).toEqual({ resolved: 2, missing: 0, ambiguous: 1 });
+  expect(coverage).toEqual({ resolved: 2, missing: 0, ambiguous: 1, unsupported: 0 });
 });
 
 it('recognizes exact relative module paths without inferring a binding, bare package or body call', async () => {

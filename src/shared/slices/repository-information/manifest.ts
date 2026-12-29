@@ -32,19 +32,9 @@ const processing = {
 const shards = Type.Array(shard, { maxItems: 4096 });
 const coverage = { files: count, sections: count, symbols: count, references: count };
 
-// The original structural format cannot prove which groups produced no records.
-export const unscopedManifest = strictObject({
-  schemaVersion: Type.Literal(2),
-  ...provenance,
-  indexMetadata: strictObject({ ...processing, counts: strictObject({ ...coverage, skipped: count }), shards }),
-});
-export const scopedManifest = strictObject({
-  ...unscopedManifest.properties,
-  selectionDigest: Type.String({ pattern: '^[a-f0-9]{64}$' }),
-});
 const languages = { typescript: version, tsx: version, csharp: version, javascript: version,
   python: version, go: version, rust: version, java: version };
-export const referenceCoverage = strictObject({ resolved: count, missing: count, ambiguous: count, malformed: count });
+export const referenceCoverage = strictObject({ resolved: count, missing: count, ambiguous: count, unsupported: count, malformed: count });
 const statistic = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
 const profile = strictObject({
   formats: strictObject({ markdown: count, typescript: count, tsx: count, csharp: count, javascript: count,
@@ -55,10 +45,13 @@ const profile = strictObject({
   passages: count, terms: statistic, distinct: statistic,
 });
 export const informationManifest = strictObject({
-  ...scopedManifest.properties,
+  schemaVersion: Type.Literal(2),
+  ...provenance,
+  selectionDigest: Type.String({ pattern: '^[a-f0-9]{64}$' }),
   indexMetadata: strictObject({
     policyVersion: version, chunkerVersion: version, graphVersion: version,
     lexicalVersion: version, icuVersion: Type.String({ pattern: '^[0-9]+(?:\\.[0-9]+){1,3}$', maxLength: 32 }),
+    typescriptVersion: Type.String({ pattern: '^[0-9]+\\.[0-9]+\\.[0-9]+$', maxLength: 32 }),
     parserVersions: strictObject({ markdown: version, ...languages }),
     counts: strictObject({ ...coverage, skipped: count, coverage: referenceCoverage }),
     profile, shards,
@@ -82,7 +75,7 @@ export const legacyManifest = strictObject({
   }),
 });
 
-function validManifest(value: Static<typeof unscopedManifest> | Static<typeof legacyManifest>) {
+function validManifest(value: InformationManifestDto | Static<typeof legacyManifest>) {
   const { counts, shards } = value.indexMetadata;
   const date = new Date(value.lastIndexedAt);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value.lastIndexedAt.slice(0, 10) &&
@@ -98,13 +91,8 @@ export function parseInformationManifest(value: unknown): InformationManifestDto
   if (!Value.Check(informationManifest, value) || !validManifest(value)) {
     throw new Error('Invalid repository information manifest');
   }
-  const { references, skipped, coverage: { resolved, missing, ambiguous, malformed } } = value.indexMetadata.counts;
-  if (references !== resolved + missing + ambiguous || malformed > skipped) throw new Error('Invalid repository information manifest');
-  return value;
-}
-
-export function parsePreviousManifest(value: unknown, scoped: boolean) {
-  if (!Value.Check(scoped ? scopedManifest : unscopedManifest, value) || !validManifest(value)) {
+  const { references, skipped, coverage: { resolved, missing, ambiguous, unsupported, malformed } } = value.indexMetadata.counts;
+  if (references !== resolved + missing + ambiguous + unsupported || malformed > skipped) {
     throw new Error('Invalid repository information manifest');
   }
   return value;

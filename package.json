@@ -68,6 +68,7 @@
     "remark-parse": "11.0.0",
     "sharp": "0.35.5",
     "typebox": "1.4.7",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
     "unified": "11.0.5",
     "unist-util-visit": "5.0.0",
     "yaml": "2.9.1"
@@ -95,7 +96,6 @@
     "svelte": "5.58.0",
     "svelte-check": "4.7.9",
     "type-fest": "4.41.0",
-    "typescript": "npm:@typescript/typescript6@6.0.2",
     "vite": "8.3.8",
     "vitest": "5.1.1"
   }

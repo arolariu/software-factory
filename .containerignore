@@ -29,6 +29,7 @@ scripts/licenses/**
 !scripts/run-ts-entry.mjs
 !scripts/rust-licenses.mjs
 !scripts/set-version.sh
+!scripts/smoke-typescript-worker.mjs
 !scripts/ts-loader.mjs
 !scripts/update.sh
 !AGENTS.md

@@ -43,6 +43,8 @@ COPY --from=build /app/package.json ./package.json
 COPY --from=build /app/dist ./dist
 COPY scripts/healthcheck.sh ./healthcheck.sh
 USER node
+RUN --network=none --mount=type=bind,source=scripts/smoke-typescript-worker.mjs,target=/app/smoke-worker.mjs \
+    node smoke-worker.mjs dist/server/slices/repository-information/typescript-worker.js /app
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s \
     CMD ["timeout","2","bash","/app/healthcheck.sh"]

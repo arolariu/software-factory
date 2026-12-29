@@ -4,9 +4,8 @@ import { evidenceId } from './lexical.js';
 import { resolveGraph } from './graph.js';
 import { profileFor } from './profile.js';
 import { inspectTree } from './adoption.js';
-import { firstProfileSchemaText } from './shards.js';
 import { buildSnapshot as build, validateSnapshot } from './snapshot.js';
-import { collectInventory, selectInventory } from './inventory.js';
+import { collectInventory, groupId, selectionDigest, selectInventory } from './inventory.js';
 import type { SourceReader } from './types.js';
 
 const signal = new AbortController().signal;
@@ -72,7 +71,7 @@ it('publishes structural evidence offline without vectors', async () => {
   expect(file).not.toHaveProperty('vectors');
   expect(manifest.indexMetadata).not.toHaveProperty('embedding');
   expect(manifest.indexMetadata.counts).toEqual({ files: 2, sections: 2, symbols: 0, references: 1, skipped: 0,
-    coverage: { resolved: 1, missing: 0, ambiguous: 0, malformed: 0 } });
+    coverage: { resolved: 1, missing: 0, ambiguous: 0, unsupported: 0, malformed: 0 } });
   const rebuilt = await buildSnapshot(input, signal);
   expect(rebuilt.tree).toEqual(first.tree);
 });
@@ -105,35 +104,6 @@ it('never reuses or adopts an index built against different ICU data', async () 
   const rebuilt = await buildSnapshot({ ...input, prior: validateSnapshot(foreign) }, signal);
   expect(rebuilt.kind).toBe('prepared');
   expect(rebuilt.manifest.indexMetadata.icuVersion).toBe(process.versions['icu']);
-});
-
-it('recognizes the original profiled v2 only for a trusted clean rebuild with its exact processors and graph', async () => {
-  const text = '# Guide\n' + 'word '.repeat(825) + '[Back](#guide)';
-  const source = { ...reader, list: async () => [{ path: 'a.md', size: text.length, blob: pin.commit }],
-    read: async () => Buffer.from(text) };
-  const { tree, manifest } = await buildSnapshot({ ...input, reader: source }, signal);
-  const file = validateSnapshot(tree).files[0]!;
-  expect(sha256Hex(firstProfileSchemaText)).toBe('e2f921b5612e80b6e57818961ab780278f57425c91333ee83f1f4104c8a5a1da');
-  const previous = new Map(tree).set('schema.json', firstProfileSchemaText);
-  const metadata = manifest.indexMetadata;
-  const shard = metadata.shards[0]!;
-  const body = canonicalJson({ ...file, edges: [file.edges[0], file.edges[2]] });
-  shard.digest = sha256Hex(body);
-  shard.bytes = Buffer.byteLength(body);
-  metadata.lexicalVersion = metadata.graphVersion = 1;
-  metadata.parserVersions = { markdown: 4, typescript: 3, tsx: 3, javascript: 1, csharp: 3, python: 1, go: 1, rust: 1, java: 1 };
-  previous.set(shard.path, body).set('manifest.json', canonicalJson(manifest));
-  expect(() => inspectTree(previous, pin, input.author, false)).toThrow('INCOMPATIBLE');
-  expect(inspectTree(previous, pin, input.author, true).prior).toBeNull();
-  expect(() => validateSnapshot(previous)).toThrow();
-  metadata.parserVersions.python++;
-  previous.set('manifest.json', canonicalJson(manifest));
-  expect(() => inspectTree(previous, pin, input.author, true)).toThrow('INCOMPATIBLE');
-  metadata.parserVersions.python--;
-  shard.digest = sha256Hex(tree.get(shard.path)!);
-  shard.bytes = Buffer.byteLength(tree.get(shard.path)!);
-  previous.set(shard.path, tree.get(shard.path)!).set('manifest.json', canonicalJson(manifest));
-  expect(() => inspectTree(previous, pin, input.author, true)).toThrow('FOREIGN_BRANCH');
 });
 
 it('accepts only contiguous continuations and matching anchors for long sections', async () => {
@@ -226,9 +196,10 @@ async function fullIndex() {
   const schema = tree.get('schema.json')!;
   const full = new Map([['schema.json', schema]]);
   const { indexMetadata } = manifest;
+  manifest.selectionDigest = selectionDigest([groupId({ directory: 'records', format: 'typescript' })]);
   const count = 1024;
   indexMetadata.counts = { files: 16, symbols: 16 * count, sections: 0, references: 0, skipped: 0,
-    coverage: { resolved: 0, missing: 0, ambiguous: 0, malformed: 0 } };
+    coverage: { resolved: 0, missing: 0, ambiguous: 0, unsupported: 0, malformed: 0 } };
   const profile = profileFor([]);
   profile.formats.typescript = 16;
   profile.identifiers.other = profile.passages = 16 * count;

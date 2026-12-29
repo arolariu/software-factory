@@ -601,7 +601,7 @@ describe('licenses of the Rust crates', () => {
 });
 
 interface DesktopBundler {
-  bundleDesktopServer: (options: { input: string; outDir: string; sql: string[] }) => Promise<string[]>;
+  bundleDesktopServer: (options: { input: string; worker?: string; outDir: string; sql: string[] }) => Promise<string[]>;
   keepOnlyPackages: (nodeModules: string, names: readonly string[]) => void;
   thirdPartyLicenses: (nodeModules: string, names: readonly string[]) => string;
 }
@@ -664,6 +664,19 @@ describe('desktop server bundle', () => {
     await bundleDesktopServer({ input: join(root, 'desktop-sidecar.js'), outDir, sql });
     expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('desktop\n');
     for (const folder of ['schema', 'migrations']) expect(readdirSync(join(outDir, folder))).toEqual(['invented.sql']);
+  });
+
+  it('ships the indexing worker beside the sidecar without loading its compiler on startup', async () => {
+    install({ typescript: ['@typescript/old'], '@typescript/old': [], unused: [] });
+    const input = join(root, 'desktop-sidecar.js');
+    const worker = join(root, 'typescript-worker.js');
+    writeFileSync(input, 'console.log("idle");');
+    writeFileSync(worker, 'import compiler from "typescript"; console.log(compiler());');
+    const loaded = await bundleDesktopServer({ input, worker, outDir, sql });
+    keepOnlyPackages(nodeModules, loaded);
+    expect(installed()).toEqual(['@typescript/old', 'typescript']);
+    expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('idle\n');
+    expect(run(process.execPath, [join(outDir, 'typescript-worker.js')])).toBe('typescript\n');
   });
 
   it('runs with only the packages that it still loads', async () => {

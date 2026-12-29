@@ -1,4 +1,5 @@
 import { sha256Hex } from '../../core/security/digest.js';
+import { typescriptInput } from './policy.js';
 import type { AnalyzedFile, ResolvedGraph } from './types.js';
 
 type Edges = ResolvedGraph['entries'][number]['edges'];
@@ -17,10 +18,39 @@ function nodes({ file, records }: AnalyzedFile) {
   return { source, anchors, entry: { edges, inbound: 0 } };
 }
 
+function callTargets(files: readonly AnalyzedFile[]) {
+  const declarations = new Map<string, number>();
+  for (const [i, { file, records }] of files.entries()) {
+    if (!typescriptInput(file.path)) continue;
+    for (const record of records) {
+      if (record.kind !== 'declaration' || !['function_declaration', 'function_signature', 'generator_function_declaration']
+        .includes(record.declarationKind)) continue;
+      if (declarations.has(record.id)) throw new Error('Duplicate declaration');
+      declarations.set(record.id, i);
+    }
+  }
+  return declarations;
+}
+
+function addBindings(file: AnalyzedFile, index: ReturnType<typeof nodes>[], i: number,
+  declarations: Map<string, number>, coverage: ResolvedGraph['coverage']) {
+  const { source, entry } = index[i]!;
+  for (const binding of file.bindings ?? []) {
+    if (binding.target) {
+      const destination = declarations.get(binding.target);
+      if (destination === undefined) throw new Error('Invalid binding target');
+      index[destination]!.entry.inbound++;
+    }
+    coverage[binding.state]++;
+    entry.edges.push({ source, kind: 'call', ...binding });
+  }
+}
+
 export function resolveGraph(files: readonly AnalyzedFile[]): ResolvedGraph {
   const index = files.map(nodes);
   const paths = new Map(index.map(node => [node.source, node]));
-  const coverage = { resolved: 0, missing: 0, ambiguous: 0 };
+  const declarations = callTargets(files);
+  const coverage = { resolved: 0, missing: 0, ambiguous: 0, unsupported: 0 };
   for (const [i, { records, links }] of files.entries()) {
     const { source: fileId, entry } = index[i]!;
     let cursor = 0;
@@ -36,6 +66,7 @@ export function resolveGraph(files: readonly AnalyzedFile[]): ResolvedGraph {
       coverage[state]++;
       entry.edges.push({ source, kind, start, end, state, target: target ?? null });
     }
+    addBindings(files[i]!, index, i, declarations, coverage);
   }
   return { entries: index.map(node => node.entry), coverage };
 }

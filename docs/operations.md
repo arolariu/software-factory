@@ -545,10 +545,12 @@ A skipped file is not evidence. The parser does not execute
 the project. The bundled Tree-sitter grammars parse declarations locally.
 Structural indexing needs no model. Markdown sections longer than 4,096
 UTF-8 bytes are split into exact byte ranges and counted as one section.
-The index reports links to approved targets separately from declarations.
-**Resolved** means one verified destination, **missing** means an unknown
-fragment, and **ambiguous** means more than one match. Neither missing nor
-ambiguous links select a record. Malformed code files count as skipped.
+The index reports links separately from declarations. For TypeScript and TSX
+it also checks direct function calls against selected files, without loading
+your project settings or dependencies. **Resolved** means one verified
+destination, **missing** means no known destination, **ambiguous** means the
+checker could not establish a unique match, and **unsupported** includes
+runtime calls. Only resolved links select a target. Malformed code files count as skipped.
 See [what each parser recognizes](architecture/README.md#structural-index-capabilities).
 
 Review skips source files larger than 512 KiB (524,288 bytes) without
@@ -561,8 +563,10 @@ tree entries and 256 ignore files (1 MiB total). Choose at most 5,000
 groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHub count entries as Git lists
 them. The source listing can occupy up to 320,000,000 bytes, including
 paths and Git metadata.
-During extraction the factory allows up to 262,144 references to selected
-files across the whole build, including references to files later skipped.
+During extraction the factory allows up to 262,144 references across the
+whole build, including TypeScript calls and links to selected files later
+skipped. TypeScript checking has a two-minute deadline. Cancelling it or
+exceeding its limits stops indexing without publishing partial results.
 The index can hold 4,096 shards, each with up to 4,096 records, 4,096
 references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
 The complete version 2 index, including its schema and manifest, must
@@ -602,10 +606,9 @@ object store and an isolated index, never the checkout or an upstream.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
 - A locally verified index appears **Out of date** after a change to ICU
-  word segmentation. The same applies to version 1 and earlier version 2
-  layouts, including the first structural graph and layouts without a selection digest.
+  word segmentation. The same applies to a locally verified version 1 index.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
-  index in one of these formats cannot be adopted. Rebuild it on the original installation
+  index in either case cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.
 - If the verified branch disappears, restore the verified head and recheck.
   Removing content from the latest index does not erase prior commits.

@@ -685,6 +685,7 @@ describe('scanArchitectureViolations', () => {
       'scripts/release-assets.sh',
       'scripts/rust-licenses.mjs',
       'scripts/set-version.sh',
+      'scripts/smoke-typescript-worker.mjs',
       'scripts/update.sh',
       'src-tauri/Cargo.lock',
       'src-tauri/app/Cargo.toml',

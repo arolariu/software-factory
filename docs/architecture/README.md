@@ -385,6 +385,10 @@ destinations, reference definitions, HTML and autolinks before extracting terms.
 YAML and TOML front matter are not evidence. Adding eligible paths can require
 re-reading unchanged documents and modules: omitted links have no stored target.
 The factory recomputes the profile and graph from approved facts on every build.
+TypeScript calls can depend on unchanged intermediate files. A change in the
+selected TypeScript paths or blobs invalidates the whole set of bindings. When a
+prior build skipped files, even a new commit with the same recorded modules
+requires fresh verification. The compiler never requests additional blobs.
 Adoption checks the manifest’s selection digest against the confirmed groups
 before reading source content. At an older source commit, the factory applies
 the same group digests to that tree’s eligible files, not the current page
@@ -399,7 +403,7 @@ Neither the issue composer nor its drafting sessions depend on this index.
 
 #### Structural index capabilities
 
-These are syntax facts, not compiler bindings. [Tree-sitter queries](../../src/server/slices/repository-information/declarations.ts)
+The [Tree-sitter queries](../../src/server/slices/repository-information/declarations.ts)
 use the bundled grammars, never builds, project plugins or repository code.
 Records identify declarations by their original identifier byte span, not a body.
 Parameter annotations are kept only when every named node belongs to the
@@ -410,7 +414,7 @@ The table gives representative supported forms, not exhaustive language coverage
 | Format | Records | Outgoing references beyond containment or definition |
 |---|---|---|
 | Markdown | GFM headings, duplicate GitHub slugs, preamble and section passages | Inline links and uses of reference definitions to exact relative files and fragments |
-| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Static imports and re-exports with an exact relative path |
+| TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Exact relative imports and re-exports, plus compiler-verified direct function calls |
 | JavaScript | Named classes, methods, functions and variables | Same static relative paths as TypeScript |
 | C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | None |
 | Python | Classes and functions, including methods | None |
@@ -424,8 +428,30 @@ links from continuations remain reachable. A section slug points only to its fir
 passage. A file link or import points to that file alone, never all
 its declarations. A Markdown fragment may identify a section slug or one exact,
 case-sensitive qualified declaration title in the named file. Duplicate declarations
-stay ambiguous. Missing or ambiguous fragments have no target. There is no package,
-extension, call or symbol inference. Omitted files have no links or inbound counts.
+stay ambiguous. Missing or ambiguous fragments have no target. Omitted files
+have no links or inbound counts.
+
+#### TypeScript call binding
+
+When approved `.ts` or `.tsx` files contain calls, indexing can start one
+[worker thread](../../src/server/slices/repository-information/typescript-resolution.ts)
+for the job. Only the worker loads the pinned TypeScript compiler. The same
+worker entry ships in the container and beside the bundled desktop server.
+Its V8 limits are 512 MiB old generation, 32 MiB young generation and 4 MiB
+stack. Aborting the job or reaching the two-minute compiler deadline terminates
+it. A worker failure stops staging; there is no syntax-only fallback.
+
+The [in-memory compiler host](../../src/server/slices/repository-information/typescript-compiler.ts)
+partitions modules by relative dependencies and forces module scope. It accepts
+exact relative `.ts` and `.tsx` paths and an extensionless relative path to
+`.ts` without a competing `.tsx`. It does not guess packages, directory indexes
+or JavaScript substitutions. It follows static aliases and re-exports, including
+calls qualified by a namespace import. A direct call needs a unique implementation
+and a compiler signature whose identifier byte range matches an indexed declaration.
+For overloads, exactly one fixed-arity signature must accept the checked arguments.
+The edge points to that signature, not to a declaration with a matching spelling.
+Indirect calls, runtime receivers and unsupported argument forms stay unresolved.
+Unresolved calls retain the source span and reason, not a proposed destination.
 
 ## Deployment
 
