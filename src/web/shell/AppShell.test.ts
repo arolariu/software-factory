@@ -355,7 +355,8 @@ const unknownRepository = "That link's repository isn't one of your connections,
 const connected = (items: object[] = [catalog, portal]): Reply => (url) => {
   if (url === '/api/connections') return Response.json({ items });
   if (/^\/api\/connections\/[^/]+\/runs\?/.test(url)) return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
-  if (url.startsWith('/api/connections/')) return Response.json({ items: [], fetchedAt: builtAt, freshness: 'current', nextCursor: null });
+  if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'current', checkAfterMs: 300_000 });
+  if (url.startsWith('/api/connections/')) return Response.json({ items: [], fetchedAt: new Date().toISOString(), freshness: 'current', nextCursor: null });
   return new Response(null, { status: 401 });
 };
 const where = () => `${location.pathname}${location.search}`;
