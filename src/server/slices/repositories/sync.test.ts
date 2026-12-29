@@ -306,7 +306,7 @@ it('coalesces two visible queues without a second pass and honors per-source ret
   expect(due()).toEqual({ state: 'deferred', checkAfterMs: 90_000 });
   expect(due('pull_requests')).toEqual({ state: 'current', checkAfterMs: 300_000, fetchedAt: new Date(clock).toISOString() });
   clock += 589_999;
-  expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('stale');
+  expect(api.issues(requester, 'conn', { state: 'open' })).toMatchObject({ freshness: 'stale', expiresInMs: 1 });
   clock++;
   expect(() => api.issues(requester, 'conn', { state: 'open' })).toThrow('ACCESS_UNVERIFIED');
   expect(due().state).toBe('queued');

@@ -3,7 +3,7 @@ import type { ConnectionItemDto, ConnectionsDto } from '../../../shared/slices/r
 import { readPortal, sendStore } from '../../shell/http/client.js';
 import type { PullBranchesDto, PullCommandDto, PullRecheckDto, PullReviewDto } from '../../../shared/slices/pull-requests/schemas.js';
 import type { LoadResult } from '../runs/page-loader.svelte.js';
-import { loadScopedSnapshots, splitScopeConnections, type TruncatedSnapshot } from '../../shell/queue/scope-sync.js';
+import { loadScopedSnapshots, splitScopeConnections, type SnapshotTimes, type TruncatedSnapshot } from '../../shell/queue/scope-sync.js';
 
 export interface ScopedPull { connection: ConnectionItemDto; item: PullRequestRowDto }
 
@@ -51,7 +51,7 @@ export function pullClient(id: string, signal: AbortSignal, pullKey?: string) {
   };
 }
 export interface PullsData {
-  fetched?: Map<string, string>;
+  fetched?: SnapshotTimes;
   connections: ConnectionItemDto[];
   rows: ScopedPull[];
   unsynced: ConnectionItemDto[];

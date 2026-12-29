@@ -1,12 +1,10 @@
 import { untrack } from 'svelte';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 import type { ConnectionItemDto, SnapshotRefreshRequestDto } from '../../../shared/slices/repositories/schemas.js';
-import type { TruncatedSnapshot } from './scope-sync.js';
+import type { SnapshotTimes, TruncatedSnapshot } from './scope-sync.js';
 import { watchVisibleRefresh } from './visible-refresh.js';
 import { splitScopeConnections } from './scope-sync.js';
 import { VISIBLE_REFRESH_RETRY_MS } from './constants.js';
-
-const HARD_EXPIRY_MS = 900_000;
 
 interface Queue {
   source: SnapshotRefreshRequestDto['source'];
@@ -16,7 +14,7 @@ interface Queue {
   authorized(): boolean;
   readFailed(): boolean;
   view(): string;
-  fetched(): ReadonlyMap<string, string> | undefined;
+  fetched(): SnapshotTimes | undefined;
   blocked(): boolean;
   refresh(): Promise<void>;
   signedOut(): void;
@@ -53,7 +51,7 @@ export function createQueueRefresh(queue: Queue) {
       if (!active) return;
       return watchVisibleRefresh({
         source: queue.source, targets, signal: queue.signal,
-        fetchedAt: id => queue.fetched()?.get(id),
+        fetchedAt: id => queue.fetched()?.get(id)?.fetchedAt,
         async refresh() { pending = true; },
         accessLost(id, signedOut) {
           if (signedOut) return queue.signedOut();
@@ -97,7 +95,7 @@ export function createQueueRefresh(queue: Queue) {
       for (const { id, generation } of checked) {
         const fetched = stamps?.get(id);
         if (!generation || !fetched || withheld.has(id)) continue;
-        const remaining = Date.parse(fetched) + HARD_EXPIRY_MS - Date.now();
+        const remaining = fetched.expiresAt - Date.now();
         if (remaining <= 0) {
           withheld.add(id);
           expired.add(id);
@@ -121,11 +119,11 @@ export function createQueueRefresh(queue: Queue) {
     get scope() { return scope; },
     get message() { return message; },
     beginRead() { lostDuringRead.clear(); },
-    accepted(stamps?: ReadonlyMap<string, string>) {
+    accepted(stamps?: SnapshotTimes) {
       for (const [id, fetched] of stamps ?? []) {
         expired.delete(id);
         if (!fetched || lostDuringRead.has(id)) withheld.add(id);
-        else if (Date.parse(fetched) + HARD_EXPIRY_MS > Date.now()) withheld.delete(id);
+        else if (fetched.expiresAt > Date.now()) withheld.delete(id);
       }
     },
     more(list: readonly TruncatedSnapshot[]) {

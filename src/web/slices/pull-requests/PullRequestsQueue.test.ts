@@ -58,6 +58,19 @@ it.each(['issues', 'pull-requests'])('shows cached %s while a passive check runs
   expect(posts).toEqual(['/api/connections/c1/snapshot-refresh']);
 });
 
+it('uses the server lifetime rather than a skewed browser clock', async () => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/pull-requests?')) return Response.json({ items: [{ ...samplePull, title: 'Verified' }],
+      freshness: 'current', fetchedAt: new Date(Date.now() - 1_200_000).toISOString(), expiresInMs: 900_000, nextCursor: null });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.element(page.getByText('Verified', { exact: true })).toBeVisible();
+});
+
 it('expires only the older repository while automatic refresh is disabled', async () => {
   let expired = false;
   const posts: string[] = [];

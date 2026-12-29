@@ -76,6 +76,7 @@ type Snapshot<Row> =
       freshness: 'current' | 'stale';
       items: Row[];
       fetchedAt: string;
+      expiresInMs: number;
       nextCursor: string | null;
     };
 type Paging = { cursor?: string; limit?: string };
@@ -445,7 +446,8 @@ export function createRepositoryService({
       if (freshness === 'unavailable') recoverAutomatically(requester, id, found.generation);
       return { freshness, items: null, fetchedAt: null, nextCursor: null };
     }
-    if (now() - meta.fetched_at >= SNAPSHOT_FRESHNESS_WINDOW_MS || now() < meta.fetched_at) {
+    const age = now() - meta.fetched_at;
+    if (age >= SNAPSHOT_FRESHNESS_WINDOW_MS || age < 0) {
       throw new ApiFailure('ACCESS_UNVERIFIED');
     }
     const scope = JSON.stringify([requester.id, id, found.generation, kind, query.state]);
@@ -472,6 +474,7 @@ export function createRepositoryService({
         return payload as Row;
       }),
       fetchedAt: new Date(meta.fetched_at).toISOString(),
+      expiresInMs: SNAPSHOT_FRESHNESS_WINDOW_MS - age,
       nextCursor: last ? cursor(scope, meta.revision, last.ordinal) : null,
     };
   }
