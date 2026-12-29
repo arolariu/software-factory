@@ -7,16 +7,16 @@ import parse from 'remark-parse';
 import { unified } from 'unified';
 import { visit } from 'unist-util-visit';
 import { sha256Hex } from '../../core/security/digest.js';
-import { bound } from './inventory.js';
-import { byteOffsets, evidenceIds, lexical, proseTerms } from './lexical.js';
+import { bound, IndexLimit } from './inventory.js';
+import { byteOffsets, evidenceIds, lexical, proseTerms, wordBoundary } from './lexical.js';
 import type { AnalyzedFile, ExtractedFile, PassageBudget, SourceFile } from './types.js';
 
 const markdown = unified().use(parse).use(frontmatter, ['yaml', 'toml']).use(gfm);
 type DocumentTree = ReturnType<typeof markdown.parse>;
 
-// Markdown flattens nested HTML and autolinks into alt. Keep only a literal label at its source offset.
-function imageLabel(alt: string | null | undefined, markup: string) {
-  return alt && !/[<>@]|:\/\/|www\./iu.test(alt) && markup.startsWith(`![${alt}]`) ? alt : '';
+// Flattened formatting can contribute to the heading slug, but only literal labels have exact source offsets.
+function imageLabel(alt: string | null | undefined) {
+  return alt && !/[<>]|[^\s@]@[^\s@]|:\/\/|www\./iu.test(alt) ? alt : '';
 }
 
 function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: number) => number) {
@@ -30,9 +30,10 @@ function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: num
       bytes.fill(32, from, to);
     } else if (node.type === 'html') bytes.fill(32, from, to);
     else if (node.type === 'image' || node.type === 'imageReference') {
-      node.alt = imageLabel(node.alt, input.slice(start.offset, end.offset));
+      node.alt = imageLabel(node.alt);
+      const literal = input.startsWith(`![${node.alt}]`, start.offset);
       bytes.fill(32, from, from + 2);
-      bytes.fill(32, from + 2 + Buffer.byteLength(node.alt), to);
+      bytes.fill(32, from + 2 + (literal ? Buffer.byteLength(node.alt) : 0), to);
     } else if (node.type === 'link' || node.type === 'linkReference') {
       // Retain only the visible label. A bare GFM URL or <autolink> has no separate label.
       if (input[start.offset!] !== '[') node.children.length = 0;
@@ -75,19 +76,27 @@ function sections(tree: DocumentTree, path: string, at: (offset: number) => numb
   return starts;
 }
 
-function passage(bytes: Buffer, masked: Buffer, start: number, stop: number, budget?: PassageBudget) {
+function splitAt(bytes: Buffer, masked: Buffer, start: number, end: number, maximum: number) {
   const inside = (i: number) => (bytes[i]! & 0xc0) === 0x80;
-  let end = Math.min(stop, start + 4096);
-  while (end < stop && inside(end)) end--;
-  while (end > start) {
+  while (end < maximum && inside(end)) end++;
+  while (inside(end)) end--;
+  const prefix = masked.toString('utf8', start, end);
+  const context = prefix + masked.toString('utf8', end, end + 4);
+  const offset = wordBoundary(context, prefix.length);
+  // A single word may itself exceed the budget. Fall back to a whole code point.
+  return offset ? start + Buffer.byteLength(prefix.slice(0, offset)) : end;
+}
+
+function passage(bytes: Buffer, masked: Buffer, start: number, stop: number, budget?: PassageBudget) {
+  let end = stop - start <= 4096 ? stop : splitAt(bytes, masked, start, start + 4096, start + 4096);
+  for (;;) {
     const text = masked.toString('utf8', start, end);
-    if (!budget || budget.countTokens(text) <= budget.maxTokens) return { text, end };
-    let next = start + Math.floor((end - start) / 2);
-    while (next < end && inside(next)) next++;
-    end = Math.min(next, end - 1);
-    while (inside(end)) end--;
+    if (!budget) return { text, end };
+    const actual = budget.countTokens(text);
+    if (actual <= budget.maxTokens) return { text, end };
+    end = splitAt(bytes, masked, start, start + Math.floor((end - start) / 2), end - 1);
+    if (end === start) throw new IndexLimit({ resource: 'Section records', unit: 'tokens', actual, maximum: budget.maxTokens });
   }
-  throw new Error('LIMIT_EXCEEDED');
 }
 
 export function extractDocument(file: SourceFile, text: string, budget?: PassageBudget) {

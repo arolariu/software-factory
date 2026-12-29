@@ -260,8 +260,11 @@ it('embeds only approved masked text and sanitized signatures, never raw method 
   expect(encode.mock.calls.map(([texts]) => texts.map(text => text.trim()))).toEqual([['visible'], ['Ready(value)']]);
   expect(manifest.indexMetadata.counts.vectors).toEqual({ sections: 1, symbols: 1 });
   expect([...tree.values()].join('')).not.toContain('hidden');
-  encoder.budget.maxTokens = 2;
-  await expect(build({ ...input, inventory, reader: source, encoder }, signal)).rejects.toThrow('LIMIT_EXCEEDED');
+  encoder.budget.countTokens = text => text.length + 2;
+  encoder.budget.maxTokens = 12;
+  await expect(build({ ...input, inventory, reader: source, encoder }, signal)).rejects.toMatchObject({
+    message: 'LIMIT_EXCEEDED', limit: { resource: 'Declaration signature', unit: 'tokens', actual: 14, maximum: 12 },
+  });
 });
 
 it('accepts a 256-character identifier posting only in its exact signature spelling', async () => {

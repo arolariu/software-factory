@@ -3,11 +3,17 @@ import { bound } from '../../../shared/slices/repository-information/limits.js';
 
 // `und` can resolve to a different host locale on each installation.
 const words = new Intl.Segmenter('en', { granularity: 'word' });
+const maxTermLength = 64;
 const identifier = /[\p{L}\p{M}\p{N}_$]+/gu;
 const original = /^[\p{L}_$][\p{L}\p{M}\p{N}_$]{0,255}$/u;
 
+export function wordBoundary(text: string, offset: number) {
+  const word = words.segment(text).containing(offset);
+  return word?.isWordLike && word.segment.length <= maxTermLength ? word.index : offset;
+}
+
 function validTerm(term: string) {
-  return term.length <= 64 && /^[\p{L}\p{M}\p{N}_$]+$/u.test(term) && /[\p{L}\p{N}]/u.test(term);
+  return term.length <= maxTermLength && /^[\p{L}\p{M}\p{N}_$]+$/u.test(term) && /[\p{L}\p{N}]/u.test(term);
 }
 
 export function validTerms(terms: string[], signature?: string) {
@@ -30,7 +36,7 @@ function segmented(text: string) {
   for (const { segment, isWordLike } of words.segment(text)) {
     if (!isWordLike) continue;
     for (const word of pieces(segment)) {
-      if (word.length <= 64) terms.push(word);
+      if (word.length <= maxTermLength) terms.push(word);
       else {
         const chars = Array.from(word);
         for (let i = 1; i < chars.length; i++) {
@@ -55,9 +61,9 @@ export function proseTerms(text: string): string[] {
   const terms: string[] = [];
   for (const { isWordLike, segment } of words.segment(text)) {
     if (!isWordLike) continue;
-    if (/[_$]|\p{Ll}\p{Lu}/u.test(segment) && segment.length <= 64) terms.push(...tokens(segment).filter(validTerm));
+    if (/[_$]|\p{Ll}\p{Lu}/u.test(segment) && segment.length <= maxTermLength) terms.push(...tokens(segment).filter(validTerm));
     else for (const part of pieces(segment)) {
-      if (part.length <= 64) terms.push(part);
+      if (part.length <= maxTermLength) terms.push(part);
       else terms.push(...segmented(part));
     }
   }

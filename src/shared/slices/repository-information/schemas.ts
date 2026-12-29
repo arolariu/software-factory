@@ -57,7 +57,7 @@ export const informationStatus = strictObject({
     resource: names('Ignore files', 'Source files', 'Source entries', 'Declarations', 'Section records',
       'Index shards', 'Index shard', 'Index', 'References', 'Syntax depth', 'Syntax matches', 'Lexical terms',
       'Declaration signature', 'Declaration title'),
-    unit: names('bytes', 'items'),
+    unit: names('bytes', 'items', 'tokens'),
     actual: Type.Integer({ minimum: 0 }),
     maximum: Type.Integer({ minimum: 1 }),
   })),

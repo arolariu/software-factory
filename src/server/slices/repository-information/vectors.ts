@@ -1,4 +1,5 @@
 import { isFloat32Array } from 'node:util/types';
+import { bound } from '../../../shared/slices/repository-information/limits.js';
 import type { IndexedFile } from './shards.js';
 import type { ExtractedFile, PassageEncoder } from './types.js';
 
@@ -21,7 +22,7 @@ export function checkVectors({ vectors, records }: IndexedFile, dimensions: numb
 
 function signature(record: ExtractedFile['records'][number], encoder: PassageEncoder) {
   if (record.kind !== 'declaration') throw new Error('Missing masked passage');
-  if (encoder.budget.countTokens(record.signature) > encoder.budget.maxTokens) throw new Error('LIMIT_EXCEEDED');
+  bound('Declaration signature', 'tokens', encoder.budget.countTokens(record.signature), encoder.budget.maxTokens);
   return record.signature;
 }
 

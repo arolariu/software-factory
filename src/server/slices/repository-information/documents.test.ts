@@ -41,10 +41,26 @@ it('measures and returns only the masked passage, never metadata or Markdown des
 });
 
 it('keeps nested autolinks and HTML out of image labels used as evidence', () => {
-  const text = '# Guide ![<https://hidden.example>](a) ![<i id="hidden">alt</i>](b) ![https://hidden.example](c)';
+  const text = '# Guide ![<https://hidden.example>](a) ![<i id="hidden">alt</i>](b) ![https://hidden.example](c) ![<hidden@example.org>](d)';
   const doc = extract('guide.md', text);
   expect(doc.passages.join('')).not.toContain('hidden');
   expect(JSON.stringify(doc.records)).not.toContain('hidden');
+});
+
+it('keeps visible image labels in heading identities without redirecting a later anchor', () => {
+  const doc = extract('guide.md', '# Chart ![@2x](hidden)\n# Chart ![**Sales**](hidden)\n# Chart');
+  expect(doc.records.map(record => record.title)).toEqual(['Chart @2x', 'Chart Sales', 'Chart']);
+  expect(doc.records[2]).toMatchObject({ sourceId: extract('guide.md', '# Chart').records[0]!.sourceId,
+    anchorId: referenceKeys(extract('guide.md', '[Chart](#chart)'), () => true)[0]!.anchorId });
+  expect(doc.passages.join('')).not.toContain('hidden');
+});
+
+it('keeps searchable identifiers intact when the passage budget splits ordinary prose', () => {
+  const text = 'a '.repeat(350) + 'ChargeReversal' + ' b'.repeat(350);
+  const { records, passages } = extractDocument(extract('guide.md', text).file, text,
+    { maxTokens: 512, countTokens: span => Math.ceil(span.length / 2) + 2 });
+  expect(passages.join('')).toBe(text);
+  expect(records.flatMap(record => record.terms)).toEqual(expect.arrayContaining(['ChargeReversal', 'reversal']));
 });
 
 it('keeps long Unicode image labels at their original byte positions', () => {

@@ -430,7 +430,9 @@ writing to Git. No search or ranking API is exposed.
 One lazy CPU session takes a single query or up to 64 passages from one
 file. Both use unprefixed text and at most 512 tokens including special tokens.
 The server uses one tokenizer for synchronous counting and for padding inputs.
-It rejects longer inputs rather than truncating them. A dedicated
+Markdown splits prefer word boundaries and recheck the actual token count.
+An oversized signature fails with its measured token count and limit, never a
+truncated signature. A dedicated
 [inference worker](../../src/server/slices/repository-information/inference-worker.ts)
 runs the blocking native calls so HTTP requests and deadlines can run meanwhile.
 The server sends one batch of at most 16 at a time because dynamic quantization
