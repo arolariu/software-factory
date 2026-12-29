@@ -31,6 +31,33 @@ it('distinguishes source readiness from a failed index download and polls the re
   } finally { await dispose(); }
 });
 
+it.each(['late reply', 'aborted fetch'])('retires a retry when the owner closes the panel: %s', async outcome => {
+  const retry = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<AbortSignal | null | undefined>();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (init?.method === 'POST') {
+      started.resolve(init.signal);
+      return retry.promise;
+    }
+    return Response.json({ generation: 1, state: 'ready', information: 'failed' });
+  });
+  const close = render();
+  const button = page.getByRole('button', { name: 'Retry download' });
+  await button.click();
+  const signal = await started.promise;
+  await expect.element(button).toBeDisabled();
+  await close();
+  expect(signal?.aborted).toBe(true);
+  const dispose = render();
+  try {
+    if (outcome === 'late reply') retry.resolve(Response.json({ generation: 1, state: 'preparing', information: 'unknown' }));
+    else retry.reject(new DOMException('Interrupted', 'AbortError'));
+    await expect.element(button).toBeEnabled();
+    await expect.element(page.getByText(/Source ready/)).toBeVisible();
+  } finally { await dispose(); }
+});
+
 it.each([
   [{ generation: 1, state: 'idle' }, 'Download repository'],
   [{ generation: 1, state: 'ready', information: 'absent' }, 'Refresh local copy'],

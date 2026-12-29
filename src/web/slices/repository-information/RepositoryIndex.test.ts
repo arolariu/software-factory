@@ -138,24 +138,7 @@ it.each(['github', 'local_git'])('reviews current groups with the keyboard on %s
   } finally { await dispose(); }
 });
 
-it('drops selections and the old folder list when a later page has a different fingerprint', async () => {
-  let pages = 0;
-  vi.stubGlobal('fetch', async (url: string) => {
-    if (!url.endsWith('/discover')) return Response.json(status);
-    if (++pages === 1) return Response.json({ ...discovery, nextOffset: 100 });
-    return Response.json({ ...discovery, fingerprint: 'e'.repeat(64) });
-  });
-  const dispose = render(async () => true);
-  try {
-    await selectPage();
-    await page.getByRole('button', { name: 'Next page' }).click();
-    await expect.element(page.getByRole('status')).toMatchTextContent('changed');
-    expect(page.getByRole('checkbox').query()).toBeNull();
-    expect(submit().query()).toBeNull();
-  } finally { await dispose(); }
-});
-
-it('cancels discovery and ignores a late page after returning focus to the review action', async () => {
+it.each(['late page', 'abort error'])('returns focus and ignores a cancelled discovery: %s', async outcome => {
   let pending: AbortSignal | null | undefined;
   const wait = Promise.withResolvers<Response>();
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -169,8 +152,10 @@ it('cancels discovery and ignores a late page after returning focus to the revie
     await vi.waitFor(() => expect(pending).toBeDefined());
     await page.getByRole('button', { name: 'Cancel review' }).click();
     expect(pending?.aborted).toBe(true);
-    wait.resolve(Response.json(discovery));
+    if (outcome === 'late page') wait.resolve(Response.json(discovery));
+    else wait.reject(new DOMException('Interrupted', 'AbortError'));
     await expect.element(review()).toHaveFocus();
+    await expect.element(page.getByRole('status')).toMatchTextContent('Out of date');
     expect(page.getByRole('checkbox').query()).toBeNull();
   } finally { await dispose(); }
 });
@@ -178,6 +163,7 @@ it('cancels discovery and ignores a late page after returning focus to the revie
 it.each([
   [{ ...discovery, generation: 2 }, 'changed'],
   [{ ...discovery, groups: [] }, 'No eligible folders'],
+  [{ reason: 'CACHE_UNAVAILABLE' }, 'Refresh the local copy'],
   [{ reason: 'LIMIT_EXCEEDED', limit: { resource: 'Ignore files', unit: 'items', actual: 257, maximum: 256 } }, '257'],
 ])('explains why a review cannot proceed %#', async (answer, message) => {
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/discover') ? answer : status));
@@ -189,30 +175,66 @@ it.each([
   } finally { await dispose(); }
 });
 
-it('shows oversized file counts and byte limits without blocking the remaining groups', async () => {
-  const oversized = { count: 2, largestBytes: 800_001, maximumBytes: 524_288 };
+it.each([
+  ['changed', () => Response.json({ ...discovery, fingerprint: 'e'.repeat(64) })],
+  ['review expired', () => Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 409 })],
+  ['permissions', () => Response.json({ code: 'ACCESS_DENIED' }, { status: 403 })],
+  ['Could not check', () => new Response(null, { status: 204 })],
+] as const)('retires the folder list and selections after a failed next page: %s', async (text, reply) => {
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (!url.endsWith('/discover')) return Response.json(status);
+    if (!JSON.parse(String(init?.body)).offset) return Response.json({ ...discovery, nextOffset: 100 });
+    return reply();
+  });
+  const dispose = render(async () => true);
+  try {
+    await selectPage();
+    await page.getByRole('button', { name: 'Next page' }).click();
+    await expect.element(page.getByRole('status')).toMatchTextContent(text);
+    await expect.element(page.getByText('Repository index', { exact: true })).toHaveFocus();
+    expect(page.getByRole('checkbox').query()).toBeNull();
+    expect(submit().query()).toBeNull();
+    expect(review().query()).toBeNull();
+    await recheck();
+    await review().click();
+    await expect.element(page.getByRole('checkbox')).not.toBeChecked();
+    await expect.element(submit()).toBeDisabled();
+  } finally { await dispose(); }
+});
+
+it.each([1, 2])('shows %i oversized files and byte limits without blocking the remaining groups', async count => {
+  const oversized = { count, largestBytes: 800_001, maximumBytes: 524_288 };
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/discover') ? { ...discovery, oversized } : status));
   const dispose = render(async () => true);
   try {
     await selectPage();
     await expect.element(submit()).toBeEnabled();
     const panel = page.getByRole('group', { name: 'Repository index for Catalog' }).element();
-    expect(panel.textContent).toContain('2 oversized files');
+    expect(panel.textContent).toMatch(count === 1 ? /1 oversized file\./ : /2 oversized files\./);
     expect(panel.textContent).toContain(`${oversized.largestBytes.toLocaleString()} bytes`);
     expect(panel.textContent).toContain(`${oversized.maximumBytes.toLocaleString()} bytes`);
   } finally { await dispose(); }
 });
 
-it('allows clearing an oversized page selection instead of submitting it', async () => {
-  const groups = [{ ...discovery.groups[0]!, files: 5001 }];
+it.each([
+  { files: 5000, bytes: 5000 }, { files: 128, bytes: 67_108_864 },
+])('lets the owner narrow an oversized page to the exact limit: %s', async limit => {
+  const groups = [{ ...discovery.groups[0]!, ...limit },
+    { ...discovery.groups[0]!, position: 1, directory: 'extra', files: 1, bytes: 1 }];
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/discover') ? { ...discovery, groups } : status));
   const dispose = render(async () => true);
   try {
     await selectPage();
     await expect.element(submit()).toBeDisabled();
-    await expect.element(page.getByRole('status')).toMatchTextContent('5,000');
+    await expect.element(page.getByRole('status')).toMatchTextContent('5,000 files and 64 MiB');
+    const extra = page.getByRole('checkbox', { name: /extra.*1 file, 1 byte\b/ });
+    await expect.element(extra).toBeChecked();
+    extra.element().focus();
+    await userEvent.keyboard(' ');
+    await expect.element(submit()).toBeEnabled();
     await page.getByRole('button', { name: 'Clear this page' }).click();
-    await expect.element(page.getByRole('checkbox')).not.toBeChecked();
+    await expect.element(page.getByRole('checkbox', { name: /Repository root/ })).not.toBeChecked();
     await expect.element(submit()).toBeDisabled();
   } finally { await dispose(); }
 });
@@ -264,13 +286,24 @@ it('explains an exact indexing limit and the previous ref before a branch change
   } finally { await dispose(); }
 });
 
-it('withholds actions and audit details for a response from a different generation', async () => {
-  vi.stubGlobal('fetch', async () => Response.json({ ...status, generation: 2 }));
-  const dispose = render(async () => true);
+it.each([true, false])('withholds actions and audit details after a generation change (listed: %s)', async listed => {
+  const { generation: _, ...legacy } = connection;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (listed || url.endsWith('/recheck')) return Response.json({ ...status, generation: 2 });
+    return Response.json({ ...status, counts: { sections: 1, symbols: 2, files: 3, references: 7, skipped: 1 } });
+  });
+  const dispose = render(async () => true, listed ? connection : legacy);
   try {
-    await expect.element(page.getByRole('button', { name: 'Recheck repository index for Catalog' })).toBeVisible();
+    if (!listed) {
+      await expect.element(review()).toBeVisible();
+      expect(document.body.textContent).toMatch(/7 links,\s*1 skipped/);
+      expect(document.body.textContent).not.toContain('resolved');
+      await recheck();
+    }
+    await expect.element(page.getByRole('status')).toMatchTextContent('Reload Settings');
     expect(document.body.textContent).not.toContain('Fixture');
-    expect(document.querySelector('[aria-haspopup="dialog"]')).toBeNull();
+    expect(review().query()).toBeNull();
   } finally { await dispose(); }
 });
 
@@ -526,18 +559,35 @@ it('recovers active work on open and sends a separate cancellation rather than a
   } finally { await dispose(); }
 });
 
-it('identifies the untrusted commit and author without writing if adoption is declined', async () => {
-  const fetcher = vi.fn(async (url: string) => Response.json(url.endsWith('/discover') ? discovery :
-    { ...status, state: 'blocked', reason: 'ADOPTION_REQUIRED' }));
-  vi.stubGlobal('fetch', fetcher);
-  const ask = vi.fn(async () => false);
+it('reviews a single file before read-only adoption and sends nothing until confirmation', async () => {
+  const commands: unknown[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json({ ...discovery, groups: [{ ...discovery.groups[0]!, files: 1 }] });
+    if (url.endsWith('/operations')) commands.push(JSON.parse(String(init?.body)));
+    return Response.json({ ...status, audit: { ...status.audit, source }, state: commands.length ? 'current' : 'blocked',
+      reason: commands.length ? 'ACCESS_DENIED' : 'ADOPTION_REQUIRED',
+      counts: { files: 1, sections: 1, symbols: 0, references: 1, skipped: 0,
+        coverage: { resolved: 1, missing: 0, ambiguous: 0, unsupported: 0, malformed: 0 } } });
+  });
+  const ask = vi.fn(async () => true).mockResolvedValueOnce(false);
   const dispose = render(ask);
   try {
     await selectPage();
-    await page.getByRole('button', { name: 'Verify and adopt' }).click();
+    const live = page.getByRole('status');
+    await expect.element(live).toMatchTextContent('1 group selected, 1 file, 48 bytes');
+    const adopt = page.getByRole('button', { name: 'Verify and adopt' });
+    await adopt.click();
+    await expect.element(adopt).toHaveFocus();
+    expect(ask).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining('1 group, 1 file.') }));
     expect(ask).toHaveBeenCalledWith(expect.objectContaining({ detail: expect.stringContaining(status.head!),
       message: expect.stringMatching(/exact.*groups.*skipped.*does not change Git history/iu) }));
     expect(document.body.textContent).toContain('Fixture');
-    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/operations'))).toBe(false);
+    expect(commands).toEqual([]);
+    await userEvent.keyboard('{Enter}');
+    await expect.element(live).toMatchTextContent(/Current.*permissions/);
+    expect(commands).toMatchObject([{ action: 'adopt', expectedHead: status.head, selected: [0] }]);
+    expect(review().query()).toBeNull();
+    expect(document.body.textContent).toMatch(/1 file, 1 section, 0 declarations,\s*1 link \(1 resolved.*0 skipped \(0 malformed\)/su);
   } finally { await dispose(); }
 });

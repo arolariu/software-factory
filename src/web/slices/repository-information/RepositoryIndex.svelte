@@ -66,6 +66,17 @@
     status.reason !== 'ACCESS_DENIED' && status.reason !== 'UNVERIFIED' && !error);
   const ready = $derived(!loading && !busy && !active && !oversized && chosen.size > 0 && !!review);
 
+  function count(value: number, noun: string) {
+    return `${value.toLocaleString()} ${noun}${value === 1 ? '' : 's'}`;
+  }
+  function summary({ files, sections, symbols, references, skipped, coverage }: NonNullable<InformationStatusDto['counts']>) {
+    const links = count(references, 'link') + (coverage
+      ? ` (${coverage.resolved} resolved, ${coverage.missing} missing, ${coverage.ambiguous} ambiguous, ${coverage.unsupported} unsupported)`
+      : '');
+    const omitted = `${skipped} skipped` + (coverage ? ` (${coverage.malformed} malformed)` : '');
+    return [count(files, 'file'), count(sections, 'section'), count(symbols, 'declaration'), links, omitted].join(', ');
+  }
+
   function failed(cause: unknown) {
     error = accessProblem(cause) ? messages.ACCESS_DENIED : problemCode(cause) === 'ACTION_UNAVAILABLE'
       ? 'The review expired or the repository changed. Recheck the index and review again.'
@@ -171,7 +182,7 @@
         'Everyone with repository access can read the derived terms, links and declarations in Git history.' +
         (connection.provider === 'github' && connection.host === 'github.com'
           ? ' The first index and large updates use unsigned Git commits.' : '')),
-      detail: `${chosen.size} groups, ${files} files. ${connection.name}: ${source?.ref} at ${source?.commit}. Target: ${INFORMATION_BRANCH}` +
+      detail: `${count(chosen.size, 'group')}, ${count(files, 'file')}. ${connection.name}: ${source?.ref} at ${source?.commit}. Target: ${INFORMATION_BRANCH}` +
         (head ? ` at ${head}` : '') + (adopting && audit ? `. ${audit.lastIndexedBy.name}, ${audit.lastIndexedAt}` : '') +
         (audit && audit.source.ref !== source?.ref ? `. Previous source: ${audit.source.ref}.` : ''),
     };
@@ -226,7 +237,7 @@
         {#if !review.groups.length}
           No eligible folders or formats found. Nothing will be published.
         {:else}
-          {chosen.size} groups selected, {files.toLocaleString()} files, {bytes.toLocaleString()} bytes.
+          {`${count(chosen.size, 'group')} selected, ${count(files, 'file')}, ${count(bytes, 'byte')}.`}
           {#if oversized}Choose fewer groups. The limit is 5,000 files and 64 MiB.
           {:else if !chosen.size}Choose at least one group to continue.{/if}
         {/if}
@@ -272,12 +283,7 @@
         Index: <code>{status.head?.slice(0, 10)}</code></p>
     {/if}
     {#if status.counts && !review}
-      <p>{status.counts.files} files, {status.counts.sections} sections, {status.counts.symbols} declarations,
-        {status.counts.references} links{#if status.counts.coverage}
-          ({status.counts.coverage.resolved} resolved, {status.counts.coverage.missing} missing,
-          {status.counts.coverage.ambiguous} ambiguous, {status.counts.coverage.unsupported} unsupported){/if},
-        {status.counts.skipped} skipped{#if status.counts.coverage}
-          ({status.counts.coverage.malformed} malformed){/if}</p>
+      <p>{summary(status.counts)}</p>
     {/if}
   {/if}
   {#if review && !loading}
@@ -310,7 +316,7 @@
             <input type="checkbox" checked={chosen.has(group.position)}
               onchange={event => choose([group], event.currentTarget.checked)} />
             <span><bdi>{group.directory === '.' ? 'Repository root' : `./${group.directory}`}</bdi> · {formats[group.format]}</span>
-            <span class="size">{group.files.toLocaleString()} {group.files === 1 ? 'file' : 'files'}, {group.bytes.toLocaleString()} bytes</span>
+            <span class="size">{`${count(group.files, 'file')}, ${count(group.bytes, 'byte')}`}</span>
           </label>
         {/each}
       </fieldset>
