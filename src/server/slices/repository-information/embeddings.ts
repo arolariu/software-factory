@@ -2,8 +2,9 @@ import { once } from 'node:events';
 import { isFloat32Array } from 'node:util/types';
 import { Worker } from 'node:worker_threads';
 import pLimit from 'p-limit';
-import { loadTokenizer, runtime, transformers } from './embedding-runtime.js';
+import { loadTokenizer, transformers } from './embedding-runtime.js';
 import { assetDigest, assets, graph, modelDirectory, verifyModelAssets } from './model-assets.js';
+import { runtime } from './native-runtime.js';
 import type { EmbeddingBatch, EmbeddingModel } from './types.js';
 
 const maxPassageTokens = 512;

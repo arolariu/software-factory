@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import { promises as fs } from 'node:fs';
-import { basename } from 'node:path';
+import { basename, join } from 'node:path';
 import { MessageChannel, Worker } from 'node:worker_threads';
 import { afterAll, expect, it, vi } from 'vitest';
 import { serveEncoder } from './embedding-runtime.js';
@@ -40,6 +40,31 @@ it('refuses unexpected directory entries and non-files before starting the runti
   using stat = vi.spyOn(fs, 'lstat');
   stat.mockResolvedValueOnce(directory).mockResolvedValueOnce(directory).mockResolvedValueOnce(directory);
   await expect(openLocalModel()).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+});
+
+it('rejects a replaced native binding or CPU library before loading Transformers', async () => {
+  const read = fs.readFile.bind(fs);
+  for (const name of ['onnxruntime_binding.node', process.platform === 'win32' ? 'onnxruntime.dll' :
+    process.platform === 'darwin' ? 'libonnxruntime.1.dylib' : 'libonnxruntime.so.1']) {
+    using changed = vi.spyOn(fs, 'readFile');
+    changed.mockImplementation(async file => {
+      const bytes = await read(file);
+      if (basename(String(file)) === name) bytes[42] = bytes[42]! ^ 1;
+      return bytes;
+    });
+    await expect(openLocalModel()).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
+  }
+});
+
+it('verifies the CPU inventory of every target in the locked npm package, and rejects unknown targets', async () => {
+  const { verifyNative } = await import('./native-runtime.js');
+  const root = join(process.cwd(), 'node_modules/onnxruntime-node/bin/napi-v6');
+  for (const platform of ['linux', 'win32', 'darwin']) {
+    for (const arch of platform === 'darwin' ? ['arm64'] : ['arm64', 'x64']) {
+      await verifyNative(join(root, platform, arch));
+    }
+  }
+  await expect(verifyNative(join(root, 'darwin/x64'))).rejects.toThrow('Unsupported');
 });
 
 it('shares a cold CPU session and reproduces masked, normalized CLS on a padded batch offline', async () => {

@@ -449,10 +449,14 @@ and recipe identify the vector space, not just its dimensions.
 The [stager](../../scripts/stage-model.mjs) verifies the model before and
 after copying it. The seven files including the manifest and Apache-2.0 text
 total 123,576,866 bytes. The model is beside the server, not a browser asset.
-The container and desktop [keep only the host's ONNX Runtime binaries](../../scripts/prune-inference.mjs)
-and omit the browser distribution. Before compression, the native files in
-the pinned npm package total 46,218,000 bytes for Linux x64, 67,075,688 for
-Windows x64 and 89,446,696 for macOS ARM64. The desktop bundle places the
+The container and desktop [keep only the host's CPU runtime](../../scripts/prune-inference.mjs)
+and omit the browser distribution and Windows DirectML, DXCompiler and DXIL
+libraries. Before signing or compression, the installed ONNX Runtime binaries
+total 46,218,000 bytes for Linux x64, 29,053,080 for Windows x64 and 89,446,696
+for macOS ARM64. The [native pins](../../src/server/slices/repository-information/native-runtime.ts)
+cover the binding and companion libraries, not just the JavaScript version.
+Packaging and cold opens verify the files; the encoder worker also checks
+which libraries the operating system loaded. The desktop bundle places the
 adapter and worker beside the sidecar. [Build checks](../../scripts/smoke-embedding.mjs)
 run real local inference separately from server startup.
 

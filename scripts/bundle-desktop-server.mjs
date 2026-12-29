@@ -149,5 +149,5 @@ if (import.meta.main) {
   mkdirSync(join(stage, 'licenses'), { recursive: true });
   writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, names));
   keepOnlyPackages(nodeModules, names);
-  pruneInference(nodeModules);
+  await pruneInference(nodeModules);
 }

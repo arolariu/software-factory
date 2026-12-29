@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,17 @@ const repoRoot = resolve(fileURLToPath(new URL('../../..', import.meta.url)));
 const runParallelPath = resolve(repoRoot, 'scripts/run-parallel.mjs');
 const tsLoaderUrl = pathToFileURL(resolve(repoRoot, 'scripts/ts-loader.mjs')).href;
 const runTsEntryPath = resolve(repoRoot, 'scripts/run-ts-entry.mjs');
+
+const nativeTarget = join('onnxruntime-node/bin/napi-v6', process.platform, process.arch);
+const binding = 'onnxruntime_binding.node';
+const library = process.platform === 'win32' ? 'onnxruntime.dll' :
+  process.platform === 'darwin' ? 'libonnxruntime.1.dylib' : 'libonnxruntime.so.1';
+
+async function pruneInference(modules: string) {
+  const script = pathToFileURL(resolve(repoRoot, 'scripts/prune-inference.mjs')).href;
+  const tools = await import(script) as { pruneInference: (modules: string) => Promise<void> };
+  await tools.pruneInference(modules);
+}
 
 async function parallelRunner() {
   const { runParallelTasks } = await import(pathToFileURL(runParallelPath).href) as {
@@ -76,33 +87,56 @@ describe('tooling scripts', () => {
     expect(existsSync(next)).toBe(false);
   });
 
-  it('ships only the target native inference runtime, without browser binaries', async () => {
+  it('verifies both CPU binaries before pruning other platforms, the GPU stack and browser binaries', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sf-native-'));
     tempDirs.push(root);
-    const script = pathToFileURL(resolve(repoRoot, 'scripts/prune-inference.mjs')).href;
-    const { pruneInference } = await import(script) as { pruneInference: (modules: string) => void };
     const binaries = join(root, 'onnxruntime-node/bin/napi-v6');
     const web = join(root, 'onnxruntime-web/dist');
     mkdirSync(web, { recursive: true });
     writeFileSync(join(web, 'unused.wasm'), '');
-    for (const platform of ['win32', 'linux', 'darwin']) {
-      for (const arch of ['x64', 'arm64']) {
-        const folder = join(binaries, platform, arch);
-        mkdirSync(folder, { recursive: true });
-        writeFileSync(join(folder, 'onnxruntime_binding.node'), '');
-        writeFileSync(join(folder, 'native-library'), '');
-      }
+    const target = join(root, nativeTarget);
+    cpSync(join(repoRoot, 'node_modules', nativeTarget), target, { recursive: true });
+    mkdirSync(join(binaries, 'other'));
+    mkdirSync(join(binaries, process.platform, 'other'));
+    for (const name of [binding, library]) {
+      const file = join(target, name);
+      const bytes = readFileSync(file);
+      rmSync(file);
+      await expect(pruneInference(root)).rejects.toThrow();
+      bytes[42] = bytes[42]! ^ 1;
+      writeFileSync(file, bytes);
+      await expect(pruneInference(root)).rejects.toThrow();
+      copyFileSync(join(repoRoot, 'node_modules', nativeTarget, name), file);
     }
-    const binding = join(binaries, process.platform, process.arch, 'onnxruntime_binding.node');
-    rmSync(binding);
-    expect(() => pruneInference(root)).toThrow('Missing native ONNX Runtime binding');
-    expect(readdirSync(binaries)).toHaveLength(3);
-    writeFileSync(binding, '');
-    pruneInference(root);
+    writeFileSync(join(target, 'unknown.node'), '');
+    await expect(pruneInference(root)).rejects.toThrow();
+    expect(readdirSync(binaries)).toHaveLength(2);
+    rmSync(join(target, 'unknown.node'));
+    await pruneInference(root);
     expect(readdirSync(binaries)).toEqual([process.platform]);
     expect(readdirSync(join(binaries, process.platform))).toEqual([process.arch]);
-    expect(readdirSync(join(binaries, process.platform, process.arch)).sort()).toEqual(['native-library', 'onnxruntime_binding.node']);
+    const expected = process.platform === 'darwin' ? [binding, library, 'libonnxruntime.1.30.0.dylib'] : [binding, library];
+    expect(readdirSync(target).sort()).toEqual(expected.sort());
     expect(existsSync(web)).toBe(false);
+  });
+
+  it.runIf(process.platform === 'darwin')('accepts a re-sealed Mac payload but not a signed replacement', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-sign-'));
+    tempDirs.push(root);
+    const modules = join(root, 'Fixture.app/Contents/Resources/runtime/node_modules');
+    const target = join(modules, nativeTarget);
+    cpSync(join(repoRoot, 'node_modules', nativeTarget), target, { recursive: true });
+    mkdirSync(join(modules, 'onnxruntime-web/dist'), { recursive: true });
+    const sign = (file: string) => execFileSync('/usr/bin/codesign', ['--force', '--sign', '-', '--options', 'runtime', file],
+      { env: {}, stdio: 'pipe' });
+    for (const name of readdirSync(target)) sign(join(target, name));
+    await pruneInference(modules);
+    const file = join(target, binding);
+    const bytes = readFileSync(file);
+    bytes[8192] = bytes[8192]! ^ 1;
+    writeFileSync(file, bytes);
+    sign(file);
+    await expect(pruneInference(modules)).rejects.toThrow('Native payload mismatch');
   });
 
   it('rejects an unpacked desktop distribution without its compiler or encoder, even when staging has them', () => {
@@ -775,22 +809,32 @@ describe('desktop server bundle', () => {
     try {
       const script = pathToFileURL(resolve(repoRoot, 'scripts/stage-model.mjs')).href;
       const { stageModel } = await import(script) as { stageModel: (source: string, destination: string) => Promise<void> };
-      const model = join(fixture, 'models/granite');
+      const modules = join(fixture, 'node_modules');
+      for (const name of [nativeTarget, 'onnxruntime-node/dist', 'onnxruntime-node/package.json',
+        '@huggingface/transformers/package.json', '@huggingface/transformers/dist/transformers.node.mjs']) {
+        cpSync(join(repoRoot, 'node_modules', name), join(modules, name), { recursive: true });
+      }
+      mkdirSync(join(modules, 'onnxruntime-web/dist'), { recursive: true });
+      await pruneInference(modules);
+      const server = join(fixture, 'dist/server');
+      const model = join(server, 'models/granite');
       await stageModel(join(repoRoot, '.models/granite'), model);
-      const js = join(fixture, 'slices/repository-information');
-      const bundled = join(fixture, 'core/composition');
+      const js = join(server, 'slices/repository-information');
+      const bundled = join(server, 'core/composition');
       mkdirSync(js, { recursive: true });
-      for (const name of ['embeddings', 'inference-worker', 'embedding-runtime', 'model-assets']) {
+      for (const name of ['embeddings', 'inference-worker', 'embedding-runtime', 'model-assets', 'native-runtime']) {
         const ts = readFileSync(join(repoRoot, `src/server/slices/repository-information/${name}.ts`), 'utf8');
         writeFileSync(join(js, `${name}.js`), stripTypeScriptTypes(ts));
       }
       const input = join(js, 'desktop-sidecar.js');
       writeFileSync(input, 'import { descriptor } from "./embeddings.js"; console.log(descriptor.dimensions);');
       await bundleDesktopServer({ input, workers: [join(js, 'inference-worker.js'), join(js, 'embeddings.js')], outDir: bundled, sql });
-      const smoke = (folder: string, stage = repoRoot) => execFileSync(process.execPath,
-        [join(repoRoot, 'scripts/smoke-embedding.mjs'), join(folder, 'embeddings.js'), stage], { stdio: 'pipe', timeout: 45_000 });
+      const smoke = (folder: string, stage = repoRoot, args: string[] = []) => execFileSync(process.execPath,
+        [...args, join(repoRoot, 'scripts/smoke-embedding.mjs'), join(folder, 'embeddings.js'), stage], { stdio: 'pipe', timeout: 45_000 });
       smoke(js);
       smoke(bundled);
+      // A preloaded second copy can silently win the OS loader's library lookup.
+      expect(() => smoke(bundled, repoRoot, ['--require', join(repoRoot, 'node_modules', nativeTarget, binding)])).toThrow();
       expect(() => smoke(bundled, fixture)).toThrow(); // Must not borrow dependencies from the enclosing checkout.
       const worker = join(js, 'inference-worker.js');
       const source = readFileSync(worker, 'utf8');

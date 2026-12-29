@@ -71,6 +71,12 @@ to provision clean checkouts, then check both staged and unpacked resources
 with the shipped Node executable. Local desktop builds use the prepared files.
 When updating the pins, verify the upstream license, asset inventory, CPU
 recipe, quality controls and native checks on all three targets.
+Refresh the [native inventory](src/server/slices/repository-information/native-runtime.ts)
+from `onnxruntime-node/bin/napi-v6` in the locked, script-free npm install.
+Record byte counts and SHA-256 for each CPU file, including the additional
+Linux and Windows ARM64 targets. For macOS, recheck the Mach-O offsets and
+payload hashes against the original files and run the re-signing test on
+Apple silicon. Never accept a replacement library from the system search path.
 
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
 To use the portal, run `npm run build` and then `npm start`. It serves the compiled application and

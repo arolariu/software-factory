@@ -44,6 +44,7 @@ RUN --mount=type=secret,id=npm_config,required=true \
     NPM_CONFIG_USERCONFIG=/run/secrets/npm_config \
     npm ci --omit=dev --include=optional --ignore-scripts --strict-peer-deps --no-audit --no-fund
 COPY scripts/prune-inference.mjs ./scripts/
+COPY src/server/slices/repository-information/native-runtime.ts ./src/server/slices/repository-information/
 RUN --network=none node scripts/prune-inference.mjs node_modules
 
 FROM ${NODE_IMAGE} AS runtime

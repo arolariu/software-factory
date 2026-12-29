@@ -350,9 +350,15 @@ never supplied by an indexed repository. Only the [build provisioner](../../scri
 with `--fetch` may contact Hugging Face for it. The source cache is not a
 container build input. Staging checks the exact local file set, sizes,
 SHA-256 pins and license before and after copying; the server checks again
-on first use. The [packaging check](../../scripts/smoke-embedding.mjs) blocks
-fetches and socket connections in the adapter and its worker. Protect the
-installation from replacement during use: verification is not a sandbox for
+on first use. The [native checks](../../src/server/slices/repository-information/native-runtime.ts)
+verify the installed CPU files against the locked package's size and SHA-256
+pins before import. In a re-signed macOS app, the factory verifies the pinned
+Mach-O payload separately from its signature and asks the system `codesign`
+tool to verify the seal. Before inference the worker checks the loaded binding
+and library paths against the verified directory. It never emits a process
+report, environment or paths. The [packaging check](../../scripts/smoke-embedding.mjs)
+exercises this check and blocks fetches and socket connections in both threads.
+Protect the installation from replacement during use: verification is not a sandbox for
 native code. The tokenizer and CPU encoder disable remote models and filesystem
 caching. The encoder worker starts with an empty environment and receives only
 padded token IDs, attention masks and a disposal command. It is not a sandbox.

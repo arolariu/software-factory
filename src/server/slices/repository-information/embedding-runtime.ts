@@ -2,10 +2,10 @@ import { on } from 'node:events';
 import { basename, dirname, sep } from 'node:path';
 import type { MessagePort } from 'node:worker_threads';
 import { graph, modelDirectory } from './model-assets.js';
+import { runtime, verifyInstalledNative, verifyLoadedNative } from './native-runtime.js';
 import type { EmbeddingBatch, EmbeddingModel } from './types.js';
 
 export const transformers = '4.3.2';
-export const runtime = '1.30.0';
 
 // The upstream declarations include browser-only APIs. Describe just the CPU recipe.
 interface Tokenizer {
@@ -21,6 +21,7 @@ interface Encoder {
 }
 
 async function localTransformers() {
+  const folder = await verifyInstalledNative();
   const name = '@huggingface/transformers';
   const library = await import(name) as {
     env: {
@@ -42,17 +43,18 @@ async function localTransformers() {
   env.useFSCache = false;
   env.localModelPath = dirname(modelDirectory) + sep;
   env.logLevel = LogLevel.NONE;
-  return library;
+  return { library, folder };
 }
 
 export async function loadTokenizer() {
-  const { AutoTokenizer, cos_sim } = await localTransformers();
+  const { library: { AutoTokenizer, cos_sim } } = await localTransformers();
   const tokenizer = await AutoTokenizer.from_pretrained(basename(modelDirectory), { local_files_only: true });
   return { tokenizer, similarity: cos_sim };
 }
 
 async function loadEncoder() {
-  const { AutoModel, Tensor } = await localTransformers();
+  const { library: { AutoModel, Tensor }, folder } = await localTransformers();
+  await verifyLoadedNative(folder);
   const model = await AutoModel.from_pretrained(basename(modelDirectory), {
     model_file_name: graph, device: 'cpu', local_files_only: true,
     session_options: { intraOpNumThreads: 2, interOpNumThreads: 1, executionProviders: ['cpu'] },
