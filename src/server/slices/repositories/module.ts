@@ -75,6 +75,8 @@ interface RepositoriesModuleOptions {
   readAccessToken(grantId: string, requester: Requester): Promise<string>;
   readonly provider?: RepositoryServiceOptions['provider'] | undefined;
   readonly localProvider?: ((id: string, requester: Requester) => RepositoryProvider) | undefined;
+  readonly inspectLocal?: ((id: string, requester: Requester) => Promise<string>) | undefined;
+  readonly readLocalSnapshot?: RepositoryServiceOptions['readLocalSnapshot'];
   readonly artifactBranchHooks?: ArtifactBranchSyncHooks | undefined;
   readonly metadata?: FactoryWorkItems | undefined;
   readonly issueUpdates?: IssueUpdatesPort | undefined;
@@ -120,6 +122,8 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
     now,
     automaticSync,
     access: options.access,
+    inspectLocal: options.inspectLocal,
+    readLocalSnapshot: options.readLocalSnapshot,
     provider:
       options.provider ??
       (async (connection, requester) => {
@@ -159,7 +163,7 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
     connections,
     resolve: options.access.resolve,
     checkedAt: options.access.checkedAt,
-    verify: options.access.verify,
+    verify: service.inspectAccess,
     deny: options.access.deny,
     recordVerification: options.access.recordVerification,
     now,
@@ -176,6 +180,7 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
   }
 
   const routesPort: RepositoryRoutesPort = {
+    refreshSnapshot: service.refreshSnapshot,
     connections,
     checkAccess,
     sync,

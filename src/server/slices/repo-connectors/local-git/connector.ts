@@ -81,21 +81,60 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     return binding;
   }
 
+  function checkHead(binding: LocalBinding, observed: string | null) {
+    if (observed === binding.head) return observed;
+    branches.markDrifted(binding.connectionId, {
+      observedHeadSha: observed, reasonCode: observed ? 'EXTERNAL_COMMITS_DETECTED' : 'BRANCH_DELETED',
+    });
+    throw new ApiFailure('LOCAL_GIT_DRIFT');
+  }
+
   async function verify(id: string, requester: Requester) {
     const current = requireBinding(id, requester);
     await checkLocalConfig(current.root, 'source');
     await tracker(current).reconcile();
     const binding = requireBinding(id, requester);
-    const observed = await branchHead(binding, binding.artifactBranch);
-    if (observed !== binding.head) {
-      branches.markDrifted(id, {
-        observedHeadSha: observed, reasonCode: observed ? 'EXTERNAL_COMMITS_DETECTED' : 'BRANCH_DELETED',
-      });
-      throw new ApiFailure('LOCAL_GIT_DRIFT');
-    }
+    const observed = checkHead(binding, await branchHead(binding, binding.artifactBranch));
     if (!await branchHead(binding, binding.targetBranch)) throw new ApiFailure('LOCAL_GIT_CHANGED');
     branches.recordVerification(id, { observedHeadSha: observed });
     return binding;
+  }
+
+  async function inspectSnapshot(id: string, requester: Requester) {
+    const binding = requireBinding(id, requester);
+    await checkLocalConfig(binding.root, 'source');
+    if (store.pending(requester.id, binding.repositoryId)) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    if (!await branchHead(binding, binding.targetBranch)) throw new ApiFailure('LOCAL_GIT_CHANGED');
+    const observed = await branchHead(binding, binding.artifactBranch);
+    const latest = requireBinding(id, requester);
+    if (latest.generation !== binding.generation || latest.identity !== binding.identity ||
+      latest.repositoryId !== binding.repositoryId || latest.artifactBranch !== binding.artifactBranch) {
+      throw new ApiFailure('LOCAL_GIT_CHANGED');
+    }
+    // A writer may be between its conditional ref update and receipt confirmation.
+    if (store.pending(requester.id, binding.repositoryId)) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    if (latest.head !== binding.head && observed !== latest.head) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+    return checkHead(latest, observed);
+  }
+
+  async function readSnapshot(id: string, requester: Requester) {
+    const binding = requireBinding(id, requester);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const head = await inspectSnapshot(id, requester);
+      const results = await workItems(id, requester).snapshot(head);
+      const after = await inspectSnapshot(id, requester);
+      const latest = requireBinding(id, requester);
+      if (binding.generation !== latest.generation || binding.repositoryId !== latest.repositoryId ||
+        binding.identity !== latest.identity) throw new ApiFailure('LOCAL_GIT_CHANGED');
+      // Both heads passed tracker verification: an authorized writer advanced the binding.
+      if (latest.head !== after || after !== head) continue;
+      for (const result of results) {
+        if (result.status === 'rejected' && result.reason instanceof ApiFailure &&
+          ['LOCAL_GIT_DRIFT', 'LOCAL_GIT_CHANGED', 'LOCAL_GIT_UNSAFE'].includes(result.reason.code)) throw result.reason;
+      }
+      return results;
+    }
+    throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
   }
 
   async function connectLocal(requester: Requester, input: LocalConnectDto) {
@@ -212,7 +251,7 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     return localCheckpoints(binding, tracker(binding));
   }
 
-  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems,
+  return { selections, connectLocal, resolve, verify, inspectSnapshot, readSnapshot, list, requireBinding, tracker, disconnect, workItems,
     standalone: (binding: LocalBinding) => localStandalone(binding, tracker(binding)),
     media, image, documentation, runHost, checkpoints,
     bindRunHistory(handler: NonNullable<typeof importer>) { importer = handler; },

@@ -10,6 +10,7 @@
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { icons } from '../../../shell/ui/icons.js';
   import HighlightText from '../../../shell/ui/HighlightText.svelte';
+  import CopyButton from '../../../shell/ui/CopyButton.svelte';
   import { hiddenMatch } from '../../../shell/queue/queue-filters.svelte.js';
   import { createQueueInspection } from '../../../shell/queue/queue-inspection.svelte.js';
   import { listKeys } from '../../../shell/ui/keys.js';
@@ -160,6 +161,15 @@
     }
   }
 </script>
+
+{#each discussion.unsent as text, index}
+  <div class="sheet notice">
+    <p role="status">The snapshot expired. Copy your unsent comment before leaving.</p>
+    <textarea aria-label="Add a comment" readonly value={text}></textarea>
+    <CopyButton {text} label="Copy unsent comment" />
+    <button type="button" onclick={() => discussion.unsent.splice(index, 1)}>Discard unsent comment</button>
+  </div>
+{/each}
 
 {#each refusedStarts as [key, entry] (key)}
   {@const listed = filtered.some((row) => issueRowId(row.connection.id, row.item.key) === key)}
@@ -328,6 +338,7 @@
               <tr class="detail-row">
                 <td colspan={scope === null ? 6 : 5}>
                   <IssueDetailPane
+                    bind:comment={discussion.comment}
                     {uid}
                     {rowKey}
                     {entry}

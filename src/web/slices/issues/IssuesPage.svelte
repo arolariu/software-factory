@@ -10,14 +10,11 @@
   import type { Context } from '@opentelemetry/api';
   import { untrack } from 'svelte';
   import type { IssueCreatedDto, IssueDetailDto, IssueRowDto } from '../../../shared/slices/issues/schemas.js';
-  import type { RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
   import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
-  import { readRunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import type { CollisionGuard } from '../runs/stop-review.js';
   import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
   import { useShell } from '../../shell/context.js';
-  import { accessProblem } from '../../shell/http/client.js';
   import { createContinuation } from '../../shell/queue/continuation.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
@@ -26,6 +23,7 @@
     failedSyncTargets, mergeSync, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
     type SnapshotFailure, type TruncatedSnapshot,
   } from '../../shell/queue/scope-sync.js';
+  import { createQueueRefresh } from '../../shell/queue/queue-refresh.svelte.js';
   import { sameConnectionBinding } from '../../shell/routing/scope.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { queueKeys } from '../../shell/ui/keys.js';
@@ -39,11 +37,12 @@
   import { checkedBinding, createIssueRunStarts } from './run-starts.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
   import IssuesQueueList from './components/IssuesQueueList.svelte';
-  import { ISSUES_POLL_MS, OVERVIEW_RUNS_WINDOW } from './constants.js';
+  import { ISSUES_POLL_MS } from './constants.js';
+  import { watchIssueCollisions } from './collisions.svelte.js';
   import IssueEditDialog from './IssueEditDialog.svelte';
   import {
     applyReconciledEdits, applySavedIssueOverlay, collectFailedRecoveryTargets,
-    composerDraftFields, computeDuplicateRunCollisions, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
+    composerDraftFields, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
     filterIssueRows, formatAutomaticSyncProgressLabel, issueRowId, mergeAutomaticSyncFailures,
     mergeCreatedAndEditedRows, type readIssueQueue, shouldPollIssuesPage,
   } from './model.js';
@@ -82,6 +81,7 @@
   const unsyncedRows = $derived([...publishedRows, ...createdRows]);
   let startedRunId = $state<string | null>(null);
   let editing = $state<ScopedIssue | null>(null);
+  let passive = false;
 
   async function resolveCollision(kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) {
     const message = await stopCollidingIssueRun(kind, runId, loader.signal, beforeDispatch);
@@ -93,8 +93,9 @@
     { key: 'factory:issues', source: () => {
       const request = read;
       return async (signal) => {
+        background.beginRead();
         const reconcile = observeIssues();
-        const { data, freshness, reconciled } = await request(shell.scope, stateFilter, editedRows, signal);
+        const { data, freshness, reconciled } = await request(shell.scope, stateFilter, passive ? [] : editedRows, signal, background.depth);
         signal.throwIfAborted();
         const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
         const retained = (row: { connection: ConnectionItemDto }) => checkedBinding(data.connections, row.connection);
@@ -110,8 +111,10 @@
     'Issues could not be loaded. Try again.',
     {
       watchScope: true, pollMs: ISSUES_POLL_MS,
-      pollWhile: (d) => !continuation.state.loading && shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
+      onData: data => { background.accepted(data.fetched); if (!data.failed.length) passive = false; },
+      pollWhile: (d) => !editing && !discussion.comment && !continuation.state.loading && shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: (cause) => {
+        if (cause !== 'poll') { background.depth.clear(); passive = false; }
         continuation.reset();
         if (cause === 'poll' || (cause !== 'scope' && untrack(() => discussion.connection?.provider === 'local_git'))) return;
         discussion.clear(); startedRunId = null;
@@ -138,15 +141,26 @@
     else void loader.load(true);
   });
   const expandedKey = $derived(discussion.key);
-  const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const background = createQueueRefresh({
+    source: 'work_items', signal: loader.signal,
+    readFailed: () => !!loader.errorText,
+    connections: () => loader.data?.connections ?? [], scope: () => shell.scope, authorized: () => !!access,
+    view: () => `${currentEpisode}:${shell.accessVersion}`,
+    fetched: () => loader.data?.fetched,
+    blocked: () => !!editing || !!discussion.comment || continuation.state.loading || loader.pending || scopeSyncing,
+    refresh() { passive = true; return loader.load(false, 'poll'); },
+    signedOut: loader.markSignedOut,
+  });
+  const scopeParts = $derived(background.scope);
   const loadedRows = $derived(rowsOverride ?? loader.data?.rows ?? []);
-  const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, unsyncedRows).map(starts.withReceipt));
+  const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, unsyncedRows)
+    .filter(r => !background.withheld.has(r.connection.id)).map(starts.withReceipt));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const inCheckedScope = (c: ConnectionItemDto) => checkedBinding(scopeParts.inScope, c);
   const scopedStarts = $derived(starts.publications.filter((pending) => inCheckedScope(pending.connection)));
   const scopedRefusals = $derived(new Map([...starts.refused].filter(([, row]) => loader.currentAccess && inCheckedScope(row.connection))));
   const scopeSyncing = $derived(scopeParts.checked.some((connection) => syncingConnections.includes(connection.id)));
-  const manualSyncTargets = $derived(scopeParts.checked.filter((connection) =>
+  const manualSyncTargets = $derived(background.manual.filter((connection) =>
     !syncingConnections.includes(connection.id) && !loader.data?.syncing.some((active) => active.id === connection.id)));
   const syncView = $derived({ episode: currentEpisode, version: shell.accessVersion });
   const lastSync = $derived(syncNote && 'view' in syncNote && syncNote.view === syncView ? syncNote.result : undefined);
@@ -166,31 +180,14 @@
   });
   const brainstormTargets = $derived(session.brainstormTargets);
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
-  let runSnapshot = $state.raw<{ access: NonNullable<typeof loader.currentAccess>; data: RunsOverviewDto }>();
-  const overview = $derived(runSnapshot && runSnapshot.access === loader.currentAccess ? runSnapshot.data : null);
-  $effect(() => {
-    const access = loader.data?.episode === currentEpisode ? loader.currentAccess : undefined;
-    if (!access || !loader.data?.rows.some(({ item }) => item.run)) { runSnapshot = undefined; return; }
-    const controller = new AbortController();
-    void readRunsOverview(OVERVIEW_RUNS_WINDOW, controller.signal).then(
-      (next) => { if (!controller.signal.aborted) runSnapshot = Array.isArray(next?.runs) ? { access, data: next } : undefined; },
-      (error) => {
-        if (controller.signal.aborted || access !== loader.currentAccess) return;
-        runSnapshot = undefined;
-        if (accessProblem(error) === 'AUTH_REQUIRED') loader.markSignedOut();
-      },
-    );
-    return () => controller.abort();
-  });
-  const duplicateCollisions = $derived(computeDuplicateRunCollisions(overview?.runs ?? [], scopeParts.checked.filter((c) =>
-    overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
+  const collisions = watchIssueCollisions(loader, () => currentEpisode, () => scopeParts.checked);
 
   $effect.pre(() => {
     if (!composer.createBusy) newerStarts.clear();
-    if (editing && !inCheckedScope(editing.connection)) editing = null;
-    if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
+    if (editing && !checkedBinding(background.expired.has(editing.connection.id) ? background.manual : scopeParts.checked, editing.connection)) editing = null;
+    if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear(background.expired.has(discussion.connection.id));
     if (loader.signedOut || owner !== shell.drafts) {
-      discussion.clear();
+      discussion.clear(); discussion.unsent.length = 0;
       starts.clear(); syncNote = null; createdRows = []; editedRows = []; publishedRows = [];
     }
   });
@@ -271,7 +268,9 @@
     const canReport = () => view === syncView && syncNote === progress && !loader.signal.aborted;
     try {
       const result = mergeSync(previous, await runTracedManualSync(targets, loader.signal, (current, total, name) => {
-        if (onlyFailed && (view !== syncView || !inCheckedScope(targets[current - 1]!))) throw new DOMException('Sync view changed', 'AbortError');
+        if (onlyFailed && (view !== syncView || !loader.currentAccess || !checkedBinding(background.manual, targets[current - 1]!))) {
+          throw new DOMException('Sync view changed', 'AbortError');
+        }
         if (!canReport()) return;
         progress = syncNote = { message: `Syncing ${current} of ${total} ${total === 1 ? 'repository' : 'repositories'} (${name})…`, view };
       }));
@@ -334,13 +333,14 @@
         episode, scope: shell.scope, data, loadError, activeSyncConnections, activeAutomaticSync, state: autoSync,
       });
       autoSync = next;
-      if (recover) void recoverIssues(recover.targets, episode, recover.failures);
+      if (recover && !passive) void recoverIssues(recover.targets.filter(c => !background.withheld.has(c.id)), episode, recover.failures);
     });
   });
 
   function loadMore(list: readonly TruncatedSnapshot[]) {
     const reconcile = observeIssues();
-    return continuation.load(loader, (signal) => fetchMoreIssueSnapshotPages(list, stateFilter, signal), (more) => {
+    return continuation.load(loader, (signal) => fetchMoreIssueSnapshotPages(list, stateFilter, signal, background.depth), (more) => {
+      background.more(list);
       reconcile(more.entries);
       rowsOverride = [...loadedRows.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       publishedRows = pendingPublications(shell, scopeParts.checked, more.entries);
@@ -370,6 +370,7 @@
     if (stateFilter === next) return;
     discussion.clear();
     autoSync = createAutomaticSyncState({ recoveryEpisode: autoSync.recoveryEpisode });
+    background.depth.clear();
     stateFilter = next; rowsOverride = null; remainingTruncated = null; void loader.load();
   }
 
@@ -385,7 +386,7 @@
       </div>
     {/snippet}
     {#snippet actions()}
-      {#if !loader.signedOut && scopeParts.checked.length > 0}
+      {#if !loader.signedOut && background.manual.length > 0}
         <button type="button" data-sync onclick={() => void syncScope()} disabled={manualSyncTargets.length === 0}>
           {scopeSyncing ? 'Syncing…' : 'Sync'}
         </button>
@@ -405,6 +406,7 @@
       {/if}
     {/snippet}
   </PageHeader>
+  {#if background.message}<p class="notice" role="status">{background.message}</p>{/if}
 
   {#if attention && !loader.signedOut}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
   {#if syncNote && !loader.signedOut && ('connection' in syncNote ? inCheckedScope(syncNote.connection) : syncNote.view === syncView)}
@@ -464,7 +466,7 @@
     })}
     {#if editing}
       <IssueEditDialog connectionId={editing.connection.id} issueKey={editing.item.key} lifetime={loader.signal}
-        allowNewLabels={editing.connection.provider === 'local_git'}
+        expired={background.expired.has(editing.connection.id)} allowNewLabels={editing.connection.provider === 'local_git'}
         onClose={() => { editing = null; }} onSaved={handleIssueSaved} />
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
@@ -477,7 +479,7 @@
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
       {truncatedRepos} loadingMore={loader.pending || continuation.state.loading} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
-      manualSyncDisabled={manualSyncTargets.length === 0} {duplicateCollisions} onSignedOut={loader.markSignedOut}
+      manualSyncDisabled={manualSyncTargets.length === 0} duplicateCollisions={collisions.current} onSignedOut={loader.markSignedOut}
       lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={showIssue} onEditIssue={(entry) => { editing = entry; }}
       onLoadMore={() => void loadMore(truncatedRepos)}
       onSyncScope={() => void syncScope()} onResolveCollision={resolveCollision} />

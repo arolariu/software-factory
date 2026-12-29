@@ -62,6 +62,20 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
     return records.sort((a, b) => Number(b.key) - Number(a.key));
   }
 
+  async function issueRows(head: string, pending: ReturnType<typeof pulls>) {
+    const [items, requests] = await Promise.all([listRecords(binding, head, 'work-items/', LocalIssue), pending]);
+    return items.sort((a, b) => Number(b.key) - Number(a.key))
+      .map((item) => row(item, requests.find((pull): pull is LocalPull => pull.schemaVersion === 1 && pull.issueKey === item.key)));
+  }
+
+  function pullRows(requests: Awaited<ReturnType<typeof pulls>>): PullRequestRowDto[] {
+    return requests.map((pr) => ({
+      key: pr.key, title: pr.title, sourceBranch: pr.headRef, targetBranch: pr.baseRef,
+      url: pr.schemaVersion === 1 ? `/runs/${pr.runId}` : `/pull-requests?repo=${repoId}&pull=${pr.key}`,
+      state: pr.state === 'open' ? 'active' : pr.state, draft: pr.draft, author: null, origin: 'factory', session: null,
+    }));
+  }
+
   async function create(input: CreateIssueDto & { requestId: string }, onPrepared?: () => void) {
     const result = await tracker.write(`issue:${input.requestId}`, ['create', input], async (head) => {
       validateIssueAttachments({
@@ -142,16 +156,14 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
     },
     async issues() {
       const head = await tracker.currentHead();
-      const [items, requests] = await Promise.all([listRecords(binding, head, 'work-items/', LocalIssue), pulls(head)]);
-      return items.sort((a, b) => Number(b.key) - Number(a.key))
-        .map((item) => row(item, requests.find((pull): pull is LocalPull => pull.schemaVersion === 1 && pull.issueKey === item.key)));
+      return issueRows(head, pulls(head));
     },
     async pullRequests(): Promise<PullRequestRowDto[]> {
-      return (await pulls(await tracker.currentHead())).map((pr) => ({
-        key: pr.key, title: pr.title, sourceBranch: pr.headRef, targetBranch: pr.baseRef,
-        url: pr.schemaVersion === 1 ? `/runs/${pr.runId}` : `/pull-requests?repo=${repoId}&pull=${pr.key}`,
-        state: pr.state === 'open' ? 'active' : pr.state, draft: pr.draft, author: null, origin: 'factory', session: null,
-      }));
+      return pullRows(await pulls(await tracker.currentHead()));
+    },
+    snapshot(head: string) {
+      const pending = pulls(head);
+      return Promise.allSettled([issueRows(head, pending), pending.then(pullRows)]);
     },
     async issue(key: string, limit: number, cursor: string | null): Promise<IssueDetailDto> {
       const head = await tracker.currentHead();

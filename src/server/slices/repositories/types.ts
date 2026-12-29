@@ -6,6 +6,7 @@ import type {
 } from '../../../shared/slices/issues/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
+import type { SnapshotRefreshRequestDto } from '../../../shared/slices/repositories/schemas.js';
 import type { ApiFailure } from '../../core/http/problems.js';
 import type { IdentityProvider, RepoTarget } from '../identity/types.js';
 
@@ -39,6 +40,7 @@ export type IssueChanges = UpdateIssueDto['changes'] & { state?: 'open' | 'close
 
 /** Derived work-item view bucket indexed into `repository_rows.view_state`. */
 export type IssueView = 'open' | 'closed' | 'archived';
+export type SnapshotSource = SnapshotRefreshRequestDto['source'];
 
 /** Platform-agnostic repository read/edit provider contract implemented for GitHub and Azure DevOps. */
 export interface RepositoryProvider {

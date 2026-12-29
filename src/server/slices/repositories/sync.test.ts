@@ -225,6 +225,112 @@ function service(provider = () => ({
   });
 }
 
+it.each(['never', 'queued', 'running'] as const)('keeps interrupted passive jobs read-only until promoted: %s', async promotion => {
+  const inspect = vi.fn();
+  const ensure = vi.fn();
+  const api = createRepositoryService({
+    db, cursorKey: Buffer.alloc(32), now: () => clock,
+    access: { resolve, readGrant, verify, deny, recordVerification },
+    provider: () => ({ issues, pullRequests, issue }), artifactBranchHooks: { inspect, ensure, hasBranch: () => true },
+  });
+  db.exec(`INSERT INTO repository_sync(id,connection_id,user_id,generation,state,created_at,snapshot_only)
+    VALUES ('job','conn','user',1,'running',1,1)`);
+  api.recoverInterrupted();
+  expect(db.prepare('SELECT state,snapshot_only FROM repository_sync').get()).toEqual({ state: 'queued', snapshot_only: 1 });
+  if (promotion === 'queued') api.sync(requester, 'conn');
+  if (promotion === 'running') issues.mockImplementationOnce(async () => {
+    api.sync(requester, 'conn');
+    api.sync(requester, 'conn');
+    return [];
+  });
+  await api.runNextOperation();
+  expect(inspect).toHaveBeenCalledTimes(promotion === 'queued' ? 1 : 0);
+  expect(await api.runNextOperation()).toBe(promotion === 'running');
+  expect(inspect).toHaveBeenCalledTimes(promotion === 'never' ? 0 : 1);
+  expect(ensure).not.toHaveBeenCalled();
+  expect(await api.runNextOperation()).toBe(false);
+});
+
+it('refuses to reconcile local snapshots and evicts both sources on tracker drift', async () => {
+  const local = { ...connection, grantId: null, provider: 'local_git' as const, identityId: 'actor',
+    targetBranch: 'main', runModes: ['factory_managed'] as const };
+  const inspect = vi.fn();
+  const readLocalSnapshot = vi.fn(async () => Promise.allSettled([issues(), pullRequests()]));
+  const api = createRepositoryService({
+    db, cursorKey: Buffer.alloc(32), now: () => clock,
+    access: { resolve: () => local, readGrant, verify, deny, recordVerification },
+    provider: () => { throw new Error('ordinary provider'); }, readLocalSnapshot,
+    artifactBranchHooks: { inspect, ensure: vi.fn() },
+  });
+  const run = async () => {
+    db.exec(`INSERT INTO repository_sync(id,connection_id,user_id,generation,state,created_at,snapshot_only)
+      VALUES (hex(randomblob(16)),'conn','user',1,'queued',1,1)`);
+    await api.runNextOperation();
+    return api.issues(requester, 'conn', { state: 'open' }).freshness;
+  };
+  expect(await run()).toBe('current');
+  readLocalSnapshot.mockRejectedValueOnce(new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY'));
+  expect(await run()).toBe('stale');
+  readLocalSnapshot.mockRejectedValueOnce(new ApiFailure('LOCAL_GIT_DRIFT'));
+  expect(await run()).toBe('not_synced');
+  expect(db.prepare('SELECT count(*) FROM repository_sources').pluck().get()).toBe(0);
+  expect(verify).not.toHaveBeenCalled();
+  expect(inspect).not.toHaveBeenCalled();
+});
+
+it('coalesces two visible queues without a second pass and honors per-source retry advice', async () => {
+  const api = service();
+  const due = (source: 'work_items' | 'pull_requests' = 'work_items') =>
+    api.refreshSnapshot(requester, 'conn', { generation: 1, source });
+  expect(due()).toEqual({ state: 'not_synced', checkAfterMs: null });
+  api.sync(requester, 'conn');
+  await api.runNextOperation();
+  clock--;
+  expect(due).toThrow('ACCESS_UNVERIFIED');
+  clock += 300_000;
+  expect(due()).toEqual({ state: 'current', checkAfterMs: 1, fetchedAt: new Date(clock - 299_999).toISOString() });
+  expect(issues).toHaveBeenCalledTimes(1);
+  clock++;
+  const queued = due();
+  expect(queued.state).toBe('queued');
+  const joined = { ...queued, state: 'joined' };
+  expect(due('pull_requests')).toEqual(joined);
+  const pending = Promise.withResolvers<never>();
+  issues.mockReturnValueOnce(pending.promise);
+  const running = api.runNextOperation();
+  expect(due()).toEqual(joined);
+  clock += 10_000;
+  pending.reject(new ApiFailure('PROVIDER_ERROR', 90));
+  await running;
+  expect(await api.runNextOperation()).toBe(false);
+  expect(due()).toEqual({ state: 'deferred', checkAfterMs: 90_000 });
+  expect(due('pull_requests')).toEqual({ state: 'current', checkAfterMs: 300_000, fetchedAt: new Date(clock).toISOString() });
+  clock += 589_999;
+  expect(api.issues(requester, 'conn', { state: 'open' })).toMatchObject({ freshness: 'stale', expiresInMs: 1 });
+  clock++;
+  expect(() => api.issues(requester, 'conn', { state: 'open' })).toThrow('ACCESS_UNVERIFIED');
+  expect(due().state).toBe('queued');
+});
+
+it('keeps enterprise hosts outside passive refresh', () => {
+  current = { ...connection, target: { ...connection.target, host: 'example.ghe.com' } };
+  expect(service().refreshSnapshot(requester, 'conn', { generation: 1, source: 'work_items' })).toEqual({
+    state: 'disabled', checkAfterMs: null,
+  });
+});
+
+it('guards admission even with passive Sync disabled', () => {
+  const api = service(undefined, { enabled: false, cooldownMs: 10 });
+  const due = (generation = 1, owner = requester) => api.refreshSnapshot(owner, 'conn', { generation, source: 'work_items' });
+  expect(due()).toEqual({ state: 'disabled', checkAfterMs: null });
+  expect(() => due(2)).toThrow('ACCESS_UNVERIFIED');
+  expect(() => due(1, { id: 'other' })).toThrow('NOT_FOUND');
+  grant = 'unverified';
+  expect(() => due()).toThrow('ACCESS_UNVERIFIED');
+  grant = 'denied';
+  expect(() => due()).toThrow('ACCESS_DENIED');
+});
+
 it('defaults automatic Sync to enabled with a positive cooldown and accepts explicit configuration', () => {
   expect(parseRepositoryAutoSyncPolicy({})).toEqual(defaultRepositoryAutoSyncPolicy);
   expect(parseRepositoryAutoSyncPolicy({
@@ -424,6 +530,44 @@ it('catches an automatic queue failure without changing the unavailable report',
     expect(() => api.issues(requester, 'conn', { state: 'open' })).toThrow('ACCESS_UNVERIFIED');
     expect(api.pullRequests(requester, 'conn', { state: 'active' }).items).toEqual([]);
   });
+it('refreshes metadata but not identical rows and atomically replaces changed lists', async () => {
+  const api = service();
+  const refresh = async () => {
+    clock++;
+    api.sync(requester, 'conn');
+    await api.runNextOperation();
+    return api.issues(requester, 'conn', { state: 'open' });
+  };
+  await refresh();
+  const cursor = api.issues(requester, 'conn', { state: 'open', limit: '1' }).nextCursor!;
+  db.exec(`CREATE TEMP TABLE writes(n INTEGER);
+    ${['INSERT', 'DELETE', 'UPDATE'].map(op => `CREATE TEMP TRIGGER count_${op} AFTER ${op} ON repository_rows
+      BEGIN INSERT INTO writes VALUES(1); END;`).join('\n')}`);
+  const writes = () => db.prepare('SELECT count(*) FROM writes').pluck().get();
+  expect((await refresh()).fetchedAt).toBe(new Date(clock).toISOString());
+  expect(writes()).toBe(0);
+  expect(() => api.issues(requester, 'conn', { state: 'open', cursor })).toThrow('SNAPSHOT_CHANGED');
+  issues.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  expect((await refresh()).freshness).toBe('stale');
+  expect((await refresh()).freshness).toBe('current');
+  expect(writes()).toBe(0);
+  current = { ...current, generation: 2 };
+  await refresh();
+  expect(writes()).toBe(4);
+  issues.mockResolvedValue([row('2'), row('1')]);
+  expect((await refresh()).items).toEqual([row('2'), row('1')]);
+  const changed = [row('2'), { ...row('1'), title: 'Changed' }];
+  issues.mockResolvedValue(changed);
+  const saved = await refresh();
+  expect(saved.items).toEqual(changed);
+  db.exec(`CREATE TEMP TRIGGER interrupt BEFORE INSERT ON repository_rows WHEN NEW.ordinal=1
+    BEGIN SELECT RAISE(ABORT,'interrupted'); END`);
+  issues.mockResolvedValue([row('3'), row('4')]);
+  expect(await refresh()).toMatchObject({ items: changed, freshness: 'stale', fetchedAt: saved.fetchedAt });
+  issues.mockResolvedValue([]);
+  expect((await refresh()).items).toEqual([]);
+});
+
 it('coalesces explicit Sync, reads indexed cached pages without a provider, and rejects a stale cursor', async () => {
   const api = service();
   expect(api.issues(requester, 'conn', { state: 'open' }).freshness).toBe('not_synced');

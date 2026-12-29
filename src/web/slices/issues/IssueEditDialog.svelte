@@ -29,9 +29,10 @@
     EDIT_DIALOG_LABELS_MAX,
   } from './constants.js';
 
-  let { connectionId, issueKey, lifetime, onClose, onSaved, allowNewLabels = false }: {
+  let { connectionId, issueKey, lifetime, onClose, onSaved, allowNewLabels = false, expired = false }: {
     connectionId: string; issueKey: string; lifetime: AbortSignal;
     allowNewLabels?: boolean;
+    expired?: boolean;
     onClose: () => void; onSaved: (issue: IssueUpdatedDto['issue'], baselineRevision: string) => void;
   } = $props();
   type UndoTarget = 'whole' | Field;
@@ -88,7 +89,8 @@
       values.labels.length > EDIT_DIALOG_LABELS_MAX || (!allowNewLabels && values.labels.some((v) => !f.options.includes(v))));
     return fieldChanged('assignees') && ((f.required && !values.assignees.length) || values.assignees.length > EDIT_DIALOG_LABELS_MAX || values.assignees.some((v) => !f.options.some((p) => p.id === v)));
   }));
-  const saveBlock = $derived(!changed ? 'Change at least one field before saving.' :
+  const saveBlock = $derived(expired ? 'The snapshot expired. Copy your changes before closing and syncing.' :
+    !changed ? 'Change at least one field before saving.' :
     invalid ? 'Correct the highlighted fields before saving.' : conflict ? 'Reload the latest version before saving.' : null);
   const copy = (v: Values): Values => ({ ...v, labels: [...v.labels], assignees: [...v.assignees] });
   const generatedDescription = (text: string) => descriptionField?.name === 'description' && descriptionField.value.format === 'html' ? safeMarkdown(text) : text;
@@ -361,10 +363,11 @@
     {#if loading}<p role="status">Loading work item…</p>
     {:else}
       {#if error}<p role="alert">{error}</p>{/if}
-      {#if rescue}
+      {#if expired}<p role="status">{saveBlock}</p>{/if}
+      {#if rescue || expired}
         <div>
           <CopyButton text={() => `${values.title}\n\n${values.description}`} label="Copy unsaved text" />
-          <a href="/settings" target="_blank" rel="noopener noreferrer">Open sign-in{shell.desktop.platform ? '' : ' in a new tab'}</a>
+          {#if rescue}<a href="/settings" target="_blank" rel="noopener noreferrer">Open sign-in{shell.desktop.platform ? '' : ' in a new tab'}</a>{/if}
         </div>
       {/if}
       {#if comparing}<p role="status">Loading latest issue…</p>
@@ -467,7 +470,7 @@
     <kbd>{submitKeyLabel}</kbd>
     <button type="button" onclick={close} disabled={saving || aiBusy || anyBusy}>Cancel</button>
     <button type="button" class="primary" onclick={() => void save()} {@attach disabledReason(() => saveBlock)}
-      disabled={loading || saving || aiBusy || anyBusy || confirmation !== null}>{saving ? 'Saving…' : 'Save changes'}</button>
+      disabled={expired || loading || saving || aiBusy || anyBusy || confirmation !== null}>{saving ? 'Saving…' : 'Save changes'}</button>
   {/snippet}
 </DialogShell>
 

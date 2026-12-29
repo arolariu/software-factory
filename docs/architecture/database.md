@@ -20,7 +20,10 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v61**. The oldest version that can be upgraded is v56.
+The current version is **v62**. The oldest version that can be upgraded is v56.
+Version 62 persists `repository_sync.snapshot_only` so a restart cannot turn a
+passive refresh into write-capable Sync. Existing jobs retain normal intent.
+Snapshot-only jobs cannot request artifact branch provisioning.
 Version 60 adds recovery aliases and a partial index for pending issue receipts. Re-entering an unchanged
 submission after a reload can find its unresolved write without storing the draft body.
 Version 61 adds receipts for standalone GitHub pull request writes and a unique index

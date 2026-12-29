@@ -37,6 +37,14 @@ function adapter(responses: Response[], connection = github) {
   return { fetcher, client: createRepositoryProvider(connection, 'local-fixture', fetcher) };
 }
 
+it('retains the GitHub quota reset deadline for passive queue backoff', async () => {
+  const reset = Math.ceil(Date.now() / 1000) + 300;
+  const { client } = adapter([new Response('', { status: 403, headers: {
+    'x-ratelimit-remaining': '0', 'x-ratelimit-reset': String(reset),
+  } })]);
+  await expect(client.issues()).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: expect.closeTo(300, -1) });
+});
+
 it('uses exact GitHub tenant paths, ignores link destinations and excludes PRs from complete issue pages', async () => {
   const { fetcher, client } = adapter([
     Response.json([ghIssue, { ...ghIssue, pull_request: {} }], next),

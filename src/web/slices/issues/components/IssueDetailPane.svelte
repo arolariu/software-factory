@@ -19,6 +19,7 @@
   interface Props {
     uid: string;
     rowKey: string;
+    comment?: string;
     entry: ScopedIssue;
     detail: IssueDetailDto | null;
     detailLoading: boolean;
@@ -37,6 +38,7 @@
   let {
     uid,
     rowKey,
+    comment = $bindable(''),
     entry,
     detail,
     detailLoading,
@@ -55,7 +57,6 @@
   const shell = useShell();
   const issue = $derived(entry.item);
   const local = $derived(entry.connection.provider === 'local_git');
-  let comment = $state('');
   let confirming = $state<{ revision: string; state: string }>();
   let busy = $state(false);
   let problem = $state('');

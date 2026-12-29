@@ -57,6 +57,7 @@ type WireSnapshotPage<Item> = {
   freshness: 'not_synced' | 'unavailable' | 'syncing' | 'current' | 'stale';
   items: Item[] | null;
   fetchedAt: string | null;
+  expiresInMs?: number;
   nextCursor?: string | null;
 };
 
@@ -73,7 +74,8 @@ export interface SnapshotEntry<Item> {
   current: boolean;
 }
 
-type SnapshotPage<Item> = Omit<WireSnapshotPage<Item>, 'items'> & { items: SnapshotEntry<Item>[] };
+export type SnapshotTimes = Map<string, { fetchedAt: string; expiresAt: number } | null>;
+type SnapshotPage<Item> = Omit<WireSnapshotPage<Item>, 'items'> & { items: SnapshotEntry<Item>[]; started: number };
 
 /** Per-connection failure reason captured while loading scoped snapshots. */
 export interface SnapshotFailure {
@@ -103,6 +105,7 @@ async function readPagesFrom<Item>(
   signal: AbortSignal,
   startCursor: string | null,
   parentCtx: Context,
+  batches = 1,
 ): Promise<SnapshotPage<Item>> {
   signal.throwIfAborted();
   const entries = (page: WireSnapshotPage<Item>) =>
@@ -110,11 +113,12 @@ async function readPagesFrom<Item>(
   const firstUrl = startCursor
     ? `${basePath}&cursor=${encodeURIComponent(startCursor)}`
     : basePath;
+  const started = Date.now();
   const first = await readPortal<WireSnapshotPage<Item>>(firstUrl, signal, undefined, parentCtx);
   const items = entries(first);
-  if (first.freshness !== 'current' && first.freshness !== 'stale') return { ...first, items };
+  if (first.freshness !== 'current' && first.freshness !== 'stale') return { ...first, items, started };
   let cursor = first.nextCursor ?? null;
-  for (let page = 1; cursor && page < MAX_SNAPSHOT_PAGES && !signal.aborted; page += 1) {
+  for (let page = 1; cursor && page < MAX_SNAPSHOT_PAGES * batches && !signal.aborted; page += 1) {
     const next = await readPortal<WireSnapshotPage<Item>>(
       `${basePath}&cursor=${encodeURIComponent(cursor)}`,
       signal,
@@ -124,7 +128,7 @@ async function readPagesFrom<Item>(
     items.push(...entries(next));
     cursor = next.nextCursor ?? null;
   }
-  return { ...first, items, nextCursor: cursor };
+  return { ...first, items, started, nextCursor: cursor };
 }
 
 /** Loads bounded snapshot pages across `targets` in parallel and aggregates freshness/truncation state. */
@@ -132,7 +136,9 @@ export async function loadScopedSnapshots<Item>(
   targets: readonly ConnectionItemDto[],
   pathFor: (connection: ConnectionItemDto) => string,
   signal: AbortSignal,
+  depth?: ReadonlyMap<string, number>,
 ): Promise<{
+  fetched: SnapshotTimes;
   entries: SnapshotEntry<Item>[];
   unsynced: ConnectionItemDto[];
   syncing: ConnectionItemDto[];
@@ -146,7 +152,15 @@ export async function loadScopedSnapshots<Item>(
   const settled = await Promise.allSettled(
     targets.map(async (connection) => ({
       connection,
-      snapshot: await readSnapshot(readPagesFrom<Item>, connection, pathFor(connection), signal, null, parentCtx),
+      snapshot: await readSnapshot(async () => {
+        const read = () => readPagesFrom<Item>(connection, pathFor(connection), signal, null, parentCtx, depth?.get(connection.id));
+        try {
+          return await read();
+        } catch (error) {
+          if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
+          return read();
+        }
+      }),
     })),
   );
   signal.throwIfAborted();
@@ -155,6 +169,7 @@ export async function loadScopedSnapshots<Item>(
   const syncing: ConnectionItemDto[] = [];
   const failed: ConnectionItemDto[] = [];
   const failures: SnapshotFailure[] = [];
+  const fetched: SnapshotTimes = new Map();
   const truncated: TruncatedSnapshot[] = [];
   let latestFetched: string | null = null;
   let anyStale = false;
@@ -163,6 +178,7 @@ export async function loadScopedSnapshots<Item>(
     if (result.status !== 'fulfilled') {
       if (accessProblem(result.reason) === 'AUTH_REQUIRED') throw result.reason;
       const connection = targets[i]!;
+      if (problemCode(result.reason) === 'ACCESS_UNVERIFIED') fetched.set(connection.id, null);
       failed.push(connection);
       failures.push({
         connection,
@@ -185,6 +201,12 @@ export async function loadScopedSnapshots<Item>(
       continue;
     }
     if (snapshot.freshness === 'stale') anyStale = true;
+    if (snapshot.fetchedAt) {
+      // Count transport and continuation time against the server's remaining lifetime.
+      const expiresAt = snapshot.expiresInMs === undefined
+        ? Date.parse(snapshot.fetchedAt) + 900_000 : snapshot.started + snapshot.expiresInMs;
+      fetched.set(connection.id, { fetchedAt: snapshot.fetchedAt, expiresAt });
+    }
     if (snapshot.fetchedAt && (!latestFetched || snapshot.fetchedAt > latestFetched)) {
       latestFetched = snapshot.fetchedAt;
     }
@@ -202,7 +224,7 @@ export async function loadScopedSnapshots<Item>(
       : syncing.length > 0
         ? { kind: 'syncing' }
         : null;
-  return { entries, unsynced, syncing, failed, failures, truncated, freshness };
+  return { entries, unsynced, syncing, failed, failures, truncated, freshness, fetched };
 }
 
 /** Fetches additional snapshot page batches from `remaining`, restarting from page 1 on `SNAPSHOT_CHANGED`. */
@@ -210,6 +232,7 @@ export async function loadMoreSnapshotPages<Item>(
   remaining: readonly TruncatedSnapshot[],
   pathFor: (connection: ConnectionItemDto) => string,
   signal: AbortSignal,
+  depth?: ReadonlyMap<string, number>,
 ): Promise<{
   entries: SnapshotEntry<Item>[];
   truncated: TruncatedSnapshot[];
@@ -228,7 +251,7 @@ export async function loadMoreSnapshotPages<Item>(
       } catch (error) {
         if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
         reloadedIds.add(connection.id);
-        return readPagesFrom<Item>(connection, path, signal, null, parentCtx);
+        return readPagesFrom<Item>(connection, path, signal, null, parentCtx, (depth?.get(connection.id) ?? 1) + 1);
       }
     });
     signal.throwIfAborted();
@@ -236,6 +259,10 @@ export async function loadMoreSnapshotPages<Item>(
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }
   return { entries, truncated, reloadedIds };
+}
+
+export function readSyncOperation(operationId: string, signal: AbortSignal, parentCtx = context.active()) {
+  return readPortal<OperationDto>(`/api/operations/${encodeURIComponent(operationId)}`, signal, undefined, parentCtx);
 }
 
 async function waitForSyncOperation(
@@ -250,12 +277,7 @@ async function waitForSyncOperation(
   const deadline = Date.now() + SCOPE_SYNC_MAX_WAIT_MS;
   while (!signal.aborted && Date.now() < deadline) {
     try {
-      const op = await readPortal<OperationDto>(
-        `/api/operations/${encodeURIComponent(operationId)}`,
-        signal,
-        undefined,
-        parentCtx,
-      );
+      const op = await readSyncOperation(operationId, signal, parentCtx);
       if (op.state !== 'queued' && op.state !== 'running') {
         return { state: op.state, problemCode: op.problemCode };
       }

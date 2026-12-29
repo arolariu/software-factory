@@ -3,7 +3,9 @@ import { HTTPS_URL_PATTERN } from '../../../shared/core/constants.js';
 import { ApiFailure } from '../http/problems.js';
 import { logEvent } from '../telemetry/logger.js';
 import {
+  DEFAULT_GITHUB_RETRY_AFTER_SECONDS,
   FALLBACK_PROVIDER_URL_BASE,
+  MIN_GITHUB_RETRY_AFTER_SECONDS,
   PROVIDER_RATE_LIMITED_METRIC,
   PROVIDER_REQUEST_COUNT_METRIC,
   PROVIDER_TELEMETRY_SCOPE,
@@ -123,13 +125,28 @@ export function recordProviderResponse(
   }
 }
 
+function seconds(value: string | null): number | undefined {
+  return value !== null && /^\d+$/.test(value) ? Number(value) : undefined;
+}
+
+export function retryAfter(headers: Headers, now: number): number {
+  const reset = headers.get('x-ratelimit-remaining') === '0' ? seconds(headers.get('x-ratelimit-reset')) : undefined;
+  const wait =
+    seconds(headers.get('retry-after')) ??
+    (reset === undefined ? DEFAULT_GITHUB_RETRY_AFTER_SECONDS : Math.ceil(reset - now / 1_000));
+  return Math.max(MIN_GITHUB_RETRY_AFTER_SECONDS, wait);
+}
+
 /** Returns `ApiFailure('RATE_LIMITED', retryAfter)` when `response` is HTTP `429` or quota-exhausted `403`. */
-export function rateLimitFailure(response: Response): ApiFailure | undefined {
+export function rateLimitFailure(response: Response, now = Date.now): ApiFailure | undefined {
   const limited =
     response.status === 429 ||
     (response.status === 403 &&
       (response.headers.has('retry-after') || response.headers.get('x-ratelimit-remaining') === '0'));
-  return limited ? new ApiFailure('RATE_LIMITED', Number(response.headers.get('retry-after') ?? NaN)) : undefined;
+  if (!limited) return undefined;
+  const delay = response.headers.get('x-ratelimit-remaining') === '0'
+    ? retryAfter(response.headers, now()) : Number(response.headers.get('retry-after') ?? NaN);
+  return new ApiFailure('RATE_LIMITED', delay);
 }
 
 /** Asserts that `value` is a non-null, non-array JSON object or throws `ApiFailure('PROVIDER_ERROR')`. */

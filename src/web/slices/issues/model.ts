@@ -406,8 +406,9 @@ export function computeDuplicateRunCollisions(
 
 export async function readIssueQueue(
   scope: string | null, view: IssueStateFilter, edits: readonly EditedIssue[], signal: AbortSignal,
+  depth?: ReadonlyMap<string, number>,
 ) {
-  const { data, freshness, targets } = await fetchScopedIssuesSnapshot(scope, view, signal);
+  const { data, freshness, targets } = await fetchScopedIssuesSnapshot(scope, view, signal, depth);
   signal.throwIfAborted();
   const reconciled = view === 'open' && targets.length
     ? await reconcileOpenEditedIssues(edits, targets, { ...data, entries: data.rows }, signal)
@@ -575,7 +576,8 @@ export function evaluateAutomaticSyncEpisode(input: {
     ? splitScopeConnections(data.connections, scope).checked
     : [];
   const recoveryFailed = [
-    ...data.failed,
+    ...data.failed.filter(c => !data.failures.some(f => f.connection.id === c.id &&
+      ['ACCESS_UNVERIFIED', 'ACCESS_DENIED'].includes(f.reasonCode))),
     ...aggregateFailed.filter((c) => !data.failed.some((f) => f.id === c.id)),
   ];
   const currentAutomaticSync = activeAutomaticSync.some((id) =>
@@ -644,7 +646,7 @@ export function evaluateAutomaticSyncEpisode(input: {
 
   const unattemptedFailed = recoveryFailed.filter(
     (c) =>
-      !next.automaticSyncAttempted.includes(c.id) && !activeSyncConnections.includes(c.id),
+      c.provider !== 'local_git' && !next.automaticSyncAttempted.includes(c.id) && !activeSyncConnections.includes(c.id),
   );
   if (unattemptedFailed.length === 0) return { next };
 
@@ -777,7 +779,7 @@ export function formatAutomaticSyncProgressLabel(input: {
     (failedRepos.length > 0 &&
       (scopeSyncing ||
         syncingRepos.length > 0 ||
-        failedRepos.some((c) => !automaticSyncAttempted.includes(c.id))));
+        failedRepos.some((c) => c.provider !== 'local_git' && !automaticSyncAttempted.includes(c.id))));
   if (!active) return null;
   const names = (
     automaticSyncTargets.length > 0

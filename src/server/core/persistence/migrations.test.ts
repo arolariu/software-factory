@@ -9,6 +9,19 @@ import { openV56TestDb } from './test-db.test-helper.js';
 
 const versionOf = (db: SQLite.Database) => db.pragma('user_version', { simple: true });
 
+it.each(['queued', 'running'])('preserves normal intent for %s jobs from v61', state => {
+  const db = openV56TestDb();
+  db.pragma('foreign_keys = OFF');
+  for (const step of migrations.filter(step => step.version <= 61)) db.exec(step.sql);
+  db.pragma('foreign_keys = ON');
+  db.pragma('user_version = 61');
+  db.prepare("UPDATE repository_sync SET state=?, provision_artifact_branch=1 WHERE state IN ('queued','running')").run(state);
+  migrate(db);
+  expect(db.prepare('SELECT snapshot_only FROM repository_sync WHERE state=?').pluck().get(state)).toBe(0);
+  expect(() => db.exec('UPDATE repository_sync SET snapshot_only=1')).toThrow(/CHECK/);
+  expect(db.pragma('foreign_key_check')).toEqual([]);
+});
+
 function captured(work: () => void): unknown {
   try { work(); } catch (error) { return error; }
   throw new Error('Expected a failure.');
@@ -167,7 +180,7 @@ const columnChanges: Readonly<Record<string, ColumnChanges>> = {
     moved: ['parts_json'], added: ['agent_count', 'skill_count', 'mcp_server_count', 'doc_count', 'script_count', 'unsupported_count'],
   },
   repository_rows: { renamed: { payload: 'payload_json' } },
-  repository_sync: { moved: ['sources'] },
+  repository_sync: { moved: ['sources'], added: ['snapshot_only'] },
   run_local_turns: { moved: ['status_history_json', 'agent_skills_json', 'agent_scripts_json'] },
   run_pieces: { moved: ['acceptance_checks', 'depends_on', 'closed_prs'] },
   work_item_metadata: {

@@ -82,6 +82,7 @@ export const snapshot = <T extends TSchema>(item: T) => Type.Union([
     items: Type.Array(item),
     nextCursor: nullable(cursorSchema),
     fetchedAt: at,
+    expiresInMs: Type.Optional(Type.Integer({ minimum: 1 })),
   }),
 ]);
 

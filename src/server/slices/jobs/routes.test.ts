@@ -275,6 +275,7 @@ function createSlices(overrides?: {
     repositories: {
       connections: vi.fn(() => ({ items: [] })),
       checkAccess: vi.fn(() => ({ items: [] })),
+      refreshSnapshot: vi.fn(() => ({ state: 'not_synced' as const, checkAfterMs: null })),
       sync: vi.fn(() => ({ operationId: 'op-1' })),
       read: vi.fn(() => ({ id: 'op-1', kind: 'sync_connection' as const, state: 'completed' as const, problemCode: null })),
     },

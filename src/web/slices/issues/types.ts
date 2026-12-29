@@ -6,6 +6,7 @@ import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
 import type {
   SnapshotEntry,
   SnapshotFailure,
+  SnapshotTimes,
   SyncConnectionsResult,
   TruncatedSnapshot,
 } from '../../shell/queue/scope-sync.js';
@@ -67,6 +68,7 @@ export interface CreatedIssue extends ScopedIssue {
 
 /** Loaded snapshot aggregate rendered by `IssuesPage.svelte`. */
 export interface IssuesData {
+  fetched?: SnapshotTimes;
   episode: string;
   connections: ConnectionItemDto[];
   rows: SnapshotEntry<IssueRowDto>[];

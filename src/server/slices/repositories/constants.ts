@@ -27,6 +27,7 @@ export const AZURE_DEVOPS_PAGE_SIZE = 100;
 
 /** Cached snapshot freshness window (15 minutes) before requiring re-verification (`ACCESS_UNVERIFIED`). */
 export const SNAPSHOT_FRESHNESS_WINDOW_MS = 900_000;
+export const SNAPSHOT_REFRESH_AFTER_MS = 300_000;
 
 /** Default cooldown (60 seconds) between automatic recovery Sync attempts on unavailable snapshots. */
 export const DEFAULT_AUTO_SYNC_COOLDOWN_MS = 60_000;

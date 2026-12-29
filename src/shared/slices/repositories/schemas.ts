@@ -23,6 +23,21 @@ import {
 const nonempty = Type.String({ minLength: 1 });
 const provider = names(...IDENTITY_PROVIDERS);
 
+export const SnapshotRefreshRequest = strictObject({
+  generation: Type.Integer({ minimum: 1 }),
+  source: names('work_items', 'pull_requests'),
+});
+export const SnapshotRefreshResponse = Type.Union([
+  strictObject({ state: names('queued', 'joined'), operationId: id }),
+  strictObject({ state: names('current'), fetchedAt: nonempty, checkAfterMs: Type.Integer({ minimum: 1 }) }),
+  strictObject({
+    state: names('deferred', 'disabled', 'not_synced'),
+    checkAfterMs: nullable(Type.Integer({ minimum: 1 })),
+  }),
+]);
+export type SnapshotRefreshRequestDto = Static<typeof SnapshotRefreshRequest>;
+export type SnapshotRefreshResponseDto = Static<typeof SnapshotRefreshResponse>;
+
 /** Request body schema for `POST /api/connections/:id/sync`. */
 export const SyncRequestSchema = strictObject({
   trigger: Type.Optional(names(...SYNC_TRIGGERS)),

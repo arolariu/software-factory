@@ -11,7 +11,9 @@ import type {
   IssueUpdatedDto,
   UpdateIssueDto,
 } from '../../../shared/slices/issues/schemas.js';
-import type { OperationAcceptedDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
+import type {
+  OperationAcceptedDto, OperationDto, SnapshotRefreshRequestDto, SnapshotRefreshResponseDto,
+} from '../../../shared/slices/repositories/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { PullRequestsResponse, type PullRequestRowDto, type PullRequestsQueryDto, type PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -25,9 +27,10 @@ import {
   REPOSITORY_SYNC_CATALOG,
   SESSIONS_UNAVAILABLE_SOURCE,
   SNAPSHOT_FRESHNESS_WINDOW_MS,
+  SNAPSHOT_REFRESH_AFTER_MS,
 } from './constants.js';
 import { createCursorCodec } from './cursors.js';
-import { classifyIssueView } from './provider.js';
+import { createSnapshotStore } from './snapshot-store.js';
 import type {
   ArtifactBranchSyncHooks,
   FactoryWorkItems,
@@ -38,6 +41,7 @@ import type {
   RepositoryAccessPorts,
   RepositoryAutoSyncPolicy,
   RepositoryProvider,
+  SnapshotSource,
 } from './types.js';
 
 export type { RepositoryAutoSyncPolicy };
@@ -54,11 +58,12 @@ export interface RepositoryServiceOptions {
   now?: (() => number) | undefined;
   automaticSync?: RepositoryAutoSyncPolicy | undefined;
   artifactBranchHooks?: ArtifactBranchSyncHooks | undefined;
+  readLocalSnapshot?: ((id: string, requester: Requester) => Promise<SettledSources>) | undefined;
+  inspectLocal?: ((id: string, requester: Requester) => Promise<string>) | undefined;
   metadata?: FactoryWorkItems | undefined;
   issueUpdates?: IssueUpdatesPort | undefined;
 }
 
-type Source = 'work_items' | 'pull_requests';
 type SourceResults = NonNullable<OperationDto['sources']>;
 type Snapshot<Row> =
   | {
@@ -71,6 +76,7 @@ type Snapshot<Row> =
       freshness: 'current' | 'stale';
       items: Row[];
       fetchedAt: string;
+      expiresInMs: number;
       nextCursor: string | null;
     };
 type Paging = { cursor?: string; limit?: string };
@@ -82,6 +88,7 @@ type Job = {
   state: OperationDto['state'];
   problem_code: string | null;
   provision_artifact_branch: number;
+  snapshot_only: number;
 };
 type SettledSources = [PromiseSettledResult<IssueRowDto[]>, PromiseSettledResult<PullRequestRowDto[]>];
 
@@ -241,6 +248,8 @@ export function parseRepositoryAutoSyncPolicy(
 
 /** Public domain service surface returned by {@link createRepositoryService}. */
 export interface RepositoryService {
+  refreshSnapshot(requester: Requester, id: string, input: SnapshotRefreshRequestDto): SnapshotRefreshResponseDto;
+  inspectAccess(connection: RepositoryAccess, requester: Requester): Promise<void>;
   readonly automaticSyncPolicy: RepositoryAutoSyncPolicy;
   issues(requester: Requester, id: string, query: IssueQueryDto): IssuesSnapshotDto;
   pullRequests(requester: Requester, id: string, query: PullRequestsQueryDto): PullRequestsResponseDto;
@@ -278,6 +287,8 @@ export function createRepositoryService({
   now = Date.now,
   automaticSync = defaultRepositoryAutoSyncPolicy,
   artifactBranchHooks,
+  readLocalSnapshot,
+  inspectLocal,
   metadata,
   issueUpdates,
 }: RepositoryServiceOptions): RepositoryService {
@@ -285,18 +296,7 @@ export function createRepositoryService({
   const hasArtifactBranch = db.prepare<[string, string], { found: number }>(
     'SELECT 1 AS found FROM artifact_branches WHERE connection_id=? AND user_id=?',
   );
-  const source = db.prepare<
-    [string, Source, number],
-    { revision: string | null; fetched_at: number | null; failed: number }
-  >(
-    'SELECT revision,fetched_at,failed FROM repository_sources WHERE connection_id=? AND source=? AND generation=?',
-  );
-  const sourceRows = db.prepare<
-    [string, Source, string, number, number],
-    { ordinal: number; payload_json: string }
-  >(`
-    SELECT ordinal,payload_json FROM repository_rows WHERE connection_id=? AND source=? AND view_state=? AND ordinal>?
-    ORDER BY ordinal LIMIT ?`);
+  const snapshots = createSnapshotStore(db, now);
   const activeJob = db.prepare<[string, number], { id: string; state: string }>(
     `SELECT id, state FROM repository_sync
     WHERE connection_id=? AND generation=? AND state IN ('queued','running')`,
@@ -304,7 +304,14 @@ export function createRepositoryService({
   const { encode: cursor, decode: position } = createCursorCodec(cursorKey);
   const followUpSyncs = new Set<string>();
   const automaticJobs = new Set<string>();
-  const automaticTriggers = new Map<string, number>();
+  const nextAttempt = new Map<string, number>();
+
+  function backOff(job: Job, error: unknown) {
+    const delay = error instanceof ApiFailure && error.retryAfter ? error.retryAfter * 1000 : 0;
+    if (!job.snapshot_only && !delay) return;
+    const key = `${job.connection_id}:${job.generation}`;
+    nextAttempt.set(key, Math.max(nextAttempt.get(key) ?? 0, now() + Math.max(automaticSync.cooldownMs, delay)));
+  }
 
   function connection(id: string, requester: Requester, cached = false) {
     const found = access.resolve(id, requester);
@@ -318,22 +325,11 @@ export function createRepositoryService({
     access.resolve(original.id, principal)?.generation === original.generation &&
     access.readGrant(original.id, principal) !== 'denied';
 
-  const requestArtifactBranch = db.prepare('UPDATE repository_sync SET provision_artifact_branch=1 WHERE id=?');
+  const promote = db.prepare(`UPDATE repository_sync SET snapshot_only=0,
+    provision_artifact_branch=max(provision_artifact_branch,?) WHERE id=?`);
   const insertSync = db.prepare(`INSERT INTO repository_sync
-    (id,connection_id,user_id,generation,state,problem_code,created_at,provision_artifact_branch)
-    VALUES (?,?,?,?,'queued',NULL,?,?)`);
-  const saveSource = db.prepare(`INSERT INTO repository_sources (connection_id,source,generation,revision,fetched_at,failed)
-    VALUES (?,?,?,?,?,0) ON CONFLICT(connection_id,source) DO UPDATE SET
-    generation=excluded.generation,revision=excluded.revision,fetched_at=excluded.fetched_at,failed=0`);
-  const deleteRows = db.prepare('DELETE FROM repository_rows WHERE connection_id=? AND source=?');
-  const insertRow = db.prepare(
-    'INSERT INTO repository_rows (connection_id,source,view_state,ordinal,payload_json) VALUES (?,?,?,?,?)',
-  );
-  const markSourceFailed = db.prepare(`INSERT INTO repository_sources (connection_id,source,generation,revision,fetched_at,failed)
-    VALUES (?,?,?,NULL,NULL,1) ON CONFLICT(connection_id,source) DO UPDATE SET
-    revision=CASE WHEN generation=excluded.generation THEN revision END,
-    fetched_at=CASE WHEN generation=excluded.generation THEN fetched_at END,
-    generation=excluded.generation,failed=1`);
+    (id,connection_id,user_id,generation,state,problem_code,created_at,provision_artifact_branch,snapshot_only)
+    VALUES (?,?,?,?,'queued',NULL,?,?,?)`);
   const requeueSync = db.prepare(
     "UPDATE repository_sync SET state='queued',problem_code=NULL,created_at=? WHERE id=? AND state='running'",
   );
@@ -353,7 +349,7 @@ export function createRepositoryService({
   function queueSync(
     requester: Requester,
     id: string,
-    options: { followUp?: boolean; provisionArtifactBranch?: boolean } = {},
+    options: { followUp?: boolean; provisionArtifactBranch?: boolean; snapshotOnly?: boolean } = {},
   ) {
     const followUp = options.followUp ?? true;
     const provision = options.provisionArtifactBranch === true ? 1 : 0;
@@ -362,35 +358,61 @@ export function createRepositoryService({
       .transaction(() => {
         const queued = activeJob.get(id, found.generation);
         if (queued) {
-          if (followUp && queued.state === 'running') followUpSyncs.add(queued.id);
-          if (provision === 1) {
-            requestArtifactBranch.run(
-              queued.id,
-            );
+          if (!options.snapshotOnly && followUp) {
+            if (queued.state === 'running') followUpSyncs.add(queued.id);
+            promote.run(provision, queued.id);
           }
           return { operationId: queued.id, created: false };
         }
         const operationId = randomUUID();
-        insertSync.run(operationId, id, requester.id, found.generation, now(), provision);
+        insertSync.run(operationId, id, requester.id, found.generation, now(), provision, options.snapshotOnly ? 1 : 0);
         return { operationId, created: true };
       })
       .immediate();
   }
 
-  function recoverAutomatically(requester: Requester, id: string) {
+  const admit = db.transaction((requester: Requester, id: string, input: SnapshotRefreshRequestDto): SnapshotRefreshResponseDto => {
+    const { found } = connection(id, requester, true);
+    if (found.generation !== input.generation) throw new ApiFailure('ACCESS_UNVERIFIED');
+    if (!automaticSync.enabled || (found.provider !== 'local_git' &&
+      (found.provider !== 'github' || found.target.host !== 'github.com'))) {
+      return { state: 'disabled', checkAfterMs: null };
+    }
+    const running = activeJob.get(id, found.generation);
+    if (running) return { state: 'joined', operationId: running.id };
+    const fetched = snapshots.meta(id, input.source, found.generation)?.fetched_at;
+    if (fetched == null) return { state: 'not_synced', checkAfterMs: null };
+    const at = now();
+    const age = at - fetched;
+    if (age < 0) throw new ApiFailure('ACCESS_UNVERIFIED');
+    if (age < SNAPSHOT_REFRESH_AFTER_MS) {
+      return { state: 'current', fetchedAt: new Date(fetched).toISOString(), checkAfterMs: SNAPSHOT_REFRESH_AFTER_MS - age };
+    }
+    const key = `${id}:${found.generation}`;
+    const wait = (nextAttempt.get(key) ?? 0) - at;
+    if (wait > 0) return { state: 'deferred', checkAfterMs: wait };
+    const { operationId } = queueSync(requester, id, { snapshotOnly: true });
+    nextAttempt.set(key, at + automaticSync.cooldownMs);
+    automaticJobs.add(operationId);
+    return { state: 'queued', operationId };
+  });
+
+  function recoverAutomatically(requester: Requester, id: string, generation: number) {
     if (!automaticSync.enabled) return;
-    const triggeredAt = automaticTriggers.get(id);
-    if (triggeredAt !== undefined && now() - triggeredAt < automaticSync.cooldownMs) return;
+    const key = `${id}:${generation}`;
+    if ((nextAttempt.get(key) ?? 0) > now()) return;
     void Promise.resolve().then(() => {
-      const retriggeredAt = automaticTriggers.get(id);
-      if (retriggeredAt !== undefined && now() - retriggeredAt < automaticSync.cooldownMs) return;
+      if ((nextAttempt.get(key) ?? 0) > now()) return;
       try {
+        const { found } = connection(id, requester, true);
+        if (found.generation !== generation) return;
         const queued = queueSync(requester, id, {
           followUp: false,
+          snapshotOnly: found.grantId === null,
           provisionArtifactBranch: false,
         });
         if (!queued.created) return;
-        automaticTriggers.set(id, now());
+        nextAttempt.set(key, now() + automaticSync.cooldownMs);
         automaticJobs.add(queued.operationId);
         logEvent('info', 'AUTOMATIC_REPOSITORY_SYNC_QUEUED', {
           'connection.id': id,
@@ -399,7 +421,7 @@ export function createRepositoryService({
           reasonCode: AUTOMATIC_SYNC_REASON,
         });
       } catch {
-        automaticTriggers.set(id, now());
+        nextAttempt.set(key, now() + automaticSync.cooldownMs);
         recordSafeFailure('AUTOMATIC_REPOSITORY_SYNC_QUEUE_FAILED', 'error', {
           'connection.id': id,
         });
@@ -410,27 +432,28 @@ export function createRepositoryService({
   function snapshot<Row>(
     requester: Requester,
     id: string,
-    kind: Source,
+    kind: SnapshotSource,
     query: Paging & { state: string },
   ): Snapshot<Row> {
     const { found } = connection(id, requester, true);
-    const meta = source.get(id, kind, found.generation);
+    const meta = snapshots.meta(id, kind, found.generation);
     if (!meta?.revision || meta.fetched_at === null) {
       if (query.cursor) throw new ApiFailure('SNAPSHOT_CHANGED');
       if (activeJob.get(id, found.generation)) {
         return { freshness: 'syncing', items: null, fetchedAt: null, nextCursor: null };
       }
       const freshness = meta?.failed ? 'unavailable' : 'not_synced';
-      if (freshness === 'unavailable') recoverAutomatically(requester, id);
+      if (freshness === 'unavailable') recoverAutomatically(requester, id, found.generation);
       return { freshness, items: null, fetchedAt: null, nextCursor: null };
     }
-    if (now() - meta.fetched_at >= SNAPSHOT_FRESHNESS_WINDOW_MS || now() < meta.fetched_at) {
+    const age = now() - meta.fetched_at;
+    if (age >= SNAPSHOT_FRESHNESS_WINDOW_MS || age < 0) {
       throw new ApiFailure('ACCESS_UNVERIFIED');
     }
     const scope = JSON.stringify([requester.id, id, found.generation, kind, query.state]);
     const limit = pageLimit(query);
     const after = position<number>(query.cursor, scope, meta.revision, -1);
-    const rows = sourceRows.all(id, kind, query.state, after, limit + 1);
+    const rows = snapshots.page(id, kind, query.state, after, limit + 1);
     const last = rows.length > limit ? rows[limit - 1] : undefined;
     const factoryWorkItems =
       kind === 'work_items' && metadata
@@ -451,41 +474,13 @@ export function createRepositoryService({
         return payload as Row;
       }),
       fetchedAt: new Date(meta.fetched_at).toISOString(),
+      expiresInMs: SNAPSHOT_FRESHNESS_WINDOW_MS - age,
       nextCursor: last ? cursor(scope, meta.revision, last.ordinal) : null,
     };
   }
 
-  function save(
-    active: RepositoryAccess,
-    kind: Source,
-    rows: IssueRowDto[] | PullRequestRowDto[],
-  ) {
-    saveSource.run(active.id, kind, active.generation, randomUUID(), now());
-    deleteRows.run(
-      active.id,
-      kind,
-    );
-    rows.forEach((row, index) => {
-      const viewState =
-        kind === 'work_items'
-          ? classifyIssueView(row as IssueRowDto)
-          : row.state === 'merged'
-            ? 'closed'
-            : row.state;
-      insertRow.run(
-        active.id,
-        kind,
-        viewState,
-        index,
-        JSON.stringify(row),
-      );
-    });
-  }
-
-  function failSource(original: RepositoryAccess, kind: Source): SourceResults[number] {
-    const retained = source.get(original.id, kind, original.generation)?.revision;
-    markSourceFailed.run(original.id, kind, original.generation);
-    return { name: kind, state: retained ? 'unchanged' : 'failed' };
+  function failSource(original: RepositoryAccess, kind: SnapshotSource): SourceResults[number] {
+    return { name: kind, state: snapshots.fail(original, kind) };
   }
 
   const finishWithResults = db.transaction((id: string, state: Job['state'], problem: string | null, results: SourceResults) => {
@@ -501,7 +496,7 @@ export function createRepositoryService({
     sources: SourceResults | null,
   ) {
     if (
-      followUpSyncs.delete(job.id) &&
+      (followUpSyncs.delete(job.id) || (job.snapshot_only === 1 && byJob.get(job.id)?.snapshot_only === 0)) &&
       problem !== 'ACCESS_DENIED' &&
       problem !== 'ACCESS_UNVERIFIED'
     ) {
@@ -550,7 +545,12 @@ export function createRepositoryService({
   async function fetchSources(
     active: RepositoryAccess,
     requester: Requester,
+    passive: boolean,
   ): Promise<SettledSources> {
+    if (passive && active.grantId === null) {
+      if (!readLocalSnapshot) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      return readLocalSnapshot(active.id, requester);
+    }
     await access.verify(active, requester);
     if (active.grantId === null) await artifactBranchHooks?.inspect(requester, active.id);
     const client = await provider(active, requester);
@@ -588,10 +588,11 @@ export function createRepositoryService({
               fetchedAt: new Date(now()).toISOString(),
             })
           ) {
-            save(active, kind, result.value);
+            snapshots.save(active, kind, result.value);
             completed++;
             outcomes.push({ name: kind, state: 'updated' });
           } else {
+            backOff(job, result.status === 'rejected' ? result.reason : undefined);
             outcomes.push(failSource(active, kind));
           }
         }
@@ -620,7 +621,7 @@ export function createRepositoryService({
         let outcomes: SourceResults | null = null;
         if (original?.generation === job.generation) {
           if (code === 'ACCESS_DENIED') access.deny(original.id, requester, original.generation);
-          else if (current(original, requester)) {
+          else if (!snapshots.invalidateLocal(original, code) && current(original, requester)) {
             outcomes = [
               ...REPOSITORY_SYNC_CATALOG.map((kind) => failSource(original, kind)),
               SESSIONS_UNAVAILABLE_SOURCE,
@@ -648,6 +649,17 @@ export function createRepositoryService({
 
   return {
     automaticSyncPolicy: automaticSync,
+    refreshSnapshot: admit.immediate,
+    async inspectAccess(connection, requester) {
+      if (connection.grantId !== null) return access.verify(connection, requester);
+      if (!inspectLocal) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      try {
+        await inspectLocal(connection.id, requester);
+      } catch (error) {
+        snapshots.invalidateLocal(connection, errorCode(error));
+        throw error;
+      }
+    },
     issues: (requester: Requester, id: string, query: IssueQueryDto) =>
       snapshot<IssueRowDto>(requester, id, 'work_items', query),
     pullRequests: (requester: Requester, id: string, query: PullRequestsQueryDto) =>
@@ -817,7 +829,7 @@ export function createRepositoryService({
           try {
             original = access.resolve(job.connection_id, requester);
             assertRunnable(original, job, requester);
-            const results = await fetchSources(original, requester);
+            const results = await fetchSources(original, requester, job.snapshot_only === 1);
             if (signal?.aborted) return true;
             if (
               results.some(
@@ -826,12 +838,14 @@ export function createRepositoryService({
             ) {
               throw new ApiFailure('ACCESS_DENIED');
             }
-            if (!current(original, requester)) throw new ApiFailure('ACCESS_UNVERIFIED');
+            const latest = access.resolve(original.id, requester);
+            if (!current(original, requester) || latest?.grantId !== original.grantId ||
+              latest.repositoryId !== original.repositoryId) throw new ApiFailure('ACCESS_UNVERIFIED');
             const outcome = storeResults(job, original, requester, results);
             if (outcome.state === 'failed') {
               markActiveDomainFailure();
             }
-            if (original.grantId !== null && artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
+            if (!job.snapshot_only && original.grantId !== null && artifactBranchHooks && outcome.state !== 'failed' && !signal?.aborted) {
               const hasRow = artifactBranchHooks.hasBranch
                 ? artifactBranchHooks.hasBranch(requester, job.connection_id)
                 : hasArtifactBranch.get(job.connection_id, requester.id) !== undefined;
@@ -854,6 +868,7 @@ export function createRepositoryService({
           } catch (error) {
             if (signal?.aborted) return true;
             const code = errorCode(error);
+            backOff(job, error);
             const outcome = failJob(job, requester, original, code);
             markActiveDomainFailure();
             reportAutomaticOutcome(job, outcome.state, outcome.terminal, code);

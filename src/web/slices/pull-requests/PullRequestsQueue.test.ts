@@ -29,6 +29,217 @@ afterEach(async () => {
   target.remove();
 });
 
+it.each(['issues', 'pull-requests'])('shows cached %s while a passive check runs and swaps rows on completion', async queue => {
+  const pending = Promise.withResolvers<Response>();
+  const posts: string[] = [];
+  let changed = false;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(url);
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 3 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return pending.promise;
+    if (url.endsWith('/operations/op')) {
+      changed = true;
+      return Response.json({ state: 'completed', problemCode: null });
+    }
+    if (url.includes(`/${queue}?`)) return Response.json({
+      items: [{ ...(queue === 'issues' ? sampleIssue : samplePull), title: changed ? 'New item' : 'Cached item' }],
+      freshness: 'current', fetchedAt: new Date(Date.now() - (changed ? 0 : 301_000)).toISOString(), nextCursor: null,
+    });
+    return Response.json({ runs: [] });
+  });
+  instance = queue === 'issues'
+    ? mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) })
+    : mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.element(page.getByText('Cached item')).toBeVisible();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  pending.resolve(Response.json({ state: 'joined', operationId: 'op' }));
+  await expect.element(page.getByText('New item')).toBeVisible();
+  expect(posts).toEqual(['/api/connections/c1/snapshot-refresh']);
+});
+
+it('uses the server lifetime rather than a skewed browser clock', async () => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/pull-requests?')) return Response.json({ items: [{ ...samplePull, title: 'Verified' }],
+      freshness: 'current', fetchedAt: new Date(Date.now() - 1_200_000).toISOString(), expiresInMs: 900_000, nextCursor: null });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.element(page.getByText('Verified', { exact: true })).toBeVisible();
+});
+
+it('expires only the older repository while automatic refresh is disabled', async () => {
+  let expired = false;
+  const posts: string[] = [];
+  const now = Date.now();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(url);
+    if (url === '/api/connections') return Response.json({ items: ['a', 'b'].map(id => ({
+      ...connections[0], id, repoId: id, name: id, generation: 1,
+    })) });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/issues?')) {
+      const old = url.includes('/a/');
+      if (old && expired) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+      return Response.json({ items: [{ ...sampleIssue, title: old ? 'Older issue' : 'Fresh issue' }],
+        freshness: 'current', fetchedAt: new Date(now - (old ? 898_000 : 0)).toISOString(), nextCursor: null });
+    }
+    return Response.json({ runs: [] });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await expect.element(page.getByText('Older issue')).toBeVisible();
+  expired = true;
+  await expect.element(page.getByText('Older issue')).not.toBeInTheDocument();
+  await expect.element(page.getByText('Fresh issue')).toBeVisible();
+  expect(posts.filter(path => path.endsWith('/sync'))).toEqual([]);
+});
+
+it.each(['issues', 'pull-requests'])('keeps manual Sync available for expired %s snapshots', async queue => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes(`/${queue}?`)) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+    return Response.json({ runs: [] });
+  });
+  instance = queue === 'issues'
+    ? mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) })
+    : mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+});
+
+it.each(['visible', 'manual'])('recovers a failed completion reread on %s retry', async mode => {
+  let reads = 0;
+  let syncs = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return ++reads === 2 ? new Response(null, { status: 503 }) :
+      Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/sync')) {
+      syncs++;
+      return Response.json({ operationId: 'op' });
+    }
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json(reads > 2
+      ? { state: 'current', checkAfterMs: 300_000 } : { state: 'joined', operationId: 'op' });
+    if (url.endsWith('/operations/op')) return Response.json({ state: 'completed' });
+    if (url.includes('/pull-requests?')) return Response.json({ items: [{ ...samplePull, title: reads > 2 ? 'Recovered' : 'Old' }],
+      freshness: 'current', fetchedAt: new Date().toISOString(), nextCursor: null });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.poll(() => reads).toBe(2);
+  await expect.element(page.getByText('Old')).toBeVisible();
+  if (mode === 'visible') document.dispatchEvent(new Event('visibilitychange'));
+  else await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(page.getByText('Recovered')).toBeVisible();
+  await expect.poll(() => syncs).toBe(mode === 'manual' ? 1 : 0);
+});
+
+it.each(['before', 'during', 'before expiry of'])('retains a draft started %s a background reload', async phase => {
+  let reads = 0;
+  const fetchedAt = new Date(Date.now() - (phase === 'before expiry of' ? 897_000 : 0)).toISOString();
+  const failed = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return ++reads === 2 ? failed.promise :
+      Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.endsWith('/branches')) return Response.json({ sources: ['topic'], target: 'main', generation: 1, complete: true });
+    if (url.includes('/pull-requests?')) return Response.json({ items: [],
+      freshness: 'current', fetchedAt, nextCursor: null });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New pull request' }).click();
+  if (phase === 'during') {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.poll(() => reads).toBe(2);
+  }
+  await page.getByLabelText('PR title').fill('Unfinished');
+  if (phase === 'before expiry of') {
+    await expect.element(page.getByText(/The snapshot expired/)).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Create pull request' })).toBeDisabled();
+  } else if (phase === 'before') {
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.element(page.getByText(/Updates available/)).toBeVisible();
+    expect(reads).toBe(1);
+  } else {
+    failed.resolve(new Response(null, { status: 503 }));
+    await expect.element(page.getByRole('button', { name: 'New pull request' })).not.toBeInTheDocument();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.poll(() => reads).toBe(3);
+  }
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Unfinished');
+});
+
+it('does not restore withheld rows from a read started before access loss', async () => {
+  const late = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let reads = 0;
+  const rows = (title: string) => Response.json({ items: [{ ...samplePull, title }],
+    freshness: 'current', fetchedAt: new Date().toISOString(), nextCursor: null });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) {
+      await started.promise;
+      return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+    }
+    if (url.includes('/pull-requests?')) {
+      if (++reads === 1) return rows('Original');
+      started.resolve();
+      return reads === 2 ? late.promise : new Response(null, { status: 503 });
+    }
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.element(page.getByText('Original')).toBeVisible();
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expect.element(page.getByText('Original')).not.toBeInTheDocument();
+  const seen: string[] = [];
+  const observer = new MutationObserver(() => seen.push(target.textContent));
+  observer.observe(target, { childList: true, subtree: true });
+  late.resolve(rows('Revoked'));
+  await expect.poll(() => reads).toBe(3);
+  observer.disconnect();
+  expect(seen.join('')).not.toContain('Revoked');
+});
+
+it.each(['Editing', 'Expiring'])('keeps a dirty PR mounted when the %s snapshot expires', async expiring => {
+  const now = Date.now();
+  let removed = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: ['a', 'b'].map(id => ({
+      ...connections[0], id, repoId: id, name: id, generation: 1,
+    })) });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/pull-requests?')) {
+      const old = url.includes('/a/');
+      if (old && removed) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+      return Response.json({ items: removed ? [] : [{ ...samplePull, title: old ? 'Expiring' : 'Editing' }],
+        freshness: 'current', fetchedAt: new Date(now - (old === (expiring === 'Expiring') ? 897_000 : 0)).toISOString(), nextCursor: null });
+    }
+    if (url.endsWith('/pull-requests/84')) return Response.json({ key: '84', title: 'Editing', source: 'topic',
+      target: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), state: 'open', complete: true, body: '', diff: '+history' });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Editing' }).click();
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  await page.getByRole('button', { name: 'Edit pull request' }).click();
+  await page.getByLabelText('PR title').fill('Unfinished');
+  removed = true;
+  await expect.element(page.getByText(/Updates available/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: expiring })).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Unfinished');
+  if (expiring === 'Editing') await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+});
+
 it('rechecks a draft PR after navigation without storing private fields or posting a fresh request', async () => {
   const writes: { requestId: string }[] = [];
   let reads = 0;
@@ -82,6 +293,60 @@ it('rechecks a draft PR after navigation without storing private fields or posti
   expect(writes[0]).toMatchObject({ title: 'Private title', draft: true, source: 'topic', target: 'trunk' });
   const evidence = { generation: 3, requestId: writes[0]!.requestId };
   expect(writes.slice(1)).toEqual([evidence, evidence]);
+});
+
+it('does not open a recovery-capable linked review after a passive list failure', async () => {
+  const previous = location.href;
+  const url = '/pull-requests?repo=r1&pull=84';
+  let reads = 0, details = 0;
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/connections') return Response.json({ items: [{ ...connections[0], provider: 'local_git', host: 'local', generation: 1 }] });
+    if (path.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (path.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (path.includes('/pull-requests?')) return ++reads > 1 ? new Response(null, { status: 503 }) :
+      Response.json({ freshness: 'current', fetchedAt: new Date().toISOString(), items: [{ ...samplePull, url }], nextCursor: null });
+    if (path.endsWith('/pull-requests/84')) details++;
+    return Response.json({ runs: [] });
+  });
+  try {
+    history.replaceState(null, '', url);
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    await expect.element(page.getByRole('button', { name: 'Review changes' })).toBeVisible();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.element(page.getByRole('button', { name: samplePull.title })).not.toBeInTheDocument();
+    expect(details).toBe(0);
+  } finally { history.replaceState(null, '', previous); }
+});
+
+it.each([true, false])('retains a PR edit started during a failed passive read (linked: %s)', async linked => {
+  const previous = location.href;
+  const late = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return ++reads === 2 ? late.promise :
+      Response.json({ items: [{ ...connections[0], provider: 'local_git', host: 'local', generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/pull-requests?')) return Response.json({ freshness: 'current', fetchedAt: new Date().toISOString(),
+      items: linked ? [] : [{ ...samplePull, url: '/pull-requests?repo=r1&pull=84' }], nextCursor: null });
+    if (url.endsWith('/pull-requests/84')) return Response.json({ key: '84', title: 'Change', source: 'topic',
+      target: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), state: 'open', complete: true, body: '', diff: '+history' });
+    return Response.json({ runs: [] });
+  });
+  try {
+    history.replaceState(null, '', '/pull-requests?repo=r1&pull=84');
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    if (!linked) await page.getByRole('button', { name: 'Review changes' }).click();
+    await page.getByRole('button', { name: 'Edit pull request' }).click();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.poll(() => reads).toBe(2);
+    await page.getByLabelText('PR title').fill('Retained');
+    late.resolve(new Response(null, { status: 503 }));
+    await expect.element(page.getByRole('button', { name: 'New pull request' })).not.toBeInTheDocument();
+    document.dispatchEvent(new Event('visibilitychange'));
+    await expect.poll(() => reads).toBe(3);
+    await expect.element(page.getByLabelText('PR title')).toHaveValue('Retained');
+  } finally { history.replaceState(null, '', previous); }
 });
 
 it('does not discard a linked edit outside the snapshot on a tab switch', async () => {

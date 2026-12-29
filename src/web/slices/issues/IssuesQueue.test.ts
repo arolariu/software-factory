@@ -96,6 +96,62 @@ it.each(['open', 'closed'] as const)('confirms a GitHub issue transition from %s
   expect(writes[2]).toEqual(writes[1]);
 });
 
+it('retains the unsaved issue title but blocks saving when the queue expires', async ({ onTestFinished }) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  onTestFinished(() => { vi.useRealTimers(); });
+  const fetchedAt = new Date(Date.now() - 897_000).toISOString();
+  let reads = 0;
+  let notify = () => {};
+  const subscribe = createSubscriber(update => { notify = update; });
+  let version = 0;
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get() { subscribe(); return version; } });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }, { ...connections[0], id: 'other' }] });
+    if (url.includes('/other/issues?')) return Response.json({ freshness: 'not_synced', items: null, fetchedAt: null });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/issues?')) return ++reads > 1 ? Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 }) :
+      Response.json({ freshness: 'current', fetchedAt, items: [sampleIssue], nextCursor: null });
+    return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: '' },
+      edit: { available: true, revision: '1', fields: [{ name: 'title', required: true, value: 'Original' }] } });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  await title.fill('Unfinished');
+  await expect.poll(() => target.textContent, { timeout: 5500 }).toContain('Updates available');
+  await vi.advanceTimersByTimeAsync(4000);
+  await new Promise(requestAnimationFrame);
+  expect(reads).toBe(1);
+  version++; notify();
+  await expect.poll(() => reads).toBe(2);
+  await new Promise(requestAnimationFrame);
+  await expect.element(title).toHaveValue('Unfinished');
+  await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+});
+
+it('keeps an unsent local comment for copying without exposing the expired issue', async () => {
+  const local = { ...connections[0], provider: 'local_git', host: 'local', generation: 1, repositoryUrl: '/issues?repo=r1' };
+  const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '1', run: undefined };
+  const fetchedAt = new Date(Date.now() - 897_000).toISOString();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt, items: [item], nextCursor: null });
+    return Response.json({ issue: item, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null } });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  await page.getByLabelText('Add a comment').fill('Unsent');
+  await expect.element(page.getByRole('button', { name: 'Copy unsent comment' })).toBeVisible();
+  await expect.element(page.getByLabelText('Add a comment')).toHaveValue('Unsent');
+  expect(page.getByRole('button', { name: sampleIssue.title }).query()).toBeNull();
+  await page.getByRole('button', { name: 'Discard unsent comment' }).click();
+  expect(page.getByLabelText('Add a comment').query()).toBeNull();
+});
+
 it('adds the first label to a Classic Git issue with no existing choices', async () => {
   const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
   const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '1', author: null };

@@ -206,6 +206,8 @@ export function createConfiguredPortal(
     automaticSync,
     listIdentityConnections: listRepositories,
     localProvider: localGit?.workItems,
+    inspectLocal: localGit?.inspectSnapshot,
+    readLocalSnapshot: localGit?.readSnapshot,
     readArtifactBranches: (requester) =>
       new Map(
         artifactBranches.listForUser(requester.id).map((record) => [
@@ -469,6 +471,7 @@ export function createConfiguredPortal(
       },
       repositories: {
         connections: connectionsWithArtifacts,
+        refreshSnapshot: repositoriesModule.service.refreshSnapshot,
         checkAccess,
         sync: (requester, id, options?: { provisionArtifactBranch?: boolean }) =>
           repositoriesModule.sync(requester, id, options),

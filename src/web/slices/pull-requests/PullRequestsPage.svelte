@@ -2,6 +2,7 @@
   import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
   import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
   import type { fetchScopedPullsSnapshot, PullsData, ScopedPull } from './api.js';
+  import { createQueueRefresh } from '../../shell/queue/queue-refresh.svelte.js';
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
 
@@ -38,7 +39,7 @@
   import { runStatus, type Status } from '../../shell/ui/status-families.js';
   import When from '../../shell/ui/When.svelte';
   import {
-    loadMoreSnapshotPages, plural, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
+    loadMoreSnapshotPages, plural, scopeContextLabel, syncConnections, syncDetails,
     failedSyncTargets, mergeSync, type SyncConnectionsResult, type TruncatedSnapshot,
   } from '../../shell/queue/scope-sync.js';
   import {
@@ -85,6 +86,7 @@
   const continuation = createContinuation();
 
   let expandedKey = $state<string | null>(saved?.expandedKey ?? null);
+  let openLinkedReview = $state(true);
 
   function loadRuns(signal: AbortSignal) {
     if (runsRead !== null || signal.aborted) return;
@@ -112,7 +114,8 @@
     { key: 'factory:pulls', source: () => {
       const request = read;
       return (signal) => {
-        const snapshot = request(shell.scope, stateFilter, signal);
+        background.beginRead();
+        const snapshot = request(shell.scope, stateFilter, signal, background.depth);
         loadRuns(loader.signal);
         return snapshot;
       };
@@ -121,13 +124,16 @@
     {
       watchScope: true,
       pollMs: PULL_REQUESTS_POLL_MS,
-      pollWhile: (d) => !continuation.state.loading && !syncing &&
+      pollWhile: (d) => !editing && !continuation.state.loading && !syncing &&
         (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0),
-      onData: () => {
+      onData: (data) => {
+        background.accepted(data.fetched);
         rowsOverride = null;
         remainingTruncated = null;
       },
       onBeforeLoad: (cause) => {
+        openLinkedReview = cause !== 'poll';
+        if (cause !== 'poll') background.depth.clear();
         continuation.reset();
         if (cause === 'poll') return;
         if (cause === 'scope' || cause === 'access') {
@@ -143,12 +149,26 @@
     },
   );
 
-  const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const background = createQueueRefresh({
+    source: 'pull_requests', signal: loader.signal,
+    readFailed: () => !!loader.errorText,
+    connections: () => loader.data?.connections ?? [], scope: () => shell.scope, authorized: () => !!loader.currentAccess,
+    view: () => `${shell.scope}:${stateFilter}:${shell.accessVersion}`,
+    fetched: () => loader.data?.fetched,
+    blocked: () => !!((editing && loader.currentAccess) || continuation.state.loading || loader.pending || syncing),
+    refresh: () => loader.load(false, 'poll'),
+    signedOut: loader.markSignedOut,
+  });
+  const scopeParts = $derived(background.scope);
   const writable = $derived(scopeParts.checked.filter(c => c.provider === 'local_git' || (c.provider === 'github' && c.host === 'github.com')));
   let creating = $state(false);
   let composer = $state<ReturnType<typeof PullPanel>>();
   let editor = $state<ReturnType<typeof PullPanel>>();
   let linkedEditor = $state<ReturnType<typeof PullPanel>>();
+  const editing = $derived(composer?.dirty() || editor?.dirty() || linkedEditor?.dirty());
+  const composerId = $derived(composer?.draftConnection());
+  const composerTargets = $derived(background.manual.filter(c => writable.includes(c) ||
+    (c.id === composerId && background.expired.has(c.id))));
   async function mayDiscard() {
     return shell.confirm?.({
       title: 'Discard pull request changes?',
@@ -180,10 +200,12 @@
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
-  const rows = $derived(rowsOverride ?? loader.data?.rows ?? []);
+  const rows = $derived((rowsOverride ?? loader.data?.rows ?? []).filter(r => !background.withheld.has(r.connection.id) ||
+    (background.expired.has(r.connection.id) && expandedKey === rowId(r.connection.id, r.item.key) && editor?.dirty())));
   const link = new URLSearchParams(location.search);
   const linkedKey = link.get('pull');
-  const linkedRepo = $derived(writable.find(c => c.provider === 'local_git' && c.repoId === link.get('repo')));
+  const linkedRepo = $derived(background.manual.find(c => c.provider === 'local_git' && c.repoId === link.get('repo') &&
+    (!background.withheld.has(c.id) || (background.expired.has(c.id) && linkedEditor?.dirty()))));
   const linkedEntry = $derived(rows.find(r => r.connection.id === linkedRepo?.id &&
     r.item.key === linkedKey && r.item.url.startsWith('/pull-requests?')));
   let openedLink = false;
@@ -224,7 +246,9 @@
   }));
   const inspection = createQueueInspection(() => ordered, (r) => rowId(r.connection.id, r.item.key),
     () => JSON.stringify([shell.scope, stateFilter, query, sort, originFilter, draftOnly, repository, runFilter, checkFilter, prFilter]), {
-      expanded: () => expandedKey, close: () => { expandedKey = null; }, checked: () => scopeParts.checked,
+      expanded: () => expandedKey, close: () => { expandedKey = null; },
+      checked: () => background.manual.filter(c => !background.withheld.has(c.id) ||
+        (background.expired.has(c.id) && editor?.draftConnection() === c.id)),
       partial: () => remainingTruncated ?? loader.data?.truncated ?? [],
       unavailable: () => loader.data ? [...loader.data.failed, ...loader.data.unsynced, ...loader.data.syncing] : [],
     });
@@ -238,7 +262,9 @@
       list,
       (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
       signal,
+      background.depth,
     ), (more) => {
+      background.more(list);
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       remainingTruncated = more.truncated;
     });
@@ -269,7 +295,7 @@
     expandedKey = expandedKey === id ? null : id;
   }
 
-  const idle = $derived(scopeParts.checked.filter((c) => !loader.data?.syncing.some((s) => s.id === c.id)));
+  const idle = $derived(background.manual.filter((c) => !loader.data?.syncing.some((s) => s.id === c.id)));
   const retryTargets = $derived(lastSync && lastView === syncView && loader.currentAccess ? failedSyncTargets(lastSync, idle) : []);
   async function syncScope(onlyFailed = false) {
     const targets = onlyFailed ? retryTargets : idle;
@@ -280,6 +306,7 @@
     lastSync = undefined;
     lastView = view;
     try {
+      if (!loader.currentAccess) await loader.load(false, 'poll');
       const result = await trackAction('ui.action.work.repo_sync', {
         'ui.component': 'PullRequestsPage',
         count: targets.length,
@@ -287,7 +314,8 @@
       }, () => syncConnections(targets, loader.signal, true, {
         onProgress: (current, total, name) => {
           const target = targets[current - 1]!;
-          if (view !== syncView || !loader.currentAccess || !idle.some((c) => c.id === target.id && c.repoId === target.repoId)) {
+          if (view !== syncView || !loader.currentAccess ||
+            !idle.some((c) => c.id === target.id && c.repoId === target.repoId && c.generation === target.generation)) {
             throw new DOMException('Sync view changed', 'AbortError');
           }
           syncNote = `Syncing ${current} of ${plural(total, 'repository', 'repositories')} (${name})…`;
@@ -307,7 +335,8 @@
 
   async function switchState(next: 'active' | 'closed') {
     if (stateFilter === next) return;
-    if ((composer?.dirty() || editor?.dirty() || linkedEditor?.dirty()) && !await mayDiscard()) return;
+    if (editing && !await mayDiscard()) return;
+    background.depth.clear();
     prFilter = '';
     rowsOverride = null;
     stateFilter = next;
@@ -341,7 +370,7 @@
           </button>
         </div>
       {/if}
-      {#if !loader.signedOut && scopeParts.checked.length > 0}
+      {#if !loader.signedOut && background.manual.length > 0}
         {#if loader.currentAccess && writable.length}
           <button class="primary" type="button" aria-expanded={creating} onclick={toggleComposer}>New pull request</button>
         {/if}
@@ -351,6 +380,7 @@
       {/if}
   </div>
 
+  {#if background.message}<p class="notice" role="status">{background.message}</p>{/if}
   {#if loader.signedOut}
     <SignedOutPanel
       heading="Sign in to track pull requests"
@@ -376,17 +406,22 @@
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
-    {#if linkedKey && /^[1-9]\d{0,15}$/.test(linkedKey) && linkedRepo && !linkedEntry && loader.currentAccess}
+    {#if linkedKey && /^[1-9]\d{0,15}$/.test(linkedKey) && linkedRepo && !linkedEntry && (loader.currentAccess || linkedEditor?.dirty())}
       {#key linkedRepo.generation}
-        <PullPanel bind:this={linkedEditor} connections={[linkedRepo]} pullKey={linkedKey} linked changed={refreshPull} />
+        <div hidden={!loader.currentAccess} inert={!loader.currentAccess}>
+          <PullPanel bind:this={linkedEditor} connections={[linkedRepo]} pullKey={linkedKey} linked={openLinkedReview} changed={refreshPull}
+            expired={background.expired.has(linkedRepo.id)} />
+        </div>
       {/key}
     {/if}
-    {#if creating && writable.length && loader.currentAccess}
+    {#if creating && composerTargets.length && (loader.currentAccess || composer?.dirty())}
       {#key syncView}
-        <PullPanel bind:this={composer} connections={writable} changed={(id, message) => {
-          creating = false;
-          return refreshPull(id, message);
-        }} cancel={() => { creating = false; }} />
+        <div hidden={!loader.currentAccess} inert={!loader.currentAccess}>
+          <PullPanel bind:this={composer} connections={composerTargets} expired={!!composerId && background.expired.has(composerId)} changed={(id, message) => {
+            creating = false;
+            return refreshPull(id, message);
+          }} cancel={() => { creating = false; }} />
+        </div>
       {/key}
     {/if}
     {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
@@ -508,12 +543,14 @@
                 {@const local = entry.connection.provider === 'local_git'}
                 {@const key = rowId(entry.connection.id, pull.key)}
                 {@const isOpen = expandedKey === key}
+                {@const expired = background.expired.has(entry.connection.id)}
                 {@const reason = hiddenMatch(query, [`#${pull.key}`, pull.title, entry.connection.name],
                   { 'Source branch': pull.sourceBranch, 'Target branch': pull.targetBranch })}
                 {@const { run, checks, pieces } = entry}
                 {@const missing = runRead === 'No run' ? 'No Software Factory run is associated with this pull request'
                   : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Use Retry run lookup above the list'}
                 {@const runLabel = `Open run for PR ${entry.connection.name}#${pull.key}`}
+                {#if !expired}
                 <tr class:open-row={isOpen}>
                   <td class="mono"><a href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer" {@attach tooltip('Review PR')}><HighlightText text={`#${pull.key}`} {query} /></a></td>
                   <td class="title-cell">
@@ -546,15 +583,19 @@
                   <td data-label="Credits" {@attach tooltip(run?.usage?.measured === null ? 'Not yet measured' : undefined)}>{run?.usage ? formatCreditsCompact(run.usage) : '—'}</td>
                   <td data-label="Run age" class="muted">{#if run?.updatedAt}<When at={run.updatedAt} />{:else}—{/if}</td>
                 </tr>
+                {/if}
                 {#if isOpen}
                   <tr class="detail-row">
                     <td colspan={shell.scope === null ? 10 : 9}>
                       <div class="detail-panel roomy" id={`${uid}-pr-${key}`}>
-                        {#if !run && !pull.url.startsWith('/runs/') && loader.currentAccess && writable.some(c => c.id === entry.connection.id)}
+                        {#if !run && !pull.url.startsWith('/runs/') && (loader.currentAccess || editor?.dirty()) && (expired || writable.some(c => c.id === entry.connection.id))}
                           {#key entry.connection.generation}
-                            <PullPanel bind:this={editor} connections={[entry.connection]} pullKey={pull.key} changed={refreshPull} />
+                            <div hidden={!loader.currentAccess} inert={!loader.currentAccess}>
+                              <PullPanel bind:this={editor} connections={[entry.connection]} pullKey={pull.key} changed={refreshPull} {expired} />
+                            </div>
                           {/key}
                         {/if}
+                        {#if !expired}
                         <div class="detail-meta">
                           <span><strong>Author:</strong>{` ${pull.author?.displayName ?? 'Unknown'}`}</span>
                           <span><strong>Branch:</strong> <span class="mono">{#if query.trim()}
@@ -575,6 +616,7 @@
                             {#each run.pendingItems ?? [] as item (item.id)}<span>{item.label}: {item.detail}</span>{/each}
                           {:else}<span class="muted">{missing}.</span>{/if}
                         </div>
+                        {/if}
                       </div>
                     </td>
                   </tr>

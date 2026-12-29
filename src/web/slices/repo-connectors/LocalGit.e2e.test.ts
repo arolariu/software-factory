@@ -116,12 +116,21 @@ test('connects a registered Classic Git project, publishes a discussion and leav
       expect(git('rev-parse', 'HEAD')).toBe(initial);
       expect(git('branch', '--show-current')).toBe('main');
       expect(readFileSync(file, 'utf8')).toBe('Unpublished edits');
+      // Wait for the reopen receipt and its Sync before the fixture takes the Git index lock.
+      await expect(page.getByRole('button', { name: 'Confirm reopen' })).not.toBeVisible();
+      await expect.poll(() => db.prepare("SELECT count(*) FROM repository_sync WHERE state IN ('queued','running')").pluck().get(),
+        { timeout: 15_000 }).toBe(0);
       git('checkout', '-qb', 'topic');
       writeFileSync(join(project, 'example.txt'), 'Proposed example\n');
       git('add', 'example.txt');
       git('commit', '-qm', 'Add example');
       const topic = git('rev-parse', 'HEAD');
+      const refs = git('show-ref');
+      db.exec("UPDATE repository_sources SET fetched_at=fetched_at-301000 WHERE source='pull_requests'");
       await page.goto(`${origin}/pull-requests`);
+      await expect.poll(() => db.prepare('SELECT state FROM repository_sync WHERE snapshot_only=1').pluck().get(),
+        { timeout: 20_000 }).toBe('completed');
+      expect(git('show-ref')).toBe(refs);
       const button = (name: string) => page.getByRole('button', { name, exact: true });
       await button('New pull request').click();
       await page.getByLabel('Source branch').selectOption('topic');

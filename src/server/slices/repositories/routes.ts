@@ -8,6 +8,10 @@ import {
   OperationAcceptedResponse,
   OperationResponse,
   SyncRequestSchema,
+  SnapshotRefreshRequest,
+  SnapshotRefreshResponse,
+  type SnapshotRefreshRequestDto,
+  type SnapshotRefreshResponseDto,
   type ConnectionsDto,
   type OperationAcceptedDto,
   type OperationDto,
@@ -18,6 +22,7 @@ import { createRouteRegistrar } from '../../core/http/route-builder.js';
 
 /** Domain port backing the `repositories` HTTP routes (`/api/connections*`, `/api/access-checks`, `/api/operations/:id`). */
 export interface RepositoryRoutesPort {
+  refreshSnapshot(requester: Requester, id: string, input: SnapshotRefreshRequestDto): SnapshotRefreshResponseDto;
   /** Lists connected repositories for `requester` with optional artifact-branch status. */
   connections(requester: Requester): MaybePromise<ConnectionsDto>;
   /** Verifies repository access for `connectionId` (or all due connections when `null`). */
@@ -75,6 +80,16 @@ export function registerRepositoryRoutes(
     const port = requireRepositories();
     return registrar.sendJson(reply, 200, ConnectionsResponse, await port.connections(requester));
   });
+
+  registrar.route(
+    'POST',
+    '/api/connections/:id/snapshot-refresh',
+    { access: 'owner', params: ByIdParams, body: SnapshotRefreshRequest },
+    (request, reply, { requester }) => {
+      const decision = requireRepositories().refreshSnapshot(requester, request.params.id, request.body);
+      return registrar.sendJson(reply, 200, SnapshotRefreshResponse, decision);
+    },
+  );
 
   registrar.route(
     'POST',

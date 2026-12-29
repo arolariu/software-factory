@@ -34,6 +34,44 @@ afterEach(async () => {
   target.remove();
 });
 
+it('does not upgrade failed passive rereads to a write-capable Sync on the next poll', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let reads = 0;
+  const posts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(url);
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'queued', operationId: 'op' });
+    if (url.endsWith('/operations/op')) return Response.json({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+    if (url.includes('/issues?') && ++reads === 1) return Response.json({
+      freshness: 'current', fetchedAt: new Date().toISOString(), items: [sampleIssue], nextCursor: null,
+    });
+    return Response.json({ code: 'PROVIDER_ERROR' }, { status: 503 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await expect.poll(() => reads).toBe(2);
+  await vi.advanceTimersByTimeAsync(4000);
+  await expect.poll(() => reads).toBe(3);
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  expect(posts).toEqual(['/api/connections/c1/snapshot-refresh']);
+});
+
+it('leaves unavailable Classic Git recovery to the read-only server job', async () => {
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], provider: 'local_git', host: 'local', generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    return new Response(null, { status: 503 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+});
+
 it('shows automatic Sync progress and re-reads until the repository becomes current', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   let snapshotReads = 0;
@@ -198,6 +236,21 @@ it('does not post Sync while a repository reports an existing background Sync', 
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeDisabled();
   expect(fetcher.mock.calls.some(([url, init]) =>
     String(url).endsWith('/sync') && (init as RequestInit | undefined)?.method === 'POST')).toBe(false);
+});
+
+it('retries a failed manual Sync while expired rows remain withheld', async () => {
+  let writes = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.endsWith('/sync')) { writes++; return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }); }
+    return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: 'Retry failed syncs (1)' }).click();
+  await expect.poll(() => writes).toBe(2);
 });
 
 it('revalidates the failed issue sync target if access changes before retry dispatch', async () => {
