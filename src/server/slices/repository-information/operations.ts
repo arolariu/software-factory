@@ -144,6 +144,7 @@ async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, act
   if (action === 'reindex' && prior?.manifest.source.commit === ctx.pin.commit &&
     prior.manifest.selectionDigest === selectionDigest(inventory.groups)) return { verifiedDigest: treeDigest(previous) };
   signal.throwIfAborted();
+  advance(job, 'embedding');
   const encoder = await ctx.embedding.open();
   check();
   if (canonicalJson(encoder.descriptor) !== canonicalJson(ctx.embedding.descriptor)) throw new Error('MODEL_UNAVAILABLE');

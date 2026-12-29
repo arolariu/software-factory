@@ -74,7 +74,8 @@ tells it, and never reads GitHub.
 
 **Server build.** The [TypeScript build](../../tsconfig.build.json) starts from the server,
 the desktop sidecar and the development CLIs. [Build artifacts](../../scripts/build-artifacts.mjs)
-add the database schema and migrations, the bundled agent packages and build metadata. The desktop app
+add the database schema and migrations, the bundled agent packages and build metadata.
+The build also stages the self-contained compiler and [verified encoder](#offline-embedding). The desktop app
 ships the compiled sidecar as [a bundle](../../scripts/bundle-desktop-server.mjs) of a few files.
 Ship the server and portal output together.
 
@@ -444,6 +445,16 @@ the encoder. If the worker exits, the next open starts a fresh session.
 The encoder returns 384 finite, L2-normalized float32 values from the
 first token of the attention-masked output. The [asset pins](../../src/server/slices/repository-information/model-assets.ts)
 and recipe identify the vector space, not just its dimensions.
+
+The [stager](../../scripts/stage-model.mjs) verifies the model before and
+after copying it. The seven files including the manifest and Apache-2.0 text
+total 123,576,866 bytes. The model is beside the server, not a browser asset.
+The container and desktop [keep only the host's ONNX Runtime binaries](../../scripts/prune-inference.mjs)
+and omit the browser distribution. Before compression, the native files in
+the pinned npm package total 46,218,000 bytes for Linux x64, 67,075,688 for
+Windows x64 and 89,446,696 for macOS ARM64. The desktop bundle places the
+adapter and worker beside the sidecar. [Build checks](../../scripts/smoke-embedding.mjs)
+run real local inference separately from server startup.
 
 **Why IBM Granite Embedding 97M Multilingual R2?** On two frozen synthetic
 sets of 81 queries each, nine for every English, French and Chinese query/target

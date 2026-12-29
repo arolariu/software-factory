@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { expect, it, vi } from 'vitest';
 import { pairedRepositories } from './repository-parity.test-helper.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
@@ -10,9 +11,67 @@ import { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { createConfiguredPortal } from './portal.js';
 import { legacySchemaText } from '../../slices/repository-information/legacy.js';
 import { syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
+import { localEmbedding } from '../../slices/repository-information/module.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
 
 vi.setConfig({ testTimeout: 300_000 });
+
+it('reports the declaration token limit without publishing partial vectors on either connector', async () => {
+  const encoder = syntheticEncoder();
+  encoder.budget.countTokens = text => text === 'Ready(value)' ? 513 : 3;
+  const pair = await pairedRepositories(new Map([
+    ['README.md', '# Introduction'], ['view.js', 'export function Ready(value) { return value; }'],
+  ]), syntheticEmbedding(encoder));
+  for (const { module, id, owner, review, costs } of [pair.classic, pair.github]) {
+    expect(await module.start(owner, id, await review('oversized'))).toMatchObject({
+      reason: 'LIMIT_EXCEEDED', head: null,
+      limit: { resource: 'Declaration signature', actual: 513, maximum: 512, unit: 'tokens' },
+    });
+    expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0 });
+  }
+});
+
+it.each(['classic', 'github'] as const)('does not dispatch after cancellation or a failed native batch on %s', async connector => {
+  const embedding = { ...localEmbedding };
+  const pair = await pairedRepositories(new Map([['README.md', '# First']]), embedding);
+  const { module, id, owner, costs, head, index, review } = pair[connector];
+  await index();
+  const before = head();
+  pair.edit(new Map([['README.md', '# Second\n'.repeat(17)]]));
+  const phases: string[] = [];
+  embedding.open = async () => {
+    phases.push((await module.status(owner, id)).phase);
+    return localEmbedding.open();
+  };
+  for (const reason of ['CANCELLED', 'MODEL_UNAVAILABLE']) {
+    const command = await review(reason);
+    const pending = Promise.withResolvers<() => void>();
+    const send = Worker.prototype.postMessage;
+    using dispatch = vi.spyOn(Worker.prototype, 'postMessage');
+    // Hold the first native request until cancellation, or force a real inference failure.
+    dispatch.mockImplementationOnce(function(this: Worker, batch) {
+      pending.resolve(() => send.call(this, reason === 'CANCELLED' ? batch : {}));
+    });
+    const result = module.start(owner, id, command);
+    const release = await Promise.race([pending.promise, result.then(() => { throw new Error('No native batch'); })]);
+    try {
+      expect(await module.status(owner, id)).toMatchObject({ phase: 'embedding', operationId: reason });
+      if (reason === 'CANCELLED') await module.cancel(owner, id, command.requestId);
+    } finally {
+      release();
+    }
+    expect(await result).toMatchObject({ state: 'stale', reason, head: before });
+    expect(dispatch.mock.calls.length).toBe(1);
+    expect(costs()).toMatchObject({ pushes: 0, mutations: 0, updates: 0, reads: [1] });
+    expect(head()).toBe(before);
+    await expect(module.start(owner, id, command)).rejects.toThrow();
+  }
+  expect(await module.start(owner, id, await review('fresh'))).toMatchObject({ state: 'current', reason: null });
+  const { pushes, mutations, updates } = costs();
+  expect(pushes + mutations + updates).toBe(1);
+  expect(head()).not.toBe(before);
+  expect(phases).toEqual(['embedding', 'embedding', 'embedding']);
+});
 
 it('publishes and refreshes over 10 MiB and 1,000 changed shards through both configured connectors', async () => {
   const corpus = (revision: number) => new Map(Array.from({ length: 1001 }, (_, i) =>

@@ -34,6 +34,7 @@ jobs:
             browser: true
             run: |
               npm run check
+              npm run model:prepare -- --fetch
               npm run build
               npm run test:browser
     steps:

@@ -15,6 +15,9 @@ scripts/**
 !scripts/build-artifacts.mjs
 !scripts/build-csharp.mjs
 !scripts/prepare-model.mjs
+!scripts/prune-inference.mjs
+!scripts/stage-model.mjs
+!scripts/smoke-embedding.mjs
 !scripts/smoke-csharp.mjs
 !tools/
 tools/**

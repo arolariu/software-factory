@@ -40,7 +40,7 @@ includes this step; the container instead stages the helper in its pinned SDK
 layer before running `build:app`. Keep the compiler identity, assembly digests,
 runtime and smoke fixture in sync on an upgrade.
 
-The real [embedding tests](src/server/slices/repository-information/embeddings.test.ts)
+Source builds and [embedding tests](src/server/slices/repository-information/embeddings.test.ts)
 need one [pinned model](src/server/slices/repository-information/model-assets.ts).
 `--fetch` explicitly authorizes the [provisioner](scripts/prepare-model.mjs) to
 read public IBM revision metadata and five files (about 124 MB) from Hugging Face
@@ -51,8 +51,23 @@ and a second argument naming a JSON record with `model`, `revision` and `license
 The provisioner checks the pins and Apache-2.0 text before publishing the directory.
 Run `npm run model:prepare` without arguments to verify it offline. If verification
 fails, move the damaged directory aside before provisioning again. Never commit it.
-Tests and the runtime never download assets. Type checks, discovery and
-structural analysis need no model. Publishing or adopting an enriched index does.
+`npm run build` verifies the local inputs without fetching the model. The
+[staging step](scripts/stage-model.mjs) checks both copies, puts the seven
+verified files in `dist/server/models/granite` and writes attribution and
+the ONNX Runtime license to `dist/server/models/NOTICE.txt`. Keep these together.
+Type checks, discovery and ordinary issue drafting need no model. Tests
+and the runtime never download it.
+
+The [offline check](scripts/smoke-embedding.mjs) imports the compiled adapter
+without loading native dependencies, then opens the model,
+runs a passage and query through its own worker, then closes the session.
+It rejects dependencies outside the product and network attempts in either
+thread. The container repeats it without network access in the production
+image. Desktop CI and release builds pass `--fetch-model` to the packager
+to provision clean checkouts, then check both staged and unpacked resources
+with the shipped Node executable. Local desktop builds use the prepared files.
+When updating the pins, verify the upstream license, asset inventory, CPU
+recipe, quality controls and native checks on all three targets.
 
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
 To use the portal, run `npm run build` and then `npm start`. It serves the compiled application and

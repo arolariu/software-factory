@@ -26,7 +26,7 @@
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',
     PUSH_REFUSED: 'GitHub refused the update. Check branch rules, signing requirements and write access, then recheck the index.',
     CACHE_UNAVAILABLE: 'Refresh the local copy. Check Git, repository access and free space, then recheck the index.',
-    MODEL_UNAVAILABLE: 'The offline model is unavailable. Verify the installed model files and retry.',
+    MODEL_UNAVAILABLE: 'The offline model is unavailable. Nothing was published. Repair or reinstall the factory, then review and retry.',
     SOURCE_CHANGED: 'The source changed. Review the latest revision before retrying.',
     HEAD_CHANGED: 'The index changed. Recheck before continuing.',
     LIMIT_EXCEEDED: 'The repository exceeds the indexing limits. Reduce eligible content before retrying.',

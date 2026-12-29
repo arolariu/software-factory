@@ -59,6 +59,9 @@ runtime=$(dirname -- "$runtime")
 # single path consumed by the supervisor checks.
 "$runtime/$node_executable" "$scripts/smoke-csharp.mjs" "$runtime/dist/server/csharp" >&2 ||
   fail 'The unpacked C# compiler could not bind an approved call'
+"$runtime/$node_executable" "$scripts/smoke-embedding.mjs" \
+  "$runtime/dist/server/core/composition/embeddings.js" "$runtime" >&2 ||
+  fail 'The unpacked offline encoder failed'
 if command -v cygpath >/dev/null; then
   runtime=$(cygpath -m "$runtime")
 fi

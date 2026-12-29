@@ -27,13 +27,14 @@ it('weights scripts by term frequency without counting link destinations or iden
 });
 
 it('reaches continuation links from the file but anchors only the first passage', async () => {
-  const text = '# Guide\n' + 'word '.repeat(825) + '[Back](#guide)';
+  const firstPassage = '# Guide\n' + 'word '.repeat(817); // The next word would straddle byte 4096.
+  const text = firstPassage + 'word '.repeat(8) + '[Back](#guide)';
   const { files, entries, coverage } = await graph({ 'guide.md': text });
   const [first, continuation] = files[0]!.records;
   const source = sha256Hex('guide.md');
   expect(entries[0]!.edges).toMatchObject([
-    { kind: 'contains', source, start: 0, end: 4096, target: first!.id },
-    { kind: 'contains', source, start: 4096, end: text.length, target: continuation!.id },
+    { kind: 'contains', source, start: 0, end: firstPassage.length, target: first!.id },
+    { kind: 'contains', source, start: firstPassage.length, end: text.length, target: continuation!.id },
     { kind: 'link', source: continuation!.id, state: 'resolved', target: first!.id },
   ]);
   expect(coverage).toEqual({ resolved: 1, missing: 0, ambiguous: 0, unsupported: 0 });

@@ -5,6 +5,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import process from 'node:process';
 import { pathToFileURL } from 'node:url';
 import { rolldown } from 'rolldown';
+import { pruneInference } from './prune-inference.mjs';
+import { stageModel } from './stage-model.mjs';
 
 // Native packages have files of their own. Telemetry loads its packages by name, where a bundler can't see it.
 const OUTSIDE = /^(better-sqlite3|koffi|sharp|typescript|@huggingface\/transformers|@vscode\/tree-sitter-wasm|@github\/copilot-sdk|@fastify\/otel|@opentelemetry\/[^/]+)(?:\/|$)/;
@@ -136,13 +138,16 @@ if (import.meta.main) {
   const nodeModules = join(stage, 'node_modules');
   const names = await bundleDesktopServer({
     input: join(server, 'core/composition/desktop-sidecar.js'),
-    workers: ['typescript-worker.js', 'inference-worker.js'].map(name => join(server, 'slices/repository-information', name)),
+    workers: ['typescript-worker.js', 'inference-worker.js', 'embeddings.js']
+      .map(name => join(server, 'slices/repository-information', name)),
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });
   cpSync(join(server, 'csharp'), join(stage, 'dist/server/csharp'), { recursive: true });
+  await stageModel(join(server, 'models/granite'), join(stage, 'dist/server/models/granite'));
   // The code of what goes may be in the server's bundle or the portal's, so its license stays.
   mkdirSync(join(stage, 'licenses'), { recursive: true });
   writeFileSync(join(stage, 'licenses/THIRD-PARTY.txt'), thirdPartyLicenses(nodeModules, names));
   keepOnlyPackages(nodeModules, names);
+  pruneInference(nodeModules);
 }

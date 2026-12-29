@@ -257,6 +257,10 @@ reader checks unique IDs, dimensions, finite values, unit norm and separate
 passage and declaration vector counts. The manifest binds the model and
 revision, tokenizer, input recipe, pooling, normalization, quantization and
 asset digest. Matching dimensions alone do not permit reuse.
+Neither the weights nor the tokenizer live in Git, the database or a repository
+cache. They belong to the installed server under `dist/server/models/granite`.
+Cancellation or model failure before publication leaves the previous Git
+head intact but does not revert the locally confirmed selection.
 
 The manifest records the lexical recipe, ICU version and compiler versions
 separately from parser, chunker and graph versions. The pinned `typescript`

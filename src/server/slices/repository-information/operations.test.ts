@@ -788,7 +788,7 @@ it('aggregates repeated file phases and reports the measured failure category be
   try {
     await index();
     const phases = log.mock.calls.filter(call => call[1] === 'INFORMATION_PHASE');
-    expect(phases.map(call => call[2]?.['index.phase'])).toEqual(['reading', 'extracting', 'embedding', 'verifying', 'publishing']);
+    expect(phases.map(call => call[2]?.['index.phase'])).toEqual(['reading', 'embedding', 'extracting', 'verifying', 'publishing']);
     for (const call of phases) expect(call[2]?.['duration_ms']).toEqual(expect.any(Number));
     const access = await deps.access(owner, id);
     state.source = 'f'.repeat(40);

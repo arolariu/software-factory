@@ -56,6 +56,9 @@ status. The server sends the HTML shell only for page navigations.
 The [Containerfile](../Containerfile) builds the portal and server.
 Its separate pinned SDK stage builds the self-contained Linux x64 C# compiler.
 The final image includes the compiler and notices but no SDK or package feed.
+The build fetches the [pinned IBM Granite files](../CONTRIBUTING.md#work-locally)
+separately over HTTPS. The final image checks the installed offline encoder
+and both compilers as the non-root user with networking disabled.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -218,7 +221,7 @@ without one.
 | Apple Silicon | `aarch64-apple-darwin` | DMG | Keychain |
 
 Use the [native CI prerequisites](../.github/workflows/desktop-ci.yml) and
-[install the JS dependencies](../CONTRIBUTING.md#work-locally). Run
+[install the JS dependencies and prepare the model](../CONTRIBUTING.md#work-locally). Run
 `npm run desktop:dev` to develop, `npm run desktop:smoke -- <target>` to exercise
 the staged product and `npm run desktop:package` to build the current host's
 package under `src-tauri/target/desktop-package`. To specify the target and a new
@@ -229,7 +232,8 @@ does not require Rust. Staging and packaging require `curl` and the
 installed machine. The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
 Desktop CI and the release workflow [unpack the finished distribution](../scripts/unpack-desktop-package.sh)
-and run the offline C# binding check using its own Node and compiler.
+and check both C# binding and local embedding with its own Node, compiler,
+inference worker and CPU libraries.
 What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
 treat it as a test build.
 
@@ -394,7 +398,9 @@ comes back even after **Later**. An open page asks the server again every hour.
   [script](../scripts/update.sh) refuses local changes, a tag that isn't on `origin` and a tag
   that isn't ahead of the checkout. It fast-forwards a branch to the tag, so `git pull` still works,
   and detaches at the tag on a detached checkout. It installs and builds the release in a folder
-  next to the checkout, and only when that works swaps `node_modules` and `dist` and moves the
+  next to the checkout, where it verifies a copy of `.models/granite` against the new pins.
+  [Prepare the release's approved files](../CONTRIBUTING.md#work-locally) first if they're
+  missing or the pins changed. Only after the checks does it swap `node_modules` and `dist` and move the
   branch. If anything fails, it puts the old ones back and says which step failed. If the
   checkout already is at the tag, it says so and changes nothing. It never touches `data/`. The server
   [upgrades its data](#upgrade-or-roll-back) at the next start, after a backup. Installations that
@@ -562,6 +568,23 @@ bytes and 512 model tokens including special tokens. A split section counts
 once, with a vector for each passage. Declaration vectors use only sanitized
 signatures. An unavailable model stops publication; it never triggers a
 download or a structural-only publication.
+
+**Encoding evidence locally** includes opening the model. Cancelling while
+the CPU is busy can take until the current batch finishes. The factory discards
+its result and leaves the previous branch head alone. If the offline model
+is unavailable, repair or reinstall the complete package, not just the weights.
+For a checkout, verify `npm run model:prepare`, rebuild, and restart the server.
+Then review the folders and formats again and confirm a fresh operation.
+Rechecking status alone does not retry a write. Ordinary issue drafting
+does not open this encoder.
+
+Allow about 124 MB per copy of the verified model plus the native runtime
+and working memory. Source builds keep both the prepared and installed
+copies. See [measured costs and limitations](architecture/README.md#offline-embedding).
+When rolling back, restore the complete matching application, libraries and
+model together. Do not point an old installation at a newer index to rewrite
+it. Leave its Git history intact and use a compatible version to refresh it.
+
 The index reports links separately from declarations. It checks TypeScript
 and TSX functions and [C# method calls](architecture/README.md#c-call-binding)
 against selected files without loading your project settings or dependencies.
@@ -592,7 +615,8 @@ references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
 The complete version 3 index, including its schema, manifest and vectors, must
 fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
 index before reading its blobs. If these limits are exceeded, Settings shows
-the measured count or byte size and the limit, without naming a source file.
+the measured count, byte size or declaration token count and the limit,
+without naming a source file. Signatures over 512 tokens are not truncated.
 Nothing is published. Reduce eligible content before retrying.
 
 GitHub.com uses a single guarded Git push for a new index and for updates

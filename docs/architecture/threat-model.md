@@ -347,8 +347,11 @@ not in a separate OS sandbox. The desktop page gets no new native permission.
 
 The [embedding model](README.md#offline-embedding) is an installation input,
 never supplied by an indexed repository. Only the [build provisioner](../../scripts/prepare-model.mjs)
-with `--fetch` may contact Hugging Face for it. Before loading, the server
-checks the exact local file set, sizes, SHA-256 pins and license. Protect the
+with `--fetch` may contact Hugging Face for it. The source cache is not a
+container build input. Staging checks the exact local file set, sizes,
+SHA-256 pins and license before and after copying; the server checks again
+on first use. The [packaging check](../../scripts/smoke-embedding.mjs) blocks
+fetches and socket connections in the adapter and its worker. Protect the
 installation from replacement during use: verification is not a sandbox for
 native code. The tokenizer and CPU encoder disable remote models and filesystem
 caching. The encoder worker starts with an empty environment and receives only

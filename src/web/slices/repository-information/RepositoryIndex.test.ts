@@ -262,6 +262,25 @@ it.each([
   } finally { await dispose(); }
 });
 
+it('offers a fresh review after local encoding fails without publishing', async () => {
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/discover')) return Response.json(discovery);
+    return Response.json(++reads === 1 ? { ...status, operationId: 'running', phase: 'embedding', done: 1, total: 3 } :
+      { ...status, reason: 'MODEL_UNAVAILABLE' });
+  });
+  const dispose = render(async () => true);
+  try {
+    const live = page.getByRole('status');
+    await expect.element(live).toMatchTextContent(/Encoding evidence locally.*1\/3/);
+    await expect.element(page.getByRole('button', { name: 'Cancel indexing' })).toBeEnabled();
+    await expect.element(live).toMatchTextContent(/offline model is unavailable.*Nothing was published.*reinstall/i);
+    await selectPage();
+    await expect.element(submit()).toBeEnabled();
+  } finally { await dispose(); }
+});
+
 it('shows the measured index size and limit after a failed re-index', async () => {
   const limit = { resource: 'Index', unit: 'bytes', actual: 67_108_865, maximum: 67_108_864 };
   vi.stubGlobal('fetch', async (url: string) => {

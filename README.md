@@ -63,11 +63,16 @@ You need Bash (Git Bash on Windows) and the exact Node.js and npm versions in
 Building from source also needs `curl` and the [.NET SDK pin](tools/csharp/global.json)
 for the offline C# indexer. Windows x64, Linux x64 and macOS ARM64 builds bundle
 their own runtime. You don't need .NET to use an installed app.
+The model preparation step downloads about 124 MB of pinned IBM Granite files
+for [manual repository indexing](docs/operations.md#index-a-repository).
+For an [offline build](CONTRIBUTING.md#work-locally), use `--from` instead
+of `--fetch`. The running factory never downloads this model.
 
 ```bash
 git clone https://github.com/arolariu/software-factory.git
 cd software-factory
 npm ci --ignore-scripts --strict-peer-deps
+npm run model:prepare -- --fetch
 npm run build
 npm start
 ```

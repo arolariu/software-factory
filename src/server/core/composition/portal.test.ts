@@ -28,6 +28,7 @@ import { openIdentityPortal } from './portal.test-helper.js';
 import { openManagementRuntime } from './management-runtime.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
+import { localEmbedding } from '../../slices/repository-information/module.js';
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
 import type { TeamRunSettings } from '../../slices/settings/types.js';
 import { createRunEffects } from '../../slices/runs/store/run-effects.js';
@@ -301,6 +302,7 @@ it('withholds a standalone PR review when repository access expires during the f
 });
 
 it('sends selected ADR context to the offline turn and falls back when documentation is missing or unavailable', async () => {
+  using open = vi.spyOn(localEmbedding, 'open').mockRejectedValue(new Error('MODEL_UNAVAILABLE'));
   const sendAndWait = vi.fn<OfflineDraftSession['sendAndWait']>(async () => ({
     data: { content: '{"title":"Add webhook","body":"Details","labels":[]}' },
   }));
@@ -375,6 +377,7 @@ it('sends selected ADR context to the offline turn and falls back when documenta
       expect((await send()).statusCode).toBe(200);
       expect(draft.mock.calls[2]![1].repositoryDocuments).toEqual([]);
       expect(sendAndWait.mock.calls[2]![0].prompt).toBe(ideaOnlyPrompt);
+      expect(open).not.toHaveBeenCalled();
       const docLogs = docLogExporter.getFinishedLogRecords().filter((r) => r.body === 'REPOSITORY_DOCUMENTATION_RETRIEVED');
       expect(docLogs.at(-1)).toMatchObject({
         severityText: 'INFO',

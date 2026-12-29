@@ -131,6 +131,23 @@ function expectNoLeftovers(fx: Fixture) {
 }
 
 describe('scripts/update.sh', () => {
+  it('provisions the release build from the checkout’s model cache without fetching it again', () => {
+    const fx = makeFixture();
+    writeFileSync(join(fx.seed, 'scripts/prepare-model.mjs'), '');
+    commit(fx.seed, '0.4.1', 'with model');
+    git(fx.seed, 'tag', 'v0.4.1');
+    git(fx.seed, 'push', '-q', 'origin', 'main', '--tags');
+    mkdirSync(join(fx.clone, '.models/granite'), { recursive: true });
+    const done = update(fx, 'v0.4.1');
+    expect(done.status, done.stderr).toBe(0);
+    expect(npmCalls(fx)).toEqual([
+      'ci --ignore-scripts --strict-peer-deps | new',
+      expect.stringMatching(/^run model:prepare -- --from .*\/clone\/\.models\/granite \| new$/),
+      'run build | new',
+    ]);
+    expectNoLeftovers(fx);
+  });
+
   it('fast-forwards a clean branch to the release, so a later pull still works', () => {
     const fx = makeFixture();
     const done = update(fx, 'v0.4.0');
