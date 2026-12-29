@@ -23,6 +23,7 @@ import {
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
   retireLocalSession,
+  workspaceRetentionMs,
   type LocalPhaseContext,
 } from '../context.js';
 import { watchLocalPull } from '../watch.js';
@@ -62,6 +63,7 @@ function useUpRound(
       return;
     }
     store.updatePiece(run.id, piece.pieceId, { state: 'in_review', openFindings: null, blocker: 'reviewer_failed' });
+    store.updateWorkspace(run.id, { state: 'retained', retainUntil: ctx.now() + workspaceRetentionMs });
     store.addActivity(run.id, 'note', pieceNotes.reviewChangedCode, piece.pieceId);
   });
 }

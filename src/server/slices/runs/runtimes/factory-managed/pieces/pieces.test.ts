@@ -963,6 +963,10 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
     expect(f2.store.rounds(f2.run.id, 'stream-rows')[0]!).toMatchObject({ state: 'discarded', counted: false });
     expect(f2.piece()).toMatchObject({ state: 'in_review', openFindings: null, blocker: 'reviewer_failed' });
     expect(f2.store.run(f2.run.id)?.state).toBe('needs_attention');
+    // While it waits for the owner, the workspace is kept only as long as other held reviews keep theirs.
+    expect(f2.store.workspace(f2.run.id)).toMatchObject({
+      headSha: planHeadSha, state: 'retained', retainUntil: f2.clock.now + workspaceRetentionMs,
+    });
     expect(f2.store.activity(f2.run.id, 50).map((a) => a.label)).toContain(pieceNotes.reviewChangedCode);
     const unused = () => Promise.reject(new Error('Retry review does not use capabilities.'));
     const commands = createRunCommands({
