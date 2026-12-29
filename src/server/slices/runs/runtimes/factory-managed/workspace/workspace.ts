@@ -285,6 +285,17 @@ export function createGitWorkspacePort(options: {
     return { baseSha: await tip() };
   }
 
+  async function hasOwnerChanges(path: string, signal?: AbortSignal) {
+    // Without an index the seed was never fully checked out, so only untracked files count. An interrupted first
+    // checkout can leave factory files here too; those still hold the launch for the owner to inspect.
+    const indexed = existsSync(join(path, '.git', 'index'));
+    const { stdout } = await git(path, ['status', '--porcelain', '--untracked-files=normal'], { signal });
+    if (stdout.split('\n').some(line => line && (indexed || line.startsWith('??')))) return true;
+    // Assume-unchanged (lowercase tag) and skip-worktree (S) entries hide edits from status.
+    const flags = (await git(path, ['ls-files', '-v'], { signal })).stdout;
+    return flags.split('\n').some(line => /^(?:[a-z]|S) /u.test(line));
+  }
+
   async function checkoutLaunch(input: WorkspaceRequest, workspacePath: string, remote: string, auth: GitAuth,
     cloned: boolean, seed?: VerifiedSourceDto) {
     const { defaultBranch, branchName, signal } = input;
@@ -402,10 +413,7 @@ export function createGitWorkspacePort(options: {
     await configureWorkspaceGit(workspacePath, input.signal);
     if (input.launch) {
       // Planning resets the checkout, so never reuse a kept workspace that holds files nobody committed.
-      // A seed that failed before its first checkout has no index: its files were never written, only the owner's can exist.
-      const { stdout } = await git(workspacePath, ['status', '--porcelain'], { signal: input.signal });
-      const indexed = existsSync(join(workspacePath, '.git', 'index'));
-      if (stdout.split('\n').some(line => line && (indexed || line.startsWith('??')))) {
+      if (await hasOwnerChanges(workspacePath, input.signal)) {
         throw new PlanningSourceError('The run workspace has uncommitted changes. Save them elsewhere, then stop and start a new run.');
       }
       return checkoutLaunch(input, workspacePath, input.remoteUrl, input.auth, false);

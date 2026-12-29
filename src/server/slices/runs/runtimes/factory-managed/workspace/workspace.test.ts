@@ -280,6 +280,24 @@ describe.concurrent('createGitWorkspacePort', () => {
     expect(readFileSync(join(retried.workspacePath, 'owner-note.txt'), 'utf8')).toBe('kept');
   });
 
+  it('sees owner changes that local Git settings or index flags hide from status', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const launch = { kind: 'unavailable', reason: 'FETCH_FAILED' } as const;
+    for (const hide of ['untracked', 'assume-unchanged', 'skip-worktree'] as const) {
+      const input = { runId: `run_${hide.replace('-', '_')}`, defaultBranch: 'main', branchName: `factory/${hide}`,
+        remoteUrl: fixture.bareRemote, auth: testAuth, launch };
+      const { workspacePath } = await fixture.port.ensureWorkspace(input);
+      if (hide === 'untracked') {
+        await runGit(['config', 'status.showUntrackedFiles', 'no'], { cwd: workspacePath });
+        writeFileSync(join(workspacePath, 'owner.txt'), 'kept');
+      } else {
+        writeFileSync(join(workspacePath, 'README.md'), 'owner edit');
+        await runGit(['update-index', `--${hide}`, 'README.md'], { cwd: workspacePath });
+      }
+      await expect(fixture.port.ensureWorkspace(input)).rejects.toThrow(/uncommitted/i);
+    }
+  });
+
   it('retries a seeded launch that failed before its first checkout', async ({ onTestFinished }) => {
     const fixture = createRepoFixture(onTestFinished);
     let lookups = 0;
