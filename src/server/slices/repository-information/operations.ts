@@ -336,7 +336,10 @@ export function operations(deps: InformationDeps, store: Store) {
     const ctx = await observe(deps, retry, owner, id);
     const job = active.get(ctx.key);
     const result = await describe(deps, store, retry, ctx, job?.context.id === id && job.context.generation === ctx.generation ? job : undefined);
-    if (!job && !result.reason && retry.unavailable(ctx, store)) result.reason = 'MODEL_UNAVAILABLE';
+    if (!job && !result.reason && retry.unavailable(ctx, store)) {
+      requireBinding(deps, ctx);
+      result.reason = 'MODEL_UNAVAILABLE';
+    }
     return result;
   };
   async function recheck(owner: Requester, id: string) {

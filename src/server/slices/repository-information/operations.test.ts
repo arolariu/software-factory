@@ -74,6 +74,21 @@ it('clears the model failure on a fresh reservation even if that attempt also fa
   expect((await service.status(owner, id)).reason).toBeNull();
 });
 
+it('withholds a model failure if the connection is revoked while polling an absent head', async () => {
+  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture();
+  vi.spyOn(deps.embedding, 'open').mockRejectedValueOnce(new Error('MODEL_UNAVAILABLE'));
+  deps.localGeneration = () => state.generation;
+  expect((await index()).reason).toBe('MODEL_UNAVAILABLE');
+  const { git } = await deps.access(owner, id);
+  vi.spyOn(git, 'head').mockImplementationOnce(async () => {
+    deps.localGeneration = () => undefined;
+    return null;
+  });
+  await expect(service.status(owner, id)).rejects.toThrow('ACCESS_DENIED');
+  deps.localGeneration = () => state.generation;
+  expect((await service.status(owner, id)).reason).toBeNull();
+});
+
 it('rechecks access without reopening an unchanged batch and recomputes foreign vectors from approved files', async () => {
   const encoder = syntheticEncoder();
   const encode = vi.spyOn(encoder, 'encode');
