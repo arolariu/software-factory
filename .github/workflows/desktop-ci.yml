@@ -64,6 +64,7 @@ jobs:
         with:
           global-json-file: tools/csharp/global.json
       - run: npm run build:csharp
+      - run: npm run model:prepare -- --fetch
       - run: npm run coverage
 
   package:

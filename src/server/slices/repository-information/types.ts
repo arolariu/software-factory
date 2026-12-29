@@ -4,6 +4,26 @@ import type SQLite from 'better-sqlite3';
 import type { githubPublication } from './github-publication.js';
 import type { IndexedFile } from './shards.js';
 
+export interface EmbeddingModel {
+  readonly descriptor: Readonly<{
+    modelId: string;
+    modelRevision: string;
+    tokenizerVersion: string;
+    dimensions: number;
+    inputRecipe: string;
+    pooling: string;
+    normalization: string;
+    quantization: string;
+    assetDigest: string;
+  }>;
+  readonly maxPassageTokens: number;
+  countPassageTokens(text: string): number;
+  /** One file per call: dynamic quantization makes the batch part of the recipe. */
+  embed(texts: readonly string[], signal: AbortSignal): Promise<readonly Float32Array[]>;
+  query(text: string, signal: AbortSignal): Promise<Float32Array>;
+  similarity(a: Float32Array, b: Float32Array): number;
+}
+
 export interface InformationDeps {
   db: SQLite.Database;
   localGeneration?(owner: Requester, id: string): number | undefined;

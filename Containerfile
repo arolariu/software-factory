@@ -25,6 +25,9 @@ RUN apt-get update \
 RUN --mount=type=secret,id=npm_config,required=true \
     NPM_CONFIG_USERCONFIG=/run/secrets/npm_config \
     npm ci --include=dev --ignore-scripts --strict-peer-deps --no-audit --no-fund
+COPY scripts/prepare-model.mjs ./scripts/
+COPY src/server/slices/repository-information/model-assets.ts ./src/server/slices/repository-information/
+RUN npm run model:prepare -- --fetch
 COPY . .
 COPY --from=csharp /app/.csharp/linux-x64 ./.csharp/linux-x64
 ARG BUILD_REVISION=

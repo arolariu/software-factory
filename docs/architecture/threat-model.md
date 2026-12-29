@@ -345,6 +345,15 @@ The 64 MiB source limit, 262,144-call limit and 512 MiB managed heap limit
 bound work, not total process memory. The child runs as the factory user,
 not in a separate OS sandbox. The desktop page gets no new native permission.
 
+The [embedding model](README.md#offline-embedding) is an installation input,
+never supplied by an indexed repository. Only the [build provisioner](../../scripts/prepare-model.mjs)
+with `--fetch` may contact Hugging Face for it. Before loading, the server
+checks the exact local file set, sizes, SHA-256 pins and license. Protect the
+installation from replacement during use: verification is not a sandbox for
+native code. The CPU pipeline disables remote models and filesystem caching.
+Treat input text and vectors as private. Neither belongs in diagnostics;
+native failures return a fixed error rather than the underlying exception.
+
 An author name, a digest or a valid schema alone does not establish trust.
 Bind receipts to the connection generation and repository. A version 2
 selection digest is portable, not permission. Compare it to the exact approved

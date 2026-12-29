@@ -412,6 +412,39 @@ discards the refused stage. A new scope immediately makes the previous snapshot
 ineligible for reuse, even if publication fails.
 Neither the issue composer nor its drafting sessions depend on this index.
 
+#### Offline embedding
+
+The [local encoder](../../src/server/slices/repository-information/embeddings.ts)
+is tested separately from structural indexing. It exposes no search or ranking
+API. One lazy CPU session takes a single query or up to 64 passages from one
+file. Both use unprefixed text and at most 512 tokens including special tokens.
+The encoder rejects longer inputs rather than truncating them. It serializes
+native calls in batches of at most 16 because dynamic quantization depends on
+batch neighbors. It checks cancellation around each native call and discards
+aborted results. It returns 384 finite, L2-normalized float32 values from the
+first token of the attention-masked output. The [asset pins](../../src/server/slices/repository-information/model-assets.ts)
+and recipe identify the vector space, not just its dimensions.
+
+**Why IBM Granite Embedding 97M Multilingual R2?** On two frozen synthetic
+sets of 81 queries each, nine for every English, French and Chinese query/target
+pair, the first-party quint8 graph recovered all targets in the first eight
+places. The English BGE-small control recovered 41 of 81 in each set. We ranked
+21 sections and 13 sanitized declarations by cosine, using one input per call.
+Classic Git and scripted GitHub gave identical ranks; repeats are not extra samples.
+
+| Set | Granite first / top three / top eight | Granite MRR@8 | English control MRR@8 |
+|---|---|---|---|
+| Replay | 74 / 80 / 81 | .9510 | .2887 |
+| Fresh | 72 / 81 / 81 | .9403 | .2848 |
+
+On the fresh set, cross-language MRR rose from .1621 to .9383 and adding
+declarations reduced section MRR by .0093. The five files total 123,564,497
+bytes. Windows x64 measurements including repeats peaked at 557,816 KiB RSS
+and 2,467 ms for a cold process to verify and load. These are not portability,
+mixed-batch or arbitrary repository quality guarantees. The
+[permanent controls](../../src/server/slices/repository-information/embedding-evaluation.test.ts)
+cover all six cross-language directions without shared query terms.
+
 #### Structural index capabilities
 
 The [Tree-sitter queries](../../src/server/slices/repository-information/declarations.ts)

@@ -24,6 +24,7 @@ build machine for the self-contained repository indexer.
 ```bash
 npm ci --ignore-scripts --strict-peer-deps
 npm run build:csharp
+npm run model:prepare -- --fetch
 npm run check
 npm test
 ```
@@ -38,6 +39,20 @@ local feed, not the user's NuGet sources or global package cache. `npm run build
 includes this step; the container instead stages the helper in its pinned SDK
 layer before running `build:app`. Keep the compiler identity, assembly digests,
 runtime and smoke fixture in sync on an upgrade.
+
+The real [embedding tests](src/server/slices/repository-information/embeddings.test.ts)
+need one [pinned model](src/server/slices/repository-information/model-assets.ts).
+`--fetch` explicitly authorizes the [provisioner](scripts/prepare-model.mjs) to
+read public IBM revision metadata and five files (about 124 MB) from Hugging Face
+over HTTPS. It sends no credentials. For offline setup instead, run
+`npm run model:prepare -- --from PATH` with a previously prepared
+`.models/granite` directory. For the five original files, pass their directory
+and a second argument naming a JSON record with `model`, `revision` and `license`.
+The provisioner checks the pins and Apache-2.0 text before publishing the directory.
+Run `npm run model:prepare` without arguments to verify it offline. If verification
+fails, move the damaged directory aside before provisioning again. Never commit it.
+Tests and the runtime never download assets. Type checks and structural indexing
+do not need a model.
 
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
 To use the portal, run `npm run build` and then `npm start`. It serves the compiled application and

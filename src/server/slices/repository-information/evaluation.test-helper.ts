@@ -4,6 +4,50 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { createRepositoryInformationModule } from './module.js';
 import type { InformationDeps, SnapshotTree, SourceReader } from './types.js';
+import type { IndexedFile } from './shards.js';
+import { proseTerms } from './lexical.js';
+
+export function embeddingControls() {
+  const files = new Map([
+    ['README.md', ' '],
+    ['a.md', 'Return borrowed books to the library before closing time.'],
+    ['b.md', 'Measure the temperature of seawater near the coast.'],
+    ['c.md', 'Les abeilles transportent le pollen entre les fleurs du jardin.'],
+    ['d.md', 'Réparation des freins de vélo'],
+    ['e.md', '地震发生时躲在坚固的桌子下面。'],
+    ['f.md', '用望远镜观察月球表面的环形山。'.repeat(16)],
+    ['g.md', 'The library sells secondhand books.'],
+    ['h.md', '海水盐度的测量方法。'],
+    ['i.md', 'Conserver le miel dans un récipient fermé.'],
+    ['j.md', 'Gonfler les pneus du vélo.'],
+    ['k.md', '地震预警系统的安装步骤。'],
+    ['l.md', 'Tracking the orbit of Mars.'],
+    ['m.js', 'export function record海温(value) {}'],
+  ]);
+  const queries = new Map([
+    ['a.md', 'Quand faut-il rendre les livres empruntés à la bibliothèque ?'],
+    ['b.md', '如何测量海水温度？'],
+    ['c.md', 'How do bees pollinate garden flowers?'],
+    ['d.md', '怎样修理自行车刹车？'],
+    ['e.md', 'Où se mettre à l’abri pendant un tremblement de terre ?'],
+    ['f.md', 'Observe lunar craters through a telescope'],
+  ]);
+  return { files, queries };
+}
+
+export function embeddingInputs(records: readonly IndexedFile[], files: ReadonlyMap<string, string>) {
+  return records.flatMap(({ file, records }) => {
+    const bytes = Buffer.from(files.get(file.path)!);
+    return records.map(record => ({
+      path: file.path, kind: record.kind, terms: record.terms,
+      text: record.kind === 'declaration' ? record.signature : bytes.subarray(record.start, record.end).toString(),
+    }));
+  });
+}
+
+export function overlap(query: string, terms: readonly string[]) {
+  return proseTerms(query).filter(term => terms.includes(term)).length;
+}
 
 export const corpusV1 = new Map([
   ['README.md', 'cancel ongoing work'],

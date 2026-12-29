@@ -24,6 +24,7 @@ jobs:
             # Temporary files stay in memory: the suite creates many small databases and Git repositories.
             run: |
               npm run build:csharp
+              npm run model:prepare -- --fetch
               TMPDIR=/dev/shm npm run coverage:server
           - name: Portal tests
             browser: true
