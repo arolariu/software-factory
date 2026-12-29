@@ -19,8 +19,10 @@ export function sourceFormat(path: string) {
   return null;
 }
 
-export function typescriptInput(path: string) {
-  return /\.tsx?$/u.test(path) && !path.endsWith('.d.ts');
+export function compilerFor(path: string) {
+  if (path.endsWith('.cs')) return 'csharp';
+  if (/\.tsx?$/u.test(path) && !path.endsWith('.d.ts')) return 'typescript';
+  return null;
 }
 
 // Recognize old records for clean rebuilds even when their names now prevent discovery.

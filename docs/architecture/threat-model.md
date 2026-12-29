@@ -324,6 +324,22 @@ It performs no emit, network requests or execution of indexed code. Compiler
 diagnostics and exception text do not leave the worker. A thread bounds
 resource use and permits cancellation; it is not an OS sandbox.
 
+The [C# child](../../src/server/slices/repository-information/csharp-resolution.ts)
+is server-only. The trusted installation, not the indexed repository, supplies
+the executable, working directory and fixed assemblies. Protect this directory
+like the server itself. The server checks both Roslyn assembly digests before
+launch and the exact compiler and runtime identities on return. It supplies no
+shell, arguments, token, user configuration, startup hooks or diagnostic port.
+Only numeric group IDs and approved screened UTF-8 bytes go over stdin.
+The [helper](../../tools/csharp/Program.cs) parses regular C# in memory, with
+no project evaluation, dependency lookup, analyzers, generators, emit, network
+or execution. Stdout contains a version header, counts, offsets, result codes
+and file ordinals; stderr is discarded. The server validates the closed frame
+before using any result. A failure, abort or two-minute deadline stops staging.
+The 64 MiB source limit, 262,144-call limit and 512 MiB managed heap limit
+bound work, not total process memory. The child runs as the factory user,
+not in a separate OS sandbox. The desktop page gets no new native permission.
+
 An author name, a digest or a valid schema alone does not establish trust.
 Bind receipts to the connection generation and repository. A version 2
 selection digest is portable, not permission. Compare it to the exact approved

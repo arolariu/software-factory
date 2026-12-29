@@ -52,6 +52,8 @@ export const informationManifest = strictObject({
     policyVersion: version, chunkerVersion: version, graphVersion: version,
     lexicalVersion: version, icuVersion: Type.String({ pattern: '^[0-9]+(?:\\.[0-9]+){1,3}$', maxLength: 32 }),
     typescriptVersion: Type.String({ pattern: '^[0-9]+\\.[0-9]+\\.[0-9]+$', maxLength: 32 }),
+    csharpVersion: Type.String({ pattern: '^[0-9]+\\.[0-9]+\\.[0-9]+-[0-9.]+\\+[a-f0-9]{40}$', maxLength: 96 }),
+    dotnetVersion: Type.String({ pattern: '^[0-9]+\\.[0-9]+\\.[0-9]+$', maxLength: 32 }),
     parserVersions: strictObject({ markdown: version, ...languages }),
     counts: strictObject({ ...coverage, skipped: count, coverage: referenceCoverage }),
     profile, shards,

@@ -13,6 +13,16 @@
 !scripts/
 scripts/**
 !scripts/build-artifacts.mjs
+!scripts/build-csharp.mjs
+!scripts/smoke-csharp.mjs
+!tools/
+tools/**
+!tools/csharp/
+tools/csharp/**
+!tools/csharp/Factory.Binding.csproj
+!tools/csharp/global.json
+!tools/csharp/packages.json
+!tools/csharp/Program.cs
 !scripts/bundle-desktop-server.mjs
 !scripts/desktop-targets.json
 !scripts/healthcheck.sh

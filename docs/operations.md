@@ -54,6 +54,8 @@ status. The server sends the HTML shell only for page navigations.
 ## Linux container
 
 The [Containerfile](../Containerfile) builds the portal and server.
+Its separate pinned SDK stage builds the self-contained Linux x64 C# compiler.
+The final image includes the compiler and notices but no SDK or package feed.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -222,7 +224,9 @@ the staged product and `npm run desktop:package` to build the current host's
 package under `src-tauri/target/desktop-package`. To specify the target and a new
 output directory, use `npm run desktop:package -- <target> <output>`.
 Staging the Node sidecar alone (`bash scripts/package-desktop-sidecar.sh --stage`)
-does not require Rust. The native smoke tests, development shell and package
+does not require Rust. Staging and packaging require `curl` and the
+[pinned .NET SDK](../tools/csharp/global.json), not a system runtime on the
+installed machine. The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
 What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
 treat it as a test build.
@@ -545,9 +549,11 @@ A skipped file is not evidence. The parser does not execute
 the project. The bundled Tree-sitter grammars parse declarations locally.
 Structural indexing needs no model. Markdown sections longer than 4,096
 UTF-8 bytes are split into exact byte ranges and counted as one section.
-The index reports links separately from declarations. For TypeScript and TSX
-it also checks direct function calls against selected files, without loading
-your project settings or dependencies. **Resolved** means one verified
+The index reports links separately from declarations. It checks TypeScript
+and TSX functions and [C# method calls](architecture/README.md#c-call-binding)
+against selected files without loading your project settings or dependencies.
+C# checks stay within each approved folder; incomplete groups and dynamic
+calls do not produce a destination. **Resolved** means one verified
 destination, **missing** means no known destination, **ambiguous** means the
 checker could not establish a unique match, and **unsupported** includes
 runtime calls. Only resolved links select a target. Malformed code files count as skipped.
@@ -564,8 +570,8 @@ groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHu
 them. The source listing can occupy up to 320,000,000 bytes, including
 paths and Git metadata.
 During extraction the factory allows up to 262,144 references across the
-whole build, including TypeScript calls and links to selected files later
-skipped. TypeScript checking has a two-minute deadline. Cancelling it or
+whole build, including TypeScript and C# calls and links to selected files later
+skipped. Each compiler has a two-minute deadline. Cancelling a check or
 exceeding its limits stops indexing without publishing partial results.
 The index can hold 4,096 shards, each with up to 4,096 records, 4,096
 references and at most 4 MiB. A record holds up to 512 distinct lexical terms.

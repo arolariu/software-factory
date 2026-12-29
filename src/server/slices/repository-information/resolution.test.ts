@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { inspectTree, rebuildImported } from './adoption.js';
 import { extractDeclarations } from './declarations.js';
@@ -33,6 +33,110 @@ async function fixture(texts: Record<string, string>, prior: ReturnType<typeof v
   const calls = (path: string) => file(path)?.edges.filter(edge => edge.kind === 'call') ?? [];
   return { ...result, snapshot, input, file, calls };
 }
+
+describe('C#', () => {
+  const library = `// 🚀
+    namespace Catalog;
+    public static class Api {
+      public static void Pick(string n) {}
+      public static void Pick(int n) {}
+    }`;
+  const client = '\uFEFF// 🌙\r\nusing 選 = Catalog.Api;\nclass View { void Show() { 選.Pick(1); 選.Pick("x"); } }';
+  const texts = { 'Lib.cs': library, 'View.cs': client };
+
+  it('binds the correct overload, not just the same spelling', async () => {
+    const { file, calls } = await fixture({
+      ...texts, 'other/Copy.cs': library,
+      'ambiguous/View.cs': `class View {
+        void Run(string value) {} void Run(int[] value) {} void Call() { Run(null); }
+      }`,
+    });
+    const edge = calls('View.cs')[0]!, ambiguous = calls('ambiguous/View.cs')[0]!;
+    const expectedId = file('Lib.cs').records.at(-1)!.id;
+    expect(edge.target).toBe(expectedId);
+    expect(calls('View.cs')[1]!.target).toBe(file('Lib.cs').records.at(-2)!.id);
+    expect(ambiguous.target).toBeNull();
+    expect(ambiguous.state).toBe('ambiguous');
+    expect(edge.source).toBe(sha256Hex('View.cs'));
+    expect(Buffer.from(client).subarray(edge.start, edge.end).toString()).toBe('Pick');
+    expect(file('Lib.cs').inbound).toBe(2);
+    expect(file('other/Copy.cs').inbound).toBe(0);
+  });
+
+  it('does not guess through shadowing, delegates, dynamic calls, recovery or other projects', async () => {
+    const { calls, file, tree } = await fixture({
+      'Lib.cs': library,
+      'View.cs': `using static Catalog.Api;
+        class View {
+          void Show(dynamic arg) { Pick(1); Pick(arg); arg.Pick(1); }
+          void Local() { void Pick(int i) {} Pick(1); }
+          void Shadow(System.Action<int> Pick) { Pick(1); }
+        }`,
+      'other/View.cs': client, 'excluded/privatecanary.cs': library,
+      'bad/Lib.cs': library.replace('string n', 'Absent n'), 'bad/View.cs': client,
+      'broken/Lib.cs': library + '{', 'broken/View.cs': client,
+      'unsafe/Lib.cs': library + '\0', 'unsafe/View.cs': client,
+      'conditional/Lib.cs': '#if FEATURE\n' + library + '\n#endif', 'conditional/View.cs': client,
+      'View.csproj': '<Project><Target Name="Build"><Error Text="never evaluate"/></Target></Project>',
+    });
+    expect(calls('View.cs')).toMatchObject([
+      { target: file('Lib.cs').records.at(-1)!.id }, { target: null }, { target: null },
+      { state: 'unsupported', target: null }, { state: 'unsupported', target: null },
+    ]);
+    for (const folder of ['other', 'bad', 'broken', 'unsafe', 'conditional']) {
+      expect(calls(`${folder}/View.cs`)).toMatchObject([{ target: null }, { target: null }]);
+    }
+    expect([...tree.values()].join('')).not.toMatch(/privatecanary|never evaluate|選\.Pick/u);
+  });
+
+  it('invalidates unchanged callers and refuses incompatible compiler environments', async () => {
+    const original = await fixture(texts);
+    expect(original.calls('View.cs')[0]?.state).toBe('resolved');
+    expect((await fixture(texts, original.snapshot)).kind).toBe('unchanged');
+    const changed = { ...texts, 'Lib.cs': library.replaceAll('Pick', 'Choose') };
+    const refreshed = await fixture(changed, original.snapshot);
+    expect(refreshed.calls('View.cs')).toMatchObject([{ target: null }, { target: null }]);
+    expect(refreshed.tree).toEqual((await fixture(changed)).tree);
+    const { manifest, tree } = original;
+    const incompatible = new Map(tree).set('manifest.json', canonicalJson({ ...manifest,
+      indexMetadata: { ...manifest.indexMetadata, dotnetVersion: '10.0.17' } }));
+    expect(() => inspectTree(incompatible, pin, 'Fixture', true)).toThrow('INCOMPATIBLE');
+  });
+
+  it('abstains when the approved group has a rejected unit or project-dependent declarations', async () => {
+    const original = await fixture(texts);
+    for (const other of ['class Broken {', 'class Unscreened {}\0', 'partial class Extra {}', 'x'.repeat(524_289)]) {
+      const { calls } = await fixture({ ...texts, 'Other.cs': other }, original.snapshot);
+      expect(calls('View.cs')).toMatchObject([{ target: null }, { target: null }]);
+    }
+  });
+
+  it('does not infer a complete overload set beside an ignored or generated C# file', async () => {
+    const original = await fixture(texts);
+    for (const extra of [{ '.gitignore': 'Private.cs', 'Private.cs': library }, { 'Other.g.cs': library }]) {
+      const { calls, tree } = await fixture({ ...texts, ...extra }, original.snapshot);
+      expect(calls('View.cs')).toMatchObject([{ target: null }, { target: null }]);
+      expect([...tree.values()].join('')).not.toMatch(/Private\.cs|Other\.g\.cs/u);
+    }
+  });
+
+  it('bounds work, cancels a running compiler and never trusts duplicate declaration spans', async () => {
+    const { resolveCsharp } = await import('./csharp-resolution.js');
+    const text = 'class Api { void Run() {} void Call() { Run(); } }';
+    const targets = ['a', 'b'].map(id => ({ start: 17, end: 20, id: id.repeat(64) }));
+    const units = [{ path: 'Api.cs', text, targets }];
+    expect(await resolveCsharp(units, signal)).toMatchObject([{ target: null }]);
+    const controller = new AbortController();
+    const pending = resolveCsharp(units, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    await expect(resolveCsharp(Array(5001).fill(units[0]), signal)).rejects.toMatchObject({
+      limit: { resource: 'Source files', maximum: 5000 },
+    });
+    await expect(fixture({ 'Lib.cs': `class A { void Run() { ${'Run();'.repeat(4097)} } }` }))
+      .rejects.toMatchObject({ limit: { resource: 'References', actual: 4097 } });
+  });
+});
 
 it('binds the correct overload, not just the same spelling', async () => {
   const caller = '\uFEFF// 🌙\r\nimport { choose as 選 } from "./bridge.ts";\n' +

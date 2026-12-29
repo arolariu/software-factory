@@ -1,0 +1,16 @@
+{
+  "compiler": "5.0.0",
+  "runtime": "10.0.16",
+  "roslynCommit": "6c4a46a31302167b425d5e0a31ea83c9a9aa1d09",
+  "sha256": {
+    "Roslyn-MIT.txt": "ae48df11a335dc1a615f4f938b69cba73bcf4485c4f97af49b38efb0f216353b",
+    "microsoft.codeanalysis.common": "83800bbc148dc8712649bd65e5316d596ef31248919a1a8bc785d666ef6caf65",
+    "microsoft.codeanalysis.csharp": "72d042910185a47ff14f9ad1137c626eef58c4f0f5d3c46e0b86b8676e64a06f",
+    "microsoft.netcore.app.host.win-x64": "d62e00bbc67dcf36519f938fc36cda246da8db8c06ac9df98f31bac9b3206555",
+    "microsoft.netcore.app.runtime.win-x64": "e5ecd16b22cc7e7268a7974845e343f893749e17d60a0c5af3913401c534bcfc",
+    "microsoft.netcore.app.host.linux-x64": "bd1b92d7bd13e9707eee02c8f28ab3be8ca106f58cafa6527f9f8f69c6a1b9f1",
+    "microsoft.netcore.app.runtime.linux-x64": "6a811607ee89e2927046bf0786cf8c8d0acbb884dbd2a6606cac3ad6f0ba234d",
+    "microsoft.netcore.app.host.osx-arm64": "bad3891a677ec252e26ccfbc4813b843516b0d825e6848d6d7763d1371ac5203",
+    "microsoft.netcore.app.runtime.osx-arm64": "b5abaf56d9c784e9e07571b513cd2c5ad51cfb637c745320e915e4096805386f"
+  }
+}

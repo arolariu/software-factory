@@ -99,6 +99,9 @@ jobs:
             librsvg2-dev \
             patchelf \
             libfuse2
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5
+        with:
+          global-json-file: tools/csharp/global.json
       - name: Build and sign the package
         env:
           FACTORY_SIGN_UPDATE: "1"
@@ -174,6 +177,9 @@ jobs:
           pattern: release-*
           merge-multiple: true
           path: ${{ runner.temp }}/release-assets
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5
+        with:
+          global-json-file: tools/csharp/global.json
       - name: Build the old app, which has a version below every release
         env:
           FACTORY_UPDATE_PROOF: "1"

@@ -87,16 +87,20 @@ export async function collectInventory(reader: SourceReader, pin: SourcePin, sig
   const allowed = (path: string) => eligiblePath(path) &&
     !rules.some(({ prefix, matcher }) => path.startsWith(prefix) && matcher.ignores(path.slice(prefix.length)));
   const files: SourceFile[] = [];
+  const incompleteCsharp = new Set<string>();
   const oversized: NonNullable<InformationDiscoveryDto['oversized']> = { count: 0, largestBytes: 0, maximumBytes: maxSourceBytes };
   for (const { path, blob, size } of tree) {
-    if (!allowed(path)) continue;
+    const eligible = allowed(path);
+    if ((!eligible || size > maxSourceBytes) && path.endsWith('.cs')) incompleteCsharp.add(posix.dirname(path));
+    if (!eligible) continue;
     if (size > maxSourceBytes) {
       oversized.count++;
       oversized.largestBytes = Math.max(oversized.largestBytes, size);
     } else files.push({ path, blob, size });
   }
   files.sort((a, b) => compare(a.path, b.path));
-  return { files, ...groupFiles(files, policy.digest('hex')), skipped: tree.length - ignores.length - files.length, oversized };
+  return { files, ...groupFiles(files, policy.digest('hex')), skipped: tree.length - ignores.length - files.length,
+    oversized, incompleteCsharp };
 }
 
 export function selectInventory(inventory: Awaited<ReturnType<typeof collectInventory>>, selected: readonly number[]) {
@@ -105,5 +109,6 @@ export function selectInventory(inventory: Awaited<ReturnType<typeof collectInve
   const files = inventory.files.filter((_, index) => positions.has(inventory.membership[index]!.position));
   checkLimits(files, 'Source files', 5000, 64 * 1024 * 1024);
   const paths = new Set(files.map(file => file.path));
-  return { files, groups, allowed: (path: string) => paths.has(path), skipped: inventory.skipped + inventory.files.length - files.length };
+  return { files, groups, allowed: (path: string) => paths.has(path), incompleteCsharp: inventory.incompleteCsharp,
+    skipped: inventory.skipped + inventory.files.length - files.length };
 }

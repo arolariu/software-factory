@@ -385,8 +385,8 @@ destinations, reference definitions, HTML and autolinks before extracting terms.
 YAML and TOML front matter are not evidence. Adding eligible paths can require
 re-reading unchanged documents and modules: omitted links have no stored target.
 The factory recomputes the profile and graph from approved facts on every build.
-TypeScript calls can depend on unchanged intermediate files. A change in the
-selected TypeScript paths or blobs invalidates the whole set of bindings. When a
+TypeScript calls can depend on intermediate files and C# calls on other overloads.
+A change in selected compiler inputs invalidates that language's bindings. When a
 prior build skipped files, even a new commit with the same recorded modules
 requires fresh verification. The compiler never requests additional blobs.
 Adoption checks the manifest’s selection digest against the confirmed groups
@@ -416,7 +416,7 @@ The table gives representative supported forms, not exhaustive language coverage
 | Markdown | GFM headings, duplicate GitHub slugs, preamble and section passages | Inline links and uses of reference definitions to exact relative files and fragments |
 | TypeScript, TSX | Named classes, interfaces, methods, function signatures, type aliases and variables | Exact relative imports and re-exports, plus compiler-verified direct function calls |
 | JavaScript | Named classes, methods, functions and variables | Same static relative paths as TypeScript |
-| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | None |
+| C# | Namespaces, classes, structs, records, interfaces, methods, constructors and properties | Compiler-verified method calls within an approved folder |
 | Python | Classes and functions, including methods | None |
 | Go | Named types, functions and methods with simple receivers | None |
 | Rust | Named types, modules, traits, functions and methods in simple `impl` blocks | None |
@@ -458,6 +458,32 @@ For overloads, exactly one fixed-arity signature must accept the checked argumen
 The edge points to that signature, not to a declaration with a matching spelling.
 Indirect calls, runtime receivers and unsupported argument forms stay unresolved.
 Unresolved calls retain the source span and reason, not a proposed destination.
+
+#### C# call binding
+
+The [server adapter](../../src/server/slices/repository-information/csharp-resolution.ts)
+starts one [self-contained Roslyn helper](../../tools/csharp/Program.cs) when
+an indexing job has new C# calls to bind. It reuses bindings only while the
+approved scope, inputs and compiler environment still agree. Declaration-only
+work, ordinary issue drafting and reading a snapshot do not start the helper.
+
+Each exact approved C# folder gets a separate in-memory compilation. This is
+not project discovery: even a matching namespace cannot join folders.
+The only metadata comes from the bundled core and dynamic-attribute assemblies.
+Roslyn resolves ordinary methods, aliases, shadowing and overloads. The server
+maps UTF-16 positions to original UTF-8 byte ranges and requires exactly one
+approved method declaration at the returned location. Delegates, late binding,
+virtual dispatch, incomplete groups, partial types, directives, global imports
+and compiler errors cannot prove a target. An excluded or rejected `.cs` file
+makes its folder incomplete; the compiler never gets that file's name or text.
+A folder boundary can lose valid cross-folder calls; these links describe the
+approved inputs, not a project build.
+
+The [release](../../scripts/build-csharp.mjs) includes the app host, runtime,
+compiler assemblies and notices under `dist/server/csharp`. It runs an offline
+[binding check](../../scripts/smoke-csharp.mjs) on the build target and again
+after packaging. The server never searches `PATH` for an installed compiler.
+See [ADR 0045](../adr/0045-bind-csharp-calls-with-a-bundled-compiler.md).
 
 ## Deployment
 

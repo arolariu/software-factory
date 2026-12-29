@@ -22,7 +22,9 @@ jobs:
         include:
           - name: Server tests
             # Temporary files stay in memory: the suite creates many small databases and Git repositories.
-            run: TMPDIR=/dev/shm npm run coverage:server
+            run: |
+              npm run build:csharp
+              TMPDIR=/dev/shm npm run coverage:server
           - name: Portal tests
             browser: true
             run: npm run coverage:web
@@ -42,6 +44,10 @@ jobs:
           cache: npm
       - run: npm install --global "npm@$(jq -r .engines.npm package.json)"
       - run: npm ci --ignore-scripts --strict-peer-deps
+      - if: matrix.name != 'Portal tests'
+        uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5
+        with:
+          global-json-file: tools/csharp/global.json
       # Without --with-deps: the runner already has what Chromium needs, and Ubuntu's package mirrors can take minutes.
       - if: matrix.browser
         run: npm exec -- playwright install chromium

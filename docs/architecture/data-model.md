@@ -244,15 +244,18 @@ represents one approved file with blob-relative UTF-8 ranges, compact parallel
 term and frequency arrays, lexical length, and typed edges with source spans.
 The index stores sanitized signatures, not method bodies or document passages.
 File identities hash repository-relative paths; explicit anchor lookups stay
-within the target file. Graph version 3 adds TypeScript call bindings with
+within the target file. Graph version 4 records TypeScript and C# call bindings with
 original UTF-8 offsets. Only a resolved call has a target, the evidence ID of
-a function declaration or overload in an approved TypeScript or TSX shard.
+a function declaration or overload in an approved TypeScript or TSX shard,
+or of a C# method in the same approved folder as the C# caller.
 Readers check those IDs, recompute the graph, inbound counts and profile
 from the shards, and rebuild the bindings from source before adoption.
 
-The manifest records the lexical recipe, ICU version and compiler API version
+The manifest records the lexical recipe, ICU version and compiler versions
 separately from parser, chunker and graph versions. The pinned `typescript`
-alias (`@typescript/typescript6` 6.0.2) loads the locked 6.0.3 API. A different
+alias (`@typescript/typescript6` 6.0.2) loads the locked 6.0.3 API.
+`csharpVersion` includes the exact Roslyn 5.0.0 build and source commit;
+`dotnetVersion` identifies the 10.0.16 runtime and its metadata. A different
 compiler version prevents adoption and reuse. ICU segments prose; words longer than 64 UTF-16 units
 fall back to overlapping Unicode code-point bigrams. Lexical version 2 retains
 exact declaration identifiers up to 256 Unicode code points. Only a spelling

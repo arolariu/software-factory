@@ -35,7 +35,7 @@ function query(format: Format) {
       declarations.push(`(program (${node} source: (string . (string_fragment) @path .)))`);
     }
   }
-  if (format === 'csharp') declarations.push('(file_scoped_namespace_declaration name: (_) @namespace)');
+  if (format === 'csharp') declarations.push('(file_scoped_namespace_declaration name: (_) @namespace)', '(invocation_expression) @call');
   return declarations.join('\n');
 }
 

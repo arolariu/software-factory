@@ -1,10 +1,12 @@
+import { posix } from 'node:path';
 import { parseInformationManifest, type InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
+import { csharpVersion, dotnetVersion, resolveCsharp } from './csharp-resolution.js';
 import { extractDeclarations } from './declarations.js';
 import { extractDocument, referenceKeys } from './documents.js';
 import { resolveGraph } from './graph.js';
 import { bound, readEligible, selectionDigest, type selectInventory } from './inventory.js';
-import { policyVersion, typescriptInput } from './policy.js';
+import { compilerFor, policyVersion } from './policy.js';
 import { profileFor } from './profile.js';
 import { checkIndexBytes, countsFor, schemaText, validateSnapshot, type IndexedFile } from './shards.js';
 import { resolveTypescript, typescriptVersion } from './typescript-resolution.js';
@@ -23,8 +25,9 @@ interface BuildInput {
 }
 
 function versions(icuVersion = process.versions['icu']) {
-  return { policyVersion, chunkerVersion: 3, lexicalVersion: 2, icuVersion, graphVersion: 3, typescriptVersion,
-    parserVersions: { markdown: 4, typescript: 5, tsx: 5, javascript: 1, csharp: 4, python: 2, go: 2, rust: 2, java: 2 } };
+  return { policyVersion, chunkerVersion: 3, lexicalVersion: 2, icuVersion, graphVersion: 4,
+    typescriptVersion, csharpVersion, dotnetVersion,
+    parserVersions: { markdown: 4, typescript: 5, tsx: 5, javascript: 1, csharp: 5, python: 2, go: 2, rust: 2, java: 2 } };
 }
 
 export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata'>, icuVersion?: string) {
@@ -32,18 +35,22 @@ export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata
   return canonicalJson(previous) === canonicalJson(versions(icuVersion));
 }
 
-async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, units: ApprovedUnit[]) {
+const compilers = { typescript: resolveTypescript, csharp: resolveCsharp };
+type Jobs = Record<keyof typeof compilers, { units: ApprovedUnit[]; needed: boolean }> & { incompleteCsharp: Set<string> };
+
+async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, jobs: Jobs) {
   const text = await readEligible(input.reader, input.pin, file, signal);
   if (!text?.trim()) return null;
   const markdown = /\.md$/iu.test(file.path);
   const doc = markdown ? extractDocument(file, text) : await extractDeclarations(file, text);
   if (doc.parseFailed) return 'malformed';
-  const compilerInput = typescriptInput(file.path);
-  if (compilerInput) {
-    units.push({ path: file.path, text, targets: doc.records.map(({ id, start, end }) => ({ id, start, end })) });
+  const compiler = compilerFor(file.path);
+  if (compiler) {
+    jobs[compiler].needed ||= !!doc.calls;
+    jobs[compiler].units.push({ path: file.path, text, targets: doc.records.map(({ id, start, end }) => ({ id, start, end })) });
   } else if (!doc.records.length && (markdown || !doc.links.length)) return null;
   const entry: AnalyzedFile = { file, records: doc.records, links: referenceKeys(doc, input.inventory.allowed) };
-  return { entry, calls: compilerInput ? doc.calls ?? 0 : 0 };
+  return { entry, calls: compiler ? doc.calls ?? 0 : 0 };
 }
 
 // Keep import-only files when they lead to approved records, never because of a denied path.
@@ -106,13 +113,13 @@ function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, un
 }
 
 function needsBinding(prior: ReturnType<typeof validateSnapshot>, pin: SourcePin, inventory: BuildInput['inventory'],
-  paths: Map<string, string>) {
+  paths: Map<string, string>, language: keyof typeof compilers) {
   // A screened module can affect a re-export or path ambiguity without yielding a shard.
   const { counts } = prior.manifest.indexMetadata;
   if (prior.manifest.selectionDigest !== selectionDigest(inventory.groups)) return true;
-  if (counts.skipped && (prior.manifest.source.commit !== pin.commit || counts.skipped !== inventory.skipped)) return true;
-  const current = inventory.files.filter(file => typescriptInput(file.path));
-  return current.length !== prior.files.filter(entry => typescriptInput(entry.file.path)).length ||
+  if (counts.skipped !== inventory.skipped || (counts.skipped && prior.manifest.source.commit !== pin.commit)) return true;
+  const current = inventory.files.filter(file => compilerFor(file.path) === language);
+  return current.length !== prior.files.filter(entry => compilerFor(entry.file.path) === language).length ||
     current.some(file => paths.get(file.path) !== file.blob);
 }
 
@@ -124,9 +131,11 @@ function reusable({ prior, pin, inventory }: BuildInput) {
     const paths = new Map(prior.files.map(entry => [entry.file.path, entry.file.blob]));
     const additions = inventory.files.some(file => !paths.has(file.path));
     // A binding depends on every intermediate export and overload, not just the caller's blob.
-    const rebind = needsBinding(prior, pin, inventory, paths);
+    const rebind = { typescript: needsBinding(prior, pin, inventory, paths, 'typescript'),
+      csharp: needsBinding(prior, pin, inventory, paths, 'csharp') };
     for (const entry of prior.files) {
-      if (rebind && typescriptInput(entry.file.path)) continue;
+      const compiler = compilerFor(entry.file.path);
+      if (compiler && rebind[compiler]) continue;
       if (!additions || !/\.(?:md|tsx?|[mc]?js|jsx)$/iu.test(entry.file.path)) old.set(entry.file.path, entry);
     }
   }
@@ -138,16 +147,24 @@ function reuse({ file, records, links, bindings }: IndexedFile, selected: Set<st
     calls: bindings?.length ?? 0 };
 }
 
-async function bind(entries: AnalyzedFile[], units: ApprovedUnit[], signal: AbortSignal) {
+async function bind(entries: AnalyzedFile[], jobs: Jobs, signal: AbortSignal) {
   const bySource = new Map(entries.map(entry => [sha256Hex(entry.file.path), entry]));
-  let total = entries.reduce((sum, entry) => sum + entry.links.length, 0);
-  for (const { source, ...binding } of await resolveTypescript(units, signal)) {
-    const entry = bySource.get(source);
-    if (!entry) throw new Error('Invalid binding source');
-    const bindings = entry.bindings ??= [];
-    bound('References', 'items', ++total, 262_144);
-    bound('References', 'items', entry.links.length + bindings.length + 1, 4096);
-    bindings.push(binding);
+  let total = entries.reduce((sum, entry) => sum + entry.links.length + (entry.bindings?.length ?? 0), 0);
+  for (const language of ['typescript', 'csharp'] as const) {
+    const { units, needed } = jobs[language];
+    if (!needed) continue;
+    // A rejected file might supply an overload or a global alias. Retain call sites but no targets.
+    if (language === 'csharp') {
+      for (const unit of units) if (jobs.incompleteCsharp.has(posix.dirname(unit.path))) unit.targets = [];
+    }
+    for (const { source, ...binding } of await compilers[language](units, signal)) {
+      const entry = bySource.get(source);
+      if (!entry) throw new Error('Invalid binding source');
+      const bindings = entry.bindings ??= [];
+      bound('References', 'items', ++total, 262_144);
+      bound('References', 'items', entry.links.length + bindings.length + 1, 4096);
+      bindings.push(binding);
+    }
   }
 }
 
@@ -160,8 +177,8 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
   const pending = inventory.files.filter(file => old.get(file.path)?.file.blob !== file.blob);
   if (pending.length) await reader.preload?.(pending, signal);
   const entries: AnalyzedFile[] = [];
-  const units: ApprovedUnit[] = [];
-  let calls = 0;
+  const jobs: Jobs = { typescript: { units: [], needed: false }, csharp: { units: [], needed: false },
+    incompleteCsharp: new Set(inventory.incompleteCsharp) };
   let malformed = 0;
   let recordBytes = 0;
   let references = 0;
@@ -170,14 +187,14 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
     const existing = old.get(file.path);
     progress?.('extracting', index, inventory.files.length);
     const result = existing?.file.blob === file.blob
-      ? reuse(existing, selectedPathIds) : await extract(input, file, signal, units);
+      ? reuse(existing, selectedPathIds) : await extract(input, file, signal, jobs);
     if (!result || result === 'malformed') {
+      if (file.path.endsWith('.cs')) jobs.incompleteCsharp.add(posix.dirname(file.path));
       if (result) malformed++;
       continue;
     }
     // Bound pending links now, but charge publication bytes only after pruning skipped destinations.
     const { entry } = result;
-    calls += result.calls;
     references += entry.links.length + result.calls;
     bound('References', 'items', entry.links.length + result.calls, 4096);
     bound('References', 'items', references, 262_144);
@@ -187,7 +204,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
     }
     entries.push(entry);
   }
-  if (calls && units.length) await bind(entries, units, signal);
+  if (jobs.typescript.needed || jobs.csharp.needed) await bind(entries, jobs, signal);
   signal.throwIfAborted();
   const unchanged = prior?.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
     prior.manifest.source.commit === pin.commit;

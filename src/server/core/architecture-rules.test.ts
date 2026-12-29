@@ -677,6 +677,12 @@ describe('scanArchitectureViolations', () => {
       '.npmrc',
       '.oxlintrc.json',
       'scripts/bundle-desktop-server.mjs',
+      'scripts/build-csharp.mjs',
+      'scripts/smoke-csharp.mjs',
+      'tools/csharp/Factory.Binding.csproj',
+      'tools/csharp/global.json',
+      'tools/csharp/packages.json',
+      'tools/csharp/Program.cs',
       'scripts/desktop-targets.json',
       'scripts/licenses/MIT.txt',
       'scripts/licenses/webview2-com-sys.txt',
@@ -699,6 +705,7 @@ describe('scanArchitectureViolations', () => {
       ...documents.flatMap(linkedFiles),
     ];
     expect(needed.filter((path) => !reachesTheImage(path))).toEqual([]);
+    expect(['tools/csharp/bin/Factory.Binding', 'tools/csharp/private.json', '.csharp/release'].filter(reachesTheImage)).toEqual([]);
 
     const secrets = ['.env.local', '.npmrc', 'factory.sqlite-wal', 'tls.key', 'tls.pem', 'tls.p12', 'tls.pfx', 'tls.crt', 'tls.cer'];
     expect(secrets.map((name) => `src/server/${name}`).filter(reachesTheImage)).toEqual([]);

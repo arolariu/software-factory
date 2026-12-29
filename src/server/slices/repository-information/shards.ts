@@ -8,7 +8,7 @@ import { validDeclaration } from './declarations.js';
 import { resolveGraph } from './graph.js';
 import { bound } from './inventory.js';
 import { evidenceId, validTerms } from './lexical.js';
-import { validStoredPath, maxSourceBytes, sourceFormat, typescriptInput } from './policy.js';
+import { compilerFor, validStoredPath, maxSourceBytes, sourceFormat } from './policy.js';
 import { profileFor } from './profile.js';
 import type { EvidenceRecord, ResolvedGraph, SnapshotTree } from './types.js';
 
@@ -113,7 +113,7 @@ function checkLinks(value: IndexedFile, format: string) {
 
 function checkBindings(value: IndexedFile) {
   if (!value.bindings) return;
-  if (!typescriptInput(value.file.path)) throw new Error('Invalid binding');
+  if (!compilerFor(value.file.path)) throw new Error('Invalid binding');
   bound('References', 'items', value.links.length + value.bindings.length, 4096);
   let lastStart = -1, lastEnd = -1;
   for (const { start, end, state, target } of value.bindings) {
