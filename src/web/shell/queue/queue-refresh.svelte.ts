@@ -52,7 +52,7 @@ export function createQueueRefresh(queue: Queue) {
         accessLost(id, signedOut) {
           if (signedOut) return queue.signedOut();
           withheld.add(id);
-          void queue.refresh();
+          pending = true;
         },
         report(id, state) { states.set(id, state); },
       });
@@ -82,7 +82,7 @@ export function createQueueRefresh(queue: Queue) {
           expired = true;
         } else next = Math.min(next, remaining);
       }
-      if (expired) void queue.refresh();
+      if (expired && document.visibilityState === 'visible') pending = true;
       if (Number.isFinite(next)) timer = setTimeout(expire, next);
     }
     untrack(expire);
@@ -99,7 +99,8 @@ export function createQueueRefresh(queue: Queue) {
     get message() { return message; },
     accepted(stamps?: ReadonlyMap<string, string>) {
       for (const [id, fetched] of stamps ?? []) {
-        if (!fetched || Date.parse(fetched) + HARD_EXPIRY_MS > Date.now()) withheld.delete(id);
+        if (!fetched) withheld.add(id);
+        else if (Date.parse(fetched) + HARD_EXPIRY_MS > Date.now()) withheld.delete(id);
       }
     },
     more(list: readonly TruncatedSnapshot[]) {

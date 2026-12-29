@@ -122,7 +122,7 @@
     {
       watchScope: true,
       pollMs: PULL_REQUESTS_POLL_MS,
-      pollWhile: (d) => !continuation.state.loading && !syncing &&
+      pollWhile: (d) => !editor?.dirty() && !linkedEditor?.dirty() && !continuation.state.loading && !syncing &&
         (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0),
       onData: (data) => {
         background.accepted(data.fetched);

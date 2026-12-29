@@ -85,6 +85,36 @@ it('expires only the older repository while automatic refresh is disabled', asyn
   expect(posts.filter(path => path.endsWith('/sync'))).toEqual([]);
 });
 
+it('keeps a dirty PR mounted when an unrelated snapshot expires', async () => {
+  const now = Date.now();
+  let removed = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: ['a', 'b'].map(id => ({
+      ...connections[0], id, repoId: id, name: id, generation: 1,
+    })) });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/pull-requests?')) {
+      const old = url.includes('/a/');
+      if (old && removed) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+      return Response.json({ items: removed ? [] : [{ ...samplePull, title: old ? 'Expiring' : 'Editing' }],
+        freshness: 'current', fetchedAt: new Date(now - (old ? 897_000 : 0)).toISOString(), nextCursor: null });
+    }
+    if (url.endsWith('/pull-requests/84')) return Response.json({ key: '84', title: 'Editing', source: 'topic',
+      target: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), state: 'open', complete: true, body: '', diff: '+history' });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Editing' }).click();
+  await page.getByRole('button', { name: 'Review changes' }).click();
+  await page.getByRole('button', { name: 'Edit pull request' }).click();
+  await page.getByLabelText('PR title').fill('Unfinished');
+  removed = true;
+  await expect.element(page.getByText(/Updates available/)).toBeVisible();
+  await expect.element(page.getByText('Expiring')).not.toBeInTheDocument();
+  await expect.element(page.getByLabelText('PR title')).toHaveValue('Unfinished');
+});
+
 it('rechecks a draft PR after navigation without storing private fields or posting a fresh request', async () => {
   const writes: { requestId: string }[] = [];
   let reads = 0;
