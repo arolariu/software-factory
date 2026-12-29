@@ -504,14 +504,19 @@ The copy does not enable offline runs. If planning pauses, check access,
 the open issue, default branch and any existing run branch before retrying.
 If the repository changed its default branch, stop and start a new run to
 use the new target. Refreshing the copy never rebases a run in progress.
+A run in progress keeps its original target branch and clones it directly
+once its workspace expires. If a kept workspace's origin no longer matches
+the connection, the run pauses with a workspace error instead of retrying.
 
 Use Git 2.38 or newer. Check network access, repository contents permissions
 and free space. The connector checks for 1 GiB free and limits cached packs
 to 2 GiB per repository and 8 GiB overall, evicting other copies first.
 These limits include temporary publication packs. The connector checks space
 before and after transfers and samples it every 250 ms during writes. Allow
-extra space for transfers and run workspaces. Refresh checks Git object
-integrity, rebuilding a copy with missing or corrupt objects. The factory
+extra space for transfers and run workspaces. Each refresh hashes every
+cached Git object and rebuilds a copy with missing or corrupt objects. Near
+the 2 GiB limit this can take minutes; a check that runs longer than
+10 minutes fails the refresh. The factory
 only removes copies it marked as its own. Protect the data directory: the
 clone includes tracked files and history outside the indexing policy.
 Disconnect to retire the local copy. Classic Git uses its existing repository.

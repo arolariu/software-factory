@@ -296,7 +296,7 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
           }
           if (expected && (expected.sha !== verified.sha || expected.branch !== verified.branch ||
             expected.verifiedAt !== verified.verifiedAt)) return false;
-          if (branch !== verified.branch) throw new Error('SOURCE_CHANGED');
+          if (branch !== verified.branch) return false;
           return seedClone(entry.dir, path, verified, remote, abort, () => guard(owner, id, entry));
         });
       },

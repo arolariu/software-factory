@@ -23,6 +23,7 @@ import {
   formatLocalWorkspaceGitSummary,
   GitExecError,
 } from '../runtimes/factory-managed/git-exec.js';
+import { PlanningSourceError } from '../runtimes/factory-managed/workspace/workspace.js';
 import { isApiFixSubject } from '../runtimes/github-managed/pieces.js';
 import { isVisualEvidenceSession } from '../states.js';
 import {
@@ -490,7 +491,10 @@ export function createReconcileHelpers(
     summary: string;
     lockedPaths: string[];
     subcommand?: string;
+    final?: boolean;
   } | null {
+    // The message already names the owner's next step, and retrying cannot change the workspace's source.
+    if (error instanceof PlanningSourceError) return { scope: 'local', summary: error.message, lockedPaths: [], final: true };
     if (error instanceof GitExecError) {
       const classification = classifyGitError(error);
       if (classification.scope === 'remote') {
@@ -548,9 +552,10 @@ export function createReconcileHelpers(
       }
 
       const failures = (state.localWorkspaceFailures.get(runId) ?? 0) + 1;
-      if (failures >= LOCAL_WORKSPACE_MAX_RETRIES) {
+      if (failures >= LOCAL_WORKSPACE_MAX_RETRIES || localFailure.final) {
         state.localWorkspaceFailures.delete(runId);
-        const attentionNote = `${localFailure.summary}. Close any process using the workspace, then recheck or retry.`;
+        const attentionNote = localFailure.final ? localFailure.summary
+          : `${localFailure.summary}. Close any process using the workspace, then recheck or retry.`;
         const transitioned = store.atomic(() => {
           const ws = store.workspace(runId);
           if (ws && ws.state !== 'cleaned') {

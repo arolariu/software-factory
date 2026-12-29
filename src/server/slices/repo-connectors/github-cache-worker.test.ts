@@ -70,6 +70,21 @@ it('discards the outstanding sweep and refuses launches after shutdown', async (
   await expect(worker.refreshForRun(owner, 'a', 1)).rejects.toMatchObject({ name: 'AbortError' });
 });
 
+it('runs the startup sweep of a restarted worker once the stopped sweep has unwound', async () => {
+  const slow = Promise.withResolvers<void>();
+  const visits: string[] = [];
+  const worker = fixture(async (_, id) => { visits.push(id); if (visits.length === 1) await slow.promise; });
+  worker.start();
+  await vi.advanceTimersByTimeAsync(1);
+  worker.stop();
+  worker.start();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(visits).toEqual(['a']);
+  slow.resolve();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(visits).toEqual(['a', 'a', 'b']);
+});
+
 it('counts degraded launch refreshes as failures without sending source details to metrics', async () => {
   const reader = new PeriodicExportingMetricReader({
     exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),

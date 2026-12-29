@@ -8,6 +8,8 @@ const config = '[core]\n\trepositoryformatversion = 0\n\tbare = true\n';
 const gib = 1024 ** 3;
 const owned = /^[a-f0-9]{64}\.git(?:\.init)?$/u;
 const marker = 'factory-cache';
+// Hashing every object of a cache near its 2 GiB limit can take minutes; a killed check fails the refresh.
+const fullCheckTimeoutMs = 600_000;
 
 function directory(path: string) {
   if (!lstatSync(path, { throwIfNoEntry: false })?.isDirectory()) throw new Error('UNSAFE_CACHE');
@@ -39,7 +41,8 @@ export async function openCache(root: string, dir: string, signal?: AbortSignal)
     checkCache(dir);
     try {
       // Fetch checks incoming objects only. A cache hit must also verify the blobs already on disk.
-      await bareText(dir, ['fsck', '--full', '--no-dangling', '--no-progress'], signal && { signal });
+      await bareText(dir, ['fsck', '--full', '--no-dangling', '--no-progress'],
+        { timeout: fullCheckTimeoutMs, ...(signal && { signal }) });
     } catch (error) {
       signal?.throwIfAborted();
       if (!(error instanceof LocalGitFailure) || !error.exitCode) throw error;

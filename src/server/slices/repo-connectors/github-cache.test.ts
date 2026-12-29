@@ -104,7 +104,7 @@ it('reads reachable history but refuses unrelated commits and a reserved default
   expect(await objects.list(source, signal)).toHaveLength(1);
   const old = { source, parent: null, author: 'Fixture', message: 'index', files: new Map() };
   await expect(objects.publish(old)).rejects.toThrow('SOURCE_CHANGED');
-  await expect(objects.seed(join(root, 'run'), 'ignored', root, signal)).rejects.toThrow();
+  expect(await objects.seed(join(root, 'run'), 'ignored', root, signal)).toBe(false);
   await expect(objects.seed(join(root, 'run'), 'main', root, AbortSignal.abort())).rejects.toThrow();
   expect(existsSync(join(root, 'run'))).toBe(false);
   expect(readdirSync(root).some(name => name.startsWith('.factory-seed-'))).toBe(false);
@@ -304,7 +304,7 @@ it('keeps verified evidence on the owner API throughout retry, sanitizes failure
     if (args[0] === 'ls-remote') {
       throw Object.assign(new gitProcess.LocalGitFailure(128, false, 'NETWORK'), { message: 'private diagnostic' });
     }
-    if (args.includes('--full') && args.includes(verified.sha)) {
+    if (args.includes('--connectivity-only') && args.includes(verified.sha)) {
       checking.resolve();
       await release.promise;
     }
@@ -564,6 +564,20 @@ it('rebuilds an owned copy whose advertised tip lost its object pack', async () 
   await cache.prepare(owner, 'id');
   const files = await cache.bind(owner, 'id', 1).list(git('rev-parse', 'HEAD'), new AbortController().signal);
   expect(files).toHaveLength(1);
+});
+
+it('gives the full check of a large existing cache more time than an ordinary Git call', async () => {
+  const { cache, owner } = fixture();
+  await cache.prepare(owner, 'id');
+  const bare = gitProcess.bareText;
+  const checks: (number | undefined)[] = [];
+  const spy = vi.spyOn(gitProcess, 'bareText').mockImplementation(async (dir, args, options) => {
+    if (args[0] === 'fsck') checks.push(args.includes('--full') ? options?.timeout ?? 60_000 : -1);
+    return bare(dir, args, options);
+  });
+  onTestFinished(() => spy.mockRestore());
+  await cache.refreshForRun(owner, 'id', 1);
+  expect(checks).toEqual([600_000]);
 });
 
 it('repairs damaged cached blob contents before reporting an unchanged tip as verified', async () => {

@@ -294,10 +294,11 @@ export function createGitWorkspacePort(options: {
       throw new PlanningSourceError('The remote run branch already exists. Check the branch or stop and start a new run.');
     }
     const local = await readGitObjectOid(workspacePath, `refs/heads/${branchName}`, signal);
-    if (local && local !== baseSha) {
+    // A held launch leaves its branch at the older base; that branch has no work of its own to keep.
+    if (local && local !== baseSha && !(await isAncestor(workspacePath, local, baseSha, signal))) {
       throw new PlanningSourceError('The local run branch already has work on it. Stop and start a new run.');
     }
-    const args = local ? ['checkout', branchName] : ['checkout', '--no-track', '-b', branchName, baseSha];
+    const args = local === baseSha ? ['checkout', branchName] : ['checkout', '--no-track', '-B', branchName, baseSha];
     await git(workspacePath, args, { signal });
     const headSha = (await git(workspacePath, ['rev-parse', '--verify', 'HEAD'], { signal })).stdout.trim();
     if (headSha !== baseSha) throw new PlanningSourceError('The planning checkout changed. Retry planning.');

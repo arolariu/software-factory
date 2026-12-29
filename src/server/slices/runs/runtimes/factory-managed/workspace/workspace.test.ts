@@ -254,11 +254,26 @@ describe.concurrent('createGitWorkspacePort', () => {
     const input = { runId: 'run_collision', defaultBranch: 'main', branchName: 'factory/existing', remoteUrl: bareRemote, auth: testAuth };
     const launch = { kind: 'unavailable', reason: 'FETCH_FAILED' } as const;
     const initial = await port.ensureWorkspace(input);
+    await runGit(['commit', '--allow-empty', '-m', 'Unrecorded work'], { cwd: initial.workspacePath, env: authorEnv });
+    const work = (await runGit(['rev-parse', 'HEAD'], { cwd: initial.workspacePath })).stdout.trim();
     await pushRemoteCommit(fixture, 'main', { 'new-base.txt': 'advanced' }, 'Advance');
     await expect(port.ensureWorkspace({ ...input, launch })).rejects.toThrow(/branch/i);
-    expect((await runGit(['rev-parse', 'HEAD'], { cwd: initial.workspacePath })).stdout.trim()).toBe(initialSha);
+    expect((await runGit(['rev-parse', 'HEAD'], { cwd: initial.workspacePath })).stdout.trim()).toBe(work);
+    expect(work).not.toBe(initialSha);
     await runGit(['push', bareRemote, 'HEAD:refs/heads/factory/existing'], { cwd: seedDir });
     await expect(port.ensureWorkspace({ ...input, runId: 'other_collision', launch })).rejects.toThrow(/branch/i);
+  });
+
+  it('moves a held launch branch with no work of its own to the newer default on retry', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const input = { runId: 'run_held', defaultBranch: 'main', branchName: 'factory/held', remoteUrl: fixture.bareRemote, auth: testAuth };
+    const launch = { kind: 'unavailable', reason: 'FETCH_FAILED' } as const;
+    const held = await fixture.port.ensureWorkspace({ ...input, launch });
+    expect(held.headSha).toBe(fixture.initialSha);
+    const tip = await pushRemoteCommit(fixture, 'main', { 'new-base.txt': 'advanced' }, 'Advance');
+    const retried = await fixture.port.ensureWorkspace({ ...input, launch });
+    expect(retried).toMatchObject({ baseSha: tip, headSha: tip, diverged: false });
+    expect(readFileSync(join(retried.workspacePath, 'new-base.txt'), 'utf8')).toBe('advanced');
   });
 
   it('does not reset unexpected work on an unpublished branch when restoring a planner', async ({ onTestFinished }) => {

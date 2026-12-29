@@ -16,6 +16,7 @@ export function createGitHubCacheWorker(deps: {
   let timer: NodeJS.Timeout | undefined;
   let lifecycle = new AbortController();
   let busy = false;
+  let startupOwed = false;
 
   async function sweep(signal: AbortSignal) {
     const owner = deps.owner();
@@ -32,9 +33,14 @@ export function createGitHubCacheWorker(deps: {
   function tick() {
     if (busy) return;
     busy = true;
+    startupOwed = false;
     void sweep(lifecycle.signal)
       .catch(error => logEvent('warn', 'REPOSITORY_SWEEP_FAILED', {}, error))
-      .finally(() => { busy = false; });
+      .finally(() => {
+        busy = false;
+        // A restart during a stopped sweep still owes its startup sweep; missed interval ticks are not replayed.
+        if (startupOwed && !lifecycle.signal.aborted) tick();
+      });
   }
   const refreshForRun: RefreshForRun = async (owner, id, generation, signal) => {
     lifecycle.signal.throwIfAborted();
@@ -51,6 +57,7 @@ export function createGitHubCacheWorker(deps: {
       if (timer) return;
       lifecycle = new AbortController();
       timer = setInterval(tick, intervalMs).unref();
+      startupOwed = true;
       tick();
     },
     stop() {

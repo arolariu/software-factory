@@ -45,7 +45,8 @@ export async function readSnapshot(binding: SnapshotBinding, key: Uint8Array, si
     throw new Error('INVALID_SNAPSHOT');
   }
   await verifyCommit(dir, retained(data.source), data.source.sha, signal);
-  await bareText(dir, ['fsck', '--full', '--no-dangling', '--no-progress', data.source.sha], { signal });
+  // openCache has hashed every object this refresh, and seeding re-hashes what it copies; prove only reachability.
+  await bareText(dir, ['fsck', '--connectivity-only', '--no-dangling', '--no-progress', data.source.sha], { signal });
   return data.source;
 }
 

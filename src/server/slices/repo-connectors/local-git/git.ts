@@ -29,6 +29,7 @@ interface GitOptions {
   index?: string;
   limit?: number;
   signal?: AbortSignal;
+  timeout?: number;
 }
 
 /** File-only unless the connector supplies per-process GitHub authorization. Never expose process errors. */
@@ -65,7 +66,7 @@ export function gitBytes(cwd: string, args: readonly string[], options: GitOptio
       '-c', 'http.followRedirects=false', '-c', 'credential.helper=',
       '-c', 'submodule.recurse=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args,
     ], {
-      cwd, env, encoding: 'buffer', windowsHide: true, timeout: options.githubToken ? 120_000 : 60_000,
+      cwd, env, encoding: 'buffer', windowsHide: true, timeout: options.timeout ?? (options.githubToken ? 120_000 : 60_000),
       maxBuffer: options.limit ?? 4 * 1024 * 1024,
       ...(options.signal && { signal: options.signal }),
     }, (err, bytes, stderr) => {
