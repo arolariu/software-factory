@@ -1,10 +1,13 @@
 import type { FastifyInstance } from 'fastify';
+import Type from 'typebox';
 import { ByIdParams, EmptySchema, id, strictObject } from '../../../shared/core/schemas.js';
-import { informationCommand, informationStatus } from '../../../shared/slices/repository-information/schemas.js';
+import { informationCommand, informationDiscovery, informationDiscoveryProblem, informationPage,
+  informationStatus } from '../../../shared/slices/repository-information/schemas.js';
 import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
 import { ensureCookiePlugin, type HttpSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createRouteRegistrar } from '../../core/http/route-builder.js';
+import { IndexLimit } from './inventory.js';
 import type { createRepositoryInformationModule } from './module.js';
 
 export function registerInformationRoutes(app: FastifyInstance, guards: HttpSessionGuards,
@@ -19,6 +22,26 @@ export function registerInformationRoutes(app: FastifyInstance, guards: HttpSess
   }
   route('GET', url, options, async (req, reply, { requester }) =>
     sendJson(reply, 200, informationStatus, await service().status(requester, req.params.id)));
+  route('POST', `${url}/discover`, { ...options, body: Type.Union([informationPage, EmptySchema]), optionalBody: true },
+    async (req, reply, { requester }) => {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      reply.raw.once('close', cancel);
+      if (reply.raw.destroyed) cancel();
+      try {
+        const page = 'fingerprint' in req.body ? req.body : undefined;
+        const result = await service().discover(requester, req.params.id, controller.signal, page);
+        return sendJson(reply, 200, informationDiscovery, result);
+      } catch (error) {
+        if (error instanceof ApiFailure) throw error;
+        if (error instanceof IndexLimit) {
+          return sendJson(reply, 200, informationDiscoveryProblem, { reason: 'LIMIT_EXCEEDED', limit: error.limit });
+        }
+        const cache = error instanceof Error && ['CACHE_FULL', 'UNSAFE_CACHE', 'CACHE_UNAVAILABLE'].includes(error.message);
+        const reason = cache ? 'CACHE_UNAVAILABLE' : error instanceof Error && error.name === 'TimeoutError' ? 'TIMEOUT' : 'FAILED';
+        return sendJson(reply, 200, informationDiscoveryProblem, { reason });
+      } finally { reply.raw.off('close', cancel); }
+    });
   route('POST', `${url}/recheck`, { ...options, body: EmptySchema }, async (req, reply, { requester }) =>
     sendJson(reply, 200, informationStatus, await service().recheck(requester, req.params.id)));
   route('POST', `${url}/operations`, { ...options, body: informationCommand }, async (req, reply, { requester }) =>

@@ -76,8 +76,7 @@ it('emits structured OTel logs with active span correlation and zero direct cons
 it('exports indexing diagnostics without the repository contents or input identifiers', () => {
   const safe = {
     'index.phase': 'reading', 'limit.resource': 'Source files', 'limit.actual': 5100, 'limit.maximum': 5000,
-    'files.count': 5000, 'files.reused': 50, 'bytes.count': 42000, 'candidate.count': 14, 'selected.count': 2,
-    'score.max': 0.7, 'cache.hit': true, duration_ms: 70,
+    'files.count': 5000, 'files.reused': 50, 'bytes.count': 42000, 'cache.hit': true, duration_ms: 70,
   };
   logEvent('warn', 'INFORMATION_OPERATION_FAILED', { ...safe, path: 'canary', author: 'canary', vectors: [1], ref: 'canary' });
   const log = logExporter.getFinishedLogRecords().at(-1);

@@ -130,7 +130,9 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       if (!Number.isSafeInteger(pullNumber) || pullNumber < 1 || prefix !== 'copilot-review' || !second) {
         throw new ApiFailure('PROVIDER_ERROR');
       }
-      const observed = await github.observeCopilotReview({ pullNumber, headSha: second, providerRef: effect.providerRef });
+      const observed = await github.observeCopilotReview({
+        pullNumber, headSha: second, providerRef: effect.providerRef, requestedAt: effect.reservedAt,
+      });
       if (observed.status === 'completed' || observed.status === 'pending') return observed.providerRef ?? 'pending';
       if (observed.status === 'absent') return null;
       if (observed.status === 'retry') {

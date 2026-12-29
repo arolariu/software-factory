@@ -12,22 +12,30 @@ const treeSchema = Type.Object({
 });
 
 export function githubSource(repositoryId: string, get: (path: string, signal: AbortSignal) => Promise<unknown>, objects?: {
+  verify?(): void;
   list(commit: string, signal: AbortSignal): Promise<readonly SourceFile[]>;
   batch(files: readonly SourceFile[], signal: AbortSignal): Promise<readonly Uint8Array[]>;
 }): SourceReader {
   const blobs = new Map<string, Uint8Array>();
   return {
     async preload(files, signal) {
+      signal.throwIfAborted();
       if (!objects || !files.length) return;
       const data = await objects.batch(files, signal);
+      if (data.length !== files.length) throw new Error('CACHE_UNAVAILABLE');
       files.forEach((file, i) => blobs.set(file.blob, data[i]!));
     },
     async pin(signal) {
       const repo = payload(Type.Object({ id: Type.Integer(), default_branch: Type.String({ minLength: 1 }) }),
         await get('', signal));
       if (String(repo.id) !== repositoryId) throw new Error('Repository binding changed');
-      const commit = payload(Type.Object({ sha }), await get(`/commits/${encodeURIComponent(repo.default_branch)}`, signal));
-      return { repositoryId, ref: `refs/heads/${repo.default_branch}`, commit: commit.sha };
+      const branch = repo.default_branch.split('/');
+      if (branch.some(part => !part || part === '.' || part === '..')) throw new Error('Invalid source ref');
+      const ref = `refs/heads/${repo.default_branch}`;
+      const target = payload(Type.Object({ ref: Type.String(), object: Type.Object({ type: Type.Literal('commit'), sha }) }),
+        await get(`/git/ref/heads/${branch.map(encodeURIComponent).join('/')}`, signal));
+      if (target.ref !== ref) throw new Error('Source ref changed');
+      return { repositoryId, ref, commit: target.object.sha };
     },
     async list(pin, signal) {
       if (objects) return objects.list(pin.commit, signal);
@@ -41,6 +49,8 @@ export function githubSource(repositoryId: string, get: (path: string, signal: A
       });
     },
     async read(_pin, file, signal) {
+      signal.throwIfAborted();
+      objects?.verify?.();
       if (objects) return blobs.get(file.blob) ?? (await objects.batch([file], signal))[0]!;
       const blob = payload(Type.Object({ sha, encoding: Type.Literal('base64'), content: Type.String() }),
         await get(`/git/blobs/${file.blob}`, signal));

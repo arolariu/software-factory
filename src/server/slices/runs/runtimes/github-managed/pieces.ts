@@ -227,7 +227,7 @@ async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullIn
 }
 
 // A review that also changed other files doesn't count, and uses up its round: the next round is asked for while one is left.
-// With none left, the piece is ready with a note, its findings unknown, and this round doesn't count.
+// With none left, the owner can retry the review; an invalid verdict cannot make the piece ready.
 function useUpRound(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, row: SessionRecord, pull: PullInfo): void {
   const { run, store } = ctx;
   const left = piece.roundsUsed < RUN_LIMITS.maxReviewRounds;
@@ -239,7 +239,7 @@ function useUpRound(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, r
       store.updatePiece(run.id, piece.pieceId, { roundsUsed: piece.roundsUsed + 1 });
       return;
     }
-    store.updatePiece(run.id, piece.pieceId, { state: 'ready', openFindings: null, blocker: null });
+    store.updatePiece(run.id, piece.pieceId, { state: 'in_review', openFindings: null, blocker: 'reviewer_failed' });
     store.addActivity(run.id, 'note', pieceNotes.reviewChangedCode, piece.pieceId);
   });
 }
@@ -501,7 +501,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
   let observed: Awaited<ReturnType<typeof github.observeCopilotReview>>;
   try {
     observed = await github.observeCopilotReview({
-      pullNumber: pull.number, headSha, providerRef: stored.apiReviewStatus === 'completed'
+      pullNumber: pull.number, headSha, requestedAt: startedAt, providerRef: stored.apiReviewStatus === 'completed'
         ? stored.apiReviewProviderRef : requested.ref,
     });
   } catch (error) {

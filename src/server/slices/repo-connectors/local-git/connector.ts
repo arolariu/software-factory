@@ -214,14 +214,20 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     return localCheckpoints(binding, tracker(binding));
   }
 
-  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems,
-    standalone: (binding: LocalBinding) => localStandalone(binding, tracker(binding)),
-    media, image, documentation, informationSource, runHost, checkpoints,
-    informationPublication: (binding: LocalBinding) => informationPublication(binding, () => {
+  function informationGuard(binding: LocalBinding) {
+    return () => {
       const current = store.binding(binding.ownerId, binding.connectionId);
       if (!current || current.generation !== binding.generation || current.repositoryId !== binding.repositoryId ||
         current.identity !== binding.identity || current.targetBranch !== binding.targetBranch) throw new ApiFailure('ACCESS_DENIED');
-    }),
+      checkRepository(binding);
+    };
+  }
+
+  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems,
+    standalone: (binding: LocalBinding) => localStandalone(binding, tracker(binding)),
+    media, image, documentation, runHost, checkpoints,
+    informationSource: (binding: LocalBinding) => informationSource(binding, informationGuard(binding)),
+    informationPublication: (binding: LocalBinding) => informationPublication(binding, informationGuard(binding)),
     bindRunHistory(handler: NonNullable<typeof importer>) { importer = handler; },
   };
 }

@@ -54,6 +54,8 @@ status. The server sends the HTML shell only for page navigations.
 ## Linux container
 
 The [Containerfile](../Containerfile) builds the portal and server.
+Its separate pinned SDK stage builds the self-contained Linux x64 C# compiler.
+The final image includes the compiler and notices but no SDK or package feed.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -222,8 +224,12 @@ the staged product and `npm run desktop:package` to build the current host's
 package under `src-tauri/target/desktop-package`. To specify the target and a new
 output directory, use `npm run desktop:package -- <target> <output>`.
 Staging the Node sidecar alone (`bash scripts/package-desktop-sidecar.sh --stage`)
-does not require Rust. The native smoke tests, development shell and package
+does not require Rust. Staging and packaging require `curl` and the
+[pinned .NET SDK](../tools/csharp/global.json), not a system runtime on the
+installed machine. The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
+Desktop CI and the release workflow [unpack the finished distribution](../scripts/unpack-desktop-package.sh)
+and run the offline C# binding check using its own Node and compiler.
 What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
 treat it as a test build.
 
@@ -403,7 +409,8 @@ by hand once.
 ### Release a version
 
 A release is made by [one workflow](../.github/workflows/release.yml), which stops at a draft.
-Nothing publishes it but you.
+Nothing publishes it but you. In Copilot, [`/publish-factory-version`](../.github/skills/publish-factory-version/SKILL.md)
+goes through these steps with you, and asks before each one that can't be undone.
 
 **Once, before the first release.** Only you do these, in the repository's settings on GitHub.
 
@@ -413,13 +420,15 @@ Nothing publishes it but you.
    in the repository. If you lose it, installed apps can never update, and each owner must install
    a release by hand. [ADR 0042](adr/0042-releases-and-updates-from-github.md) has the reasons.
 2. **The `release` environment.** In **Settings → Environments**, create `release`. Add yourself
-   as a required reviewer, and leave **Prevent self-review** off, because you are the only one
+   as its only required reviewer, and leave **Prevent self-review** off, because you are the only one
    who can approve your own release. Restrict its deployments to tags that match `v*`.
 3. **Its two secrets.** In `release`, add `TAURI_SIGNING_PRIVATE_KEY` (the content of the private
    key file) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`. Don't add them as repository secrets: a pull
    request's workflow could then reach them.
-4. **A tag rule.** In **Settings → Rules → Rulesets**, protect tags that match `v*`, so that only
-   you can create them, and nobody can move or delete one.
+4. **A tag rule.** In **Settings → Rules → Rulesets**, choose **New ruleset → New tag ruleset**. Set
+   it **Active**, target tags that match `v*`, turn on **Restrict creations**, **Restrict updates**
+   and **Restrict deletions**, and add **Repository admin** as the only bypass. Then only you can
+   create, move or delete a release tag.
 
 **For each release.**
 
@@ -442,7 +451,9 @@ Nothing publishes it but you.
    a day, or at **Check for updates**.
 7. **Update from the previous release** on each system, as in
    [Try the app by hand](#try-the-app-by-hand). If that fails, set the release back to a draft with
-   `gh release edit v0.4.0 --draft=true`. Nobody is offered it any more, and installations that
+   `gh release edit v0.4.0 --draft=true --title "Withdrawn: Software Factory 0.4.0"`, so that the
+   draft isn't taken for one that waits to be published. Installations stop offering it at their
+   next check, within a day, or after a restart if no other release is published. Those that
    already updated stay updated. Fix the cause and release the next version, with a new tag.
 
 **The first two releases rehearse the real path.** Install the first one by hand, then update to
@@ -497,56 +508,133 @@ Disconnect to retire the local copy. Classic Git uses its existing repository.
 
 ## Index a repository
 
-In **Settings → Connections**, expand **Repository index** for the selected
-repository and choose **Index repository**.
-Check the source ref and commit before confirming. GitHub uses the default
+In **Settings → Connections**, expand **Repository index** for the connection.
+Choose **Review folders and formats**. GitHub uses the committed default
 branch. Classic Git uses the connected target branch, not uncommitted files.
+Review lists the tree and reads committed ignore rules, not document contents.
+It shows file counts and sizes for each folder and format, 100 groups per page.
+**Repository root** means files at the top level. Folder names start with
+`./`, even if the folder is named `Repository root`.
+
+Check the groups to include. **Select this page** selects only those groups.
+You can clear a page or uncheck individual groups. This factory remembers your
+confirmed choices for this connection, repository, source branch and policy.
+They include future eligible files of the same format directly in that folder,
+never subfolders or another format. New groups start unchecked. Reconnecting
+or upgrading from a version without saved choices requires a fresh selection.
+Visit every page you want to keep: confirmation replaces the saved selection
+with the checked groups on visited pages. **Cancel review** discards unsaved
+changes. If either revision, the saved selection or the connection changes,
+or the review expires, recheck and review again.
+
+With nothing selected, there is no publication. Otherwise choose **Index
+repository** and check the source, destination and counts before confirming.
+If none of the selected files yields usable evidence, the index is empty.
 The first publication creates an independent `software-factory-information`
-branch. Everyone who can read the repository can read the terms, links,
-declarations and vectors in that branch **and its Git history**. Do not publish
+branch. Everyone who can read the repository can read the terms, links and
+declarations in that branch **and its Git history**. Do not publish
 if those readers should not have that information.
 
 **Re-index repository** checks the latest commit, reuses eligible unchanged
-records and vectors, removes deleted and newly excluded records and refreshes
-links. On a changed revision it reads Markdown again to restore links that
-are no longer ignored, without re-embedding unchanged documents. No commit
-is made for an unchanged revision and format. A moved tip
-makes the index stale immediately. There is no timer. Opening Settings, Sync,
-search and ordinary issue drafting never publish an index. To stop using it,
+records, removes deleted and newly excluded records and refreshes
+links. A change in selection can change the published records even at the
+same revision. An identical result at the same revision needs no commit. A moved tip
+makes the index stale immediately. There is no timer. Opening Settings, Sync
+and ordinary issue drafting never publish an index. To stop using it,
 stop indexing; no branch deletion or schema downgrade is needed. This release
 does not change Create New Issue.
 
 The [source policy](../src/server/slices/repository-information/policy.ts)
-includes Markdown under `docs/`, `adr/` and `adrs/`, root README, PRODUCT,
-DESIGN and CONTRIBUTING Markdown guides, and TypeScript, TSX and C# declarations.
-Committed ignore rules, generated and vendor exclusions, text and secret
-screening apply. A skipped file is not evidence. The parser does not execute
-the project. The packaged Tree-sitter grammars and local `@ternlight/base`
-encoder must be available offline. No hosted model substitutes for a missing
-or damaged asset. The encoder has a 128-token window; long sections may match
-lexically even when their later terms have little influence on the vector.
+recognizes Markdown (`.md`), TypeScript (`.ts`), TSX (`.tsx`), C# (`.cs`),
+JavaScript (`.js`, `.jsx`, `.mjs`, `.cjs`), Python (`.py`), Go (`.go`),
+Rust (`.rs`) and Java (`.java`) in any eligible folder.
+Only regular files qualify. Committed `.gitignore` rules match case-sensitively
+on every host. A nearer rule can override an earlier one, but cannot restore
+files below a still-excluded directory. Hidden paths, generated and vendor
+exclusions and sensitive names remain excluded regardless of negations.
+Unsupported and excluded entries contribute to the
+skipped count, not to the choices. Text and secret checks run after selection.
+A skipped file is not evidence. The parser does not execute
+the project. The bundled Tree-sitter grammars parse declarations locally.
+Structural indexing needs no model. Markdown sections longer than 4,096
+UTF-8 bytes are split into exact byte ranges and counted as one section.
+The index reports links separately from declarations. It checks TypeScript
+and TSX functions and [C# method calls](architecture/README.md#c-call-binding)
+against selected files without loading your project settings or dependencies.
+C# checks stay within each approved folder; incomplete groups and dynamic
+calls do not produce a destination. **Resolved** means one verified
+destination, **missing** means no known destination, **ambiguous** means the
+checker could not establish a unique match, and **unsupported** includes
+runtime calls and calls inside inactive C# branches. The C# `nameof` operator
+is not a call. Only resolved links select a target. Malformed code files count as skipped.
+See [what each parser recognizes](architecture/README.md#structural-index-capabilities).
 
-Limits include 100,000 tree entries, 5,000 eligible files, 512 KiB per source,
-64 MiB total source data, 4,096 record shards and 64 MiB of shards. GitHub.com
-uses a single guarded Git push for a new index and for updates exceeding
-1,000 paths or 10 MiB of added content. These commits are unsigned. Smaller
-updates use GitHub's conditional GraphQL commit. Check access and branch rules;
+Review skips source files larger than 512 KiB (524,288 bytes) without
+reading them. For otherwise eligible files above that limit, it shows
+the count, largest size and limit, not the filenames. You can still select
+the remaining groups.
+
+Indexing allows up to 100,000
+tree entries and 256 ignore files (1 MiB total). Choose at most 5,000
+groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHub count entries as Git lists
+them. The source listing can occupy up to 320,000,000 bytes, including
+paths and Git metadata.
+During extraction the factory allows up to 262,144 references across the
+whole build, including TypeScript and C# calls and links to selected files later
+skipped. Each compiler has a two-minute deadline. Cancelling a check or
+exceeding its limits stops indexing without publishing partial results.
+The index can hold 4,096 shards, each with up to 4,096 records, 4,096
+references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
+The complete version 2 index, including its schema and manifest, must
+fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
+index before reading its blobs. If these limits are exceeded, Settings shows
+the measured count or byte size and the limit, without naming a source file.
+Nothing is published. Reduce eligible content before retrying.
+
+GitHub.com uses a single guarded Git push for a new index and for updates
+exceeding 1,000 paths or 10 MiB of added content. These commits are unsigned.
+Smaller updates use GitHub's conditional GraphQL commit. Check access,
+signing requirements and branch rules;
 on Classic Git, switch away from the information branch in every worktree.
 After a definite publication failure, retry within five minutes to reuse
-the latest in-memory staging result for the same connection and revisions.
+the latest in-memory staging result for the same connection, revisions and selection.
+Disconnecting, losing write permission or changing the approved selection
+invalidates that retry. Losing write permission alone does not remove read
+access to an already verified snapshot. A failed GitHub information-branch
+download can leave the source copy ready: refresh the local copy, then
+recheck the index. A changed head instead requires a new review.
 Review a renamed default branch before re-indexing: it requires a full rebuild.
+Both connectors read pinned blobs in batches. Classic Git uses the local
+object store and an isolated index, never the checkout or an upstream.
 
 - **Cancel indexing** stops staging. Publication cannot be undone by cancellation.
-- **Recheck index** reads the refs and reconciles interrupted work. A lost reply
+  Confirmation has already saved your choices locally. If narrowing fails or
+  is cancelled, the old index stays **Out of date**. Review the saved groups
+  and choose **Re-index repository** to rebuild. Rechecking alone never publishes.
+- **Recheck index** reads the refs and reconciles interrupted work. It can
+  confirm a dispatched commit within the latest 32 commits of linear history
+  by checking its parent, operation marker, author and full tree. A lost reply
   is not permission to repeat a write. An unresolved result blocks another
   command; inspect the branch history before taking recovery action. After
   reconnecting, recheck can settle the previous connection's receipt, but
   the new connection still needs to verify and adopt that head.
-- **Verify and adopt** checks an existing snapshot against its pinned source
-  and rebuilds local vectors without writing to Git. Review the displayed
-  author, timestamp and head first. Verification needs the original revision.
+- **Verify and adopt** checks an existing version 2 snapshot against its pinned
+  source without writing to Git. This also works with read-only access after
+  an upgrade or a change that invalidated local approval. Review the displayed
+  author, timestamp and head, then choose exactly the groups used to publish
+  the index, even groups whose files were all skipped. A narrower selection
+  cannot verify it. The branch cannot supply permission. Verification needs
+  the original revision and the same eligible files with unchanged paths and
+  contents in those groups at the reviewed revision.
   If it is stale, re-index after adoption. Unsupported formats, mismatched
   contents and unexpected branches are not overwritten.
+- A locally verified index appears **Out of date** after a change to ICU
+  word segmentation or an upgrade from case-insensitive ignore matching.
+  Review your groups again after the ignore policy changes; previous approvals
+  do not carry over. The same rebuild applies to a locally verified version 1 index.
+  Choose **Re-index repository** to rebuild from committed files. An unfamiliar
+  index in these cases cannot be adopted. Rebuild it on the original installation
+  first. For a newer format, update the factory instead of downgrading the branch.
 - If the verified branch disappears, restore the verified head and recheck.
   Removing content from the latest index does not erase prior commits.
 

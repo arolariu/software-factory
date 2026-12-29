@@ -1,5 +1,6 @@
 /node_modules/
 /dist/
+/.csharp/
 /src-tauri/target/
 /src-tauri/app/gen/
 /src-tauri/app/permissions/

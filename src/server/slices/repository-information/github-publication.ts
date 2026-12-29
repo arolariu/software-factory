@@ -1,4 +1,5 @@
 import Type from 'typebox';
+import { checkInformationSizes } from '../../../shared/slices/repository-information/limits.js';
 import { INFORMATION_BRANCH } from '../../../shared/slices/repository-information/manifest.js';
 import { payload } from '../../core/provider/github-rest.js';
 import type { GitDataApiClient } from '../artifacts/module.js';
@@ -18,20 +19,18 @@ async function readTree(api: Client, head: string) {
   const commit = payload(Type.Object({ sha, tree: object }), await api.request(`/git/commits/${head}`));
   if (commit.sha !== head) throw new Error('HEAD_CHANGED');
   const { tree } = payload(treeSchema, await api.request(`/git/trees/${commit.tree.sha}?recursive=1`));
+  const entries = tree.flatMap(entry => {
+    if (entry.type === 'tree' && entry.mode === '040000' && entry.path === 'records') return [];
+    if (entry.type !== 'blob' || entry.mode !== '100644' || entry.size === undefined) throw new Error('FOREIGN_BRANCH');
+    return [{ path: entry.path, size: entry.size, blob: entry.sha }];
+  });
+  checkInformationSizes(entries);
   const result = new Map<string, string>();
-  let total = 0;
-  for (const entry of tree) {
-    if (entry.type === 'tree' && entry.mode === '040000' && entry.path === 'records') continue;
-    if (entry.type !== 'blob' || entry.mode !== '100644' || entry.size === undefined || entry.size > 4 * 1024 ** 2 ||
-        !/^(?:manifest|schema|records\/\d{4})\.json$/u.test(entry.path) ||
-        result.has(entry.path)) throw new Error('FOREIGN_BRANCH');
+  for (const entry of entries) {
     const blob = payload(Type.Object({ sha, encoding: Type.Literal('base64'), content: Type.String() }),
-      await api.request(`/git/blobs/${entry.sha}`));
+      await api.request(`/git/blobs/${entry.blob}`));
     const bytes = Buffer.from(blob.content, 'base64');
-    total += bytes.length;
-    if (blob.sha !== entry.sha || bytes.length !== entry.size || total > 66 * 1024 * 1024) {
-      throw new Error('Invalid information blob');
-    }
+    if (blob.sha !== entry.blob || bytes.length !== entry.size) throw new Error('Invalid information blob');
     result.set(entry.path, bytes.toString());
   }
   return result;

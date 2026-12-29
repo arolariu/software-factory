@@ -20,11 +20,13 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v62**. The oldest version that can be upgraded is v56.
+The current version is **v63**. The oldest version that can be upgraded is v56.
 Version 60 adds recovery aliases and a partial index for pending issue receipts. Re-entering an unchanged
 submission after a reload can find its unresolved write without storing the draft body.
 Version 61 adds receipts for standalone GitHub pull request writes and a unique index
 that prevents overlapping pending writes for the same scoped source or pull request.
+Version 62 adds repository information receipts. Version 63 adds local scope and binds new
+receipts to it. Existing verified heads remain known for a rebuild but grant no approvals.
 
 ## Conventions
 
@@ -96,7 +98,8 @@ must match the schema, name its columns and not read a whole large table. An ind
 
 | Table | What it holds | Kept until |
 |---|---|---|
-| `repository_information_operations` | Index publication receipts and locally verified information heads, scoped to one connection generation. No document text or vectors. | The connection is deleted |
+| `repository_information_operations` | Index publication receipts and locally verified information heads, scoped to one connection generation. No document text. | The connection is deleted |
+| `repository_information_scope` | Local approvals by connection generation, repository key, source ref, policy and exact folder/format digest. The revision changes with the selection. | Replaced by owner confirmation or cleared on disconnect |
 
 ### Connectors
 
@@ -228,6 +231,7 @@ documents name their columns, because `SELECT *` would compute these too.
 | `artifact_effects_confirmed_final`, `issue_brainstorm_publications_confirmed_final`, `job_draft_publish_effects_confirmed_final`, `job_github_launch_effects_confirmed_final`, `local_git_operations_confirmed_final`, `pull_request_writes_confirmed_final`, `repository_information_operations_confirmed_final`, `repository_issue_updates_confirmed_final`, `run_effects_confirmed_final` | Refuse an update that takes a confirmed write to another state, so that nothing sends it again. A [test](../../src/server/core/persistence/ledgers.test.ts) finds a ledger without this rule. |
 | `snapshot_<table>_insert`, `snapshot_<table>_update`, `snapshot_<table>_delete` | Mark a run of this installation as changed, so that its snapshot is published again: they raise the snapshot version. A time alone is no change. On `run_plan_revisions`, `run_pieces`, `run_piece_checks`, `run_piece_dependencies`, `run_piece_closed_pulls`, `run_sessions`, `run_review_rounds`, `run_cost_checkpoints`, `run_conflict_stages`, `run_conflict_attempts`, `run_effects` and `run_activity`. |
 | `current_connections` | Connections that new work may use: neither retired nor being removed |
+| `repository_information_scope_retired` | Remove local index approvals when removal starts, a connection retires or its generation changes. |
 
 A statement that changes `runs` itself raises the version itself. Queueing the publication stays in the code.
 

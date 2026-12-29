@@ -18,7 +18,6 @@ import {
 } from '../../slices/artifacts/module.js';
 import { createMetadataStore } from '../../slices/artifacts/metadata-store.js';
 import { draftWorkItemWithClient } from '../../slices/issues/drafting/drafter.js';
-import * as embeddings from '../../slices/repository-information/embeddings.js';
 import type {
   FieldDraftContext,
   OfflineDraftClient,
@@ -1132,9 +1131,11 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
       .mockResolvedValueOnce(Response.json({ id: 42, login: 'fixture', name: 'Fixture' }))
       .mockResolvedValueOnce(Response.json({ id: 91, default_branch: 'stable' }))
-      .mockResolvedValueOnce(Response.json({ sha: 'a'.repeat(40) }))
+      .mockResolvedValueOnce(Response.json({ ref: 'refs/heads/stable', object: { type: 'commit', sha: 'a'.repeat(40) } }))
       .mockResolvedValueOnce(Response.json({}, { status: 404 }));
-    expect((await indexStatus()).json()).toMatchObject({ state: 'not_indexed', source: { ref: 'refs/heads/stable' } });
+    expect((await indexStatus()).json()).toMatchObject({
+      state: 'not_indexed', source: { ref: 'refs/heads/stable', commit: 'a'.repeat(40) },
+    });
     transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
       .mockResolvedValueOnce(Response.json({ id: 99, login: 'other' }));
     expect((await indexStatus()).statusCode).toBe(403);
@@ -1218,13 +1219,11 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     transport.mockResolvedValueOnce(Response.json([
       { name: ' bug ' }, { name: '   ' }, { name: 'x'.repeat(51) }, { name: 123 }, {},
     ]));
-    using unavailableModel = vi.spyOn(embeddings, 'openLocalModel').mockRejectedValue(new Error('offline'));
     const d1 = await server.inject({
       method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'fix crash' },
     });
     expect(d1.statusCode).toBe(200);
     expect(d1.json()).toEqual({ title: 'Draft for me/repo', body: 'Issues:|Labels:bug', labels: [] });
-    expect(unavailableModel).not.toHaveBeenCalled();
 
     data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(ghConn.id, 'work_items', 1, 'r1', Date.now());
     data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)').run(

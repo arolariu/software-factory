@@ -524,6 +524,8 @@ export interface GitHubPort {
     pullNumber: number;
     headSha: string;
     providerRef: string | null;
+    // When the review was requested, in epoch milliseconds. Without it, any Copilot review of the head can match a request.
+    requestedAt?: number;
   }): Promise<CopilotReviewObservation>;
   pull(pullNumber: number): Promise<PullInfo | null>;
   createPull(input: { title: string; body: string; head: string; base: string; draft: boolean }): Promise<PullInfo>;

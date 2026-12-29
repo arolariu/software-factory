@@ -60,6 +60,10 @@ jobs:
       - run: npm install --global npm@12.2.3
       - run: npm ci --ignore-scripts --strict-peer-deps
       - run: npm exec -- playwright install --with-deps chromium
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5
+        with:
+          global-json-file: tools/csharp/global.json
+      - run: npm run build:csharp
       - run: npm run coverage
 
   package:
@@ -120,12 +124,15 @@ jobs:
       - name: Test native macOS key store
         if: runner.os == 'macOS'
         run: bash scripts/desktop-test-macos-keyring.sh
+      - uses: actions/setup-dotnet@d4c94342e560b34958eacfc5d055d21461ed1c5d # v5
+        with:
+          global-json-file: tools/csharp/global.json
       - name: Build native package
         run: |
           bash scripts/package-desktop-sidecar.sh \
             "${{ matrix.target }}" \
             "$RUNNER_TEMP/desktop-package"
-      - name: Test packaged sidecar lifecycle
+      - name: Test unpacked compiler and sidecar lifecycle
         run: |
           # From the finished package, and away from the checkout, whose files could stand in for missing ones.
           FACTORY_TEST_DESKTOP_STAGE=$(

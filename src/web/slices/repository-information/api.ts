@@ -1,10 +1,18 @@
-import type { InformationCommandDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
+import type { InformationCommandDto, InformationDiscoveryDto, InformationDiscoveryProblemDto,
+  InformationPageDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
 import { readPortal, sendStore } from '../../shell/http/client.js';
 
 const url = (id: string) => `/api/connections/${encodeURIComponent(id)}/repository-information`;
 
 export function readIndex(id: string, signal: AbortSignal) {
   return readPortal<InformationStatusDto>(url(id), signal);
+}
+
+export async function discoverIndex(id: string, signal: AbortSignal, page?: InformationPageDto) {
+  const result = await sendStore<InformationDiscoveryDto | InformationDiscoveryProblemDto>(
+    `${url(id)}/discover`, 'POST', page ?? {}, signal);
+  if (!result) throw new Error('Missing repository inventory');
+  return result;
 }
 
 async function post(path: string, body: object, signal: AbortSignal) {

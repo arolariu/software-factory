@@ -8,11 +8,13 @@ it('rejects unlisted, duplicate, oversized or substituted GitHub information blo
   const file = { sha, path: 'manifest.json', size: 2, type: 'blob', mode: '100644' };
   let tree: object[] = [];
   let content = 'e30=';
+  let reads = 0;
   const git = githubPublication({
     ref: async () => 'not_modified',
     async request(path) {
       if (path.startsWith('/git/commits/')) return { sha: head, tree: { sha } };
       if (path.startsWith('/git/trees/')) return { tree, truncated: false };
+      reads++;
       return { sha, content, encoding: 'base64' };
     },
     async createCommitOnBranch() { throw new Error('unexpected write'); },
@@ -20,10 +22,15 @@ it('rejects unlisted, duplicate, oversized or substituted GitHub information blo
   await expect(git.head()).rejects.toThrow();
   await expect(git.readTree(sha)).rejects.toThrow('HEAD_CHANGED');
   for (const entry of [{ type: 'commit' }, { mode: '100755' }, { path: 'local.txt' }, { size: undefined },
-    { size: 5 * 1024 ** 2 }, { type: 'tree', mode: '040000', path: 'other' }]) {
+    { type: 'tree', mode: '040000', path: 'other' }]) {
     tree = [{ ...file, ...entry }];
     await expect(git.readTree(head)).rejects.toThrow();
   }
+  tree = [file, { ...file, path: 'records/0000.json', size: 4_194_305 }];
+  await expect(git.readTree(head)).rejects.toMatchObject({
+    message: 'LIMIT_EXCEEDED', limit: { resource: 'Index shard', actual: 4_194_305, maximum: 4_194_304 },
+  });
+  expect(reads).toBe(0);
   tree = [file, file];
   await expect(git.readTree(head)).rejects.toThrow('FOREIGN_BRANCH');
   tree = [{ ...file, type: 'tree', mode: '040000', path: 'records' }, file];
@@ -66,6 +73,26 @@ it('retains signed conditional updates for a small diff even with the pack trans
   const previous = new Map([['records/0001.json', 'unchanged']]);
   expect(await git.write(parent, 'c'.repeat(40), new Map(previous).set('manifest.json', '{}'), 'index', previous)).toBe(head);
 });
+
+it.each([[1000, 10 * 1024 ** 2, false], [1001, 0, true], [3, 10 * 1024 ** 2 + 1, true]] as const)(
+  'routes %i paths and %i added bytes at the conditional publication boundary', async (count, bytes, large) => {
+    const parent = 'b'.repeat(40), source = 'c'.repeat(40);
+    const unexpected = async (): Promise<never> => { throw new Error('Unexpected REST write'); };
+    const git = githubPublication({
+      ref: unexpected, request: unexpected, async createCommitOnBranch(input) {
+        expect(input.expectedHeadOid).toBe(parent);
+        return { commitSha: 'conditional' };
+      },
+    }, { readTree: unexpected, async publish(candidate) {
+      expect(candidate.parent).toBe(parent);
+      expect(candidate.source).toBe(source);
+      return 'pack';
+    } }, 'Fixture');
+    const files = new Map(Array.from({ length: count }, (_, i) => [
+      `records/${String(i).padStart(4, '0')}.json`, 'x'.repeat(Math.max(0, Math.min(4 * 1024 ** 2, bytes - i * 4 * 1024 ** 2))),
+    ]));
+    expect(await git.write(parent, source, files, 'update', new Map())).toBe(large ? 'pack' : 'conditional');
+  });
 
 it('creates a GitHub root with no parents and never changes an existing ref to initialize it', async () => {
   const head = 'a'.repeat(40);

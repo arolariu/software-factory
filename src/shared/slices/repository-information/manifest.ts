@@ -18,42 +18,93 @@ const shard = strictObject({
   digest: Type.String({ pattern: '^[a-f0-9]{64}$' }),
 });
 
-export const informationManifest = strictObject({
-  schemaVersion: Type.Literal(1),
+const provenance = {
   repositoryId: label,
   source: informationSource,
   lastIndexedAt: at,
   lastIndexedBy: strictObject({ name: label }),
+};
+const processing = {
+  policyVersion: version,
+  parserVersions: strictObject({ markdown: version, typescript: version, csharp: version }),
+  chunkerVersion: version,
+};
+const shards = Type.Array(shard, { maxItems: 4096 });
+const coverage = { files: count, sections: count, symbols: count, references: count };
+
+const languages = { typescript: version, tsx: version, csharp: version, javascript: version,
+  python: version, go: version, rust: version, java: version };
+export const referenceCoverage = strictObject({ resolved: count, missing: count, ambiguous: count, unsupported: count, malformed: count });
+const statistic = Type.Integer({ minimum: 0, maximum: 1_000_000_000 });
+const profile = strictObject({
+  formats: strictObject({ markdown: count, typescript: count, tsx: count, csharp: count, javascript: count,
+    python: count, go: count, rust: count, java: count }),
+  scripts: strictObject({ latin: statistic, han: statistic, kana: statistic, hangul: statistic,
+    thai: statistic, cyrillic: statistic, arabic: statistic, other: statistic }),
+  identifiers: strictObject({ camel: count, pascal: count, snake: count, other: count }),
+  passages: count, terms: statistic, distinct: statistic,
+});
+export const informationManifest = strictObject({
+  schemaVersion: Type.Literal(2),
+  ...provenance,
+  selectionDigest: Type.String({ pattern: '^[a-f0-9]{64}$' }),
   indexMetadata: strictObject({
-    policyVersion: version,
-    parserVersions: strictObject({ markdown: version, typescript: version, csharp: version }),
-    chunkerVersion: version,
+    policyVersion: version, chunkerVersion: version, graphVersion: version,
+    lexicalVersion: version, icuVersion: Type.String({ pattern: '^[0-9]+(?:\\.[0-9]+){1,3}$', maxLength: 32 }),
+    typescriptVersion: Type.String({ pattern: '^[0-9]+\\.[0-9]+\\.[0-9]+$', maxLength: 32 }),
+    csharpVersion: Type.String({ pattern: '^[0-9]+\\.[0-9]+\\.[0-9]+-[0-9.]+\\+[a-f0-9]{40}$', maxLength: 96 }),
+    dotnetVersion: Type.String({ pattern: '^[0-9]+\\.[0-9]+\\.[0-9]+$', maxLength: 32 }),
+    parserVersions: strictObject({ markdown: version, ...languages }),
+    counts: strictObject({ ...coverage, skipped: count, coverage: referenceCoverage }),
+    profile, shards,
+  }),
+});
+export type InformationManifestDto = Static<typeof informationManifest>;
+
+// Frozen for identifying a previously verified head, never for new publications.
+export const legacyManifest = strictObject({
+  schemaVersion: Type.Literal(1),
+  ...provenance,
+  indexMetadata: strictObject({
+    ...processing,
     rankingVersion: version,
     embedding: strictObject({
       modelId: label, modelRevision: label, tokenizerVersion: label,
       dimensions: Type.Integer({ minimum: 1, maximum: 4096 }),
     }),
-    counts: strictObject({
-      files: count, sections: count, symbols: count, references: count, vectors: count, skipped: count,
-    }),
-    shards: Type.Array(shard, { maxItems: 4096 }),
+    counts: strictObject({ ...coverage, vectors: count, skipped: count }),
+    shards,
   }),
 });
-export type InformationManifestDto = Static<typeof informationManifest>;
+
+function validManifest(value: InformationManifestDto | Static<typeof legacyManifest>) {
+  const { counts, shards } = value.indexMetadata;
+  const date = new Date(value.lastIndexedAt);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value.lastIndexedAt.slice(0, 10) &&
+    value.lastIndexedBy.name.trim() && value.repositoryId.trim() &&
+    value.source.ref !== `refs/heads/${INFORMATION_BRANCH}` &&
+    !value.source.ref.startsWith('refs/heads/software-factory-artifacts-') &&
+    counts.files === shards.length &&
+    new Set(shards.map(({ path }) => path)).size === shards.length &&
+    shards.reduce((sum, entry) => sum + entry.bytes, 0) <= 64 * 1024 * 1024;
+}
 
 export function parseInformationManifest(value: unknown): InformationManifestDto {
+  if (!Value.Check(informationManifest, value) || !validManifest(value)) {
+    throw new Error('Invalid repository information manifest');
+  }
+  const { references, skipped, coverage: { resolved, missing, ambiguous, unsupported, malformed } } = value.indexMetadata.counts;
+  if (references !== resolved + missing + ambiguous + unsupported || malformed > skipped) {
+    throw new Error('Invalid repository information manifest');
+  }
+  return value;
+}
+
+export function parseLegacyManifest(value: unknown) {
   const invalid = new Error('Invalid repository information manifest');
-  if (!Value.Check(informationManifest, value)) throw invalid;
-  const { counts, shards, embedding } = value.indexMetadata;
-  const date = new Date(value.lastIndexedAt);
-  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value.lastIndexedAt.slice(0, 10) ||
-      !value.lastIndexedBy.name.trim() || !value.repositoryId.trim() ||
-      !embedding.modelId.trim() || !embedding.modelRevision.trim() || !embedding.tokenizerVersion.trim() ||
-      value.source.ref === `refs/heads/${INFORMATION_BRANCH}` ||
-      value.source.ref.startsWith('refs/heads/software-factory-artifacts-') ||
-      counts.vectors !== counts.sections + counts.symbols ||
-      (counts.files === 0) !== (shards.length === 0) ||
-      new Set(shards.map(({ path }) => path)).size !== shards.length ||
-      shards.reduce((sum, entry) => sum + entry.bytes, 0) > 64 * 1024 * 1024) throw invalid;
+  if (!Value.Check(legacyManifest, value) || !validManifest(value)) throw invalid;
+  const { counts, embedding } = value.indexMetadata;
+  if (!embedding.modelId.trim() || !embedding.modelRevision.trim() || !embedding.tokenizerVersion.trim() ||
+      counts.vectors !== counts.sections + counts.symbols) throw invalid;
   return value;
 }

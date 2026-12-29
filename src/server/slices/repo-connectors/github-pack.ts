@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { INFORMATION_BRANCH } from '../../../shared/slices/repository-information/manifest.js';
+import { bound } from '../../../shared/slices/repository-information/limits.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { openCache, receivePack, removeCache } from './github-storage.js';
@@ -28,12 +29,14 @@ function stream(ref: string, { parent, files, message, author }: Candidate) {
     `committer Software Factory <factory@localhost.invalid> ${time}`, `data ${Buffer.byteLength(message)}`, message];
   if (parent) input.push(`from ${parent}`);
   input.push('deleteall');
+  bound('Index shards', 'items', files.size - 2, 4096);
   let bytes = 0;
   for (const [path, content] of files) {
     if (!/^(?:manifest|schema|records\/\d{4})\.json$/u.test(path)) throw new Error('Invalid index path');
     const size = Buffer.byteLength(content);
     bytes += size;
-    if (size > 4 * 1024 ** 2 || bytes > 66 * 1024 ** 2 || files.size > 4098) throw new Error('LIMIT_EXCEEDED');
+    bound('Index shard', 'bytes', size, 4 * 1024 ** 2);
+    bound('Index', 'bytes', bytes, 64 * 1024 ** 2);
     input.push(`M 100644 inline ${path}`, `data ${size}`, content);
   }
   return [...input, '', 'done', ''].join('\n');

@@ -1,4 +1,5 @@
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
+import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { createRepositoryInformationModule } from './module.js';
@@ -10,6 +11,18 @@ export const corpusV1 = new Map([
   ['docs/recipes.md', 'blueberry pie recipe'],
   ['Writer.ts', 'export function ReconcileWriter() { return hiddenCanary(); }'],
 ]);
+
+export async function reviewAll(service: ReturnType<typeof createRepositoryInformationModule>, owner: Requester, id: string) {
+  const signal = new AbortController().signal;
+  let page = await service.discover(owner, id, signal);
+  const discovery = page.fingerprint;
+  const selected = page.groups.map(g => g.position);
+  while (page.nextOffset !== null) {
+    page = await service.discover(owner, id, signal, { fingerprint: discovery, offset: page.nextOffset });
+    selected.push(...page.groups.map(g => g.position));
+  }
+  return { discovery, selected };
+}
 
 export async function evaluationFixture(texts = corpusV1) {
   const { db, binding, owner, connectionId } = await connectedFixture();
@@ -43,9 +56,10 @@ export async function evaluationFixture(texts = corpusV1) {
   } };
   const service = createRepositoryInformationModule(deps);
   async function index() {
-    const status = await service.status(owner, connectionId);
+    const status = await service.discover(owner, connectionId, new AbortController().signal);
     return service.start(owner, connectionId, {
-      generation: state.generation, expectedHead: state.head, expectedSource: status.source!,
+      generation: state.generation, expectedHead: state.head, expectedSource: status.source,
+      discovery: status.fingerprint, selected: status.groups.map(g => g.position),
       action: state.head ? 'reindex' : 'index', requestId: String(state.writes + 1),
     });
   }

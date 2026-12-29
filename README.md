@@ -60,6 +60,9 @@ the [Linux container](docs/operations.md#linux-container). To run it in its own 
 You need Bash (Git Bash on Windows) and the exact Node.js and npm versions in
 [package.json](package.json). Node.js comes with a different npm, so install the right one with
 `npm install --global npm@<version>`. Factory-managed runs also need Git 2.38 or later.
+Building from source also needs `curl` and the [.NET SDK pin](tools/csharp/global.json)
+for the offline C# indexer. Windows x64, Linux x64 and macOS ARM64 builds bundle
+their own runtime. You don't need .NET to use an installed app.
 
 ```bash
 git clone https://github.com/arolariu/software-factory.git
