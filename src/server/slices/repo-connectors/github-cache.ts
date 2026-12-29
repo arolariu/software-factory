@@ -296,7 +296,7 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
           if (error instanceof LocalGitFailure || entry.status.problem === 'CACHE_FULL') return false;
           throw error;
         }
-        return queue(async () => {
+        return untilAborted(queue(async () => {
           guard(owner, id, entry);
           const abort = signal ? AbortSignal.any([signal, entry.controller.signal]) : entry.controller.signal;
           abort.throwIfAborted();
@@ -311,7 +311,7 @@ export function createGitHubCache(root: string, current: (owner: Requester, id: 
             expected.verifiedAt !== verified.verifiedAt)) return false;
           if (branch !== verified.branch) return false;
           return seedClone(entry.dir, path, verified, remote, abort, () => guard(owner, id, entry));
-        });
+        }), signal);
       },
       list: (commit: string, signal: AbortSignal) => use(dir => listTree(dir, commit, signal), commit),
       batch: (files: Parameters<typeof readBatch>[1], signal: AbortSignal) => use(dir => readBatch(dir, files, signal)),

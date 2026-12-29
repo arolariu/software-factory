@@ -402,7 +402,10 @@ export function createGitWorkspacePort(options: {
     await configureWorkspaceGit(workspacePath, input.signal);
     if (input.launch) {
       // Planning resets the checkout, so never reuse a kept workspace that holds files nobody committed.
-      if ((await git(workspacePath, ['status', '--porcelain'], { signal: input.signal })).stdout.trim()) {
+      // A seed that failed before its first checkout has no index: its files were never written, only the owner's can exist.
+      const { stdout } = await git(workspacePath, ['status', '--porcelain'], { signal: input.signal });
+      const indexed = existsSync(join(workspacePath, '.git', 'index'));
+      if (stdout.split('\n').some(line => line && (indexed || line.startsWith('??')))) {
         throw new PlanningSourceError('The run workspace has uncommitted changes. Save them elsewhere, then stop and start a new run.');
       }
       return checkoutLaunch(input, workspacePath, input.remoteUrl, input.auth, false);

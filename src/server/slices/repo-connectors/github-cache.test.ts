@@ -592,6 +592,33 @@ it('releases a cancelled launch at once while the shared refresh finishes for ot
   expect(await waiting).toMatchObject({ kind: 'fresh' });
 });
 
+it('releases a cancelled seed queued behind other cache work without creating its workspace', async () => {
+  const { cache, owner, root } = fixture();
+  const launch = await cache.refreshForRun(owner, 'id', 1);
+  if (launch.kind !== 'fresh') throw new Error('Missing test source');
+  const observed = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const bare = gitProcess.bareText;
+  const spy = vi.spyOn(gitProcess, 'bareText').mockImplementation(async (dir, args, options) => {
+    if (args[0] === 'ls-remote') {
+      observed.resolve();
+      await release.promise;
+    }
+    return bare(dir, args, options);
+  });
+  onTestFinished(() => spy.mockRestore());
+  const background = cache.prepare(owner, 'id');
+  await observed.promise;
+  const cancelled = new AbortController();
+  const path = join(root, 'cancelled-seed');
+  const seeding = cache.bind(owner, 'id', 1).seed(path, 'main', root, cancelled.signal, launch.source);
+  cancelled.abort();
+  await expect(seeding).rejects.toMatchObject({ name: 'AbortError' });
+  release.resolve();
+  await background;
+  expect(existsSync(path)).toBe(false);
+});
+
 it('gives the full check of a large existing cache more time than an ordinary Git call', async () => {
   const { cache, owner } = fixture();
   await cache.prepare(owner, 'id');

@@ -280,6 +280,30 @@ describe.concurrent('createGitWorkspacePort', () => {
     expect(readFileSync(join(retried.workspacePath, 'owner-note.txt'), 'utf8')).toBe('kept');
   });
 
+  it('retries a seeded launch that failed before its first checkout', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    let lookups = 0;
+    const port = createGitWorkspacePort({ workspacesRoot: fixture.workspacesRoot, allowLocalRemotes: true,
+      exec: async (args, { cwd }) => {
+        if (args.includes('ls-remote') && lookups++ === 0) throw new Error('Cannot confirm branch absence');
+        return runGit(args, { cwd: cwd! });
+      } });
+    const auth = { ...testAuth, seed: async (path: string) => {
+      await runGit(['clone', '--no-local', '--no-checkout', fixture.bareRemote, path], { cwd: fixture.root });
+      return true;
+    } };
+    const source = { branch: 'main', sha: fixture.initialSha, verifiedAt: 1 };
+    const input = { runId: 'run_seeded', defaultBranch: 'main', branchName: 'factory/seeded', remoteUrl: fixture.bareRemote,
+      auth, launch: { kind: 'fresh', source } as const };
+    await expect(port.ensureWorkspace(input)).rejects.toThrow();
+    const workspace = join(fixture.workspacesRoot, 'run_seeded');
+    expect(existsSync(join(workspace, '.git', 'index'))).toBe(false);
+    writeFileSync(join(workspace, 'owner.txt'), 'kept');
+    await expect(port.ensureWorkspace(input)).rejects.toThrow(/uncommitted/i);
+    rmSync(join(workspace, 'owner.txt'));
+    expect(await port.ensureWorkspace(input)).toMatchObject({ headSha: fixture.initialSha, diverged: false });
+  });
+
   it('keeps owner files in a kept launch workspace that has no run branch yet', async ({ onTestFinished }) => {
     const fixture = createRepoFixture(onTestFinished);
     let lookups = 0;
