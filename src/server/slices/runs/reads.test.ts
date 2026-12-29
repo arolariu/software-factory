@@ -734,10 +734,26 @@ it("shows a piece's latest note only when it's informational", () => {
 
   clock.now = 3_000;
   store.addActivity(runId, 'note', pieceNotes.reviewChangedCode, 'p2');
+  // It explains a blocker, which shows it as the blocker's note instead.
   expect(reads.detail(alice, runId).pieces.map(({ id, note }) => [id, note])).toEqual([
-    ['p1', pieceNotes.planChanged], ['p2', pieceNotes.reviewChangedCode],
+    ['p1', pieceNotes.planChanged], ['p2', null],
   ]);
   expect(Value.Check(RunDetailResponse, reads.detail(alice, runId))).toBe(true);
+});
+
+it("gives a held piece's reason once, as its blocker note, and not again as an informational note", () => {
+  const { clock, store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  working(store, runId);
+  clock.now = 2_000;
+  store.addSession(session(runId, 'p1', 'reviewer', 'review-1'));
+  clock.now = 3_000;
+  store.updatePiece(runId, 'p1', { blocker: 'reviewer_failed' });
+  store.addActivity(runId, 'note', pieceNotes.reviewChangedCode, 'p1');
+
+  expect(reads.detail(alice, runId).pieces[0]).toMatchObject({
+    label: 'The reviewer failed', blockerNote: pieceNotes.reviewChangedCode, note: null,
+  });
 });
 
 it("counts a Copilot task's usage once across the rows that share it", () => {

@@ -419,6 +419,28 @@ it('feeds Copilot API findings through the existing fix pass and round budget', 
   expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1 });
 });
 
+it('passes the request time to review observation and fixes feedback from a distinct review ID', async () => {
+  const { ports, tick, piece, rounds, row, head, implemented, reviewed } = fixture();
+  await implemented();
+  await reviewed(approved);
+  vi.mocked(ports.github.requestCopilotReview).mockResolvedValueOnce({ status: 'pending', providerRef: 'RR_request' });
+  const observe = vi.spyOn(ports.github, 'observeCopilotReview').mockResolvedValueOnce({
+    status: 'completed', headSha: head(), providerRef: 'PRR_review', findings,
+    feedback: [{ source: 'inline_comment', body: 'Fix the parser.', path: 'src/rows.ts' }],
+  });
+
+  await tick();
+
+  const requestedAt = rounds()[0]?.apiReviewRequestedAt;
+  expect(requestedAt).toEqual(expect.any(Number));
+  expect(observe).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ headSha: head(), providerRef: 'RR_request', requestedAt }),
+  );
+  expect(rounds()[0]).toMatchObject({ apiReviewStatus: 'completed', apiReviewProviderRef: 'PRR_review' });
+  expect(piece()).toMatchObject({ state: 'revising', roundsUsed: 1 });
+  expect(row('implementer')?.pendingTurnId).toMatch(/^mention:fix:a:1:/);
+});
+
 it.each(['review_body', 'pull_comment'] as const)(
   'launches remediation for %s feedback without persisting its text in activity', async (source) => {
     const { ports, tick, piece, row, posted, notes, head, implemented, reviewed } = fixture();
@@ -1114,17 +1136,23 @@ it('blocks a piece whose review session fails, and Retry review asks again', asy
   expect(rounds()[1]).toMatchObject({ attempt: 2, state: 'reviewing' });
 });
 
-it('uses up the round when the review also changed code', async () => {
-  const { run, store, current, piece, rounds, row, head, notes, implemented, step } = fixture();
+it('holds for review retry when an exhausted review also changed code', async () => {
+  const { run, store, current, piece, rounds, row, head, notes, implemented, step, retry, tick, posted } = fixture();
   await implemented();
   // The piece has no review round left.
   store.updatePiece(run.id, 'a', { roundsUsed: RUN_LIMITS.maxReviewRounds });
   await step({ [reviewPath(42, 'a', 1)]: reviewFile(makeVerdict(approved, 'a', 1, head())), 'src/a.ts': 'export const a = 0;' });
-  expect(piece()).toMatchObject({ state: 'ready', roundsUsed: RUN_LIMITS.maxReviewRounds, openFindings: null, blocker: null });
+  expect(piece()).toMatchObject({
+    state: 'in_review', roundsUsed: RUN_LIMITS.maxReviewRounds, openFindings: null, blocker: 'reviewer_failed',
+  });
+  expect(current().state).toBe('needs_attention');
   expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'discarded', counted: false, verdict: null })]);
   expect(notes()).toEqual([[pieceNotes.reviewChangedCode, 'a']]);
   expect(row('reviewer')).toBeUndefined();
   expect(current().pull?.headSha).toBe(head());
+  retry('retry_review');
+  await tick();
+  expect(posted('mention:review:a:2')).toHaveLength(1);
 });
 
 it('asks for the next review when a review that changed code leaves a round', async () => {
