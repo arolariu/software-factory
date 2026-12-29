@@ -238,6 +238,10 @@ export async function loadMoreSnapshotPages<Item>(
   return { entries, truncated, reloadedIds };
 }
 
+export function readSyncOperation(operationId: string, signal: AbortSignal, parentCtx = context.active()) {
+  return readPortal<OperationDto>(`/api/operations/${encodeURIComponent(operationId)}`, signal, undefined, parentCtx);
+}
+
 async function waitForSyncOperation(
   operationId: string,
   signal: AbortSignal,
@@ -250,12 +254,7 @@ async function waitForSyncOperation(
   const deadline = Date.now() + SCOPE_SYNC_MAX_WAIT_MS;
   while (!signal.aborted && Date.now() < deadline) {
     try {
-      const op = await readPortal<OperationDto>(
-        `/api/operations/${encodeURIComponent(operationId)}`,
-        signal,
-        undefined,
-        parentCtx,
-      );
+      const op = await readSyncOperation(operationId, signal, parentCtx);
       if (op.state !== 'queued' && op.state !== 'running') {
         return { state: op.state, problemCode: op.problemCode };
       }

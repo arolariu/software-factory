@@ -1,0 +1,90 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
+import { watchVisibleRefresh } from './visible-refresh.js';
+
+const connection: ConnectionItemDto = {
+  id: 'a', repoId: 'r', generation: 1, provider: 'github', host: 'github.com', name: 'org/repo',
+  accountLabel: 'me', state: 'connected', access: 'checked', repositoryUrl: 'https://github.com/org/repo',
+};
+const refresh = vi.fn(async () => {});
+const accessLost = vi.fn();
+const report = vi.fn();
+const paths: string[] = [];
+function json(body: object, status = 200) {
+  const response = new Response(null, { status });
+  response.json = async () => body;
+  return response;
+}
+function start(read: (path: string) => Response | Promise<Response>, targets = [connection]) {
+  vi.useFakeTimers();
+  vi.stubGlobal('fetch', async (path: string) => {
+    paths.push(path);
+    return path.endsWith('/csrf') ? json({ csrfToken: 'token' }) : read(path);
+  });
+  const controller = new AbortController();
+  watchVisibleRefresh({ source: 'work_items', targets, refresh, report, signal: controller.signal, accessLost });
+  return controller;
+}
+afterEach(() => {
+  paths.length = 0;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.clearAllMocks();
+});
+
+it('stops hidden and catches up once without replaying missed intervals', async () => {
+  const visible = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+  const controller = start(() => json({ state: 'current', checkAfterMs: 1000 }));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(paths).toEqual([]);
+  visible.mockReturnValue('visible');
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(999);
+  expect(paths).toEqual(['/api/auth/csrf', '/api/connections/a/snapshot-refresh']);
+  visible.mockReturnValue('hidden');
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(paths).toHaveLength(2);
+  controller.abort();
+});
+
+it('coalesces completions and observes pending IDs past 20 seconds without redispatch', async () => {
+  let done = false;
+  const controller = start(path => path.endsWith('refresh')
+    ? json({ state: 'joined', operationId: path.split('/')[3] })
+    : json({ state: done ? 'completed' : 'running', problemCode: null }),
+  [connection, { ...connection, id: 'b' }, { ...connection, access: 'unchecked' }]);
+  await vi.advanceTimersByTimeAsync(23_000);
+  expect(paths.filter(path => path.endsWith('refresh'))).toHaveLength(2);
+  expect(paths.filter(path => path.endsWith('csrf'))).toHaveLength(1);
+  expect(refresh).not.toHaveBeenCalled();
+  done = true;
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(refresh).toHaveBeenCalledTimes(1);
+  controller.abort();
+});
+
+it('ignores late results after disposal and skips connections without generation', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const { generation: _, ...unbound } = connection;
+  const controller = start(() => pending.promise, [unbound, connection]);
+  await vi.advanceTimersByTimeAsync(500);
+  controller.abort();
+  pending.resolve(Response.json({ code: 'ACCESS_DENIED' }, { status: 403 }));
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(paths).toHaveLength(2);
+  expect(accessLost).not.toHaveBeenCalled();
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it('reports failed admission, retries and stops when access is lost', async () => {
+  let status = 503;
+  const controller = start(() => json({}, status));
+  await vi.advanceTimersByTimeAsync(50);
+  expect(report).toHaveBeenCalledWith('a', 'failed');
+  status = 403;
+  await vi.advanceTimersByTimeAsync(120_000);
+  expect(accessLost).toHaveBeenCalledTimes(1);
+  controller.abort();
+});

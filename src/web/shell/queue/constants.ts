@@ -9,3 +9,6 @@ export const SCOPE_SYNC_POLL_INTERVAL_MS = 250;
 
 /** Maximum wait duration (ms) for a scoped `/api/operations/:id` Sync job before returning `pending`. */
 export const SCOPE_SYNC_MAX_WAIT_MS = 20_000;
+
+export const VISIBLE_REFRESH_RETRY_MS = 60_000;
+export const VISIBLE_REFRESH_SLOW_POLL_MS = 4_000;
