@@ -184,7 +184,7 @@
 
   $effect.pre(() => {
     if (!composer.createBusy) newerStarts.clear();
-    if (editing && !inCheckedScope(editing.connection)) editing = null;
+    if (editing && !checkedBinding(background.expired.has(editing.connection.id) ? background.manual : scopeParts.checked, editing.connection)) editing = null;
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut || owner !== shell.drafts) {
       discussion.clear();
@@ -466,7 +466,7 @@
     })}
     {#if editing}
       <IssueEditDialog connectionId={editing.connection.id} issueKey={editing.item.key} lifetime={loader.signal}
-        allowNewLabels={editing.connection.provider === 'local_git'}
+        expired={background.expired.has(editing.connection.id)} allowNewLabels={editing.connection.provider === 'local_git'}
         onClose={() => { editing = null; }} onSaved={handleIssueSaved} />
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />

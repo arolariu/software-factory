@@ -164,6 +164,9 @@
   let editor = $state<ReturnType<typeof PullPanel>>();
   let linkedEditor = $state<ReturnType<typeof PullPanel>>();
   const editing = $derived(composer?.dirty() || editor?.dirty() || linkedEditor?.dirty());
+  const composerId = $derived(composer?.draftConnection());
+  const composerTargets = $derived(background.manual.filter(c => writable.includes(c) ||
+    (c.id === composerId && background.expired.has(c.id))));
   async function mayDiscard() {
     return shell.confirm?.({
       title: 'Discard pull request changes?',
@@ -195,10 +198,12 @@
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
-  const rows = $derived((rowsOverride ?? loader.data?.rows ?? []).filter(r => !background.withheld.has(r.connection.id)));
+  const rows = $derived((rowsOverride ?? loader.data?.rows ?? []).filter(r => !background.withheld.has(r.connection.id) ||
+    (background.expired.has(r.connection.id) && expandedKey === rowId(r.connection.id, r.item.key) && editor?.dirty())));
   const link = new URLSearchParams(location.search);
   const linkedKey = link.get('pull');
-  const linkedRepo = $derived(writable.find(c => c.provider === 'local_git' && c.repoId === link.get('repo')));
+  const linkedRepo = $derived(background.manual.find(c => c.provider === 'local_git' && c.repoId === link.get('repo') &&
+    (!background.withheld.has(c.id) || (background.expired.has(c.id) && linkedEditor?.dirty()))));
   const linkedEntry = $derived(rows.find(r => r.connection.id === linkedRepo?.id &&
     r.item.key === linkedKey && r.item.url.startsWith('/pull-requests?')));
   let openedLink = false;
@@ -239,7 +244,9 @@
   }));
   const inspection = createQueueInspection(() => ordered, (r) => rowId(r.connection.id, r.item.key),
     () => JSON.stringify([shell.scope, stateFilter, query, sort, originFilter, draftOnly, repository, runFilter, checkFilter, prFilter]), {
-      expanded: () => expandedKey, close: () => { expandedKey = null; }, checked: () => scopeParts.checked,
+      expanded: () => expandedKey, close: () => { expandedKey = null; },
+      checked: () => background.manual.filter(c => !background.withheld.has(c.id) ||
+        (background.expired.has(c.id) && editor?.draftConnection() === c.id)),
       partial: () => remainingTruncated ?? loader.data?.truncated ?? [],
       unavailable: () => loader.data ? [...loader.data.failed, ...loader.data.unsynced, ...loader.data.syncing] : [],
     });
@@ -399,13 +406,14 @@
     {#if notice}<p class="notice" role="status">{notice}</p>{/if}
     {#if linkedKey && /^[1-9]\d{0,15}$/.test(linkedKey) && linkedRepo && !linkedEntry && loader.currentAccess}
       {#key linkedRepo.generation}
-        <PullPanel bind:this={linkedEditor} connections={[linkedRepo]} pullKey={linkedKey} linked changed={refreshPull} />
+        <PullPanel bind:this={linkedEditor} connections={[linkedRepo]} pullKey={linkedKey} linked changed={refreshPull}
+          expired={background.expired.has(linkedRepo.id)} />
       {/key}
     {/if}
-    {#if creating && writable.length && (loader.currentAccess || composer?.dirty())}
+    {#if creating && composerTargets.length && (loader.currentAccess || composer?.dirty())}
       {#key syncView}
         <div hidden={!loader.currentAccess} inert={!loader.currentAccess}>
-          <PullPanel bind:this={composer} connections={writable} changed={(id, message) => {
+          <PullPanel bind:this={composer} connections={composerTargets} expired={!!composerId && background.expired.has(composerId)} changed={(id, message) => {
             creating = false;
             return refreshPull(id, message);
           }} cancel={() => { creating = false; }} />
@@ -531,12 +539,14 @@
                 {@const local = entry.connection.provider === 'local_git'}
                 {@const key = rowId(entry.connection.id, pull.key)}
                 {@const isOpen = expandedKey === key}
+                {@const expired = background.expired.has(entry.connection.id)}
                 {@const reason = hiddenMatch(query, [`#${pull.key}`, pull.title, entry.connection.name],
                   { 'Source branch': pull.sourceBranch, 'Target branch': pull.targetBranch })}
                 {@const { run, checks, pieces } = entry}
                 {@const missing = runRead === 'No run' ? 'No Software Factory run is associated with this pull request'
                   : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Use Retry run lookup above the list'}
                 {@const runLabel = `Open run for PR ${entry.connection.name}#${pull.key}`}
+                {#if !expired}
                 <tr class:open-row={isOpen}>
                   <td class="mono"><a href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer" {@attach tooltip('Review PR')}><HighlightText text={`#${pull.key}`} {query} /></a></td>
                   <td class="title-cell">
@@ -569,15 +579,17 @@
                   <td data-label="Credits" {@attach tooltip(run?.usage?.measured === null ? 'Not yet measured' : undefined)}>{run?.usage ? formatCreditsCompact(run.usage) : '—'}</td>
                   <td data-label="Run age" class="muted">{#if run?.updatedAt}<When at={run.updatedAt} />{:else}—{/if}</td>
                 </tr>
+                {/if}
                 {#if isOpen}
                   <tr class="detail-row">
                     <td colspan={shell.scope === null ? 10 : 9}>
                       <div class="detail-panel roomy" id={`${uid}-pr-${key}`}>
-                        {#if !run && !pull.url.startsWith('/runs/') && loader.currentAccess && writable.some(c => c.id === entry.connection.id)}
+                        {#if !run && !pull.url.startsWith('/runs/') && loader.currentAccess && (expired || writable.some(c => c.id === entry.connection.id))}
                           {#key entry.connection.generation}
-                            <PullPanel bind:this={editor} connections={[entry.connection]} pullKey={pull.key} changed={refreshPull} />
+                            <PullPanel bind:this={editor} connections={[entry.connection]} pullKey={pull.key} changed={refreshPull} {expired} />
                           {/key}
                         {/if}
+                        {#if !expired}
                         <div class="detail-meta">
                           <span><strong>Author:</strong>{` ${pull.author?.displayName ?? 'Unknown'}`}</span>
                           <span><strong>Branch:</strong> <span class="mono">{#if query.trim()}
@@ -598,6 +610,7 @@
                             {#each run.pendingItems ?? [] as item (item.id)}<span>{item.label}: {item.detail}</span>{/each}
                           {:else}<span class="muted">{missing}.</span>{/if}
                         </div>
+                        {/if}
                       </div>
                     </td>
                   </tr>

@@ -26,6 +26,7 @@ interface Queue {
 export function createQueueRefresh(queue: Queue) {
   const depth = new Map<string, number>();
   const withheld = new SvelteSet<string>();
+  const expired = new SvelteSet<string>();
   const lostDuringRead = new Set<string>();
   const states = new SvelteMap<string, string>();
   let pending = $state(false);
@@ -57,6 +58,7 @@ export function createQueueRefresh(queue: Queue) {
         accessLost(id, signedOut) {
           if (signedOut) return queue.signedOut();
           lostDuringRead.add(id);
+          expired.delete(id);
           withheld.add(id);
           pending = true;
         },
@@ -91,17 +93,18 @@ export function createQueueRefresh(queue: Queue) {
     function expire() {
       clearTimeout(timer);
       let next = Infinity;
-      let expired = false;
+      let changed = false;
       for (const { id, generation } of checked) {
         const fetched = stamps?.get(id);
         if (!generation || !fetched || withheld.has(id)) continue;
         const remaining = Date.parse(fetched) + HARD_EXPIRY_MS - Date.now();
         if (remaining <= 0) {
           withheld.add(id);
-          expired = true;
+          expired.add(id);
+          changed = true;
         } else next = Math.min(next, remaining);
       }
-      if (expired && document.visibilityState === 'visible') pending = true;
+      if (changed && document.visibilityState === 'visible') pending = true;
       if (Number.isFinite(next)) timer = setTimeout(expire, next);
     }
     untrack(expire);
@@ -113,13 +116,14 @@ export function createQueueRefresh(queue: Queue) {
   });
 
   return {
-    depth, withheld,
+    depth, withheld, expired,
     get manual() { return manual; },
     get scope() { return scope; },
     get message() { return message; },
     beginRead() { lostDuringRead.clear(); },
     accepted(stamps?: ReadonlyMap<string, string>) {
       for (const [id, fetched] of stamps ?? []) {
+        expired.delete(id);
         if (!fetched || lostDuringRead.has(id)) withheld.add(id);
         else if (Date.parse(fetched) + HARD_EXPIRY_MS > Date.now()) withheld.delete(id);
       }

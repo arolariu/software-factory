@@ -6,10 +6,11 @@
   import { useShell } from '../../shell/context.js';
   import { pullClient } from './api.js';
 
-  let { connections, pullKey, changed, cancel, linked = false }: {
+  let { connections, pullKey, changed, cancel, linked = false, expired = false }: {
     connections: ConnectionItemDto[];
     pullKey?: string;
     linked?: boolean;
+    expired?: boolean;
     changed: (id: string, message: string) => Promise<void>;
     cancel?: () => void;
   } = $props();
@@ -29,6 +30,8 @@
   let pending = $state.raw<PullCommandDto | PullRecheckDto>();
   const local = $derived(connections.find(c => c.id === id)?.provider === 'local_git');
   const client = $derived(pullClient(id, lifetime.signal, pullKey));
+
+  export function draftConnection() { return dirty() ? id : undefined; }
 
   export function dirty() {
     if (pending) return true;
@@ -112,7 +115,7 @@
   }
 
   async function submit(command: PullCommandDto | PullRecheckDto) {
-    if (busy) return;
+    if (busy || expired) return;
     const rechecking = !!pending;
     busy = true;
     confirm = undefined;
@@ -140,20 +143,21 @@
 
 <section class:sheet={!pullKey} aria-label={pullKey ? 'Review pull request' : 'New pull request'} aria-busy={busy}>
   {#if error}<p role="alert">{error}</p>{/if}
-  {#if pending && !busy}
+  {#if expired}<p role="status">The snapshot expired. Copy your changes before cancelling and syncing.</p>{/if}
+  {#if pending && !busy && !expired}
     <div><button type="button" onclick={() => pending && void submit(pending)}>Recheck request</button></div>
   {/if}
   <fieldset disabled={busy || (!!pending && (!!pullKey || local))}>
     {#if !pullKey}
       <div class="actions">
         <label>Repository
-          <select value={id} onchange={event => { id = event.currentTarget.value; void load(); }}>
+          <select disabled={expired} value={id} onchange={event => { id = event.currentTarget.value; void load(); }}>
             {#each connections as c (c.id)}<option value={c.id}>{c.name}</option>{/each}
           </select>
         </label>
         {#if choices}
           <label>Source branch
-            <select value={source} onchange={event => void selectSource(event.currentTarget.value)}>
+            <select disabled={expired} value={source} onchange={event => void selectSource(event.currentTarget.value)}>
               <option value="">Select a branch</option>
               {#each choices.sources as ref (ref)}<option value={ref}>{ref}</option>{/each}
             </select>
@@ -170,14 +174,14 @@
       <div class="actions">
         {#if !pullKey}
           <label class="check"><input type="checkbox" bind:checked={draft} disabled={!!pending} /> Create as draft</label>
-          <button class="primary" type="button" disabled={!!pending || !source || !title.trim()} onclick={create}>Create pull request</button>
+          <button class="primary" type="button" disabled={expired || !!pending || !source || !title.trim()} onclick={create}>Create pull request</button>
           <button type="button" onclick={cancel}>Cancel</button>
         {:else}
-          <button class="primary" type="button" disabled={!title.trim()} onclick={() => update('edit')}>Save changes</button>
+          <button class="primary" type="button" disabled={expired || !title.trim()} onclick={() => update('edit')}>Save changes</button>
           <button type="button" onclick={() => { editing = false; }}>Cancel</button>
         {/if}
       </div>
-    {:else if review}
+    {:else if review && !expired}
       <div class="actions">
         <strong>{review.title}</strong>
         <span>{review.state === 'merged' ? 'Merged' : review.state === 'closed' ? 'Closed' : review.draft ? 'Draft' : 'Open'}</span>
@@ -209,7 +213,7 @@
       {:else if review.state === 'closed'}
         <div><button type="button" onclick={() => { confirm = 'reopen'; }}>Reopen pull request</button></div>
       {/if}
-    {:else}
+    {:else if !expired}
       <div><button type="button" onclick={() => void load()}>Review changes</button></div>
     {/if}
   </fieldset>

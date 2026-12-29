@@ -96,6 +96,25 @@ it.each(['open', 'closed'] as const)('confirms a GitHub issue transition from %s
   expect(writes[2]).toEqual(writes[1]);
 });
 
+it('retains the unsaved issue title but blocks saving when the queue expires', async () => {
+  const fetchedAt = new Date(Date.now() - 897_000).toISOString();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt, items: [sampleIssue], nextCursor: null });
+    return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: '' },
+      edit: { available: true, revision: '1', fields: [{ name: 'title', required: true, value: 'Original' }] } });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  const title = page.getByRole('textbox', { name: 'Title', exact: true });
+  await title.fill('Unfinished');
+  await expect.poll(() => target.textContent, { timeout: 5500 }).toContain('Updates available');
+  await expect.element(title).toHaveValue('Unfinished');
+  await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
+});
+
 it('adds the first label to a Classic Git issue with no existing choices', async () => {
   const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
   const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '1', author: null };

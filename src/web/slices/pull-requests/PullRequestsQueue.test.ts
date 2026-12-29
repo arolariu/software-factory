@@ -126,8 +126,9 @@ it.each(['visible', 'manual'])('recovers a failed completion reread on %s retry'
   await expect.poll(() => syncs).toBe(mode === 'manual' ? 1 : 0);
 });
 
-it.each(['before', 'during'])('retains a draft started %s a background reload', async phase => {
+it.each(['before', 'during', 'before expiry of'])('retains a draft started %s a background reload', async phase => {
   let reads = 0;
+  const fetchedAt = new Date(Date.now() - (phase === 'before expiry of' ? 897_000 : 0)).toISOString();
   const failed = Promise.withResolvers<Response>();
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/connections') return ++reads === 2 ? failed.promise :
@@ -136,7 +137,7 @@ it.each(['before', 'during'])('retains a draft started %s a background reload', 
     if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
     if (url.endsWith('/branches')) return Response.json({ sources: ['topic'], target: 'main', generation: 1, complete: true });
     if (url.includes('/pull-requests?')) return Response.json({ items: [],
-      freshness: 'current', fetchedAt: new Date().toISOString(), nextCursor: null });
+      freshness: 'current', fetchedAt, nextCursor: null });
     return Response.json({ runs: [] });
   });
   instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
@@ -146,7 +147,10 @@ it.each(['before', 'during'])('retains a draft started %s a background reload', 
     await expect.poll(() => reads).toBe(2);
   }
   await page.getByLabelText('PR title').fill('Unfinished');
-  if (phase === 'before') {
+  if (phase === 'before expiry of') {
+    await expect.element(page.getByText(/The snapshot expired/)).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Create pull request' })).toBeDisabled();
+  } else if (phase === 'before') {
     document.dispatchEvent(new Event('visibilitychange'));
     await expect.element(page.getByText(/Updates available/)).toBeVisible();
     expect(reads).toBe(1);
@@ -192,7 +196,7 @@ it('does not restore withheld rows from a read started before access loss', asyn
   expect(seen.join('')).not.toContain('Revoked');
 });
 
-it('keeps a dirty PR mounted when an unrelated snapshot expires', async () => {
+it.each(['Editing', 'Expiring'])('keeps a dirty PR mounted when the %s snapshot expires', async expiring => {
   const now = Date.now();
   let removed = false;
   vi.stubGlobal('fetch', async (url: string) => {
@@ -205,7 +209,7 @@ it('keeps a dirty PR mounted when an unrelated snapshot expires', async () => {
       const old = url.includes('/a/');
       if (old && removed) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
       return Response.json({ items: removed ? [] : [{ ...samplePull, title: old ? 'Expiring' : 'Editing' }],
-        freshness: 'current', fetchedAt: new Date(now - (old ? 897_000 : 0)).toISOString(), nextCursor: null });
+        freshness: 'current', fetchedAt: new Date(now - (old === (expiring === 'Expiring') ? 897_000 : 0)).toISOString(), nextCursor: null });
     }
     if (url.endsWith('/pull-requests/84')) return Response.json({ key: '84', title: 'Editing', source: 'topic',
       target: 'main', head: 'a'.repeat(40), base: 'b'.repeat(40), state: 'open', complete: true, body: '', diff: '+history' });
@@ -218,8 +222,9 @@ it('keeps a dirty PR mounted when an unrelated snapshot expires', async () => {
   await page.getByLabelText('PR title').fill('Unfinished');
   removed = true;
   await expect.element(page.getByText(/Updates available/)).toBeVisible();
-  await expect.element(page.getByText('Expiring')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: expiring })).not.toBeInTheDocument();
   await expect.element(page.getByLabelText('PR title')).toHaveValue('Unfinished');
+  if (expiring === 'Editing') await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
 });
 
 it('rechecks a draft PR after navigation without storing private fields or posting a fresh request', async () => {
