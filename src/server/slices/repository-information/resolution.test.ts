@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { inspectTree, rebuildImported } from './adoption.js';
 import { extractDeclarations } from './declarations.js';
+import { syntheticEncoder } from './encoder.test-helper.js';
 import { collectInventory, selectInventory } from './inventory.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import type { SourceReader } from './types.js';
@@ -27,7 +28,7 @@ async function fixture(texts: Record<string, string>, prior: ReturnType<typeof v
   };
   const review = await collectInventory(reader, pin, signal);
   const inventory = selectInventory(review, review.groups.filter(g => selected(g.directory)).map(g => g.position));
-  const input = { reader, pin, inventory, prior, author: 'Fixture', now: () => new Date(0) };
+  const input = { reader, pin, inventory, prior, encoder: syntheticEncoder(), author: 'Fixture', now: () => new Date(0) };
   const result = await buildSnapshot(input, signal);
   const snapshot = validateSnapshot(result.tree);
   const file = (path: string) => snapshot.files.find(f => f.file.path === path)!;
@@ -132,7 +133,7 @@ describe('C#', () => {
     const { manifest, tree } = original;
     const incompatible = new Map(tree).set('manifest.json', canonicalJson({ ...manifest,
       indexMetadata: { ...manifest.indexMetadata, dotnetVersion: '10.0.17' } }));
-    expect(() => inspectTree(incompatible, pin, 'Fixture', true)).toThrow('INCOMPATIBLE');
+    expect(() => inspectTree(incompatible, pin, 'Fixture', true, original.input.encoder.descriptor)).toThrow('INCOMPATIBLE');
   });
 
   it('abstains when the approved group has a rejected unit or project-dependent declarations', async () => {
@@ -469,7 +470,7 @@ it('rejects invented targets, incompatible compiler environments and internally 
   expect(metadata.typescriptVersion).toBe('6.0.3');
   const changed = new Map(tree).set('manifest.json', canonicalJson({ ...manifest,
     indexMetadata: { ...metadata, typescriptVersion: '7.0.0' } }));
-  expect(() => inspectTree(changed, pin, input.author, true)).toThrow('INCOMPATIBLE');
+  expect(() => inspectTree(changed, pin, input.author, true, input.encoder.descriptor)).toThrow('INCOMPATIBLE');
   const file = snapshot.files[0]!;
   const original = file.records[1]!.id;
   const forge = (target: string) => {

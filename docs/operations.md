@@ -531,7 +531,7 @@ With nothing selected, there is no publication. Otherwise choose **Index
 repository** and check the source, destination and counts before confirming.
 If none of the selected files yields usable evidence, the index is empty.
 The first publication creates an independent `software-factory-information`
-branch. Everyone who can read the repository can read the terms, links and
+branch. Everyone who can read the repository can read the terms, vectors, links and
 declarations in that branch **and its Git history**. Do not publish
 if those readers should not have that information.
 
@@ -556,8 +556,12 @@ Unsupported and excluded entries contribute to the
 skipped count, not to the choices. Text and secret checks run after selection.
 A skipped file is not evidence. The parser does not execute
 the project. The bundled Tree-sitter grammars parse declarations locally.
-Structural indexing needs no model. Markdown sections longer than 4,096
-UTF-8 bytes are split into exact byte ranges and counted as one section.
+Publication requires the [offline encoder](architecture/README.md#offline-embedding).
+Markdown sections are split into exact byte ranges of at most 4,096 UTF-8
+bytes and 512 model tokens including special tokens. A split section counts
+once, with a vector for each passage. Declaration vectors use only sanitized
+signatures. An unavailable model stops publication; it never triggers a
+download or a structural-only publication.
 The index reports links separately from declarations. It checks TypeScript
 and TSX functions and [C# method calls](architecture/README.md#c-call-binding)
 against selected files without loading your project settings or dependencies.
@@ -585,7 +589,7 @@ skipped. Each compiler has a two-minute deadline. Cancelling a check or
 exceeding its limits stops indexing without publishing partial results.
 The index can hold 4,096 shards, each with up to 4,096 records, 4,096
 references and at most 4 MiB. A record holds up to 512 distinct lexical terms.
-The complete version 2 index, including its schema and manifest, must
+The complete version 3 index, including its schema, manifest and vectors, must
 fit in 64 MiB of UTF-8 JSON. The factory checks the sizes of an existing
 index before reading its blobs. If these limits are exceeded, Settings shows
 the measured count or byte size and the limit, without naming a source file.
@@ -618,7 +622,7 @@ object store and an isolated index, never the checkout or an upstream.
   command; inspect the branch history before taking recovery action. After
   reconnecting, recheck can settle the previous connection's receipt, but
   the new connection still needs to verify and adopt that head.
-- **Verify and adopt** checks an existing version 2 snapshot against its pinned
+- **Verify and adopt** checks an existing version 3 snapshot against its pinned
   source without writing to Git. This also works with read-only access after
   an upgrade or a change that invalidated local approval. Review the displayed
   author, timestamp and head, then choose exactly the groups used to publish
@@ -631,7 +635,7 @@ object store and an isolated index, never the checkout or an upstream.
 - A locally verified index appears **Out of date** after a change to ICU
   word segmentation or an upgrade from case-insensitive ignore matching.
   Review your groups again after the ignore policy changes; previous approvals
-  do not carry over. The same rebuild applies to a locally verified version 1 index.
+  do not carry over. The same rebuild applies to a locally verified version 1 or 2 index.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
   index in these cases cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.

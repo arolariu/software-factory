@@ -377,15 +377,19 @@ the local [scope revision](data-model.md#repository-information). Confirmation
 records the exact choices with the receipt before staging. Only those groups
 start checked on a later review of the same binding, ref and policy.
 
-The slice builds a structural snapshot from selected Markdown and declarations,
-checks the resulting shards and verifies both revisions before publication.
+The slice extracts selected Markdown and declarations and enriches that
+evidence with local vectors in a single snapshot. It checks the resulting
+shards and verifies both revisions before publication.
 GitHub pins the exact default branch through the Git ref endpoint, checking
 the ref name and commit object ID without requesting commit patches.
 Selection precedes blob batching, record reuse and link resolution. During
 extraction, the server yields between files after 16 ms of work so progress
 and cancellation requests can run even when all reads resolve from memory.
 One remark parse supplies headings, links and positions for masking Markdown
-destinations, reference definitions, HTML and autolinks before extracting terms.
+destinations, reference definitions, HTML and autolinks before extracting
+terms, measuring model tokens or encoding passages. Only plain image labels
+that match the original bytes are retained; flattened labels can hide HTML
+or autolinks.
 YAML and TOML front matter are not evidence. Adding eligible paths can require
 re-reading unchanged documents and modules: omitted links have no stored target.
 The factory recomputes the profile and graph from approved facts on every build.
@@ -415,8 +419,15 @@ Neither the issue composer nor its drafting sessions depend on this index.
 #### Offline embedding
 
 The [local encoder](../../src/server/slices/repository-information/embeddings.ts)
-is tested separately from structural indexing. It exposes no search or ranking
-API. One lazy CPU session takes a single query or up to 64 passages from one
+supplies the passage token budget and encodes masked Markdown spans and
+sanitized declaration signatures. No code bodies or graph facts go into
+the encoder. Changing one file invalidates its entire batch, not the vectors
+for other unchanged files in the same approved selection. Adoption recomputes
+all vectors from approved source. A verified refresh at the same pin and
+scope rechecks access and both revisions without opening the encoder or
+writing to Git. No search or ranking API is exposed.
+
+One lazy CPU session takes a single query or up to 64 passages from one
 file. Both use unprefixed text and at most 512 tokens including special tokens.
 The server uses one tokenizer for synchronous counting and for padding inputs.
 It rejects longer inputs rather than truncating them. A dedicated

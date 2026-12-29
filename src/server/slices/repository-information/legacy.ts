@@ -49,9 +49,23 @@ function legacyShard(text: string, dimensions: number) {
   return shard;
 }
 
+function checkRecipe({ embedding, parserVersions, chunkerVersion, rankingVersion, policyVersion }:
+  ReturnType<typeof parseLegacyManifest>['indexMetadata']) {
+  const original = embedding.modelId === '@ternlight/base' && embedding.modelRevision === '0.1.1' &&
+    embedding.tokenizerVersion === '0.1.1';
+  const bge = embedding.modelId === 'Xenova/bge-small-en-v1.5' &&
+    embedding.modelRevision === 'ea104dacec62c0de699686887e3f920caeb4f3e3' &&
+    embedding.tokenizerVersion === 'transformers.js-4.3.2:int8:cls:normalized:batch16:query-v1';
+  const version = bge ? 2 : 1;
+  if ((!original && !bge) || embedding.dimensions !== 384 || policyVersion !== 1 || rankingVersion !== version ||
+    chunkerVersion !== version || parserVersions.markdown !== version + 1 ||
+    parserVersions.csharp !== 2 || parserVersions.typescript !== 2) throw new Error('INCOMPATIBLE');
+}
+
 export function checkLegacyHead(tree: SnapshotTree) {
   const raw: unknown = JSON.parse(tree.get('manifest.json') ?? 'null');
   const manifest = parseLegacyManifest(raw);
+  checkRecipe(manifest.indexMetadata);
   const { counts, embedding, shards } = manifest.indexMetadata;
   const paths = new Set<string>();
   let sections = 0, symbols = 0, references = 0;

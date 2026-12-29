@@ -8,6 +8,7 @@ import { createRegistry } from '../../slices/identity/github-hosts.js';
 import { localFixture } from '../../slices/repo-connectors/local-git/fixtures.test-helper.js';
 import { createLocalGitConnector, createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
+import { syntheticEmbedding } from '../../slices/repository-information/encoder.test-helper.js';
 import { createConfiguredPortal } from './portal.js';
 
 const transport = vi.hoisted(() => ({
@@ -123,7 +124,7 @@ function scriptedGitHub(git: (...args: string[]) => string, source: () => string
   return { paths, request };
 }
 
-async function createPair(files: ReadonlyMap<string, string>) {
+async function createPair(files: ReadonlyMap<string, string>, embedding: Parameters<typeof createConfiguredPortal>[1]['embedding']) {
   transport.commands.length = 0;
   transport.writable = true;
   transport.loseReply = false;
@@ -149,7 +150,8 @@ async function createPair(files: ReadonlyMap<string, string>) {
   const { paths, request } = scriptedGitHub(git, () => commit);
   const repositoriesRoot = join(data, 'repositories');
   const vaultKey = randomBytes(32);
-  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot },
+  const open = () => createConfiguredPortal(db, { origin: 'https://factory.example', registry, localSelections, repositoriesRoot,
+    embedding: embedding ?? syntheticEmbedding() },
     openCredentialVault(join(data, 'vault.sqlite'), vaultKey), randomBytes(32), request);
   let portal = open();
   const cleanup = () => portal.close();
@@ -254,6 +256,7 @@ async function createPair(files: ReadonlyMap<string, string>) {
 
 type RepositoryPair = Awaited<ReturnType<typeof createPair>>;
 
-export function pairedRepositories(files: ReadonlyMap<string, string>): Promise<RepositoryPair> {
-  return createPair(files);
+export function pairedRepositories(files: ReadonlyMap<string, string>,
+  embedding?: Parameters<typeof createConfiguredPortal>[1]['embedding']): Promise<RepositoryPair> {
+  return createPair(files, embedding);
 }

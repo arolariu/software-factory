@@ -45,7 +45,7 @@ async function observe(deps: InformationDeps, retry: { clear(id: string): void }
   const head = await git.head();
   const key = sha256Hex(canonicalJson([access.host ?? 'local', pin.repositoryId]));
   const source = { ref: pin.ref, commit: pin.commit };
-  return { ...access, git, pin, head, key, source, id, owner };
+  return { ...access, git, pin, head, key, source, id, owner, embedding: deps.embedding };
 }
 
 function failure(error: unknown): InformationStatusDto['reason'] {
@@ -59,7 +59,7 @@ function failure(error: unknown): InformationStatusDto['reason'] {
     if (error.name === 'TimeoutError') return 'TIMEOUT';
     if (error.message === 'UNSAFE_CACHE' || error.message === 'CACHE_FULL') return 'CACHE_UNAVAILABLE';
     const reasons = ['FOREIGN_BRANCH', 'INCOMPATIBLE', 'LIMIT_EXCEEDED', 'HEAD_CHANGED',
-      'SOURCE_CHANGED', 'UNVERIFIED', 'ACCESS_DENIED', 'PUSH_REFUSED', 'CACHE_UNAVAILABLE'] as const;
+      'SOURCE_CHANGED', 'UNVERIFIED', 'ACCESS_DENIED', 'PUSH_REFUSED', 'CACHE_UNAVAILABLE', 'MODEL_UNAVAILABLE'] as const;
     return reasons.find(reason => reason === error.message) ?? 'FAILED';
   }
   return 'FAILED';
@@ -91,10 +91,10 @@ function knownHead(store: Store, ctx: Context) {
 function inspectSnapshot(store: Store, ctx: Context, tree: SnapshotTree, author: string) {
   const receipt = knownHead(store, ctx);
   const known = !!receipt;
-  const { manifest, prior } = inspectTree(tree, ctx.pin, author, known);
+  const { manifest, prior } = inspectTree(tree, ctx.pin, author, known, ctx.embedding.descriptor);
+  if (receipt && (receipt.scopeDigest || receipt.digest) && receipt.digest !== treeDigest(tree)) throw new Error('FOREIGN_BRANCH');
   let admitted = false;
   if (prior && receipt?.scopeDigest) {
-    if (receipt.digest !== treeDigest(tree)) throw new Error('FOREIGN_BRANCH');
     const scope = scopeOf(store, ctx);
     admitted = receipt.scopeDigest === scope.digest && prior.manifest.selectionDigest === selectionDigest(scope.groups);
   }
@@ -124,24 +124,33 @@ function reserve(store: Store, ctx: Context, command: InformationCommandDto, fin
   return { ...row, ...receipt };
 }
 
-async function previousSnapshot(store: Store, ctx: Context, adopted: boolean, action: InformationCommandDto['action']) {
+async function previousSnapshot(store: Store, ctx: Context, action: InformationCommandDto['action']) {
   if (!ctx.head) return { previous: new Map<string, string>(), prior: null };
   const previous = await ctx.git.readTree(ctx.head);
   const { author } = await ctx.git.commit(ctx.head);
   const { manifest, prior, verify, admitted } = inspectSnapshot(store, ctx, previous, author);
   if (verify !== (action === 'adopt')) throw new Error('HEAD_CHANGED');
   const { source } = manifest;
-  const rebuild = !verify && (!admitted || source.ref !== ctx.pin.ref || (adopted && source.commit !== ctx.pin.commit));
+  const rebuild = !verify && (!admitted || source.ref !== ctx.pin.ref);
   return { previous, prior: rebuild ? null : prior };
 }
 
 async function stage(store: Store, ctx: Context, job: Job, adopted: boolean, action: InformationCommandDto['action'],
   inventory: ReturnType<typeof selectInventory>, check: () => void) {
   const signal = AbortSignal.any([job.controller.signal, AbortSignal.timeout(15 * 60_000)]);
-  const { previous, prior } = await previousSnapshot(store, ctx, adopted, action);
+  const { previous, prior } = await previousSnapshot(store, ctx, action);
   check();
+  // An admitted head already binds this exact selection and recipe. execute still rechecks access and both refs.
+  if (action === 'reindex' && prior?.manifest.source.commit === ctx.pin.commit &&
+    prior.manifest.selectionDigest === selectionDigest(inventory.groups)) return { verifiedDigest: treeDigest(previous) };
+  signal.throwIfAborted();
+  const encoder = await ctx.embedding.open();
+  check();
+  if (canonicalJson(encoder.descriptor) !== canonicalJson(ctx.embedding.descriptor)) throw new Error('MODEL_UNAVAILABLE');
   const input: Parameters<typeof buildSnapshot>[0] = {
-    reader: ctx.reader, pin: ctx.pin, author: ctx.author, prior, inventory, now: () => new Date(),
+    reader: ctx.reader, pin: ctx.pin, author: ctx.author, prior, inventory, encoder, now: () => new Date(),
+    // Re-screen an adopted head at a new tip without relying on access to its history.
+    rebuildStructure: adopted,
     progress(phase, done, total) {
       advance(job, phase);
       job.done = done;
@@ -202,7 +211,7 @@ async function execute(deps: InformationDeps, store: Store, ctx: Context, job: J
   }
   const inventory = selectInventory(reviewed.inventory, command.selected);
   check();
-  const key = sha256Hex(canonicalJson([reviewed.retryDigest, row.scopeDigest, command.selected, ctx.author]));
+  const key = sha256Hex(canonicalJson([reviewed.retryDigest, row.scopeDigest, command.selected, ctx.author, ctx.embedding.descriptor]));
   const cached = command.action === 'adopt' ? undefined : retry.take(key);
   const staged = cached ?? await stage(store, ctx, job, !!row.adopted, command.action, inventory, check);
   advance(job, 'verifying');

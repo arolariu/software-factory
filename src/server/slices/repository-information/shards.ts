@@ -1,7 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { names, nullable, strictObject } from '../../../shared/core/schemas.js';
-import { informationManifest, informationOid, parseInformationManifest,
+import { informationManifest, informationOid, parseInformationManifest, parseStructuralManifest, structuralManifest,
   type InformationManifestDto } from '../../../shared/slices/repository-information/manifest.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { validDeclaration } from './declarations.js';
@@ -10,6 +10,7 @@ import { bound } from './inventory.js';
 import { evidenceId, validTerms } from './lexical.js';
 import { compilerFor, validStoredPath, maxSourceBytes, sourceFormat } from './policy.js';
 import { profileFor } from './profile.js';
+import { checkVectors } from './vectors.js';
 import type { EvidenceRecord, ResolvedGraph, SnapshotTree } from './types.js';
 
 const digest = Type.String({ pattern: '^[0-9a-f]{64}$' });
@@ -31,7 +32,7 @@ const recordSchema = Type.Union([
   }),
 ]);
 const resolution = { state: names('missing', 'resolved', 'ambiguous', 'unsupported'), target: nullable(digest) };
-const fileSchema = strictObject({
+const structuralFile = strictObject({
   file: strictObject({ path: Type.String({ maxLength: 1024 }), blob: informationOid, size: offset }),
   records: Type.Array(recordSchema, { maxItems: 4096 }),
   links: Type.Array(strictObject({ ...span, kind: names('link', 'import'), pathId: digest, anchorId: nullable(digest) }),
@@ -41,10 +42,16 @@ const fileSchema = strictObject({
     ...resolution }), { maxItems: 8192 }),
   inbound: Type.Integer({ minimum: 0 }),
 });
+type StructuralFile = Static<typeof structuralFile>;
+export const structuralSchemaText = canonicalJson({ manifest: structuralManifest, shard: structuralFile });
+const fileSchema = strictObject({
+  ...structuralFile.properties,
+  vectors: Type.Array(strictObject({ id: digest, data: Type.String({ minLength: 1, maxLength: 21848 }) }), { maxItems: 4096 }),
+});
 export type IndexedFile = Static<typeof fileSchema>;
 export const schemaText = canonicalJson({ manifest: informationManifest, shard: fileSchema });
 
-export function countsFor(files: readonly IndexedFile[], skipped: number, coverage: ResolvedGraph['coverage'], malformed: number) {
+function structuralCounts(files: readonly StructuralFile[], skipped: number, coverage: ResolvedGraph['coverage'], malformed: number) {
   const counts = { files: files.length, sections: 0, symbols: 0, references: 0, skipped, coverage: { ...coverage, malformed } };
   for (const file of files) {
     counts.references += file.links.length + (file.bindings?.length ?? 0);
@@ -54,6 +61,12 @@ export function countsFor(files: readonly IndexedFile[], skipped: number, covera
     }
   }
   return counts;
+}
+
+export function countsFor(files: readonly IndexedFile[], skipped: number, coverage: ResolvedGraph['coverage'], malformed: number) {
+  const counts = structuralCounts(files, skipped, coverage, malformed);
+  const total = files.reduce((sum, file) => sum + file.vectors.length, 0);
+  return { ...counts, vectors: { sections: total - counts.symbols, symbols: counts.symbols } };
 }
 
 function validRecord(record: EvidenceRecord, format: ReturnType<typeof sourceFormat>) {
@@ -67,9 +80,8 @@ function validRecord(record: EvidenceRecord, format: ReturnType<typeof sourceFor
       (record.signature.startsWith(`${title}(`) && /^\([\p{L}\p{M}\p{N}_$.,:<>?[\] |&]*\)$/u.test(record.signature.slice(title.length))));
 }
 
-function parseFile(text: string, policyVersion: number) {
-  const value: unknown = JSON.parse(text);
-  if (!Value.Check(fileSchema, value) || !validStoredPath(value.file.path, policyVersion) ||
+function checkFile(value: StructuralFile, policyVersion: number) {
+  if (!validStoredPath(value.file.path, policyVersion) ||
     (!value.records.length && !value.links.length && !value.bindings)) throw new Error('Invalid information shard');
   const format = sourceFormat(value.file.path);
   let offset = 0;
@@ -84,7 +96,6 @@ function parseFile(text: string, policyVersion: number) {
   if (format === 'markdown') checkSections(value.records);
   checkLinks(value, format!);
   checkBindings(value);
-  return value;
 }
 
 function checkSections(records: EvidenceRecord[]) {
@@ -101,7 +112,7 @@ function checkSections(records: EvidenceRecord[]) {
   }
 }
 
-function checkLinks(value: IndexedFile, format: string) {
+function checkLinks(value: StructuralFile, format: string) {
   let offset = 0;
   for (const link of value.links) {
     const valid = link.kind === 'link' ? format === 'markdown' :
@@ -111,7 +122,7 @@ function checkLinks(value: IndexedFile, format: string) {
   }
 }
 
-function checkBindings(value: IndexedFile) {
+function checkBindings(value: StructuralFile) {
   if (!value.bindings) return;
   if (!compilerFor(value.file.path)) throw new Error('Invalid binding');
   bound('References', 'items', value.links.length + value.bindings.length, 4096);
@@ -139,26 +150,56 @@ export function checkIndexBytes(bytes: number) {
   bound('Index', 'bytes', bytes, 64 * 1024 ** 2);
 }
 
-function checkedGraph(files: IndexedFile[]) {
+function checkedGraph(files: StructuralFile[]) {
   const paths = new Set(files.map(file => sha256Hex(file.file.path)));
   const graph = resolveGraph(files);
   if (paths.size !== files.length) throw new Error('Invalid information inventory');
   for (const [i, { edges, inbound, links }] of files.entries()) {
     const expected = graph.entries[i]!;
-    if (links.some(link => !paths.has(link.pathId)) || inbound !== expected.inbound ||
+    if ((i && Buffer.compare(Buffer.from(files[i - 1]!.file.path), Buffer.from(files[i]!.file.path)) >= 0) ||
+      links.some(link => !paths.has(link.pathId)) || inbound !== expected.inbound ||
       canonicalJson(edges) !== canonicalJson(expected.edges)) throw new Error('FOREIGN_BRANCH');
   }
   return graph;
 }
 
-export function validateSnapshot(tree: SnapshotTree) {
-  if (tree.get('schema.json') !== schemaText) throw new Error('Foreign branch content');
+function readManifest(tree: SnapshotTree, schema: string): unknown {
+  if (tree.get('schema.json') !== schema) throw new Error('Foreign branch content');
   checkIndexBytes([...tree.values()].reduce((sum, text) => sum + Buffer.byteLength(text), 0));
-  const raw: unknown = JSON.parse(tree.get('manifest.json') ?? 'null');
-  const manifest = parseInformationManifest(raw);
+  return JSON.parse(tree.get('manifest.json') ?? 'null');
+}
+
+export function checkStructuralHead(tree: SnapshotTree) {
+  const manifest = parseStructuralManifest(readManifest(tree, structuralSchemaText));
   const { shards, counts, profile, policyVersion } = manifest.indexMetadata;
   bound('References', 'items', counts.references, 262_144);
-  const files = checkedShards(tree, shards).map(text => parseFile(text, policyVersion));
+  const files = checkedShards(tree, shards).map(text => {
+    const file: unknown = JSON.parse(text);
+    if (!Value.Check(structuralFile, file)) throw new Error('Invalid information shard');
+    checkFile(file, policyVersion);
+    return file;
+  });
+  const graph = checkedGraph(files);
+  const expected = structuralCounts(files, counts.skipped, graph.coverage, counts.coverage.malformed);
+  if (canonicalJson(expected) !== canonicalJson(counts) ||
+    canonicalJson(profileFor(files)) !== canonicalJson(profile)) throw new Error('Invalid information inventory');
+  return manifest;
+}
+
+export function validateSnapshot(tree: SnapshotTree) {
+  const manifest = parseInformationManifest(readManifest(tree, schemaText));
+  const { shards, counts, profile, policyVersion, embedding } = manifest.indexMetadata;
+  bound('References', 'items', counts.references, 262_144);
+  const seen = new Set<string>();
+  const files = checkedShards(tree, shards).map((text, i) => {
+    const file: unknown = JSON.parse(text);
+    if (!Value.Check(fileSchema, file) || shards[i]!.path !== `records/${String(i).padStart(4, '0')}.json`) {
+      throw new Error('Invalid information shard');
+    }
+    checkFile(file, policyVersion);
+    checkVectors(file, embedding.dimensions, seen);
+    return file;
+  });
   const graph = checkedGraph(files);
   const expected = countsFor(files, counts.skipped, graph.coverage, counts.coverage.malformed);
   if (canonicalJson(expected) !== canonicalJson(counts) ||

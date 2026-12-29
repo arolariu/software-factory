@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../core/security/digest.js';
 import { csharpVersion, dotnetVersion, resolveCsharp } from './csharp-resolution.js';
 import { collectInventory, selectInventory } from './inventory.js';
+import { syntheticEncoder } from './encoder.test-helper.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import type { SourceReader } from './types.js';
 
@@ -53,7 +54,8 @@ it('only sends calling folders, keeping their declaration-only siblings as targe
   };
   const review = await collectInventory(reader, pin, signal);
   const inventory = selectInventory(review, review.groups.map(g => g.position));
-  const result = await buildSnapshot({ pin, reader, inventory, prior: null, author: 'Fixture', now: () => new Date(0) }, signal);
+  const result = await buildSnapshot({ pin, reader, inventory, prior: null, encoder: syntheticEncoder(),
+    author: 'Fixture', now: () => new Date(0) }, signal);
   const indexed = validateSnapshot(result.tree).files;
   expect(indexed).toHaveLength(26);
   expect(indexed.find(f => f.file.path === 'active/Api.cs')!.inbound).toBe(1);

@@ -6,6 +6,7 @@ import { createRepositoryInformationModule } from './module.js';
 import type { InformationDeps, SnapshotTree, SourceReader } from './types.js';
 import type { IndexedFile } from './shards.js';
 import { proseTerms } from './lexical.js';
+import { syntheticEmbedding } from './encoder.test-helper.js';
 
 export function embeddingControls() {
   const files = new Map([
@@ -35,14 +36,13 @@ export function embeddingControls() {
   return { files, queries };
 }
 
-export function embeddingInputs(records: readonly IndexedFile[], files: ReadonlyMap<string, string>) {
-  return records.flatMap(({ file, records }) => {
-    const bytes = Buffer.from(files.get(file.path)!);
-    return records.map(record => ({
-      path: file.path, kind: record.kind, terms: record.terms,
-      text: record.kind === 'declaration' ? record.signature : bytes.subarray(record.start, record.end).toString(),
-    }));
-  });
+export function embeddingInputs(records: readonly IndexedFile[]) {
+  return records.flatMap(({ file, records, vectors }) => records.map((record, index) => {
+    const bytes = Buffer.from(vectors[index]!.data, 'base64');
+    const vector = new Float32Array(bytes.length / 4);
+    for (let i = 0; i < vector.length; i++) vector[i] = bytes.readFloatLE(i * 4);
+    return { path: file.path, kind: record.kind, terms: record.terms, vector };
+  }));
 }
 
 export function overlap(query: string, terms: readonly string[]) {
@@ -68,7 +68,7 @@ export async function reviewAll(service: ReturnType<typeof createRepositoryInfor
   return { discovery, selected };
 }
 
-export async function evaluationFixture(texts = corpusV1) {
+export async function evaluationFixture(texts = corpusV1, embedding = syntheticEmbedding()) {
   const { db, binding, owner, connectionId } = await connectedFixture();
   const state = { allowed: true, reads: 0, lists: 0, writes: 0, head: null as string | null,
     source: 'b'.repeat(40), tree: new Map<string, string>(), generation: binding.generation };
@@ -94,7 +94,7 @@ export async function evaluationFixture(texts = corpusV1) {
       return state.head;
     },
   };
-  const deps: InformationDeps = { db, async access() {
+  const deps: InformationDeps = { db, embedding, async access() {
     if (!state.allowed) throw new ApiFailure('ACCESS_DENIED');
     return { git, reader, generation: state.generation, writable: true, author: 'Fixture' };
   } };

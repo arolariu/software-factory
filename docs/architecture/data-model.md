@@ -234,12 +234,12 @@ transaction. A verified takeover cancels the previous owner's update.
 `software-factory-information` has an independent root. The
 [manifest](../../src/shared/slices/repository-information/manifest.ts) binds
 the repository, ref and source commit to build time, Git author, parser,
-chunking and policy versions, selection, counts and shard digests. Version 2
+chunking and policy versions, selection, counts and shard digests. Version 3
 records `selectionDigest`: SHA-256 of the UTF-8 JSON array of sorted lowercase
 hex group digests. Each group digest is SHA-256 of the JSON pair
 `[directory, format]`. This includes groups with no usable records. It does
 not include a list of paths, a connection identifier or a consent revision.
-`schema.json` describes the version 2 manifest and records. Each numbered JSON shard
+`schema.json` describes the version 3 manifest and records. Each numbered JSON shard
 represents one approved file with blob-relative UTF-8 ranges, compact parallel
 term and frequency arrays, lexical length, and typed edges with source spans.
 The index stores sanitized signatures, not method bodies or document passages.
@@ -250,6 +250,13 @@ a function declaration or overload in an approved TypeScript or TSX shard,
 or of a C# method in the same approved folder as the C# caller.
 Readers check those IDs, recompute the graph, inbound counts and profile
 from the shards, and rebuild the bindings from source before adoption.
+
+Each record has one entry in the shard's `vectors` array, in record order,
+with its evidence ID and canonical base64 little-endian float32 data. The
+reader checks unique IDs, dimensions, finite values, unit norm and separate
+passage and declaration vector counts. The manifest binds the model and
+revision, tokenizer, input recipe, pooling, normalization, quantization and
+asset digest. Matching dimensions alone do not permit reuse.
 
 The manifest records the lexical recipe, ICU version and compiler versions
 separately from parser, chunker and graph versions. The pinned `typescript`
@@ -267,7 +274,7 @@ During extraction the factory counts at most 262,144 pending references,
 including call sites and structural links to selected paths. Removed or
 unselected paths do not contribute structural links even on reuse.
 It prunes links to skipped targets before counting publication bytes.
-Before publication and when reading version 2, the factory checks that
+Before publication and when reading versions 2 and 3, the factory checks that
 `schema.json`, `manifest.json` and all record shards together occupy at most
 64 MiB of UTF-8 text. The version 1 recognizer retains its original
 shard-only byte limit.
@@ -290,8 +297,8 @@ writer but does not verify a head. Only the latest confirmed head on this bindin
 can be a known parent. Reusing its records also requires a matching scope digest,
 the verified tree digest and a compatible snapshot. After failed narrowing, the previous head remains known
 for an explicit clean rebuild but is out of date even if the source did not move.
-A compatible version 2 head without current consent can be verified again
-on a read-only connection. A locally verified version 1 head allows only
+A compatible version 3 head without current consent can be verified again
+on a read-only connection. A locally verified version 1 or 2 head allows only
 a clean rebuild. Unknown layouts are never adopted or overwritten.
 Reconciliation can settle an earlier generation’s write without transferring its trust or scope.
 

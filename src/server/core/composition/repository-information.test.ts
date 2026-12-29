@@ -9,6 +9,7 @@ import { connectedFixture } from '../../slices/repo-connectors/local-git/fixture
 import { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { createConfiguredPortal } from './portal.js';
 import { legacySchemaText } from '../../slices/repository-information/legacy.js';
+import { syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
 
 vi.setConfig({ testTimeout: 300_000 });
@@ -16,7 +17,10 @@ vi.setConfig({ testTimeout: 300_000 });
 it('publishes and refreshes over 10 MiB and 1,000 changed shards through both configured connectors', async () => {
   const corpus = (revision: number) => new Map(Array.from({ length: 1001 }, (_, i) =>
     [`docs/${i}.md`, `# Guide ${i} edition ${revision}\n${'# Section\n'.repeat(18)}`]));
-  const pair = await pairedRepositories(new Map([...corpus(1), ['README.md', '# First'], ['empty.md', ' ']]));
+  const encoder = syntheticEncoder(8);
+  const encode = vi.spyOn(encoder, 'encode');
+  const pair = await pairedRepositories(new Map([...corpus(1), ['README.md', '# First'], ['empty.md', ' ']]),
+    syntheticEmbedding(encoder));
   const previous = new Map<string, string>();
   const digests = new Map<string, string[]>();
   for (const phase of ['cold', 'unchanged', 'edit', 'large']) {
@@ -36,6 +40,7 @@ it('publishes and refreshes over 10 MiB and 1,000 changed shards through both co
         }
         expect(costs()).toEqual(before);
       });
+      encode.mockClear();
       const result = await module.start(owner, id, command);
       pair.duringRead();
       expect(result).toMatchObject({ state: 'current', reason: null, counts: { files: 1002, skipped: 1 } });
@@ -43,6 +48,7 @@ it('publishes and refreshes over 10 MiB and 1,000 changed shards through both co
       const pack = phase === 'large' || phase === 'cold';
       const reads = phase === 'unchanged' ? [] : [phase === 'cold' ? 1003 : phase === 'edit' ? 1 : 1001];
       expect(cost.reads).toEqual(reads);
+      expect(encode).toHaveBeenCalledTimes(phase === 'cold' ? 1002 : phase === 'large' ? 1001 : phase === 'edit' ? 1 : 0);
       expect(polls).toBe(reads.length * 3);
       expect(cost).toMatchObject({ blobGets: 0, individual: 0, pushes: Number(github && pack),
         mutations: Number(github && phase === 'edit'), updates: Number(!github && phase !== 'unchanged') });
@@ -288,7 +294,7 @@ it('indexes, detects drift and refreshes committed sections through the configur
   const { db, data, root, git, owner, connector, binding, connectionId: id } = await connectedFixture();
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture' }]);
   const repositoriesRoot = join(data, 'repositories');
-  const portal = createConfiguredPortal(db, { origin: 'https://factory.example', registry, repositoriesRoot,
+  const portal = createConfiguredPortal(db, { origin: 'https://factory.example', registry, repositoriesRoot, embedding: syntheticEmbedding(),
     localSelections: createLocalSelections(db, data) }, openCredentialVault(join(data, 'vault.sqlite'), randomBytes(32)),
   randomBytes(32), vi.fn(async () => { throw new Error('offline'); }));
   const service = portal.portal.slices.repositoryInformation!;

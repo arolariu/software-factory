@@ -15,7 +15,7 @@
   const controller = new AbortController();
   const { signal } = controller;
   const states = { current: 'Current', stale: 'Out of date', not_indexed: 'Not indexed', empty: 'No eligible evidence', blocked: 'Blocked' };
-  const phases = { idle: '', reading: 'Reading repository', extracting: 'Indexing files',
+  const phases = { idle: '', reading: 'Reading repository', extracting: 'Indexing files', embedding: 'Encoding evidence locally',
     verifying: 'Verifying revisions', publishing: 'Publishing index', reconciling: 'Checking publication' };
   const messages = {
     ACCESS_DENIED: 'Check repository permissions and reconnect before indexing.',
@@ -26,6 +26,7 @@
     BRANCH_OCCUPIED: 'Switch away from the information branch in all worktrees, then try again.',
     PUSH_REFUSED: 'GitHub refused the update. Check branch rules, signing requirements and write access, then recheck the index.',
     CACHE_UNAVAILABLE: 'Refresh the local copy. Check Git, repository access and free space, then recheck the index.',
+    MODEL_UNAVAILABLE: 'The offline model is unavailable. Verify the installed model files and retry.',
     SOURCE_CHANGED: 'The source changed. Review the latest revision before retrying.',
     HEAD_CHANGED: 'The index changed. Recheck before continuing.',
     LIMIT_EXCEEDED: 'The repository exceeds the indexing limits. Reduce eligible content before retrying.',
@@ -69,12 +70,14 @@
   function count(value: number, noun: string) {
     return `${value.toLocaleString()} ${noun}${value === 1 ? '' : 's'}`;
   }
-  function summary({ files, sections, symbols, references, skipped, coverage }: NonNullable<InformationStatusDto['counts']>) {
+  function summary({ files, sections, symbols, references, skipped, coverage, vectors }: NonNullable<InformationStatusDto['counts']>) {
     const links = count(references, 'link') + (coverage
       ? ` (${coverage.resolved} resolved, ${coverage.missing} missing, ${coverage.ambiguous} ambiguous, ${coverage.unsupported} unsupported)`
       : '');
     const omitted = `${skipped} skipped` + (coverage ? ` (${coverage.malformed} malformed)` : '');
-    return [count(files, 'file'), count(sections, 'section'), count(symbols, 'declaration'), links, omitted].join(', ');
+    const parts = [count(files, 'file'), count(sections, 'section'), count(symbols, 'declaration'), links, omitted];
+    if (vectors) parts.push(count(vectors.sections, 'passage vector'), count(vectors.symbols, 'declaration vector'));
+    return parts.join(', ');
   }
 
   function failed(cause: unknown) {
@@ -181,7 +184,7 @@
       title: `${labels[intent]}?`, confirmLabel: labels[intent], cancelLabel: 'Cancel',
       message: 'Only the selected groups will be saved locally, even if this operation fails or is cancelled. ' +
         (adopting ? 'Verification requires the exact original groups, including groups with only skipped files. This does not change Git history.' :
-        'Everyone with repository access can read the derived terms, links and declarations in Git history.' +
+        'Everyone with repository access can read the derived terms, vectors, links and declarations in Git history.' +
         (connection.provider === 'github' && connection.host === 'github.com'
           ? ' The first index and large updates use unsigned Git commits.' : '')),
       detail: `${count(chosen.size, 'group')}, ${count(files, 'file')}. ${connection.name}: ${source?.ref} at ${source?.commit}. Target: ${INFORMATION_BRANCH}` +
@@ -299,7 +302,7 @@
     {#if review.groups.length}
       <p>Saved choices include future files of the same format directly in that folder, not subfolders.
         New groups start unchecked. Only checked groups on pages you visit will be saved.
-        Everyone with repository access can read published terms, links and declarations in Git history.</p>
+        Everyone with repository access can read published terms, vectors, links and declarations in Git history.</p>
       <div class="row">
         <button type="button" bind:this={selectButton} onclick={() => choose(review!.groups, true)}>Select this page</button>
         <button type="button" onclick={() => choose(review!.groups, false)}>Clear this page</button>

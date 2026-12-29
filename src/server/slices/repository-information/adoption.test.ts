@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { rebuildImported } from './adoption.js';
+import { syntheticEncoder } from './encoder.test-helper.js';
 import { collectInventory, selectInventory } from './inventory.js';
 import { buildSnapshot, validateSnapshot } from './snapshot.js';
 import type { SourceReader } from './types.js';
@@ -9,7 +10,7 @@ const current = { ...pin, commit: 'b'.repeat(40) };
 const signal = new AbortController().signal;
 const home = { path: 'docs/home.md', blob: 'c'.repeat(40), size: 4 };
 const blank = { path: 'docs/extra.md', blob: 'd'.repeat(40), size: 1 };
-const input = { pin, author: 'Fixture', prior: null, now: () => new Date(0) };
+const input = { pin, author: 'Fixture', prior: null, encoder: syntheticEncoder(), now: () => new Date(0) };
 
 it.each(['removed', 'ignored', 'changed', 'renamed'] as const)(
   'refuses a reviewed group with a historical member now %s before preloading ordinary blobs', async change => {

@@ -8,6 +8,53 @@ function extract(path: string, text: string) {
   return extractDocument({ path, size: Buffer.byteLength(text), blob: 'a'.repeat(40) }, text);
 }
 
+it('keeps anchors and byte spans across token splits', () => {
+  const text = '# Guide\r\n' + 'é🚀测量time '.repeat(400);
+  const original = extract('guide.md', text);
+  const budget = { maxTokens: 43, countTokens: (span: string) => Array.from(`passage: ${span}`).length + 2 };
+  const { records, passages } = extractDocument(original.file, text, budget);
+  const first = original.records[0]!;
+  expect(records.length).toBeGreaterThan(original.records.length);
+  expect(new Set(records.map(r => r.id)).size).toBe(records.length);
+  expect(first.kind === 'section' && records.every(r => r.kind === 'section' && r.sourceId === first.sourceId &&
+    r.anchorId === first.anchorId)).toBe(true);
+  const bytes = Buffer.from(text);
+  expect(records.map(r => bytes.subarray(r.start, r.end).toString())).toEqual(passages);
+  expect(passages.join('')).toBe(text);
+  for (const span of passages) {
+    expect(budget.countTokens(span)).toBeLessThanOrEqual(budget.maxTokens);
+    expect(Buffer.byteLength(span)).toBeLessThanOrEqual(4096);
+  }
+  expect(extractDocument(original.file, 'a🚀', { ...budget, maxTokens: 12 }).passages).toEqual(['a', '🚀']);
+  expect(() => extractDocument(original.file, '🚀', { ...budget, maxTokens: 11 })).toThrow('LIMIT_EXCEEDED');
+});
+
+it('measures and returns only the masked passage, never metadata or Markdown destinations', () => {
+  const text = '---\nmeta: hidden\n---\n# [Guide](hidden.md)\n[Read][ref] ![Map](hidden.png)\n\n[ref]: hidden.md';
+  const measured: string[] = [];
+  const doc = extractDocument(extract('a.md', text).file, text, {
+    maxTokens: 30, countTokens(span) { measured.push(span); return span.trim().length; },
+  });
+  expect(measured.length).toBeGreaterThan(0);
+  expect(measured.join('')).not.toMatch(/hidden|meta/iu);
+  expect(doc.passages.join('').replace(/\s+/gu, ' ').trim()).toBe('# Guide Read Map');
+});
+
+it('keeps nested autolinks and HTML out of image labels used as evidence', () => {
+  const text = '# Guide ![<https://hidden.example>](a) ![<i id="hidden">alt</i>](b) ![https://hidden.example](c)';
+  const doc = extract('guide.md', text);
+  expect(doc.passages.join('')).not.toContain('hidden');
+  expect(JSON.stringify(doc.records)).not.toContain('hidden');
+});
+
+it('keeps long Unicode image labels at their original byte positions', () => {
+  const label = '中'.repeat(1600);
+  const text = `![${label}](hidden)`;
+  const doc = extract('guide.md', text);
+  expect(doc.passages.join('')).toBe(`  ${label}         `);
+  expect(doc.records.map(r => Buffer.from(text).subarray(r.start, r.end).toString()).join('')).toBe(text);
+});
+
 it('keeps unspaced Han, mixed identifiers and original byte spans', () => {
   expect(proseTerms('测量'.repeat(34)).length).toBeGreaterThan(0);
   expect(tokens('readHTTP_测量42')).toEqual(expect.arrayContaining(['readHTTP_测量42', 'read', 'http', '测量', '42']));

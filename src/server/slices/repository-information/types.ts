@@ -9,18 +9,19 @@ export interface EmbeddingBatch {
   attention_mask: number[][];
 }
 
+export interface PassageBudget {
+  maxTokens: number;
+  countTokens(text: string): number;
+}
+
+export interface PassageEncoder {
+  descriptor: EmbeddingModel['descriptor'];
+  budget: PassageBudget;
+  encode: EmbeddingModel['embed'];
+}
+
 export interface EmbeddingModel {
-  readonly descriptor: Readonly<{
-    modelId: string;
-    modelRevision: string;
-    tokenizerVersion: string;
-    dimensions: number;
-    inputRecipe: string;
-    pooling: string;
-    normalization: string;
-    quantization: string;
-    assetDigest: string;
-  }>;
+  readonly descriptor: Readonly<InformationManifestDto['indexMetadata']['embedding']>;
   readonly maxPassageTokens: number;
   countPassageTokens(text: string): number;
   /** One file per call: dynamic quantization makes the batch part of the recipe. */
@@ -31,6 +32,11 @@ export interface EmbeddingModel {
 
 export interface InformationDeps {
   db: SQLite.Database;
+  embedding: {
+    descriptor: PassageEncoder['descriptor'];
+    open(): Promise<PassageEncoder>;
+    close?(): Promise<void>;
+  };
   localGeneration?(owner: Requester, id: string): number | undefined;
   access(owner: Requester, id: string): Promise<{
     reader: SourceReader;

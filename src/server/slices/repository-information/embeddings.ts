@@ -8,7 +8,7 @@ import type { EmbeddingBatch, EmbeddingModel } from './types.js';
 
 const maxPassageTokens = 512;
 const batchSize = 16;
-const descriptor = Object.freeze({
+export const descriptor = Object.freeze({
   modelId: assets.model,
   modelRevision: assets.revision,
   tokenizerVersion: `transformers.js@${transformers}:${assets.files['tokenizer.json'].sha256}`,

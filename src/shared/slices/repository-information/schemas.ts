@@ -47,8 +47,9 @@ export const informationStatus = strictObject({
   audit: nullable(Type.Pick(informationManifest, ['lastIndexedAt', 'lastIndexedBy', 'source'])),
   counts: nullable(strictObject({
     ...informationManifest.properties.indexMetadata.properties.counts.properties, coverage: Type.Optional(referenceCoverage),
+    vectors: Type.Optional(informationManifest.properties.indexMetadata.properties.counts.properties.vectors),
   })),
-  phase: names('idle', 'reading', 'extracting', 'verifying', 'publishing', 'reconciling'),
+  phase: names('idle', 'reading', 'extracting', 'embedding', 'verifying', 'publishing', 'reconciling'),
   operationId: nullable(id),
   done: Type.Integer({ minimum: 0 }),
   total: Type.Integer({ minimum: 0 }),
@@ -63,7 +64,7 @@ export const informationStatus = strictObject({
   reason: nullable(names(
     'ACCESS_DENIED', 'ADOPTION_REQUIRED', 'INCOMPATIBLE', 'FOREIGN_BRANCH', 'BRANCH_DELETED',
     'SOURCE_CHANGED', 'HEAD_CHANGED', 'LIMIT_EXCEEDED', 'UNVERIFIED',
-    'CANCELLED', 'TIMEOUT', 'FAILED', 'BRANCH_OCCUPIED', 'PUSH_REFUSED', 'CACHE_UNAVAILABLE',
+    'CANCELLED', 'TIMEOUT', 'FAILED', 'BRANCH_OCCUPIED', 'PUSH_REFUSED', 'CACHE_UNAVAILABLE', 'MODEL_UNAVAILABLE',
   )),
 });
 

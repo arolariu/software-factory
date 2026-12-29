@@ -51,8 +51,8 @@ and a second argument naming a JSON record with `model`, `revision` and `license
 The provisioner checks the pins and Apache-2.0 text before publishing the directory.
 Run `npm run model:prepare` without arguments to verify it offline. If verification
 fails, move the damaged directory aside before provisioning again. Never commit it.
-Tests and the runtime never download assets. Type checks and structural indexing
-do not need a model.
+Tests and the runtime never download assets. Type checks, discovery and
+structural analysis need no model. Publishing or adopting an enriched index does.
 
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
 To use the portal, run `npm run build` and then `npm start`. It serves the compiled application and

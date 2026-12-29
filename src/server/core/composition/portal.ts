@@ -4,7 +4,7 @@ import type { Requester } from '../../../shared/core/types.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import { createArtifactsModule, createGitHubAccessCoordinator } from '../../slices/artifacts/module.js';
-import { createRepositoryInformationModule, githubPublication, githubSource } from '../../slices/repository-information/module.js';
+import { createRepositoryInformationModule, githubPublication, githubSource, localEmbedding } from '../../slices/repository-information/module.js';
 import {
   createCopilotCatalog,
   createIdentity,
@@ -58,6 +58,7 @@ export function createConfiguredPortal(
     registry: Registry;
     localSelections?: ReturnType<typeof createLocalSelections>;
     repositoriesRoot?: string;
+    embedding?: typeof localEmbedding;
     keepSignedIn?: ManagementOptions['keepSignedIn'];
   },
   vault: CredentialVault,
@@ -167,8 +168,9 @@ export function createConfiguredPortal(
   function cleanCaches() {
     void sweep().catch(error => logEvent('warn', 'REPOSITORY_CLEANUP_FAILED', {}, error));
   }
+  const embedding = setup.embedding ?? localEmbedding;
   const repositoryInformation = createRepositoryInformationModule({
-    db,
+    db, embedding,
     localGeneration(owner, id) {
       return repositoryAccess(id, owner) === 'valid' ? resolveRepository(id, owner)?.generation : undefined;
     },
@@ -613,6 +615,7 @@ export function createConfiguredPortal(
       workers.stop();
       await githubCache?.close();
       await workers.close();
+      await embedding.close?.();
     },
   };
 }

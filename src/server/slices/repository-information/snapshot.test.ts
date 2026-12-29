@@ -1,4 +1,5 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { syntheticEncoder } from './encoder.test-helper.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { evidenceId } from './lexical.js';
 import { resolveGraph } from './graph.js';
@@ -17,7 +18,7 @@ const reader: SourceReader = {
   read: async (_, file) => Buffer.from(texts.get(file.path)!),
 };
 
-const input = { reader, pin, author: 'Fixture', prior: null, now: () => new Date(0) };
+const input = { reader, pin, encoder: syntheticEncoder(), author: 'Fixture', prior: null, now: () => new Date(0) };
 
 async function buildSnapshot(options: Omit<Parameters<typeof build>[0], 'inventory'>, signal: AbortSignal) {
   const inventory = await collectInventory(options.reader, options.pin, signal);
@@ -160,17 +161,107 @@ it('removes ignored intermediaries, destination terms and their profile contribu
   expect(JSON.stringify(copy)).not.toMatch(new RegExp(`秘密|漢字|${sha256Hex('秘密.js')}`));
 });
 
-it('publishes structural evidence offline without vectors', async () => {
+it('publishes enriched structural evidence offline in exact record order', async () => {
   const first = await buildSnapshot(input, signal);
   const { manifest, files } = validateSnapshot(first.tree);
   const file = files[0]!;
-  expect(manifest.schemaVersion).toBe(2);
-  expect(file).not.toHaveProperty('vectors');
-  expect(manifest.indexMetadata).not.toHaveProperty('embedding');
+  expect(manifest.schemaVersion).toBe(3);
+  expect(file.vectors.map(vector => vector.id)).toEqual(file.records.map(record => record.id));
+  expect(manifest.indexMetadata.embedding).toEqual(input.encoder.descriptor);
   expect(manifest.indexMetadata.counts).toEqual({ files: 2, sections: 2, symbols: 0, references: 1, skipped: 0,
+    vectors: { sections: 2, symbols: 0 },
     coverage: { resolved: 1, missing: 0, ambiguous: 0, unsupported: 0, malformed: 0 } });
   const rebuilt = await buildSnapshot(input, signal);
   expect(rebuilt.tree).toEqual(first.tree);
+});
+
+it('reuses unchanged batches only for the same recipe and inputs', async () => {
+  const encoder = syntheticEncoder();
+  const encode = vi.spyOn(encoder, 'encode');
+  const docs = new Map([['a.md', '# Title\n' + '# Example\n'.repeat(64)], ['b.md', 'other']]);
+  const source = { ...reader, list: async () => [...docs].map(([path, text]) =>
+    ({ path, blob: sha256Hex(text).slice(0, 40), size: text.length })),
+  read: async (_: typeof pin, file: { path: string }) => Buffer.from(docs.get(file.path)!) };
+  const options = { ...input, encoder, reader: source };
+  const prior = validateSnapshot((await buildSnapshot(options, signal)).tree);
+  expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual([64, 1, 1]);
+  encode.mockClear();
+  expect((await buildSnapshot({ ...options, prior }, signal)).kind).toBe('unchanged');
+  expect(encode).not.toHaveBeenCalled();
+  docs.set('a.md', docs.get('a.md')!.replace('Title', 'Other'));
+  const edited = validateSnapshot((await buildSnapshot({ ...options, prior }, signal)).tree);
+  expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual([64, 1]);
+  expect(edited.files[1]!.vectors).toEqual(prior.files[1]!.vectors);
+  docs.set('c.md', 'new');
+  encode.mockClear();
+  const expanded = validateSnapshot((await buildSnapshot({ ...options, prior: edited }, signal)).tree);
+  expect(encode.mock.calls.map(([texts]) => texts)).toEqual([['new']]);
+  for (const patch of [{ modelRevision: 'c'.repeat(40) }, { inputRecipe: 'other' }, { assetDigest: 'e'.repeat(64) }]) {
+    encode.mockClear();
+    const different = { ...encoder, descriptor: { ...encoder.descriptor, ...patch } };
+    const result = await buildSnapshot({ ...options, encoder: different, prior: expanded }, signal);
+    expect(result.kind).toBe('prepared');
+    expect(encode.mock.calls.map(([texts]) => texts.length)).toEqual([64, 1, 1, 1]);
+    expect(() => inspectTree(result.tree, pin, input.author, false, encoder.descriptor)).toThrow('INCOMPATIBLE');
+  }
+});
+
+it('rejects missing, repeated, swapped, non-unit and malformed vectors even under a new shard digest', async () => {
+  const text = '# One\n# Two';
+  const source = { ...reader, list: async () => [{ path: 'a.md', blob: pin.commit, size: text.length }],
+    read: async () => Buffer.from(text) };
+  const { tree, manifest } = await buildSnapshot({ ...input, reader: source }, signal);
+  const file = validateSnapshot(tree).files[0]!;
+  const [first, second] = file.vectors;
+  const shard = manifest.indexMetadata.shards[0]!;
+  const data = Buffer.from(first!.data, 'base64');
+  const corrupt = (value: number) => {
+    const bytes = Buffer.alloc(data.length);
+    bytes.writeFloatLE(value);
+    return bytes.toString('base64');
+  };
+  for (const change of [
+    { records: file.records.toReversed() }, { vectors: undefined }, { vectors: [first] },
+    { vectors: [first, first] }, { vectors: [second, first] },
+    ...[corrupt(0), corrupt(2), corrupt(NaN), corrupt(Infinity), 'AA==', `${first!.data} `]
+      .map(data => ({ vectors: [{ ...first, data }, second] })),
+  ]) {
+    const body = canonicalJson({ ...file, ...change });
+    shard.bytes = Buffer.byteLength(body);
+    shard.digest = sha256Hex(body);
+    expect(() => validateSnapshot(new Map(tree).set(shard.path, body).set('manifest.json', canonicalJson(manifest)))).toThrow();
+  }
+});
+
+it('stops at an invalid encoder batch before sending more inputs', async () => {
+  const text = '# Section\n'.repeat(65);
+  const source = { ...reader, list: async () => [{ path: 'a.md', blob: pin.commit, size: text.length }],
+    read: async () => Buffer.from(text) };
+  for (const dimensions of [0, 4, 384]) {
+    const encoder = syntheticEncoder();
+    const encode = vi.spyOn(encoder, 'encode').mockImplementation(async batch =>
+      dimensions ? batch.map(() => new Float32Array(dimensions)) : []);
+    await expect(buildSnapshot({ ...input, reader: source, encoder }, signal)).rejects.toThrow('MODEL_UNAVAILABLE');
+    expect(encode).toHaveBeenCalledTimes(1);
+  }
+});
+
+it('embeds only approved masked text and sanitized signatures, never raw method bodies', async () => {
+  const docs = new Map([['a.md', '---\nkey: hidden\n---\n[visible](hidden.md)'],
+    ['b.js', 'export function Ready(value) { return hidden(); }'], ['c.md', '-----BEGIN PRIVATE KEY-----'],
+    ['unapproved/d.md', 'hidden']]);
+  const encoder = syntheticEncoder();
+  const encode = vi.spyOn(encoder, 'encode');
+  const source = { ...reader, list: async () => [...docs].map(([path, text]) =>
+    ({ path, blob: sha256Hex(text).slice(0, 40), size: text.length })),
+  read: async (_: typeof pin, file: { path: string }) => Buffer.from(docs.get(file.path)!) };
+  const inventory = selectInventory(await collectInventory(source, pin, signal), [0, 1]);
+  const { tree, manifest } = await build({ ...input, inventory, reader: source, encoder }, signal);
+  expect(encode.mock.calls.map(([texts]) => texts.map(text => text.trim()))).toEqual([['visible'], ['Ready(value)']]);
+  expect(manifest.indexMetadata.counts.vectors).toEqual({ sections: 1, symbols: 1 });
+  expect([...tree.values()].join('')).not.toContain('hidden');
+  encoder.budget.maxTokens = 2;
+  await expect(build({ ...input, inventory, reader: source, encoder }, signal)).rejects.toThrow('LIMIT_EXCEEDED');
 });
 
 it('accepts a 256-character identifier posting only in its exact signature spelling', async () => {
@@ -196,8 +287,8 @@ it('requires a fresh build for the previous case-insensitive ignore policy', asy
   const { manifest, tree } = await buildSnapshot(input, signal);
   manifest.indexMetadata.policyVersion = 3;
   const previous = new Map(tree).set('manifest.json', canonicalJson(manifest));
-  expect(() => inspectTree(previous, pin, input.author, false)).toThrow('INCOMPATIBLE');
-  expect(inspectTree(previous, pin, input.author, true).prior).toBeNull();
+  expect(() => inspectTree(previous, pin, input.author, false, input.encoder.descriptor)).toThrow('INCOMPATIBLE');
+  expect(inspectTree(previous, pin, input.author, true, input.encoder.descriptor).prior).toBeNull();
   expect((await buildSnapshot({ ...input, prior: validateSnapshot(previous) }, signal)).kind).toBe('prepared');
 });
 
@@ -205,8 +296,8 @@ it('never reuses or adopts an index built against different ICU data', async () 
   const { manifest, tree } = await buildSnapshot(input, signal);
   manifest.indexMetadata.icuVersion = '1.0';
   const foreign = new Map(tree).set('manifest.json', canonicalJson(manifest));
-  expect(() => inspectTree(foreign, pin, input.author, false)).toThrow('INCOMPATIBLE');
-  expect(inspectTree(foreign, pin, input.author, true).prior).toBeNull();
+  expect(() => inspectTree(foreign, pin, input.author, false, input.encoder.descriptor)).toThrow('INCOMPATIBLE');
+  expect(inspectTree(foreign, pin, input.author, true, input.encoder.descriptor).prior).toBeNull();
   const rebuilt = await buildSnapshot({ ...input, prior: validateSnapshot(foreign) }, signal);
   expect(rebuilt.kind).toBe('prepared');
   expect(rebuilt.manifest.indexMetadata.icuVersion).toBe(process.versions['icu']);
@@ -305,6 +396,7 @@ async function fullIndex() {
   manifest.selectionDigest = selectionDigest([groupId({ directory: 'records', format: 'typescript' })]);
   const count = 1024;
   indexMetadata.counts = { files: 16, symbols: 16 * count, sections: 0, references: 0, skipped: 0,
+    vectors: { sections: 0, symbols: 16 * count },
     coverage: { resolved: 0, missing: 0, ambiguous: 0, unsupported: 0, malformed: 0 } };
   const profile = profileFor([]);
   profile.formats.typescript = 16;
@@ -323,7 +415,10 @@ async function fullIndex() {
       length: 0, frequencies: [], kind: 'declaration' as const, language: 'typescript' as const,
       declarationKind: 'function_declaration', signature: 'x()',
     }));
-    const body = { file, records, links: [], ...resolveGraph([{ file, records, links: [] }]).entries[0]! };
+    const bytes = Buffer.alloc(384 * 4);
+    bytes.writeFloatLE(1);
+    const vectors = records.map(({ id }) => ({ id, data: bytes.toString('base64') }));
+    const body = { file, records, vectors, links: [], ...resolveGraph([{ file, records, links: [] }]).entries[0]! };
     const room = shard.bytes - Buffer.byteLength(JSON.stringify(body));
     for (const [i, record] of records.entries()) {
       record.signature = `x(${'x'.repeat(Math.floor(room / count) + Number(i < room % count))})`;
@@ -366,10 +461,11 @@ it('charges only scoped links near 64 MiB when a reused import target disappears
   };
   const prior = validateSnapshot((await buildSnapshot({ ...input, reader: source }, signal)).tree);
   contents.delete('z.js');
-  for (const path of docs) contents.set(path, '#\nx\n'.repeat(1100));
+  for (const path of docs) contents.set(path, '#\nx\n'.repeat(678));
   const next = { ...input, reader: source, pin: { ...pin, commit: 'c'.repeat(40) } };
   const incremental = (await buildSnapshot({ ...next, prior }, signal)).manifest;
   expect(incremental.indexMetadata.counts).toMatchObject({ files: 17, references: 0 });
+  expect(incremental.indexMetadata.shards.reduce((n, shard) => n + shard.bytes, 0)).toBeGreaterThan(59 * 1024 ** 2);
   expect(incremental).toEqual((await buildSnapshot(next, signal)).manifest);
 });
 

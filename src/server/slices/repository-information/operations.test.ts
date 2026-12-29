@@ -8,16 +8,59 @@ import { BeforeDispatchFailure, ProviderFailure } from '../artifacts/module.js';
 import { informationStatus } from '../../../shared/slices/repository-information/schemas.js';
 import { connectedFixture } from '../repo-connectors/local-git/fixtures.test-helper.js';
 import { createRepositoryInformationModule } from './module.js';
-import { evaluationFixture, reviewAll } from './evaluation.test-helper.js';
+import { corpusV1, evaluationFixture, reviewAll } from './evaluation.test-helper.js';
+import { syntheticEmbedding, syntheticEncoder } from './encoder.test-helper.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { canonicalJson, sha256Hex } from '../../core/security/digest.js';
 import { validateSnapshot } from './snapshot.js';
 import { informationStore } from './store.js';
 import { githubPublication } from './github-publication.js';
 import { legacySchemaText } from './legacy.js';
+import { structuralSchemaText } from './shards.js';
 import { policyVersion as currentPolicy } from './policy.js';
 
 vi.setConfig({ testTimeout: 300_000 });
+
+it('rechecks access without reopening an unchanged batch and recomputes foreign vectors from approved files', async () => {
+  const encoder = syntheticEncoder();
+  const encode = vi.spyOn(encoder, 'encode');
+  const embedding = syntheticEmbedding(encoder);
+  const open = vi.spyOn(embedding, 'open');
+  const { service, owner, connectionId: id, index, state, deps } = await evaluationFixture(undefined, embedding);
+  const access = vi.spyOn(deps, 'access');
+  const first = await index();
+  expect(first.state).toBe('current');
+  expect(encode).toHaveBeenCalledTimes(4);
+  access.mockClear();
+  open.mockClear();
+  encode.mockClear();
+  expect((await index()).head).toBe(first.head);
+  expect(access.mock.calls.length).toBeGreaterThanOrEqual(3);
+  expect(encode).not.toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+  expect(state.writes).toBe(1);
+  const valid = new Map(state.tree);
+  const { manifest, files } = validateSnapshot(state.tree);
+  const shard = manifest.indexMetadata.shards[0]!;
+  const vector = files[0]!.vectors[0]!;
+  const bytes = Buffer.from(vector.data, 'base64');
+  for (let i = 0; i < bytes.length; i += 4) bytes.writeFloatLE(-bytes.readFloatLE(i), i);
+  vector.data = bytes.toString('base64');
+  const body = canonicalJson(files[0]);
+  shard.digest = sha256Hex(body);
+  state.tree.set(shard.path, body).set('manifest.json', canonicalJson(manifest));
+  expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  state.head = 'f'.repeat(40);
+  const review = await reviewAll(service, owner, id);
+  const adopt = (requestId: string) => service.start(owner, id, { ...review, requestId, action: 'adopt',
+    expectedSource: manifest.source, expectedHead: state.head, generation: state.generation });
+  expect((await adopt('forged')).reason).toBe('FOREIGN_BRANCH');
+  expect(encode).toHaveBeenCalledTimes(4);
+  state.tree = valid;
+  expect((await adopt('verified')).state).toBe('current');
+  expect(encode).toHaveBeenCalledTimes(8);
+  expect(state.writes).toBe(1);
+});
 
 it('narrowing survives restart even on failed publication', async () => {
   const { deps, owner, connectionId: id, index, state } = await evaluationFixture();
@@ -216,7 +259,7 @@ it('revokes before the first candidate read and keeps narrowing cancelled during
 
 it('remembers only exact directory and format on Classic Git until that generation retires', async () => {
   const { db, connector, binding, root, owner, connectionId: id, git } = await connectedFixture();
-  const service = createRepositoryInformationModule({ db, access: async () => ({
+  const service = createRepositoryInformationModule({ db, embedding: syntheticEmbedding(), access: async () => ({
     reader: connector.informationSource(binding), git: connector.informationPublication(binding),
     generation: binding.generation, writable: true, author: 'Software Factory',
   }) });
@@ -438,7 +481,8 @@ it.each([false, true])('only upgrades a locally trusted v1 with an explicit clea
   expect(state.writes).toBe(0);
   expect((await index()).state).toBe('current');
   const upgraded = validateSnapshot(state.tree);
-  expect(upgraded.manifest.schemaVersion).toBe(2);
+  expect(upgraded.manifest.schemaVersion).toBe(3);
+  expect(upgraded.files[0]!.vectors).toHaveLength(1);
   expect(upgraded.files[0]!.records[0]!.title).toBe('README.md');
   expect(state.writes).toBe(1);
 });
@@ -447,6 +491,16 @@ it('refuses malformed legacy shards even with a trusted head and matching digest
   const { service, owner, connectionId: id, index, state, trust } = await legacyFixture(false, 'bad');
   trust();
   expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  expect((await index()).state).toBe('blocked');
+  expect(state.writes).toBe(0);
+});
+
+it('does not replace a trusted but unknown v1 recipe', async () => {
+  const { service, owner, connectionId: id, index, state, trust, manifest } = await legacyFixture();
+  trust();
+  manifest.indexMetadata.embedding.modelRevision = '0.1.2';
+  state.tree.set('manifest.json', canonicalJson(manifest));
+  expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
   expect((await index()).state).toBe('blocked');
   expect(state.writes).toBe(0);
 });
@@ -480,7 +534,42 @@ it('never overwrites newer or unrecognized trees even on a trusted head', async 
   await attempt('schema');
 });
 
-it('does not downgrade a trusted v2 from a newer processor', async () => {
+it('only rebuilds a trusted original v2 head and publishes the direct upgrade once', async () => {
+  const { service, owner, connectionId: id, state, trust, index } = await legacyFixture();
+  expect(sha256Hex(structuralSchemaText)).toBe('a8a6e3e4f1df7f7c9fe539e0fd973323158bdf6b780f9266e70095a44be60c49');
+  const fixture = await evaluationFixture(new Map([['docs/old.md', '# Old']]));
+  await fixture.index();
+  const { files, manifest } = validateSnapshot(fixture.state.tree);
+  const { embedding, counts: { vectors: _coverage, ...counts }, ...metadata } = manifest.indexMetadata;
+  const { vectors: _vectors, ...file } = files[0]!;
+  const body = canonicalJson(file);
+  const shard = metadata.shards[0]!;
+  shard.bytes = Buffer.byteLength(body);
+  shard.digest = sha256Hex(body);
+  const original = { ...manifest, schemaVersion: 2, indexMetadata: { ...metadata, chunkerVersion: 3,
+    parserVersions: { ...metadata.parserVersions, markdown: 4 }, counts } };
+  state.tree = new Map([['schema.json', structuralSchemaText], ['manifest.json', canonicalJson(original)], [shard.path, body]]);
+  expect(await service.status(owner, id)).toMatchObject({ state: 'blocked', reason: 'INCOMPATIBLE' });
+  trust();
+  expect(await service.status(owner, id)).toMatchObject({ state: 'stale', counts: { sections: 1 } });
+  original.indexMetadata.chunkerVersion++;
+  state.tree.set('manifest.json', canonicalJson(original));
+  expect((await service.status(owner, id)).reason).toBe('INCOMPATIBLE');
+  original.indexMetadata.chunkerVersion--;
+  state.tree.set('manifest.json', canonicalJson(original));
+  state.tree.set(shard.path, body + ' ');
+  expect((await service.status(owner, id)).reason).toBe('FOREIGN_BRANCH');
+  state.tree.set(shard.path, body);
+  expect(state.writes).toBe(0);
+  expect((await index()).state).toBe('current');
+  expect(state.writes).toBe(1);
+  const upgraded = validateSnapshot(state.tree);
+  expect(upgraded.manifest).toMatchObject({ schemaVersion: 3, indexMetadata: { embedding,
+    counts: { vectors: { sections: 3, symbols: 1 } } } });
+  expect(upgraded.files.some(f => f.file.path === 'docs/old.md')).toBe(false);
+});
+
+it('does not downgrade a trusted enriched head from a newer processor', async () => {
   const { service, owner, connectionId: id, state, index } = await evaluationFixture();
   await index();
   const { manifest } = validateSnapshot(state.tree);
@@ -517,7 +606,10 @@ it('never consumes a failed reindex as permission to write during adoption', asy
 });
 
 it('rebuilds an adopted index without requiring access to discarded source history', async () => {
-  const { deps, owner, connectionId: id, index, state, service } = await evaluationFixture();
+  const texts = new Map(corpusV1).set('empty.md', ' ');
+  const encoder = syntheticEncoder();
+  const encode = vi.spyOn(encoder, 'encode');
+  const { deps, owner, connectionId: id, index, state, service } = await evaluationFixture(texts, syntheticEmbedding(encoder));
   const first = await index();
   state.head = 'e'.repeat(40);
   await service.start(owner, id, { action: 'adopt', requestId: 'initial', generation: state.generation,
@@ -527,12 +619,15 @@ it('rebuilds an adopted index without requiring access to discarded source histo
     if (args[0].commit !== state.source) throw new Error('SOURCE_CHANGED');
     return access.reader.list(...args);
   } };
+  encode.mockClear();
+  texts.set('README.md', 'changed');
   state.source = 'f'.repeat(40);
   const fresh = createRepositoryInformationModule({ ...deps, access: async () => ({ ...access, reader }) });
   const result = await fresh.start(owner, id, { action: 'reindex', requestId: 'force-updated', generation: state.generation,
     ...await reviewAll(fresh, owner, id), expectedSource: { ...first.source!, commit: state.source }, expectedHead: state.head });
   expect(result.state).toBe('current');
   expect(result.audit?.source.commit).toBe(state.source);
+  expect(encode.mock.calls.map(([inputs]) => inputs)).toEqual([['changed']]);
 });
 
 it('cancels a Classic start still acquiring its context at shutdown without reserving a write', async () => {
@@ -540,7 +635,7 @@ it('cancels a Classic start still acquiring its context at shutdown without rese
   const git = connector.informationPublication(binding);
   const resume = Promise.withResolvers<void>();
   let pause = false;
-  const service = createRepositoryInformationModule({ db, async access() {
+  const service = createRepositoryInformationModule({ db, embedding: syntheticEmbedding(), async access() {
     if (pause) await resume.promise;
     return { reader: connector.informationSource(binding), git, generation: binding.generation,
       writable: true, author: 'Software Factory' };
@@ -693,7 +788,7 @@ it('aggregates repeated file phases and reports the measured failure category be
   try {
     await index();
     const phases = log.mock.calls.filter(call => call[1] === 'INFORMATION_PHASE');
-    expect(phases.map(call => call[2]?.['index.phase'])).toEqual(['reading', 'extracting', 'verifying', 'publishing']);
+    expect(phases.map(call => call[2]?.['index.phase'])).toEqual(['reading', 'extracting', 'embedding', 'verifying', 'publishing']);
     for (const call of phases) expect(call[2]?.['duration_ms']).toEqual(expect.any(Number));
     const access = await deps.access(owner, id);
     state.source = 'f'.repeat(40);
@@ -925,7 +1020,7 @@ it('reconciles a lost response without another write', async () => {
       },
     },
   });
-  const module = createRepositoryInformationModule({ db, access });
+  const module = createRepositoryInformationModule({ db, access, embedding: syntheticEmbedding() });
   const status = await module.status(owner, connectionId);
   expect(status.state).toBe('not_indexed');
   expect(await target.head()).toBeNull();
@@ -936,7 +1031,7 @@ it('reconciles a lost response without another write', async () => {
   const actualHead = await target.head();
   const reopened = new SQLite(db.serialize());
   onTestFinished(() => { reopened.close(); });
-  const restarted = createRepositoryInformationModule({ db: reopened, access });
+  const restarted = createRepositoryInformationModule({ db: reopened, access, embedding: syntheticEmbedding() });
   expect((await restarted.start(owner, connectionId, command)).reason).toBe('UNVERIFIED');
   const rechecked = await restarted.recheck(owner, connectionId);
   expect(writes).toBe(1);
@@ -968,7 +1063,7 @@ it('reconciles a lost response without another write', async () => {
 it('keeps an occupied branch retryable after a definite pre-write refusal', async () => {
   const { db, connector, binding, owner, connectionId, git } = await connectedFixture();
   const target = connector.informationPublication(binding);
-  const module = createRepositoryInformationModule({ db, access: async () => ({
+  const module = createRepositoryInformationModule({ db, embedding: syntheticEmbedding(), access: async () => ({
     reader: connector.informationSource(binding), git: target, generation: binding.generation,
     writable: true, author: 'Software Factory',
   }) });
@@ -996,7 +1091,7 @@ it('cancels before dispatch, rejects competing writers and binds confirmation to
     return source.preload(files, signal);
   } };
   const git = connector.informationPublication(binding);
-  const module = createRepositoryInformationModule({ db, access: async () => ({
+  const module = createRepositoryInformationModule({ db, embedding: syntheticEmbedding(), access: async () => ({
     reader, git, generation: binding.generation, writable: true, author: 'Software Factory',
   }) });
   const status = await module.status(owner, connectionId);

@@ -357,13 +357,13 @@ Treat text, token IDs and vectors as private. The server does not forward worker
 output streams or exception text. Native failures return a fixed error.
 
 An author name, a digest or a valid schema alone does not establish trust.
-Bind receipts to the connection generation and repository. A version 2
+Bind receipts to the connection generation and repository. A version 3
 selection digest is portable, not permission. Compare it to the exact approved
 groups, even for empty evidence, before looking up historical inputs.
 Reapply historical ignore rules and require identical eligible membership,
 paths, blobs and sizes for those groups before reading any ordinary source
-blob. Rebuild from that source before adoption, including after local consent
-was lost. Never adopt version 1 or an unknown layout, or replace a newer
+blob. Rebuild from that source and recompute vectors locally before adoption,
+including after local consent was lost. Never adopt versions 1 or 2 or an unknown layout, or replace a newer
 format. Only a locally verified legacy head permits
 a clean rebuild on owner request.
 Check access and both refs again before publishing or confirming adoption.
