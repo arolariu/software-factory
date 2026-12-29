@@ -63,6 +63,9 @@ You need Bash (Git Bash on Windows) and the exact Node.js and npm versions in
 Building from source also needs `curl` and the [.NET SDK pin](tools/csharp/global.json)
 for the offline C# indexer. Windows x64, Linux x64 and macOS ARM64 builds bundle
 their own runtime. You don't need .NET to use an installed app.
+On Windows x64, builds and repository indexing also need the
+[Microsoft Visual C++ v14 Redistributable (x64)](docs/operations.md#index-a-repository)
+on the factory host. The factory does not install it.
 The model preparation step downloads about 124 MB of pinned IBM Granite files
 for [manual repository indexing](docs/operations.md#index-a-repository).
 For an [offline build](CONTRIBUTING.md#work-locally), use `--from` instead

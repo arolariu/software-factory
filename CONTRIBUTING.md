@@ -20,6 +20,9 @@ Use the Node.js and npm versions in [package.json](package.json), Git 2.38 or la
 Windows, put Git Bash ahead of the WSL `bash.exe`. Keep personal registry settings outside the
 checkout. Install `curl` and [.NET SDK 10.0.405](tools/csharp/global.json) on the
 build machine for the self-contained repository indexer.
+On Windows x64, the embedding tests and offline build check also require the
+[Microsoft Visual C++ v14 Redistributable (x64)](docs/operations.md#index-a-repository).
+Developer tools may have installed it already; the desktop package does not include it.
 
 ```bash
 npm ci --ignore-scripts --strict-peer-deps

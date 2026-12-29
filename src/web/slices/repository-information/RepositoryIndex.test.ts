@@ -276,6 +276,7 @@ it('offers a fresh review after local encoding fails without publishing', async 
     await expect.element(live).toMatchTextContent(/Encoding evidence locally.*1\/3/);
     await expect.element(page.getByRole('button', { name: 'Cancel indexing' })).toBeEnabled();
     await expect.element(live).toMatchTextContent(/offline model is unavailable.*Nothing was published.*reinstall/i);
+    await expect.element(live).toMatchTextContent(/Windows.*Visual C\+\+.*x64.*restart/i);
     await selectPage();
     await expect.element(submit()).toBeEnabled();
   } finally { await dispose(); }

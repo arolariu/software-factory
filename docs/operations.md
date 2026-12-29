@@ -111,6 +111,8 @@ uses the desktop setup channel instead of a terminal code. Use the application
 window, not a browser pointed at the sidecar port.
 
 The app needs [Git](https://git-scm.com) 2.38 or later on your computer.
+On Windows x64, [repository indexing](#index-a-repository) also requires
+the Microsoft Visual C++ v14 Redistributable (x64).
 
 Only one copy of the app runs. Starting it again brings its window forward. The
 app remembers the window's size and place. In a Wayland session on Linux, your
@@ -571,8 +573,15 @@ download or a structural-only publication.
 
 **Encoding evidence locally** includes opening the model. Cancelling while
 the CPU is busy can take until the current batch finishes. The factory discards
-its result and leaves the previous branch head alone. If the offline model
-is unavailable, repair or reinstall the complete package, not just the weights.
+its result and leaves the previous branch head alone.
+
+If the offline model is unavailable on a **Windows x64 factory host**, first
+install or repair the current [Microsoft Visual C++ v14 Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
+from Microsoft, then quit and restart the factory. The CPU encoder needs
+these system libraries even without a GPU. The factory neither bundles nor
+installs them. You don't need them for ordinary issue drafting.
+If the model is still unavailable, or on another platform, repair or
+reinstall the complete package, not just the weights.
 For a checkout, verify `npm run model:prepare`, rebuild, and restart the server.
 Then review the folders and formats again and confirm a fresh operation.
 Rechecking status alone does not retry a write. Ordinary issue drafting
