@@ -11,12 +11,25 @@ import { bound, IndexLimit } from './inventory.js';
 import { byteOffsets, evidenceIds, lexical, proseTerms, wordBoundary } from './lexical.js';
 import type { AnalyzedFile, ExtractedFile, PassageBudget, SourceFile } from './types.js';
 
-const markdown = unified().use(parse).use(frontmatter, ['yaml', 'toml']).use(gfm);
+const markdown = unified().use(parse).use(frontmatter, ['yaml', 'toml']).use(gfm).data('fromMarkdownExtensions', [{
+  // Once remark flattens a label into alt text, an autolink is indistinguishable from visible prose.
+  afterExit(token) {
+    if (token.type !== 'labelText' || this.stack.at(-2)?.type !== 'image') return;
+    const fragment = this.stack.at(-1);
+    if (fragment?.type !== 'fragment') return;
+    const source = this.sliceSerialize(token);
+    visit(fragment, ['link', 'html'], node => {
+      if (node.type === 'html' || source[node.position!.start.offset! - token.start.offset] !== '[') {
+        fragment.children = [];
+      }
+    });
+  },
+}]);
 type DocumentTree = ReturnType<typeof markdown.parse>;
 
 // Flattened formatting can contribute to the heading slug, but only literal labels have exact source offsets.
 function imageLabel(alt: string | null | undefined) {
-  return alt && !/[<>]|[^\s@]@[^\s@]|:\/\/|www\./iu.test(alt) ? alt : '';
+  return alt && !/[<>]|[^\s@]@[^\s@]+\.|:\/\/|www\./iu.test(alt) ? alt : '';
 }
 
 function mask(tree: DocumentTree, input: string, bytes: Buffer, at: (offset: number) => number) {

@@ -41,15 +41,16 @@ it('measures and returns only the masked passage, never metadata or Markdown des
 });
 
 it('keeps nested autolinks and HTML out of image labels used as evidence', () => {
-  const text = '# Guide ![<https://hidden.example>](a) ![<i id="hidden">alt</i>](b) ![https://hidden.example](c) ![<hidden@example.org>](d)';
+  const text = '# Guide ![<https://hidden.example>](a) ![<i id="hidden">alt</i>](b) ![https://hidden.example](c) ' +
+    '![<hidden@example.org>](d) ![**<urn:hidden>**](e) ![hidden@example.org](f)';
   const doc = extract('guide.md', text);
   expect(doc.passages.join('')).not.toContain('hidden');
   expect(JSON.stringify(doc.records)).not.toContain('hidden');
 });
 
 it('keeps visible image labels in heading identities without redirecting a later anchor', () => {
-  const doc = extract('guide.md', '# Chart ![@2x](hidden)\n# Chart ![**Sales**](hidden)\n# Chart');
-  expect(doc.records.map(record => record.title)).toEqual(['Chart @2x', 'Chart Sales', 'Chart']);
+  const doc = extract('guide.md', '# Chart ![logo@2x](hidden)\n# Chart ![**Sales**](hidden)\n# Chart');
+  expect(doc.records.map(record => record.title)).toEqual(['Chart logo@2x', 'Chart Sales', 'Chart']);
   expect(doc.records[2]).toMatchObject({ sourceId: extract('guide.md', '# Chart').records[0]!.sourceId,
     anchorId: referenceKeys(extract('guide.md', '[Chart](#chart)'), () => true)[0]!.anchorId });
   expect(doc.passages.join('')).not.toContain('hidden');
