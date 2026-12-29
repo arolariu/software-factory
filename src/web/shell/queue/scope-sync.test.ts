@@ -18,6 +18,18 @@ afterEach(() => { vi.unstubAllGlobals(); });
 const snapshot = (path: string, nextCursor: string | null = null) =>
   Response.json({ items: [path], freshness: 'current', fetchedAt: '2026-12-01T00:00:00Z', nextCursor });
 
+it('rebuilds all loaded batches plus the requested batch on a rotated cursor', async () => {
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path.endsWith('old')) return Response.json({ code: 'SNAPSHOT_CHANGED' }, { status: 409 });
+    const page = Number(path.split('cursor=')[1] ?? 1);
+    return snapshot(String(page), String(page + 1));
+  });
+  const next = await loadMoreSnapshotPages([{ connection: repository('a'), nextCursor: 'old' }],
+    () => '/a?state=open', new AbortController().signal, new Map([['a', 2]]));
+  expect(next.entries).toHaveLength(30);
+  expect(next.truncated[0]?.nextCursor).toBe('31');
+});
+
 it('shares four slots across views and Load more without crossing abort signals', async () => {
   const full = Promise.withResolvers<void>();
   const releases: Array<() => void> = [];

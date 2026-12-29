@@ -250,6 +250,7 @@
       list,
       (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
       signal,
+      background.depth,
     ), (more) => {
       background.more(list);
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];

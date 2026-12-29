@@ -607,10 +607,12 @@ export function fetchMoreIssueSnapshotPages(
   list: readonly TruncatedSnapshot[],
   view: IssueStateFilter,
   signal: AbortSignal,
+  depth?: ReadonlyMap<string, number>,
 ) {
   return loadMoreSnapshotPages<IssueRowDto>(
     list,
     (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
     signal,
+    depth,
   );
 }

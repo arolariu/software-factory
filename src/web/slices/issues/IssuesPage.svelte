@@ -338,7 +338,7 @@
 
   function loadMore(list: readonly TruncatedSnapshot[]) {
     const reconcile = observeIssues();
-    return continuation.load(loader, (signal) => fetchMoreIssueSnapshotPages(list, stateFilter, signal), (more) => {
+    return continuation.load(loader, (signal) => fetchMoreIssueSnapshotPages(list, stateFilter, signal, background.depth), (more) => {
       background.more(list);
       reconcile(more.entries);
       rowsOverride = [...loadedRows.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];

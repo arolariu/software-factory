@@ -224,6 +224,7 @@ export async function loadMoreSnapshotPages<Item>(
   remaining: readonly TruncatedSnapshot[],
   pathFor: (connection: ConnectionItemDto) => string,
   signal: AbortSignal,
+  depth?: ReadonlyMap<string, number>,
 ): Promise<{
   entries: SnapshotEntry<Item>[];
   truncated: TruncatedSnapshot[];
@@ -242,7 +243,7 @@ export async function loadMoreSnapshotPages<Item>(
       } catch (error) {
         if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
         reloadedIds.add(connection.id);
-        return readPagesFrom<Item>(connection, path, signal, null, parentCtx);
+        return readPagesFrom<Item>(connection, path, signal, null, parentCtx, (depth?.get(connection.id) ?? 1) + 1);
       }
     });
     signal.throwIfAborted();
