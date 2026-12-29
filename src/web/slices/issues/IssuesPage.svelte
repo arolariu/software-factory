@@ -110,10 +110,10 @@
     'Issues could not be loaded. Try again.',
     {
       watchScope: true, pollMs: ISSUES_POLL_MS,
-      onData: data => background.accepted(data.fetched),
+      onData: data => { background.accepted(data.fetched); if (!data.failed.length) passive = false; },
       pollWhile: (d) => !continuation.state.loading && shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: (cause) => {
-        if (cause !== 'poll') background.depth.clear();
+        if (cause !== 'poll') { background.depth.clear(); passive = false; }
         continuation.reset();
         if (cause === 'poll' || (cause !== 'scope' && untrack(() => discussion.connection?.provider === 'local_git'))) return;
         discussion.clear(); startedRunId = null;
@@ -146,10 +146,7 @@
     view: () => `${currentEpisode}:${shell.accessVersion}`,
     fetched: () => loader.data?.fetched,
     blocked: () => !!editing || continuation.state.loading || loader.pending || scopeSyncing,
-    async refresh() {
-      passive = true;
-      try { await loader.load(false, 'poll'); } finally { passive = false; }
-    },
+    refresh() { passive = true; return loader.load(false, 'poll'); },
     signedOut: loader.markSignedOut,
   });
   const scopeParts = $derived(background.scope);

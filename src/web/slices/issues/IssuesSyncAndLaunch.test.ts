@@ -34,6 +34,29 @@ afterEach(async () => {
   target.remove();
 });
 
+it('does not upgrade failed passive rereads to a write-capable Sync on the next poll', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let reads = 0;
+  const posts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(url);
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 1 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'queued', operationId: 'op' });
+    if (url.endsWith('/operations/op')) return Response.json({ state: 'failed', problemCode: 'PROVIDER_ERROR' });
+    if (url.includes('/issues?') && ++reads === 1) return Response.json({
+      freshness: 'current', fetchedAt: new Date().toISOString(), items: [sampleIssue], nextCursor: null,
+    });
+    return Response.json({ code: 'PROVIDER_ERROR' }, { status: 503 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await expect.poll(() => reads).toBe(2);
+  await vi.advanceTimersByTimeAsync(4000);
+  await expect.poll(() => reads).toBe(3);
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  expect(posts).toEqual(['/api/connections/c1/snapshot-refresh']);
+});
+
 it('shows automatic Sync progress and re-reads until the repository becomes current', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   let snapshotReads = 0;
