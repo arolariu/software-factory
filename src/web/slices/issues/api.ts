@@ -512,6 +512,7 @@ export async function fetchScopedIssuesSnapshot(
   scope: string | null,
   view: IssueStateFilter,
   signal: AbortSignal,
+  depth?: ReadonlyMap<string, number>,
 ): Promise<{
   data: IssuesData;
   freshness: Awaited<ReturnType<typeof loadScopedSnapshots<IssueRowDto>>>['freshness'];
@@ -540,12 +541,14 @@ export async function fetchScopedIssuesSnapshot(
     targets,
     (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
     signal,
+    depth,
   );
   return {
     data: {
       episode,
       connections: items,
       rows: loaded.entries,
+      fetched: loaded.fetched,
       unsynced: loaded.unsynced,
       syncing: loaded.syncing,
       failed: loaded.failed,

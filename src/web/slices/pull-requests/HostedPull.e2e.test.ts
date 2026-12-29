@@ -88,6 +88,14 @@ test('reviews and explicitly merges a standalone PR through Fastify and a simula
     await page.getByLabel('Create as draft').check();
     await button('Create pull request').click();
     await expect(button('Hosted change')).toBeVisible({ timeout: 12_000 });
+    const before = [...writes];
+    db.exec("UPDATE repository_sources SET fetched_at=fetched_at-301000 WHERE source='pull_requests'");
+    const decision = page.waitForResponse(response => response.url().endsWith('/snapshot-refresh'));
+    await page.reload();
+    await expect(button('Hosted change')).toBeVisible();
+    expect(await (await decision).json()).toMatchObject({ state: 'queued' });
+    await expect.poll(() => db.prepare('SELECT state FROM repository_sync WHERE snapshot_only=1').pluck().get()).toBe('completed');
+    expect(writes).toEqual(before);
     await button('Hosted change').click();
     await button('Review changes').click();
     await expect(page.getByText('+reviewed line', { exact: false })).toBeVisible();

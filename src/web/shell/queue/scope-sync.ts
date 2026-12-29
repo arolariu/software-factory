@@ -103,6 +103,7 @@ async function readPagesFrom<Item>(
   signal: AbortSignal,
   startCursor: string | null,
   parentCtx: Context,
+  batches = 1,
 ): Promise<SnapshotPage<Item>> {
   signal.throwIfAborted();
   const entries = (page: WireSnapshotPage<Item>) =>
@@ -114,7 +115,7 @@ async function readPagesFrom<Item>(
   const items = entries(first);
   if (first.freshness !== 'current' && first.freshness !== 'stale') return { ...first, items };
   let cursor = first.nextCursor ?? null;
-  for (let page = 1; cursor && page < MAX_SNAPSHOT_PAGES && !signal.aborted; page += 1) {
+  for (let page = 1; cursor && page < MAX_SNAPSHOT_PAGES * batches && !signal.aborted; page += 1) {
     const next = await readPortal<WireSnapshotPage<Item>>(
       `${basePath}&cursor=${encodeURIComponent(cursor)}`,
       signal,
@@ -132,7 +133,9 @@ export async function loadScopedSnapshots<Item>(
   targets: readonly ConnectionItemDto[],
   pathFor: (connection: ConnectionItemDto) => string,
   signal: AbortSignal,
+  depth?: ReadonlyMap<string, number>,
 ): Promise<{
+  fetched: Map<string, string>;
   entries: SnapshotEntry<Item>[];
   unsynced: ConnectionItemDto[];
   syncing: ConnectionItemDto[];
@@ -146,7 +149,15 @@ export async function loadScopedSnapshots<Item>(
   const settled = await Promise.allSettled(
     targets.map(async (connection) => ({
       connection,
-      snapshot: await readSnapshot(readPagesFrom<Item>, connection, pathFor(connection), signal, null, parentCtx),
+      snapshot: await readSnapshot(async () => {
+        const read = () => readPagesFrom<Item>(connection, pathFor(connection), signal, null, parentCtx, depth?.get(connection.id));
+        try {
+          return await read();
+        } catch (error) {
+          if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
+          return read();
+        }
+      }),
     })),
   );
   signal.throwIfAborted();
@@ -155,6 +166,7 @@ export async function loadScopedSnapshots<Item>(
   const syncing: ConnectionItemDto[] = [];
   const failed: ConnectionItemDto[] = [];
   const failures: SnapshotFailure[] = [];
+  const fetched = new Map<string, string>();
   const truncated: TruncatedSnapshot[] = [];
   let latestFetched: string | null = null;
   let anyStale = false;
@@ -163,6 +175,7 @@ export async function loadScopedSnapshots<Item>(
     if (result.status !== 'fulfilled') {
       if (accessProblem(result.reason) === 'AUTH_REQUIRED') throw result.reason;
       const connection = targets[i]!;
+      if (problemCode(result.reason) === 'ACCESS_UNVERIFIED') fetched.set(connection.id, '');
       failed.push(connection);
       failures.push({
         connection,
@@ -185,6 +198,7 @@ export async function loadScopedSnapshots<Item>(
       continue;
     }
     if (snapshot.freshness === 'stale') anyStale = true;
+    if (snapshot.fetchedAt) fetched.set(connection.id, snapshot.fetchedAt);
     if (snapshot.fetchedAt && (!latestFetched || snapshot.fetchedAt > latestFetched)) {
       latestFetched = snapshot.fetchedAt;
     }
@@ -202,7 +216,7 @@ export async function loadScopedSnapshots<Item>(
       : syncing.length > 0
         ? { kind: 'syncing' }
         : null;
-  return { entries, unsynced, syncing, failed, failures, truncated, freshness };
+  return { entries, unsynced, syncing, failed, failures, truncated, freshness, fetched };
 }
 
 /** Fetches additional snapshot page batches from `remaining`, restarting from page 1 on `SNAPSHOT_CHANGED`. */

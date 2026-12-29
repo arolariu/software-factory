@@ -406,8 +406,9 @@ export function computeDuplicateRunCollisions(
 
 export async function readIssueQueue(
   scope: string | null, view: IssueStateFilter, edits: readonly EditedIssue[], signal: AbortSignal,
+  depth?: ReadonlyMap<string, number>,
 ) {
-  const { data, freshness, targets } = await fetchScopedIssuesSnapshot(scope, view, signal);
+  const { data, freshness, targets } = await fetchScopedIssuesSnapshot(scope, view, signal, depth);
   signal.throwIfAborted();
   const reconciled = view === 'open' && targets.length
     ? await reconcileOpenEditedIssues(edits, targets, { ...data, entries: data.rows }, signal)
@@ -575,7 +576,8 @@ export function evaluateAutomaticSyncEpisode(input: {
     ? splitScopeConnections(data.connections, scope).checked
     : [];
   const recoveryFailed = [
-    ...data.failed,
+    ...data.failed.filter(c => !data.failures.some(f => f.connection.id === c.id &&
+      ['ACCESS_UNVERIFIED', 'ACCESS_DENIED'].includes(f.reasonCode))),
     ...aggregateFailed.filter((c) => !data.failed.some((f) => f.id === c.id)),
   ];
   const currentAutomaticSync = activeAutomaticSync.some((id) =>

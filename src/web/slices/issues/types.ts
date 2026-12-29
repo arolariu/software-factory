@@ -67,6 +67,7 @@ export interface CreatedIssue extends ScopedIssue {
 
 /** Loaded snapshot aggregate rendered by `IssuesPage.svelte`. */
 export interface IssuesData {
+  fetched?: Map<string, string>;
   episode: string;
   connections: ConnectionItemDto[];
   rows: SnapshotEntry<IssueRowDto>[];

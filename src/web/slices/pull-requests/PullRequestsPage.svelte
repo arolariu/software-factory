@@ -2,6 +2,7 @@
   import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
   import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
   import type { fetchScopedPullsSnapshot, PullsData, ScopedPull } from './api.js';
+  import { createQueueRefresh } from '../../shell/queue/queue-refresh.svelte.js';
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
 
@@ -38,7 +39,7 @@
   import { runStatus, type Status } from '../../shell/ui/status-families.js';
   import When from '../../shell/ui/When.svelte';
   import {
-    loadMoreSnapshotPages, plural, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
+    loadMoreSnapshotPages, plural, scopeContextLabel, syncConnections, syncDetails,
     failedSyncTargets, mergeSync, type SyncConnectionsResult, type TruncatedSnapshot,
   } from '../../shell/queue/scope-sync.js';
   import {
@@ -112,7 +113,7 @@
     { key: 'factory:pulls', source: () => {
       const request = read;
       return (signal) => {
-        const snapshot = request(shell.scope, stateFilter, signal);
+        const snapshot = request(shell.scope, stateFilter, signal, background.depth);
         loadRuns(loader.signal);
         return snapshot;
       };
@@ -123,11 +124,13 @@
       pollMs: PULL_REQUESTS_POLL_MS,
       pollWhile: (d) => !continuation.state.loading && !syncing &&
         (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0),
-      onData: () => {
+      onData: (data) => {
+        background.accepted(data.fetched);
         rowsOverride = null;
         remainingTruncated = null;
       },
       onBeforeLoad: (cause) => {
+        if (cause !== 'poll') background.depth.clear();
         continuation.reset();
         if (cause === 'poll') return;
         if (cause === 'scope' || cause === 'access') {
@@ -143,7 +146,16 @@
     },
   );
 
-  const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const background = createQueueRefresh({
+    source: 'pull_requests', signal: loader.signal,
+    connections: () => loader.data?.connections ?? [], scope: () => shell.scope, authorized: () => !!loader.currentAccess,
+    view: () => `${shell.scope}:${stateFilter}:${shell.accessVersion}`,
+    fetched: () => loader.data?.fetched,
+    blocked: () => !!(editor?.dirty() || linkedEditor?.dirty() || continuation.state.loading || loader.pending || syncing),
+    refresh: () => loader.load(false, 'poll'),
+    signedOut: loader.markSignedOut,
+  });
+  const scopeParts = $derived(background.scope);
   const writable = $derived(scopeParts.checked.filter(c => c.provider === 'local_git' || (c.provider === 'github' && c.host === 'github.com')));
   let creating = $state(false);
   let composer = $state<ReturnType<typeof PullPanel>>();
@@ -180,7 +192,7 @@
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
-  const rows = $derived(rowsOverride ?? loader.data?.rows ?? []);
+  const rows = $derived((rowsOverride ?? loader.data?.rows ?? []).filter(r => !background.withheld.has(r.connection.id)));
   const link = new URLSearchParams(location.search);
   const linkedKey = link.get('pull');
   const linkedRepo = $derived(writable.find(c => c.provider === 'local_git' && c.repoId === link.get('repo')));
@@ -239,6 +251,7 @@
       (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
       signal,
     ), (more) => {
+      background.more(list);
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       remainingTruncated = more.truncated;
     });
@@ -308,6 +321,7 @@
   async function switchState(next: 'active' | 'closed') {
     if (stateFilter === next) return;
     if ((composer?.dirty() || editor?.dirty() || linkedEditor?.dirty()) && !await mayDiscard()) return;
+    background.depth.clear();
     prFilter = '';
     rowsOverride = null;
     stateFilter = next;
@@ -351,6 +365,7 @@
       {/if}
   </div>
 
+  {#if background.message}<p class="notice" role="status">{background.message}</p>{/if}
   {#if loader.signedOut}
     <SignedOutPanel
       heading="Sign in to track pull requests"

@@ -29,6 +29,62 @@ afterEach(async () => {
   target.remove();
 });
 
+it.each(['issues', 'pull-requests'])('shows cached %s while a passive check runs and swaps rows on completion', async queue => {
+  const pending = Promise.withResolvers<Response>();
+  const posts: string[] = [];
+  let changed = false;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(url);
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation: 3 }] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return pending.promise;
+    if (url.endsWith('/operations/op')) {
+      changed = true;
+      return Response.json({ state: 'completed', problemCode: null });
+    }
+    if (url.includes(`/${queue}?`)) return Response.json({
+      items: [{ ...(queue === 'issues' ? sampleIssue : samplePull), title: changed ? 'New item' : 'Cached item' }],
+      freshness: 'current', fetchedAt: new Date(Date.now() - (changed ? 0 : 301_000)).toISOString(), nextCursor: null,
+    });
+    return Response.json({ runs: [] });
+  });
+  instance = queue === 'issues'
+    ? mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) })
+    : mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await expect.element(page.getByText('Cached item')).toBeVisible();
+  await vi.waitFor(() => expect(posts).toHaveLength(1));
+  pending.resolve(Response.json({ state: 'joined', operationId: 'op' }));
+  await expect.element(page.getByText('New item')).toBeVisible();
+  expect(posts).toEqual(['/api/connections/c1/snapshot-refresh']);
+});
+
+it('expires only the older repository while automatic refresh is disabled', async () => {
+  let expired = false;
+  const posts: string[] = [];
+  const now = Date.now();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(url);
+    if (url === '/api/connections') return Response.json({ items: ['a', 'b'].map(id => ({
+      ...connections[0], id, repoId: id, name: id, generation: 1,
+    })) });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
+    if (url.endsWith('/snapshot-refresh')) return Response.json({ state: 'disabled', checkAfterMs: null });
+    if (url.includes('/issues?')) {
+      const old = url.includes('/a/');
+      if (old && expired) return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 403 });
+      return Response.json({ items: [{ ...sampleIssue, title: old ? 'Older issue' : 'Fresh issue' }],
+        freshness: 'current', fetchedAt: new Date(now - (old ? 898_000 : 0)).toISOString(), nextCursor: null });
+    }
+    return Response.json({ runs: [] });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await expect.element(page.getByText('Older issue')).toBeVisible();
+  expired = true;
+  await expect.element(page.getByText('Older issue')).not.toBeInTheDocument();
+  await expect.element(page.getByText('Fresh issue')).toBeVisible();
+  expect(posts.filter(path => path.endsWith('/sync'))).toEqual([]);
+});
+
 it('rechecks a draft PR after navigation without storing private fields or posting a fresh request', async () => {
   const writes: { requestId: string }[] = [];
   let reads = 0;
