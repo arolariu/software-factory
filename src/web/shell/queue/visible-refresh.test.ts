@@ -72,7 +72,7 @@ it('coalesces completions and observes pending IDs past 20 seconds without redis
 it('ignores late results after disposal and skips connections without generation', async () => {
   const pending = Promise.withResolvers<Response>();
   const { generation: _, ...unbound } = connection;
-  const controller = start(() => pending.promise, [unbound, connection]);
+  const controller = start(() => pending.promise, [unbound, connection, { ...connection, host: 'example.ghe.com' }]);
   await vi.advanceTimersByTimeAsync(500);
   controller.abort();
   pending.resolve(Response.json({ code: 'ACCESS_DENIED' }, { status: 403 }));

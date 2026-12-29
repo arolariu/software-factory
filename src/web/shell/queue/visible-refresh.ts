@@ -42,6 +42,7 @@ async function check(target: Target, options: Options, signal: AbortSignal, toke
     target.pending = { id: result.operationId, since: Date.now() };
     target.due = Date.now() + SCOPE_SYNC_POLL_INTERVAL_MS;
     options.report(id, 'refreshing');
+    return false;
   } else {
     const reread = result.state === 'not_synced' || (result.state === 'current' && target.due !== 0);
     target.due = result.checkAfterMs === null ? Infinity : Date.now() + result.checkAfterMs;
@@ -80,6 +81,7 @@ async function observe(target: Target, options: Options, signal: AbortSignal, to
       target.due = Date.now() + VISIBLE_REFRESH_RETRY_MS;
       options.report(id, 'failed');
     }
+    return false;
   }
 }
 
