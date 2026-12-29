@@ -75,6 +75,7 @@ interface RepositoriesModuleOptions {
   readAccessToken(grantId: string, requester: Requester): Promise<string>;
   readonly provider?: RepositoryServiceOptions['provider'] | undefined;
   readonly localProvider?: ((id: string, requester: Requester) => RepositoryProvider) | undefined;
+  readonly inspectLocal?: ((id: string, requester: Requester) => Promise<string>) | undefined;
   readonly artifactBranchHooks?: ArtifactBranchSyncHooks | undefined;
   readonly metadata?: FactoryWorkItems | undefined;
   readonly issueUpdates?: IssueUpdatesPort | undefined;
@@ -159,7 +160,11 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
     connections,
     resolve: options.access.resolve,
     checkedAt: options.access.checkedAt,
-    verify: options.access.verify,
+    async verify(connection, requester) {
+      if (connection.grantId !== null) return options.access.verify(connection, requester);
+      if (!options.inspectLocal) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      await options.inspectLocal(connection.id, requester);
+    },
     deny: options.access.deny,
     recordVerification: options.access.recordVerification,
     now,

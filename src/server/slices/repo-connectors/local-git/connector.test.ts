@@ -9,6 +9,33 @@ import { jsonEntry } from './tracker.js';
 // Each test starts many Git processes, which is slow on Windows.
 vi.setConfig({ testTimeout: 300_000 });
 
+it('observes a prepared local operation without settling it or writing refs', async () => {
+  const { db, connector, owner, connectionId, binding, git } = await connectedFixture();
+  await connector.workItems(connectionId, owner).create({ title: 'Published', requestId: 'pending' });
+  const refs = () => git('show-ref');
+  const before = refs();
+  const [issues, pulls] = await connector.readSnapshot(connectionId, owner);
+  expect(issues).toMatchObject({ status: 'fulfilled', value: [{ title: 'Published' }] });
+  expect(pulls).toEqual({ status: 'fulfilled', value: [] });
+  db.exec(`DROP TRIGGER local_git_operations_confirmed_final;
+    UPDATE local_git_operations SET state='prepared' WHERE request_id='issue:pending'`);
+  const pending = () => db.prepare("SELECT state FROM local_git_operations WHERE request_id='issue:pending'").pluck().get();
+  await expect(connector.readSnapshot(connectionId, owner)).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
+  expect(pending()).toBe('prepared');
+  expect(refs()).toBe(before);
+  git('update-ref', `refs/heads/${binding.artifactBranch}`, binding.head);
+  db.prepare('UPDATE local_git_bindings SET head=? WHERE connection_id=?').run(binding.head, connectionId);
+  const prior = refs();
+  await expect(connector.inspectSnapshot(connectionId, owner)).rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
+  expect(refs()).toBe(prior);
+  expect(pending()).toBe('prepared');
+  git('update-ref', `refs/heads/${binding.artifactBranch}`,
+    db.prepare("SELECT intended_head FROM local_git_operations WHERE request_id='issue:pending'").pluck().get() as string);
+  await connector.verify(connectionId, owner);
+  expect(pending()).toBe('confirmed');
+  expect(refs()).toBe(before);
+});
+
 it('keeps stable identity and alias across a move, and does not replace its pinned lineage with a different copy', async () => {
   const { db, connector, owner, connectionId, initial, base, binding, git, root } = await connectedFixture();
   const records = createLocalConnectionRecords(db);

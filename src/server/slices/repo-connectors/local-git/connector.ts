@@ -98,6 +98,29 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     return binding;
   }
 
+  async function inspectSnapshot(id: string, requester: Requester) {
+    const binding = requireBinding(id, requester);
+    await checkLocalConfig(binding.root, 'source');
+    if (store.pending(requester.id, binding.repositoryId)) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    if (!await branchHead(binding, binding.targetBranch)) throw new ApiFailure('LOCAL_GIT_CHANGED');
+    return tracker(binding).currentHead();
+  }
+
+  async function readSnapshot(id: string, requester: Requester) {
+    const binding = requireBinding(id, requester);
+    const head = await inspectSnapshot(id, requester);
+    const results = await workItems(id, requester).snapshot(head);
+    const after = await inspectSnapshot(id, requester);
+    const latest = requireBinding(id, requester);
+    if (binding.generation !== latest.generation || binding.repositoryId !== latest.repositoryId ||
+      binding.head !== head || latest.head !== after || after !== head) throw new ApiFailure('LOCAL_GIT_CHANGED');
+    for (const result of results) {
+      if (result.status === 'rejected' && result.reason instanceof ApiFailure &&
+        ['LOCAL_GIT_DRIFT', 'LOCAL_GIT_CHANGED', 'LOCAL_GIT_UNSAFE'].includes(result.reason.code)) throw result.reason;
+    }
+    return results;
+  }
+
   async function connectLocal(requester: Requester, input: LocalConnectDto) {
     const ownerId = requester.id;
     const owner = records.owner(ownerId);
@@ -212,7 +235,7 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     return localCheckpoints(binding, tracker(binding));
   }
 
-  return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems,
+  return { selections, connectLocal, resolve, verify, inspectSnapshot, readSnapshot, list, requireBinding, tracker, disconnect, workItems,
     standalone: (binding: LocalBinding) => localStandalone(binding, tracker(binding)),
     media, image, documentation, runHost, checkpoints,
     bindRunHistory(handler: NonNullable<typeof importer>) { importer = handler; },
