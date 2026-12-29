@@ -99,6 +99,14 @@ it('rereads current and invalidated snapshots when another tab won the refresh',
   controller.abort();
 });
 
+it.each(['LOCAL_GIT_DRIFT', 'LOCAL_GIT_UNSAFE', 'LOCAL_GIT_CHANGED'])('withholds invalidated rows immediately on %s', async problemCode => {
+  const controller = start(path => path.endsWith('refresh') ? json({ state: 'queued', operationId: 'op' })
+    : json({ state: 'failed', problemCode }), [{ ...connection, provider: 'local_git', host: 'local' }]);
+  await vi.advanceTimersByTimeAsync(300);
+  controller.abort();
+  expect(accessLost).toHaveBeenCalledWith('a', false);
+});
+
 it('reports failed admission, retries and stops when access is lost', async () => {
   let status = 503;
   const controller = start(() => json({}, status));

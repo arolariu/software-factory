@@ -64,7 +64,7 @@ async function observe(target: Target, options: Options, signal: AbortSignal, to
       return;
     }
     delete target.pending;
-    if (op.problemCode === 'ACCESS_DENIED' || op.problemCode === 'ACCESS_UNVERIFIED') {
+    if (op.problemCode && ['ACCESS_DENIED', 'ACCESS_UNVERIFIED', 'LOCAL_GIT_DRIFT', 'LOCAL_GIT_CHANGED', 'LOCAL_GIT_UNSAFE'].includes(op.problemCode)) {
       target.due = Infinity;
       options.accessLost(id, false);
       return;
