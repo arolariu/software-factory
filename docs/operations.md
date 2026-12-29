@@ -228,6 +228,8 @@ does not require Rust. Staging and packaging require `curl` and the
 [pinned .NET SDK](../tools/csharp/global.json), not a system runtime on the
 installed machine. The native smoke tests, development shell and package
 build still require the pinned Rust toolchain.
+Desktop CI and the release workflow [unpack the finished distribution](../scripts/unpack-desktop-package.sh)
+and run the offline C# binding check using its own Node and compiler.
 What the [packager](../scripts/package-desktop-sidecar.sh) makes names no publisher, so
 treat it as a test build.
 
@@ -556,7 +558,8 @@ C# checks stay within each approved folder; incomplete groups and dynamic
 calls do not produce a destination. **Resolved** means one verified
 destination, **missing** means no known destination, **ambiguous** means the
 checker could not establish a unique match, and **unsupported** includes
-runtime calls. Only resolved links select a target. Malformed code files count as skipped.
+runtime calls and calls inside inactive C# branches. The C# `nameof` operator
+is not a call. Only resolved links select a target. Malformed code files count as skipped.
 See [what each parser recognizes](architecture/README.md#structural-index-capabilities).
 
 Review skips source files larger than 512 KiB (524,288 bytes) without

@@ -467,14 +467,18 @@ an indexing job has new C# calls to bind. It reuses bindings only while the
 approved scope, inputs and compiler environment still agree. Declaration-only
 work, ordinary issue drafting and reading a snapshot do not start the helper.
 
-Each exact approved C# folder gets a separate in-memory compilation. This is
-not project discovery: even a matching namespace cannot join folders.
+Only approved C# folders containing invocation syntax go to the helper.
+Each gets a separate in-memory compilation including its declaration-only files.
+This is not project discovery: even a matching namespace cannot join folders.
 The only metadata comes from the bundled core and dynamic-attribute assemblies.
 Roslyn resolves ordinary methods, aliases, shadowing and overloads. The server
 maps UTF-16 positions to original UTF-8 byte ranges and requires exactly one
 approved method declaration at the returned location. Delegates, late binding,
 virtual dispatch, incomplete groups, partial types, directives, global imports
-and compiler errors cannot prove a target. An excluded or rejected `.cs` file
+and compiler errors cannot prove a target. The compiler reports call locations
+in inactive conditional text as unsupported, without choosing project symbols.
+The compile-time `nameof` operator is not a call; an ordinary method with that
+name can still bind. An excluded or rejected `.cs` file
 makes its folder incomplete; the compiler never gets that file's name or text.
 A folder boundary can lose valid cross-folder calls; these links describe the
 approved inputs, not a project build.

@@ -108,6 +108,8 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: bash scripts/package-desktop-sidecar.sh "${{ matrix.target }}" "$RUNNER_TEMP/desktop-package"
+      - name: Verify the compiler in the finished package
+        run: bash scripts/unpack-desktop-package.sh "$RUNNER_TEMP/desktop-package" "$RUNNER_TEMP/desktop-unpacked"
       - name: Name the release files
         run: |
           bash scripts/release-assets.sh stage "${GITHUB_REF_NAME#v}" "${{ matrix.target }}" \

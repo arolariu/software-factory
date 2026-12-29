@@ -11,7 +11,7 @@ import type { ApprovedUnit, VerifiedReference } from './types.js';
 
 export const csharpVersion = '5.0.0-2.25567.12+6c4a46a31302167b425d5e0a31ea83c9a9aa1d09';
 export const dotnetVersion = '10.0.16';
-const identity = Buffer.from(`SF1/${csharpVersion}/${dotnetVersion}\n`);
+const identity = Buffer.from(`SF2/${csharpVersion}/${dotnetVersion}\n`);
 const maximumOutput = identity.length + 5000 * 4 + 262_144 * 20;
 const platforms = new Map([
   ['win32-x64', { rid: 'win-x64', executable: 'Factory.Binding.exe' }],

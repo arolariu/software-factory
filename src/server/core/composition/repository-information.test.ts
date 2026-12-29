@@ -16,19 +16,23 @@ vi.setConfig({ testTimeout: 300_000 });
 it('binds only committed approved C# overloads on both configured connectors', async () => {
   const pair = await pairedRepositories(new Map([
     ['Api.cs', 'namespace Catalog; static class Api { public static void Run(string s) {} public static void Run(int i) {} }'],
-    ['Client.cs', 'using Alias = Catalog.Api; class View { void Show(dynamic x) { Alias.Run(42); Alias.Run(x); } }'],
+    ['Client.cs', `using Alias = Catalog.Api;
+      class View { string Name() => nameof(Show); void Show(dynamic x) { Alias.Run(42); Alias.Run(x); } }`],
+    ['conditional/Feature.cs', 'class Feature { void Run() {\n#if FEATURE\nRun();\n#endif\n} }'],
     ['omit/privatecanary.cs', 'namespace Catalog; static class Api { public static void Run(int n) {} }'],
     ['Catalog.csproj', '<Project><Target Name="Build"><Error Text="never evaluate"/></Target></Project>'],
   ]));
   const snapshots = [];
   for (const { module, owner, id, index } of [pair.classic, pair.github]) {
     const review = await module.discover(owner, id, new AbortController().signal);
-    const result = await index(review.groups.filter(g => g.directory === '.').map(g => g.position));
+    const result = await index(review.groups.filter(g => ['.', 'conditional'].includes(g.directory)).map(g => g.position));
     const api = result.records.find(f => f.file.path === 'Api.cs')!;
     const client = result.records.find(f => f.file.path === 'Client.cs')!;
     expect(client.edges.filter(e => e.kind === 'call')).toMatchObject([
       { state: 'resolved', target: api.records.at(-1)!.id }, { state: 'unsupported', target: null },
     ]);
+    const feature = result.records.find(f => f.file.path === 'conditional/Feature.cs')!;
+    expect(feature.edges.filter(e => e.kind === 'call')).toMatchObject([{ start: 41, end: 44, state: 'unsupported', target: null }]);
     expect(JSON.stringify(result.records)).not.toMatch(/privatecanary|Alias\.Run|never evaluate/u);
     expect(result.individual).toBe(0);
     expect(result.blobGets).toBe(0);

@@ -44,6 +44,37 @@ describe('C#', () => {
   const client = '\uFEFF// 🌙\r\nusing 選 = Catalog.Api;\nclass View { void Show() { 選.Pick(1); 選.Pick("x"); } }';
   const texts = { 'Lib.cs': library, 'View.cs': client };
 
+  it('retains inactive conditional call sites as unsupported without linking either branch', async () => {
+    const code = `// 🌙
+      using Alias = Catalog.Api;
+      class View { void Show() {
+        #if FEATURE
+        Alias.Pick(1);
+        #elif OTHER
+        Alias.Pick(2);
+        #else
+        Alias.Pick(3);
+        #endif
+      } }`;
+    const { calls, file, manifest } = await fixture({ ...texts, 'View.cs': code });
+    const bytes = Buffer.from(code);
+    expect(calls('View.cs')).toMatchObject([1, 2, 3].map(n => {
+      const start = bytes.indexOf(`Pick(${n})`);
+      return { start, end: start + 4, target: null, state: 'unsupported' };
+    }));
+    expect(file('Lib.cs').inbound).toBe(0);
+    expect(manifest.indexMetadata.counts.coverage.unsupported).toBe(3);
+  });
+
+  it('omits compile-time nameof but binds a real method named nameof', async () => {
+    const { calls, file } = await fixture({
+      'Name.cs': 'class A { void Method() {} string Name() => nameof(Method); }',
+      'Real.cs': 'class B { int nameof(int x) => x; int Run() => nameof(3); }',
+    });
+    expect(calls('Name.cs')).toEqual([]);
+    expect(calls('Real.cs')).toMatchObject([{ state: 'resolved', target: file('Real.cs').records[1]!.id }]);
+  });
+
   it('binds the correct overload, not just the same spelling', async () => {
     const { file, calls } = await fixture({
       ...texts, 'other/Copy.cs': library,

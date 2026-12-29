@@ -32,7 +32,7 @@ internal static class Program
                 Bind(group, core, results, ref total);
 
             using var output = new BinaryWriter(Console.OpenStandardOutput());
-            output.Write(Encoding.ASCII.GetBytes($"SF1/{compiler}/{Environment.Version}\n"));
+            output.Write(Encoding.ASCII.GetBytes($"SF2/{compiler}/{Environment.Version}\n"));
             foreach (var calls in results)
             {
                 output.Write(calls.Count);
@@ -92,35 +92,58 @@ internal static class Program
         {
             var model = compilation.GetSemanticModel(tree);
             var calls = results[index] = new List<Call>();
-            foreach (var call in tree.GetRoot().DescendantNodes().OfType<InvocationExpressionSyntax>())
+            var root = tree.GetRoot();
+            foreach (var call in root.DescendantNodes().OfType<InvocationExpressionSyntax>())
             {
-                if (calls.Count >= 4096 || ++total > 262144) throw new InvalidDataException();
-                calls.Add(Resolve(model, call, trees, complete));
+                var operation = model.GetOperation(call);
+                if (operation is INameOfOperation) continue;
+                Add(calls, Resolve(model, call, operation, trees, complete), ref total);
+            }
+            // The ordinary syntax tree omits disabled branches. Parse their text for
+            // locations only; never invent project symbols or bind an inactive call.
+            if (!root.ContainsDirectives) continue;
+            foreach (var trivia in root.DescendantTrivia().Where(t => t.IsKind(SyntaxKind.DisabledTextTrivia)))
+            {
+                var disabled = CSharpSyntaxTree.ParseText(trivia.ToString(), options).GetRoot();
+                foreach (var call in disabled.DescendantNodes().OfType<InvocationExpressionSyntax>())
+                {
+                    var span = Name(call)?.Identifier.Span ?? call.Expression.Span;
+                    if (!span.IsEmpty)
+                        Add(calls, new Call(new TextSpan(trivia.SpanStart + span.Start, span.Length), Unsupported), ref total);
+                }
             }
         }
     }
 
-    private static Call Resolve(SemanticModel model, InvocationExpressionSyntax call,
+    private static void Add(List<Call> calls, Call call, ref int total)
+    {
+        if (calls.Count >= 4096 || ++total > 262144) throw new InvalidDataException();
+        calls.Add(call);
+    }
+
+    private static SimpleNameSyntax? Name(InvocationExpressionSyntax call) => call.Expression switch
+    {
+        SimpleNameSyntax simple => simple,
+        MemberAccessExpressionSyntax member => member.Name,
+        MemberBindingExpressionSyntax member => member.Name,
+        _ => null
+    };
+
+    private static Call Resolve(SemanticModel model, InvocationExpressionSyntax call, IOperation? operation,
         Dictionary<SyntaxTree, int> trees, bool complete)
     {
-        var name = call.Expression switch
-        {
-            SimpleNameSyntax simple => simple,
-            MemberAccessExpressionSyntax member => member.Name,
-            MemberBindingExpressionSyntax member => member.Name,
-            _ => null
-        };
+        var name = Name(call);
         if (name is null) return new Call(call.Expression.Span, Unsupported);
         var span = name.Identifier.Span;
         var info = model.GetSymbolInfo(call);
-        if (info.CandidateReason == CandidateReason.LateBound || model.GetOperation(call) is IDynamicInvocationOperation)
+        if (info.CandidateReason == CandidateReason.LateBound || operation is IDynamicInvocationOperation)
             return new Call(span, Unsupported);
         if (info.Symbol is null)
             return new Call(span, info.CandidateSymbols.Length > 1 ? Ambiguous : Missing);
         if (!complete || info.CandidateReason != CandidateReason.None ||
             info.Symbol is not IMethodSymbol { MethodKind: MethodKind.Ordinary, IsAbstract: false,
                 IsVirtual: false, IsOverride: false, IsExtern: false } method ||
-            model.GetOperation(call) is not IInvocationOperation invocation ||
+            operation is not IInvocationOperation invocation ||
             !SymbolEqualityComparer.Default.Equals(method, invocation.TargetMethod) ||
             method.OriginalDefinition.DeclaringSyntaxReferences is not [var reference] ||
             reference.GetSyntax() is not MethodDeclarationSyntax declaration ||

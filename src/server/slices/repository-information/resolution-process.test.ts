@@ -1,9 +1,13 @@
 import { promises as fs } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { afterEach, expect, it, vi } from 'vitest';
+import { sha256Hex } from '../../core/security/digest.js';
 import { csharpVersion, dotnetVersion, resolveCsharp } from './csharp-resolution.js';
+import { collectInventory, selectInventory } from './inventory.js';
+import { buildSnapshot, validateSnapshot } from './snapshot.js';
+import type { SourceReader } from './types.js';
 
-const probe = vi.hoisted(() => ({ script: '', count: 0, started: () => {} }));
+const probe = vi.hoisted(() => ({ script: '', count: 0, started: () => {}, sent: (): number => 0 }));
 vi.mock('node:child_process', async original => {
   const child = await original<typeof import('node:child_process')>();
   return { ...child, spawn(file: string, args: string[], options: import('node:child_process').SpawnOptions) {
@@ -14,6 +18,8 @@ vi.mock('node:child_process', async original => {
     probe.count++;
     const launched = probe.script ? child.spawn(process.execPath, ['-e', probe.script], options) :
       child.spawn(file, args, options);
+    const input = vi.spyOn(launched.stdin!, 'end');
+    probe.sent = () => (input.mock.calls[0]?.[0] as Buffer).readInt32LE(0);
     launched.on('spawn', probe.started);
     return launched;
   } };
@@ -30,6 +36,36 @@ afterEach(() => {
   probe.script = '';
   probe.count = 0;
   probe.started = () => {};
+  probe.sent = () => 0;
+});
+
+it('only sends calling folders, keeping their declaration-only siblings as targets', async () => {
+  const files = new Map([
+    ['active/Api.cs', 'static class Api { public static void Run() {} }'],
+    ['active/View.cs', 'class View { void Call() { Api.Run(); } }'],
+    ...Array.from({ length: 24 }, (_, index) => [`unused${index}/Api.cs`, 'class Api { void Run() {} }'] as const),
+  ]);
+  const pin = { repositoryId: '42', ref: 'refs/heads/main', commit: 'a'.repeat(40) };
+  const reader: SourceReader = {
+    pin: async () => pin,
+    list: async () => [...files].map(([path, code]) => ({ path, size: code.length, blob: sha256Hex(code).slice(0, 40) })),
+    read: async (_, file) => Buffer.from(files.get(file.path)!),
+  };
+  const review = await collectInventory(reader, pin, signal);
+  const inventory = selectInventory(review, review.groups.map(g => g.position));
+  const result = await buildSnapshot({ pin, reader, inventory, prior: null, author: 'Fixture', now: () => new Date(0) }, signal);
+  const indexed = validateSnapshot(result.tree).files;
+  expect(indexed).toHaveLength(26);
+  expect(indexed.find(f => f.file.path === 'active/Api.cs')!.inbound).toBe(1);
+  expect(probe.count).toBe(1);
+  expect(probe.sent()).toBe(2);
+});
+
+it('reports a call hidden by a conditional even with no active invocations', async () => {
+  const code = 'class Api { void Call() {\n#if FLAG\nCall();\n#endif\n} }';
+  const start = code.lastIndexOf('Call');
+  expect(await resolveCsharp([{ path: 'Api.cs', text: code, targets: [] }], signal))
+    .toMatchObject([{ start, end: start + 4, state: 'unsupported', target: null }]);
 });
 
 it('does not try a Linux compiler on an unsupported host', async () => {
@@ -74,7 +110,7 @@ it('terminates a running C# child on cancellation and on deadline', async () => 
 });
 
 it('rejects a wrong identity, truncated frame, foreign scope, invalid spans, overflow and failed child without echo', async () => {
-  const header = JSON.stringify(`SF1/${csharpVersion}/${dotnetVersion}\n`);
+  const header = JSON.stringify(`SF2/${csharpVersion}/${dotnetVersion}\n`);
   const frame = (...values: number[]) =>
     `process.stdout.write(${header}); process.stdout.write(Buffer.from(new Int32Array([${values.join(',')}]).buffer))`;
   for (const script of [
@@ -98,7 +134,7 @@ it('rejects a wrong identity, truncated frame, foreign scope, invalid spans, ove
 });
 
 it('rejects a compiler position in the middle of a surrogate pair', async () => {
-  const header = JSON.stringify(`SF1/${csharpVersion}/${dotnetVersion}\n`);
+  const header = JSON.stringify(`SF2/${csharpVersion}/${dotnetVersion}\n`);
   probe.script = `process.stdin.resume(); process.stdin.on('end', () => {
     process.stdout.write(${header}); process.stdout.write(Buffer.from(new Int32Array([1,1,2,-1,0,0]).buffer));
   });`;

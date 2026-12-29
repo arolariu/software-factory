@@ -687,6 +687,7 @@ describe('scanArchitectureViolations', () => {
       'scripts/licenses/MIT.txt',
       'scripts/licenses/webview2-com-sys.txt',
       'scripts/package-desktop-sidecar.sh',
+      'scripts/unpack-desktop-package.sh',
       'scripts/prove-update.sh',
       'scripts/release-assets.sh',
       'scripts/rust-licenses.mjs',

@@ -23,7 +23,7 @@ const result = spawnSync(executable, [], {
   env: { DOTNET_EnableDiagnostics: '0', DOTNET_GCHeapHardLimit: '20000000' },
 });
 assert.equal(result.status, 0, 'Self-contained C# compiler failed');
-const identity = 'SF1/5.0.0-2.25567.12+6c4a46a31302167b425d5e0a31ea83c9a9aa1d09/10.0.16\n';
+const identity = 'SF2/5.0.0-2.25567.12+6c4a46a31302167b425d5e0a31ea83c9a9aa1d09/10.0.16\n';
 const start = client.indexOf('Pick'), target = api.lastIndexOf('Pick');
 assert.deepEqual(result.stdout, Buffer.concat([Buffer.from(identity), ints(0, 1, start, start + 4, 0, target, target + 4)]));
 console.log('Offline C# overload binding passed');

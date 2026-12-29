@@ -27,7 +27,7 @@ interface BuildInput {
 function versions(icuVersion = process.versions['icu']) {
   return { policyVersion, chunkerVersion: 3, lexicalVersion: 2, icuVersion, graphVersion: 4,
     typescriptVersion, csharpVersion, dotnetVersion,
-    parserVersions: { markdown: 4, typescript: 5, tsx: 5, javascript: 1, csharp: 5, python: 2, go: 2, rust: 2, java: 2 } };
+    parserVersions: { markdown: 4, typescript: 5, tsx: 5, javascript: 1, csharp: 6, python: 2, go: 2, rust: 2, java: 2 } };
 }
 
 export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata'>, icuVersion?: string) {
@@ -36,7 +36,9 @@ export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata
 }
 
 const compilers = { typescript: resolveTypescript, csharp: resolveCsharp };
-type Jobs = Record<keyof typeof compilers, { units: ApprovedUnit[]; needed: boolean }> & { incompleteCsharp: Set<string> };
+type Jobs = Record<keyof typeof compilers, { units: ApprovedUnit[]; needed: boolean }> & {
+  incompleteCsharp: Set<string>; callingCsharp: Set<string>;
+};
 
 async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal, jobs: Jobs) {
   const text = await readEligible(input.reader, input.pin, file, signal);
@@ -47,6 +49,7 @@ async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal,
   const compiler = compilerFor(file.path);
   if (compiler) {
     jobs[compiler].needed ||= !!doc.calls;
+    if (compiler === 'csharp' && doc.calls) jobs.callingCsharp.add(posix.dirname(file.path));
     jobs[compiler].units.push({ path: file.path, text, targets: doc.records.map(({ id, start, end }) => ({ id, start, end })) });
   } else if (!doc.records.length && (markdown || !doc.links.length)) return null;
   const entry: AnalyzedFile = { file, records: doc.records, links: referenceKeys(doc, input.inventory.allowed) };
@@ -151,10 +154,11 @@ async function bind(entries: AnalyzedFile[], jobs: Jobs, signal: AbortSignal) {
   const bySource = new Map(entries.map(entry => [sha256Hex(entry.file.path), entry]));
   let total = entries.reduce((sum, entry) => sum + entry.links.length + (entry.bindings?.length ?? 0), 0);
   for (const language of ['typescript', 'csharp'] as const) {
-    const { units, needed } = jobs[language];
-    if (!needed) continue;
+    if (!jobs[language].needed) continue;
+    let { units } = jobs[language];
     // A rejected file might supply an overload or a global alias. Retain call sites but no targets.
     if (language === 'csharp') {
+      units = units.filter(unit => jobs.callingCsharp.has(posix.dirname(unit.path)));
       for (const unit of units) if (jobs.incompleteCsharp.has(posix.dirname(unit.path))) unit.targets = [];
     }
     for (const { source, ...binding } of await compilers[language](units, signal)) {
@@ -178,7 +182,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
   if (pending.length) await reader.preload?.(pending, signal);
   const entries: AnalyzedFile[] = [];
   const jobs: Jobs = { typescript: { units: [], needed: false }, csharp: { units: [], needed: false },
-    incompleteCsharp: new Set(inventory.incompleteCsharp) };
+    incompleteCsharp: new Set(inventory.incompleteCsharp), callingCsharp: new Set() };
   let malformed = 0;
   let recordBytes = 0;
   let references = 0;

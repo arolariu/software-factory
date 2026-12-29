@@ -48,6 +48,32 @@ describe('tooling scripts', () => {
     while (tempDirs.length > 0) rmSync(tempDirs.pop()!, { recursive: true, force: true });
   });
 
+  it('rejects an unpacked desktop distribution without the compiler, even when staging has it', () => {
+    // The workflow can put TMPDIR on a noexec mount. This synthetic extractor needs to run.
+    const root = mkdtempSync(join(repoRoot, '.csharp', 'package test '));
+    tempDirs.push(root);
+    writeFileSync(join(root, 'fixture.AppImage'), `#!/usr/bin/env bash
+set -eu
+[[ $1 == --appimage-extract ]]
+mkdir -p runtime/bin runtime/dist/server
+printf '{}' > runtime/runtime.json
+printf '%s\\n' '#!/usr/bin/env bash' 'exec "$TEST_NODE" "$@"' > runtime/bin/node
+chmod +x runtime/bin/node
+if [[ -n $TEST_COMPILER ]]; then ln -s "$TEST_COMPILER" runtime/dist/server/csharp; fi
+`);
+    const unpack = (folder: string, compiler: string) => execFileSync('bash', [
+      '-c', 'uname() { echo Linux; }; source scripts/unpack-desktop-package.sh "$@"',
+      'fixture', root, join(root, folder),
+    ], {
+      cwd: repoRoot, encoding: 'utf8', stdio: 'pipe',
+      env: { ...process.env, CI: 'false', TEST_NODE: process.execPath, TEST_COMPILER: compiler },
+    });
+    const os = { win32: 'win', darwin: 'osx', linux: 'linux' }[process.platform as 'win32' | 'darwin' | 'linux'];
+    const compiler = join(repoRoot, '.csharp', `${os}-${process.arch}`).replaceAll('\\', '/');
+    expect(unpack('complete', compiler).trim()).toBe(join(root, 'complete/runtime').replaceAll('\\', '/'));
+    expect(() => unpack('incomplete', '')).toThrow();
+  });
+
   it('runs multiple tasks concurrently without interleaving output and exits 0 when all pass', async () => {
     const runParallelTasks = await parallelRunner();
     const chunks: string[] = [];
