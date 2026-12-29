@@ -1131,9 +1131,11 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
       .mockResolvedValueOnce(Response.json({ id: 42, login: 'fixture', name: 'Fixture' }))
       .mockResolvedValueOnce(Response.json({ id: 91, default_branch: 'stable' }))
-      .mockResolvedValueOnce(Response.json({ sha: 'a'.repeat(40) }))
+      .mockResolvedValueOnce(Response.json({ ref: 'refs/heads/stable', object: { type: 'commit', sha: 'a'.repeat(40) } }))
       .mockResolvedValueOnce(Response.json({}, { status: 404 }));
-    expect((await indexStatus()).json()).toMatchObject({ state: 'not_indexed', source: { ref: 'refs/heads/stable' } });
+    expect((await indexStatus()).json()).toMatchObject({
+      state: 'not_indexed', source: { ref: 'refs/heads/stable', commit: 'a'.repeat(40) },
+    });
     transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
       .mockResolvedValueOnce(Response.json({ id: 99, login: 'other' }));
     expect((await indexStatus()).statusCode).toBe(403);
