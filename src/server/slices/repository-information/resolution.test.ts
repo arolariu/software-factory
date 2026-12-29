@@ -140,6 +140,75 @@ it('does not use a missing signature type or a reassigned argument as overload e
   ]);
 });
 
+it('does not use array shapes erased by the closed compiler as signature evidence', async () => {
+  const { calls, file } = await fixture({
+    'types.ts': 'export type Items = string[]; export type Count = number;',
+    'entry.ts': `import type { Items, Count } from "./types";
+      function safe(value: Count) {}
+      function run(value: string[]): void;
+      function run(value: null): void;
+      function run(value: string[] | null) {}
+      function single(value: Items) {}
+      function union(value: Items | null) {}
+      function intersection(value: Items & number) {}
+      function generic<T extends Items>(value: T) {}
+      function inferred(value = ["x"]) {}
+      function narrowed(value: Items) { if (typeof value === "number") safe(value); }
+      run(42); single(42); union(42); intersection(42); generic(42); inferred(42); safe(42);`,
+  });
+  expect(calls('entry.ts')).toMatchObject([
+    { target: null }, { state: 'ambiguous', target: null }, { state: 'unsupported', target: null },
+    { target: null }, { target: null }, { target: null }, { target: null }, { target: file('entry.ts').records[0]!.id },
+  ]);
+});
+
+it('distinguishes primitive defaults from literals requiring an absent library type', async () => {
+  const { calls, file } = await fixture({
+    'entry.ts': `function pattern(value = /x/) {}
+      function count(value = 1) {}
+      function flag(value = true) {}
+      pattern(42); count(42); flag(false);`,
+  });
+  const records = file('entry.ts').records;
+  expect(calls('entry.ts')).toMatchObject([
+    { target: null }, { target: records[1]!.id }, { target: records[2]!.id },
+  ]);
+});
+
+it('checks the implementation as well as the exposed signatures for unavailable types', async () => {
+  const { calls, file } = await fixture({
+    'entry.ts': `function safe(value: number): void;
+      function safe(value: any) {}
+      function broken(value: number): void;
+      function broken(value: string[]) {}
+      type Values = string[];
+      function result(value: number): Values { return []; }
+      broken(42); result(42); safe(42);`,
+  });
+  expect(calls('entry.ts')).toMatchObject([
+    { target: null }, { target: null }, { target: file('entry.ts').records[0]!.id },
+  ]);
+});
+
+it('rejects redeclared argument symbols but not a separate binding with the same name', async () => {
+  const { calls, file } = await fixture({
+    'api.ts': api,
+    'entry.ts': `import { pick } from "./api";
+      function single(value: number) {}
+      function direct(v: number) { var v: number = "text" as any; pick(v); single(v); }
+      function object(v: number) { var { v } = { v: "text" as any }; pick(v); }
+      function renamed(v: number) { var { other: v } = { other: "text" as any }; single(v); }
+      function array(v: number) { var [v] = ["text" as any]; pick(v); }
+      function repeated(v: number) { var v: number; pick(v); }
+      function safe(v: number) { function shadow() { var v: number = "text" as any; } pick(v); }`,
+  });
+  expect(calls('entry.ts')).toMatchObject([
+    { state: 'ambiguous', target: null }, { state: 'unsupported', target: null },
+    { target: null }, { target: null }, { target: null }, { target: null },
+    { state: 'resolved', target: file('api.ts').records[1]!.id },
+  ]);
+});
+
 it('rebinds if a previous approved compiler input did not yield its own shard', async () => {
   const texts = { 'entry.ts': 'import {pick} from "./lib/bridge"; pick(1);', 'api.ts': api };
   const withBridge = { ...texts, 'lib/bridge.ts': 'export {pick} from "../api";' };

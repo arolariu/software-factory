@@ -98,6 +98,29 @@ function writtenDeclarations(checker: ts.TypeChecker, file: ts.SourceFile) {
   return writes;
 }
 
+// With noLib, T[] becomes {} and even T[] & number can become number. Check the
+// original annotations before relying on assignability or a narrowed argument.
+function annotationGuard(checker: ts.TypeChecker) {
+  const aliases = new Map<ts.Symbol, boolean>();
+  function supported(node: ts.TypeNode): boolean {
+    if (ts.isParenthesizedTypeNode(node)) return supported(node.type);
+    if (ts.isUnionTypeNode(node)) return node.types.every(supported);
+    if (!ts.isTypeReferenceNode(node)) return ts.isToken(node) || ts.isLiteralTypeNode(node);
+    const reference = checker.getSymbolAtLocation(node.typeName);
+    if (!reference || node.typeArguments) return false;
+    const symbol = reference.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(reference) : reference;
+    const cached = aliases.get(symbol);
+    if (cached !== undefined) return cached;
+    const alias = symbol.declarations?.[0];
+    if (!alias || symbol.declarations?.length !== 1 || !ts.isTypeAliasDeclaration(alias) || alias.typeParameters) return false;
+    aliases.set(symbol, false);
+    const result = supported(alias.type);
+    aliases.set(symbol, result);
+    return result;
+  }
+  return supported;
+}
+
 function sourceInfo(program: ts.Program, file: ts.SourceFile, unit: ApprovedUnit) {
   const at = byteOffsets(unit.text);
   const targets = new Map<number, ApprovedUnit['targets'][number] | null>();
@@ -114,7 +137,8 @@ function sourceInfo(program: ts.Program, file: ts.SourceFile, unit: ApprovedUnit
     const record = targets.get(at(name.getStart(file)));
     return record?.end === at(name.end) ? record.id : null;
   }
-  return { at, invalid, unreliable, target, writes: writtenDeclarations(program.getTypeChecker(), file) };
+  const checker = program.getTypeChecker();
+  return { at, invalid, unreliable, target, supported: annotationGuard(checker), writes: writtenDeclarations(checker, file) };
 }
 
 type Sources = Map<ts.SourceFile, ReturnType<typeof sourceInfo>>;
@@ -149,30 +173,45 @@ function uncertain(type: ts.Type) {
   return !!(type.flags & (ts.TypeFlags.Any | ts.TypeFlags.Unknown | ts.TypeFlags.Never | ts.TypeFlags.TypeParameter));
 }
 
+function primitiveLiteral(node: ts.Expression) {
+  return (ts.isLiteralExpression(node) && !ts.isRegularExpressionLiteral(node)) ||
+    node.kind === ts.SyntaxKind.TrueKeyword || node.kind === ts.SyntaxKind.FalseKeyword || node.kind === ts.SyntaxKind.NullKeyword;
+}
+
 function staticIdentifier(checker: ts.TypeChecker, sources: Sources, argument: ts.Identifier) {
-  const declaration = checker.getSymbolAtLocation(argument)?.valueDeclaration;
-  if (!declaration) return false;
+  // A var redeclaration (including destructuring) can keep the parameter as valueDeclaration.
+  const symbol = checker.getSymbolAtLocation(argument);
+  const declaration = symbol?.declarations?.length === 1 ? symbol.valueDeclaration : undefined;
+  if (!declaration || !(ts.isParameter(declaration) || ts.isVariableDeclaration(declaration))) return false;
   const info = sources.get(declaration.getSourceFile());
   if (!info || info.invalid(declaration) || info.writes.has(declaration)) return false;
+  if (declaration.type && !info.supported(declaration.type)) return false;
   if (ts.isParameter(declaration)) return !!declaration.type && !declaration.initializer &&
     !uncertain(checker.getTypeAtLocation(declaration));
-  return ts.isVariableDeclaration(declaration) && !!(declaration.parent.flags & ts.NodeFlags.Const) &&
-    !!declaration.initializer && ts.isLiteralExpression(declaration.initializer);
+  return !!(declaration.parent.flags & ts.NodeFlags.Const) &&
+    !!declaration.initializer && primitiveLiteral(declaration.initializer);
 }
 
 function staticArgument(checker: ts.TypeChecker, sources: Sources, argument: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(argument)) return staticArgument(checker, sources, argument.expression);
-  if (ts.isLiteralExpression(argument) || argument.kind === ts.SyntaxKind.TrueKeyword ||
-      argument.kind === ts.SyntaxKind.FalseKeyword || argument.kind === ts.SyntaxKind.NullKeyword) return true;
+  if (primitiveLiteral(argument)) return true;
   if (ts.isPrefixUnaryExpression(argument)) return ts.isNumericLiteral(argument.operand);
   return ts.isIdentifier(argument) && staticIdentifier(checker, sources, argument);
+}
+
+function supportedSignature(sources: Sources, declaration: ts.FunctionDeclaration) {
+  const { invalid, supported } = sources.get(declaration.getSourceFile())!;
+  if (invalid(declaration, declaration.body?.pos) || declaration.typeParameters ||
+      (declaration.type && !supported(declaration.type))) return false;
+  return declaration.parameters.every(({ type, initializer }) =>
+    type ? supported(type) : !!initializer && primitiveLiteral(initializer));
 }
 
 function uniqueOverload(checker: ts.TypeChecker, signatures: readonly ts.Signature[], args: ts.Type[]) {
   const matches = [];
   for (const signature of signatures) {
     const declaration = signature.declaration;
-    if (!declaration || !ts.isFunctionDeclaration(declaration) || declaration.typeParameters ||
+    if (!declaration || !ts.isFunctionDeclaration(declaration) ||
         declaration.parameters.some(parameter => parameter.dotDotDotToken || parameter.questionToken || parameter.initializer)) return;
     if (args.length !== signature.parameters.length) continue;
     const parameters = signature.parameters.map(parameter => checker.getTypeOfSymbolAtLocation(parameter, declaration));
@@ -202,9 +241,9 @@ function resolveCall(checker: ts.TypeChecker, sources: Sources, call: ts.CallExp
   const functions = declarations.filter(ts.isFunctionDeclaration);
   if (functions.length !== declarations.length || !functions.some(fn => fn.body)) return { state: 'unsupported', target: null } as const;
   const signatures = checker.getTypeAtLocation(call.expression).getCallSignatures();
-  const declaration = uniqueSignature(checker, sources, call, signatures);
-  const invalid = functions.some(fn => sources.get(fn.getSourceFile())!.invalid(fn, fn.body?.pos));
-  if (invalid || functions.filter(fn => fn.body).length !== 1 || sources.get(call.getSourceFile())!.invalid(call) ||
+  const supported = functions.every(fn => supportedSignature(sources, fn));
+  const declaration = supported ? uniqueSignature(checker, sources, call, signatures) : undefined;
+  if (functions.filter(fn => fn.body).length !== 1 || sources.get(call.getSourceFile())!.invalid(call) ||
       !declaration || !ts.isFunctionDeclaration(declaration) || !functions.includes(declaration)) {
     return { state: signatures.length > 1 ? 'ambiguous' : 'unsupported', target: null } as const;
   }

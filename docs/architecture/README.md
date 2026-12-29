@@ -448,6 +448,12 @@ exact relative `.ts` and `.tsx` paths and an extensionless relative path to
 or JavaScript substitutions. It follows static aliases and re-exports, including
 calls qualified by a namespace import. A direct call needs a unique implementation
 and a compiler signature whose identifier byte range matches an indexed declaration.
+The host supplies no standard library. The worker checks annotations on the
+overloads, implementation and argument declarations before using the compiler’s
+types: `string[]` can otherwise collapse to `{}` and accept a number. It follows
+non-generic aliases to keyword, literal and union types, but abstains on shapes
+it cannot verify. An identifier argument must have one declaration and no
+detected writes, including `var` redeclarations through destructuring.
 For overloads, exactly one fixed-arity signature must accept the checked arguments.
 The edge points to that signature, not to a declaration with a matching spelling.
 Indirect calls, runtime receivers and unsupported argument forms stay unresolved.
