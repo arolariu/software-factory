@@ -420,7 +420,7 @@ API. One lazy CPU session takes a single query or up to 64 passages from one
 file. Both use unprefixed text and at most 512 tokens including special tokens.
 The server uses one tokenizer for synchronous counting and for padding inputs.
 It rejects longer inputs rather than truncating them. A dedicated
-[worker](../../src/server/slices/repository-information/embedding-worker.ts)
+[inference worker](../../src/server/slices/repository-information/inference-worker.ts)
 runs the blocking native calls so HTTP requests and deadlines can run meanwhile.
 The server sends one batch of at most 16 at a time because dynamic quantization
 depends on batch neighbors. Cancellation rejects queued work immediately.

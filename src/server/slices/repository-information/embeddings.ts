@@ -27,8 +27,8 @@ function unavailable() {
 // ONNX Runtime Node wraps a blocking native call in setImmediate. Only the worker runs it.
 async function startWorker() {
   const { entry, execArgv } = import.meta.url.endsWith('.ts')
-    ? { entry: './embedding-worker.ts', execArgv: ['--import', new URL('../../../../scripts/ts-loader.mjs', import.meta.url).href] }
-    : { entry: './embedding-worker.js', execArgv: [] };
+    ? { entry: './inference-worker.ts', execArgv: ['--import', new URL('../../../../scripts/ts-loader.mjs', import.meta.url).href] }
+    : { entry: './inference-worker.js', execArgv: [] };
   const worker = new Worker(new URL(entry, import.meta.url), {
     env: {}, execArgv,
     // Don't forward diagnostics or read the streams: reading refs a second port even when idle.

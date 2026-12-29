@@ -136,7 +136,7 @@ if (import.meta.main) {
   const nodeModules = join(stage, 'node_modules');
   const names = await bundleDesktopServer({
     input: join(server, 'core/composition/desktop-sidecar.js'),
-    workers: ['typescript-worker.js', 'embedding-worker.js'].map(name => join(server, 'slices/repository-information', name)),
+    workers: ['typescript-worker.js', 'inference-worker.js'].map(name => join(server, 'slices/repository-information', name)),
     outDir: join(stage, 'dist/server/core/composition'),
     sql: ['schema', 'migrations'].map((folder) => join(server, 'core/persistence', folder)),
   });

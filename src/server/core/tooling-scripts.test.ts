@@ -696,7 +696,7 @@ describe('desktop server bundle', () => {
     install({ typescript: ['@typescript/old'], '@typescript/old': [], '@huggingface/transformers': [], unused: [] });
     const input = join(root, 'desktop-sidecar.js');
     const worker = join(root, 'typescript-worker.js');
-    const encoder = join(root, 'embedding-worker.js');
+    const encoder = join(root, 'inference-worker.js');
     writeFileSync(input, 'console.log("idle");');
     writeFileSync(worker, 'import compiler from "typescript"; console.log(compiler());');
     writeFileSync(encoder, 'import runtime from "@huggingface/transformers"; console.log(runtime());');
@@ -705,7 +705,7 @@ describe('desktop server bundle', () => {
     expect(installed()).toEqual(['@huggingface/transformers', '@typescript/old', 'typescript']);
     expect(run(process.execPath, [join(outDir, 'desktop-sidecar.js')])).toBe('idle\n');
     expect(run(process.execPath, [join(outDir, 'typescript-worker.js')])).toBe('typescript\n');
-    expect(run(process.execPath, [join(outDir, 'embedding-worker.js')])).toBe('@huggingface/transformers\n');
+    expect(run(process.execPath, [join(outDir, 'inference-worker.js')])).toBe('@huggingface/transformers\n');
   });
 
   it('runs with only the packages that it still loads', async () => {

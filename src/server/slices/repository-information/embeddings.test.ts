@@ -64,6 +64,31 @@ it('shares a cold CPU session and reproduces masked, normalized CLS on a padded 
   expect(network.mock.calls.length).toBe(0);
 });
 
+it('loads the native encoder and infers without fetching from inside its own worker', async () => {
+  await closeLocalModel();
+  const guard = `
+    import { parentPort } from 'node:worker_threads';
+    globalThis.fetch = async () => {
+      parentPort.postMessage('unexpected fetch');
+      throw new Error('offline');
+    };
+  `;
+  const loader = new URL('../../../../scripts/ts-loader.mjs', import.meta.url);
+  const worker = new Worker(new URL('./inference-worker.ts', import.meta.url), {
+    env: {}, execArgv: ['--import', loader.href, '--import', `data:text/javascript,${encodeURIComponent(guard)}`],
+  });
+  try {
+    expect(await once(worker, 'message')).toEqual([true]);
+    worker.postMessage({ input_ids: [[179934, 179938]], attention_mask: [[1, 1]] });
+    const [result] = await once(worker, 'message');
+    expect(result?.dims).toEqual([1, 384]);
+    worker.postMessage('dispose');
+    expect(await once(worker, 'message')).toEqual([true]);
+  } finally {
+    await worker.terminate();
+  }
+});
+
 it('counts special tokens and rejects overflowing queries and passages instead of truncating', async () => {
   const model = await openLocalModel();
   const full = ' a'.repeat(510);
