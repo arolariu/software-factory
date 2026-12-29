@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto';
+import Value from 'typebox/value';
+import { PlanningBase, type PlanningBaseDto } from '../../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { RUN_LIMITS } from '../constants.js';
 import { isTerminal } from '../states.js';
@@ -94,6 +96,11 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
   const advance = db.prepare(
     'UPDATE runs SET connection_generation=?,updated_at=? WHERE id=? AND connection_generation<?',
   );
+  const writePlanningBase = db.prepare(
+    `UPDATE runs SET planning_base_json=?,updated_at=?,snapshot_version=snapshot_version+1
+      WHERE id=? AND sync_mode='owned' AND ownership_epoch=? AND connection_generation=? AND default_branch=?
+      AND terminal=0 AND state<>'stopping' AND planning_base_json IS NOT ?`,
+  );
   const writePull = db.prepare(
     `UPDATE runs SET pull_number=?,pull_url=?,pull_head_sha=?,pull_draft=?,updated_at=?,
       snapshot_version=CASE WHEN sync_mode='owned' AND (pull_number IS NOT ? OR pull_url IS NOT ? OR pull_head_sha IS NOT ? OR pull_draft IS NOT ?)
@@ -187,6 +194,17 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       insertActivityRow(runId, kind, label, pieceId);
     },
   );
+  const setPlanningBase = runInTx((run: RunRecord, base: PlanningBaseDto): void => {
+    if (!Value.Check(PlanningBase, base) || base.branch !== run.defaultBranch) throw new TypeError('Invalid planning base');
+    const before = load(run.id)?.planningBase?.pullBase;
+    const json = JSON.stringify(base);
+    const result = writePlanningBase.run(json, now(), run.id, run.ownershipEpoch, run.connectionGeneration, base.branch, json);
+    if (result.changes === 0) return;
+    // The base tip moves with every merge to it; note only a new pull request base, not each later tip.
+    if (base.pullBase && before?.branch === base.pullBase.branch) return;
+    const label = base.pullBase ? 'Observed GitHub pull request base' : `Planning source: ${base.quality}`;
+    insertActivityRow(run.id, 'note', label);
+  });
   const setPullTxn = runInTx((runId: string, pull: PullRef): void => {
     const prev = load(runId);
     const draft = pull.draft === undefined ? null : Number(pull.draft);
@@ -349,6 +367,7 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
     advanceGeneration(runId: string, generation: number): void {
       advance.run(generation, now(), runId, generation);
     },
+    setPlanningBase,
     setPull: setPullTxn,
     setPullDraft(runId: string, draft: boolean): void {
       const value = Number(draft);

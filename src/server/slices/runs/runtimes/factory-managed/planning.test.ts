@@ -1,15 +1,17 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ApiFailure } from '../../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../store/store.js';
-import { createEffectsRunner } from '../../effects-runner.js';
+import { createEffectsRunner, RunStopping } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.test-helper.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import type { PhaseContext } from '../../phase.js';
-import type { Plan, PullFile, RunPorts } from '../../types.js';
+import { RunAccessLost, type Plan, type PullFile, type RefreshOutcome, type RunPorts } from '../../types.js';
 import {
   commitSubject,
   pullMarkerSubject,
@@ -19,11 +21,12 @@ import {
   type LocalPhaseContext,
 } from './context.js';
 import { toPullRequestHostPort } from './host-port.js';
+import { GitExecError, runGit } from './git-exec.js';
 import * as localInstructions from './instructions/builders.js';
 import type { LocalTurnLaunch } from './sessions/types.js';
 import type { LocalSessionSupervisor } from './sessions/supervisor.js';
 import { factoryPlanning } from './planning.js';
-import { runBranchName, type GitWorkspacePort, type WorkspaceValidation } from './workspace/workspace.js';
+import { createGitWorkspacePort, runBranchName, type GitWorkspacePort, type WorkspaceValidation } from './workspace/workspace.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -347,7 +350,205 @@ describe('context helpers', () => {
   });
 });
 
+function launchFixture(result: RefreshOutcome) {
+  const f = fixture({ defaultBranch: 'stable' });
+  f.fakePorts.state.repository.defaultBranch = 'stable';
+  const ctx = f.ctx();
+  ctx.phaseCtx.ports.github.repository = f.fakePorts.github.repository;
+  const refresh = vi.fn(async () => result);
+  ctx.phaseCtx.ports.planning = { refresh, check() {} };
+  return { ...f, refresh, ctx };
+}
+
+async function planningOrigin() {
+  const root = mkdtempSync(join(tmpdir(), 'factory-base-'));
+  onTestFinished(() => rmSync(root, { recursive: true, force: true, maxRetries: 3 }));
+  const remote = join(root, 'remote.git');
+  await runGit(['init', '--initial-branch=stable', remote], { cwd: root });
+  const commit = async (value: string) => {
+    writeFileSync(join(remote, 'value.txt'), value);
+    await runGit(['add', 'value.txt'], { cwd: remote });
+    await runGit(['-c', 'user.name=Factory', '-c', 'user.email=factory@example.test', 'commit', '-m', value], { cwd: remote });
+    return (await runGit(['rev-parse', 'HEAD'], { cwd: remote })).stdout.trim();
+  };
+  const workspacesRoot = join(root, 'workspaces');
+  const workspace = createGitWorkspacePort({ workspacesRoot, allowLocalRemotes: true });
+  return { root, remote, commit, sha: await commit('before'), workspace, workspacesRoot };
+}
+
 describe('factoryPlanning', () => {
+  it('starts the planner at the actual non-main origin commit and persists it before dispatch', async () => {
+    const { root, remote, commit, sha, workspace, workspacesRoot } = await planningOrigin();
+    const source = { branch: 'stable', sha, verifiedAt: 1 };
+    const f = launchFixture({ kind: 'stale', source, reason: 'NETWORK' });
+    f.ctx.workspacesRoot = workspacesRoot;
+    f.ctx.workspace = workspace;
+    f.ctx.remoteUrl = remote;
+    let tip = '';
+    f.ctx.gitAuth = async () => ({
+      username: 'test', token: 'unused',
+      seed: async (path, branch, origin, _signal, expected) => {
+        expect(expected).toEqual(source);
+        await runGit(['clone', '--no-local', '--no-checkout', '--branch', branch, origin, path], { cwd: root });
+        tip = await commit('after');
+        return true;
+      },
+    });
+    const enqueue = f.ctx.supervisor.enqueue;
+    f.ctx.supervisor.enqueue = input => {
+      expect(f.current().planningBase).toEqual({
+        quality: 'fresh', source: 'origin', branch: 'stable', sha: tip, verifiedAt: f.clock.now, reason: 'NETWORK',
+      });
+      expect(f.store.workspace(f.run.id)).toMatchObject({ baseSha: tip, headSha: tip, state: 'busy' });
+      expect(f.store.localTurn(input.sessionRowId)?.baseSha).toBe(tip);
+      expect(readFileSync(join(input.workspacePath, 'value.txt'), 'utf8')).toBe('after');
+      enqueue(input);
+    };
+    await factoryPlanning(f.ctx);
+    await factoryPlanning(f.ctx);
+    expect(f.refresh).toHaveBeenCalledOnce();
+    expect(f.mockSup.launched).toHaveLength(1);
+  });
+
+  it('uses the admitted origin directly when the stale copy predates a default branch rename', async () => {
+    const { remote, sha, workspace, workspacesRoot } = await planningOrigin();
+    const old = { branch: 'main', sha: 'a'.repeat(40), verifiedAt: 1 };
+    const f = launchFixture({ kind: 'stale', source: old, reason: 'NETWORK' });
+    await factoryPlanning({
+      ...f.ctx, workspace, workspacesRoot, remoteUrl: remote,
+      gitAuth: async () => ({ username: 'test', token: 'unused', seed: async () => { throw new Error('Wrong branch'); } }),
+    });
+    expect(f.planner()?.headSha).toBe(sha);
+    expect(f.current().planningBase).toEqual({
+      quality: 'fresh', source: 'origin', branch: 'stable', sha, verifiedAt: f.clock.now, reason: 'NETWORK',
+    });
+  });
+
+  it('rejects repository replacement during direct origin checkout before dispatch', async () => {
+    const f = launchFixture({ kind: 'unavailable', reason: 'FETCH_FAILED' });
+    const ensure = f.ctx.workspace.ensureWorkspace;
+    f.ctx.workspace.ensureWorkspace = async input => {
+      const result = await ensure(input);
+      f.fakePorts.state.repository.id = 'other';
+      return result;
+    };
+    await expect(factoryPlanning(f.ctx)).rejects.toMatchObject({ code: 'TARGET_GONE' });
+    expect(f.mockSup.launched).toHaveLength(0);
+    expect(f.current().planningBase).toBeUndefined();
+  });
+
+  it.each(['advanced', 'rewritten'])('retries an interrupted planner after cleanup with %s history', async change => {
+    const { remote, sha, commit, workspace, workspacesRoot } = await planningOrigin();
+    const f = launchFixture({ kind: 'unavailable', reason: 'CACHE_FULL' });
+    const tick = () => {
+      const run = f.current();
+      return factoryPlanning({ ...f.ctx, run, phaseCtx: { ...f.ctx.phaseCtx, run }, workspace, workspacesRoot, remoteUrl: remote });
+    };
+    await tick();
+    const original = f.current().planningBase;
+    const path = f.mockSup.launched[0]!.workspacePath;
+    f.mockSup.liveIds.delete(f.planner()!.id);
+    await tick();
+    expect(f.current().state).toBe('needs_attention');
+    await workspace.cleanup(path);
+    f.store.updateWorkspace(f.run.id, { state: 'cleaned', retainUntil: null });
+    if (change === 'rewritten') await runGit(['switch', '--orphan', 'new-root'], { cwd: remote });
+    await commit('after');
+    if (change === 'rewritten') await runGit(['branch', '-M', 'stable'], { cwd: remote });
+    f.store.transition(f.run.id, ['needs_attention'], 'planning', { attentionCode: null, attentionNote: null });
+    await tick();
+
+    expect(f.refresh).toHaveBeenCalledOnce();
+    expect(f.current().planningBase).toEqual(original);
+    if (change === 'rewritten') {
+      expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'WORKSPACE_DIVERGED' });
+      expect(f.store.workspace(f.run.id)?.headSha).toBe(sha);
+      expect(f.mockSup.launched).toHaveLength(1);
+      return;
+    }
+    expect(f.store.localTurn(f.planner()!.id)?.baseSha).toBe(sha);
+    expect(f.store.workspace(f.run.id)).toMatchObject({ baseSha: sha, headSha: sha });
+    expect(readFileSync(join(path, 'value.txt'), 'utf8')).toBe('before');
+    expect(f.mockSup.launched).toHaveLength(2);
+  });
+
+  it('reports the retained SHA, age and actual fetch failure, but only for an exact verified checkout', async () => {
+    const source = { branch: 'stable', sha: fakeBaseMainSha, verifiedAt: 1 };
+    const f = launchFixture({ kind: 'fresh', source });
+    const result = { workspacePath: join(f.workspacesRoot, f.run.id), relativePath: f.run.id,
+      baseSha: source.sha, headSha: source.sha, diverged: false, staleReason: 'PROVIDER_UNAVAILABLE' } as const;
+    vi.mocked(f.ctx.workspace.ensureWorkspace).mockResolvedValueOnce(result);
+    await factoryPlanning(f.ctx);
+    expect(f.current().planningBase).toEqual({ ...source, quality: 'stale', source: 'cache', reason: 'PROVIDER_UNAVAILABLE' });
+    expect(f.planner()?.headSha).toBe(source.sha);
+    expect(f.mockSup.launched).toHaveLength(1);
+
+    const mismatch = launchFixture({ kind: 'fresh', source });
+    vi.mocked(mismatch.ctx.workspace.ensureWorkspace).mockResolvedValueOnce({ ...result, headSha: 'f'.repeat(40) });
+    await factoryPlanning(mismatch.ctx);
+    expect(mismatch.mockSup.launched).toHaveLength(0);
+    expect(mismatch.current().state).toBe('needs_attention');
+  });
+
+  it.each(['clone', 'ls-remote', 'fetch'])('holds a failed launch %s for retry without exposing Git output', async subcommand => {
+    const f = launchFixture({ kind: 'unavailable', reason: 'NETWORK' });
+    vi.mocked(f.ctx.workspace.ensureWorkspace).mockRejectedValueOnce(new GitExecError('diagnostic', {
+      code: 128, subcommand, stderr: 'private diagnostic', stdout: '',
+    }));
+    await factoryPlanning(f.ctx);
+    expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED', attentionNote: expect.stringMatching(/retry/i) });
+    expect(f.current().attentionNote).not.toContain('diagnostic');
+    expect(f.current().planningBase).toBeUndefined();
+    expect(f.mockSup.launched).toHaveLength(0);
+  });
+
+  it('holds a default branch change and does not trust the cache for an inaccessible repository', async () => {
+    const f = launchFixture({ kind: 'fresh', source: { branch: 'new', sha: fakeBaseMainSha, verifiedAt: 1 } });
+    await factoryPlanning(f.ctx);
+    expect(f.current()).toMatchObject({ state: 'needs_attention', attentionNote: expect.stringMatching(/default branch/i) });
+    expect(f.mockSup.launched).toHaveLength(0);
+    expect(f.ctx.workspace.ensureWorkspace).not.toHaveBeenCalled();
+    const revoked = launchFixture({ kind: 'unavailable', reason: 'NETWORK' });
+    revoked.fakePorts.state.repository.canPush = false;
+    await expect(factoryPlanning(revoked.ctx)).rejects.toBeInstanceOf(RunAccessLost);
+    expect(revoked.mockSup.launched).toHaveLength(0);
+    const closed = launchFixture({ kind: 'stale', source: { branch: 'stable', sha: fakeBaseMainSha, verifiedAt: 1 }, reason: 'NETWORK' });
+    closed.fakePorts.state.issues[0]!.state = 'closed';
+    await factoryPlanning(closed.ctx);
+    expect(closed.mockSup.launched).toHaveLength(0);
+    expect(closed.current().state).toBe('needs_attention');
+  });
+
+  it('does not commit launch evidence or enqueue after ownership or access changes during preparation', async () => {
+    const f = launchFixture({ kind: 'unavailable', reason: 'CACHE_FULL' });
+    f.ctx.phaseCtx.verifyOwnershipBeforeWrite = async () => 'stepped_down';
+    await expect(factoryPlanning(f.ctx)).rejects.toBeInstanceOf(RunStopping);
+    expect(f.planner()).toBeUndefined();
+    expect(f.current().planningBase).toBeUndefined();
+    const revoked = launchFixture({ kind: 'unavailable', reason: 'FETCH_FAILED' });
+    revoked.ctx.host.requesterComments = async () => {
+      revoked.ctx.phaseCtx.ports.planning!.check = () => { throw new RunAccessLost('ACCESS_LOST'); };
+      return [];
+    };
+    await expect(factoryPlanning(revoked.ctx)).rejects.toBeInstanceOf(RunAccessLost);
+    expect(revoked.mockSup.launched).toHaveLength(0);
+  });
+
+  it('does not change the starting source for a resumed planner or use the GitHub cache for Classic Git', async () => {
+    const f = launchFixture({ kind: 'unavailable', reason: 'CACHE_FULL' });
+    await factoryPlanning(f.ctx);
+    const initial = f.current().planningBase;
+    f.store.updateSession(f.planner()!.id, { active: false });
+    await f.tick();
+    expect(f.refresh).toHaveBeenCalledOnce();
+    expect(f.current().planningBase).toEqual(initial);
+    const local = launchFixture({ kind: 'unavailable', reason: 'CACHE_FULL' });
+    local.ctx.remoteUrl = null;
+    await factoryPlanning(local.ctx);
+    expect(local.refresh).not.toHaveBeenCalled();
+    expect(local.current().planningBase).toBeUndefined();
+  });
+
   it('runs initial planning end-to-end without calling any GitHub coding agent APIs', async () => {
     const controller = new AbortController();
     const { clock, fakePorts, store, effects, run, mockWs, mockSup, tick, current, planner, workspacesRoot } = fixture(

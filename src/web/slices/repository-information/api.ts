@@ -1,0 +1,26 @@
+import type { InformationCommandDto, InformationStatusDto } from '../../../shared/slices/repository-information/schemas.js';
+import { readPortal, sendStore } from '../../shell/http/client.js';
+
+const url = (id: string) => `/api/connections/${encodeURIComponent(id)}/repository-information`;
+
+export function readIndex(id: string, signal: AbortSignal) {
+  return readPortal<InformationStatusDto>(url(id), signal);
+}
+
+async function post(path: string, body: object, signal: AbortSignal) {
+  const status = await sendStore<InformationStatusDto>(path, 'POST', body, signal);
+  if (!status) throw new Error('Missing repository index status');
+  return status;
+}
+
+export function startIndex(id: string, command: InformationCommandDto, signal: AbortSignal) {
+  return post(`${url(id)}/operations`, command, signal);
+}
+
+export function recheckIndex(id: string, signal: AbortSignal) {
+  return post(`${url(id)}/recheck`, {}, signal);
+}
+
+export function cancelIndex(id: string, operationId: string, signal: AbortSignal) {
+  return post(`${url(id)}/operations/${encodeURIComponent(operationId)}/cancel`, {}, signal);
+}

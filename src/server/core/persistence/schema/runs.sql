@@ -69,6 +69,8 @@ CREATE TABLE runs (
   merger_effort TEXT CHECK (merger_effort IS NULL OR length(merger_effort) BETWEEN 1 AND 32),
   activity_finalized_at INTEGER,
   terminal INTEGER NOT NULL GENERATED ALWAYS AS (state IN ('completed', 'rejected', 'stopped', 'failed')) VIRTUAL,
+  planning_base_json TEXT CHECK (planning_base_json IS NULL OR
+    (json_valid(planning_base_json) AND length(planning_base_json) <= 4096)),
   CHECK ((pull_number IS NULL) = (pull_url IS NULL) AND (pull_number IS NULL) = (pull_head_sha IS NULL))
 ) STRICT;
 CREATE UNIQUE INDEX one_active_run_per_issue ON runs(repo_id, work_item_key)

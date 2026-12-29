@@ -1,4 +1,6 @@
 import type { Requester } from '../../../shared/core/types.js';
+import type { CACHE_PROBLEMS, TRANSIENT_REFRESH_REASONS } from '../../../shared/slices/repo-connectors/constants.js';
+import type { VerifiedSourceDto } from '../../../shared/slices/repo-connectors/schemas.js';
 import type { LocalCheckpoint, LocalEntry, LocalPull, LocalRunArchive } from '../../../shared/slices/artifacts/local-records.js';
 import type {
   MergeMethod,
@@ -7,7 +9,7 @@ import type {
   RUN_SESSION_ROLES,
   RUN_SYNC_MODES,
 } from '../../../shared/slices/runs/constants.js';
-import type { RunPullFileDto } from '../../../shared/slices/runs/schemas.js';
+import type { PlanningBaseDto, RunPullFileDto } from '../../../shared/slices/runs/schemas.js';
 import type {
   EFFECT_KINDS,
   LOCAL_FAILURE_CATEGORIES,
@@ -192,6 +194,7 @@ export interface RunRecord {
   repoName: string;
   providerRepoId: string;
   defaultBranch: string;
+  planningBase?: PlanningBaseDto;
   requesterLogin: string;
   requesterGithubId: string;
   workItemKey: string;
@@ -555,9 +558,22 @@ export interface AgentTasksPort {
   tasksSince(creatorId: string, since: number): Promise<AgentTask[]>;
 }
 
+export type RefreshOutcome =
+  | { kind: 'fresh'; source: VerifiedSourceDto }
+  | { kind: 'stale'; source: VerifiedSourceDto; reason: (typeof TRANSIENT_REFRESH_REASONS)[number] }
+  | { kind: 'unavailable'; reason: (typeof CACHE_PROBLEMS)[number] };
+
+export type RefreshForRun = (
+  owner: Requester, connectionId: string, generation: number, signal?: AbortSignal,
+) => Promise<RefreshOutcome>;
+
 export interface RunPorts {
   github: GitHubPort;
   tasks: AgentTasksPort;
+  planning?: {
+    refresh(signal?: AbortSignal): Promise<RefreshOutcome>;
+    check(): void;
+  };
 }
 
 /** A host-approved repository transport. The agent never sees the original path. */
@@ -606,6 +622,7 @@ export interface LocalGitPort {
 export interface LocalRunAccessPorts {
   host: PullRequestHostPort;
   github: GitHubPort;
+  planning?: RunPorts['planning'];
   gitAuth: () => Promise<WorkspaceAccess>;
   copilotToken: () => Promise<string>;
   remoteUrl: string | null;

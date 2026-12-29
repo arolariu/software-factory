@@ -165,6 +165,22 @@ it("relates issues to their repository's nonterminal runs, and names only the re
 const shownPieces = ({ pieces }: Pick<Plan, 'pieces'>) => pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) =>
   ({ id, title, scope, acceptanceChecks, dependsOn }));
 
+it('reports no verified planning source until observed, then exposes bounded evidence only', () => {
+  const { store, reads, create } = fixture();
+  const runId = create(42, 1_000);
+  expect(reads.detail(alice, runId).planningBase).toEqual({
+    quality: 'unverified', branch: 'main', source: null, sha: null, verifiedAt: null, reason: null,
+  });
+  const base = { quality: 'stale', source: 'cache', branch: 'main', sha: 'a'.repeat(40), verifiedAt: 200, reason: 'NETWORK' } as const;
+  store.setPlanningBase(store.run(runId)!, base);
+  const detail = reads.detail(alice, runId);
+  expect(detail.planningBase).toEqual(base);
+  expect(Value.Check(RunDetailResponse, detail)).toBe(true);
+  for (const bad of [{ sha: null }, { reason: 'raw error' }, { reason: null }, { source: 'origin' }, { token: 'invalid' }]) {
+    expect(Value.Check(RunDetailResponse, { ...detail, planningBase: { ...base, ...bad } })).toBe(false);
+  }
+});
+
 it('shows the latest and previous plan revisions', () => {
   const { store, reads, create } = fixture();
   const runId = create(42, 1_000);

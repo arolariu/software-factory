@@ -73,6 +73,19 @@ it('emits structured OTel logs with active span correlation and zero direct cons
   }
 });
 
+it('exports indexing diagnostics without the repository contents or input identifiers', () => {
+  const safe = {
+    'index.phase': 'reading', 'limit.resource': 'Source files', 'limit.actual': 5100, 'limit.maximum': 5000,
+    'files.count': 5000, 'files.reused': 50, 'bytes.count': 42000, 'candidate.count': 14, 'selected.count': 2,
+    'score.max': 0.7, 'cache.hit': true, duration_ms: 70,
+  };
+  logEvent('warn', 'INFORMATION_OPERATION_FAILED', { ...safe, path: 'canary', author: 'canary', vectors: [1], ref: 'canary' });
+  const log = logExporter.getFinishedLogRecords().at(-1);
+  expect(log?.attributes).toMatchObject(safe);
+  expect(JSON.stringify(log)).not.toContain('canary');
+  expect(log?.attributes).not.toHaveProperty('vectors');
+});
+
 it('accepts dotted event codes and attaches normalized SafeErrorInfo frames when error is provided', () => {
   const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   const failure = new ApiFailure('RATE_LIMITED');

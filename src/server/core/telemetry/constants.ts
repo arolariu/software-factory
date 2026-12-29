@@ -38,7 +38,8 @@ export const DOMAIN_OPERATIONS = [
   'merge.execute',
   'capability.operation', 'mcp.list_tools', 'capability.ai_generate',
   'auth.oauth', 'auth.device_flow', 'copilot.catalog', 'work_item.draft', 'work_item.draft_field',
-  'repo.sync', 'repo.access_check', 'metadata.sync', 'attachment.upload', 'attachment.recheck',
+  'repo.sync', 'repo.access_check', 'repo.cache.background', 'repo.cache.launch',
+  'metadata.sync', 'attachment.upload', 'attachment.recheck',
   'desktop.sidecar.ipc',
 ] as const;
 
@@ -230,6 +231,8 @@ export const ALLOWED_ATTRIBUTE_KEYS = new Set([
   'error.category',
   'count',
   'duration_ms',
+  'bytes.count', 'files.reused', 'files.count', 'candidate.count', 'selected.count', 'score.max',
+  'limit.actual', 'limit.maximum', 'limit.resource', 'index.phase', 'cache.hit',
   'cache',
   'ui.route',
   'ui.route.from',

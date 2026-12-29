@@ -1,5 +1,7 @@
 import { metrics, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
 import { execFile, type ExecFileOptionsWithStringEncoding } from 'node:child_process';
+import type { VerifiedSourceDto } from '../../../../../shared/slices/repo-connectors/schemas.js';
+import { transientGitFailure } from '../../../../core/provider/git-refresh.js';
 import { recordSafeFailure } from '../../../../core/telemetry/errors.js';
 
 export interface GitProbeResult {
@@ -11,6 +13,7 @@ export interface GitProbeResult {
 export interface GitAuth {
   username: string;
   token: string;
+  seed?(path: string, branch: string, remote: string, signal?: AbortSignal, expected?: VerifiedSourceDto): Promise<boolean>;
 }
 
 export type GitRunner = (
@@ -24,10 +27,12 @@ export class GitExecError extends Error {
   readonly subcommand: string;
   readonly stdout: string;
   readonly stderr: string;
+  readonly transient: ReturnType<typeof transientGitFailure>;
 
   constructor(
     message: string,
-    options: { code: number | string | null; subcommand?: string; stdout: string; stderr: string },
+    options: { code: number | string | null; subcommand?: string; stdout: string; stderr: string;
+      transient?: ReturnType<typeof transientGitFailure> },
   ) {
     super(message);
     this.name = 'GitExecError';
@@ -35,6 +40,7 @@ export class GitExecError extends Error {
     this.subcommand = options.subcommand ?? 'other';
     this.stdout = options.stdout;
     this.stderr = options.stderr;
+    this.transient = options.transient;
   }
 }
 
@@ -368,6 +374,8 @@ export async function runGit(
           subcommand,
           stdout: redactText(details.stdout, options.auth),
           stderr: redactText(details.stderr, options.auth),
+          transient: options.auth && subcommand === 'fetch' && !timedOut && details.code === 128
+            ? transientGitFailure(details.stderr) : undefined,
         });
 
         const isNumericExitCode = typeof details.code === 'number' && Number.isInteger(details.code);

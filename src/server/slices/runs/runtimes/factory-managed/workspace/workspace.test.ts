@@ -158,6 +158,234 @@ describe('runBranchName', () => {
 });
 
 describe.concurrent('createGitWorkspacePort', () => {
+  it('launches two independent runs from a moved non-main origin, even with a stale or unavailable cache', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const { port, root, bareRemote, seedDir, initialSha } = fixture;
+    await runGit(['push', bareRemote, 'HEAD:refs/heads/stable'], { cwd: seedDir });
+    await runGit(['symbolic-ref', 'HEAD', 'refs/heads/stable'], { cwd: bareRemote });
+    const cache = join(root, 'cache.git');
+    await runGit(['clone', '--bare', '--no-local', bareRemote, cache], { cwd: root });
+    const tip = await pushRemoteCommit(fixture, 'stable', { 'latest.txt': 'latest' }, 'Moved before planning');
+    writeFileSync(join(seedDir, 'latest.txt'), 'unsaved owner edit');
+    const source = { branch: 'stable', sha: initialSha, verifiedAt: 10 };
+    const seed: NonNullable<GitAuth['seed']> = async (path, branch, remote, _signal, expected) => {
+      expect(expected).toEqual(source);
+      await runGit(['clone', '--no-local', '--branch', branch, '--no-checkout', cache, path], { cwd: root });
+      await runGit(['remote', 'set-url', 'origin', remote], { cwd: path });
+      return true;
+    };
+    const input = { remoteUrl: bareRemote, defaultBranch: 'stable', auth: { ...testAuth, seed } };
+    const [first, second] = await Promise.all([
+      port.ensureWorkspace({ ...input, runId: 'first_run', branchName: 'factory/first',
+        launch: { kind: 'stale', source, reason: 'NETWORK' } }),
+      port.ensureWorkspace({ ...input, runId: 'second_run', branchName: 'factory/second',
+        launch: { kind: 'unavailable', reason: 'CACHE_FULL' } }),
+    ]);
+    for (const result of [first, second]) {
+      expect(result.baseSha).toBe(tip);
+      expect(result.headSha).toBe(tip);
+      expect(result.staleReason).toBeUndefined();
+      expect(readFileSync(join(result.workspacePath, 'latest.txt'), 'utf8')).toBe('latest');
+    }
+    expect(readFileSync(join(seedDir, 'latest.txt'), 'utf8')).toBe('unsaved owner edit');
+    await pushRemoteCommit(fixture, 'stable', { 'newer.txt': 'changed again' }, 'Moved after launch');
+    const resumed = await port.ensureWorkspace({ ...input, runId: 'first_run', branchName: 'factory/first', expectedHeadSha: tip });
+    expect(resumed.headSha).toBe(tip);
+    expect(existsSync(join(second.workspacePath, 'newer.txt'))).toBe(false);
+  });
+
+  it('uses the exact verified seed on transient fetch failure, never a partially moved tracking ref', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const { workspacesRoot, bareRemote, root, initialSha } = fixture;
+    const tip = await pushRemoteCommit(fixture, 'main', { 'newer.txt': 'unverified' }, 'Newer tip');
+    const auth = { ...testAuth, seed: async (path: string) => {
+      await runGit(['clone', '--no-local', '--no-checkout', bareRemote, path], { cwd: root });
+      await runGit(['update-ref', 'refs/remotes/origin/main', initialSha], { cwd: path });
+      return true;
+    } };
+    const port = createGitWorkspacePort({ workspacesRoot, allowLocalRemotes: true, exec: async (args, { cwd }) => {
+      if (args.includes('fetch')) {
+        await runGit(['update-ref', 'refs/remotes/origin/main', tip], { cwd: cwd! });
+        throw Object.assign(new Error('fetch failed'), { code: 128,
+          stderr: "fatal: unable to access 'https://github.com/org/repo.git/': Could not resolve host: github.com" });
+      }
+      return runGit(args, { cwd: cwd! });
+    } });
+    const result = await port.ensureWorkspace({
+      runId: 'stale_launch', branchName: 'factory/stale', defaultBranch: 'main', remoteUrl: bareRemote, auth,
+      launch: { kind: 'stale', source: { branch: 'main', sha: initialSha, verifiedAt: 1 }, reason: 'RATE_LIMITED' },
+    });
+    expect(result).toMatchObject({ baseSha: initialSha, headSha: initialSha, staleReason: 'NETWORK', diverged: false });
+    expect(existsSync(join(result.workspacePath, 'newer.txt'))).toBe(false);
+  });
+
+  it.each(['unknown', 'denied', 'collision', 'lookup', 'mismatch', 'missing', 'cancelled'] as const)(
+    'never treats a %s failure as permission to plan from cache', async failure => withRepoFixture(async fixture => {
+      const { root, workspacesRoot, bareRemote, seedDir, initialSha } = fixture;
+      const controller = new AbortController();
+      const auth = { ...testAuth, seed: async (path: string) => {
+        await runGit(['clone', '--no-local', '--no-checkout', bareRemote, path], { cwd: root });
+        return true;
+      } };
+      if (failure === 'collision') await runGit(['push', bareRemote, 'HEAD:refs/heads/factory/new'], { cwd: seedDir });
+      const port = createGitWorkspacePort({ workspacesRoot, allowLocalRemotes: true, exec: async (args, { cwd }) => {
+        if (args.includes('fetch')) {
+          if (failure === 'cancelled') controller.abort();
+          if (failure === 'missing') rmSync(join(cwd!, '.git', 'objects', 'pack'), { recursive: true });
+          const message = failure === 'denied' ? 'The requested URL returned error: 403'
+            : failure === 'unknown' ? 'unknown diagnostic' : 'The requested URL returned error: 503';
+          throw Object.assign(new Error('fetch failed'), { code: 128,
+            stderr: `fatal: unable to access 'https://github.com/org/repo.git/': ${message}` });
+        }
+        if (failure === 'lookup' && args.includes('ls-remote')) throw new Error('Cannot confirm branch absence');
+        return runGit(args, { cwd: cwd! });
+      } });
+      const sha = failure === 'mismatch' ? 'b'.repeat(40) : initialSha;
+      await expect(port.ensureWorkspace({
+        runId: 'hold_launch', branchName: 'factory/new', defaultBranch: 'main', remoteUrl: bareRemote, auth,
+        signal: controller.signal, launch: { kind: 'fresh', source: { branch: 'main', sha, verifiedAt: 1 } },
+      })).rejects.toThrow();
+      expect(existsSync(join(workspacesRoot, 'hold_launch', '.git', 'refs', 'heads', 'factory', 'new'))).toBe(false);
+    }));
+
+  it('does not adopt a colliding remote branch or reset an existing local branch on launch', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const { port, bareRemote, seedDir, initialSha } = fixture;
+    const input = { runId: 'run_collision', defaultBranch: 'main', branchName: 'factory/existing', remoteUrl: bareRemote, auth: testAuth };
+    const launch = { kind: 'unavailable', reason: 'FETCH_FAILED' } as const;
+    const initial = await port.ensureWorkspace(input);
+    await runGit(['commit', '--allow-empty', '-m', 'Unrecorded work'], { cwd: initial.workspacePath, env: authorEnv });
+    const work = (await runGit(['rev-parse', 'HEAD'], { cwd: initial.workspacePath })).stdout.trim();
+    await pushRemoteCommit(fixture, 'main', { 'new-base.txt': 'advanced' }, 'Advance');
+    await expect(port.ensureWorkspace({ ...input, launch })).rejects.toThrow(/branch/i);
+    expect((await runGit(['rev-parse', 'HEAD'], { cwd: initial.workspacePath })).stdout.trim()).toBe(work);
+    expect(work).not.toBe(initialSha);
+    await runGit(['push', bareRemote, 'HEAD:refs/heads/factory/existing'], { cwd: seedDir });
+    await expect(port.ensureWorkspace({ ...input, runId: 'other_collision', launch })).rejects.toThrow(/branch/i);
+  });
+
+  it('moves a held launch branch with no work of its own to the newer default on retry', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const input = { runId: 'run_held', defaultBranch: 'main', branchName: 'factory/held', remoteUrl: fixture.bareRemote, auth: testAuth };
+    const launch = { kind: 'unavailable', reason: 'FETCH_FAILED' } as const;
+    const held = await fixture.port.ensureWorkspace({ ...input, launch });
+    expect(held.headSha).toBe(fixture.initialSha);
+    const tip = await pushRemoteCommit(fixture, 'main', { 'new-base.txt': 'advanced' }, 'Advance');
+    const retried = await fixture.port.ensureWorkspace({ ...input, launch });
+    expect(retried).toMatchObject({ baseSha: tip, headSha: tip, diverged: false });
+    expect(readFileSync(join(retried.workspacePath, 'new-base.txt'), 'utf8')).toBe('advanced');
+    writeFileSync(join(retried.workspacePath, 'owner-note.txt'), 'kept');
+    await pushRemoteCommit(fixture, 'main', { 'later.txt': 'later' }, 'Advance again');
+    await expect(fixture.port.ensureWorkspace({ ...input, launch })).rejects.toThrow(/uncommitted/i);
+    expect(readFileSync(join(retried.workspacePath, 'owner-note.txt'), 'utf8')).toBe('kept');
+  });
+
+  it('sees owner changes that local Git settings or index flags hide from status', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const launch = { kind: 'unavailable', reason: 'FETCH_FAILED' } as const;
+    for (const hide of ['untracked', 'assume-unchanged', 'skip-worktree'] as const) {
+      const input = { runId: `run_${hide.replace('-', '_')}`, defaultBranch: 'main', branchName: `factory/${hide}`,
+        remoteUrl: fixture.bareRemote, auth: testAuth, launch };
+      const { workspacePath } = await fixture.port.ensureWorkspace(input);
+      if (hide === 'untracked') {
+        await runGit(['config', 'status.showUntrackedFiles', 'no'], { cwd: workspacePath });
+        writeFileSync(join(workspacePath, 'owner.txt'), 'kept');
+      } else {
+        writeFileSync(join(workspacePath, 'README.md'), 'owner edit');
+        await runGit(['update-index', `--${hide}`, 'README.md'], { cwd: workspacePath });
+      }
+      await expect(fixture.port.ensureWorkspace(input)).rejects.toThrow(/uncommitted/i);
+    }
+  });
+
+  it('retries a seeded launch that failed before its first checkout', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    let lookups = 0;
+    const port = createGitWorkspacePort({ workspacesRoot: fixture.workspacesRoot, allowLocalRemotes: true,
+      exec: async (args, { cwd }) => {
+        if (args.includes('ls-remote') && lookups++ === 0) throw new Error('Cannot confirm branch absence');
+        return runGit(args, { cwd: cwd! });
+      } });
+    const auth = { ...testAuth, seed: async (path: string) => {
+      await runGit(['clone', '--no-local', '--no-checkout', fixture.bareRemote, path], { cwd: fixture.root });
+      return true;
+    } };
+    const source = { branch: 'main', sha: fixture.initialSha, verifiedAt: 1 };
+    const input = { runId: 'run_seeded', defaultBranch: 'main', branchName: 'factory/seeded', remoteUrl: fixture.bareRemote,
+      auth, launch: { kind: 'fresh', source } as const };
+    await expect(port.ensureWorkspace(input)).rejects.toThrow();
+    const workspace = join(fixture.workspacesRoot, 'run_seeded');
+    expect(existsSync(join(workspace, '.git', 'index'))).toBe(false);
+    writeFileSync(join(workspace, 'owner.txt'), 'kept');
+    await expect(port.ensureWorkspace(input)).rejects.toThrow(/uncommitted/i);
+    rmSync(join(workspace, 'owner.txt'));
+    expect(await port.ensureWorkspace(input)).toMatchObject({ headSha: fixture.initialSha, diverged: false });
+  });
+
+  it('keeps owner files in a kept launch workspace that has no run branch yet', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    let lookups = 0;
+    const port = createGitWorkspacePort({ workspacesRoot: fixture.workspacesRoot, allowLocalRemotes: true,
+      exec: async (args, { cwd }) => {
+        if (args.includes('ls-remote') && lookups++ === 0) throw new Error('Cannot confirm branch absence');
+        return runGit(args, { cwd: cwd! });
+      } });
+    const input = { runId: 'run_kept', defaultBranch: 'main', branchName: 'factory/kept', remoteUrl: fixture.bareRemote,
+      auth: testAuth, launch: { kind: 'unavailable', reason: 'FETCH_FAILED' } as const };
+    await expect(port.ensureWorkspace(input)).rejects.toThrow();
+    const workspace = join(fixture.workspacesRoot, 'run_kept');
+    writeFileSync(join(workspace, 'README.md'), 'owner edit');
+    await expect(port.ensureWorkspace(input)).rejects.toThrow(/uncommitted/i);
+    expect(readFileSync(join(workspace, 'README.md'), 'utf8')).toBe('owner edit');
+  });
+
+  it('never overwrites an ignored owner file with a path the newer default adds', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const input = { runId: 'run_ignored', defaultBranch: 'main', branchName: 'factory/ignored', remoteUrl: fixture.bareRemote,
+      auth: testAuth, launch: { kind: 'unavailable', reason: 'FETCH_FAILED' } as const };
+    const held = await fixture.port.ensureWorkspace(input);
+    writeFileSync(join(held.workspacePath, '.git', 'info', 'exclude'), 'local.env\n');
+    writeFileSync(join(held.workspacePath, 'local.env'), 'owner data');
+    await pushRemoteCommit(fixture, 'main', { 'local.env': 'tracked' }, 'Track local.env');
+    await expect(fixture.port.ensureWorkspace(input)).rejects.toThrow();
+    expect(readFileSync(join(held.workspacePath, 'local.env'), 'utf8')).toBe('owner data');
+  });
+
+  it('does not reset unexpected work on an unpublished branch when restoring a planner', async ({ onTestFinished }) => {
+    const { port, bareRemote } = createRepoFixture(onTestFinished);
+    const input = { runId: 'run_unpublished', defaultBranch: 'main', branchName: 'factory/retry', remoteUrl: bareRemote, auth: testAuth };
+    const { workspacePath, headSha } = await port.ensureWorkspace(input);
+    await runGit(['commit', '--allow-empty', '-m', 'Unrecorded work'], { cwd: workspacePath, env: authorEnv });
+    const head = async () => (await runGit(['rev-parse', 'HEAD'], { cwd: workspacePath })).stdout.trim();
+    const unpublished = await head();
+    expect(await port.ensureWorkspace({ ...input, expectedHeadSha: headSha })).toMatchObject({ diverged: true, headSha: unpublished });
+    expect(await head()).toBe(unpublished);
+  });
+
+  it('refreshes a stale seed before checkout and rejects an interrupted clone with the wrong origin', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const { port, bareRemote, root, seedDir } = fixture;
+    const auth = { ...testAuth, seed: async (path: string) => {
+      await runGit(['clone', '--no-checkout', bareRemote, path], { cwd: root });
+      await pushRemoteCommit(fixture, 'main', { 'next.md': 'new' }, 'advance');
+      return true;
+    } };
+    const runId = 'run_1234567890abcdef';
+    const input = { runId, remoteUrl: bareRemote, defaultBranch: 'main', branchName: runBranchName(42, runId), auth };
+    const { workspacePath, baseSha } = await port.ensureWorkspace(input);
+    expect(baseSha).not.toBe(fixture.initialSha);
+    expect(readFileSync(join(workspacePath, 'next.md'), 'utf8')).toBe('new');
+    await runGit(['remote', 'set-url', 'origin', seedDir], { cwd: workspacePath });
+    await expect(port.ensureWorkspace(input)).rejects.toThrow('origin');
+  });
+
+  it('does not bypass a connection refusal by cloning directly', async ({ onTestFinished }) => {
+    const { port, bareRemote } = createRepoFixture(onTestFinished);
+    const auth = { ...testAuth, seed: async () => { throw new Error('Access lost'); } };
+    const runId = 'run_1234567890abcdef';
+    await expect(port.ensureWorkspace({ runId, remoteUrl: bareRemote, defaultBranch: 'main',
+      branchName: runBranchName(42, runId), auth })).rejects.toThrow('Access lost');
+  });
   it('stops before checkout when local refs change during refresh or the workspace was replaced', async ({ onTestFinished }) => {
     const { initialSha, port, seedDir, workspacesRoot } = createRepoFixture(onTestFinished);
     const runId = 'local_12345678';

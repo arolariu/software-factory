@@ -1,5 +1,8 @@
+import Value from 'typebox/value';
+import { VerifiedSource } from '../../../../../shared/slices/repo-connectors/schemas.js';
 import { RUN_STATES } from '../../constants.js';
 import type { Phase, PhaseContext } from '../../phase.js';
+import { planningBaseOf } from '../../planning-base.js';
 import { classifyMergeability, conflictEvidenceCurrent } from '../../github/mergeability.js';
 import { isPullClosed, isTerminal } from '../../states.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../../pull-checks.js';
@@ -8,6 +11,19 @@ import { retire } from './mentions.js';
 
 // A merged or closed pull request moves the run from any live state but stopping: a stop always wins.
 const watchedStates: readonly RunState[] = RUN_STATES.filter((state) => !isTerminal(state) && state !== 'stopping');
+
+// The PR's current base tip can move independently of the head. It is not the agent's starting commit.
+function observePullBase({ store, run, now }: PhaseContext, pull: PullInfo): void {
+  if (!pull.baseSha) return;
+  const current = store.run(run.id);
+  if (current?.pull?.number !== pull.number) return;
+  const base = planningBaseOf(current);
+  if (base.pullBase?.branch === pull.baseRef && base.pullBase.sha === pull.baseSha) return;
+  const tip = { branch: pull.baseRef, sha: pull.baseSha, verifiedAt: now() };
+  if (Value.Check(VerifiedSource, tip)) {
+    store.setPlanningBase(run, { ...base, pullBase: { source: 'github_pr_base', ...tip } });
+  }
+}
 
 /**
  * Reads the run's pull request. A merged one completes the run. One closed without merging, or one that GitHub no longer
@@ -18,6 +34,7 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
   const { run, store, ports: { github } } = ctx;
   if (run.pull === null) return { status: 'none' };
   const pull = await github.pull(run.pull.number);
+  if (pull) observePullBase(ctx, pull);
   if (pull?.state === 'open') {
     store.setPullDraft(run.id, pull.draft);
     return { status: 'open', pull };
@@ -92,4 +109,5 @@ export function recordHead(ctx: PhaseContext, pull: PullInfo): void {
   ctx.store.setPull(ctx.run.id, {
     number: pull.number, url: pull.url, headSha: pull.headSha, draft: pull.draft,
   });
+  observePullBase(ctx, pull);
 }

@@ -27,6 +27,7 @@ import {
   type RunMaterial,
 } from './control-room.js';
 import { gateNotes } from './pull-checks.js';
+import { planningBaseOf } from './planning-base.js';
 import { buildRunPulse } from './pulse.js';
 import { documentPaths, documentUrl } from './runtimes/github-managed/documents.js';
 import { pieceNotes } from './piece-context.js';
@@ -399,6 +400,7 @@ export function createRunReads(deps: RunReadsDeps) {
       const workspace = deps.workspacesRoot === undefined ? null : locateWorkspace(store, deps.workspacesRoot, run);
       return {
         run: row(run, pieces, sessions, checkpoints),
+        ...(!targetRef && { planningBase: planningBaseOf(run) }),
         ...(targetRef && { localGit: { targetRef, checkpointPending: run.syncedSnapshotVersion < run.snapshotVersion } }),
         ...(workspace && { workspace: 'path' in workspace ? { available: true } : { available: false, ...workspace } }),
         ownership: ownershipView(run),

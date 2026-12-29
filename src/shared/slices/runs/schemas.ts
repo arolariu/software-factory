@@ -1,7 +1,8 @@
 import Type, { type Static } from 'typebox';
 import { ANALYTICS_TIME_WINDOW_IDS } from '../../core/time-windows.js';
-import { CONNECTOR_KINDS } from '../repo-connectors/constants.js';
+import { CACHE_PROBLEMS, CONNECTOR_KINDS, TRANSIENT_REFRESH_REASONS } from '../repo-connectors/constants.js';
 import { localIssueLink, localReviewLink } from '../repo-connectors/local-git.js';
+import { VerifiedSource } from '../repo-connectors/schemas.js';
 import {
   at,
   availability,
@@ -444,9 +445,28 @@ export const RunPulseResponse = object({
 });
 export type RunPulseDto = Static<typeof RunPulseResponse>;
 
+const pullBase = Type.Optional(object({ source: Type.Literal('github_pr_base'), ...VerifiedSource.properties }));
+export const PlanningBase = Type.Union([
+  object({
+    quality: Type.Literal('fresh'), source: names('cache', 'origin'), ...VerifiedSource.properties,
+    reason: nullable(names(...CACHE_PROBLEMS)), pullBase,
+  }),
+  object({
+    quality: Type.Literal('stale'), source: Type.Literal('cache'), ...VerifiedSource.properties,
+    reason: names(...TRANSIENT_REFRESH_REASONS), pullBase,
+  }),
+  object({
+    quality: Type.Literal('unverified'), source: Type.Null(), branch: Type.String({ minLength: 1, maxLength: 256 }),
+    sha: Type.Null(), verifiedAt: Type.Null(),
+    reason: nullable(names(...CACHE_PROBLEMS)), pullBase,
+  }),
+]);
+export type PlanningBaseDto = Static<typeof PlanningBase>;
+
 /** Full run detail response schema for `GET /api/runs/:id`. */
 export const RunDetailResponse = object({
   run: RunRowSchema,
+  planningBase: Type.Optional(PlanningBase),
   localGit: Type.Optional(object({ targetRef: nonempty, checkpointPending: Type.Boolean() })),
   /** Whether the desktop app can show the folder where the run's agents work. Only a factory-managed run has one. */
   workspace: Type.Optional(availability),

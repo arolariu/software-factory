@@ -27,7 +27,20 @@ sequenceDiagram
       Engine-->>Owner: Restore access and retry with the same request ID, not a second start
     end
   end
-  Engine->>Workspace: Prepare private branch and checkout
+  alt New GitHub.com planner
+    Engine->>Engine: Refresh local GitHub copy and check the admitted default
+    Engine->>Workspace: Seed independent clone or clone directly
+    Workspace->>Repo: Fetch default from real origin if seeded
+    opt Transient fetch failure
+      Workspace->>Workspace: Verify exact retained commit or hold
+    end
+    Workspace->>Repo: Verify remote run branch is absent
+    Engine->>Workspace: Check out and verify the selected commit
+    Engine->>Repo: Recheck repository identity, default branch and open issue
+    Engine->>Engine: Recheck ownership and access, record planning source
+  else Classic Git
+    Engine->>Workspace: Prepare private checkout from local target
+  end
   Engine->>SDK: Start planner with bundled planner package
   SDK->>Workspace: Write plan and ADR
   Engine->>Workspace: Validate and commit
@@ -71,4 +84,5 @@ user; the workspace is **not** a sandbox. The resolver cannot authorize the fina
 merge. The [runtime matrix](../runtime-capability-matrix.md#limits-and-recovery) covers limits and recovery.
 
 [Local phases](../../../src/server/slices/runs/runtimes/factory-managed/) · [Bundled packages](../../../agents/) ·
-[ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md) · [Stop and restart](s11-stop-and-recovery.md)
+[ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md) ·
+[ADR 0044](../../adr/0044-github-repository-cache.md) · [Stop and restart](s11-stop-and-recovery.md)

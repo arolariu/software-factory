@@ -351,6 +351,10 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
         return found;
       },
     });
+    const { openLocalModel } = await import(`${stage}dist/server/core/composition/embeddings.js`);
+    const model = await openLocalModel();
+    const vector = await model.query("offline", AbortSignal.timeout(30000));
+    if (vector.length !== 384) throw new Error("Offline embedding failed");
     await import(`${stage}dist/server/core/composition/desktop-sidecar.js`);
     process.exit();
   '

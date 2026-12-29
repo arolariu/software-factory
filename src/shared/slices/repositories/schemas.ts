@@ -10,6 +10,8 @@ import {
 } from '../../core/schemas.js';
 import { ArtifactBranchStatus } from '../artifacts/schemas.js';
 import { IDENTITY_PROVIDERS } from '../identity/constants.js';
+import { CACHE_PROBLEMS } from '../repo-connectors/constants.js';
+import { VerifiedSource } from '../repo-connectors/schemas.js';
 import {
   CONNECTION_ACCESS_STATES,
   CONNECTION_STATES,
@@ -22,6 +24,15 @@ import {
 
 const nonempty = Type.String({ minLength: 1 });
 const provider = names(...IDENTITY_PROVIDERS);
+
+export const GitHubCacheStatus = strictObject({
+  generation: Type.Integer({ minimum: 1 }),
+  state: names('idle', 'preparing', 'ready', 'failed'),
+  information: names('unknown', 'absent', 'ready', 'failed'),
+  problem: Type.Optional(names(...CACHE_PROBLEMS)),
+  verified: Type.Optional(VerifiedSource),
+});
+export type GitHubCacheStatusDto = Static<typeof GitHubCacheStatus>;
 
 /** Request body schema for `POST /api/connections/:id/sync`. */
 export const SyncRequestSchema = strictObject({

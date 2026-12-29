@@ -1,5 +1,6 @@
 {
   "tags": ["web/runs"],
+  "imports": ["web/repo-connectors"],
   "exports": [
     "api",
     "components/CustomRunDialog.svelte",

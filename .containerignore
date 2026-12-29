@@ -21,6 +21,7 @@ scripts/licenses/**
 !scripts/licenses/*.txt
 !scripts/package-desktop-sidecar.sh
 !scripts/playwright-webserver.mjs
+!scripts/prepare-model.mjs
 !scripts/prove-team-runs.sh
 !scripts/prove-update.sh
 !scripts/release-assets.sh

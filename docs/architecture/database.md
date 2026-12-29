@@ -20,11 +20,13 @@ How the data *behaves*, such as runs, brainstorms, the artifact branch and backu
 - **One server process** writes. Two operator commands, `setup-code` and `register-local-repo`, can
   write briefly while it runs.
 
-The current version is **v61**. The oldest version that can be upgraded is v56.
+The current version is **v63**. The oldest version that can be upgraded is v56.
 Version 60 adds recovery aliases and a partial index for pending issue receipts. Re-entering an unchanged
 submission after a reload can find its unresolved write without storing the draft body.
 Version 61 adds receipts for standalone GitHub pull request writes and a unique index
 that prevents overlapping pending writes for the same scoped source or pull request.
+Version 63 adds optional [planning source](run-engine.md#planning-source) evidence.
+Existing runs keep their history without an inferred starting commit.
 
 ## Conventions
 
@@ -89,6 +91,14 @@ must match the schema, name its columns and not read a whole large table. An ind
 | `repository_sources` | When the issues and pull requests of a connection were last read | Kept |
 | `repository_rows` | Issues and pull requests as the provider returned them | The next Sync replaces them |
 | `repository_sync`, `repository_sync_sources` | Sync requests, and what each one found. Only one can be in progress for each connection generation. | Kept |
+
+### Repository information
+
+[Schema](../../src/server/core/persistence/schema/repository-information.sql) · [Code](../../src/server/slices/repository-information/)
+
+| Table | What it holds | Kept until |
+|---|---|---|
+| `repository_information_operations` | Index publication receipts and locally verified information heads, scoped to one connection generation. No document text or vectors. | The connection is deleted |
 
 ### Connectors
 
@@ -190,6 +200,7 @@ When another installation publishes a newer snapshot of a mirrored run, its rows
 | Column | Why it is JSON |
 |---|---|
 | `run_plan_revisions.plan_json`, `run_review_rounds.verdict_json` | Versioned documents that are also published |
+| `runs.planning_base_json` | Bounded launch evidence and the last observed GitHub PR base, read and published as a single validated snapshot document. Null means no observation. |
 | `run_activity_events.payload_json` | Dozens of kinds of event, each with its own fields |
 | `repository_rows.payload_json` | A copy of the provider's response, replaced as a whole |
 | `job_pending_completions.run_doc_json` | A document waiting to be published |
@@ -217,7 +228,7 @@ documents name their columns, because `SELECT *` would compute these too.
 | Name | What it does |
 |---|---|
 | `skill_versions_immutable`, `skill_files_immutable`, `agent_versions_immutable`, `agent_version_skills_immutable`, `agent_version_tools_immutable`, `plugin_versions_immutable`, `plugin_files_immutable`, `mcp_server_versions_immutable` | Refuse to edit a saved version. A change is always a new version. |
-| `artifact_effects_confirmed_final`, `issue_brainstorm_publications_confirmed_final`, `job_draft_publish_effects_confirmed_final`, `job_github_launch_effects_confirmed_final`, `local_git_operations_confirmed_final`, `pull_request_writes_confirmed_final`, `repository_issue_updates_confirmed_final`, `run_effects_confirmed_final` | Refuse an update that takes a confirmed write to another state, so that nothing sends it again. A [test](../../src/server/core/persistence/ledgers.test.ts) finds a ledger without this rule. |
+| `artifact_effects_confirmed_final`, `issue_brainstorm_publications_confirmed_final`, `job_draft_publish_effects_confirmed_final`, `job_github_launch_effects_confirmed_final`, `local_git_operations_confirmed_final`, `pull_request_writes_confirmed_final`, `repository_information_operations_confirmed_final`, `repository_issue_updates_confirmed_final`, `run_effects_confirmed_final` | Refuse an update that takes a confirmed write to another state, so that nothing sends it again. A [test](../../src/server/core/persistence/ledgers.test.ts) finds a ledger without this rule. |
 | `snapshot_<table>_insert`, `snapshot_<table>_update`, `snapshot_<table>_delete` | Mark a run of this installation as changed, so that its snapshot is published again: they raise the snapshot version. A time alone is no change. On `run_plan_revisions`, `run_pieces`, `run_piece_checks`, `run_piece_dependencies`, `run_piece_closed_pulls`, `run_sessions`, `run_review_rounds`, `run_cost_checkpoints`, `run_conflict_stages`, `run_conflict_attempts`, `run_effects` and `run_activity`. |
 | `current_connections` | Connections that new work may use: neither retired nor being removed |
 

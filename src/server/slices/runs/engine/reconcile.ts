@@ -23,6 +23,7 @@ import {
   formatLocalWorkspaceGitSummary,
   GitExecError,
 } from '../runtimes/factory-managed/git-exec.js';
+import { PlanningSourceError } from '../runtimes/factory-managed/workspace/workspace.js';
 import { isApiFixSubject } from '../runtimes/github-managed/pieces.js';
 import { isVisualEvidenceSession } from '../states.js';
 import {
@@ -126,6 +127,7 @@ export function createReconcileHelpers(
       attentionNote: run.attentionNote,
       pendingFeedback: run.pendingFeedback,
       planCorrectionUsed: run.planCorrectionUsed,
+      planningBase: run.planningBase,
       pull: run.pull,
       revisions: revisions.map((r) => [r.revision, r.decision, r.headSha, r.decidedAt]),
       pieces: pieces.map((p) => [
@@ -180,6 +182,7 @@ export function createReconcileHelpers(
       ports,
       store,
       effects: runner,
+      verifyOwnershipBeforeWrite: state.verifyOwnershipBeforeWrite,
       supportsConflictResolution: state.supportsConflictResolution(run.workMode),
       now,
       newId,
@@ -194,7 +197,9 @@ export function createReconcileHelpers(
     localPorts: LocalRunAccessPorts,
     signal: AbortSignal | undefined,
   ): { ctx: PhaseContext; localCtx: LocalPhaseContext } {
-    const phaseCtx = context(run, { github: localPorts.github, tasks: ABSENT_TASKS }, signal);
+    const phaseCtx = context(run, {
+      github: localPorts.github, tasks: ABSENT_TASKS, ...(localPorts.planning && { planning: localPorts.planning }),
+    }, signal);
     const localCtx: LocalPhaseContext = {
       run,
       host: localPorts.host,
@@ -486,7 +491,10 @@ export function createReconcileHelpers(
     summary: string;
     lockedPaths: string[];
     subcommand?: string;
+    final?: boolean;
   } | null {
+    // The message already names the owner's next step, and retrying cannot change the workspace's source.
+    if (error instanceof PlanningSourceError) return { scope: 'local', summary: error.message, lockedPaths: [], final: true };
     if (error instanceof GitExecError) {
       const classification = classifyGitError(error);
       if (classification.scope === 'remote') {
@@ -544,9 +552,10 @@ export function createReconcileHelpers(
       }
 
       const failures = (state.localWorkspaceFailures.get(runId) ?? 0) + 1;
-      if (failures >= LOCAL_WORKSPACE_MAX_RETRIES) {
+      if (failures >= LOCAL_WORKSPACE_MAX_RETRIES || localFailure.final) {
         state.localWorkspaceFailures.delete(runId);
-        const attentionNote = `${localFailure.summary}. Close any process using the workspace, then recheck or retry.`;
+        const attentionNote = localFailure.final ? localFailure.summary
+          : `${localFailure.summary}. Close any process using the workspace, then recheck or retry.`;
         const transitioned = store.atomic(() => {
           const ws = store.workspace(runId);
           if (ws && ws.state !== 'cleaned') {

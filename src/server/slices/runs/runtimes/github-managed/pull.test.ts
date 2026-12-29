@@ -49,6 +49,33 @@ function fixture() {
   return { clock, ports, run, store, ctx, open, to, request };
 }
 
+it('records a legacy run PR tip without inferring a launch commit or rewriting unchanged evidence', async () => {
+  const { clock, store, run, ctx, open } = fixture();
+  const pull = open();
+  await watchPull(ctx());
+  expect(store.run(run.id)?.planningBase).toBeUndefined();
+  pull.baseSha = fakeBaseMainSha;
+  await watchPull(ctx());
+  const observed = store.run(run.id)!;
+  expect(observed.planningBase).toMatchObject({
+    quality: 'unverified', sha: null, verifiedAt: null,
+    pullBase: { source: 'github_pr_base', branch: 'main', sha: fakeBaseMainSha, verifiedAt: clock.now },
+  });
+  clock.now += 1_000;
+  await watchPull(ctx());
+  expect(store.run(run.id)?.snapshotVersion).toEqual(observed.snapshotVersion);
+  const notes = () => store.activity(run.id, 50).filter(({ label }) => label === 'Observed GitHub pull request base').length;
+  expect(notes()).toBe(1);
+  pull.baseSha = 'c'.repeat(40);
+  await watchPull(ctx());
+  expect(store.run(run.id)?.planningBase?.pullBase).toMatchObject({ sha: 'c'.repeat(40), verifiedAt: clock.now });
+  expect(notes()).toBe(1);
+  Object.assign(pull, { baseRef: 'stable', state: 'closed', merged: true });
+  await watchPull(ctx());
+  expect(store.run(run.id)?.planningBase?.pullBase).toMatchObject({ branch: 'stable', verifiedAt: clock.now });
+  expect(notes()).toBe(2);
+});
+
 it('completes the run when its pull request is merged', async () => {
   const { ctx, run, store, open, to, request } = fixture();
   const pull = open();

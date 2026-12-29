@@ -1,9 +1,14 @@
 import { expect, it, vi } from 'vitest';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunAccess, type AccessIdentity } from './access.js';
 import type { RunConnection } from './capabilities.js';
-import { RunAccessLost, type RunRecord } from './types.js';
+import { RunStopping } from './effects-runner.js';
+import { createFakePorts, seedRun } from './fake-ports.test-helper.js';
+import { refreshPlanningBase } from './planning-base.js';
+import { createRunStore } from './store/store.js';
+import { RunAccessLost, type RefreshForRun, type RunRecord } from './types.js';
 
 const alice = { id: 'alice' };
 const connection: RunConnection = {
@@ -47,6 +52,64 @@ async function refusal(pending: Promise<unknown>): Promise<RunAccessLost> {
   if (!(outcome instanceof RunAccessLost)) throw new Error('Expected the run to lose its access.');
   return outcome;
 }
+
+it.each(['local', 'cloud'])('checks the bound connection before and after a %s launch refresh', async mode => {
+  const { identity, fetcher, state } = world();
+  let mutate = () => {};
+  const refreshForRun = vi.fn<RefreshForRun>(async () => {
+    mutate();
+    return { kind: 'stale', reason: 'NETWORK', source: { branch: 'main', sha: 'a'.repeat(40), verifiedAt: 1 } };
+  });
+  const access = createRunAccess({ identity, fetcher, refreshForRun });
+  const ports = await (mode === 'local' ? access.openLocal!(run) : access.open(run));
+  const signal = new AbortController().signal;
+  const refresh = () => ports.planning!.refresh(signal);
+  await expect(refresh()).resolves.toMatchObject({ kind: 'stale' });
+  expect(refreshForRun).toHaveBeenCalledWith(alice, 'conn', 2, signal);
+  state.grant = 'unverified';
+  await expect(refresh()).rejects.toMatchObject({ code: 'ACCESS_LOST' });
+  expect(refreshForRun).toHaveBeenCalledOnce();
+  for (const change of [
+    () => { state.grant = 'denied'; },
+    () => { state.grant = 'unverified'; },
+    () => { state.account = undefined; },
+    () => { state.connection = { ...connection, identityId: 'other' }; },
+    () => { state.connection = { ...connection, generation: 3 }; },
+    () => { state.connection = { ...connection, repositoryId: '8' }; },
+    () => { state.connection = { ...connection, grantId: 'other' }; },
+  ]) {
+    state.grant = 'valid';
+    state.account = { id: 'copilot', identityId: 'identity' };
+    state.connection = connection;
+    mutate = change;
+    await expect(refresh()).rejects.toBeInstanceOf(RunAccessLost);
+    expect(() => ports.planning!.check()).toThrow(RunAccessLost);
+  }
+});
+
+it.each(['stop', 'epoch', 'abort', 'generation'])('discards a refresh after a run %s change', async change => {
+  const db = openMigratedTestDb();
+  try {
+    const store = createRunStore(db);
+    const initial = seedRun(db, store);
+    const controller = new AbortController();
+    const ports = createFakePorts();
+    const refresh: () => ReturnType<RefreshForRun> = async () => {
+      if (change === 'stop') store.transition(initial.id, ['planning'], 'stopping');
+      if (change === 'epoch') db.prepare('UPDATE runs SET ownership_epoch = 2 WHERE id = ?').run(initial.id);
+      if (change === 'abort') controller.abort();
+      if (change === 'generation') store.advanceGeneration(initial.id, 2);
+      return { kind: 'fresh', source: { branch: 'main', sha: 'a'.repeat(40), verifiedAt: 1 } };
+    };
+    await expect(refreshPlanningBase({
+      store, run: initial, signal: controller.signal, ports: { ...ports, planning: { check() {}, refresh } },
+    })).rejects.toBeInstanceOf(RunStopping);
+    expect(store.run(initial.id)?.planningBase).toBeUndefined();
+    expect(ports.calls).toEqual([]);
+  } finally {
+    db.close();
+  }
+});
 
 it('loses access with CONNECTION_REMOVED once the connection is gone', async () => {
   const { state, identity, access } = world();

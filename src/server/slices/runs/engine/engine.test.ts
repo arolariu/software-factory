@@ -30,7 +30,7 @@ import type { Phase } from '../phase.js';
 import { toPullRequestHostPort } from '../runtimes/factory-managed/host-port.js';
 import type { LocalPhaseContext } from '../runtimes/factory-managed/context.js';
 import type { LocalSessionSupervisor } from '../runtimes/factory-managed/sessions/supervisor.js';
-import type { GitWorkspacePort } from '../runtimes/factory-managed/workspace/workspace.js';
+import { PlanningSourceError, type GitWorkspacePort } from '../runtimes/factory-managed/workspace/workspace.js';
 import {
   RunAccessLost, type AgentTask, type EffectKind, type LocalRunAccessPorts, type PieceState, type Plan, type RunAccess,
   type RunRecord, type WorkMode,
@@ -3942,7 +3942,7 @@ it('classifies local git/workspace failures separately from GitHub PROVIDER_ERRO
   const store = createRunStore(db);
   const effects = createRunEffects(db);
   const ports = createFakePorts();
-  for (const num of [43, 44, 45]) {
+  for (const num of [43, 44, 45, 46]) {
     ports.state.issues.push({ ...ports.state.issues[0]!, number: num, id: String(num), url: `https://github.com/org/repo/issues/${num}` });
   }
   const clock = { now: 1_700_000_000_000 };
@@ -3960,9 +3960,12 @@ it('classifies local git/workspace failures separately from GitHub PROVIDER_ERRO
     ].join('\n'),
   });
 
-  let mode: 'locked' | 'succeed' | 'remote' | 'fs_ebusy' | 'escape' = 'locked';
+  let mode: 'locked' | 'succeed' | 'remote' | 'fs_ebusy' | 'escape' | 'origin' = 'locked';
   const factoryPiecesPhase = vi.fn(async () => {
     if (mode === 'locked') throw lockedCleanError;
+    if (mode === 'origin') {
+      throw new PlanningSourceError('The workspace Git origin no longer matches the connection. Stop the run and start a new one.');
+    }
     if (mode === 'remote') {
       throw new GitExecError('fatal: Could not resolve host: github.com', {
         code: 128,
@@ -4110,5 +4113,17 @@ it('classifies local git/workspace failures separately from GitHub PROVIDER_ERRO
     state: 'needs_attention',
     attentionCode: 'WORKSPACE_ERROR',
     attentionNote: 'Local workspace validation failed. Close any process using the workspace, then recheck or retry.',
+  });
+
+  // 4. A resumed workspace whose origin no longer matches the connection cannot recover by retrying.
+  const rOrigin = seedRun(db, store, { workMode: 'factory_managed', parentIssueNumber: 46 });
+  store.transition(rOrigin.id, ['planning'], 'working');
+  mode = 'origin';
+  clock.now += POLL_MS.waiting;
+  await engine.refreshRun(rOrigin.id).catch(() => {});
+  expect(store.run(rOrigin.id)).toMatchObject({
+    state: 'needs_attention',
+    attentionCode: 'WORKSPACE_ERROR',
+    attentionNote: 'The workspace Git origin no longer matches the connection. Stop the run and start a new one.',
   });
 });

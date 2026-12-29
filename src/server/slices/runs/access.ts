@@ -7,7 +7,9 @@ import { toPullRequestHostPort } from './runtimes/factory-managed/host-port.js';
 import { createAgentTasks } from './github/agent-tasks.js';
 import { createGitHubPort } from './github/github-port.js';
 import { createGitHubRest } from '../../core/provider/github-rest.js';
-import { RunAccessLost, type LocalGitPort, type LocalRunAccessPorts, type RunAccess, type RunPorts, type RunRecord } from './types.js';
+import {
+  RunAccessLost, type LocalGitPort, type LocalRunAccessPorts, type RefreshForRun, type RunAccess, type RunPorts, type RunRecord,
+} from './types.js';
 
 // The requester's grants, as the identity module holds them. A run binds to the identity behind its connection, which the
 // repository context carries.
@@ -39,6 +41,8 @@ async function token(read: () => Promise<string>): Promise<string> {
 /** Opens repository, agent-task, and local ports bound to the run's identity and generation. */
 export function createRunAccess(deps: {
   identity: AccessIdentity;
+  refreshForRun?: RefreshForRun | undefined;
+  seedWorkspace?: ((owner: Requester, id: string, generation: number) => NonNullable<GitAuth['seed']>) | undefined;
   fetcher: typeof fetch;
   localGit?: LocalGitPort | undefined;
 }): RunAccessService {
@@ -70,6 +74,30 @@ export function createRunAccess(deps: {
     return connection;
   }
 
+  function planning(run: RunRecord, grantId: string): NonNullable<RunPorts['planning']> {
+    const requester = { id: run.requesterId };
+    function check() {
+      const latest = verifyRunConnection(requester, run);
+      if (!onGitHubCom(latest) || latest.grantId !== grantId || latest.repoId !== run.repoId ||
+        identity.readGrant(run.connectionId, requester) !== 'valid') throw new RunAccessLost('ACCESS_LOST');
+      if (identity.copilotLaunchAccount(requester, run.copilotAccountId)?.identityId !== run.identityId) {
+        throw new RunAccessLost('ACCOUNT_CHANGED');
+      }
+    }
+    return {
+      check,
+      async refresh(signal) {
+        signal?.throwIfAborted();
+        check();
+        if (!deps.refreshForRun) return { kind: 'unavailable', reason: 'FETCH_FAILED' };
+        const result = await deps.refreshForRun(requester, run.connectionId, run.connectionGeneration, signal);
+        signal?.throwIfAborted();
+        check();
+        return result;
+      },
+    };
+  }
+
   async function ports(requester: Requester, connection: RunConnection, accountId: string, repository: Repository): Promise<RunPorts> {
     if (connection.grantId === null) {
       if (!identity.copilotLaunchAccount(requester, accountId)) throw new RunAccessLost('REAUTH_REQUIRED');
@@ -94,9 +122,11 @@ export function createRunAccess(deps: {
     async open(run) {
       const requester = { id: run.requesterId };
       const connection = verifyRunConnection(requester, run);
-      return ports(requester, connection, run.copilotAccountId, {
+      const opened = await ports(requester, connection, run.copilotAccountId, {
         owner: run.repoOwner, name: run.repoName, repoId: run.providerRepoId,
       });
+      if (connection.grantId !== null) opened.planning = planning(run, connection.grantId);
+      return opened;
     },
     async openRepository(run) {
       const requester = { id: run.requesterId };
@@ -142,7 +172,8 @@ export function createRunAccess(deps: {
         const latest = verifyRunConnection(requester, run);
         if (latest.grantId === null) throw new RunAccessLost('ACCOUNT_CHANGED');
         const accessToken = await token(async () => (await identity.readTokens(latest.grantId, requester)).accessToken);
-        return { username: 'x-access-token', token: accessToken };
+        return { username: 'x-access-token', token: accessToken,
+          ...(deps.seedWorkspace && { seed: deps.seedWorkspace(requester, latest.id, latest.generation) }) };
       };
       const copilotToken = async (): Promise<string> => {
         const latest = verifyRunConnection(requester, run);
@@ -154,6 +185,7 @@ export function createRunAccess(deps: {
       return {
         host: toPullRequestHostPort(github),
         github,
+        planning: planning(run, connection.grantId),
         gitAuth,
         copilotToken,
         remoteUrl: `https://github.com/${encodeURIComponent(run.repoOwner)}/${encodeURIComponent(run.repoName)}.git`,

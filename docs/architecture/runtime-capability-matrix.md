@@ -22,6 +22,7 @@ Local repositories do not dispatch scheduled jobs.
 |---|---|---|
 | Wire value | `github_managed` | `factory_managed` |
 | Execution | GitHub's Copilot cloud agent | Local Copilot SDK sessions on the factory host |
+| GitHub.com planning source | Refresh the local copy, assign by branch and observe the PR base tip separately. No cloud SHA pin. | Seed an independent workspace and fetch from GitHub, or clone directly. Record the checkout SHA. |
 | Planning | Assign Copilot, inspect its draft PR and plan commit | Prepare a Git workspace, run the planner, validate and push the plan, open a draft PR |
 | Implementation | `@copilot` passes on the same PR | Sequential local turns in dependency order; the factory validates changes, commits and pushes |
 | Review | Mention review followed by a bounded native Copilot review request on a clean head; actionable findings return to a fix pass | Local reviewer turns produce verdict files; implementer turns address findings |
@@ -33,6 +34,11 @@ Local repositories do not dispatch scheduled jobs.
 | Source and sequence | [GitHub phases](../../src/server/slices/runs/runtimes/github-managed/) · [S5](diagrams/s5-github-managed-run.md) | [Local phases](../../src/server/slices/runs/runtimes/factory-managed/) · [S6](diagrams/s6-factory-managed-run.md) |
 
 Both modes use a single branch and draft PR for the run.
+For GitHub.com, both modes refresh the [local copy](../operations.md#local-github-copy)
+before initial planning, separately from the 15-minute background check.
+Only a transient failure permits a [verified stale source](run-engine.md#planning-source)
+of any age. Access, ownership and live checks still apply. Classic Git
+continues to use the connected local target without fetching its upstream.
 Review documents live beside the plan in
 `docs/plans/issue-<number>/reviews/`. A run never silently changes runtimes.
 
@@ -120,7 +126,8 @@ GitHub policy, entitlement and branch protection still apply.
   turn per run, two per instance by default ([configurable from 1 to 8](../../src/shared/slices/settings/schemas.ts)).
   The default turn timeout is 30 minutes. Further turns queue.
 - [Workspace errors](../../src/server/slices/runs/engine/reconcile.ts): the third consecutive classified
-  local failure holds the run with `WORKSPACE_ERROR`. An unsafe plan directory holds it at once.
+  local failure holds the run with `WORKSPACE_ERROR`. An unsafe plan directory, or a kept workspace
+  whose Git origin no longer matches the connection, holds it at once.
   Resolve the local problem, then
   retry planning or recheck as offered. Remote failures follow a separate retry path.
 - With visual evidence enabled on GitHub-managed or factory-managed runs, frontend drafts

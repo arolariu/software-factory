@@ -22,9 +22,16 @@ checkout.
 
 ```bash
 npm ci --ignore-scripts --strict-peer-deps
+npm run model:prepare
 npm run check
 npm test
 ```
+
+`model:prepare` downloads the pinned BGE tokenizer and INT8 graph (about 35 MB) from
+Hugging Face into `dist/models/bge` and verifies the [SHA-256 pins](src/server/slices/repository-information/model-assets.ts).
+Run it before the server tests and again if you remove `dist/`. `npm run build` includes
+this step. An intact local copy needs no network; replace corrupt files explicitly.
+Do not commit the weights or include them on the information branch.
 
 For browser work, install Chromium once with `npm exec -- playwright install chromium`.
 To use the portal, run `npm run build` and then `npm start`. It serves the compiled application and

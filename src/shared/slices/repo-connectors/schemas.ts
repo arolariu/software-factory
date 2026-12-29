@@ -11,6 +11,13 @@ import {
 } from './constants.js';
 
 const nonempty = Type.String({ minLength: 1, pattern: '\\S' });
+export const VerifiedSource = strictObject({
+  branch: Type.String({ minLength: 1, maxLength: 256, pattern: '^[^\\s\\x00-\\x1f\\x7f]+$' }),
+  sha: Type.String({ pattern: '^[a-f0-9]{40}$' }),
+  verifiedAt: Type.Integer({ minimum: 0, maximum: 8_640_000_000_000_000 }),
+});
+export type VerifiedSourceDto = Static<typeof VerifiedSource>;
+
 const uuid = Type.String({ pattern: ENTRA_TENANT_UUID_PATTERN });
 const githubClientId = Type.String({ pattern: GITHUB_CLIENT_ID_PATTERN.source });
 const profileProperties = {

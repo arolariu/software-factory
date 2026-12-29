@@ -51,7 +51,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       merger_model,merger_effort,conflict_max_attempts,conflict_stage_ms,state,resume_state,attention_code,attention_note,
       pending_feedback,plan_correction_used,pull_number,pull_url,pull_head_sha,pull_draft,
       next_poll_at,created_at,updated_at,sync_mode,owner_device_id,owner_device_name,ownership_epoch,
-      snapshot_version,synced_snapshot_version,legacy_free_text_redacted,remote_blob_sha
+      snapshot_version,synced_snapshot_version,legacy_free_text_redacted,remote_blob_sha,planning_base_json
     ) VALUES (
       @id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,
       @repoOwner,@repoName,@providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,
@@ -60,7 +60,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       @mergerModel,@mergerEffort,@conflictMaxAttempts,@conflictStageMs,@state,@resumeState,@attentionCode,@attentionNote,
       @pendingFeedback,@planCorrectionUsed,@pullNumber,@pullUrl,@pullHeadSha,@pullDraft,
       @nextPollAt,@createdAt,@updatedAt,'mirrored',@ownerDeviceId,@ownerDeviceName,@ownershipEpoch,
-      @snapshotVersion,@snapshotVersion,0,@remoteBlobSha
+      @snapshotVersion,@snapshotVersion,0,@remoteBlobSha,@planningBase
     )`);
   const updateHydratedRun = db.prepare(`UPDATE runs SET
       requester_id=@requesterId,connection_id=@connectionId,repo_id=@repoId,identity_id=@identityId,
@@ -78,7 +78,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       next_poll_at=@nextPollAt,created_at=@createdAt,updated_at=@updatedAt,
       sync_mode='mirrored',owner_device_id=@ownerDeviceId,owner_device_name=@ownerDeviceName,
       ownership_epoch=@ownershipEpoch,snapshot_version=@snapshotVersion,synced_snapshot_version=@snapshotVersion,
-      legacy_free_text_redacted=0,remote_blob_sha=@remoteBlobSha
+      legacy_free_text_redacted=0,remote_blob_sha=@remoteBlobSha,planning_base_json=@planningBase
     WHERE id=@id`);
   const clearTables = [
     'run_activity', 'run_effects', 'run_conflict_attempts', 'run_conflict_stages',
@@ -213,6 +213,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       id: run.id, requesterId: run.requesterId, connectionId: run.connectionId, repoId: run.repoId,
       identityId: run.identityId, connectionGeneration: run.connectionGeneration, copilotAccountId: run.copilotAccountId,
       repoOwner: run.repoOwner, repoName: run.repoName, providerRepoId: run.providerRepoId, defaultBranch: run.defaultBranch,
+      planningBase: run.planningBase ? JSON.stringify(run.planningBase) : null,
       requesterLogin: run.requesterLogin, requesterGithubId: run.requesterGithubId, workItemKey: run.workItemKey,
       parentIssueNumber: run.parentIssueNumber, title: run.title, issueUrl: run.issueUrl, workMode: run.workMode,
       customInstructions: run.customInstructions, plannerModel: run.planner.model, plannerEffort: run.planner.reasoningEffort,

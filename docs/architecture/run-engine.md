@@ -37,6 +37,47 @@ because its plan was v1 resumes; no other run changes state. If an approved plan
 the run needs attention. This includes a v2 plan from another installation that lacks a field, for
 example because it was shortened to fit a large snapshot.
 
+## Planning source
+
+The [connector worker](../../src/server/slices/repo-connectors/github-cache-worker.ts)
+refreshes checked GitHub.com connections one at a time on startup and every
+15 minutes. A slow sweep skips ticks. One failed connection does not end the
+sweep. A new issue run also [refreshes before planning](../../src/server/slices/runs/planning-base.ts),
+after admission and the start receipt. A queued refresh can serve several
+launches. If it has already started, those launches wait for another attempt.
+
+The engine checks the current owner, grant, connection generation, repository
+ID, push access, open issue and admitted default branch. A change since
+admission holds planning rather than switching branches. A stale copy of
+a former default is not evidence of such a change: discard that candidate
+and check the admitted branch directly. Stop and changes of ownership
+or access invalidate pending work. A receipt replay does not dispatch a turn.
+
+- **Factory-managed:** seed a private clone from the verified commit, then
+  fetch the admitted default branch from the bound GitHub origin. If no
+  usable seed exists, clone directly. Success is fresh even after a cache
+  failure. Only a classified transient fetch failure permits the exact
+  retained commit, after verifying its objects. A separate successful
+  remote lookup must show that the run branch is absent. If checks fail,
+  hold for retry rather than adopting a branch. Recheck the repository
+  identity and default after checkout. Record the actual checkout with the
+  workspace and planner turn before enqueue. If an interrupted planner's
+  workspace has expired and the branch has not been published, restore
+  the recorded commit or hold if it is unavailable. Do not move the
+  planner to a newer default or overwrite unexpected local commits.
+- **GitHub-managed:** record the cache observation or, without a usable
+  copy, verify the live GitHub branch tip. Assign by branch through the
+  [effect ledger](#the-effect-ledger). Reconcile uncertain assignments
+  before another attempt. Neither discovery nor mentions repeat the launch
+  refresh. Record the PR base ref and SHA separately at discovery and when
+  they change; only a new base branch adds an activity note. The tip may differ from the launch observation even when
+  the PR head has not moved. Neither SHA pins the cloud agent.
+
+An older verified copy has no age limit but is **stale**, never fresh,
+after a transient network error, rate limit or supported server failure.
+It cannot replace provider access or authorize offline work. See
+[local GitHub copy](../operations.md#local-github-copy) for recovery.
+
 ## Plan and review documents
 
 The [path builders](../../src/server/slices/runs/runtimes/github-managed/documents.ts) resolve files

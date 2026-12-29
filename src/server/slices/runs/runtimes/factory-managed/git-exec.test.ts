@@ -122,6 +122,23 @@ describe('nullHooksPath', () => {
 });
 
 describe('runGit', () => {
+  it('classifies only authenticated fetch transport failures for stale fallback', async () => {
+    const unavailable = "fatal: unable to access 'https://github.com/org/repo.git/': The requested URL returned error: 503";
+    const attempt = (command: string, stderr: string, authenticated = true, code: number | string = 128) => runGit([command, 'origin'], {
+      cwd: makeTempDir('factory-fetch-'),
+      ...(authenticated && { auth: { username: 'x-access-token', token: 'unused' } }),
+      exec: async () => { throw Object.assign(new Error('Git failed'), { code, stderr }); },
+    });
+    await expect(attempt('fetch', unavailable)).rejects.toMatchObject({ transient: 'PROVIDER_UNAVAILABLE' });
+    for (const pending of [
+      () => attempt('fetch', unavailable, false), () => attempt('ls-remote', unavailable),
+      () => attempt('fetch', unavailable, true, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'),
+      () => attempt('fetch', `remote: ${unavailable}`), () => attempt('fetch', unavailable.replace('503', '403')),
+    ]) {
+      await expect(pending()).rejects.toMatchObject({ transient: undefined });
+    }
+  });
+
   it('defaults core.hooksPath to nullHooksPath, disables submodules, strips sensitive parent env, and passes auth only in GIT_CONFIG_* env', async () => {
     const prevSecret = process.env['FACTORY_VAULT_SECRET'];
     const prevGhToken = process.env['GITHUB_TOKEN'];

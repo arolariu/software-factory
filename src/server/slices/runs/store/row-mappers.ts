@@ -1,4 +1,6 @@
 import type SQLite from 'better-sqlite3';
+import Value from 'typebox/value';
+import { PlanningBase, type PlanningBaseDto } from '../../../../shared/slices/runs/schemas.js';
 import type { ActivityCategory, ActivityStatus, RuntimeSource } from '../../../../shared/slices/runs/constants.js';
 import type {
   ActivityEventInput,
@@ -50,7 +52,7 @@ export type NewRun = Omit<
   | 'planCorrectionUsed' | 'pull' | 'nextPollAt' | 'createdAt' | 'updatedAt' | 'customInstructions'
   | 'conflictLimits' | 'syncMode' | 'ownerDeviceId' | 'ownerDeviceName' | 'ownershipEpoch'
   | 'snapshotVersion' | 'syncedSnapshotVersion' | 'legacyFreeTextRedacted' | 'remoteBlobSha'
-  | 'activityFinalizedAt'
+  | 'activityFinalizedAt' | 'planningBase'
 > & {
   customInstructions?: string | null;
   ownerDeviceId?: string | null;
@@ -149,6 +151,7 @@ export type RunRow = {
   sync_mode: RunSyncMode; owner_device_id: string | null; owner_device_name: string | null;
   ownership_epoch: number; snapshot_version: number; synced_snapshot_version: number;
   legacy_free_text_redacted: number; remote_blob_sha: string | null;
+  planning_base_json: string | null;
   activity_finalized_at: number | null;
 };
 // Reads of JSON documents name their stored columns. `SELECT *` would also compute the generated ones, which parses every
@@ -302,11 +305,18 @@ export const orderedInsightsMaterial = (material: InsightsMaterial): InsightsMat
   return material;
 };
 
+function parsePlanningBase(json: string, branch: string): PlanningBaseDto {
+  const value: unknown = JSON.parse(json);
+  if (!Value.Check(PlanningBase, value) || value.branch !== branch) throw new TypeError('Invalid planning base');
+  return value;
+}
+
 /** Maps a SQLite `runs` row into a domain {@link RunRecord}. */
 export const toRun = (row: RunRow): RunRecord => ({
   id: row.id, requesterId: row.requester_id, connectionId: row.connection_id, repoId: row.repo_id, identityId: row.identity_id,
   connectionGeneration: row.connection_generation, copilotAccountId: row.copilot_account_id, repoOwner: row.repo_owner,
   repoName: row.repo_name, providerRepoId: row.provider_repo_id, defaultBranch: row.default_branch,
+  ...(row.planning_base_json !== null && { planningBase: parsePlanningBase(row.planning_base_json, row.default_branch) }),
   requesterLogin: row.requester_login, requesterGithubId: row.requester_github_id, workItemKey: row.work_item_key,
   parentIssueNumber: row.parent_issue_number, title: row.title, issueUrl: row.issue_url, workMode: row.work_mode,
   customInstructions: row.custom_instructions,

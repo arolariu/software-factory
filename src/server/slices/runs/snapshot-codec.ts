@@ -661,6 +661,7 @@ export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchS
   return {
     schemaVersion: 1,
     kind: 'software-factory-run',
+    ...(run.planningBase && { planningBase: run.planningBase }),
     runId: run.id,
     provider: 'github',
     repository: {

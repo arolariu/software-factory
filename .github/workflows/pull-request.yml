@@ -22,7 +22,7 @@ jobs:
         include:
           - name: Server tests
             # Temporary files stay in memory: the suite creates many small databases and Git repositories.
-            run: TMPDIR=/dev/shm npm run coverage:server
+            run: npm run model:prepare && TMPDIR=/dev/shm npm run coverage:server
           - name: Portal tests
             browser: true
             run: npm run coverage:web

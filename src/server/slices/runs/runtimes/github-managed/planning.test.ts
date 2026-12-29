@@ -4,12 +4,12 @@ import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-he
 import { RECONCILE_DELAY_MS } from '../../constants.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../store/store.js';
-import { createEffectsRunner } from '../../effects-runner.js';
+import { createEffectsRunner, RunStopping } from '../../effects-runner.js';
 import { createFakePorts, seedRun } from '../../fake-ports.test-helper.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import { planProblemNote, validatePlanDocuments } from '../../instructions/plan-v2.js';
 import type { PhaseContext } from '../../phase.js';
-import type { Plan } from '../../types.js';
+import { RunAccessLost, type Plan, type RefreshOutcome } from '../../types.js';
 import { takeUpMs } from './copilot-sessions.js';
 import * as ghInstructions from './instructions.js';
 import { renderGitHubInstruction, type GitHubInstructionSpec } from './instructions.js';
@@ -159,6 +159,152 @@ function fixture(patch: Partial<NewRun> = {}, options: { visualEvidenceEnabled?:
     planned, work, requestChanges, retryPlanning,
   };
 }
+
+function cachedRun(outcome: RefreshOutcome, branch = 'main') {
+  const f = fixture({ defaultBranch: branch });
+  f.ports.state.repository.defaultBranch = branch;
+  const refresh = vi.fn(async () => {
+    f.ports.calls.push('refresh');
+    return outcome;
+  });
+  const check = vi.fn(() => {});
+  const ctx = () => ({ ...f.ctx(), ports: { ...f.ports, planning: { refresh, check } } });
+  return { ...f, ctx, tick: () => githubPlanning(ctx()), refresh, check };
+}
+
+it('refreshes before assignment, never pins a cloud SHA, and records moving PR tips separately', async () => {
+  const source = { branch: 'trunk', sha: 'a'.repeat(40), verifiedAt: 900_000 };
+  const f = cachedRun({ kind: 'fresh', source }, 'trunk');
+  const assign = f.ports.github.assignCopilot;
+  const observation = { ...source, source: 'cache', quality: 'fresh', reason: null };
+  f.ports.github.assignCopilot = async (number, input) => {
+    expect(f.current().planningBase).toEqual(observation);
+    expect(input).toEqual({ baseBranch: 'trunk', model: 'gpt-5', instructions: expect.any(String) });
+    expect(input.instructions).not.toContain(source.sha);
+    await assign(number, input);
+  };
+  await f.tick();
+  expect(f.ports.calls).toEqual(['refresh', 'github.repository', 'github.issue', 'github.assignCopilot']);
+  expect(f.planner()?.headSha).toBeNull();
+  expect(f.effects.find(f.run.id, 'assign_copilot', 'assign:plan:1')?.state).toBe('confirmed');
+  f.clock.now += 15_000;
+  f.open();
+  const pull = f.ports.state.pulls[0]!;
+  pull.baseSha = 'b'.repeat(40);
+  await f.tick();
+  expect(f.current().planningBase).toEqual({ ...observation,
+    pullBase: { source: 'github_pr_base', branch: 'trunk', sha: pull.baseSha, verifiedAt: f.clock.now },
+  });
+  const first = f.current().planningBase;
+  f.clock.now += 15_000;
+  await f.tick();
+  expect(f.current().planningBase).toEqual(first);
+  pull.baseSha = 'c'.repeat(40);
+  await f.tick();
+  expect(f.current().planningBase).toEqual({ ...observation,
+    pullBase: { source: 'github_pr_base', branch: 'trunk', sha: pull.baseSha, verifiedAt: f.clock.now },
+  });
+  expect(f.refresh).toHaveBeenCalledOnce();
+});
+
+it('does not refresh or repeat a lost assignment while it is uncertain or once reconciled', async () => {
+  const source = { branch: 'main', sha: 'a'.repeat(40), verifiedAt: 1 };
+  const f = cachedRun({ kind: 'stale', source, reason: 'PROVIDER_UNAVAILABLE' });
+  f.ports.fault('github.assignCopilot', 'lose');
+  await f.tick();
+  expect(f.current().planningBase).toEqual({ ...source, source: 'cache', quality: 'stale', reason: 'PROVIDER_UNAVAILABLE' });
+  expect(f.effects.find(f.run.id, 'assign_copilot', 'assign:plan:1')?.state).toBe('uncertain');
+  await f.tick();
+  f.clock.now += RECONCILE_DELAY_MS;
+  await f.runner.settle(f.ctx());
+  await f.tick();
+  expect(f.refresh).toHaveBeenCalledOnce();
+  expect(f.ports.calls.filter(call => call === 'github.assignCopilot')).toHaveLength(1);
+  expect(f.ports.calls).not.toContain('github.unassignCopilot');
+  expect(f.effects.find(f.run.id, 'assign_copilot', 'assign:plan:1')?.state).toBe('confirmed');
+});
+
+it('verifies GitHub live if the cache is unavailable and holds when no matching branch can be verified', async () => {
+  const f = cachedRun({ kind: 'unavailable', reason: 'CACHE_FULL' });
+  f.ports.state.branchHeads.set('main', 'd'.repeat(40));
+  await f.tick();
+  expect(f.current().planningBase).toEqual({
+    quality: 'fresh', source: 'origin', branch: 'main', sha: 'd'.repeat(40), verifiedAt: f.clock.now, reason: 'CACHE_FULL',
+  });
+  expect(f.issue().assignment?.baseBranch).toBe('main');
+  for (const reason of ['FETCH_FAILED', 'SOURCE_CHANGED'] as const) {
+    const missing = cachedRun({ kind: 'unavailable', reason });
+    if (reason === 'FETCH_FAILED') missing.ports.state.branchHeads.clear();
+    await missing.tick();
+    expect(missing.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+    expect(missing.issue().assignment).toBeNull();
+    expect(missing.planner()).toBeUndefined();
+  }
+});
+
+it('checks the live admitted branch instead of assigning from a stale copy of the former default', async () => {
+  const old = { branch: 'main', sha: 'a'.repeat(40), verifiedAt: 1 };
+  const f = cachedRun({ kind: 'stale', source: old, reason: 'NETWORK' }, 'trunk');
+  f.ports.state.branchHeads.set('trunk', 'b'.repeat(40));
+  await f.tick();
+  expect(f.issue().assignment?.baseBranch).toBe('trunk');
+  expect(f.current().planningBase).toEqual({
+    quality: 'fresh', source: 'origin', branch: 'trunk', sha: 'b'.repeat(40), verifiedAt: f.clock.now, reason: 'NETWORK',
+  });
+});
+
+it('does not let an old cache bypass a provider outage, a closed issue, repository replacement or a changed default', async () => {
+  const old = { kind: 'stale', source: { branch: 'main', sha: 'a'.repeat(40), verifiedAt: 1 }, reason: 'NETWORK' } as const;
+  const outage = cachedRun(old);
+  outage.ports.fault('github.repository', 'lose');
+  await expect(outage.tick()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  const closed = cachedRun(old);
+  closed.issue().state = 'closed';
+  await closed.tick();
+  expect(closed.current().state).toBe('needs_attention');
+  const replaced = cachedRun(old);
+  replaced.ports.state.repository.id = '8';
+  await expect(replaced.tick()).rejects.toMatchObject({ code: 'TARGET_GONE' });
+  const moved = cachedRun(old);
+  moved.ports.state.repository.defaultBranch = 'stable';
+  await moved.tick();
+  expect(moved.current()).toMatchObject({ state: 'needs_attention', defaultBranch: 'main', attentionNote: expect.stringMatching(/default branch/i) });
+  for (const f of [outage, closed, replaced, moved]) {
+    expect(f.issue().assignment).toBeNull();
+    expect(f.current().planningBase).toBeUndefined();
+    expect(f.effects.all(f.run.id)).toEqual([]);
+  }
+});
+
+it.each(['stop', 'epoch', 'generation', 'access'])('prevents all assignment effects on %s during refresh', async change => {
+  const f = cachedRun({ kind: 'unavailable', reason: 'CACHE_FULL' });
+  f.issue().assigneeLogins = ['Copilot'];
+  f.refresh.mockImplementationOnce(async () => {
+    if (change === 'stop') f.store.transition(f.run.id, ['planning'], 'stopping');
+    if (change === 'epoch') f.db.prepare('UPDATE runs SET ownership_epoch=2 WHERE id=?').run(f.run.id);
+    if (change === 'generation') f.store.advanceGeneration(f.run.id, 2);
+    if (change === 'access') f.check.mockImplementation(() => { throw new RunAccessLost('ACCESS_LOST'); });
+    return { kind: 'unavailable', reason: 'NETWORK' };
+  });
+  await expect(f.tick()).rejects.toBeInstanceOf(change === 'access' ? RunAccessLost : RunStopping);
+  expect(f.planner()).toBeUndefined();
+  expect(f.effects.all(f.run.id)).toEqual([]);
+  expect(f.current().planningBase).toBeUndefined();
+  expect(f.issue().assigneeLogins).toEqual(['Copilot']);
+});
+
+it('checks access again between unassignment and assigning a new planner', async () => {
+  const f = cachedRun({ kind: 'unavailable', reason: 'CACHE_FULL' });
+  f.issue().assigneeLogins = ['Copilot'];
+  const unassign = f.ports.github.unassignCopilot;
+  f.ports.github.unassignCopilot = async number => {
+    await unassign(number);
+    f.check.mockImplementation(() => { throw new RunAccessLost('ACCESS_LOST'); });
+  };
+  await expect(f.tick()).rejects.toBeInstanceOf(RunAccessLost);
+  expect(f.effects.find(f.run.id, 'unassign_copilot', 'unassign:plan:1')?.state).toBe('confirmed');
+  expect(f.effects.find(f.run.id, 'assign_copilot', 'assign:plan:1')).toBeUndefined();
+});
 
 it("assigns Copilot to the parent issue with the planner's instructions and model", async () => {
   const { effects, ports, run, tick, planner, issue } = fixture({ planner: { model: 'claude-sonnet-4', reasoningEffort: null } });

@@ -117,6 +117,13 @@ expire. Protect backups separately: pruning the database does not edit them.
   deduplicates `(run_id, kind, subject)`. States are `reserved`, `in_flight`, `confirmed`,
   `uncertain` and `failed`. Abandoning an unresolved effect currently records `failed`
   with a problem code, not a separate `abandoned` state.
+- `runs.planning_base_json` holds the [planning source](run-engine.md#planning-source):
+  branch, source, freshness, commit, verification time and bounded failure
+  reason, with a separate optional GitHub PR base tip. A change advances
+  the owned snapshot in one transaction, adding lifecycle activity unless only
+  the PR base tip moved on the same branch. A
+  missing value on an older row or snapshot means unverified. The optional
+  `planningBase` field travels with a run snapshot; it grants no authority.
 - `run_activity` holds lifecycle entries. `run_activity_events` adds normalized events
   with sequence, category, level, [runtime source](../../src/shared/slices/runs/constants.ts)
   (`engine`, `github_managed`, `factory_managed`) and optional source version for
@@ -229,6 +236,23 @@ head without making the branch writable. Only verification of every held
 path at that head clears the holds and advances the watermark in one
 transaction. A verified takeover cancels the previous owner's update.
 
+## Repository information branch
+
+`software-factory-information` has an independent root. The
+[manifest](../../src/shared/slices/repository-information/manifest.ts) binds
+the repository, ref and source commit to build time, Git author, parser,
+model, ranking and policy versions, counts and shard digests. `schema.json`
+describes the manifest and records. Each numbered JSON shard represents one
+file with blob-relative byte ranges, terms, links, static signals and
+base64 little-endian float32 vectors. Git supplies the information commit ID.
+The JSON envelope is unchanged across the BGE upgrade. Parser, chunker,
+ranking and encoder versions determine reuse, not vector length alone.
+The SQLite FTS5 index is disposable process memory, never a published shard
+or part of the factory database.
+The [operation receipts](database.md#repository-information) retain local
+trust, not a second copy of the corpus. Replacing a connection or an information
+head requires verification again.
+
 ## Files and backups
 
 | Location in the data directory | Handling |
@@ -238,6 +262,7 @@ transaction. A verified takeover cancels the previous owner's update.
 | `backups/pre-migration-v<from>-to-v<to>-<timestamp>/` | Automatic SQLite backups before upgrading an existing schema. Includes the vault if present, never the key. No built-in three-backup rotation. |
 | `.factory-instance.sqlite` | Instance lock, not application data. |
 | `workspaces/<run-id>/` | Local Git workspace. Deleted when the run ends, or 24 hours after it needs attention. Not a source for restoring run state. |
+| `repositories/<opaque-key>.git/` | Disposable GitHub default and optional information branch histories. `factory-verified` binds a verified branch, SHA and timestamp to a retained `refs/factory/<sha>` commit across restarts. Protect as source, exclude from backup and retire on disconnect. No working tree or stored token. See [ADR 0044](../adr/0044-github-repository-cache.md). |
 | `agents-git/` | [Local agent Git history](../../src/server/slices/agents/git-mirror.ts). Protect it as repository content. |
 | `telemetry/otel.ndjson` | Rolling diagnostic output. Treat it as private even after sanitization. |
 | `telemetry/desktop.log` | The desktop app's own log. It says when and why the server stopped and, up to a limit, when a run or job ended. It holds no titles or tokens. |

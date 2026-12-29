@@ -3424,12 +3424,17 @@ describe('artifact-github', () => {
       }),
       enumOf: (schema: JsonSchema) => schema.properties['effects']!.items.properties['kind']!.enum,
     },
+    {
+      version: 'v62',
+      retired: (run: RunSnapshotSample) => ({ ...run, planningBase: { quality: 'fresh' } }),
+      enumOf: (schema: JsonSchema) => schema.properties['config']!.properties['workMode']!.enum,
+    },
   ];
 
   it.each([
     {
       path: 'runs/schema.json',
-      pin: '23d17897d554b7abbac310018463070a4daeb9c55de7acc1f8492344e2a58eee',
+      pin: 'ad37098ab5deb8ad003ca7ee78b4c42bab3094030b9e64eec6c7182db047fcb1',
       steps: [
         'Branches that hold the old schema stop loading unless it stays accepted. Before you update this pin:',
         '1. Save the schema from before your change as src/server/slices/artifacts/<version>-run-schema.test.json.',
@@ -3515,6 +3520,7 @@ describe('artifact-github', () => {
       [{ [ARTIFACT_MANIFEST_PATH]: sampleV1ManifestText('999') }, false],
       [manifest, false],
       [{ ...manifest, 'runs/schema.json': readRunSchema('v54') }, true],
+      [{ ...manifest, 'runs/schema.json': readRunSchema('v62') }, true],
       [{ ...manifest, 'runs/schema.json': Buffer.from(branchMetadata.getBranchMetadataSchemaArtifacts()[1]!.bytes) }, false],
     ];
     await expect(f.service.isFormatOutdated(alice, 'conn-1', fakeSha('no record'))).resolves.toBe(false);

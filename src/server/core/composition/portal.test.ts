@@ -18,6 +18,7 @@ import {
 } from '../../slices/artifacts/module.js';
 import { createMetadataStore } from '../../slices/artifacts/metadata-store.js';
 import { draftWorkItemWithClient } from '../../slices/issues/drafting/drafter.js';
+import * as embeddings from '../../slices/repository-information/embeddings.js';
 import type {
   FieldDraftContext,
   OfflineDraftClient,
@@ -167,7 +168,7 @@ const teamRunPlan: Plan = planOf({
 // A portal serving team runs for "me", who signed in, connected me/disposable (GitHub ID 91) and linked Copilot. Issue #17 is
 // open and #19 closed, and the reads that verify access to me/disposable answer; every other GitHub read answers 404.
 async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter, inspectCopilot?: CatalogInspection,
-  fieldDraft?: WorkItemFieldDrafter) {
+  fieldDraft?: WorkItemFieldDrafter, withCache = false) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
   const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
@@ -191,7 +192,8 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
       created_at: '2026-11-26T22:00:00.000Z', updated_at: '2026-11-26T22:00:00.000Z',
     });
   });
-  const auth = createConfiguredPortal(data, { origin, registry }, openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
+  const auth = createConfiguredPortal(data, { origin, registry, ...(withCache && { repositoriesRoot: join(root, 'repositories') }) },
+    openCredentialVault(join(root, 'credentials.sqlite'), randomBytes(32)),
     randomBytes(32), transport, inspectCopilot, { settings, workspacesRoot: join(root, 'workspaces') }, undefined, draft, fieldDraft);
   const server = await buildApp({ db: data, staticRoot: root, build: { version: '0.1.0', revision: null, builtAt: null, runUrl: null }, portal: auth.portal });
   const { identity } = auth;
@@ -233,6 +235,55 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     },
   };
 }
+
+it('starts GitHub preparation independently and retires the local status on disconnect', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, undefined, true);
+  const { server, auth, connection, principal, headers, transport } = world;
+  const url = `/api/connections/${connection.id}/github-cache`;
+  const pending = Promise.withResolvers<void>();
+  transport.mockImplementation(async () => { await pending.promise; return new Response('', { status: 503 }); });
+  try {
+    auth.initializeArtifactBranch(principal, connection.id);
+    expect((await server.inject({ headers, url })).json().state).toBe('preparing');
+    pending.resolve();
+    await vi.waitFor(async () => expect((await server.inject({ headers, url })).json().state).toBe('failed'));
+    const retry = await server.inject({ method: 'POST', headers, url, payload: { generation: connection.generation } });
+    expect(retry.json().state).toBe('preparing');
+    auth.disconnectRepository(connection.id, principal);
+    expect((await server.inject({ headers, url })).statusCode).not.toBe(200);
+  } finally { pending.resolve(); await world.close(); }
+});
+
+it('starts the repository worker without a browser and reports failures without raw provider text', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, undefined, true);
+  const { server, auth, connection, headers, transport } = world;
+  const url = `/api/connections/${connection.id}/github-cache`;
+  transport.mockImplementation(async () => new Response('synthetic server detail', { status: 503 }));
+  try {
+    auth.start();
+    await vi.waitFor(async () => {
+      expect((await server.inject({ headers, url })).json()).toEqual({
+        generation: connection.generation, state: 'failed', information: 'unknown', problem: 'FETCH_FAILED',
+      });
+    });
+  } finally { await world.close(); }
+});
+
+it('retires the exact generation on a definitive cache authorization denial', async () => {
+  const world = await teamRunPortal(() => ({ mode: 'off' }), undefined, undefined, undefined, true);
+  const { server, connection, headers, transport, data } = world;
+  const url = `/api/connections/${connection.id}/github-cache`;
+  transport.mockImplementation(async () => new Response(null, { status: 404 }));
+  try {
+    const refresh = (generation: number) => server.inject({ method: 'POST', headers, url, payload: { generation } });
+    expect((await refresh(connection.generation + 1)).json().code).toBe('ACTION_UNAVAILABLE');
+    expect((await refresh(connection.generation)).statusCode).toBe(202);
+    await vi.waitFor(async () => expect((await server.inject({ headers, url })).json().state).not.toBe('preparing'));
+    expect(data.prepare('SELECT denied_at FROM connection_access WHERE connection_id=?').get(connection.id))
+      .toMatchObject({ denied_at: expect.any(Number) });
+    expect((await server.inject({ headers, url })).json().code).toBe('ACCESS_DENIED');
+  } finally { await world.close(); }
+});
 
 it('withholds a standalone PR review when repository access expires during the file read', async () => {
   const world = await teamRunPortal(() => ({ mode: 'off' }));
@@ -1091,6 +1142,20 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     const adoConn = conns.find((c) => c.provider === 'azure_devops')!;
     const headers = { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken };
 
+    const indexUrl = `/api/connections/${ghConn.id}/repository-information`;
+    const indexStatus = () => server.inject({ url: indexUrl, headers });
+    transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
+      .mockResolvedValueOnce(Response.json({ id: 42, login: 'fixture', name: 'Fixture' }))
+      .mockResolvedValueOnce(Response.json({ id: 91, default_branch: 'stable' }))
+      .mockResolvedValueOnce(Response.json({ sha: 'a'.repeat(40) }))
+      .mockResolvedValueOnce(Response.json({}, { status: 404 }));
+    expect((await indexStatus()).json()).toMatchObject({ state: 'not_indexed', source: { ref: 'refs/heads/stable' } });
+    transport.mockResolvedValueOnce(Response.json({ id: 91, permissions: { push: true } }))
+      .mockResolvedValueOnce(Response.json({ id: 99, login: 'other' }));
+    expect((await indexStatus()).statusCode).toBe(403);
+    expect((await server.inject({ url: `/api/connections/${adoConn.id}/repository-information`, headers })).json().code)
+      .toBe('CAPABILITY_UNAVAILABLE');
+
     expect((await server.inject({ url: `/api/connections/${adoConn.id}/issue-create-options`, headers })).json().code).toBe('CAPABILITY_UNAVAILABLE');
     data.prepare("UPDATE identities SET login='alice' WHERE user_id=? AND issuer LIKE 'portal:%'").run(principal.id);
     const adoArtifacts = await server.inject({
@@ -1168,11 +1233,13 @@ it('verifies multi-provider connections, enforces host guards on issue creation,
     transport.mockResolvedValueOnce(Response.json([
       { name: ' bug ' }, { name: '   ' }, { name: 'x'.repeat(51) }, { name: 123 }, {},
     ]));
+    using unavailableModel = vi.spyOn(embeddings, 'openLocalModel').mockRejectedValue(new Error('offline'));
     const d1 = await server.inject({
       method: 'POST', url: `/api/connections/${ghConn.id}/issues/draft`, headers, payload: { prompt: 'fix crash' },
     });
     expect(d1.statusCode).toBe(200);
     expect(d1.json()).toEqual({ title: 'Draft for me/repo', body: 'Issues:|Labels:bug', labels: [] });
+    expect(unavailableModel).not.toHaveBeenCalled();
 
     data.prepare('INSERT INTO repository_sources VALUES (?,?,?,?,?,0)').run(ghConn.id, 'work_items', 1, 'r1', Date.now());
     data.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)').run(

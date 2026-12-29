@@ -56,6 +56,7 @@ import type {
 const PREVIOUS_RUN_SCHEMA_SHA256: ReadonlySet<string> = new Set([
   'dc625f586cbdea01988a81fa68b4bea1599b0618860c149833ae4af9c9727cfd', // v53
   'b2a12b8a267490e5f201422c0815efad4096a6a7c31d1c83bb25ef2022c29d16', // v54
+  'f5e8466704d33467f4f20b765de866ed05f300e96a0509728bc5730e40276b7d', // v62
 ]);
 const schemaDecoder = new TextDecoder('utf-8', { fatal: true });
 

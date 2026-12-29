@@ -53,7 +53,8 @@ status. The server sends the HTML shell only for page navigations.
 
 ## Linux container
 
-The [Containerfile](../Containerfile) builds the portal and server.
+The [Containerfile](../Containerfile) builds the portal and server. The build needs
+Hugging Face access to provision the pinned encoder before the offline tests.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -478,6 +479,122 @@ Connecting a writable GitHub repository **also** creates its
 [artifact branch](architecture/data-model.md#artifact-branch). So does **Sync** while
 the connection has no record of that branch. Automatic recovery never creates it.
 Inspect unexpected branch changes before acknowledging drift.
+
+### Local GitHub copy
+
+Connecting or reconnecting a GitHub.com repository starts a background
+download of the default branch with its **full history**, plus
+`software-factory-information` if present. While running, the factory checks
+connected GitHub.com repositories with verified access at startup and every
+**15 minutes**, even with the browser closed. It skips missed checks rather
+than queuing them. This is not a scheduled Copilot job. It never pulls your
+checkout or a Classic Git upstream.
+
+In **Settings → Connections → Repository index**, check the branch, commit,
+last verification time and any refresh failure. You can refresh the local
+copy or retry a failed download. A missing information branch is normal
+before the first index. Downloading it does not adopt, update or publish an
+index. A download failure does not disable issue sync or ordinary drafting.
+
+Each new GitHub.com issue run checks again before planning. **Overview**
+on the run shows the [planning source](architecture/run-engine.md#planning-source).
+**Fresh** means verified at launch, not continuously up to date.
+**Stale** means a temporary network, GitHub or rate-limit error left an
+older verified copy. There is no age limit. Check its date before approving
+the plan. **Unverified** means there is no recorded launch commit.
+GitHub-managed runs cannot pin the cloud agent to a local commit. The
+PR's reported base tip can change after assignment.
+
+The copy does not enable offline runs. If planning pauses, check access,
+the open issue, default branch and any existing run branch before retrying.
+If the repository changed its default branch, stop and start a new run to
+use the new target. Refreshing the copy never rebases a run in progress.
+A run in progress keeps its original target branch and clones it directly
+once its workspace expires. If a kept workspace's origin no longer matches
+the connection, the run pauses with a workspace error instead of retrying.
+
+Use Git 2.38 or newer. Check network access, repository contents permissions
+and free space. The connector checks for 1 GiB free and limits cached packs
+to 2 GiB per repository and 8 GiB overall, evicting other copies first.
+These limits include temporary publication packs. The connector checks space
+before and after transfers and samples it every 250 ms during writes. Allow
+extra space for transfers and run workspaces. Each refresh hashes every
+cached Git object and rebuilds a copy with missing or corrupt objects. Near
+the 2 GiB limit this can take minutes; a check that runs longer than
+10 minutes fails the refresh. The factory
+only removes copies it marked as its own. Protect the data directory: the
+clone includes tracked files and history outside the indexing policy.
+Disconnect to retire the local copy. Classic Git uses its existing repository.
+
+## Index a repository
+
+In **Settings → Connections**, expand **Repository index** for the selected
+repository and choose **Index repository**.
+Check the source ref and commit before confirming. GitHub uses the default
+branch. Classic Git uses the connected target branch, not uncommitted files.
+The first publication creates an independent `software-factory-information`
+branch. Everyone who can read the repository can read the terms, links,
+declarations and vectors in that branch **and its Git history**. Do not publish
+if those readers should not have that information.
+
+**Re-index repository** checks the latest commit, reuses eligible unchanged
+records and vectors, removes deleted and newly excluded records and refreshes
+links. On a changed revision it reads Markdown again to restore links that
+are no longer ignored, without re-embedding unchanged documents. No commit
+is made for an unchanged revision and format. A moved tip
+makes the index stale immediately. There is no timer. Opening Settings, Sync,
+search and ordinary issue drafting never publish an index. To stop using it,
+stop indexing; no branch deletion or schema downgrade is needed. This release
+does not change Create New Issue.
+
+The [source policy](../src/server/slices/repository-information/policy.ts)
+includes Markdown under `docs/`, `adr/` and `adrs/`, root README, PRODUCT,
+DESIGN and CONTRIBUTING Markdown guides, and TypeScript, TSX and C# declarations.
+Committed ignore rules, generated and vendor exclusions, text and secret
+screening apply. A skipped file is not evidence. The parser does not execute
+the project. Markdown frontmatter and delimiter-only spans are not evidence.
+Each section is split into spans of at most 4,096 UTF-8 bytes and 384 BGE tokens.
+Links target the first span of the heading, including numbered duplicate headings.
+
+The packaged Tree-sitter grammars and BGE-small-en-v1.5 must be available
+offline. If the model is missing or damaged, restore the installation or
+[prepare a clean build](../CONTRIBUTING.md#work-locally). There is no hosted
+substitute. Cancellation during inference waits for at most the current
+native batch before the indexer checks again.
+
+**Upgrade:** an index made by the previous encoder is **Out of date** even
+at the same commit. Choose **Re-index repository** in the installation that
+trusts that head. The first refresh recomputes all vectors and can take
+longer than an incremental refresh. Other installations must verify and adopt
+the new head. An unfamiliar incompatible branch stays blocked; the factory
+does not replace it. To roll back, stop using the index and restore the
+previous application build. Ordinary issue drafting remains available.
+The older reader cannot search new vectors; re-index explicitly with a
+compatible trusted installation before using retrieval again.
+
+Limits include 100,000 tree entries, 5,000 eligible files, 512 KiB per source,
+64 MiB total source data, 4,096 record shards and 64 MiB of shards. GitHub.com
+uses a single guarded Git push for a new index and for updates exceeding
+1,000 paths or 10 MiB of added content. These commits are unsigned. Smaller
+updates use GitHub's conditional GraphQL commit. Check access and branch rules;
+on Classic Git, switch away from the information branch in every worktree.
+After a definite publication failure, retry within five minutes to reuse
+the latest in-memory staging result for the same connection and revisions.
+Review a renamed default branch before re-indexing: it requires a full rebuild.
+
+- **Cancel indexing** stops staging. Publication cannot be undone by cancellation.
+- **Recheck index** reads the refs and reconciles interrupted work. A lost reply
+  is not permission to repeat a write. An unresolved result blocks another
+  command; inspect the branch history before taking recovery action. After
+  reconnecting, recheck can settle the previous connection's receipt, but
+  the new connection still needs to verify and adopt that head.
+- **Verify and adopt** checks an existing snapshot against its pinned source
+  and rebuilds local vectors without writing to Git. Review the displayed
+  author, timestamp and head first. Verification needs the original revision.
+  If it is stale, re-index after adoption. Unsupported formats, mismatched
+  contents and unexpected branches are not overwritten.
+- If the verified branch disappears, restore the verified head and recheck.
+  Removing content from the latest index does not erase prior commits.
 
 ## Brainstorm a work item
 

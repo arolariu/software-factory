@@ -1130,6 +1130,24 @@ it('rejects snapshots reusing an existing runId from a different repository or r
   expect(store.run(existingId)).toEqual(originalRun);
 });
 
+it('imports launch observations as evidence only and rejects inconsistent or malformed observations', () => {
+  const { store } = fixture();
+  const planningBase = {
+    quality: 'stale', source: 'cache', branch: 'main', sha: 'a'.repeat(40), verifiedAt: 1, reason: 'RATE_LIMITED',
+  } as const;
+  const load = (snapshot: RunBranchSnapshot) => hydrateRunSnapshot({
+    snapshot, blobSha: snapshotSha(snapshot), connection, requesterId: 'alice', localInstanceId: 'device-local-a', store,
+  });
+  expect(load(makeSnapshot({ planningBase: { ...planningBase, branch: 'different' } }))).toBe('invalid');
+  expect(load(makeSnapshot({ planningBase: { ...planningBase, sha: 'invalid' } }))).toBe('invalid');
+  const snapshot = makeSnapshot({ planningBase });
+  expect(load(snapshot)).toBe('inserted');
+  const mirror = store.run(snapshot.runId)!;
+  expect(mirror).toMatchObject({ syncMode: 'mirrored', planningBase });
+  store.setPlanningBase(mirror, { ...planningBase, verifiedAt: 2 });
+  expect(store.run(snapshot.runId)).toEqual(mirror);
+});
+
 it('reconciles a pending run_takeover_intents record automatically when background hydration observes the committed snapshot', () => {
   const { store } = fixture();
   const initial = makeSnapshot({
@@ -1154,8 +1172,13 @@ it('reconciles a pending run_takeover_intents record automatically when backgrou
   })).toBe('inserted');
 
   // Committed snapshot landed on GitHub at epoch 2 owned by device-local-a, before process crashed
+  expect(store.run(initial.runId)?.planningBase).toBeUndefined();
   const committed = makeSnapshot({
     runId: 'run-reconcile-hydrate',
+    planningBase: {
+      quality: 'fresh', source: 'origin', branch: 'main', sha: 'a'.repeat(40), verifiedAt: 100, reason: 'CACHE_FULL',
+      pullBase: { source: 'github_pr_base', branch: 'main', sha: 'b'.repeat(40), verifiedAt: 200 },
+    },
     ownership: {
       deviceId: 'device-local-a',
       deviceName: 'Desktop-A',
@@ -1196,6 +1219,7 @@ it('reconciles a pending run_takeover_intents record automatically when backgrou
 
   expect(store.run('run-reconcile-hydrate')).toMatchObject({
     syncMode: 'owned',
+    planningBase: committed.planningBase,
     ownerDeviceId: 'device-local-a',
     ownerDeviceName: 'Desktop-A',
     ownershipEpoch: 2,
