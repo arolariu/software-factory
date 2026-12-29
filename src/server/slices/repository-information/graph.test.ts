@@ -13,6 +13,19 @@ async function graph(texts: Record<string, string>) {
   return { files, ...resolveGraph(files) };
 }
 
+it('reaches continuation links from the file but anchors only the first passage', async () => {
+  const text = '# Guide\n' + 'word '.repeat(825) + '[Back](#guide)';
+  const { files, entries, coverage } = await graph({ 'guide.md': text });
+  const [first, continuation] = files[0]!.records;
+  const source = sha256Hex('guide.md');
+  expect(entries[0]!.edges).toMatchObject([
+    { kind: 'contains', source, start: 0, end: 4096, target: first!.id },
+    { kind: 'contains', source, start: 4096, end: text.length, target: continuation!.id },
+    { kind: 'link', source: continuation!.id, state: 'resolved', target: first!.id },
+  ]);
+  expect(coverage).toEqual({ resolved: 1, missing: 0, ambiguous: 0 });
+});
+
 it('keeps a file link one edge apart from definitions and resolves only explicit, scoped references', async () => {
   const text = '# Café 🚀\r\n[File](one/api.ts) [Exact](two/api.ts#Run) [Unknown](one/api.ts#unknown)';
   const { files, entries, coverage } = await graph({ 'doc.md': text,

@@ -282,6 +282,11 @@
   {#if review && !loading}
     <p>{review.skipped.toLocaleString()} skipped before review. Ignored, unsupported and oversized files are excluded.
       Files that fail text or safety checks won’t be indexed.</p>
+    {#if review.oversized}
+      <p>Excluded {review.oversized.count.toLocaleString()} oversized {review.oversized.count === 1 ? 'file' : 'files'}.
+        Largest: {review.oversized.largestBytes.toLocaleString()} bytes.
+        Limit: {review.oversized.maximumBytes.toLocaleString()} bytes per file.</p>
+    {/if}
     {#if review.groups.length}
       <p>Saved choices include future files of the same format directly in that folder, not subfolders.
         New groups start unchecked. Only checked groups on pages you visit will be saved.

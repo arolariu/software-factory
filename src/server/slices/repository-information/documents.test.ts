@@ -31,6 +31,13 @@ it('keeps exact identifiers even when Unicode compatibility expansion contains s
   expect(terms.some(term => /\s/u.test(term))).toBe(false);
 });
 
+it('keeps long identifier spellings without extending the alias or prose budget', () => {
+  for (const name of ['X'.repeat(65), 'É'.repeat(256), '𐐀'.repeat(256), '_'.repeat(256)]) {
+    expect(tokens(name).filter(term => term.length > 64)).toEqual([name]);
+    expect(proseTerms(name).every(term => term.length <= 64)).toBe(true);
+  }
+});
+
 it('never indexes autolinks, URL titles, HTML attributes, unused definitions or malformed paths', () => {
   const text = '# Start <https://hidden.example.org>\n[Visible](a.md "hidden") <img src="hidden">\n' +
     '[Invalid](a%GG.md) [Absolute](%2Fa.md) [Query](a%3Fb.md)\n\n[unused]: hidden.md';

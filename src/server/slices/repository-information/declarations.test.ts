@@ -53,6 +53,32 @@ it('omits literal types including nested numbers and booleans while retaining or
   expect(result.records.flatMap(record => record.terms)).not.toContain('123');
 });
 
+it('keeps Python type names but drops nested literal values and expressions from signatures and postings', async () => {
+  const result = await extract('api.py', `def save(mode: Literal[42], flag: list[Literal[True]],
+      choice: Literal["privateValue"], other: computeValue(), id: list[Id32], name: app.Name = 987):
+    return hiddenBody`);
+  expect(result.records).toMatchObject([{ signature: 'save(mode, flag, choice, other, id: list[Id32], name: app.Name)' }]);
+  expect(result.records.flatMap(r => r.terms).join(' ')).not.toMatch(/Literal|42|True|privateValue|computeValue|987|hiddenBody/i);
+});
+
+it('drops Go array lengths while retaining ordinary named and slice types', async () => {
+  const result = await extract('api.go', 'package api\nfunc Save(mode [42]byte, id Id32, data []byte) {}');
+  expect(result.records).toMatchObject([{ signature: 'Save(mode, id: Id32, data: []byte)' }]);
+  expect(result.records.flatMap(r => r.terms)).not.toContain('42');
+});
+
+it('never treats Rust literal patterns as parameter names or const arguments as types', async () => {
+  const result = await extract('api.rs', 'fn check(true: bool, data: List<42>, value: Option<u32>) {}');
+  expect(result.records).toMatchObject([{ signature: 'check(?: bool, data, value: Option<u32>)' }]);
+  expect(result.records.flatMap(r => r.terms)).not.toContain('true');
+});
+
+it('keeps a 256-code-point type name even when the source uses surrogate pairs', async () => {
+  const type = '𐐀'.repeat(256);
+  const { records } = await extract('api.ts', `function save(value: ${type}) {}`);
+  expect(records[0]?.terms).toContain(type);
+});
+
 it('reports malformed files rather than inferring declarations from broken syntax', async () => {
   expect(await extract('x.ts', 'export class Broken {')).toMatchObject({ records: [], parseFailed: true });
 });

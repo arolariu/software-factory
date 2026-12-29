@@ -300,8 +300,10 @@ not detectable until an access check. Local progress polling is not one.
 
 Treat repository files and existing information branches as untrusted.
 Discovery returns only eligible repository-relative folders, formats and
-aggregate counts to the owner. It reads bounded ignore files but does not
-preload candidate blobs. An existing manifest grants no approval. Recheck
+aggregate counts and sizes to the owner. The oversized-file count and largest
+size include only paths that pass format, name and ignore checks. Discovery
+reads bounded ignore files but does not preload candidate blobs.
+An existing manifest grants no approval. Recheck
 access and the pinned revisions and validate the selected group positions
 against the server's review before reading source content or reusing records.
 Only local confirmation approves exact folder/format digests for this connection

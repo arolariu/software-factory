@@ -4,9 +4,17 @@ import { bound } from '../../../shared/slices/repository-information/limits.js';
 // `und` can resolve to a different host locale on each installation.
 const words = new Intl.Segmenter('en', { granularity: 'word' });
 const identifier = /[\p{L}\p{M}\p{N}_$]+/gu;
+const original = /^[\p{L}_$][\p{L}\p{M}\p{N}_$]{0,255}$/u;
 
-export function validTerm(term: string) {
+function validTerm(term: string) {
   return term.length <= 64 && /^[\p{L}\p{M}\p{N}_$]+$/u.test(term) && /[\p{L}\p{N}]/u.test(term);
+}
+
+export function validTerms(terms: string[], signature?: string) {
+  if (terms.every(validTerm)) return true;
+  if (!signature) return false;
+  const exact = new Set(signature.match(identifier));
+  return terms.every(term => validTerm(term) || (original.test(term) && exact.has(term)));
 }
 
 function pieces(word: string) {
@@ -39,7 +47,7 @@ export function tokens(text: string): string[] {
   return (text.match(identifier) ?? []).flatMap(word => {
     const aliases = new Set([word, word.normalize('NFKC').toLowerCase(), ...segmented(word)]);
     for (const part of pieces(word)) aliases.add(part);
-    return [...aliases].filter(validTerm);
+    return [...aliases].filter(term => validTerm(term) || (term === word && original.test(word)));
   });
 }
 
@@ -47,7 +55,7 @@ export function proseTerms(text: string): string[] {
   const terms: string[] = [];
   for (const { isWordLike, segment } of words.segment(text)) {
     if (!isWordLike) continue;
-    if (/[_$]|\p{Ll}\p{Lu}/u.test(segment) && segment.length <= 64) terms.push(...tokens(segment));
+    if (/[_$]|\p{Ll}\p{Lu}/u.test(segment) && segment.length <= 64) terms.push(...tokens(segment).filter(validTerm));
     else for (const part of pieces(segment)) {
       if (part.length <= 64) terms.push(part);
       else terms.push(...segmented(part));

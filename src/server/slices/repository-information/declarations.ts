@@ -65,14 +65,38 @@ function identifier(node: Node | null) {
   return node && /^[\p{L}_$][\p{L}\p{M}\p{N}_$.]{0,255}$/u.test(node.text) ? node.text : null;
 }
 
-function parameter(node: Node | null) {
+const tsTypes = ['type_annotation', 'type_identifier', 'predefined_type', 'generic_type', 'type_arguments',
+  'nested_type_identifier', 'identifier', 'array_type', 'union_type', 'intersection_type'];
+const typeNodes: Record<Format, string[]> = {
+  typescript: tsTypes, tsx: tsTypes, javascript: [],
+  csharp: ['identifier', 'predefined_type', 'generic_name', 'type_argument_list', 'qualified_name',
+    'nullable_type', 'array_type', 'array_rank_specifier'],
+  python: ['type', 'identifier', 'attribute', 'generic_type', 'type_parameter'],
+  go: ['type_identifier', 'slice_type', 'qualified_type', 'package_identifier', 'generic_type', 'type_arguments', 'type_elem'],
+  rust: ['type_identifier', 'primitive_type', 'generic_type', 'type_arguments', 'reference_type', 'array_type'],
+  java: ['type_identifier', 'integral_type', 'floating_point_type', 'boolean_type', 'generic_type', 'type_arguments',
+    'array_type', 'scoped_type_identifier', 'dimensions'],
+};
+
+// Reject the whole annotation if any child is a value, comment or unfamiliar syntax.
+function typeOnly(node: Node, format: Format): boolean {
+  return typeNodes[format].includes(node.type) && node.namedChildren.every(child => child && typeOnly(child, format));
+}
+
+function parameterName(node: Node) {
+  const label = node.type === 'typed_parameter' ? node.namedChild(0) :
+    node.childForFieldName('name') ?? node.childForFieldName('pattern');
+  return label?.type === 'identifier' ? identifier(label) ?? '?' : '?';
+}
+
+function parameter(node: Node | null, format: Format) {
   if (!node) return '?';
   if (node.type === 'identifier' || node.type === 'self') return identifier(node) ?? '?';
-  const name = identifier(node.childForFieldName('name') ?? node.childForFieldName('pattern')) ?? '?';
+  const name = parameterName(node);
   const annotation = node.childForFieldName('type');
-  if (!annotation || annotation.descendantsOfType(['literal_type', 'integer_literal', 'boolean_literal']).length) return name;
+  if (!annotation) return name;
   const type = annotation.text.replace(/^:\s*/u, '');
-  return type && /^[\p{L}\p{N}_$.,<>?[\] |&]{1,256}$/u.test(type) ? `${name}: ${type}` : name;
+  return /^[\p{L}\p{M}\p{N}_$.,<>?[\] |&]{1,256}$/u.test(type) && typeOnly(annotation, format) ? `${name}: ${type}` : name;
 }
 
 function enclosing(node: Node) {
@@ -104,7 +128,7 @@ function declaration(label: Node, namespace: string, output: ExtractedFile, form
   const title = namespace + [...scope, name].join('.');
   bound('Declaration title', 'items', title.length, 1024);
   const params = node.childForFieldName('parameters');
-  const args = params?.namedChildren.filter(p => p?.type !== 'comment').map(parameter);
+  const args = params?.namedChildren.filter(p => p?.type !== 'comment').map(p => parameter(p, format));
   const signature = args ? `${title}(${args.join(', ')})` : title;
   bound('Declaration signature', 'items', signature.length, 4096);
   const start = at(label.startIndex), end = at(label.endIndex);

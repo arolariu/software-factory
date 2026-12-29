@@ -9,10 +9,10 @@ function nodes({ file, records }: AnalyzedFile) {
   const edges: Edges = [];
   for (const [i, record] of records.entries()) {
     const { kind, id, start, end, sourceId } = record;
+    edges.push({ kind: kind === 'section' ? 'contains' : 'defines', source, start, end, state: 'resolved', target: id });
     if (kind === 'section' && records[i - 1]?.sourceId === sourceId) continue;
     const key = kind === 'section' ? record.anchorId : sha256Hex(record.title);
     if (key) anchors.set(key, anchors.has(key) ? null : id);
-    edges.push({ kind: kind === 'section' ? 'contains' : 'defines', source, start, end, state: 'resolved', target: id });
   }
   return { source, anchors, entry: { edges, inbound: 0 } };
 }

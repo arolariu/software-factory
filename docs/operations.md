@@ -551,7 +551,12 @@ fragment, and **ambiguous** means more than one match. Neither missing nor
 ambiguous links select a record. Malformed code files count as skipped.
 See [what each parser recognizes](architecture/README.md#structural-index-capabilities).
 
-Indexing skips source files larger than 512 KiB. It allows up to 100,000
+Review skips source files larger than 512 KiB (524,288 bytes) without
+reading them. For otherwise eligible files above that limit, it shows
+the count, largest size and limit, not the filenames. You can still select
+the remaining groups.
+
+Indexing allows up to 100,000
 tree entries and 256 ignore files (1 MiB total). Choose at most 5,000
 groups covering at most 5,000 files (64 MiB total). Classic Git and cached GitHub count entries as Git lists
 them. The source listing can occupy up to 320,000,000 bytes, including
@@ -596,7 +601,7 @@ object store and an isolated index, never the checkout or an upstream.
   contents and unexpected branches are not overwritten.
 - A locally verified index appears **Out of date** after a change to ICU
   word segmentation. The same applies to version 1 and earlier version 2
-  layouts, including those without a selection digest.
+  layouts, including the first structural graph and layouts without a selection digest.
   Choose **Re-index repository** to rebuild from committed files. An unfamiliar
   index in one of these formats cannot be adopted. Rebuild it on the original installation
   first. For a newer format, update the factory instead of downgrading the branch.

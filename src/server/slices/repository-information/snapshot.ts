@@ -22,8 +22,8 @@ interface BuildInput {
 }
 
 function versions(icuVersion = process.versions['icu']) {
-  return { policyVersion, chunkerVersion: 3, lexicalVersion: 1, icuVersion, graphVersion: 1,
-    parserVersions: { markdown: 4, typescript: 3, tsx: 3, javascript: 1, csharp: 3, python: 1, go: 1, rust: 1, java: 1 } };
+  return { policyVersion, chunkerVersion: 3, lexicalVersion: 2, icuVersion, graphVersion: 2,
+    parserVersions: { markdown: 4, typescript: 4, tsx: 4, javascript: 1, csharp: 4, python: 2, go: 2, rust: 2, java: 2 } };
 }
 
 export function compatible(manifest: Pick<InformationManifestDto, 'indexMetadata'>, icuVersion?: string) {
@@ -42,28 +42,35 @@ async function extract(input: BuildInput, file: SourceFile, signal: AbortSignal,
 }
 
 // Keep import-only files when they lead to approved records, never because of a denied path.
-function scoped(entries: AnalyzedFile[]) {
+function scoped(entries: AnalyzedFile[], recordBytes: number) {
   const sources = new Map<string, string[]>();
   const targets = new Set<string>();
   for (const { file, links, records } of entries) {
     const id = sha256Hex(file.path);
     if (records.length) targets.add(id);
-    else for (const { pathId } of links) {
+    else for (const pathId of new Set(links.map(link => link.pathId))) {
       if (!sources.has(pathId)) sources.set(pathId, []);
       sources.get(pathId)!.push(id);
     }
   }
   for (const target of targets) for (const id of sources.get(target) ?? []) targets.add(id);
-  return entries.filter(entry => targets.has(sha256Hex(entry.file.path))).map(({ file, records, links }) =>
-    ({ file, records, links: links.filter(link => targets.has(link.pathId)) }));
+  let size = recordBytes;
+  const approved: AnalyzedFile[] = [];
+  for (const { file, records, links } of entries) {
+    if (!targets.has(sha256Hex(file.path))) continue;
+    const retained = links.filter(link => targets.has(link.pathId));
+    size += Buffer.byteLength(canonicalJson(retained));
+    checkIndexBytes(size);
+    approved.push({ file, records, links: retained });
+  }
+  return approved;
 }
 
-function pack(input: BuildInput, entries: AnalyzedFile[], malformed: number, unchanged: boolean): BuildResult {
-  const approved = scoped(entries);
+function pack(input: BuildInput, approved: AnalyzedFile[], malformed: number, unchanged: boolean): BuildResult {
+  bound('Index shards', 'items', approved.length, 4096);
   const skipped = input.inventory.skipped + input.inventory.files.length - approved.length;
   const graph = resolveGraph(approved);
   const files = approved.map((entry, i) => ({ ...entry, ...graph.entries[i]! }));
-  bound('Index shards', 'items', files.length, 4096);
   const tree = new Map([['schema.json', schemaText]]);
   let total = 0;
   const shards = files.map((file, index) => {
@@ -114,7 +121,7 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
   if (pending.length) await reader.preload?.(pending, signal);
   const entries: AnalyzedFile[] = [];
   let malformed = 0;
-  let size = 0;
+  let recordBytes = 0;
   for (const [index, file] of inventory.files.entries()) {
     signal.throwIfAborted();
     const existing = old.get(file.path);
@@ -125,12 +132,15 @@ export async function buildSnapshot(input: BuildInput, signal: AbortSignal): Pro
       if (entry) malformed++;
       continue;
     }
-    size += Buffer.byteLength(canonicalJson(entry));
-    checkIndexBytes(size);
+    // Records always survive. Count references only after pruning skipped and removed destinations.
+    if (entry.records.length) {
+      recordBytes += Buffer.byteLength(canonicalJson(entry.records));
+      checkIndexBytes(recordBytes);
+    }
     entries.push(entry);
   }
   signal.throwIfAborted();
   const unchanged = prior?.manifest.repositoryId === pin.repositoryId && prior.manifest.source.ref === pin.ref &&
     prior.manifest.source.commit === pin.commit;
-  return pack(input, entries, malformed, unchanged);
+  return pack(input, scoped(entries, recordBytes), malformed, unchanged);
 }

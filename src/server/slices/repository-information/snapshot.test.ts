@@ -4,6 +4,7 @@ import { evidenceId } from './lexical.js';
 import { resolveGraph } from './graph.js';
 import { profileFor } from './profile.js';
 import { inspectTree } from './adoption.js';
+import { firstProfileSchemaText } from './shards.js';
 import { buildSnapshot as build, validateSnapshot } from './snapshot.js';
 import { collectInventory, selectInventory } from './inventory.js';
 import type { SourceReader } from './types.js';
@@ -76,6 +77,25 @@ it('publishes structural evidence offline without vectors', async () => {
   expect(rebuilt.tree).toEqual(first.tree);
 });
 
+it('accepts a 256-character identifier posting only in its exact signature spelling', async () => {
+  const name = '𐐀'.repeat(256);
+  const text = `function ${name}() {}`;
+  const source = { ...reader, list: async () => [{ path: 'a.ts', size: Buffer.byteLength(text), blob: pin.commit }],
+    read: async () => Buffer.from(text) };
+  const { manifest, tree } = await buildSnapshot({ ...input, reader: source }, signal);
+  const { files } = validateSnapshot(tree);
+  const record = files[0]!.records[0]!;
+  expect(record.terms).toContain(name);
+  record.terms[record.terms.indexOf(name)] = name.toLowerCase();
+  const body = canonicalJson(files[0]);
+  const shard = manifest.indexMetadata.shards[0]!;
+  shard.digest = sha256Hex(body);
+  shard.bytes = Buffer.byteLength(body);
+  manifest.indexMetadata.profile = profileFor(files);
+  const altered = new Map(tree).set(shard.path, body).set('manifest.json', canonicalJson(manifest));
+  expect(() => validateSnapshot(altered)).toThrow('Invalid evidence span');
+});
+
 it('never reuses or adopts an index built against different ICU data', async () => {
   const { manifest, tree } = await buildSnapshot(input, signal);
   manifest.indexMetadata.icuVersion = '1.0';
@@ -85,6 +105,35 @@ it('never reuses or adopts an index built against different ICU data', async () 
   const rebuilt = await buildSnapshot({ ...input, prior: validateSnapshot(foreign) }, signal);
   expect(rebuilt.kind).toBe('prepared');
   expect(rebuilt.manifest.indexMetadata.icuVersion).toBe(process.versions['icu']);
+});
+
+it('recognizes the original profiled v2 only for a trusted clean rebuild with its exact processors and graph', async () => {
+  const text = '# Guide\n' + 'word '.repeat(825) + '[Back](#guide)';
+  const source = { ...reader, list: async () => [{ path: 'a.md', size: text.length, blob: pin.commit }],
+    read: async () => Buffer.from(text) };
+  const { tree, manifest } = await buildSnapshot({ ...input, reader: source }, signal);
+  const file = validateSnapshot(tree).files[0]!;
+  expect(sha256Hex(firstProfileSchemaText)).toBe('e2f921b5612e80b6e57818961ab780278f57425c91333ee83f1f4104c8a5a1da');
+  const previous = new Map(tree).set('schema.json', firstProfileSchemaText);
+  const metadata = manifest.indexMetadata;
+  const shard = metadata.shards[0]!;
+  const body = canonicalJson({ ...file, edges: [file.edges[0], file.edges[2]] });
+  shard.digest = sha256Hex(body);
+  shard.bytes = Buffer.byteLength(body);
+  metadata.lexicalVersion = metadata.graphVersion = 1;
+  metadata.parserVersions = { markdown: 4, typescript: 3, tsx: 3, javascript: 1, csharp: 3, python: 1, go: 1, rust: 1, java: 1 };
+  previous.set(shard.path, body).set('manifest.json', canonicalJson(manifest));
+  expect(() => inspectTree(previous, pin, input.author, false)).toThrow('INCOMPATIBLE');
+  expect(inspectTree(previous, pin, input.author, true).prior).toBeNull();
+  expect(() => validateSnapshot(previous)).toThrow();
+  metadata.parserVersions.python++;
+  previous.set('manifest.json', canonicalJson(manifest));
+  expect(() => inspectTree(previous, pin, input.author, true)).toThrow('INCOMPATIBLE');
+  metadata.parserVersions.python--;
+  shard.digest = sha256Hex(tree.get(shard.path)!);
+  shard.bytes = Buffer.byteLength(tree.get(shard.path)!);
+  previous.set(shard.path, tree.get(shard.path)!).set('manifest.json', canonicalJson(manifest));
+  expect(() => inspectTree(previous, pin, input.author, true)).toThrow('FOREIGN_BRANCH');
 });
 
 it('accepts only contiguous continuations and matching anchors for long sections', async () => {
@@ -201,6 +250,27 @@ it('accepts exactly 64 MiB but refuses one extra UTF-8 byte on validation and be
   const unchanged = { ...reader, list: async () => prior.files.map(entry => entry.file) };
   const next = { ...input, prior, author, reader: unchanged, pin: { ...pin, commit: 'c'.repeat(40) } };
   await expect(buildSnapshot(next, signal).then(result => result.kind)).rejects.toMatchObject({ message: 'LIMIT_EXCEEDED', limit });
+});
+
+it('charges only scoped links near 64 MiB when a reused import target disappears', async () => {
+  // Repeated fallback titles fill nearly 64 MiB after the edit. The old imports would add over 6 MB.
+  const directory = `${'가'.repeat(76)}/`.repeat(13);
+  const docs = Array.from({ length: 17 }, (_, i) => `${directory}${i}.md`);
+  const contents = new Map(docs.map(path => [path, 'before']));
+  contents.set('z.js', 'export class Z {}');
+  for (let i = 0; i < 11; i++) contents.set(`${i}.js`, 'import "./z.js";\n'.repeat(4096));
+  const source: SourceReader = {
+    ...reader, list: async () => [...contents].map(([path, text]) =>
+      ({ path, blob: sha256Hex(text).slice(0, 40), size: Buffer.byteLength(text) })),
+    read: async (_, file) => Buffer.from(contents.get(file.path)!),
+  };
+  const prior = validateSnapshot((await buildSnapshot({ ...input, reader: source }, signal)).tree);
+  contents.delete('z.js');
+  for (const path of docs) contents.set(path, '#\nx\n'.repeat(1100));
+  const next = { ...input, reader: source, pin: { ...pin, commit: 'c'.repeat(40) } };
+  const incremental = (await buildSnapshot({ ...next, prior }, signal)).manifest;
+  expect(incremental.indexMetadata.counts).toMatchObject({ files: 17, references: 0 });
+  expect(incremental).toEqual((await buildSnapshot(next, signal)).manifest);
 });
 
 it('preloads only eligible blobs that still require extraction', async () => {

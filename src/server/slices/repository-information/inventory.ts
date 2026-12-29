@@ -86,10 +86,17 @@ export async function collectInventory(reader: SourceReader, pin: SourcePin, sig
   }
   const allowed = (path: string) => eligiblePath(path) &&
     !rules.some(({ prefix, matcher }) => path.startsWith(prefix) && matcher.ignores(path.slice(prefix.length)));
-  const files = tree.filter(({ path, size }) => size <= maxSourceBytes && allowed(path))
-    .map(({ path, blob, size }) => ({ path, blob, size }));
+  const files: SourceFile[] = [];
+  const oversized: NonNullable<InformationDiscoveryDto['oversized']> = { count: 0, largestBytes: 0, maximumBytes: maxSourceBytes };
+  for (const { path, blob, size } of tree) {
+    if (!allowed(path)) continue;
+    if (size > maxSourceBytes) {
+      oversized.count++;
+      oversized.largestBytes = Math.max(oversized.largestBytes, size);
+    } else files.push({ path, blob, size });
+  }
   files.sort((a, b) => compare(a.path, b.path));
-  return { files, ...groupFiles(files, policy.digest('hex')), skipped: tree.length - ignores.length - files.length };
+  return { files, ...groupFiles(files, policy.digest('hex')), skipped: tree.length - ignores.length - files.length, oversized };
 }
 
 export function selectInventory(inventory: Awaited<ReturnType<typeof collectInventory>>, selected: readonly number[]) {

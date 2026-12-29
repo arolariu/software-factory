@@ -189,6 +189,20 @@ it.each([
   } finally { await dispose(); }
 });
 
+it('shows oversized file counts and byte limits without blocking the remaining groups', async () => {
+  const oversized = { count: 2, largestBytes: 800_001, maximumBytes: 524_288 };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/discover') ? { ...discovery, oversized } : status));
+  const dispose = render(async () => true);
+  try {
+    await selectPage();
+    await expect.element(submit()).toBeEnabled();
+    const panel = page.getByRole('group', { name: 'Repository index for Catalog' }).element();
+    expect(panel.textContent).toContain('2 oversized files');
+    expect(panel.textContent).toContain(`${oversized.largestBytes.toLocaleString()} bytes`);
+    expect(panel.textContent).toContain(`${oversized.maximumBytes.toLocaleString()} bytes`);
+  } finally { await dispose(); }
+});
+
 it('allows clearing an oversized page selection instead of submitting it', async () => {
   const groups = [{ ...discovery.groups[0]!, files: 5001 }];
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/discover') ? { ...discovery, groups } : status));

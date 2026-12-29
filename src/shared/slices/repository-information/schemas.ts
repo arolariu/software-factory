@@ -1,5 +1,6 @@
 import Type, { type Static } from 'typebox';
 import { id, names, nullable, strictObject } from '../../core/schemas.js';
+import { maxSourceBytes } from './limits.js';
 import { informationManifest, informationOid, informationSource, referenceCoverage } from './manifest.js';
 
 const fingerprint = Type.String({ pattern: '^[a-f0-9]{64}$' });
@@ -13,12 +14,17 @@ export const informationDiscovery = strictObject({
   fingerprint,
   nextOffset: nullable(offset),
   skipped: Type.Integer({ minimum: 0, maximum: 100_000 }),
+  oversized: Type.Optional(strictObject({
+    count: Type.Integer({ minimum: 1, maximum: 100_000 }),
+    largestBytes: Type.Integer({ minimum: maxSourceBytes + 1 }),
+    maximumBytes: Type.Literal(maxSourceBytes),
+  })),
   groups: Type.Array(strictObject({
     position,
     directory: Type.String({ minLength: 1, maxLength: 1024 }),
     format: names('markdown', 'typescript', 'tsx', 'csharp', 'javascript', 'python', 'go', 'rust', 'java'),
     files: Type.Integer({ minimum: 1, maximum: 100_000 }),
-    bytes: Type.Integer({ minimum: 0, maximum: 100_000 * 524_288 }),
+    bytes: Type.Integer({ minimum: 0, maximum: 100_000 * maxSourceBytes }),
     approved: Type.Boolean(),
   }), { maxItems: 100 }),
 });

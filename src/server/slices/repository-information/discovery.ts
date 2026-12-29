@@ -66,7 +66,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
     clear: () => reviews.clear(),
     async discover(ctx: Binding & { reader: SourceReader }, signal: AbortSignal, page?: InformationPageDto): Promise<InformationDiscoveryDto> {
       const review = page ? current(ctx, page.fingerprint) : await create(ctx, signal);
-      const { groups, skipped } = review.inventory;
+      const { groups, skipped, oversized } = review.inventory;
       const offset = page?.offset ?? 0;
       if (page && (!Number.isInteger(offset) || offset < 0 || offset % 100 || offset >= groups.length || offset > review.shown)) {
         throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -76,6 +76,7 @@ export function discoveryCache(readScope: (ctx: Binding) => { digest: string; gr
       const { generation, head, pin: { ref, commit } } = ctx;
       return {
         generation, head, source: { ref, commit }, fingerprint: review.fingerprint, skipped,
+        ...(oversized.count > 0 && { oversized: { ...oversized } }),
         nextOffset: end < groups.length ? end : null, groups: groups.slice(offset, end).map(group => ({ ...group })),
       };
     },

@@ -402,6 +402,9 @@ Neither the issue composer nor its drafting sessions depend on this index.
 These are syntax facts, not compiler bindings. [Tree-sitter queries](../../src/server/slices/repository-information/declarations.ts)
 use the bundled grammars, never builds, project plugins or repository code.
 Records identify declarations by their original identifier byte span, not a body.
+Parameter annotations are kept only when every named node belongs to the
+grammar's supported type syntax. A literal, expression, comment or unknown
+node drops the annotation from both the signature and its lexical terms.
 The table gives representative supported forms, not exhaustive language coverage.
 
 | Format | Records | Outgoing references beyond containment or definition |
@@ -416,7 +419,9 @@ The table gives representative supported forms, not exhaustive language coverage
 | Java | Classes, records, interfaces, constructors and methods | None |
 
 The [graph](../../src/server/slices/repository-information/graph.ts) keeps one edge per
-explicit relationship. A file link or import points to that file alone, never all
+explicit relationship. Each Markdown passage has its own containment edge, so
+links from continuations remain reachable. A section slug points only to its first
+passage. A file link or import points to that file alone, never all
 its declarations. A Markdown fragment may identify a section slug or one exact,
 case-sensitive qualified declaration title in the named file. Duplicate declarations
 stay ambiguous. Missing or ambiguous fragments have no target. There is no package,

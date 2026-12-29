@@ -2,16 +2,18 @@ import { canonicalJson } from '../../core/security/digest.js';
 import { collectInventory, groupId, selectionDigest, selectInventory } from './inventory.js';
 import { checkLegacyHead, legacySchemaText } from './legacy.js';
 import { checkPreviousHead, scopedSchemaText, unscopedSchemaText } from './previous-shards.js';
+import { checkFirstProfileHead, firstProfileSchemaText } from './shards.js';
 import { buildSnapshot, compatible, validateSnapshot } from './snapshot.js';
 import type { SnapshotTree, SourcePin } from './types.js';
 
 function readHead(tree: SnapshotTree, trusted: boolean) {
   const schema = tree.get('schema.json');
-  if (schema !== legacySchemaText && schema !== unscopedSchemaText && schema !== scopedSchemaText) {
+  if (schema !== legacySchemaText && schema !== unscopedSchemaText && schema !== scopedSchemaText && schema !== firstProfileSchemaText) {
     const prior = validateSnapshot(tree);
     return { manifest: prior.manifest, prior };
   }
   if (!trusted) throw new Error('INCOMPATIBLE');
+  if (schema === firstProfileSchemaText) return { manifest: checkFirstProfileHead(tree), prior: null };
   const manifest = schema === legacySchemaText ? checkLegacyHead(tree) : checkPreviousHead(tree);
   return { manifest, prior: null };
 }
