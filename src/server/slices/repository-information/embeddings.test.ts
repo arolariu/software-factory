@@ -6,6 +6,7 @@ import { MessageChannel, Worker } from 'node:worker_threads';
 import { afterAll, expect, it, vi } from 'vitest';
 import { serveEncoder } from './embedding-runtime.js';
 import { closeLocalModel, openLocalModel } from './embeddings.js';
+import { invalidTokenBatch } from './encoder.test-helper.js';
 
 const signal = new AbortController().signal;
 const batch = ['library', 'Quand faut-il rendre les livres empruntés à la bibliothèque ?', '地震发生时躲在坚固的桌子下面。'];
@@ -179,6 +180,31 @@ it('refuses a different inference runtime even with the correct weights', async 
   }
 });
 
+it('reaches the native Gather kernel with the failure fixture without logging diagnostics', () => {
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import { AutoModel, Tensor, env, LogLevel } from '@huggingface/transformers';
+    import { graph, modelDirectory } from './src/server/slices/repository-information/model-assets.ts';
+    env.logLevel = LogLevel.NONE;
+    env.allowRemoteModels = env.useFSCache = false;
+    const model = await AutoModel.from_pretrained(modelDirectory, {
+      model_file_name: graph, device: 'cpu', local_files_only: true,
+      session_options: { intraOpNumThreads: 2, interOpNumThreads: 1, executionProviders: ['cpu'] },
+    });
+    const feeds = Object.fromEntries(Object.entries(${JSON.stringify(invalidTokenBatch)}).map(([key, rows]) =>
+      [key, new Tensor('int64', BigInt64Array.from(rows.flat(), BigInt), [rows.length, rows[0].length])]));
+    try {
+      await model(feeds);
+      process.exitCode = 1;
+    } catch (error) {
+      if (!/Gather.*indices.*out of data bounds/s.test(error.message)) process.exitCode = 2;
+    } finally {
+      await model.dispose();
+    }
+  `], { env: {}, timeout: 20_000 });
+  expect(result.status).toBe(0);
+  expect(result.stdout.length + result.stderr.length).toBe(0);
+});
+
 it('recovers after worker exit during loading or inference', async () => {
   await closeLocalModel();
   process.once('worker', worker => { void worker.terminate(); });
@@ -191,8 +217,7 @@ it('recovers after worker exit during loading or inference', async () => {
   const fresh = await openLocalModel();
   expect((await fresh.query('library', signal)).length).toBe(384);
   expect(() => model.countPassageTokens('library')).toThrow('MODEL_UNAVAILABLE');
-  // Malformed input forces a real worker-side failure, not a simulated exit.
-  dispatch.mockImplementationOnce(function(this: Worker) { send.call(this, {}); });
+  dispatch.mockImplementationOnce(function(this: Worker) { send.call(this, invalidTokenBatch); });
   await expect(fresh.query('library', signal)).rejects.toMatchObject({ code: 'MODEL_UNAVAILABLE' });
   expect(() => fresh.countPassageTokens('library')).toThrow('MODEL_UNAVAILABLE');
 });

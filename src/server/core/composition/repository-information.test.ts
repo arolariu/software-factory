@@ -10,7 +10,7 @@ import { connectedFixture } from '../../slices/repo-connectors/local-git/fixture
 import { createLocalSelections } from '../../slices/repo-connectors/module.js';
 import { createConfiguredPortal } from './portal.js';
 import { legacySchemaText } from '../../slices/repository-information/legacy.js';
-import { syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
+import { invalidTokenBatch, syntheticEmbedding, syntheticEncoder } from '../../slices/repository-information/encoder.test-helper.js';
 import { localEmbedding } from '../../slices/repository-information/module.js';
 import { validateSnapshot } from '../../slices/repository-information/snapshot.js';
 
@@ -50,7 +50,7 @@ it.each(['classic', 'github'] as const)('does not dispatch after cancellation or
     using dispatch = vi.spyOn(Worker.prototype, 'postMessage');
     // Hold the first native request until cancellation, or force a real inference failure.
     dispatch.mockImplementationOnce(function(this: Worker, batch) {
-      pending.resolve(() => send.call(this, reason === 'CANCELLED' ? batch : {}));
+      pending.resolve(() => send.call(this, reason === 'CANCELLED' ? batch : invalidTokenBatch));
     });
     const result = module.start(owner, id, command);
     const release = await Promise.race([pending.promise, result.then(() => { throw new Error('No native batch'); })]);

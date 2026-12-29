@@ -1,5 +1,8 @@
 import { sha256Hex } from '../../core/security/digest.js';
-import type { PassageEncoder } from './types.js';
+import type { EmbeddingBatch, PassageEncoder } from './types.js';
+
+// Valid int64 tensor shapes, but Granite's vocabulary ends at token 179999.
+export const invalidTokenBatch: EmbeddingBatch = { input_ids: [[180000]], attention_mask: [[1]] };
 
 export function syntheticEncoder(dimensions = 384): PassageEncoder {
   return {
