@@ -110,13 +110,17 @@ export function watchVisibleRefresh(options: Options) {
     for (const target of targets) target.due = 0;
     schedule(active.signal, 0);
   }
+  function resume() {
+    visibility();
+    if (document.visibilityState === 'visible') void options.refresh();
+  }
   function dispose() {
     pause();
     options.signal.removeEventListener('abort', dispose);
-    document.removeEventListener('visibilitychange', visibility);
+    document.removeEventListener('visibilitychange', resume);
   }
   if (targets.length && !options.signal.aborted) {
-    document.addEventListener('visibilitychange', visibility);
+    document.addEventListener('visibilitychange', resume);
     options.signal.addEventListener('abort', dispose, { once: true });
     visibility();
   }

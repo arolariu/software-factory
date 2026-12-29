@@ -46,6 +46,10 @@ it('stops hidden and catches up once without replaying missed intervals', async 
   document.dispatchEvent(new Event('visibilitychange'));
   await vi.advanceTimersByTimeAsync(5000);
   expect(paths).toHaveLength(2);
+  visible.mockReturnValue('visible');
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(500);
+  expect(refresh).toHaveBeenCalledTimes(2);
   controller.abort();
 });
 
