@@ -1,4 +1,5 @@
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import { useShell } from '../../shell/context.js';
 import { accessProblem } from '../../shell/http/client.js';
 import { fetchIssueDetail } from './api.js';
 import { buildCreatedIssueDetail, issueRowId } from './model.js';
@@ -6,6 +7,10 @@ import type { CreatedIssue, ScopedIssue } from './types.js';
 
 export function createDiscussion(lifetime: AbortSignal, created: () => readonly CreatedIssue[], lost: (signedOut: boolean) => void) {
   let entry = $state.raw<ScopedIssue>();
+  const shell = useShell();
+  let comment = $state('');
+  const unsent = $state<string[]>([]);
+  $effect(() => shell.guardLeave?.(() => unsent.length > 0));
   let detail = $state.raw<IssueDetailDto | null>(null);
   let error = $state(''), loading = $state(false), pageFailed = $state(false);
   let active: AbortController | undefined;
@@ -19,7 +24,9 @@ export function createDiscussion(lifetime: AbortSignal, created: () => readonly 
     visited.clear();
   }
 
-  function clear() {
+  function clear(expired = false) {
+    if (expired && comment.trim()) unsent.push(comment);
+    comment = '';
     entry = undefined;
     replace(null);
   }
@@ -69,6 +76,9 @@ export function createDiscussion(lifetime: AbortSignal, created: () => readonly 
   }
 
   return {
+    get comment() { return comment; },
+    set comment(value: string) { comment = value; },
+    unsent,
     get detail() { return detail; },
     get loading() { return loading; },
     get error() { return error; },

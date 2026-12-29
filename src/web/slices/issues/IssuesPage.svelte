@@ -112,7 +112,7 @@
     {
       watchScope: true, pollMs: ISSUES_POLL_MS,
       onData: data => { background.accepted(data.fetched); if (!data.failed.length) passive = false; },
-      pollWhile: (d) => !continuation.state.loading && shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
+      pollWhile: (d) => !editing && !discussion.comment && !continuation.state.loading && shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: (cause) => {
         if (cause !== 'poll') { background.depth.clear(); passive = false; }
         continuation.reset();
@@ -147,7 +147,7 @@
     connections: () => loader.data?.connections ?? [], scope: () => shell.scope, authorized: () => !!access,
     view: () => `${currentEpisode}:${shell.accessVersion}`,
     fetched: () => loader.data?.fetched,
-    blocked: () => !!editing || continuation.state.loading || loader.pending || scopeSyncing,
+    blocked: () => !!editing || !!discussion.comment || continuation.state.loading || loader.pending || scopeSyncing,
     refresh() { passive = true; return loader.load(false, 'poll'); },
     signedOut: loader.markSignedOut,
   });
@@ -185,9 +185,9 @@
   $effect.pre(() => {
     if (!composer.createBusy) newerStarts.clear();
     if (editing && !checkedBinding(background.expired.has(editing.connection.id) ? background.manual : scopeParts.checked, editing.connection)) editing = null;
-    if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
+    if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear(background.expired.has(discussion.connection.id));
     if (loader.signedOut || owner !== shell.drafts) {
-      discussion.clear();
+      discussion.clear(); discussion.unsent.length = 0;
       starts.clear(); syncNote = null; createdRows = []; editedRows = []; publishedRows = [];
     }
   });

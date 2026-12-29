@@ -357,6 +357,9 @@ time and cursor revision without rewriting rows. Failed reads may leave the
 last success visible as stale, but never past 15 minutes or after access loss.
 Cooldown and provider retry delays are process-local. Manual Sync remains
 available for checked repositories even when their snapshots have expired.
+The server supplies the remaining lifetime, so the browser and server clocks
+need not agree. On expiry, copy unsaved edits or comments before dismissing
+them and syncing. Drafts are not saved across page reloads.
 
 Passive Classic Git checks read a pinned tracker commit. They do not publish,
 provision branches, advance runs or settle pending writes. Use **Sync** for

@@ -121,9 +121,11 @@ export function createQueueRefresh(queue: Queue) {
     beginRead() { lostDuringRead.clear(); },
     accepted(stamps?: SnapshotTimes) {
       for (const [id, fetched] of stamps ?? []) {
-        expired.delete(id);
         if (!fetched || lostDuringRead.has(id)) withheld.add(id);
-        else if (fetched.expiresAt > Date.now()) withheld.delete(id);
+        else if (fetched.expiresAt > Date.now()) {
+          expired.delete(id);
+          withheld.delete(id);
+        }
       }
     },
     more(list: readonly TruncatedSnapshot[]) {
